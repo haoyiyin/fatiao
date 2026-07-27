@@ -1,0 +1,28 @@
+# Build
+**/bin/
+**/obj/
+**/packages/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+*.DotSettings.user
+
+# Logs / OS
+build_log.txt
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Native protection / dump noise (if ever outside bin)
+*.vmp
+*.log
+
+# Local secrets / machine paths (if reintroduced)
+**/steam_appid.txt
+*.pfx
+*.snk
+
+_git_debug.txt
+
