@@ -24,5 +24,8 @@ desktop.ini
 *.pfx
 *.snk
 
+# Legacy COM archive — never ship in repo
+fatiaodll/
+
 _git_debug.txt
 
