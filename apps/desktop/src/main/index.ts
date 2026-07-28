@@ -1,8 +1,16 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { SidecarClient } from './sidecarClient'
 import { registerAutomationIpc } from './automationIpc'
+import * as AutomationBackend from './automation/backend'
+import { setDataRoot, ensureRuntimeDirs } from './script/fsStore'
+import { registerScriptIpc } from './script/scriptIpc'
+import { registerDslIpc } from './dslIpc'
+import { registerCoreTools } from './tools'
+import { registerToolsIpc } from './toolsIpc'
+import { registerAgentIpc } from './agentIpc'
+import './automation/native/input' // fires INPUT size assert at startup
 
 // Single-instance lock: quit second instance, enter no-op mode
 const gotLock = app.requestSingleInstanceLock()
@@ -66,18 +74,23 @@ if (gotLock) {
       optimizer.watchWindowShortcuts(window)
     })
 
-    // Start sidecar after lock acquired
+    // Start sidecar only when FATIAO_AUTOMATION=sidecar (migration flag)
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
-    sidecar = new SidecarClient(dataRoot)
-    sidecar.start()
+    AutomationBackend.setDataRoot(dataRoot)
+    setDataRoot(dataRoot)
+    ensureRuntimeDirs()
+    if (process.env['FATIAO_AUTOMATION'] === 'sidecar') {
+      sidecar = new SidecarClient(dataRoot)
+      sidecar.start()
+    }
 
-    // IPC handler for renderer smoke test (legacy)
-    ipcMain.handle('sidecar:ping', async () => {
-      return sidecar?.request('sys.ping')
-    })
-
-    // Register automation IPC handlers (Zod-validated, error-mapped)
-    registerAutomationIpc(sidecar!)
+    // Register IPC handlers
+    registerAutomationIpc(AutomationBackend, sidecar ?? undefined)
+    registerScriptIpc()
+    registerDslIpc(AutomationBackend, () => mainWindow)
+    registerCoreTools()
+    registerToolsIpc()
+    registerAgentIpc(() => mainWindow)
 
     createWindow()
 
