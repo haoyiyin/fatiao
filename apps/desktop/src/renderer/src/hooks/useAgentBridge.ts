@@ -158,6 +158,8 @@ export function useAgentBridge() {
   const replayedRunRef = useRef(new Set<string>())
   /** Live runId per session — ignore stale terminal events from superseded runs. */
   const liveRunRef = useRef(new Map<string, string>())
+  /** Re-entrancy lock — prevent double-submit (Bug 2). */
+  const sendLockRef = useRef(false)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
@@ -252,64 +254,76 @@ export function useAgentBridge() {
     async (text: string) => {
       const trimmed = text.trim()
       if (!trimmed) return
-
-      const cur = storeRef.current
-      let sid = cur.activeSessionId
-      if (!sid) {
-        sid = uuid()
-        dispatch({ type: 'session/create', sessionId: sid })
-      }
-
-      const session = cur.sessions.find((s) => s.id === sid)
-      if (session && session.title === '新会话') {
-        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
-      }
-
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
-      })
-
-      dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: { id: uuid(), role: 'assistant', content: '开始执行…', createdAt: Date.now() }
-      })
+      if (sendLockRef.current) return
+      sendLockRef.current = true
 
       try {
-        const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
-          ok?: boolean
-          message?: string
+        const cur = storeRef.current
+        let sid = cur.activeSessionId
+        const justCreated = !sid
+        if (!sid) {
+          sid = uuid()
+          dispatch({ type: 'session/create', sessionId: sid })
         }
-        if (res && res.ok === false) {
+
+        // Bug 1 fix: cur is stale after dispatch. New session always has title '新任务'.
+        if (justCreated) {
+          dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+        } else {
+          const session = cur.sessions.find((s) => s.id === sid)
+          if (session && (session.title === '新任务' || session.title === '新会话')) {
+            dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+          }
+        }
+
+        dispatch({
+          type: 'message/append',
+          sessionId: sid,
+          message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
+        })
+
+        dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+
+        dispatch({
+          type: 'message/append',
+          sessionId: sid,
+          message: { id: uuid(), role: 'assistant', content: '开始执行…', createdAt: Date.now() }
+        })
+
+        try {
+          const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
+            ok?: boolean
+            message?: string
+          }
+          if (res && res.ok === false) {
+            dispatch({
+              type: 'message/append',
+              sessionId: sid,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: res.message ?? '执行失败',
+                createdAt: Date.now()
+              }
+            })
+            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          }
+          // success terminal events via onAgentLog
+        } catch (err) {
           dispatch({
             type: 'message/append',
             sessionId: sid,
             message: {
               id: uuid(),
               role: 'system',
-              content: res.message ?? '执行失败',
+              content: err instanceof Error ? err.message : '未知错误',
               createdAt: Date.now()
             }
           })
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
         }
-        // success terminal events via onAgentLog
-      } catch (err) {
-        dispatch({
-          type: 'message/append',
-          sessionId: sid,
-          message: {
-            id: uuid(),
-            role: 'system',
-            content: err instanceof Error ? err.message : '未知错误',
-            createdAt: Date.now()
-          }
-        })
-        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+      } finally {
+        sendLockRef.current = false
       }
     },
     [dispatch]

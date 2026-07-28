@@ -9,7 +9,7 @@ const uuid = (): string => {
 
 const makeSession = (id?: string): Session => ({
   id: id ?? uuid(),
-  title: '新会话',
+  title: '新任务',
   createdAt: Date.now(),
   updatedAt: Date.now(),
   messages: [],
@@ -99,6 +99,8 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         )
       }
     }
+    case 'session/clearActive':
+      return { ...state, activeSessionId: null }
     case 'session/rename':
       return {
         ...state,

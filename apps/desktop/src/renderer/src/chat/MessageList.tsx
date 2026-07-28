@@ -1,26 +1,13 @@
 import { useEffect, useRef } from 'react'
 import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
-
-const listStyle: React.CSSProperties = {
-  flex: 1,
-  overflowY: 'auto',
-  padding: '12px',
-  display: 'flex',
-  flexDirection: 'column'
-}
-
-const hintStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  height: '100%',
-  color: '#999',
-  fontSize: 14
-}
 
 export default function MessageList(): JSX.Element {
   const { store } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const bottomRef = useRef<HTMLDivElement>(null)
 
@@ -28,24 +15,19 @@ export default function MessageList(): JSX.Element {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [active?.messages.length])
 
-  if (!store.activeSessionId) {
-    return (
-      <div style={listStyle}>
-        <div style={hintStyle}>请选择或新建会话开始对话</div>
-      </div>
-    )
-  }
-
   if (!active || active.messages.length === 0) {
     return (
-      <div style={listStyle}>
-        <div style={hintStyle}>输入任务开始对话</div>
+      <div className="ft-chat-messages">
+        <div className="ft-hero">
+          <h2 className="ft-hero-title">{t(locale, 'hero.emptyTask.title')}</h2>
+          <p className="ft-hero-sub">{t(locale, 'hero.emptyTask.sub')}</p>
+        </div>
       </div>
     )
   }
 
   return (
-    <div style={listStyle}>
+    <div className="ft-chat-messages">
       {active.messages.map((m) => (
         <MessageBubble key={m.id} message={m} />
       ))}

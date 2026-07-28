@@ -4,7 +4,8 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { runPiGoal } from './agent/piSession'
+// Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
+// Static require crashes Electron main load before the window opens.
 
 const RunSchema = z.object({
   sessionId: z.string().min(1),
@@ -49,6 +50,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     try {
       if (mode === 'pi') {
+        const { runPiGoal } = await import('./agent/piSession')
         const result = await runPiGoal(goalStr, {
           sessionId,
           runId: handle.runId,

@@ -56,4 +56,5 @@ export type SessionAction =
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }
+  | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

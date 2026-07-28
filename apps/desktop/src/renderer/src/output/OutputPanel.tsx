@@ -1,6 +1,8 @@
 import { Button, Collapse, Empty, Tag, Typography } from 'antd'
 import { ExpandOutlined, CompressOutlined, CaretRightOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
 
 const { Text, Paragraph } = Typography
@@ -8,37 +10,40 @@ const { Text, Paragraph } = Typography
 interface OutputPanelProps {
   expanded: boolean
   onToggleExpand: () => void
+  onCollapse: () => void
 }
 
-export default function OutputPanel({ expanded, onToggleExpand }: OutputPanelProps): JSX.Element {
+export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: OutputPanelProps): JSX.Element {
   const { store } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
   const artifacts = session?.artifacts ?? []
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '6px 12px',
-          borderBottom: '1px solid #f0f0f0',
-          flexShrink: 0
-        }}>
-        <Text strong>产出</Text>
-        <Button
-          type="text"
-          size="small"
-          icon={expanded ? <CompressOutlined /> : <ExpandOutlined />}
-          onClick={onToggleExpand}>
-          {expanded ? '还原' : '展开'}
-        </Button>
+    <div className="ft-output">
+      <div className="ft-output-header">
+        <div />
+        <div style={{ display: 'flex', gap: 4 }}>
+          <Button
+            type="text"
+            size="small"
+            onClick={onCollapse}>
+            {t(locale, 'output.collapse')}
+          </Button>
+          <Button
+            type="text"
+            size="small"
+            icon={expanded ? <CompressOutlined /> : <ExpandOutlined />}
+            onClick={onToggleExpand}>
+            {expanded ? t(locale, 'output.restore') : t(locale, 'output.expand')}
+          </Button>
+        </div>
       </div>
-      <div style={{ flex: 1, overflow: 'auto', padding: 4 }}>
+      <div className="ft-output-body">
         {artifacts.length === 0 ? (
           <Empty
-            description="暂无产出，执行任务后显示工具结果"
+            description={t(locale, 'output.empty')}
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             style={{ marginTop: 32 }}
           />
@@ -82,18 +87,7 @@ function ArtifactItem({ artifact }: { artifact: Artifact }): JSX.Element {
                 {artifact.summary}
               </Paragraph>
               {detailStr && (
-                <pre
-                  style={{
-                    fontSize: 11,
-                    background: '#fafafa',
-                    padding: 6,
-                    borderRadius: 4,
-                    maxHeight: 200,
-                    overflow: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-all',
-                    margin: 0
-                  }}>
+                <pre className="ft-artifact-pre">
                   {detailStr}
                 </pre>
               )}

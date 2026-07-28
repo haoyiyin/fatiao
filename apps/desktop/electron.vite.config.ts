@@ -11,7 +11,15 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
     build: {
       outDir: resolve(outDir, 'main'),
-      emptyOutDir: true
+      emptyOutDir: true,
+      // ESM-only packages must stay external; CJS bundle cannot require() them
+      rollupOptions: {
+        external: [
+          '@earendil-works/pi-coding-agent',
+          '@earendil-works/pi-ai',
+          '@earendil-works/pi-ai/compat'
+        ]
+      }
     }
   },
   preload: {

@@ -1,33 +1,44 @@
 import { Tag, Button } from 'antd'
+import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
-import { useAgentBridge } from '../hooks/useAgentBridge'
+import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
 
-const headerStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  padding: '4px 12px',
-  borderBottom: '1px solid #f0f0f0',
-  minHeight: 32
+interface ChatPanelProps {
+  onSend: (text: string) => void
+  onStop: () => void
+  running: boolean
+  showResults?: boolean
+  onShowResults?: () => void
 }
 
-const panelStyle: React.CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  height: '100%'
-}
+export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults }: ChatPanelProps): JSX.Element {
+  const { store } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
 
-export default function ChatPanel(): JSX.Element {
-  const { onSend, onStop, running } = useAgentBridge()
+  if (!store.activeSessionId) {
+    return (
+      <div className="ft-chat">
+        <NewTaskPage onSubmit={onSend} disabled={running} />
+      </div>
+    )
+  }
 
   return (
-    <div style={panelStyle}>
-      <div style={headerStyle}>
+    <div className="ft-chat">
+      <div className="ft-chat-header">
         <div>
           {running && <Tag color="processing">运行中</Tag>}
         </div>
-        <div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {showResults && onShowResults && (
+            <Button size="small" onClick={onShowResults}>
+              {t(locale, 'output.showResults')}
+            </Button>
+          )}
           {running && (
             <Button size="small" danger onClick={onStop}>
               停止

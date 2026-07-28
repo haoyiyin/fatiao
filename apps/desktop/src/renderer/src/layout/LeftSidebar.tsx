@@ -1,70 +1,101 @@
 import { useState } from 'react'
 import { Button, Typography } from 'antd'
-import { PlusOutlined, MessageOutlined, DeleteOutlined, CodeOutlined } from '@ant-design/icons'
+import {
+  PlusOutlined,
+  MessageOutlined,
+  DeleteOutlined,
+  ThunderboltOutlined,
+  SettingOutlined
+} from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
-import LegacyScriptsDrawer from '../legacy/LegacyScriptsDrawer'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+import SettingsDrawer from './SettingsDrawer'
 
 const { Text, Title } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
+  mainView: 'chat' | 'automation'
+  onMainViewChange: (v: 'chat' | 'automation') => void
 }
 
-export default function LeftSidebar({ collapsed }: LeftSidebarProps): JSX.Element {
+export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: LeftSidebarProps): JSX.Element {
   const { store, dispatch } = useSession()
-  const [scriptsOpen, setScriptsOpen] = useState(false)
+  const { settings } = useSettings()
+  const { locale } = settings
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   const sessions = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+
+  const handleNewTask = () => {
+    dispatch({ type: 'session/clearActive' })
+    onMainViewChange('chat')
+  }
 
   if (collapsed) {
     return (
       <>
-        <div style={{ padding: '12px 0', textAlign: 'center' }}>
-          <MessageOutlined style={{ fontSize: 20, color: '#1677ff' }} />
+        <div className="ft-sidebar-collapsed">
+          <MessageOutlined className="ft-collapsed-brand" />
           <div style={{ marginTop: 8 }}>
             <Button
               type="text"
               icon={<PlusOutlined />}
-              onClick={() => dispatch({ type: 'session/create' })}
+              onClick={handleNewTask}
+            />
+          </div>
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<ThunderboltOutlined />}
+              onClick={() => onMainViewChange('automation')}
+              style={mainView === 'automation' ? { color: 'var(--ft-accent)' } : undefined}
             />
           </div>
         </div>
         <Button
           type="text"
-          icon={<CodeOutlined />}
-          onClick={() => setScriptsOpen(true)}
+          icon={<SettingOutlined />}
+          onClick={() => setSettingsOpen(true)}
           style={{ display: 'block', margin: '0 auto' }}
-          title="脚本"
+          title={t(locale, 'nav.settings')}
         />
-        <LegacyScriptsDrawer open={scriptsOpen} onClose={() => setScriptsOpen(false)} />
+        <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       </>
     )
   }
 
   return (
     <>
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-        <div style={{ padding: '12px 16px 4px' }}>
-          <Title level={4} style={{ margin: 0 }}>
+      <div className="ft-sidebar">
+        <div className="ft-sidebar-brand">
+          <Title level={4} className="ft-sidebar-brand-title">
             发条
           </Title>
         </div>
-        <div style={{ padding: '0 16px 12px' }}>
+        <div className="ft-sidebar-new">
           <Button
             type="primary"
             icon={<PlusOutlined />}
             block
-            onClick={() => dispatch({ type: 'session/create' })}
+            onClick={handleNewTask}
           >
-            新建会话
+            {t(locale, 'nav.newTask')}
           </Button>
         </div>
-        <div style={{ padding: '8px 16px 0' }}>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            历史会话
-          </Text>
+        <div className="ft-sidebar-section">{t(locale, 'nav.automation')}</div>
+        <div className="ft-sidebar-nav">
+          <div
+            className={`ft-nav-item${mainView === 'automation' ? ' active' : ''}`}
+            onClick={() => onMainViewChange('automation')}
+          >
+            <ThunderboltOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.automation')}</Text>
+          </div>
         </div>
-        <div style={{ flex: 1, overflow: 'auto', padding: '4px 8px' }}>
+        <div className="ft-sidebar-section">{t(locale, 'nav.history')}</div>
+        <div className="ft-sidebar-list">
           {sessions.length === 0 ? (
             <div
               style={{
@@ -74,7 +105,7 @@ export default function LeftSidebar({ collapsed }: LeftSidebarProps): JSX.Elemen
                 padding: '16px 8px'
               }}
             >
-              <Text type="secondary" style={{ fontSize: 13 }}>暂无会话</Text>
+              <Text type="secondary" style={{ fontSize: 13 }}>{t(locale, 'nav.emptyTasks')}</Text>
             </div>
           ) : (
             sessions.map((s) => {
@@ -82,34 +113,18 @@ export default function LeftSidebar({ collapsed }: LeftSidebarProps): JSX.Elemen
               return (
                 <div
                   key={s.id}
-                  onClick={() => dispatch({ type: 'session/select', sessionId: s.id })}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    padding: '6px 8px 6px 12px',
-                    borderRadius: 6,
-                    cursor: 'pointer',
-                    marginBottom: 2,
-                    background: isActive ? '#e6f4ff' : 'transparent',
-                    color: isActive ? '#1677ff' : undefined
+                  className={`ft-session-item${isActive ? ' active' : ''}`}
+                  onClick={() => {
+                    dispatch({ type: 'session/select', sessionId: s.id })
+                    onMainViewChange('chat')
                   }}
                 >
-                  <MessageOutlined style={{ marginRight: 8, fontSize: 12, flexShrink: 0 }} />
+                  <MessageOutlined className="ft-session-icon" />
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <Text
-                      ellipsis
-                      style={{
-                        fontSize: 13,
-                        fontWeight: isActive ? 500 : undefined,
-                        display: 'block'
-                      }}
-                    >
+                    <Text ellipsis className="ft-session-title">
                       {s.title}
                     </Text>
-                    <Text
-                      type="secondary"
-                      style={{ fontSize: 11, display: 'block' }}
-                    >
+                    <Text type="secondary" className="ft-session-meta">
                       {new Date(s.updatedAt).toLocaleString('zh-CN')}
                     </Text>
                   </div>
@@ -120,7 +135,7 @@ export default function LeftSidebar({ collapsed }: LeftSidebarProps): JSX.Elemen
                       icon={<DeleteOutlined />}
                       onClick={(e) => {
                         e.stopPropagation()
-                        if (window.confirm('删除后不可恢复')) {
+                        if (window.confirm(t(locale, 'common.deleteConfirm'))) {
                           dispatch({ type: 'session/delete', sessionId: s.id })
                         }
                       }}
@@ -132,17 +147,17 @@ export default function LeftSidebar({ collapsed }: LeftSidebarProps): JSX.Elemen
             })
           )}
         </div>
-        <div style={{ padding: '4px 16px 12px', borderTop: '1px solid #f0f0f0' }}>
+        <div className="ft-sidebar-footer">
           <Button
-            icon={<CodeOutlined />}
+            icon={<SettingOutlined />}
             block
-            onClick={() => setScriptsOpen(true)}
+            onClick={() => setSettingsOpen(true)}
           >
-            脚本
+            {t(locale, 'nav.settings')}
           </Button>
         </div>
       </div>
-      <LegacyScriptsDrawer open={scriptsOpen} onClose={() => setScriptsOpen(false)} />
+      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   )
 }

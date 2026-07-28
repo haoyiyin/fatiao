@@ -1,6 +1,8 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Space } from 'antd'
+import { Input, Button } from 'antd'
 import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
 
 const { TextArea } = Input
 
@@ -11,6 +13,8 @@ interface ChatComposerProps {
 
 export default function ChatComposer({ onSend, disabled: running }: ChatComposerProps): JSX.Element {
   const { store } = useSession()
+  const { settings } = useSettings()
+  const { locale } = settings
   const [text, setText] = useState('')
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -21,8 +25,7 @@ export default function ChatComposer({ onSend, disabled: running }: ChatComposer
     }
   }, [store.activeSessionId])
 
-  const noSession = !store.activeSessionId
-  const sendDisabled = noSession || text.trim().length === 0 || running
+  const sendDisabled = text.trim().length === 0 || running
 
   const send = useCallback(() => {
     const trimmed = text.trim()
@@ -41,26 +44,28 @@ export default function ChatComposer({ onSend, disabled: running }: ChatComposer
     [send]
   )
 
-  const placeholder = noSession
-    ? '请先新建或选择会话'
-    : running
-      ? '执行中…'
-      : '输入消息…'
+  const placeholder = running
+    ? t(locale, 'composer.running')
+    : t(locale, 'composer.placeholder')
 
   return (
-    <Space.Compact style={{ padding: '8px 12px', borderTop: '1px solid #f0f0f0' }}>
-      <TextArea
-        ref={textAreaRef}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder={placeholder}
-        autoSize={{ minRows: 1, maxRows: 6 }}
-        disabled={noSession || running}
-      />
-      <Button type="primary" disabled={sendDisabled} onClick={send}>
-        发送
-      </Button>
-    </Space.Compact>
+    <div className="ft-composer">
+      <div className="ft-composer-card">
+        <TextArea
+          ref={textAreaRef}
+          className="ft-composer-input"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          placeholder={placeholder}
+          autoSize={{ minRows: 1, maxRows: 6 }}
+          disabled={running}
+          variant="borderless"
+        />
+        <Button type="primary" disabled={sendDisabled} onClick={send}>
+          {t(locale, 'composer.send')}
+        </Button>
+      </div>
+    </div>
   )
 }
