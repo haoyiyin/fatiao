@@ -1,0 +1,120 @@
+import { createContext, useContext, useReducer, useEffect, type Dispatch, type ReactNode } from 'react'
+import type { SessionAction, SessionsStore, Session, Message, Artifact } from '../types/session'
+import { loadSessions, saveSessions } from './storage'
+
+const uuid = (): string => {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+  return `${Date.now()}-${Math.random()}`
+}
+
+const makeSession = (id?: string): Session => ({
+  id: id ?? uuid(),
+  title: '新会话',
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+  messages: [],
+  artifacts: []
+})
+
+const defaultState: SessionsStore = {
+  version: 1,
+  activeSessionId: null,
+  sessions: []
+}
+
+function createInitialState(): SessionsStore {
+  return loadSessions() ?? defaultState
+}
+
+function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
+  switch (action.type) {
+    case 'session/create': {
+      const s = makeSession(action.sessionId)
+      return { ...state, activeSessionId: s.id, sessions: [s, ...state.sessions] }
+    }
+    case 'session/select':
+      return { ...state, activeSessionId: action.sessionId }
+    case 'session/delete': {
+      const filtered = state.sessions.filter((s) => s.id !== action.sessionId)
+      let nextActive = state.activeSessionId
+      if (state.activeSessionId === action.sessionId) {
+        nextActive = filtered.length > 0 ? filtered[0].id : null
+      }
+      return { ...state, activeSessionId: nextActive, sessions: filtered }
+    }
+    case 'message/append': {
+      const now = Date.now()
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId
+            ? { ...s, updatedAt: now, messages: [...s.messages, action.message] }
+            : s
+        )
+      }
+    }
+    case 'artifact/append': {
+      const now = Date.now()
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.artifact.sessionId
+            ? { ...s, updatedAt: now, artifacts: [...s.artifacts, action.artifact] }
+            : s
+        )
+      }
+    }
+    case 'artifact/clear':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId
+            ? { ...s, updatedAt: Date.now(), artifacts: [] }
+            : s
+        )
+      }
+    case 'agent/setRunning': {
+      const sid = action.sessionId ?? state.activeSessionId
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === sid ? { ...s, running: action.running } : s
+        )
+      }
+    }
+    case 'session/rename':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, title: action.title } : s
+        )
+      }
+    case 'hydrate':
+      return { ...action.store }
+    default:
+      return state
+  }
+}
+
+interface SessionContextValue {
+  store: SessionsStore
+  dispatch: Dispatch<SessionAction>
+}
+
+const SessionContext = createContext<SessionContextValue | null>(null)
+
+export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
+  const [store, dispatch] = useReducer(reducer, null, createInitialState)
+
+  useEffect(() => {
+    saveSessions(store)
+  }, [store])
+
+  return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
+}
+
+export function useSession(): SessionContextValue {
+  const ctx = useContext(SessionContext)
+  if (!ctx) throw new Error('useSession must be used within SessionProvider')
+  return ctx
+}
