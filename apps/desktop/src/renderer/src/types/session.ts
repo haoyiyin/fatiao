@@ -51,6 +51,7 @@ export type SessionAction =
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message }
+  | { type: 'message/update'; sessionId: string; messageId: string; content: string }
   | { type: 'artifact/append'; artifact: Artifact }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }

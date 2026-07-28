@@ -63,8 +63,9 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params?: { goal?: string; steps?: { name: string; args?: unknown }[] }) => Promise<unknown>
-    agentCancel: () => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[] }) => Promise<unknown>
+    agentCancel: (params: { sessionId: string }) => Promise<unknown>
+    agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
   }
 }

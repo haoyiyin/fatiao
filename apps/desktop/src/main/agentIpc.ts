@@ -1,9 +1,13 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { run } from './agent/host'
-import type { AgentStepResult } from './agent/types'
+import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
+import { runRegistry, type RunMode } from './agent/runRegistry'
+import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
+import { runPiGoal } from './agent/piSession'
 
 const RunSchema = z.object({
+  sessionId: z.string().min(1),
   goal: z.string().optional(),
   steps: z
     .array(
@@ -15,42 +19,140 @@ const RunSchema = z.object({
     .optional(),
 })
 
-let _cancel: AbortController | null = null
+function pickMode(steps: unknown[] | undefined): RunMode {
+  if (steps && steps.length > 0) return 'steps'
+  const llm = resolveLlmConfig()
+  return hasPiCredentials(llm) ? 'pi' : 'mock'
+}
 
 export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): void {
   ipcMain.handle('agent:run', async (_e, params: unknown) => {
-    _cancel?.abort()
-    _cancel = new AbortController()
-
     const parsed = RunSchema.safeParse(params)
     if (!parsed.success) {
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { goal, steps } = parsed.data
+    const { sessionId, goal, steps } = parsed.data
     const goalStr = goal ?? ''
+    const mode = pickMode(steps)
+    const handle = runRegistry.beginRun(sessionId, mode)
+    if (!handle) {
+      return { ok: false, message: '并发 agent 运行数已达上限（最多 3 个）' }
+    }
 
     const win = getMainWindow()
-    const onLog = (s: AgentStepResult) => {
-      win?.webContents.send('agent:log', s)
+    // Only buffer + push live events for this runId (stale async no-ops)
+    const emit = (event: AgentEvent) => {
+      if (!runRegistry.pushEvent(sessionId, event)) return
+      win?.webContents.send('agent:log', event)
     }
 
     try {
-      const result = await run(goalStr, { steps, onLog, signal: _cancel.signal })
-      return { ok: true, value: result }
+      if (mode === 'pi') {
+        const result = await runPiGoal(goalStr, {
+          sessionId,
+          runId: handle.runId,
+          signal: handle.controller.signal,
+          onEvent: emit,
+        })
+        const kind: AgentEventKind = handle.controller.signal.aborted
+          ? 'cancelled'
+          : result.ok
+            ? 'done'
+            : 'error'
+        runRegistry.finishRun(sessionId, kind, handle.runId)
+        return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
+      }
+
+      // steps | mock — sequential host + MockPlanner
+      const onLog = (s: AgentStepResult) => {
+        const now = Date.now()
+        emit({
+          sessionId,
+          runId: handle.runId,
+          kind: 'tool_start',
+          ts: now,
+          call: s.call,
+        })
+        emit({
+          sessionId,
+          runId: handle.runId,
+          kind: 'tool_end',
+          ts: now,
+          call: s.call,
+          ok: s.ok,
+          result: s.value,
+          message: s.message,
+        })
+      }
+
+      const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal })
+      const kind: AgentEventKind = handle.controller.signal.aborted
+        ? 'cancelled'
+        : result.ok
+          ? 'done'
+          : 'error'
+      emit({
+        sessionId,
+        runId: handle.runId,
+        kind,
+        ts: Date.now(),
+        ok: result.ok,
+        message: result.message,
+      })
+      runRegistry.finishRun(sessionId, kind, handle.runId)
+      if (handle.controller.signal.aborted) {
+        return { ok: false, message: result.message || 'cancelled' }
+      }
+      return result.ok
+        ? { ok: true, value: result }
+        : { ok: false, message: result.message || 'failed', value: result }
     } catch (err) {
+      const kind: AgentEventKind = handle.controller.signal.aborted ? 'cancelled' : 'error'
+      emit({
+        sessionId,
+        runId: handle.runId,
+        kind,
+        ts: Date.now(),
+        message: err instanceof Error ? err.message : String(err),
+      })
+      runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: err instanceof Error ? err.message : String(err) }
-    } finally {
-      _cancel = null
     }
   })
 
-  ipcMain.handle('agent:cancel', async () => {
-    if (_cancel) {
-      _cancel.abort()
-      _cancel = null
-      return { ok: true }
+  ipcMain.handle('agent:cancel', async (_e, params: unknown) => {
+    const CancelSchema = z.object({ sessionId: z.string().min(1) })
+    const parsed = CancelSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
-    return { ok: false, message: 'No active agent run' }
+
+    const { sessionId } = parsed.data
+    const aborted = runRegistry.abortRun(sessionId)
+    return aborted
+      ? { ok: true }
+      : { ok: false, message: 'No active agent run for this session' }
+  })
+
+  /** Replay ring buffer + status for reattach after reload / session switch. */
+  ipcMain.handle('agent:subscribe', async (_e, params: unknown) => {
+    const Schema = z.object({ sessionId: z.string().min(1) })
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId } = parsed.data
+    const run = runRegistry.getRun(sessionId)
+    return {
+      ok: true,
+      value: {
+        sessionId,
+        status: runRegistry.getStatus(sessionId),
+        runId: run?.runId,
+        mode: run?.mode,
+        events: runRegistry.getEvents(sessionId),
+      },
+    }
   })
 }

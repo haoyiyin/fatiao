@@ -53,6 +53,23 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         )
       }
     }
+    case 'message/update': {
+      const now = Date.now()
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId
+            ? {
+                ...s,
+                updatedAt: now,
+                messages: s.messages.map((m) =>
+                  m.id === action.messageId ? { ...m, content: action.content } : m
+                )
+              }
+            : s
+        )
+      }
+    }
     case 'artifact/append': {
       const now = Date.now()
       return {

@@ -115,9 +115,12 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params?: { goal?: string; steps?: { name: string; args?: unknown }[] }): Promise<unknown> =>
-    ipcRenderer.invoke('agent:run', params ?? {}),
-  agentCancel: (): Promise<unknown> => ipcRenderer.invoke('agent:cancel'),
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[] }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:run', params),
+  agentCancel: (params: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:cancel', params),
+  agentSubscribe: (params: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:subscribe', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)

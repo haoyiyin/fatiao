@@ -1,10 +1,150 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useSession } from '../state/SessionContext'
-import type { AgentStepResult } from '../../../main/agent/types'
+import type { AgentEvent } from '../../../main/agent/types'
+import type { SessionAction } from '../types/session'
 
 const uuid = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `${Date.now()}-${Math.random()}`
+}
+
+type StreamMap = Map<string, { messageId: string; text: string }>
+
+function applyAgentEvent(
+  event: AgentEvent,
+  dispatch: (a: SessionAction) => void,
+  streamMsg: StreamMap,
+  opts?: { skipIfReplay?: boolean },
+): void {
+  const sid = event.sessionId
+  if (!sid) return
+
+  if (event.kind === 'assistant_text' && event.text) {
+    const key = `${sid}:${event.runId}`
+    const prev = streamMsg.get(key)
+    if (!prev) {
+      const messageId = uuid()
+      streamMsg.set(key, { messageId, text: event.text })
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: messageId,
+          role: 'assistant',
+          content: event.text,
+          createdAt: event.ts || Date.now()
+        }
+      })
+    } else {
+      const next = prev.text + event.text
+      streamMsg.set(key, { messageId: prev.messageId, text: next })
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: prev.messageId,
+        content: next
+      })
+    }
+    return
+  }
+
+  if (event.kind === 'tool_start' && event.call) {
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      message: {
+        id: uuid(),
+        role: 'tool-call',
+        content: `调用工具: ${event.call.name}`,
+        toolName: event.call.name,
+        toolArgs: event.call.args,
+        createdAt: event.ts || Date.now()
+      }
+    })
+    return
+  }
+
+  if (event.kind === 'tool_end' && event.call) {
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      message: {
+        id: uuid(),
+        role: 'tool-result',
+        content: event.ok
+          ? typeof event.result === 'string'
+            ? event.result
+            : JSON.stringify(event.result)
+          : (event.message ?? '失败'),
+        toolOk: event.ok,
+        toolValue: event.result,
+        createdAt: event.ts || Date.now()
+      }
+    })
+
+    const valStr =
+      event.result != null
+        ? typeof event.result === 'string'
+          ? event.result
+          : JSON.stringify(event.result)
+        : (event.message ?? '')
+    const summary = valStr.length > 80 ? valStr.slice(0, 80) + '…' : valStr
+    const looksLikePath =
+      typeof event.result === 'string' &&
+      (/\.(bmp|png|jpg|txt)$/i.test(event.result) ||
+        event.result.includes('素材库') ||
+        event.call.name.includes('Generate'))
+    dispatch({
+      type: 'artifact/append',
+      artifact: {
+        id: uuid(),
+        sessionId: sid,
+        createdAt: event.ts || Date.now(),
+        kind: looksLikePath ? 'path' : 'tool-result',
+        title: event.call.name,
+        ok: event.ok ?? false,
+        summary,
+        detail: event.result,
+        ...(looksLikePath && typeof event.result === 'string' ? { path: event.result } : {})
+      }
+    })
+    return
+  }
+
+  if (event.kind === 'done') {
+    streamMsg.delete(`${sid}:${event.runId}`)
+    if (!opts?.skipIfReplay) {
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: uuid(),
+          role: 'assistant',
+          content: event.message || '执行完成',
+          createdAt: event.ts || Date.now()
+        }
+      })
+    }
+    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+    return
+  }
+
+  if (event.kind === 'error' || event.kind === 'cancelled') {
+    streamMsg.delete(`${sid}:${event.runId}`)
+    if (!opts?.skipIfReplay) {
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: uuid(),
+          role: 'system',
+          content: event.kind === 'cancelled' ? '已取消' : (event.message ?? '执行失败'),
+          createdAt: event.ts || Date.now()
+        }
+      })
+    }
+    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+  }
 }
 
 export function useAgentBridge() {
@@ -12,73 +152,41 @@ export function useAgentBridge() {
   const storeRef = useRef(store)
   storeRef.current = store
 
-  const runSessionRef = useRef<string | null>(null)
   const unsubRef = useRef<(() => void) | null>(null)
+  const streamMsgRef = useRef<StreamMap>(new Map())
+  /** Avoid double-painting tool bubbles on reattach when localStorage already has them. */
+  const replayedRunRef = useRef(new Set<string>())
+  /** Live runId per session — ignore stale terminal events from superseded runs. */
+  const liveRunRef = useRef(new Map<string, string>())
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
-  // Subscribe onAgentLog once on mount
+  // Sole onAgentLog subscriber (AGENTS.md)
   useEffect(() => {
-    if (unsubRef.current) return // StrictMode double-mount guard
+    if (unsubRef.current) return
     unsubRef.current = window.api.onAgentLog((payload) => {
-      const step = payload as AgentStepResult
-      const sid = runSessionRef.current
-      if (!sid) return
-
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: {
-          id: uuid(),
-          role: 'tool-call',
-          content: `调用工具: ${step.call.name}`,
-          toolName: step.call.name,
-          toolArgs: step.call.args,
-          createdAt: Date.now()
+      const event = payload as AgentEvent
+      if (!event.sessionId || !event.runId) return
+      const live = liveRunRef.current.get(event.sessionId)
+      if (
+        event.kind === 'tool_start' ||
+        event.kind === 'tool_end' ||
+        event.kind === 'assistant_text'
+      ) {
+        liveRunRef.current.set(event.sessionId, event.runId)
+      } else if (
+        (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') &&
+        live &&
+        live !== event.runId
+      ) {
+        return // superseded run — do not clear running / append terminal for old run
+      }
+      applyAgentEvent(event, dispatch, streamMsgRef.current)
+      if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
+        if (liveRunRef.current.get(event.sessionId) === event.runId) {
+          liveRunRef.current.delete(event.sessionId)
         }
-      })
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: {
-          id: uuid(),
-          role: 'tool-result',
-          content: step.ok
-            ? (typeof step.value === 'string' ? step.value : JSON.stringify(step.value))
-            : (step.message ?? '失败'),
-          toolOk: step.ok,
-          toolValue: step.value,
-          createdAt: Date.now()
-        }
-      })
-
-      // Artifact for output panel
-      const valStr =
-        step.value != null
-          ? typeof step.value === 'string'
-            ? step.value
-            : JSON.stringify(step.value)
-          : (step.message ?? '')
-      const summary = valStr.length > 80 ? valStr.slice(0, 80) + '…' : valStr
-      const looksLikePath =
-        typeof step.value === 'string' &&
-        (/\.(bmp|png|jpg|txt)$/i.test(step.value) ||
-          step.value.includes('素材库') ||
-          step.call.name.includes('Generate'))
-      dispatch({
-        type: 'artifact/append',
-        artifact: {
-          id: uuid(),
-          sessionId: sid,
-          createdAt: Date.now(),
-          kind: looksLikePath ? 'path' : 'tool-result',
-          title: step.call.name,
-          ok: step.ok,
-          summary,
-          detail: step.value,
-          ...(looksLikePath && typeof step.value === 'string' ? { path: step.value } : {})
-        }
-      })
+      }
     })
     return () => {
       unsubRef.current?.()
@@ -86,80 +194,133 @@ export function useAgentBridge() {
     }
   }, [dispatch])
 
-  const onSend = useCallback(async (text: string) => {
-    const trimmed = text.trim()
-    if (!trimmed) return
-
-    const cur = storeRef.current
-    let sid = cur.activeSessionId
-    if (!sid) {
-      sid = uuid()
-      dispatch({ type: 'session/create', sessionId: sid })
+  // Reattach: when active session changes, pull ring buffer + sync running flag
+  useEffect(() => {
+    const sid = store.activeSessionId
+    if (!sid) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const res = (await window.api.agentSubscribe({ sessionId: sid })) as {
+          ok?: boolean
+          value?: {
+            status: string
+            runId?: string
+            events?: AgentEvent[]
+          }
+        }
+        if (cancelled || !res?.ok || !res.value) return
+        const { status, runId, events = [] } = res.value
+        dispatch({
+          type: 'agent/setRunning',
+          running: status === 'running',
+          sessionId: sid
+        })
+        // Replay only if we have no local tool messages yet for this run (reload gap)
+        const key = runId ? `${sid}:${runId}` : sid
+        if (replayedRunRef.current.has(key)) return
+        const session = storeRef.current.sessions.find((s) => s.id === sid)
+        const hasToolMsgs = session?.messages.some(
+          (m) => m.role === 'tool-call' || m.role === 'tool-result'
+        )
+        if (hasToolMsgs || events.length === 0) {
+          replayedRunRef.current.add(key)
+          return
+        }
+        for (const ev of events) {
+          applyAgentEvent(ev, dispatch, streamMsgRef.current, {
+            skipIfReplay: ev.kind === 'done' || ev.kind === 'error' || ev.kind === 'cancelled'
+          })
+        }
+        // terminal status already set running above
+        if (status === 'running') {
+          // keep running true
+        } else if (status === 'done' || status === 'error' || status === 'cancelled') {
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        }
+        replayedRunRef.current.add(key)
+      } catch {
+        // ignore subscribe failures (main not ready)
+      }
+    })()
+    return () => {
+      cancelled = true
     }
+  }, [store.activeSessionId, dispatch])
 
-    const session = cur.sessions.find((s) => s.id === sid)
-    if (session && session.title === '新会话') {
-      dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
-    }
+  const onSend = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
 
-    dispatch({
-      type: 'message/append',
-      sessionId: sid,
-      message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
-    })
+      const cur = storeRef.current
+      let sid = cur.activeSessionId
+      if (!sid) {
+        sid = uuid()
+        dispatch({ type: 'session/create', sessionId: sid })
+      }
 
-    dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-    runSessionRef.current = sid
+      const session = cur.sessions.find((s) => s.id === sid)
+      if (session && session.title === '新会话') {
+        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+      }
 
-    dispatch({
-      type: 'message/append',
-      sessionId: sid,
-      message: { id: uuid(), role: 'assistant', content: '开始执行…', createdAt: Date.now() }
-    })
-
-    try {
-      const result = await window.api.agentRun({ goal: trimmed })
-      const r = result as { ok: boolean; value?: unknown; message?: string }
       dispatch({
         type: 'message/append',
         sessionId: sid,
-        message: {
-          id: uuid(),
-          role: r.ok ? 'assistant' : 'system',
-          content: r.ok ? '执行完成' : (r.message ?? '执行失败'),
-          createdAt: Date.now()
-        }
+        message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
       })
-    } catch (err) {
+
+      dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+
       dispatch({
         type: 'message/append',
         sessionId: sid,
-        message: {
-          id: uuid(),
-          role: 'system',
-          content: err instanceof Error ? err.message : '未知错误',
-          createdAt: Date.now()
-        }
+        message: { id: uuid(), role: 'assistant', content: '开始执行…', createdAt: Date.now() }
       })
-    } finally {
-      dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-      runSessionRef.current = null
-    }
-  }, [dispatch])
+
+      try {
+        const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
+          ok?: boolean
+          message?: string
+        }
+        if (res && res.ok === false) {
+          dispatch({
+            type: 'message/append',
+            sessionId: sid,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: res.message ?? '执行失败',
+              createdAt: Date.now()
+            }
+          })
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        }
+        // success terminal events via onAgentLog
+      } catch (err) {
+        dispatch({
+          type: 'message/append',
+          sessionId: sid,
+          message: {
+            id: uuid(),
+            role: 'system',
+            content: err instanceof Error ? err.message : '未知错误',
+            createdAt: Date.now()
+          }
+        })
+        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+      }
+    },
+    [dispatch]
+  )
 
   const onStop = useCallback(() => {
-    const sid = runSessionRef.current
-    window.api.agentCancel()
-    if (sid) {
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: { id: uuid(), role: 'system', content: '已停止', createdAt: Date.now() }
-      })
-      dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-      runSessionRef.current = null
-    }
-  }, [dispatch])
+    const cur = storeRef.current
+    const sid = cur.activeSessionId
+    if (!sid) return
+    window.api.agentCancel({ sessionId: sid })
+  }, [])
 
   return { onSend, onStop, running }
 }

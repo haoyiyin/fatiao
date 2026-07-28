@@ -1,4 +1,5 @@
 import type { Observation, ToolDef } from './types'
+import { isInputTool, withInputMutex } from '../agent/inputMutex'
 
 const registry = new Map<string, ToolDef>()
 
@@ -10,16 +11,24 @@ export function register(def: ToolDef): void {
 }
 
 export function listTools(): { name: string; description: string }[] {
-  return [...registry.values()].map(d => ({ name: d.name, description: d.description }))
+  return [...registry.values()].map((d) => ({ name: d.name, description: d.description }))
 }
 
-export async function invokeTool(name: string, args: unknown): Promise<Observation> {
+export function listToolDefs(): ToolDef[] {
+  return [...registry.values()]
+}
+
+export function getTool(name: string): ToolDef | undefined {
+  return registry.get(name)
+}
+
+async function invokeToolInner(name: string, args: unknown): Promise<Observation> {
   const def = registry.get(name)
   if (!def) return { ok: false, message: `Unknown tool: ${name}` }
 
   const parsed = def.schema.safeParse(args)
   if (!parsed.success) {
-    return { ok: false, message: parsed.error.issues.map(i => i.message).join('; ') }
+    return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
   }
 
   try {
@@ -28,4 +37,12 @@ export async function invokeTool(name: string, args: unknown): Promise<Observati
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
   }
+}
+
+/** Zod SoR. mouse/key serialized via input mutex (multi-session safe). */
+export async function invokeTool(name: string, args: unknown): Promise<Observation> {
+  if (isInputTool(name)) {
+    return withInputMutex(() => invokeToolInner(name, args))
+  }
+  return invokeToolInner(name, args)
 }

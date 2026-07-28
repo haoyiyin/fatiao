@@ -16,3 +16,24 @@ export interface AgentResult {
   steps: AgentStepResult[]
   message?: string
 }
+
+export type AgentEventKind =
+  | 'assistant_text'
+  | 'tool_start'
+  | 'tool_end'
+  | 'done'
+  | 'error'
+  | 'cancelled'
+
+export type AgentEvent = {
+  sessionId: string
+  runId: string
+  kind: AgentEventKind
+  ts: number
+  text?: string
+  call?: ToolCall
+  ok?: boolean
+  result?: unknown
+  message?: string
+  fatiaoCode?: string
+}

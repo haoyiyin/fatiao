@@ -81,7 +81,15 @@ AppData root (after first launch): `%AppData%\Fatiao`
 | 5.3 productName 发条 | | | |
 | 5.4 appId com.fatiao.desktop | | | |
 | 5.5 asInvoker | | | |
-| 6.1 Mock agent smoke (optional) | | | |
+| 6.1 Mock agent smoke (no API key / FATIAO_AGENT_MODE=mock) | | | |
+| 6.2 agentRun requires sessionId (Zod fail without) | | | |
+| 6.3 Multi-session: cancel session A does not kill B | | | |
+| 6.4 Switch sidebar mid-run: run continues; running flag | | | |
+| 6.5 agentSubscribe reattach after reload (optional) | | | |
+| 6.6 pi NL path with API key (optional): tool_start mid-run | | | |
+| 6.7 Concurrent cap message when >3 runs (optional) | | | |
+
+**LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL` or `%AppData%\Fatiao\llm.json`.
 
 **Overall:** **WAIVED (risk-accept)** — see RISK-ACCEPT banner above
 

@@ -14,9 +14,10 @@
     "package:dir": "node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win dir"
   },
   "dependencies": {
+    "@ant-design/icons": "^5.6.1",
+    "@earendil-works/pi-coding-agent": "^0.80.3",
     "@electron-toolkit/preload": "^3.0.1",
     "@electron-toolkit/utils": "^4.0.0",
-    "@ant-design/icons": "^5.6.1",
     "@fatiao/shared": "workspace:*",
     "antd": "^5.29.0",
     "koffi": "^3.1.2",
