@@ -1,7 +1,11 @@
 # Build
 **/bin/
 **/obj/
+# NuGet classic packages/ folders — do not ignore monorepo JS packages/
 **/packages/
+!/packages/
+!/packages/**/
+!/packages/**/*
 *.user
 *.suo
 *.userosscache
@@ -29,3 +33,14 @@ fatiaodll/
 
 _git_debug.txt
 
+# JS / Electron
+node_modules/
+apps/desktop/out/
+apps/desktop/dist/
+out/
+dist/
+pnpm-lock.yaml
+
+
+# Windows NUL device artifact
+nul

@@ -1,0 +1,10 @@
+{
+  "name": "fatiao-monorepo",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev:desktop": "pnpm --filter fatiao-desktop dev",
+    "build:desktop": "pnpm --filter fatiao-desktop build",
+    "typecheck:desktop": "pnpm --filter fatiao-desktop typecheck"
+  }
+}

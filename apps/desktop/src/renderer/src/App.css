@@ -1,0 +1,144 @@
+/* ── Reset & full-height ── */
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* ── Root layout: toolbar top, then main+log fill ── */
+.app-layout {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Toolbar ── */
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 40px;
+  line-height: 40px;
+  padding: 0 12px;
+  background: #fafafa;
+  border-bottom: 1px solid #d9d9d9;
+}
+.toolbar .ant-space {
+  gap: 4px !important;
+}
+.toolbar .ant-btn {
+  padding: 2px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+/* ── Main area (flow | command side-by-side) ── */
+.main-area {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+}
+
+/* ── Bottom area (log | status) ── */
+.bottom-area {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid #d9d9d9;
+}
+
+/* ── Panels ── */
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.panel-header {
+  padding: 4px 12px;
+  background: #f5f5f5;
+  border-bottom: 1px solid #e8e8e8;
+}
+.panel-title {
+  margin: 0 !important;
+  font-size: 14px !important;
+  color: #434343;
+}
+.panel-title .anticon {
+  margin-right: 4px;
+}
+.panel-flow {
+  border-right: 1px solid #d9d9d9;
+  background: #fff;
+}
+.panel-command {
+  background: #fff;
+}
+.panel-log {
+  height: 120px;
+  background: #1e1e1e;
+}
+.panel-log .panel-header {
+  background: #2d2d2d;
+  border-bottom-color: #444;
+}
+.panel-log .panel-title {
+  color: #ccc;
+}
+.log-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 13px;
+}
+
+/* ── List items ── */
+.flow-item {
+  padding: 3px 12px !important;
+  font-size: 13px;
+  cursor: default;
+  border-bottom: 1px solid #f0f0f0;
+}
+.command-item {
+  padding: 3px 12px !important;
+  font-size: 13px;
+  cursor: default;
+  border-bottom: 1px solid #f0f0f0;
+}
+.command-item code {
+  font-size: 12px;
+  background: #f5f5f5;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+
+/* ── Status bar ── */
+.status-bar {
+  height: 28px;
+  line-height: 28px;
+  padding: 0 12px;
+  background: #f0f0f0;
+  border-top: 1px solid #d9d9d9;
+}
+.status-text {
+  font-size: 12px;
+}
+
+/* ── Ant Design overrides for dense UI ── */
+.ant-layout {
+  background: #fff;
+}
+.ant-layout-header {
+  background: #fafafa;
+}
+.ant-layout-footer {
+  background: #f0f0f0;
+}
+.ant-list-sm .ant-list-item {
+  padding: 2px 12px;
+}
+.ant-tag {
+  margin-right: 0;
+}

@@ -1,0 +1,32 @@
+{
+  "name": "fatiao-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "node ../../node_modules/electron-vite/bin/electron-vite.js dev",
+    "build": "node ../../node_modules/electron-vite/bin/electron-vite.js build",
+    "preview": "node ../../node_modules/electron-vite/bin/electron-vite.js preview",
+    "typecheck:node": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json",
+    "typecheck:web": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json"
+  },
+  "dependencies": {
+    "@electron-toolkit/preload": "^3.0.1",
+    "@electron-toolkit/utils": "^4.0.0",
+    "@ant-design/icons": "^5.6.1",
+    "@fatiao/shared": "workspace:*",
+    "antd": "^5.23.4",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.3.1",
+    "electron-vite": "^2.3.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.6.3"
+  }
+}
