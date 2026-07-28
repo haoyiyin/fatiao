@@ -33,9 +33,10 @@ fatiaodll/
 
 _git_debug.txt
 
-# JS / Electron
+# JS / Electron (C# trees removed; electron-builder output = dist-electron)
 node_modules/
 apps/desktop/out/
+apps/desktop/dist-electron/
 apps/desktop/dist/
 out/
 dist/

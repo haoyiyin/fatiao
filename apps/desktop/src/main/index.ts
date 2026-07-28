@@ -1,7 +1,6 @@
 import { app, BrowserWindow, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { SidecarClient } from './sidecarClient'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
 import { setDataRoot, ensureRuntimeDirs } from './script/fsStore'
@@ -20,7 +19,6 @@ if (!gotLock) {
 }
 
 let mainWindow: BrowserWindow | null = null
-let sidecar: SidecarClient | null = null
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
@@ -74,18 +72,13 @@ if (gotLock) {
       optimizer.watchWindowShortcuts(window)
     })
 
-    // Start sidecar only when FATIAO_AUTOMATION=sidecar (migration flag)
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
     AutomationBackend.setDataRoot(dataRoot)
     setDataRoot(dataRoot)
     ensureRuntimeDirs()
-    if (process.env['FATIAO_AUTOMATION'] === 'sidecar') {
-      sidecar = new SidecarClient(dataRoot)
-      sidecar.start()
-    }
 
     // Register IPC handlers
-    registerAutomationIpc(AutomationBackend, sidecar ?? undefined)
+    registerAutomationIpc(AutomationBackend)
     registerScriptIpc()
     registerDslIpc(AutomationBackend, () => mainWindow)
     registerCoreTools()
@@ -99,10 +92,6 @@ if (gotLock) {
     })
   })
 }
-
-app.on('before-quit', () => {
-  sidecar?.destroy()
-})
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

@@ -2,8 +2,7 @@
 
 interface Window {
   api: {
-    sidecarPing: () => Promise<unknown>
-    automationPing: () => Promise<unknown>
+automationPing: () => Promise<unknown>
     // Mouse
     automationMoveTo: (x: number, y: number) => Promise<unknown>
     automationMoveR: (rx: number, ry: number) => Promise<unknown>

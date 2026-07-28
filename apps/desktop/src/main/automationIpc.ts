@@ -1,11 +1,6 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
 
-// Re-exported so SidecarClient can be injected — keeps index.ts thin
-export type SidecarHandle = {
-  request(method: string, params?: Record<string, unknown>): Promise<unknown>
-}
-
 export type AutomationBackend = {
   moveTo(x: number, y: number): number
   moveR(rx: number, ry: number): number
@@ -103,318 +98,252 @@ function formatZodError(err: z.ZodError): string {
     .join('; ')
 }
 
-function isRpcError(err: unknown): err is Record<string, unknown> {
-  return typeof err === 'object' && err !== null && 'message' in err
-}
-
 function mapError(err: unknown): { message: string; fatiaoCode?: string; zod?: boolean } {
   if (err instanceof z.ZodError) {
     return { message: formatZodError(err), zod: true }
-  }
-  if (isRpcError(err)) {
-    const data = err['data']
-    let fatiaoCode: string | undefined
-    if (typeof data === 'object' && data !== null && 'fatiaoCode' in (data as object)) {
-      const c = (data as { fatiaoCode?: unknown }).fatiaoCode
-      if (typeof c === 'string') fatiaoCode = c
-    } else if (typeof err['fatiaoCode'] === 'string') {
-      fatiaoCode = err['fatiaoCode'] as string
-    }
-    return {
-      message: typeof err['message'] === 'string' ? err['message'] : String(err),
-      fatiaoCode
-    }
   }
   const message = err instanceof Error ? err.message : String(err)
   return { message }
 }
 
-// Safe handler: Zod parse + sidecar call, errors returned as structured result
-function handler<T>(
-  schema: z.ZodSchema<T> | null,
-  method: string,
-  sidecar: SidecarHandle | undefined
-): (params: unknown) => Promise<Result<unknown>> {
-  return async (params: unknown) => {
-    if (!sidecar) {
-      return failure({ message: `Sidecar not available for ${method}`, fatiaoCode: 'E_NO_SIDECAR' })
-    }
-    try {
-      const parsed = schema ? schema.parse(params) : undefined
-      const value = await sidecar.request(method, parsed as Record<string, unknown> | undefined)
-      return success(value)
-    } catch (err) {
-      return failure(mapError(err))
-    }
-  }
-}
-
-// ── In-process call helper ──
-function inProc<T>(fn: () => T): Result<T> {
-  try {
-    return success(fn())
-  } catch (err) {
-    return failure(mapError(err))
-  }
-}
-
 // ── Register handlers ──
-export function registerAutomationIpc(
-  backend: AutomationBackend,
-  sidecar?: SidecarHandle
-): void {
-  const useInProcess = !sidecar
-
-  ipcMain.handle('automation:ping', async () => {
-    if (useInProcess) return success({ pong: true })
-    return handler(null, 'sys.ping', sidecar!)(undefined)
-  })
+export function registerAutomationIpc(backend: AutomationBackend): void {
+  // Dashboard connectivity probe (preload automationPing / App.tsx)
+  ipcMain.handle('automation:ping', async () => success({ pong: true as const }))
 
   // ── Mouse ──
 
   ipcMain.handle('automation:moveTo', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { x, y } = MoveToSchema.parse(params)
-        return success(backend!.moveTo(x, y))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { x, y } = MoveToSchema.parse(params)
+      return success(backend.moveTo(x, y))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(MoveToSchema, 'automation.moveTo', sidecar)(params)
   })
 
   ipcMain.handle('automation:moveR', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { rx, ry } = MoveRSchema.parse(params)
-        return success(backend!.moveR(rx, ry))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { rx, ry } = MoveRSchema.parse(params)
+      return success(backend.moveR(rx, ry))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(MoveRSchema, 'automation.moveR', sidecar)(params)
   })
 
   ipcMain.handle('automation:leftClick', async () => {
-    if (useInProcess) return inProc(() => backend!.leftClick())
-    return handler(null, 'automation.leftClick', sidecar)(undefined)
+    try {
+      return success(backend.leftClick())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:leftDown', async () => {
-    if (useInProcess) return inProc(() => backend!.leftDown())
-    return handler(null, 'automation.leftDown', sidecar)(undefined)
+    try {
+      return success(backend.leftDown())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:leftUp', async () => {
-    if (useInProcess) return inProc(() => backend!.leftUp())
-    return handler(null, 'automation.leftUp', sidecar)(undefined)
+    try {
+      return success(backend.leftUp())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:rightClick', async () => {
-    if (useInProcess) return inProc(() => backend!.rightClick())
-    return handler(null, 'automation.rightClick', sidecar)(undefined)
+    try {
+      return success(backend.rightClick())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:rightDown', async () => {
-    if (useInProcess) return inProc(() => backend!.rightDown())
-    return handler(null, 'automation.rightDown', sidecar)(undefined)
+    try {
+      return success(backend.rightDown())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:rightUp', async () => {
-    if (useInProcess) return inProc(() => backend!.rightUp())
-    return handler(null, 'automation.rightUp', sidecar)(undefined)
+    try {
+      return success(backend.rightUp())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:middleClick', async () => {
-    if (useInProcess) return inProc(() => backend!.middleClick())
-    return handler(null, 'automation.middleClick', sidecar)(undefined)
+    try {
+      return success(backend.middleClick())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:wheelUp', async () => {
-    if (useInProcess) return inProc(() => backend!.wheelUp())
-    return handler(null, 'automation.wheelUp', sidecar)(undefined)
+    try {
+      return success(backend.wheelUp())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:wheelDown', async () => {
-    if (useInProcess) return inProc(() => backend!.wheelDown())
-    return handler(null, 'automation.wheelDown', sidecar)(undefined)
+    try {
+      return success(backend.wheelDown())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   // ── Keyboard ──
 
   ipcMain.handle('automation:keyPress', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { vk } = KeySchema.parse(params)
-        return success(backend!.keyPress(vk))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { vk } = KeySchema.parse(params)
+      return success(backend.keyPress(vk))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(KeySchema, 'automation.keyPress', sidecar)(params)
   })
 
   ipcMain.handle('automation:keyDown', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { vk } = KeySchema.parse(params)
-        return success(backend!.keyDown(vk))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { vk } = KeySchema.parse(params)
+      return success(backend.keyDown(vk))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(KeySchema, 'automation.keyDown', sidecar)(params)
   })
 
   ipcMain.handle('automation:keyUp', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { vk } = KeySchema.parse(params)
-        return success(backend!.keyUp(vk))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { vk } = KeySchema.parse(params)
+      return success(backend.keyUp(vk))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(KeySchema, 'automation.keyUp', sidecar)(params)
   })
 
   // ── Bind ──
 
   ipcMain.handle('automation:bindWindow', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = BindWindowSchema.parse(params)
-        if (isDxBind(p)) {
-          return failure({ message: 'Bind DX mode not supported', fatiaoCode: 'E_BIND_DX' })
-        }
-        return success(backend!.bindWindow(p.hwnd, p.display, p.mouse, p.keypad, p.mode))
-      } catch (err) {
-        return failure(mapError(err))
+    try {
+      const p = BindWindowSchema.parse(params)
+      if (isDxBind(p)) {
+        return failure({ message: 'Bind DX mode not supported', fatiaoCode: 'E_BIND_DX' })
       }
+      return success(backend.bindWindow(p.hwnd, p.display, p.mouse, p.keypad, p.mode))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(BindWindowSchema, 'automation.bindWindow', sidecar)(params)
   })
 
   ipcMain.handle('automation:unBindWindow', async () => {
-    if (useInProcess) return inProc(() => backend!.unBindWindow())
-    return handler(null, 'automation.unBindWindow', sidecar)(undefined)
+    try {
+      return success(backend.unBindWindow())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   ipcMain.handle('automation:isBind', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { hwnd } = IsBindSchema.parse(params)
-        return success(backend!.isBind(hwnd))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { hwnd } = IsBindSchema.parse(params)
+      return success(backend.isBind(hwnd))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(IsBindSchema, 'automation.isBind', sidecar)(params)
   })
 
   // ── Window queries ──
 
   ipcMain.handle('automation:findWindow', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { class_name, title } = FindWindowSchema.parse(params)
-        return success(backend!.findWindow(class_name, title))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { class_name, title } = FindWindowSchema.parse(params)
+      return success(backend.findWindow(class_name, title))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(FindWindowSchema, 'automation.findWindow', sidecar)(params)
   })
 
   ipcMain.handle('automation:getWindowTitle', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { hwnd } = HwndSchema.parse(params)
-        return success(backend!.getWindowTitle(hwnd))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { hwnd } = HwndSchema.parse(params)
+      return success(backend.getWindowTitle(hwnd))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(HwndSchema, 'automation.getWindowTitle', sidecar)(params)
   })
 
   ipcMain.handle('automation:getClientRect', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const { hwnd } = HwndSchema.parse(params)
-        return success(backend!.getClientRect(hwnd))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const { hwnd } = HwndSchema.parse(params)
+      return success(backend.getClientRect(hwnd))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(HwndSchema, 'automation.getClientRect', sidecar)(params)
   })
 
   ipcMain.handle('automation:getMousePointWindow', async () => {
-    if (useInProcess) return inProc(() => backend!.getMousePointWindow())
-    return handler(null, 'automation.getMousePointWindow', sidecar)(undefined)
+    try {
+      return success(backend.getMousePointWindow())
+    } catch (err) {
+      return failure(mapError(err))
+    }
   })
 
   // ── Capture / Image ──
 
   ipcMain.handle('automation:capture', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = CaptureSchema.parse(params)
-        return success(backend!.capture(p.x1, p.y1, p.x2, p.y2, p.file))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const p = CaptureSchema.parse(params)
+      return success(backend.capture(p.x1, p.y1, p.x2, p.y2, p.file))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(CaptureSchema, 'automation.capture', sidecar)(params)
   })
 
   ipcMain.handle('automation:getColor', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = GetColorSchema.parse(params)
-        return success(backend!.getColor(p.x, p.y))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const p = GetColorSchema.parse(params)
+      return success(backend.getColor(p.x, p.y))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(GetColorSchema, 'automation.getColor', sidecar)(params)
   })
 
   ipcMain.handle('automation:findPic', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = FindPicSchema.parse(params)
-        return success(backend!.findPicOp(p.x1, p.y1, p.x2, p.y2, p.pic_name, p.delta_color, p.sim))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const p = FindPicSchema.parse(params)
+      return success(backend.findPicOp(p.x1, p.y1, p.x2, p.y2, p.pic_name, p.delta_color, p.sim))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(FindPicSchema, 'automation.findPic', sidecar)(params)
   })
 
   ipcMain.handle('automation:findColor', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = FindColorSchema.parse(params)
-        return success(backend!.findColorOp(p.x1, p.y1, p.x2, p.y2, p.color, p.sim))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const p = FindColorSchema.parse(params)
+      return success(backend.findColorOp(p.x1, p.y1, p.x2, p.y2, p.color, p.sim))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(FindColorSchema, 'automation.findColor', sidecar)(params)
   })
 
   ipcMain.handle('automation:cmpColor', async (_e, params: unknown) => {
-    if (useInProcess) {
-      try {
-        const p = CmpColorSchema.parse(params)
-        return success(backend!.cmpColorOp(p.x, p.y, p.color, p.sim))
-      } catch (err) {
-        return failure(mapError(err))
-      }
+    try {
+      const p = CmpColorSchema.parse(params)
+      return success(backend.cmpColorOp(p.x, p.y, p.color, p.sim))
+    } catch (err) {
+      return failure(mapError(err))
     }
-    return handler(CmpColorSchema, 'automation.cmpColor', sidecar)(params)
   })
 }

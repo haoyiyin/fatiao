@@ -9,7 +9,9 @@
     "preview": "node ../../node_modules/electron-vite/bin/electron-vite.js preview",
     "typecheck:node": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
-    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
+    "package": "node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win nsis",
+    "package:dir": "node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win dir"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.1",

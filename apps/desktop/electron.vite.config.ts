@@ -7,7 +7,7 @@ const outDir = resolve('out')
 
 export default defineConfig({
   main: {
-    // default entry: src/main/index.ts (auto); sidecarClient imported from index
+    // default entry: src/main/index.ts (auto)
     plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
     build: {
       outDir: resolve(outDir, 'main'),

@@ -2,8 +2,6 @@ import { contextBridge, ipcRenderer } from 'electron'
 
 // Expose only typed allowlist — no unrestricted ipcRenderer.invoke surface.
 const api = {
-  sidecarPing: (): Promise<unknown> => ipcRenderer.invoke('sidecar:ping'),
-
   // ── Automation ──
   automationPing: (): Promise<unknown> => ipcRenderer.invoke('automation:ping'),
 
