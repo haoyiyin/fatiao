@@ -5,6 +5,8 @@ export type MessageKey =
   | 'nav.emptyTasks'
   | 'nav.automation'
   | 'nav.settings'
+  | 'nav.sider.collapse'
+  | 'nav.sider.expand'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -57,6 +59,8 @@ const zh: Record<MessageKey, string> = {
   'nav.emptyTasks': '暂无任务',
   'nav.automation': '自动化',
   'nav.settings': '设置',
+  'nav.sider.collapse': '收起侧栏',
+  'nav.sider.expand': '展开侧栏',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '描述你想完成的任务…',
   'composer.needTask': '请先新建或选择任务',
@@ -108,6 +112,8 @@ const en: Record<MessageKey, string> = {
   'nav.emptyTasks': 'No tasks',
   'nav.automation': 'Automation',
   'nav.settings': 'Settings',
+  'nav.sider.collapse': 'Collapse sidebar',
+  'nav.sider.expand': 'Expand sidebar',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe your task…',
   'composer.needTask': 'Create or select a task first',

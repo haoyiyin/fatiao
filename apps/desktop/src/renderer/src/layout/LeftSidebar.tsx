@@ -5,14 +5,15 @@ import {
   MessageOutlined,
   DeleteOutlined,
   ThunderboltOutlined,
-  SettingOutlined
+  SettingOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import SettingsDrawer from './SettingsDrawer'
-import logoBlack from '../assets/black.png'
-import logoWhite from '../assets/white.png'
+import logo from '../assets/logo.png'
 
 const { Text } = Typography
 
@@ -20,9 +21,10 @@ interface LeftSidebarProps {
   collapsed: boolean
   mainView: 'chat' | 'automation'
   onMainViewChange: (v: 'chat' | 'automation') => void
+  onToggleCollapse: () => void
 }
 
-export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: LeftSidebarProps): JSX.Element {
+export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse }: LeftSidebarProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -39,8 +41,17 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
     return (
       <>
         <div className="ft-sidebar-collapsed">
+          <Button
+            size="small"
+            type="text"
+            icon={<MenuUnfoldOutlined />}
+            onClick={onToggleCollapse}
+            title={t(locale, 'nav.sider.expand')}
+            aria-label={t(locale, 'nav.sider.expand')}
+            className="ft-sider-collapse-btn"
+          />
           <img
-            src={settings.theme === 'dark' ? logoBlack : logoWhite}
+            src={logo}
             alt=""
             className="ft-sidebar-logo ft-sidebar-logo-collapsed"
           />
@@ -82,9 +93,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
       <div className="ft-sidebar">
         <div className="ft-sidebar-brand">
           <img
-            src={settings.theme === 'dark' ? logoBlack : logoWhite}
+            src={logo}
             alt="发条"
             className="ft-sidebar-logo"
+          />
+          <Button
+            size="small"
+            type="text"
+            icon={<MenuFoldOutlined />}
+            onClick={onToggleCollapse}
+            title={t(locale, 'nav.sider.collapse')}
+            aria-label={t(locale, 'nav.sider.collapse')}
+            className="ft-sider-collapse-btn"
           />
         </div>
         <div className="ft-sidebar-nav">

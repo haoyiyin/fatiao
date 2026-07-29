@@ -8,6 +8,16 @@ import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import './automation/native/input' // fires INPUT size assert at startup
 
+// macOS 26 + Electron 33: Chromium Fontations compositor SEGV → blank window.
+// CLI wrapper (scripts/electron-with-font-fix.mjs) prepends --disable-features (before entry).
+// appendSwitch here covers packaged / non-wrapper launches. Windows product path: no-op.
+if (process.platform === 'darwin') {
+  app.commandLine.appendSwitch(
+    'disable-features',
+    'FontationsFontBackend,FontationsForSelectedFormats'
+  )
+}
+
 // Single-instance lock: quit second instance, enter no-op mode
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {

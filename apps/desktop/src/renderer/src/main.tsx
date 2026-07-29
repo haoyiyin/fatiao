@@ -59,16 +59,12 @@ function ThemedApp() {
       ? {
           bodyBg: '#0d0d0d',
           siderBg: '#141414',
-          headerBg: '#141414',
-          triggerBg: '#1a1a1a',
-          triggerColor: 'rgba(255,255,255,0.65)'
+          headerBg: '#141414'
         }
       : {
           bodyBg: '#f4f5f7',
           siderBg: '#ffffff',
-          headerBg: '#ffffff',
-          triggerBg: '#f5f5f5',
-          triggerColor: 'rgba(0,0,0,0.55)'
+          headerBg: '#ffffff'
         },
     Input: settings.theme === 'dark'
       ? {

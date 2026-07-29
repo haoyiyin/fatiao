@@ -296,6 +296,14 @@ body,
 }
 .ft-sidebar-brand {
   padding: 16px 16px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ft-sider-collapse-btn {
+  flex-shrink: 0;
+  color: var(--ft-text-secondary);
 }
 .ft-sidebar-logo {
   height: 28px;
@@ -482,11 +490,13 @@ body,
   color: var(--ft-accent);
 }
 .ft-bubble {
+  width: fit-content;
   max-width: 76%;
   padding: 10px 14px;
   border-radius: var(--ft-radius-md);
   margin-bottom: 10px;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: keep-all;
   line-height: 1.55;
   box-shadow: var(--ft-shadow-bubble);
   white-space: pre-wrap;

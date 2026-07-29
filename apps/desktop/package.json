@@ -4,7 +4,7 @@
   "private": true,
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "node ../../node_modules/electron-vite/bin/electron-vite.js dev",
+    "dev": "ELECTRON_EXEC_PATH=\"$PWD/scripts/electron-with-font-fix.mjs\" node ../../node_modules/electron-vite/bin/electron-vite.js dev",
     "build": "node ../../node_modules/electron-vite/bin/electron-vite.js build",
     "preview": "node ../../node_modules/electron-vite/bin/electron-vite.js preview",
     "typecheck:node": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json",

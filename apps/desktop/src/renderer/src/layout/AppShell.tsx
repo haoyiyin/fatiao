@@ -136,11 +136,13 @@ export default function AppShell(): JSX.Element {
         collapsedWidth={52}
         theme={settings.theme}
         className="ft-sider"
+        trigger={null}
       >
         <LeftSidebar
           collapsed={layout.siderCollapsed}
           mainView={mainView}
           onMainViewChange={setMainView}
+          onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
         />
       </Sider>
       <Layout className="ft-main">
