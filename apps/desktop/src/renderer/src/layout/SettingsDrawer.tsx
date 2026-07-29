@@ -1,4 +1,5 @@
 import { Drawer, Radio, Segmented } from 'antd'
+import { BgColorsOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
@@ -22,8 +23,8 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
       destroyOnClose
     >
       <div style={{ marginBottom: 24 }}>
-        <div style={{ marginBottom: 8, fontWeight: 500 }}>
-          {t(locale, 'settings.theme')}
+        <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.theme')}>
+          <BgColorsOutlined aria-label={t(locale, 'settings.theme')} />
         </div>
         <Segmented
           value={settings.theme}
@@ -37,8 +38,8 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
       </div>
 
       <div style={{ marginBottom: 24 }}>
-        <div style={{ marginBottom: 8, fontWeight: 500 }}>
-          {t(locale, 'settings.language')}
+        <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.language')}>
+          <GlobalOutlined aria-label={t(locale, 'settings.language')} />
         </div>
         <Radio.Group
           value={settings.locale}

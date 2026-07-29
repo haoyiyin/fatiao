@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button } from 'antd'
+import { SendOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 
@@ -82,9 +83,14 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
             disabled={disabled}
             variant="borderless"
           />
-          <Button type="primary" disabled={!trimmed || disabled || submitting} onClick={send}>
-            {t(locale, 'composer.send')}
-          </Button>
+          <Button
+            type="primary"
+            icon={<SendOutlined />}
+            disabled={!trimmed || disabled || submitting}
+            onClick={send}
+            title={t(locale, 'composer.send')}
+            aria-label={t(locale, 'composer.send')}
+          />
         </div>
       </div>
     </div>

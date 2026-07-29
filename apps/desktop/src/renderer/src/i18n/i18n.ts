@@ -2,7 +2,6 @@ export type AppLocale = 'zh' | 'en'
 
 export type MessageKey =
   | 'nav.newTask'
-  | 'nav.history'
   | 'nav.emptyTasks'
   | 'nav.automation'
   | 'nav.settings'
@@ -42,7 +41,10 @@ export type MessageKey =
   | 'automation.lastRun'
   | 'automation.never'
   | 'automation.maxReached'
-  | 'status.ready'
+  | 'chat.running'
+  | 'chat.stop'
+  | 'chat.name.assistant'
+  | 'chat.name.user'
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
@@ -52,7 +54,6 @@ export const DEFAULT_LOCALE: AppLocale = 'zh'
 
 const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
-  'nav.history': '历史任务',
   'nav.emptyTasks': '暂无任务',
   'nav.automation': '自动化',
   'nav.settings': '设置',
@@ -92,7 +93,10 @@ const zh: Record<MessageKey, string> = {
   'automation.lastRun': '上次运行',
   'automation.never': '从未',
   'automation.maxReached': '已达上限（50个），请先删除旧的自动化',
-  'status.ready': '发条 · {n} 工具 · agent 就绪',
+  'chat.running': '运行中',
+  'chat.stop': '停止',
+  'chat.name.assistant': '发条',
+  'chat.name.user': '你',
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -101,7 +105,6 @@ const zh: Record<MessageKey, string> = {
 
 const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
-  'nav.history': 'History',
   'nav.emptyTasks': 'No tasks',
   'nav.automation': 'Automation',
   'nav.settings': 'Settings',
@@ -141,7 +144,10 @@ const en: Record<MessageKey, string> = {
   'automation.lastRun': 'Last Run',
   'automation.never': 'Never',
   'automation.maxReached': 'Maximum reached (50). Please delete old automations first.',
-  'status.ready': 'Fatio · {n} tools · agent ready',
+  'chat.running': 'Running',
+  'chat.stop': 'Stop',
+  'chat.name.assistant': 'Fatiao',
+  'chat.name.user': 'You',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',

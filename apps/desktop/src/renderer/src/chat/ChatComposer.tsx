@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button } from 'antd'
+import { SendOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -62,9 +63,14 @@ export default function ChatComposer({ onSend, disabled: running }: ChatComposer
           disabled={running}
           variant="borderless"
         />
-        <Button type="primary" disabled={sendDisabled} onClick={send}>
-          {t(locale, 'composer.send')}
-        </Button>
+        <Button
+          type="primary"
+          icon={<SendOutlined />}
+          disabled={sendDisabled}
+          onClick={send}
+          title={t(locale, 'composer.send')}
+          aria-label={t(locale, 'composer.send')}
+        />
       </div>
     </div>
   )

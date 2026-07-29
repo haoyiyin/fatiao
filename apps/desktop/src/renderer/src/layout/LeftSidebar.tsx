@@ -11,8 +11,10 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import SettingsDrawer from './SettingsDrawer'
+import logoBlack from '../assets/black.png'
+import logoWhite from '../assets/white.png'
 
-const { Text, Title } = Typography
+const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
@@ -37,12 +39,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
     return (
       <>
         <div className="ft-sidebar-collapsed">
-          <MessageOutlined className="ft-collapsed-brand" />
+          <img
+            src={settings.theme === 'dark' ? logoBlack : logoWhite}
+            alt=""
+            className="ft-sidebar-logo ft-sidebar-logo-collapsed"
+          />
           <div style={{ marginTop: 8 }}>
             <Button
               type="text"
               icon={<PlusOutlined />}
               onClick={handleNewTask}
+              title={t(locale, 'nav.newTask')}
+              aria-label={t(locale, 'nav.newTask')}
             />
           </div>
           <div style={{ marginTop: 4 }}>
@@ -51,6 +59,8 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
               icon={<ThunderboltOutlined />}
               onClick={() => onMainViewChange('automation')}
               style={mainView === 'automation' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.automation')}
+              aria-label={t(locale, 'nav.automation')}
             />
           </div>
         </div>
@@ -60,6 +70,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
           onClick={() => setSettingsOpen(true)}
           style={{ display: 'block', margin: '0 auto' }}
           title={t(locale, 'nav.settings')}
+          aria-label={t(locale, 'nav.settings')}
         />
         <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       </>
@@ -70,22 +81,20 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
     <>
       <div className="ft-sidebar">
         <div className="ft-sidebar-brand">
-          <Title level={4} className="ft-sidebar-brand-title">
-            发条
-          </Title>
+          <img
+            src={settings.theme === 'dark' ? logoBlack : logoWhite}
+            alt="发条"
+            className="ft-sidebar-logo"
+          />
         </div>
-        <div className="ft-sidebar-new">
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            block
+        <div className="ft-sidebar-nav">
+          <div
+            className={`ft-nav-item${mainView === 'chat' && !store.activeSessionId ? ' active' : ''}`}
             onClick={handleNewTask}
           >
-            {t(locale, 'nav.newTask')}
-          </Button>
-        </div>
-        <div className="ft-sidebar-section">{t(locale, 'nav.automation')}</div>
-        <div className="ft-sidebar-nav">
+            <PlusOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.newTask')}</Text>
+          </div>
           <div
             className={`ft-nav-item${mainView === 'automation' ? ' active' : ''}`}
             onClick={() => onMainViewChange('automation')}
@@ -94,7 +103,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange }: L
             <Text>{t(locale, 'nav.automation')}</Text>
           </div>
         </div>
-        <div className="ft-sidebar-section">{t(locale, 'nav.history')}</div>
         <div className="ft-sidebar-list">
           {sessions.length === 0 ? (
             <div

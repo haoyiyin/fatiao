@@ -91,19 +91,6 @@ body,
   height: 100%;
   background: var(--ft-bg-canvas);
 }
-.ft-status {
-  height: 26px;
-  line-height: 26px;
-  padding: 0 14px;
-  background: var(--ft-bg-elevated);
-  border-top: var(--ft-border);
-  flex-shrink: 0;
-}
-.ft-status-text {
-  font-size: 11px;
-  color: var(--ft-text-secondary) !important;
-}
-
 .chat-placeholder,
 .output-placeholder {
   display: flex;
@@ -310,36 +297,17 @@ body,
 .ft-sidebar-brand {
   padding: 16px 16px 8px;
 }
-.ft-sidebar-brand-title {
-  margin: 0 !important;
-  color: var(--ft-text-title) !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.02em;
+.ft-sidebar-logo {
+  height: 28px;
+  width: auto;
+  max-width: 140px;
+  object-fit: contain;
+  display: block;
 }
-.ft-sidebar-brand-title::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--ft-accent);
-  margin-right: 8px;
-  vertical-align: middle;
-  box-shadow: 0 0 10px rgba(94, 234, 180, 0.55);
-}
-.ft-sidebar-new {
-  padding: 0 16px 12px;
-}
-.ft-sidebar-new .ant-btn-primary {
-  border-radius: var(--ft-radius-pill);
-  font-weight: 500;
-  height: 36px;
-  box-shadow: none;
-}
-.ft-sidebar-section {
-  padding: 8px 16px 0;
-  font-size: 12px;
-  color: var(--ft-text-secondary);
+.ft-sidebar-logo-collapsed {
+  height: 22px;
+  max-width: 36px;
+  margin: 8px auto 0;
 }
 .ft-sidebar-nav {
   padding: 4px 8px 0;
@@ -418,7 +386,7 @@ body,
 }
 .ft-sidebar-footer {
   padding: 8px 16px 14px;
-  border-top: var(--ft-border);
+  border-top: none;
 }
 .ft-sidebar-footer .ant-btn {
   border-radius: var(--ft-radius-md);
@@ -440,10 +408,6 @@ body,
   padding: 14px 0;
   text-align: center;
 }
-.ft-sidebar-collapsed .ft-collapsed-brand {
-  font-size: 20px;
-  color: var(--ft-accent);
-}
 
 /* ── Step 4 — ChatPanel + MessageList + MessageBubble ── */
 .ft-chat {
@@ -458,8 +422,9 @@ body,
   justify-content: space-between;
   padding: 6px 16px;
   min-height: 36px;
-  border-bottom: var(--ft-border);
+  border-bottom: none;
   background: transparent;
+  flex-shrink: 0;
 }
 .ft-chat-messages {
   flex: 1;
@@ -558,6 +523,35 @@ body,
   border: 1px solid rgba(255,255,255,0.08);
   border-radius: var(--ft-radius-sm);
   box-shadow: none;
+}
+
+/* ── Step 5 — Bubble wrap + name label ── */
+.ft-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+  margin-bottom: 10px;
+}
+.ft-bubble-wrap-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+.ft-bubble-wrap-assistant {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+.ft-bubble-wrap .ft-bubble {
+  margin-bottom: 0;
+}
+.ft-bubble-name {
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--ft-text-secondary, rgba(255, 255, 255, 0.45));
+  padding: 0 4px;
+}
+[data-theme="light"] .ft-bubble-name {
+  color: rgba(0, 0, 0, 0.45);
 }
 
 /* ── Step 6 — NewTaskPage ── */
@@ -675,14 +669,9 @@ body,
   justify-content: space-between;
   align-items: center;
   padding: 8px 14px;
-  border-bottom: var(--ft-border);
+  border-bottom: none;
   flex-shrink: 0;
   background: transparent;
-}
-.ft-output-title {
-  color: var(--ft-text-title) !important;
-  font-weight: 600 !important;
-  font-size: 13px !important;
 }
 .ft-output-body {
   flex: 1;

@@ -1,5 +1,5 @@
 import { Button, Collapse, Empty, Tag, Typography } from 'antd'
-import { ExpandOutlined, CompressOutlined, CaretRightOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, CaretRightOutlined, MenuFoldOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -28,16 +28,19 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           <Button
             type="text"
             size="small"
-            onClick={onCollapse}>
-            {t(locale, 'output.collapse')}
-          </Button>
+            icon={<MenuFoldOutlined />}
+            onClick={onCollapse}
+            title={t(locale, 'output.collapse')}
+            aria-label={t(locale, 'output.collapse')}
+          />
           <Button
             type="text"
             size="small"
             icon={expanded ? <CompressOutlined /> : <ExpandOutlined />}
-            onClick={onToggleExpand}>
-            {expanded ? t(locale, 'output.restore') : t(locale, 'output.expand')}
-          </Button>
+            onClick={onToggleExpand}
+            title={expanded ? t(locale, 'output.restore') : t(locale, 'output.expand')}
+            aria-label={expanded ? t(locale, 'output.restore') : t(locale, 'output.expand')}
+          />
         </div>
       </div>
       <div className="ft-output-body">

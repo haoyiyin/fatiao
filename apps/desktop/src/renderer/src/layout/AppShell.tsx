@@ -1,5 +1,5 @@
 import { useRef, useState, useCallback, useEffect } from 'react'
-import { Layout, Splitter, Typography } from 'antd'
+import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import AutomationPanel from '../automation/AutomationPanel'
@@ -7,13 +7,10 @@ import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { useAgentBridge } from '../hooks/useAgentBridge'
-import { t } from '../i18n/i18n'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
 type MainView = 'chat' | 'automation'
-
-const { Text } = Typography
 
 const { Sider } = Layout
 
@@ -32,7 +29,6 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store } = useSession()
-  const { locale } = settings
   const [mainView, setMainView] = useState<MainView>('chat')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
@@ -75,19 +71,6 @@ export default function AppShell(): JSX.Element {
   const outputVisible = hasArtifacts && !userCollapsed
 
   const { onSend, onStop, running } = useAgentBridge()
-
-  const [toolsCount, setToolsCount] = useState<string>('…')
-
-  useEffect(() => {
-    let cancelled = false
-    window.api
-      .toolsList()
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) setToolsCount(String(list.length))
-      })
-      .catch(() => setToolsCount('?'))
-    return () => { cancelled = true }
-  }, [])
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -198,11 +181,6 @@ export default function AppShell(): JSX.Element {
             onShowResults={handleShowOutput}
           />
         )}
-        <div className="ft-status">
-          <Text className="ft-status-text">
-            {t(locale, 'status.ready', { n: toolsCount })}
-          </Text>
-        </div>
       </Layout>
     </Layout>
   )
