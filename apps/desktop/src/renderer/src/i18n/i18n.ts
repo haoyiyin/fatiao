@@ -54,6 +54,34 @@ export type MessageKey =
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
+  | 'settings.model'
+  | 'settings.model.current'
+  | 'settings.model.select'
+  | 'settings.model.refresh'
+  | 'settings.model.configured'
+  | 'settings.model.add'
+  | 'settings.model.search'
+  | 'settings.model.login'
+  | 'settings.model.logout'
+  | 'settings.model.authType'
+  | 'settings.model.apiKey'
+  | 'settings.model.oauth'
+  | 'settings.model.apiKeyHint'
+  | 'settings.model.source.environment'
+  | 'settings.model.source.stored'
+  | 'settings.model.source.legacy'
+  | 'settings.model.envLocked'
+  | 'settings.model.empty'
+  | 'settings.model.oauthOpened'
+  | 'settings.model.deviceCode'
+  | 'settings.model.openVerify'
+  | 'settings.model.loginBusy'
+  | 'settings.model.loginOk'
+  | 'settings.model.loginFail'
+  | 'settings.model.logoutOk'
+  | 'settings.model.logoutConfirm'
+  | 'settings.model.logoutDenyEnv'
+  | 'settings.model.noModels'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -111,6 +139,34 @@ const zh: Record<MessageKey, string> = {
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '将 AI 规划进程与键鼠自动化隔离（仅 Windows）。关闭则进程内运行，便于调试。',
   'settings.sandboxUnavailable': '当前系统不支持',
+  'settings.model': '模型',
+  'settings.model.current': '当前模型',
+  'settings.model.select': '选择模型',
+  'settings.model.refresh': '刷新',
+  'settings.model.configured': '已配置',
+  'settings.model.add': '添加提供商',
+  'settings.model.search': '搜索提供商…',
+  'settings.model.login': '登录',
+  'settings.model.logout': '退出',
+  'settings.model.authType': '登录方式',
+  'settings.model.apiKey': 'API 密钥',
+  'settings.model.oauth': 'OAuth',
+  'settings.model.apiKeyHint': '密钥只发到本机主进程，保存后不会回显',
+  'settings.model.source.environment': '环境变量（只读）',
+  'settings.model.source.stored': '已存储',
+  'settings.model.source.legacy': '旧配置文件',
+  'settings.model.envLocked': '当前使用环境变量中的密钥，无法在此退出',
+  'settings.model.empty': '尚未配置模型。登录后自然语言任务将使用 pi；否则为 mock。',
+  'settings.model.oauthOpened': '已在浏览器打开登录页，完成后点刷新',
+  'settings.model.deviceCode': '设备码：{code}',
+  'settings.model.openVerify': '打开验证页',
+  'settings.model.loginBusy': '登录进行中',
+  'settings.model.loginOk': '登录成功',
+  'settings.model.loginFail': '登录失败：{message}',
+  'settings.model.logoutOk': '已退出',
+  'settings.model.logoutConfirm': '确定退出该提供商登录？',
+  'settings.model.logoutDenyEnv': '环境来源不可退出',
+  'settings.model.noModels': '暂无可用模型',
 }
 
 const en: Record<MessageKey, string> = {
@@ -167,6 +223,34 @@ const en: Record<MessageKey, string> = {
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Isolate AI planning from mouse/keyboard automation (Windows only). Off = in-process for debugging.',
   'settings.sandboxUnavailable': 'Not available on this OS',
+  'settings.model': 'Model',
+  'settings.model.current': 'Current model',
+  'settings.model.select': 'Select model',
+  'settings.model.refresh': 'Refresh',
+  'settings.model.configured': 'Configured',
+  'settings.model.add': 'Add provider',
+  'settings.model.search': 'Search providers…',
+  'settings.model.login': 'Login',
+  'settings.model.logout': 'Logout',
+  'settings.model.authType': 'Auth method',
+  'settings.model.apiKey': 'API key',
+  'settings.model.oauth': 'OAuth',
+  'settings.model.apiKeyHint': 'Key is sent to the local main process only and is never shown again',
+  'settings.model.source.environment': 'Environment (read-only)',
+  'settings.model.source.stored': 'Stored',
+  'settings.model.source.legacy': 'Legacy file',
+  'settings.model.envLocked': 'Using an environment key; logout is unavailable here',
+  'settings.model.empty': 'No model configured. Natural language tasks will use pi when logged in; mock otherwise.',
+  'settings.model.oauthOpened': 'Browser opened for login. Click Refresh when done.',
+  'settings.model.deviceCode': 'Device code: {code}',
+  'settings.model.openVerify': 'Open verification page',
+  'settings.model.loginBusy': 'Login already in progress',
+  'settings.model.loginOk': 'Logged in',
+  'settings.model.loginFail': 'Login failed: {message}',
+  'settings.model.logoutOk': 'Logged out',
+  'settings.model.logoutConfirm': 'Log out of this provider?',
+  'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
+  'settings.model.noModels': 'No models available',
 }
 
 export function t(

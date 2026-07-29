@@ -76,6 +76,20 @@ AppData root (after first launch): `%AppData%\Fatiao`
 
 ---
 
+## 8. Model Auth (Settings)
+
+- [ ] **8.1** 设置 Drawer 可见「模型」区（外观/语言/沙箱/模型）
+- [ ] **8.2** 无凭据时模型区显示 empty 文案；agent 走 mock
+- [ ] **8.3** API key 登录 → status 显示 stored；响应/DevTools 中无 key 回显
+- [ ] **8.4** logout 清除 stored 凭据；可回 mock
+- [ ] **8.5** 选默认模型 → `%AppData%\Fatiao\settings.json` `llmProvider`/`llmModel` 持久化
+- [ ] **8.6** env `FATIAO_LLM_API_KEY`：模型区显示只读/不可 logout
+- [ ] **8.7** OAuth（optional Windows）：浏览器打开；完成后刷新见 configured
+- [ ] **8.8** `%AppData%\Fatiao\pi\auth.json` 存在且非空 after login（stored）
+- [ ] **8.9** 无 env 仅 stored：NL `agentRun` 走 pi（optional；需真 key）
+
+---
+
 ## Sign-Off
 
 | Check | Result (PASS / FAIL) | Operator | Date |
@@ -111,8 +125,17 @@ AppData root (after first launch): `%AppData%\Fatiao`
 | 7.8 杀主进程 worker 不残留 (job) | | | |
 | 7.9 restricted token 启动路径 | | | |
 | 7.10 网络残留知悉 (HTTPS LLM) | | | |
+| 8.1 设置「模型」区可见 | | | |
+| 8.2 无凭据 empty 文案 + mock | | | |
+| 8.3 API key login 无 key 回显 | | | |
+| 8.4 logout 清除 stored | | | |
+| 8.5 默认模型 settings.json 持久化 | | | |
+| 8.6 env key 只读/不可 logout | | | |
+| 8.7 OAuth 浏览器打开 + 刷新 | | | |
+| 8.8 pi/auth.json 存在非空 | | | |
+| 8.9 stored only → pi NL（optional） | | | |
 
-**LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL` or `%AppData%\Fatiao\llm.json`.
+**LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL`；stored 凭据 `%AppData%\Fatiao\pi\auth.json`（`ModelRuntime` SoR）；旧 `llm.json` 兼容；Settings UI「模型」区可管理。
 
 **Overall:** **WAIVED (risk-accept)** — see RISK-ACCEPT banner above
 

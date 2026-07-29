@@ -129,9 +129,6 @@ export async function runPiGoalSandboxed(
 
   const dr = resolveDataRoot(dataRoot)
   const llm = resolveLlmConfig({ dataRoot: dr })
-  if (!llm.apiKey) {
-    return { ok: false, message: `No API key. Set ${llm.apiKeyEnv}.` }
-  }
 
   let workerPath: string
   try {
@@ -144,7 +141,7 @@ export async function runPiGoalSandboxed(
 
   const childEnv = buildWorkerEnv({
     ELECTRON_RUN_AS_NODE: '1',
-    FATIAO_LLM_API_KEY: llm.apiKey,
+    ...(llm.apiKey ? { FATIAO_LLM_API_KEY: llm.apiKey } : {}),
     FATIAO_LLM_PROVIDER: llm.provider,
     FATIAO_LLM_MODEL: llm.model,
     FATIAO_DATA_ROOT: dr,

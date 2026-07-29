@@ -1,0 +1,235 @@
+import { existsSync, readFileSync, mkdirSync } from 'fs'
+import { join } from 'path'
+import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { CredentialInfo } from '@earendil-works/pi-ai'
+import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
+
+// ─── secret-free DTOs ─────────────────────────────────────────────────────────
+
+export type ProviderAuthRow = {
+  providerId: string
+  name?: string
+  configured: boolean
+  type?: 'api_key' | 'oauth'
+  source?: 'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command' | 'legacy_file'
+  label?: string
+  canLogout: boolean
+  supportsApiKey: boolean
+  supportsOauth: boolean
+}
+
+export type ModelRow = { providerId: string; id: string; name?: string }
+
+export type ModelAuthStatus = {
+  defaultProvider: string
+  defaultModel: string
+  defaultSource: 'env' | 'settings' | 'legacy_file' | 'default'
+  canRunPi: boolean
+  credentials: ProviderAuthRow[]
+  envLocked: boolean
+}
+
+// ─── data root ────────────────────────────────────────────────────────────────
+
+let dataRoot: string | null = null
+
+export function setModelAuthDataRoot(root: string): void {
+  dataRoot = root
+}
+
+function getModelAuthDataRoot(): string {
+  if (!dataRoot) throw new Error('modelAuth data root not set — call setModelAuthDataRoot first')
+  return dataRoot
+}
+
+// ─── runtime singleton ────────────────────────────────────────────────────────
+
+let runtimePromise: Promise<ModelRuntime> | null = null
+
+export function getModelAuthRuntime(): Promise<ModelRuntime> {
+  if (runtimePromise) return runtimePromise
+  const root = getModelAuthDataRoot()
+  const authPath = join(root, 'pi', 'auth.json')
+  const modelsPath = join(root, 'pi', 'models.json')
+  mkdirSync(join(root, 'pi'), { recursive: true })
+  runtimePromise = ModelRuntime.create({ authPath, modelsPath })
+  return runtimePromise
+}
+
+// ponytail: invalidate on logout if needed later (Step 3+)
+// function invalidateModelAuthRuntime(): void { runtimePromise = null }
+
+// ─── URL guard ────────────────────────────────────────────────────────────────
+
+export function assertOpenExternalUrl(url: string): boolean {
+  try {
+    const u = new URL(url)
+    if (u.protocol === 'https:') return true
+    if (u.protocol === 'http:') {
+      // allow localhost only — block arbitrary http: for security
+      if (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]') {
+        return true
+      }
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+// ─── legacy migration ─────────────────────────────────────────────────────────
+
+/** Read llm.json apiKey (file-only, not env). */
+function readLegacyFileApiKey(root: string): { key?: string; provider?: string } {
+  const p = join(root, 'llm.json')
+  if (!existsSync(p)) return {}
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8')) as unknown
+    if (!raw || typeof raw !== 'object') return {}
+    const o = raw as Record<string, unknown>
+    return {
+      key: typeof o.apiKey === 'string' ? o.apiKey.trim() : undefined,
+      provider: typeof o.provider === 'string' ? o.provider.trim() : undefined,
+    }
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * If llm.json has an apiKey and the provider has no stored credential,
+ * apply it as a runtime api key so pi sessions work immediately.
+ *
+ * ponytail: runtime api keys are NOT persisted across restarts — login
+ * via `ModelRuntime.login()` with AuthInteraction once UI is available
+ * (Step 3 IPC wiring). Until then, the key is applied per-session.
+ */
+export async function migrateLegacyLlmJsonIfNeeded(): Promise<void> {
+  const root = getModelAuthDataRoot()
+  const legacy = readLegacyFileApiKey(root)
+  if (!legacy.key || !legacy.key.length) return
+
+  const llm = resolveLlmConfig({ dataRoot: root })
+  const provider = legacy.provider || llm.provider
+
+  const runtime = await getModelAuthRuntime()
+  const creds = await runtime.listCredentials()
+  const exists = creds.some(c => c.providerId === provider)
+  if (exists) return
+
+  await runtime.setRuntimeApiKey(provider, legacy.key)
+}
+
+// ─── status builder ───────────────────────────────────────────────────────────
+
+function defaultSource(llmConfig: ReturnType<typeof resolveLlmConfig>): ModelAuthStatus['defaultSource'] {
+  if (process.env['FATIAO_LLM_PROVIDER'] || process.env['FATIAO_LLM_MODEL']) return 'env'
+  const root = dataRoot ?? resolveLlmDataRoot()
+  const p = join(root, 'llm.json')
+  if (!existsSync(p)) return 'default'
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf8')) as unknown
+    if (raw && typeof raw === 'object') {
+      const o = raw as Record<string, unknown>
+      if (o.provider || o.model) return 'legacy_file'
+    }
+  } catch {
+    // ignore corrupt file
+  }
+  return 'default'
+}
+
+function isEnvKeySet(): boolean {
+  return !!(process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim())
+}
+
+export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
+  const root = getModelAuthDataRoot()
+  const llm = resolveLlmConfig({ dataRoot: root })
+  const runtime = await getModelAuthRuntime()
+
+  const envHasKey = isEnvKeySet()
+  const agentMode = (process.env['FATIAO_AGENT_MODE'] || '').trim()
+  const isMock = agentMode === 'mock'
+
+  // ── credentials ──
+  const credInfos = await runtime.listCredentials()
+  const rows: ProviderAuthRow[] = []
+
+  for (const ci of credInfos) {
+    const provider = runtime.getProvider(ci.providerId)
+    const status = runtime.getProviderAuthStatus(ci.providerId)
+    rows.push({
+      providerId: ci.providerId,
+      name: provider?.name,
+      configured: status.configured,
+      type: ci.type,
+      source: status.source,
+      label: status.label,
+      canLogout: status.source !== 'environment',
+      supportsApiKey: !!provider?.auth?.apiKey,
+      supportsOauth: !!provider?.auth?.oauth,
+    })
+  }
+
+  // surface env-locked default-provider credential if not already listed
+  if (envHasKey) {
+    const already = rows.some(r => r.providerId === llm.provider && r.source === 'environment')
+    if (!already) {
+      const provider = runtime.getProvider(llm.provider)
+      rows.push({
+        providerId: llm.provider,
+        name: provider?.name,
+        configured: true,
+        type: 'api_key',
+        source: 'environment',
+        label: llm.apiKeyEnv,
+        canLogout: false,
+        supportsApiKey: !!provider?.auth?.apiKey,
+        supportsOauth: !!provider?.auth?.oauth,
+      })
+    }
+  }
+
+  // surface configured providers not yet listed (e.g. models.json key)
+  for (const p of runtime.getProviders()) {
+    if (rows.some(r => r.providerId === p.id)) continue
+    if (!runtime.hasConfiguredAuth(p.id)) continue
+    const status = runtime.getProviderAuthStatus(p.id)
+    rows.push({
+      providerId: p.id,
+      name: p.name,
+      configured: status.configured,
+      type: undefined,
+      source: status.source,
+      label: status.label,
+      canLogout: status.source !== 'environment',
+      supportsApiKey: !!p.auth?.apiKey,
+      supportsOauth: !!p.auth?.oauth,
+    })
+  }
+
+  // ── canRunPi ──
+  const legacy = readLegacyFileApiKey(root)
+  const legacyForDefault = !!legacy.key && (!legacy.provider || legacy.provider === llm.provider)
+  const defaultHasAuth =
+    envHasKey ||
+    legacyForDefault ||
+    runtime.hasConfiguredAuth(llm.provider) ||
+    credInfos.some(c => c.providerId === llm.provider)
+  const canRunPi = !isMock && defaultHasAuth
+
+  return {
+    defaultProvider: llm.provider,
+    defaultModel: llm.model,
+    defaultSource: defaultSource(llm),
+    canRunPi,
+    credentials: rows,
+    envLocked: envHasKey,
+  }
+}
+
+export async function hasConfiguredPiAuth(): Promise<boolean> {
+  const status = await buildModelAuthStatus()
+  return status.canRunPi
+}

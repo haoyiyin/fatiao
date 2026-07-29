@@ -4,6 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
+import ModelAuthSection from './ModelAuthSection'
 
 interface SettingsDrawerProps {
   open: boolean
@@ -19,7 +20,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
       open={open}
       onClose={onClose}
       title={t(locale, 'settings.title')}
-      width={320}
+      width={380}
       destroyOnClose
     >
       <div style={{ marginBottom: 24 }}>
@@ -70,6 +71,8 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
           </span>
         )}
       </div>
+
+      <ModelAuthSection locale={locale} />
     </Drawer>
   )
 }

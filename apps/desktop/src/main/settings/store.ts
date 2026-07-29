@@ -7,6 +7,8 @@ import { z } from 'zod'
 const MainSettingsSchema = z.object({
   version: z.number().default(1),
   agentSandbox: z.boolean().default(false),
+  llmProvider: z.string().optional(),
+  llmModel: z.string().optional(),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -64,7 +66,7 @@ export function getMainSettings(): MainSettings {
   return cache
 }
 
-export function setMainSettings(partial: { agentSandbox?: boolean }): MainSettings {
+export function setMainSettings(partial: { agentSandbox?: boolean; llmProvider?: string; llmModel?: string }): MainSettings {
   const current = getMainSettings()
   const merged: MainSettings = { ...current, ...partial }
   saveToDisk(merged)

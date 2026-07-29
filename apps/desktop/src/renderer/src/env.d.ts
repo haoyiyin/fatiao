@@ -60,5 +60,16 @@ automationPing: () => Promise<unknown>
     // Settings
     settingsGet: () => Promise<unknown>
     settingsSet: (patch: { agentSandbox?: boolean }) => Promise<unknown>
+    // Model Auth
+    modelAuthStatus: () => Promise<unknown>
+    modelAuthListProviders: (query?: string) => Promise<unknown>
+    modelAuthListModels: (providerId?: string) => Promise<unknown>
+    modelAuthSetDefaultModel: (providerId: string, modelId: string) => Promise<unknown>
+    modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }) => Promise<unknown>
+    modelAuthLogout: (providerId: string) => Promise<unknown>
+    modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
+    modelAuthCancelLogin: () => Promise<unknown>
+    onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
+    onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
   }
 }

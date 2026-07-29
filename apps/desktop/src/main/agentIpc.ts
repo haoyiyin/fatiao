@@ -4,6 +4,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
+import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
@@ -21,10 +22,20 @@ const RunSchema = z.object({
     .optional(),
 })
 
-function pickMode(steps: unknown[] | undefined): RunMode {
+async function pickMode(steps: unknown[] | undefined): Promise<RunMode> {
   if (steps && steps.length > 0) return 'steps'
+  const modeEnv = (process.env['FATIAO_AGENT_MODE'] || '').trim()
+  if (modeEnv === 'mock') return 'mock'
+  // legacy env/file key
   const llm = resolveLlmConfig()
-  return hasPiCredentials(llm) ? 'pi' : 'mock'
+  if (modeEnv === 'pi' || hasPiCredentials(llm)) return 'pi'
+  try {
+    await migrateLegacyLlmJsonIfNeeded()
+    if (await hasConfiguredPiAuth()) return 'pi'
+  } catch {
+    // modelAuth dataRoot not ready
+  }
+  return 'mock'
 }
 
 export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): void {
@@ -36,7 +47,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     const { sessionId, goal, steps } = parsed.data
     const goalStr = goal ?? ''
-    const mode = pickMode(steps)
+    const mode = await pickMode(steps)
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '并发 agent 运行数已达上限（最多 3 个）' }

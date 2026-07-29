@@ -7,17 +7,21 @@ import { registerCoreTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
+import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
+import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import './automation/native/input' // fires INPUT size assert at startup
 
-// macOS 26 + Electron 33: Chromium Fontations compositor SEGV → blank window.
-// CLI wrapper (scripts/electron-with-font-fix.mjs) prepends --disable-features (before entry).
-// appendSwitch here covers packaged / non-wrapper launches. Windows product path: no-op.
+// macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
+// CLI wrapper prepends flags before entry; appendSwitch covers packaged/non-wrapper.
+// Windows product path: no-op (GPU stays on).
 if (process.platform === 'darwin') {
   app.commandLine.appendSwitch(
     'disable-features',
-    'FontationsFontBackend,FontationsForSelectedFormats'
+    'Fontations,FontationsFontBackend,FontationsForSelectedFormats'
   )
+  app.commandLine.appendSwitch('disable-gpu')
+  app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 
 // Single-instance lock: quit second instance, enter no-op mode
@@ -51,8 +55,26 @@ function createWindow(): void {
     mainWindow = null
   })
 
+  // GPU death blanks window; one soft reload (dev HMR / transient compositor crash).
+  let reloadAfterCrash = false
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[main] render-process-gone', details.reason, details.exitCode)
+    if (!mainWindow || mainWindow.isDestroyed() || reloadAfterCrash) return
+    reloadAfterCrash = true
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
+    }, 300)
+  })
+
+  mainWindow.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    console.error('[main] did-fail-load', code, desc, url)
+    if (!mainWindow?.isVisible()) mainWindow?.show()
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (assertOpenExternalUrl(details.url)) {
+      void shell.openExternal(details.url)
+    }
     return { action: 'deny' }
   })
 
@@ -82,14 +104,17 @@ if (gotLock) {
     })
 
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
+    process.env['FATIAO_DATA_ROOT'] = dataRoot
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
+    setModelAuthDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
+    registerModelAuthIpc(() => mainWindow)
 
     createWindow()
 

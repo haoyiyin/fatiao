@@ -60,11 +60,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const { goal, sessionId, runId, toolNames, provider, model: modelId } = start
 
   const llm = resolveLlmConfig()
-  if (!llm.apiKey) {
-    send({ type: 'fatal', message: `No API key. Set FATIAO_LLM_API_KEY.` })
-    process.exit(1)
-  }
-
   const dataRoot = resolveDataRoot()
   const agentDir = getAgentDir()
 
@@ -72,7 +67,19 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     authPath: join(dataRoot, 'pi', 'auth.json'),
     modelsPath: join(dataRoot, 'pi', 'models.json'),
   })
-  await modelRuntime.setRuntimeApiKey(provider || llm.provider, llm.apiKey)
+
+  if (llm.apiKey) {
+    await modelRuntime.setRuntimeApiKey(provider || llm.provider, llm.apiKey)
+  } else {
+    const pid = provider || llm.provider
+    if (!modelRuntime.hasConfiguredAuth(pid)) {
+      const creds = await modelRuntime.listCredentials()
+      if (!creds.length) {
+        send({ type: 'fatal', message: `No API key or stored credentials. Configure Settings → Model.` })
+        process.exit(1)
+      }
+    }
+  }
 
   const model = resolveModel(modelRuntime, provider || llm.provider, modelId || llm.model)
 

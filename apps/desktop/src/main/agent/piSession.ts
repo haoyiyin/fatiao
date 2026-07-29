@@ -9,6 +9,7 @@ import {
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveLlmConfig } from './llmConfig'
+import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
 import { fatiaoToolsExtension, listBridgedToolNames } from './piTools'
 import type { AgentEvent } from './types'
@@ -47,10 +48,6 @@ export async function runPiGoal(
   const { sessionId, runId, signal } = opts
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot })
-  if (!llm.apiKey) {
-    return { ok: false, message: `No API key. Set ${llm.apiKeyEnv}.` }
-  }
-
   const dataRoot = resolveDataRoot(opts.dataRoot)
 
   if (signal.aborted) {
@@ -58,13 +55,35 @@ export async function runPiGoal(
     return { ok: false, message: 'cancelled' }
   }
 
+  await migrateLegacyLlmJsonIfNeeded().catch(() => {})
+
   const agentDir = getAgentDir()
 
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(dataRoot, 'pi', 'auth.json'),
-    modelsPath: join(dataRoot, 'pi', 'models.json'),
-  })
-  await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
+  // Prefer shared runtime when modelAuth root set; else create with resolveDataRoot paths
+  let modelRuntime: ModelRuntime
+  try {
+    modelRuntime = await getModelAuthRuntime()
+  } catch {
+    modelRuntime = await ModelRuntime.create({
+      authPath: join(dataRoot, 'pi', 'auth.json'),
+      modelsPath: join(dataRoot, 'pi', 'models.json'),
+    })
+  }
+
+  if (llm.apiKey) {
+    await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
+  } else {
+    const status = modelRuntime.getProviderAuthStatus(llm.provider)
+    const any =
+      modelRuntime.hasConfiguredAuth(llm.provider) ||
+      (await modelRuntime.listCredentials()).length > 0
+    if (!status.configured && !any) {
+      return {
+        ok: false,
+        message: `No credentials for ${llm.provider}. Configure in Settings → Model or set ${llm.apiKeyEnv}.`,
+      }
+    }
+  }
 
   const model = resolveModel(modelRuntime, llm.provider, llm.model)
 

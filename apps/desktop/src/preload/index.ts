@@ -111,6 +111,33 @@ const api = {
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch: { agentSandbox?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
+
+  // ── Model Auth ──
+  modelAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:status'),
+  modelAuthListProviders: (query?: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listProviders', { query }),
+  modelAuthListModels: (providerId?: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listModels', { providerId }),
+  modelAuthSetDefaultModel: (providerId: string, modelId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setDefaultModel', { providerId, modelId }),
+  modelAuthLogin: (params: { providerId: string; type: 'api_key' | 'oauth'; apiKey?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:login', params),
+  modelAuthLogout: (providerId: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:logout', { providerId }),
+  modelAuthAnswer: (requestId: string, value: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:answer', { requestId, value }),
+  modelAuthCancelLogin: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:cancelLogin'),
+  onModelAuthEvent: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('modelAuth:event', handler)
+    return () => { ipcRenderer.removeListener('modelAuth:event', handler) }
+  },
+  onModelAuthPrompt: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('modelAuth:prompt', handler)
+    return () => { ipcRenderer.removeListener('modelAuth:prompt', handler) }
+  },
 }
 
 if (process.contextIsolated) {

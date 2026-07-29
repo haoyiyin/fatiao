@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
+import { getMainSettings } from '../settings/store'
 
 export type LlmConfig = {
   provider: string
@@ -10,7 +11,7 @@ export type LlmConfig = {
   agentMode: 'mock' | 'pi'
 }
 
-function resolveDataRoot(dataRoot?: string): string {
+export function resolveLlmDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
   if (process.env['FATIAO_DATA_ROOT']) return process.env['FATIAO_DATA_ROOT']
   if (process.platform === 'win32') {
@@ -40,11 +41,26 @@ function readFileConfig(dataRoot: string): LlmFile {
 }
 
 export function resolveLlmConfig(opts?: { dataRoot?: string }): LlmConfig {
-  const dataRoot = resolveDataRoot(opts?.dataRoot)
+  const dataRoot = resolveLlmDataRoot(opts?.dataRoot)
   const file = readFileConfig(dataRoot)
 
-  const provider = (process.env['FATIAO_LLM_PROVIDER'] || file.provider || 'deepseek').trim()
-  const model = (process.env['FATIAO_LLM_MODEL'] || file.model || 'deepseek-v4-flash').trim()
+  // settings.json (try/catch — dataRoot may not be init)
+  let settingsProvider: string | undefined
+  let settingsModel: string | undefined
+  try {
+    const s = getMainSettings()
+    settingsProvider = s.llmProvider
+    settingsModel = s.llmModel
+  } catch {
+    // dataRoot not initialized yet
+  }
+
+  const provider = (
+    process.env['FATIAO_LLM_PROVIDER'] || settingsProvider || file.provider || 'deepseek'
+  ).trim()
+  const model = (
+    process.env['FATIAO_LLM_MODEL'] || settingsModel || file.model || 'deepseek-v4-flash'
+  ).trim()
 
   const apiKeyFromEnv =
     process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
@@ -70,3 +86,13 @@ export function hasPiCredentials(cfg?: LlmConfig): boolean {
   const c = cfg ?? resolveLlmConfig()
   return c.agentMode === 'pi' && !!c.apiKey
 }
+
+/** Sync helper: resolve provider/model from env → settings → llm.json → defaults. */
+export function resolveDefaultModelIds(opts?: { dataRoot?: string }): { provider: string; model: string } {
+  const c = resolveLlmConfig(opts)
+  return { provider: c.provider, model: c.model }
+}
+
+// Multi-provider credential management: see modelAuth.ts (Step 1+).
+// hasPiCredentials is the legacy sync check; prefer hasConfiguredPiAuth()
+// for the current runtime state.
