@@ -89,26 +89,6 @@ const api = {
   automationGetMousePointWindow: (): Promise<unknown> =>
     ipcRenderer.invoke('automation:getMousePointWindow'),
 
-  // ── Script filesystem ──
-  scriptList: (kind: 'generate' | 'command'): Promise<unknown> =>
-    ipcRenderer.invoke('script:list', { kind }),
-  scriptRead: (kind: 'generate' | 'command', name: string): Promise<unknown> =>
-    ipcRenderer.invoke('script:read', { kind, name }),
-  scriptWrite: (kind: 'generate' | 'command', name: string, content: string): Promise<unknown> =>
-    ipcRenderer.invoke('script:write', { kind, name, content }),
-
-  // ── DSL runner ──
-  dslRun: (params: { kind: 'generate' | 'command'; name: string } | { lines: string[] }): Promise<unknown> =>
-    ipcRenderer.invoke('dsl:run', params),
-  dslStop: (): Promise<unknown> => ipcRenderer.invoke('dsl:stop'),
-  dslPause: (): Promise<unknown> => ipcRenderer.invoke('dsl:pause'),
-  dslResume: (): Promise<unknown> => ipcRenderer.invoke('dsl:resume'),
-  onDslLog: (cb: (msg: string) => void): (() => void) => {
-    const handler = (_e: unknown, data: { message: string }) => cb(data.message)
-    ipcRenderer.on('dsl:log', handler)
-    return () => { ipcRenderer.removeListener('dsl:log', handler) }
-  },
-
   // ── Tools ──
   toolsList: (): Promise<unknown> => ipcRenderer.invoke('tools:list'),
   toolsInvoke: (name: string, args?: unknown): Promise<unknown> =>

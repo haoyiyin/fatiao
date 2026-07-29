@@ -3,9 +3,6 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { setDataRoot, ensureRuntimeDirs } from './script/fsStore'
-import { registerScriptIpc } from './script/scriptIpc'
-import { registerDslIpc } from './dslIpc'
 import { registerCoreTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
@@ -74,13 +71,8 @@ if (gotLock) {
 
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
     AutomationBackend.setDataRoot(dataRoot)
-    setDataRoot(dataRoot)
-    ensureRuntimeDirs()
-
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
-    registerScriptIpc()
-    registerDslIpc(AutomationBackend, () => mainWindow)
     registerCoreTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)

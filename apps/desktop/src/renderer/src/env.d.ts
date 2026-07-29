@@ -49,16 +49,6 @@ automationPing: () => Promise<unknown>
     automationGetWindowTitle: (hwnd: number) => Promise<unknown>
     automationGetClientRect: (hwnd: number) => Promise<unknown>
     automationGetMousePointWindow: () => Promise<unknown>
-    // Script filesystem
-    scriptList: (kind: 'generate' | 'command') => Promise<unknown>
-    scriptRead: (kind: 'generate' | 'command', name: string) => Promise<unknown>
-    scriptWrite: (kind: 'generate' | 'command', name: string, content: string) => Promise<unknown>
-    // DSL runner
-    dslRun: (params: { kind: 'generate' | 'command'; name: string } | { lines: string[] }) => Promise<unknown>
-    dslStop: () => Promise<unknown>
-    dslPause: () => Promise<unknown>
-    dslResume: () => Promise<unknown>
-    onDslLog: (cb: (msg: string) => void) => (() => void)
     // Tools
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>

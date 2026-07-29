@@ -6,7 +6,6 @@ export type MessageKey =
   | 'nav.emptyTasks'
   | 'nav.automation'
   | 'nav.settings'
-  | 'nav.scripts'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -32,8 +31,6 @@ export type MessageKey =
   | 'settings.language'
   | 'settings.langZh'
   | 'settings.langEn'
-  | 'settings.advanced'
-  | 'settings.legacyScripts'
   | 'automation.title'
   | 'automation.new'
   | 'automation.comingSoon'
@@ -59,7 +56,6 @@ const zh: Record<MessageKey, string> = {
   'nav.emptyTasks': '暂无任务',
   'nav.automation': '自动化',
   'nav.settings': '设置',
-  'nav.scripts': '脚本',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '描述你想完成的任务…',
   'composer.needTask': '请先新建或选择任务',
@@ -85,8 +81,6 @@ const zh: Record<MessageKey, string> = {
   'settings.language': '语言',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
-  'settings.advanced': '高级',
-  'settings.legacyScripts': '旧版脚本',
   'automation.title': '自动化',
   'automation.new': '新建自动化',
   'automation.comingSoon': '定时执行即将支持',
@@ -111,7 +105,6 @@ const en: Record<MessageKey, string> = {
   'nav.emptyTasks': 'No tasks',
   'nav.automation': 'Automation',
   'nav.settings': 'Settings',
-  'nav.scripts': 'Scripts',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe your task…',
   'composer.needTask': 'Create or select a task first',
@@ -137,8 +130,6 @@ const en: Record<MessageKey, string> = {
   'settings.language': 'Language',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
-  'settings.advanced': 'Advanced',
-  'settings.legacyScripts': 'Legacy Scripts',
   'automation.title': 'Automation',
   'automation.new': 'New Automation',
   'automation.comingSoon': 'Scheduled execution coming soon',
