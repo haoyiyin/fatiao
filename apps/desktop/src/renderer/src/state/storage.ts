@@ -96,7 +96,8 @@ export function loadSettings(): AppSettings {
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : defaultSettings.theme,
-      locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale
+      locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale,
+      agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false
     }
   } catch {
     return { ...defaultSettings }

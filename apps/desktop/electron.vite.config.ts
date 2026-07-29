@@ -7,13 +7,20 @@ const outDir = resolve('out')
 
 export default defineConfig({
   main: {
-    // default entry: src/main/index.ts (auto)
     plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
     build: {
       outDir: resolve(outDir, 'main'),
       emptyOutDir: true,
       // ESM-only packages must stay external; CJS bundle cannot require() them
       rollupOptions: {
+        input: {
+          index: resolve('src/main/index.ts'),
+          agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
+        },
+        output: {
+          entryFileNames: '[name].js',
+          chunkFileNames: 'chunks/[name]-[hash].js',
+        },
         external: [
           '@earendil-works/pi-coding-agent',
           '@earendil-works/pi-ai',

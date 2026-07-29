@@ -105,7 +105,12 @@ const api = {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)
     return () => { ipcRenderer.removeListener('agent:log', handler) }
-  }
+  },
+
+  // ── Settings ──
+  settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
+  settingsSet: (patch: { agentSandbox?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('settings:set', patch),
 }
 
 if (process.contextIsolated) {

@@ -61,6 +61,19 @@ AppData root (after first launch): `%AppData%\Fatiao`
 
 - [ ] **6.1** Connect a mock agent → agent can invoke tools and receive responses
 
+## 7. Agent Sandbox (Phase 1+2)
+
+- [ ] **7.1** 设置页可见「沙箱模式」开关；非 Windows 系统开关禁用，显示提示「当前系统不支持」
+- [ ] **7.2** 默认关闭；关闭时 pi 行为与旧版一致（进程内 plan → execute）
+- [ ] **7.3** Windows + 开沙箱 + `FATIAO_LLM_API_KEY` 有值：跑任务时 Task Manager 可见额外 Electron/node 子进程（`agentWorker.js`）；任务结束后退出
+- [ ] **7.4** 沙箱开：`mouse.moveTo` 等 tool 正常执行（主进程 koffi；worker 仅规划不接触 automation）
+- [ ] **7.5** 沙箱开：取消任务 → 子进程结束（abort + 2s kill；job 亦杀树）
+- [ ] **7.6** 沙箱开 + worker 缺失 / token 或 CreateProcessAsUser 失败：聊天明确错误，不静默退回进程内
+- [ ] **7.7** `%AppData%\Fatiao\settings.json` 持久化 `agentSandbox`（手动开关 → 改文件 → 重启 → 开关状态一致）
+- [ ] **7.8** Phase 2：杀主进程后 worker 不残留（Job `KILL_ON_JOB_CLOSE`）
+- [ ] **7.9** Phase 2：worker 以 restricted token 启动（失败应 7.6 显错；成功则 LLM/tool 环仍通）
+- [ ] **7.10** 知悉：worker 仍可 HTTPS 出站（LLM）；非全网沙箱
+
 ---
 
 ## Sign-Off
@@ -88,6 +101,16 @@ AppData root (after first launch): `%AppData%\Fatiao`
 | 6.5 agentSubscribe reattach after reload (optional) | | | |
 | 6.6 pi NL path with API key (optional): tool_start mid-run | | | |
 | 6.7 Concurrent cap message when >3 runs (optional) | | | |
+| 7.1 设置「沙箱模式」可见；非 Windows 禁用 | | | |
+| 7.2 默认关；关时行为一致 | | | |
+| 7.3 沙箱开可见 agentWorker 子进程 | | | |
+| 7.4 沙箱开 tool 正常执行 | | | |
+| 7.5 沙箱开取消子进程结束 | | | |
+| 7.6 worker 缺失/失败明确错误 | | | |
+| 7.7 settings.json 持久化 agentSandbox | | | |
+| 7.8 杀主进程 worker 不残留 (job) | | | |
+| 7.9 restricted token 启动路径 | | | |
+| 7.10 网络残留知悉 (HTTPS LLM) | | | |
 
 **LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL` or `%AppData%\Fatiao\llm.json`.
 

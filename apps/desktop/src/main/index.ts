@@ -6,6 +6,8 @@ import * as AutomationBackend from './automation/backend'
 import { registerCoreTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
+import { setSettingsDataRoot } from './settings/store'
+import { registerSettingsIpc } from './settingsIpc'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // macOS 26 + Electron 33: Chromium Fontations compositor SEGV → blank window.
@@ -81,11 +83,13 @@ if (gotLock) {
 
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
     AutomationBackend.setDataRoot(dataRoot)
+    setSettingsDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
+    registerSettingsIpc()
 
     createWindow()
 

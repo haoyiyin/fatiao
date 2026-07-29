@@ -4,6 +4,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
+import { getMainSettings } from './settings/store'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -50,6 +51,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     try {
       if (mode === 'pi') {
+        const sandboxWanted = getMainSettings().agentSandbox && process.platform === 'win32'
+        if (sandboxWanted) {
+          const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
+          const result = await runPiGoalSandboxed(goalStr, {
+            sessionId,
+            runId: handle.runId,
+            signal: handle.controller.signal,
+            onEvent: emit,
+          })
+          const kind: AgentEventKind = handle.controller.signal.aborted
+            ? 'cancelled'
+            : result.ok
+              ? 'done'
+              : 'error'
+          runRegistry.finishRun(sessionId, kind, handle.runId)
+          return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
+        }
         const { runPiGoal } = await import('./agent/piSession')
         const result = await runPiGoal(goalStr, {
           sessionId,

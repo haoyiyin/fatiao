@@ -51,6 +51,9 @@ export type MessageKey =
   | 'common.cancel'
   | 'common.save'
   | 'common.delete'
+  | 'settings.sandbox'
+  | 'settings.sandboxDesc'
+  | 'settings.sandboxUnavailable'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -105,6 +108,9 @@ const zh: Record<MessageKey, string> = {
   'common.cancel': '取消',
   'common.save': '保存',
   'common.delete': '删除',
+  'settings.sandbox': '沙箱模式',
+  'settings.sandboxDesc': '将 AI 规划进程与键鼠自动化隔离（仅 Windows）。关闭则进程内运行，便于调试。',
+  'settings.sandboxUnavailable': '当前系统不支持',
 }
 
 const en: Record<MessageKey, string> = {
@@ -158,6 +164,9 @@ const en: Record<MessageKey, string> = {
   'common.cancel': 'Cancel',
   'common.save': 'Save',
   'common.delete': 'Delete',
+  'settings.sandbox': 'Sandbox mode',
+  'settings.sandboxDesc': 'Isolate AI planning from mouse/keyboard automation (Windows only). Off = in-process for debugging.',
+  'settings.sandboxUnavailable': 'Not available on this OS',
 }
 
 export function t(

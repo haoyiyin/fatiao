@@ -6,10 +6,12 @@ export interface AppSettings {
   version: 1
   theme: ThemeMode
   locale: AppLocale
+  agentSandbox?: boolean
 }
 
 export const defaultSettings: AppSettings = {
   version: 1,
   theme: 'dark',
-  locale: 'zh'
+  locale: 'zh',
+  agentSandbox: false
 }

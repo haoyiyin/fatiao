@@ -5,14 +5,44 @@ import { loadSettings, saveSettings } from './storage'
 
 interface SettingsContextValue {
   settings: AppSettings
+  sandboxAvailable: boolean
   setTheme: (theme: ThemeMode) => void
   setLocale: (locale: AppLocale) => void
+  setAgentSandbox: (on: boolean) => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [sandboxAvailable, setSandboxAvailable] = useState(false)
+
+  // Hydrate agentSandbox + sandboxAvailable from main on mount
+  useEffect(() => {
+    const hydrate = async () => {
+      try {
+        const result = (await window.api.settingsGet()) as {
+          ok: boolean
+          value?: { agentSandbox?: boolean; sandboxAvailable?: boolean }
+        }
+        if (result?.ok && result.value) {
+          const { agentSandbox, sandboxAvailable: avail } = result.value
+          if (typeof avail === 'boolean') setSandboxAvailable(avail)
+          setSettings((prev) => {
+            const next = {
+              ...prev,
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false
+            }
+            saveSettings(next)
+            return next
+          })
+        }
+      } catch (err) {
+        console.warn('Failed to hydrate settings from main', err)
+      }
+    }
+    hydrate()
+  }, [])
 
   // Sync data-theme attribute on documentElement
   useEffect(() => {
@@ -35,8 +65,53 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const setAgentSandbox = useCallback(async (on: boolean) => {
+    // Optimistic update
+    setSettings((prev) => {
+      const next = { ...prev, agentSandbox: on }
+      saveSettings(next)
+      return next
+    })
+    try {
+      const result = (await window.api.settingsSet({ agentSandbox: on })) as {
+        ok: boolean
+        value?: { agentSandbox?: boolean; sandboxAvailable?: boolean }
+      }
+      if (!result?.ok) {
+        // Re-hydrate from main on failure
+        await rehydrate()
+      }
+    } catch (err) {
+      console.warn('Failed to persist agentSandbox to main', err)
+      await rehydrate()
+    }
+
+    async function rehydrate() {
+      try {
+        const result = (await window.api.settingsGet()) as {
+          ok: boolean
+          value?: { agentSandbox?: boolean; sandboxAvailable?: boolean }
+        }
+        if (result?.ok && result.value) {
+          const { agentSandbox, sandboxAvailable: avail } = result.value
+          if (typeof avail === 'boolean') setSandboxAvailable(avail)
+          setSettings((prev) => {
+            const next = {
+              ...prev,
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false
+            }
+            saveSettings(next)
+            return next
+          })
+        }
+      } catch (e) {
+        console.warn('Failed to rehydrate settings after setAgentSandbox failure', e)
+      }
+    }
+  }, [])
+
   return (
-    <SettingsContext.Provider value={{ settings, setTheme, setLocale }}>
+    <SettingsContext.Provider value={{ settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox }}>
       {children}
     </SettingsContext.Provider>
   )

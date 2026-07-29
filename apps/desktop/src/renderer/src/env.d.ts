@@ -57,5 +57,8 @@ automationPing: () => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
+    // Settings
+    settingsGet: () => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean }) => Promise<unknown>
   }
 }

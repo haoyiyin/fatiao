@@ -1,5 +1,5 @@
-import { Drawer, Radio, Segmented } from 'antd'
-import { BgColorsOutlined, GlobalOutlined } from '@ant-design/icons'
+import { Drawer, Radio, Segmented, Switch } from 'antd'
+import { BgColorsOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
@@ -11,7 +11,7 @@ interface SettingsDrawerProps {
 }
 
 export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): JSX.Element {
-  const { settings, setTheme, setLocale } = useSettings()
+  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
 
   return (
@@ -50,6 +50,25 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
           <Radio.Button value="zh">{t(locale, 'settings.langZh')}</Radio.Button>
           <Radio.Button value="en">{t(locale, 'settings.langEn')}</Radio.Button>
         </Radio.Group>
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.sandbox')}>
+          <SafetyCertificateOutlined aria-label={t(locale, 'settings.sandbox')} />
+        </div>
+        <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--fatiao-text-secondary, #888)' }}>
+          {t(locale, 'settings.sandboxDesc')}
+        </div>
+        <Switch
+          checked={settings.agentSandbox === true}
+          onChange={setAgentSandbox}
+          disabled={!sandboxAvailable}
+        />
+        {!sandboxAvailable && (
+          <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--fatiao-text-tertiary, #999)' }}>
+            {t(locale, 'settings.sandboxUnavailable')}
+          </span>
+        )}
       </div>
     </Drawer>
   )

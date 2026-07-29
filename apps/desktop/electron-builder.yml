@@ -10,6 +10,8 @@ asar: true
 asarUnpack:
   - "**/*.node"
   - "**/koffi/**"
+  - "**/out/main/**"
+  - "**/node_modules/@earendil-works/**"
 win:
   icon: build/icon.ico
   target:

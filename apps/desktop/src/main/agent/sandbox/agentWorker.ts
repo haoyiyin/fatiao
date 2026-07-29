@@ -1,0 +1,208 @@
+import * as readline from 'readline'
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  ModelRuntime,
+  getAgentDir,
+} from '@earendil-works/pi-coding-agent'
+import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { Model } from '@earendil-works/pi-ai/compat'
+import { resolveLlmConfig } from '../llmConfig'
+import { SYSTEM_PROMPT } from '../systemPrompt'
+import type { AgentEvent } from '../types'
+import type { HostToWorker, WorkerToHost } from './protocol'
+import { encode, parseLine } from './protocol'
+import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
+import { join } from 'path'
+import { homedir } from 'os'
+
+// ─── stderr logger ────────────────────────────────────────────────────────────
+const log = (...args: unknown[]) =>
+  process.stderr.write(args.map(String).join(' ') + '\n')
+
+// ─── helpers ──────────────────────────────────────────────────────────────────
+
+function resolveDataRoot(): string {
+  const env = process.env['FATIAO_DATA_ROOT']
+  if (env) return env
+  if (process.platform === 'win32') {
+    return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
+  }
+  return join(homedir(), '.fatiao')
+}
+
+function resolveModel(modelRuntime: ModelRuntime, provider: string, modelId: string): Model<any> {
+  const m = modelRuntime.getModel(provider, modelId)
+  if (m) return m
+  const all = modelRuntime.getAvailableSnapshot()
+  const fallback = all.find(x => x.id === modelId)
+  if (fallback) return fallback
+  throw new Error(`Model ${provider}/${modelId} not found in pi registry`)
+}
+
+// ─── write protocol message ───────────────────────────────────────────────────
+
+function send(msg: WorkerToHost): void {
+  process.stdout.write(encode(msg))
+}
+
+// ─── globals for the running session ──────────────────────────────────────────
+
+let bridge: PendingToolBridge | null = null
+let currentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | null = null
+let aborted = false
+
+// ─── run pi goal ──────────────────────────────────────────────────────────────
+
+async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
+  const { goal, sessionId, runId, toolNames, provider, model: modelId } = start
+
+  const llm = resolveLlmConfig()
+  if (!llm.apiKey) {
+    send({ type: 'fatal', message: `No API key. Set FATIAO_LLM_API_KEY.` })
+    process.exit(1)
+  }
+
+  const dataRoot = resolveDataRoot()
+  const agentDir = getAgentDir()
+
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(dataRoot, 'pi', 'auth.json'),
+    modelsPath: join(dataRoot, 'pi', 'models.json'),
+  })
+  await modelRuntime.setRuntimeApiKey(provider || llm.provider, llm.apiKey)
+
+  const model = resolveModel(modelRuntime, provider || llm.provider, modelId || llm.model)
+
+  const settingsManager = SettingsManager.inMemory({
+    compaction: { enabled: false },
+    retry: { enabled: true, maxRetries: 2 },
+  })
+
+  bridge = new PendingToolBridge()
+  bridge.setSender(send)
+
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: process.cwd(),
+    agentDir,
+    extensionFactories: [createWorkerToolsExtension(toolNames, bridge)],
+    noExtensions: true,
+    noSkills: true,
+    noContextFiles: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    systemPromptOverride: () => SYSTEM_PROMPT,
+  })
+  await resourceLoader.reload()
+
+  const { session } = await createAgentSession({
+    cwd: process.cwd(),
+    model,
+    modelRuntime,
+    resourceLoader,
+    noTools: 'builtin',
+    sessionManager: SessionManager.inMemory(process.cwd()),
+    settingsManager,
+  })
+
+  session.setActiveToolsByName(toolNames)
+  currentSession = session
+
+  const emit = (event: AgentEvent): void => {
+    send({ type: 'event', event })
+  }
+
+  // Subscribe: only forward assistant_text and final done/error/cancelled.
+  // Host synthesizes tool_start/tool_end around invokeTool, so worker MUST
+  // NOT emit tool_execution_* events — that would double-emit.
+  const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
+    if (e.type === 'message_update') {
+      const ame = e.assistantMessageEvent
+      if (ame.type === 'text_delta') {
+        emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
+      }
+    }
+    // tool_execution_start / tool_execution_end intentionally ignored —
+    // host emits tool_start/tool_end.
+  })
+
+  try {
+    await session.prompt(goal)
+    emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
+  } catch (err) {
+    if (aborted) {
+      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      return
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+  } finally {
+    unsubscribe()
+    session.dispose()
+    bridge?.rejectAll('session ended')
+    bridge = null
+    currentSession = null
+  }
+}
+
+// ─── main: readline loop ──────────────────────────────────────────────────────
+
+function main(): void {
+  send({ type: 'ready' })
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    crlfDelay: Infinity,
+  })
+
+  let started = false
+
+  rl.on('line', (line: string) => {
+    const msg = parseLine(line)
+    if (!msg) return
+
+    // tool_result — route to bridge
+    if (!started && msg.type !== 'start' && msg.type !== 'tool_result') {
+      // ignore; maybe a stray tool_result from a prior session
+    }
+
+    if (msg.type === 'tool_result') {
+      bridge?.resolveResult(msg.callId, {
+        ok: msg.ok,
+        value: msg.value,
+        message: msg.message,
+      })
+      return
+    }
+
+    if (msg.type === 'start') {
+      if (started) {
+        log('WARN: duplicate start message ignored')
+        return
+      }
+      started = true
+      runGoal(msg).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err)
+        log('FATAL:', message)
+        send({ type: 'fatal', message })
+        process.exit(1)
+      })
+      return
+    }
+
+    if (msg.type === 'abort') {
+      aborted = true
+      void currentSession?.abort().catch(() => {})
+      return
+    }
+  })
+
+  rl.on('close', () => {
+    // stdin closed — exit cleanly
+    process.exit(0)
+  })
+}
+
+main()
