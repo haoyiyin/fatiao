@@ -6,13 +6,15 @@ import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
 import { invokeTool } from '../../tools/registry'
-import { listBridgedToolNames } from '../piTools'
+import { fromApiToolName, listBridgedToolNames } from '../piTools'
+import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createKillOnCloseJob, assignPidToJob, closeJob } from './winJob'
 import type { JobHandle } from './winJob'
 import { spawnRestrictedWorker, type RestrictedChild } from './winToken'
+import { mapSandboxError } from './sandboxErrors'
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
@@ -133,10 +135,26 @@ export async function runPiGoalSandboxed(
   let workerPath: string
   try {
     workerPath = resolveWorkerPath()
+    appendDiag(dr, {
+      phase: 'sandbox.workerPath',
+      ok: true,
+      path: workerPath,
+      isPackaged: app?.isPackaged ?? false,
+      __dirname,
+    })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-    return { ok: false, message: msg }
+    appendDiag(dr, {
+      phase: 'sandbox.workerPath',
+      ok: false,
+      failRank: 1,
+      isPackaged: app?.isPackaged ?? false,
+      __dirname,
+      message: msg,
+    })
+    const zh = mapSandboxError(msg)
+    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+    return { ok: false, message: zh }
   }
 
   const childEnv = buildWorkerEnv({
@@ -157,9 +175,18 @@ export async function runPiGoalSandboxed(
       env: childEnv,
       cwd: process.cwd(),
     })
+    appendDiag(dr, {
+      phase: 'sandbox.spawn',
+      ok: spawned.ok,
+      platform: 'win32',
+      failRank: spawned.ok ? undefined : 2,
+      message: spawned.ok ? undefined : spawned.message,
+      pid: spawned.ok ? spawned.child.pid : undefined,
+    })
     if (!spawned.ok) {
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: spawned.message })
-      return { ok: false, message: spawned.message }
+      const zh = mapSandboxError(spawned.message)
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+      return { ok: false, message: zh }
     }
     child = adaptRestrictedChild(spawned.child)
   } else {
@@ -169,14 +196,28 @@ export async function runPiGoalSandboxed(
       windowsHide: true,
     })
     child = adaptChildProcess(cp)
+    appendDiag(dr, {
+      phase: 'sandbox.spawn',
+      ok: true,
+      platform: process.platform,
+      pid: child.pid,
+    })
   }
 
   // Defensive: pid check (restricted child always has pid, normal spawn should too)
   if (child.pid === undefined) {
     child.kill()
     const msg = 'agentWorker spawn produced no pid'
-    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-    return { ok: false, message: msg }
+    appendDiag(dr, {
+      phase: 'sandbox.spawn',
+      ok: false,
+      failRank: 3,
+      platform: process.platform,
+      message: msg,
+    })
+    const zh = mapSandboxError(msg)
+    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+    return { ok: false, message: zh }
   }
 
   // ── Windows sandbox: Job Object with KILL_ON_JOB_CLOSE ─────────────────
@@ -187,9 +228,16 @@ export async function runPiGoalSandboxed(
     } catch (err) {
       child.kill()
       child.dispose()
-      const msg = `Job object creation failed: ${err instanceof Error ? err.message : String(err)}`
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-      return { ok: false, message: msg }
+      const raw = `Job object creation failed: ${err instanceof Error ? err.message : String(err)}`
+      appendDiag(dr, {
+        phase: 'sandbox.job',
+        ok: false,
+        failRank: 4,
+        message: raw,
+      })
+      const zh = mapSandboxError(raw)
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+      return { ok: false, message: zh }
     }
 
     const assigned = assignPidToJob(job, child.pid)
@@ -197,21 +245,42 @@ export async function runPiGoalSandboxed(
       child.kill()
       child.dispose()
       closeJob(job)
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: assigned.message })
-      return { ok: false, message: assigned.message }
+      appendDiag(dr, {
+        phase: 'sandbox.job',
+        ok: false,
+        failRank: 5,
+        message: assigned.message,
+      })
+      const zh = mapSandboxError(assigned.message)
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+      return { ok: false, message: zh }
     }
+    appendDiag(dr, {
+      phase: 'sandbox.job',
+      ok: true,
+      runId,
+    })
   }
 
-  // stderr passthrough
+  // stderr passthrough — swallow EBADF/EPIPE when worker dies before dispose
   if (child.stderr) {
+    child.stderr.on('error', () => {
+      /* pipe already closed */
+    })
     child.stderr.on('data', (chunk: Buffer) => {
       process.stderr.write(`[agentWorker] ${chunk.toString('utf8')}`)
     })
   }
+  child.stdout.on('error', () => {
+    /* pipe already closed */
+  })
 
   const rl = readline.createInterface({
     input: child.stdout,
     crlfDelay: Infinity,
+  })
+  rl.on('error', () => {
+    /* closed during cleanup */
   })
 
   return new Promise<{ ok: boolean; message: string }>((resolve) => {
@@ -224,12 +293,28 @@ export async function runPiGoalSandboxed(
         clearTimeout(abortTimer)
         abortTimer = null
       }
-      rl.close()
-      if (!child.exited()) {
-        child.kill()
+      try {
+        rl.close()
+      } catch {
+        /* ignore */
       }
-      child.dispose()
-      closeJob(job)
+      try {
+        if (!child.exited()) {
+          child.kill()
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
+        child.dispose()
+      } catch {
+        /* ignore */
+      }
+      try {
+        closeJob(job)
+      } catch {
+        /* ignore */
+      }
     }
 
     const finalize = (ok: boolean, message: string): void => {
@@ -241,9 +326,12 @@ export async function runPiGoalSandboxed(
     }
 
     const onAbort = (): void => {
-      if (child.stdin.write(encode({ type: 'abort' }))) {
-        // wrote abort signal
-      }
+      const wrote = child.stdin.write(encode({ type: 'abort' }))
+      appendDiag(dr, {
+        phase: 'sandbox.abort',
+        wrote,
+        alreadyExited: child.exited(),
+      })
       abortTimer = setTimeout(() => {
         if (!child.exited()) {
           child.kill()
@@ -262,26 +350,42 @@ export async function runPiGoalSandboxed(
 
     // Child process error (spawn failure, etc.)
     child.onError((err) => {
+      appendDiag(dr, {
+        phase: 'sandbox.error',
+        failRank: 6,
+        message: err.message,
+        settled,
+      })
       if (settled) return
-      const msg = `agentWorker spawn error: ${err.message}`
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-      finalize(false, msg)
+      const raw = `agentWorker spawn error: ${err.message}`
+      const zh = mapSandboxError(raw)
+      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+      finalize(false, zh)
     })
 
     // Child exit without settled = worker died unexpectedly
     child.onExit((code, sig) => {
+      appendDiag(dr, {
+        phase: 'sandbox.exit',
+        code,
+        signal: sig ?? null,
+        settled,
+        aborted: signal.aborted,
+      })
       if (settled) return
       if (signal.aborted) {
         onEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
         finalize(false, 'cancelled')
       } else if (code !== 0) {
-        const msg = `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}`
-        onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-        finalize(false, msg)
+        const raw = `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}`
+        const zh = mapSandboxError(raw)
+        onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+        finalize(false, zh)
       } else {
-        const msg = 'agentWorker exited without done event'
-        onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
-        finalize(false, msg)
+        const raw = 'agentWorker exited without done event'
+        const zh = mapSandboxError(raw)
+        onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+        finalize(false, zh)
       }
     })
 
@@ -329,8 +433,10 @@ export async function runPiGoalSandboxed(
 
       if (msg.type === 'tool_call') {
         const { callId, name, args } = msg
+        // Worker sends API-safe names (mouse_moveTo); registry uses dotted ids.
+        const registryName = fromApiToolName(name)
 
-        // Tool name allowlist
+        // Tool name allowlist (API-safe set from listBridgedToolNames)
         const allowed = new Set(listBridgedToolNames())
         if (!allowed.has(name)) {
           onEvent({
@@ -338,7 +444,7 @@ export async function runPiGoalSandboxed(
             runId,
             kind: 'tool_end',
             ts: Date.now(),
-            call: { name },
+            call: { name: registryName },
             ok: false,
             message: `unknown tool: ${name}`,
           })
@@ -350,25 +456,24 @@ export async function runPiGoalSandboxed(
           return
         }
 
-        // Host synthesizes tool_start
+        // Host synthesizes tool_start/end with product/registry id
         onEvent({
           sessionId,
           runId,
           kind: 'tool_start',
           ts: Date.now(),
-          call: { name, args },
+          call: { name: registryName, args },
         })
 
-        invokeTool(name, args)
+        invokeTool(registryName, args)
           .then((result) => {
             if (settled) return
-            // Host synthesizes tool_end
             onEvent({
               sessionId,
               runId,
               kind: 'tool_end',
               ts: Date.now(),
-              call: { name },
+              call: { name: registryName },
               ok: result.ok,
               result: result.ok ? result.value : undefined,
               message: result.ok ? undefined : result.message,
@@ -390,7 +495,7 @@ export async function runPiGoalSandboxed(
               runId,
               kind: 'tool_end',
               ts: Date.now(),
-              call: { name },
+              call: { name: registryName },
               ok: false,
               message: errMsg,
             })

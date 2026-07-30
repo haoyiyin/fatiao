@@ -45,6 +45,11 @@ export type MessageKey =
   | 'automation.maxReached'
   | 'chat.running'
   | 'chat.stop'
+  | 'chat.cancelled'
+  | 'chat.failed'
+  | 'chat.unknownError'
+  | 'chat.toolCall'
+  | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'common.deleteConfirm'
@@ -129,6 +134,11 @@ const zh: Record<MessageKey, string> = {
   'automation.maxReached': '已达上限（50个），请先删除旧的自动化',
   'chat.running': '运行中',
   'chat.stop': '停止',
+  'chat.cancelled': '已取消',
+  'chat.failed': '执行失败',
+  'chat.unknownError': '未知错误',
+  'chat.toolCall': '调用工具: {name}',
+  'chat.toolFail': '失败',
   'chat.name.assistant': '发条',
   'chat.name.user': '你',
   'common.deleteConfirm': '删除后不可恢复',
@@ -136,7 +146,7 @@ const zh: Record<MessageKey, string> = {
   'common.save': '保存',
   'common.delete': '删除',
   'settings.sandbox': '沙箱模式',
-  'settings.sandboxDesc': '将 AI 规划进程与键鼠自动化隔离（仅 Windows）。关闭则进程内运行，便于调试。',
+  'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
@@ -212,6 +222,11 @@ const en: Record<MessageKey, string> = {
   'automation.maxReached': 'Maximum reached (50). Please delete old automations first.',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
+  'chat.cancelled': 'Cancelled',
+  'chat.failed': 'Failed',
+  'chat.unknownError': 'Unknown error',
+  'chat.toolCall': 'Tool: {name}',
+  'chat.toolFail': 'Failed',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
@@ -219,7 +234,7 @@ const en: Record<MessageKey, string> = {
   'common.save': 'Save',
   'common.delete': 'Delete',
   'settings.sandbox': 'Sandbox mode',
-  'settings.sandboxDesc': 'Isolate AI planning from mouse/keyboard automation (Windows only). Off = in-process for debugging.',
+  'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',

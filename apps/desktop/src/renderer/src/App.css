@@ -534,6 +534,154 @@ body,
   box-shadow: none;
 }
 
+/* ── Markdown inside bubbles ── */
+.ft-bubble:has(.ft-md) {
+  white-space: normal;
+}
+.ft-bubble .ft-md {
+  white-space: normal;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+.ft-bubble .ft-md-plain {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ft-bubble .ft-md > *:first-child {
+  margin-top: 0;
+}
+.ft-bubble .ft-md > *:last-child {
+  margin-bottom: 0;
+}
+.ft-bubble .ft-md p {
+  margin: 0 0 0.55em 0;
+  white-space: pre-wrap;
+}
+.ft-bubble .ft-md p:last-child {
+  margin-bottom: 0;
+}
+.ft-bubble .ft-md ul,
+.ft-bubble .ft-md ol {
+  margin: 0 0 0.55em 0;
+  padding-left: 1.5em;
+  list-style-position: outside;
+}
+.ft-bubble .ft-md ul {
+  list-style-type: disc;
+}
+.ft-bubble .ft-md ol {
+  list-style-type: decimal;
+}
+.ft-bubble .ft-md li {
+  margin-bottom: 0.2em;
+  display: list-item;
+}
+.ft-bubble .ft-md li > p {
+  margin: 0;
+}
+.ft-bubble .ft-md h1 {
+  margin: 0.55em 0 0.35em 0;
+  font-size: 1.2em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.ft-bubble .ft-md h2 {
+  margin: 0.55em 0 0.35em 0;
+  font-size: 1.1em;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.ft-bubble .ft-md h3,
+.ft-bubble .ft-md h4 {
+  margin: 0.55em 0 0.35em 0;
+  font-size: 1.05em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.ft-bubble .ft-md strong {
+  font-weight: 700;
+}
+.ft-bubble .ft-md em {
+  font-style: italic;
+}
+.ft-bubble .ft-md hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 0.6em 0;
+}
+.ft-bubble .ft-md pre {
+  margin: 0.35em 0 0.55em 0;
+  padding: 8px 10px;
+  border-radius: var(--ft-radius-sm);
+  background: rgba(0, 0, 0, 0.25);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  white-space: pre;
+}
+.ft-bubble .ft-md code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+.ft-bubble .ft-md :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.15);
+}
+.ft-bubble-user .ft-md :not(pre) > code,
+.ft-bubble-user .ft-md pre {
+  background: rgba(0, 0, 0, 0.18);
+}
+.ft-bubble .ft-md a {
+  color: inherit;
+  text-decoration: underline;
+}
+.ft-bubble .ft-md blockquote {
+  margin: 0.35em 0 0.55em 0;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid rgba(255, 255, 255, 0.2);
+  color: var(--ft-text-secondary);
+}
+.ft-bubble .ft-md table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.4em 0 0.6em 0;
+  font-size: 0.92em;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.ft-bubble .ft-md th,
+.ft-bubble .ft-md td {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.ft-bubble .ft-md th {
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.06);
+}
+.ft-bubble-user .ft-md th,
+.ft-bubble-user .ft-md td {
+  border-color: rgba(0, 0, 0, 0.15);
+}
+.ft-bubble-user .ft-md th {
+  background: rgba(0, 0, 0, 0.1);
+}
+[data-theme="light"] .ft-bubble .ft-md th,
+[data-theme="light"] .ft-bubble .ft-md td {
+  border-color: rgba(0, 0, 0, 0.1);
+}
+[data-theme="light"] .ft-bubble .ft-md th {
+  background: rgba(0, 0, 0, 0.04);
+}
+.ft-bubble .ft-md del {
+  opacity: 0.75;
+}
+
 /* ── Step 5 — Bubble wrap + name label ── */
 .ft-bubble-wrap {
   display: flex;

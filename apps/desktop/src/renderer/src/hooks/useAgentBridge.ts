@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useSession } from '../state/SessionContext'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+import type { AppLocale } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
 import type { SessionAction } from '../types/session'
 
@@ -14,6 +17,7 @@ function applyAgentEvent(
   event: AgentEvent,
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
+  locale: AppLocale,
   opts?: { skipIfReplay?: boolean },
 ): void {
   const sid = event.sessionId
@@ -55,7 +59,7 @@ function applyAgentEvent(
       message: {
         id: uuid(),
         role: 'tool-call',
-        content: `调用工具: ${event.call.name}`,
+        content: t(locale, 'chat.toolCall', { name: event.call.name }),
         toolName: event.call.name,
         toolArgs: event.call.args,
         createdAt: event.ts || Date.now()
@@ -75,7 +79,7 @@ function applyAgentEvent(
           ? typeof event.result === 'string'
             ? event.result
             : JSON.stringify(event.result)
-          : (event.message ?? '失败'),
+          : (event.message ?? t(locale, 'chat.toolFail')),
         toolOk: event.ok,
         toolValue: event.result,
         createdAt: event.ts || Date.now()
@@ -113,18 +117,7 @@ function applyAgentEvent(
 
   if (event.kind === 'done') {
     streamMsg.delete(`${sid}:${event.runId}`)
-    if (!opts?.skipIfReplay) {
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        message: {
-          id: uuid(),
-          role: 'assistant',
-          content: event.message || '执行完成',
-          createdAt: event.ts || Date.now()
-        }
-      })
-    }
+    // no status bubble — agent text/tools already in chat
     dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
     return
   }
@@ -138,7 +131,10 @@ function applyAgentEvent(
         message: {
           id: uuid(),
           role: 'system',
-          content: event.kind === 'cancelled' ? '已取消' : (event.message ?? '执行失败'),
+          content:
+            event.kind === 'cancelled'
+              ? t(locale, 'chat.cancelled')
+              : (event.message ?? t(locale, 'chat.failed')),
           createdAt: event.ts || Date.now()
         }
       })
@@ -149,8 +145,11 @@ function applyAgentEvent(
 
 export function useAgentBridge() {
   const { store, dispatch } = useSession()
+  const { settings } = useSettings()
   const storeRef = useRef(store)
   storeRef.current = store
+  const localeRef = useRef(settings.locale)
+  localeRef.current = settings.locale
 
   const unsubRef = useRef<(() => void) | null>(null)
   const streamMsgRef = useRef<StreamMap>(new Map())
@@ -191,7 +190,7 @@ export function useAgentBridge() {
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
         if (terminalSyncRef.current.has(event.sessionId)) return
       }
-      applyAgentEvent(event, dispatch, streamMsgRef.current)
+      applyAgentEvent(event, dispatch, streamMsgRef.current, localeRef.current)
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
         terminalLiveRef.current.add(event.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
@@ -222,11 +221,13 @@ export function useAgentBridge() {
         }
         if (cancelled || !res?.ok || !res.value) return
         const { status, runId, events = [] } = res.value
-        dispatch({
-          type: 'agent/setRunning',
-          running: status === 'running',
-          sessionId: sid
-        })
+        // idle must NOT clear local running: onSend creates session → this
+        // effect races agent:run beginRun and was wiping running:true.
+        if (status === 'running') {
+          dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+        } else if (status === 'done' || status === 'error' || status === 'cancelled') {
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        }
         // Replay only if we have no local tool messages yet for this run (reload gap)
         const key = runId ? `${sid}:${runId}` : sid
         if (replayedRunRef.current.has(key)) return
@@ -239,15 +240,9 @@ export function useAgentBridge() {
           return
         }
         for (const ev of events) {
-          applyAgentEvent(ev, dispatch, streamMsgRef.current, {
+          applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, {
             skipIfReplay: ev.kind === 'done' || ev.kind === 'error' || ev.kind === 'cancelled'
           })
-        }
-        // terminal status already set running above
-        if (status === 'running') {
-          // keep running true
-        } else if (status === 'done' || status === 'error' || status === 'cancelled') {
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
         }
         replayedRunRef.current.add(key)
       } catch {
@@ -293,12 +288,6 @@ export function useAgentBridge() {
 
         dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
 
-        dispatch({
-          type: 'message/append',
-          sessionId: sid,
-          message: { id: uuid(), role: 'assistant', content: '开始执行…', createdAt: Date.now() }
-        })
-
         try {
           const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
             ok?: boolean
@@ -313,7 +302,7 @@ export function useAgentBridge() {
                 message: {
                   id: uuid(),
                   role: 'system',
-                  content: res.message ?? '执行失败',
+                  content: res.message ?? t(localeRef.current, 'chat.failed'),
                   createdAt: Date.now()
                 }
               })
@@ -328,7 +317,8 @@ export function useAgentBridge() {
             message: {
               id: uuid(),
               role: 'system',
-              content: err instanceof Error ? err.message : '未知错误',
+              content:
+                err instanceof Error ? err.message : t(localeRef.current, 'chat.unknownError'),
               createdAt: Date.now()
             }
           })
@@ -345,8 +335,15 @@ export function useAgentBridge() {
     const cur = storeRef.current
     const sid = cur.activeSessionId
     if (!sid) return
-    window.api.agentCancel({ sessionId: sid })
-  }, [])
+    void window.api.agentCancel({ sessionId: sid }).then((res) => {
+      const r = res as { ok?: boolean; value?: { alreadyIdle?: boolean } }
+      // No live run on main → clear sticky UI running (stale flag).
+      if (r?.ok && r.value?.alreadyIdle) {
+        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+      }
+      // ok:true without alreadyIdle → wait for cancelled agent:log to clear running
+    })
+  }, [dispatch])
 
   return { onSend, onStop, running }
 }

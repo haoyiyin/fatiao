@@ -180,7 +180,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const aborted = runRegistry.abortRun(sessionId)
     return aborted
       ? { ok: true }
-      : { ok: false, message: 'No active agent run for this session' }
+      : { ok: true, value: { alreadyIdle: true } }
   })
 
   /** Replay ring buffer + status for reattach after reload / session switch. */

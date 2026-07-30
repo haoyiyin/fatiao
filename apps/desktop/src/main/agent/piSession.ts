@@ -10,7 +10,7 @@ import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
-import { fatiaoToolsExtension, listBridgedToolNames } from './piTools'
+import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { mkdirSync } from 'fs'
@@ -208,7 +208,8 @@ export async function runPiGoal(
         runId,
         kind: 'tool_start',
         ts: Date.now(),
-        call: { name: event.toolName, args: event.args },
+        // API name (mouse_moveTo) → product id for UI (mouse.moveTo)
+        call: { name: fromApiToolName(event.toolName), args: event.args },
       })
       return
     }
@@ -218,7 +219,7 @@ export async function runPiGoal(
         runId,
         kind: 'tool_end',
         ts: Date.now(),
-        call: { name: event.toolName },
+        call: { name: fromApiToolName(event.toolName) },
         ok: !event.isError,
         result: event.result,
         message: event.isError ? String(event.result) : undefined,

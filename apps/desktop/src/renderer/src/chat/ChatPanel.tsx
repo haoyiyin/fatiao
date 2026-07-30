@@ -44,15 +44,10 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
               aria-label={t(locale, 'output.showResults')}
             />
           )}
-          {running && (
-            <Button size="small" danger onClick={onStop}>
-              {t(locale, 'chat.stop')}
-            </Button>
-          )}
         </div>
       </div>
       <MessageList />
-      <ChatComposer onSend={onSend} disabled={running} />
+      <ChatComposer onSend={onSend} onStop={onStop} disabled={running} />
     </div>
   )
 }

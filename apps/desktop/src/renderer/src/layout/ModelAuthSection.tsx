@@ -322,14 +322,14 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       </div>
 
       {status?.envLocked && (
-        <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--fatiao-text-secondary, #888)' }}>
+        <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.model.envLocked')}
         </div>
       )}
 
       {/* current model */}
       <div style={{ marginBottom: 16 }}>
-        <div style={{ marginBottom: 4, fontSize: 13, color: 'var(--fatiao-text-secondary, #888)' }}>
+        <div style={{ marginBottom: 4, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.model.current')}
         </div>
         <Select
@@ -430,7 +430,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
               {loginProviderId === p.providerId && (
                 <div style={{
                   padding: '8px 12px',
-                  background: 'var(--fatiao-bg-elevated, #fafafa)',
+                  background: 'var(--ft-bg-elevated)',
                   borderRadius: 6,
                   marginTop: 4
                 }}>
@@ -458,7 +458,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                         onChange={(e) => setApiKey(e.target.value)}
                         style={{ marginBottom: 4 }}
                       />
-                      <div style={{ fontSize: 12, color: 'var(--fatiao-text-secondary, #888)' }}>
+                      <div style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
                         {t(locale, 'settings.model.apiKeyHint')}
                       </div>
                     </div>

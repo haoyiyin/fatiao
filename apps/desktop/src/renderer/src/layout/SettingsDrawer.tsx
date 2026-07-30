@@ -57,7 +57,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
         <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.sandbox')}>
           <SafetyCertificateOutlined aria-label={t(locale, 'settings.sandbox')} />
         </div>
-        <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--fatiao-text-secondary, #888)' }}>
+        <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.sandboxDesc')}
         </div>
         <Switch
@@ -66,7 +66,7 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
           disabled={!sandboxAvailable}
         />
         {!sandboxAvailable && (
-          <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--fatiao-text-tertiary, #999)' }}>
+          <span style={{ marginLeft: 8, fontSize: 12, color: 'var(--ft-text-muted)' }}>
             {t(locale, 'settings.sandboxUnavailable')}
           </span>
         )}

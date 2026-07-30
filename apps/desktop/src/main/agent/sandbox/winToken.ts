@@ -9,7 +9,7 @@
  */
 
 import koffi from 'koffi'
-import { createReadStream, createWriteStream } from 'fs'
+import { PassThrough, Writable } from 'stream'
 
 // ── Types ────────────────────────────────────────────────────────────────
 
@@ -135,7 +135,28 @@ type Win32Api = {
   TerminateProcess: (hProc: unknown, exitCode: number) => number
   GetExitCodeProcess: (hProc: unknown, outCode: Record<string, unknown>) => number
   GetLastError: () => number
-  _open_osfhandle: (osfHandle: number | unknown, flags: number) => number
+  ReadFile: (
+    hFile: unknown,
+    buffer: Buffer,
+    n: number,
+    outRead: Record<string, unknown>,
+    overlapped: null,
+  ) => number
+  WriteFile: (
+    hFile: unknown,
+    buffer: Buffer,
+    n: number,
+    outWritten: Record<string, unknown>,
+    overlapped: null,
+  ) => number
+  PeekNamedPipe: (
+    hPipe: unknown,
+    buffer: null,
+    n: number,
+    outRead: Record<string, unknown> | null,
+    outAvail: Record<string, unknown>,
+    outLeft: Record<string, unknown> | null,
+  ) => number
 }
 
 let _api: Win32Api | null = null
@@ -144,9 +165,9 @@ function win32(): Win32Api {
   if (_api) return _api
 
   // Token + CreateProcessAsUser live in advapi32; pipes/process in kernel32.
+  // Anonymous pipe HANDLEs are NOT libuv-compatible CRT fds — use ReadFile/WriteFile.
   const k32 = koffi.load('kernel32.dll')
   const adv = koffi.load('advapi32.dll')
-  const ucrt = koffi.load('ucrtbase.dll')
 
   _api = {
     GetCurrentProcess: k32.func('GetCurrentProcess', 'void *', []),
@@ -207,7 +228,30 @@ function win32(): Win32Api {
 
     GetLastError: k32.func('GetLastError', 'uint32', []),
 
-    _open_osfhandle: ucrt.func('_open_osfhandle', 'int32', ['intptr_t', 'int32']),
+    ReadFile: k32.func('ReadFile', 'int32', [
+      'void *',
+      'void *',
+      'uint32',
+      koffi.out(koffi.pointer(DWORD_VALUE)),
+      'void *',
+    ]),
+
+    WriteFile: k32.func('WriteFile', 'int32', [
+      'void *',
+      'void *',
+      'uint32',
+      koffi.out(koffi.pointer(DWORD_VALUE)),
+      'void *',
+    ]),
+
+    PeekNamedPipe: k32.func('PeekNamedPipe', 'int32', [
+      'void *',
+      'void *',
+      'uint32',
+      'void *',
+      koffi.out(koffi.pointer(DWORD_VALUE)),
+      'void *',
+    ]),
   }
 
   return _api
@@ -246,30 +290,144 @@ function buildEnvBlock(env: Record<string, string | undefined>): Buffer {
   return Buffer.from(str, 'utf16le')
 }
 
+/** Ignore late close races on pipe streams (peer closed / dispose already ran). */
+function ignoreBenignStreamErrors(stream: NodeJS.EventEmitter): void {
+  stream.on('error', (err: NodeJS.ErrnoException) => {
+    const code = err?.code
+    if (
+      code === 'EBADF' ||
+      code === 'EPIPE' ||
+      code === 'ERR_STREAM_DESTROYED' ||
+      code === 'ERR_STREAM_PREMATURE_CLOSE'
+    ) {
+      return
+    }
+  })
+}
+
+function safeDestroy(stream: { destroyed?: boolean; destroy: () => void } | null | undefined): void {
+  if (!stream || stream.destroyed) return
+  try {
+    stream.destroy()
+  } catch {
+    /* ignore sync close races */
+  }
+}
+
+const ERROR_BROKEN_PIPE = 109
+const ERROR_NO_DATA = 232
+
 /**
- * Wrap a parent-side pipe HANDLE as a Node.js fd, then create a stream.
- * Uses _open_osfhandle from ucrtbase to convert raw HANDLE to C runtime fd.
- *
- * @param handleVal  Raw handle value as intptr_t (number).
- * @param mode       'r' for read stream, 'w' for write stream.
+ * Parent-side pipe read: PeekNamedPipe + ReadFile → PassThrough.
+ * Anonymous Win32 pipe HANDLEs are not libuv fds (_open_osfhandle → UNKNOWN/EBADF).
  */
-function handleToStream(
-  handleVal: number,
-  mode: 'r' | 'w',
-): import('fs').ReadStream | import('fs').WriteStream {
-  const { _open_osfhandle } = win32()
+function handleToReadable(handleVal: number): PassThrough {
+  const api = win32()
+  const pt = new PassThrough()
+  ignoreBenignStreamErrors(pt)
+  let stopped = false
+  const buf = Buffer.alloc(8192)
 
-  const flags = mode === 'r' ? 0x8000 /* _O_BINARY */ | 0 /* _O_RDONLY */ : 0x8000 | 1 /* _O_WRONLY */
-
-  const fd = _open_osfhandle(handleVal, flags)
-  if (fd === -1) {
-    throw new Error(`_open_osfhandle failed for handle ${handleVal}`)
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
+    try {
+      api.CloseHandle(handleVal)
+    } catch {
+      /* ignore */
+    }
+    if (!pt.destroyed) {
+      try {
+        pt.end()
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
-  if (mode === 'r') {
-    return createReadStream('', { fd, autoClose: true })
+  const pump = (): void => {
+    if (stopped || pt.destroyed) return
+    const avail: Record<string, unknown> = {}
+    const peekOk = api.PeekNamedPipe(handleVal, null, 0, null, avail, null)
+    if (!peekOk) {
+      stop()
+      return
+    }
+    const nAvail = (avail.value as number) | 0
+    if (nAvail > 0) {
+      const toRead = Math.min(nAvail, buf.length)
+      const nread: Record<string, unknown> = {}
+      const ok = api.ReadFile(handleVal, buf, toRead, nread, null)
+      if (!ok) {
+        stop()
+        return
+      }
+      const got = (nread.value as number) | 0
+      if (got > 0) {
+        pt.write(Buffer.from(buf.subarray(0, got)))
+      }
+    }
+    setImmediate(pump)
   }
-  return createWriteStream('', { fd, autoClose: true })
+  setImmediate(pump)
+
+  pt.on('close', stop)
+  return pt
+}
+
+/** Parent-side pipe write: WriteFile on HANDLE. */
+function handleToWritable(handleVal: number): Writable {
+  const api = win32()
+  let closed = false
+
+  const closeHandle = (): void => {
+    if (closed) return
+    closed = true
+    try {
+      api.CloseHandle(handleVal)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const w = new Writable({
+    write(chunk, _enc, cb) {
+      if (closed) {
+        cb(new Error('stdin pipe closed'))
+        return
+      }
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string)
+      let offset = 0
+      while (offset < buf.length) {
+        const nwritten: Record<string, unknown> = {}
+        const slice = buf.subarray(offset)
+        const ok = api.WriteFile(handleVal, slice, slice.length, nwritten, null)
+        if (!ok) {
+          const err = api.GetLastError()
+          if (err === ERROR_BROKEN_PIPE || err === ERROR_NO_DATA) {
+            closeHandle()
+            cb(new Error('EPIPE'))
+            return
+          }
+          cb(new Error(win32Error('WriteFile')))
+          return
+        }
+        offset += (nwritten.value as number) | 0
+        if (((nwritten.value as number) | 0) === 0) break
+      }
+      cb()
+    },
+    final(cb) {
+      closeHandle()
+      cb()
+    },
+    destroy(err, cb) {
+      closeHandle()
+      cb(err ?? null)
+    },
+  })
+  ignoreBenignStreamErrors(w)
+  return w
 }
 
 // ── Main export ───────────────────────────────────────────────────────────
@@ -281,7 +439,7 @@ function handleToStream(
  * The restricted token removes most privileges. Still Medium IL, same user SID.
  *
  * Spawn: CreateProcessAsUserW with anonymous pipes for stdio.
- * Parent pipe ends are converted to Node streams via _open_osfhandle.
+ * Parent pipe ends → Node streams via PeekNamedPipe/ReadFile/WriteFile (not CRT fd).
  *
  * @returns { ok: true, child } on success, or { ok: false, message } on failure.
  */
@@ -457,50 +615,10 @@ export function spawnRestrictedWorker(opts: {
   // Close thread handle — keep process handle for kill/wait
   api.CloseHandle(hThread)
 
-  // ── 8. Wrap parent pipe ends as Node streams ───────────────────────────
-  let stdinStream: import('fs').WriteStream
-  let stdoutStream: import('fs').ReadStream
-  let stderrStream: import('fs').ReadStream
-
-  try {
-    stdinStream = handleToStream(hStdinWrite, 'w') as import('fs').WriteStream
-  } catch (err) {
-    api.CloseHandle(hStdinWrite)
-    api.CloseHandle(hStdoutRead)
-    api.CloseHandle(hStderrRead)
-    api.TerminateProcess(hProcess, 1)
-    api.CloseHandle(hProcess)
-    return {
-      ok: false,
-      message: `stdin stream creation failed: ${err instanceof Error ? err.message : String(err)}`,
-    }
-  }
-
-  try {
-    stdoutStream = handleToStream(hStdoutRead, 'r') as import('fs').ReadStream
-  } catch (err) {
-    stdinStream.destroy()
-    api.CloseHandle(hStderrRead)
-    api.TerminateProcess(hProcess, 1)
-    api.CloseHandle(hProcess)
-    return {
-      ok: false,
-      message: `stdout stream creation failed: ${err instanceof Error ? err.message : String(err)}`,
-    }
-  }
-
-  try {
-    stderrStream = handleToStream(hStderrRead, 'r') as import('fs').ReadStream
-  } catch (err) {
-    stdinStream.destroy()
-    stdoutStream.destroy()
-    api.TerminateProcess(hProcess, 1)
-    api.CloseHandle(hProcess)
-    return {
-      ok: false,
-      message: `stderr stream creation failed: ${err instanceof Error ? err.message : String(err)}`,
-    }
-  }
+  // ── 8. Wrap parent pipe ends as Node streams (Win32 I/O, not CRT fd) ──
+  const stdinStream = handleToWritable(hStdinWrite)
+  const stdoutStream = handleToReadable(hStdoutRead)
+  const stderrStream = handleToReadable(hStderrRead)
 
   // ── 9. Build RestrictedChild ───────────────────────────────────────────
   let disposed = false
@@ -557,22 +675,15 @@ export function spawnRestrictedWorker(opts: {
         clearInterval(pollTimer)
         pollTimer = null
       }
+      // destroy closes underlying Win32 HANDLEs (once).
+      safeDestroy(stdinStream)
+      safeDestroy(stdoutStream)
+      safeDestroy(stderrStream)
       try {
-        stdinStream.destroy()
+        api.CloseHandle(hProcess)
       } catch {
         /* ignore */
       }
-      try {
-        stdoutStream.destroy()
-      } catch {
-        /* ignore */
-      }
-      try {
-        stderrStream.destroy()
-      } catch {
-        /* ignore */
-      }
-      api.CloseHandle(hProcess)
       // fire exit if never fired
       fireExit(null, 'disposed')
     },

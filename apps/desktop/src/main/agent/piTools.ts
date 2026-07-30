@@ -8,9 +8,24 @@ import { CORE_TOOL_NAMES } from "../tools/adapters";
 // awareness is needed.
 const looseParams = Type.Object({}, { additionalProperties: true });
 
+/**
+ * OpenAI/compatible function.name must match ^[a-zA-Z0-9_-]+$.
+ * Registry keeps dotted product ids (mouse.moveTo); API sees mouse_moveTo.
+ */
+export function toApiToolName(registryName: string): string {
+  return registryName.replace(/\./g, "_");
+}
+
+/** Reverse of {@link toApiToolName}. All CORE tools have exactly one category.action dot. */
+export function fromApiToolName(apiName: string): string {
+  if (apiName.includes(".")) return apiName; // already registry form
+  return apiName.replace(/_/, ".");
+}
+
 function bridgeTool(def: { name: string; description: string }) {
+  const apiName = toApiToolName(def.name);
   return defineTool({
-    name: def.name,
+    name: apiName,
     label: def.name,
     description: def.description,
     parameters: looseParams,
@@ -50,8 +65,9 @@ export function fatiaoToolsExtension(pi: ExtensionAPI): void {
 
 export { CORE_TOOL_NAMES } from "../tools/adapters";
 
+/** API-safe names registered with pi / setActiveToolsByName / sandbox worker. */
 export function listBridgedToolNames(): string[] {
-  return [...CORE_TOOL_NAMES];
+  return CORE_TOOL_NAMES.map(toApiToolName);
 }
 
 /** Self-check: count of tools that would be bridged. */
