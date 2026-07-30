@@ -186,9 +186,18 @@ export function useAgentBridge() {
       ) {
         return // superseded run
       }
-      // skip if onSend sync-return already handled this session's terminal
+      // skip duplicate terminal bubble if onSend sync-return already handled this session.
+      // Still force running:false + clean liveRun — never leave composer locked.
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
-        if (terminalSyncRef.current.has(event.sessionId)) return
+        if (terminalSyncRef.current.has(event.sessionId)) {
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: event.sessionId })
+          if (liveRunRef.current.get(event.sessionId) === event.runId) {
+            liveRunRef.current.delete(event.sessionId)
+          }
+          // one-shot: allow future runs' terminal events after this drop
+          terminalSyncRef.current.delete(event.sessionId)
+          return
+        }
       }
       applyAgentEvent(event, dispatch, streamMsgRef.current, localeRef.current)
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
@@ -287,6 +296,14 @@ export function useAgentBridge() {
         })
 
         dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+        // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
+        // Without this:
+        // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
+        // 2) that drop also skips liveRunRef cleanup → next done treated as superseded
+        // Either path leaves ChatComposer disabled={running} forever for the session.
+        terminalSyncRef.current.delete(sid)
+        terminalLiveRef.current.delete(sid)
+        liveRunRef.current.delete(sid)
 
         try {
           const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
@@ -335,10 +352,13 @@ export function useAgentBridge() {
     const cur = storeRef.current
     const sid = cur.activeSessionId
     if (!sid) return
+    // Allow cancelled agent:log through even if a prior sync fail marked the session.
+    terminalSyncRef.current.delete(sid)
     void window.api.agentCancel({ sessionId: sid }).then((res) => {
       const r = res as { ok?: boolean; value?: { alreadyIdle?: boolean } }
       // No live run on main → clear sticky UI running (stale flag).
-      if (r?.ok && r.value?.alreadyIdle) {
+      // Also clear when cancel IPC fails: better unlock composer than stay stuck.
+      if ((r?.ok && r.value?.alreadyIdle) || r?.ok === false) {
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
       }
       // ok:true without alreadyIdle → wait for cancelled agent:log to clear running
