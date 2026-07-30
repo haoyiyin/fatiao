@@ -20,9 +20,15 @@ if (!existsSync(electronBin)) {
   process.exit(1)
 }
 
+// macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi (BridgeNormalizedCoords).
+// Feature names vary by Chromium rev — list all known aliases. GPU off avoids compositor race.
 const fontFix =
   process.platform === 'darwin'
-    ? ['--disable-features=FontationsFontBackend,FontationsForSelectedFormats']
+    ? [
+        '--disable-features=Fontations,FontationsFontBackend,FontationsForSelectedFormats',
+        '--disable-gpu',
+        '--disable-gpu-compositing'
+      ]
     : []
 
 const child = spawn(electronBin, [...fontFix, ...process.argv.slice(2)], {

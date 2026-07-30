@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Alert, Button, Divider, Input, List, Modal, Popconfirm, Radio, Select, Space, Tag, message
+  Button, Divider, Input, List, Modal, Popconfirm, Radio, Select, Space, Tag, message
 } from 'antd'
 import { CloudOutlined, ReloadOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
@@ -317,19 +317,9 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
   return (
     <div>
-      <div style={{ marginBottom: 8, fontWeight: 500 }}>
-        <CloudOutlined style={{ marginRight: 6 }} />
-        {t(locale, 'settings.model')}
+      <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.model')}>
+        <CloudOutlined aria-label={t(locale, 'settings.model')} />
       </div>
-
-      {(!status?.canRunPi && !hasCredentials) && (
-        <Alert
-          message={t(locale, 'settings.model.empty')}
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-        />
-      )}
 
       {status?.envLocked && (
         <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--fatiao-text-secondary, #888)' }}>

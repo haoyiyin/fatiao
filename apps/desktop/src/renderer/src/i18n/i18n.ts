@@ -71,7 +71,6 @@ export type MessageKey =
   | 'settings.model.source.stored'
   | 'settings.model.source.legacy'
   | 'settings.model.envLocked'
-  | 'settings.model.empty'
   | 'settings.model.oauthOpened'
   | 'settings.model.deviceCode'
   | 'settings.model.openVerify'
@@ -156,7 +155,6 @@ const zh: Record<MessageKey, string> = {
   'settings.model.source.stored': '已存储',
   'settings.model.source.legacy': '旧配置文件',
   'settings.model.envLocked': '当前使用环境变量中的密钥，无法在此退出',
-  'settings.model.empty': '尚未配置模型。登录后自然语言任务将使用 pi；否则为 mock。',
   'settings.model.oauthOpened': '已在浏览器打开登录页，完成后点刷新',
   'settings.model.deviceCode': '设备码：{code}',
   'settings.model.openVerify': '打开验证页',
@@ -240,7 +238,6 @@ const en: Record<MessageKey, string> = {
   'settings.model.source.stored': 'Stored',
   'settings.model.source.legacy': 'Legacy file',
   'settings.model.envLocked': 'Using an environment key; logout is unavailable here',
-  'settings.model.empty': 'No model configured. Natural language tasks will use pi when logged in; mock otherwise.',
   'settings.model.oauthOpened': 'Browser opened for login. Click Refresh when done.',
   'settings.model.deviceCode': 'Device code: {code}',
   'settings.model.openVerify': 'Open verification page',

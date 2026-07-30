@@ -5,13 +5,21 @@ import react from '@vitejs/plugin-react'
 // Keep all outputs under apps/desktop/out (avoid monorepo-root ../../out on UNC/cwd edge cases)
 const outDir = resolve('out')
 
+const piPackages = [
+  '@earendil-works/pi-coding-agent',
+  '@earendil-works/pi-ai',
+  '@earendil-works/pi-ai/compat',
+  '@earendil-works/pi-agent-core',
+  '@earendil-works/pi-tui'
+]
+
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['zod'] })],
+    // Bundle ESM-only pi packages into CJS main; require() of package exports fails (import-only).
+    plugins: [externalizeDepsPlugin({ exclude: ['zod', ...piPackages] })],
     build: {
       outDir: resolve(outDir, 'main'),
       emptyOutDir: true,
-      // ESM-only packages must stay external; CJS bundle cannot require() them
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
@@ -20,12 +28,7 @@ export default defineConfig({
         output: {
           entryFileNames: '[name].js',
           chunkFileNames: 'chunks/[name]-[hash].js',
-        },
-        external: [
-          '@earendil-works/pi-coding-agent',
-          '@earendil-works/pi-ai',
-          '@earendil-works/pi-ai/compat'
-        ]
+        }
       }
     }
   },

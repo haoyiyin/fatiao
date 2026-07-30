@@ -491,7 +491,6 @@ body,
 }
 .ft-bubble {
   width: fit-content;
-  max-width: 76%;
   padding: 10px 14px;
   border-radius: var(--ft-radius-md);
   margin-bottom: 10px;
@@ -540,7 +539,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-width: 100%;
+  max-width: 76%;
   margin-bottom: 10px;
 }
 .ft-bubble-wrap-user {

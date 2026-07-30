@@ -106,7 +106,9 @@ function bind(): {
       'int32'
     ]),
     setCursorPos: user32.stdcall('SetCursorPos', 'bool', ['int32', 'int32']),
-    getCursorPos: user32.stdcall('GetCursorPos', 'bool', [koffi.inout(POINT)]),
+    getCursorPos: user32.stdcall('GetCursorPos', 'bool', [
+      koffi.inout(koffi.pointer(POINT))
+    ]),
     findWindowW: user32.stdcall('FindWindowW', 'intptr_t', ['str16', 'str16']),
     getWindowTextW: user32.stdcall('GetWindowTextW', 'int32', [
       'intptr_t',
@@ -114,8 +116,14 @@ function bind(): {
       'int32'
     ]),
     getWindowTextLengthW: user32.stdcall('GetWindowTextLengthW', 'int32', ['intptr_t']),
-    getClientRect: user32.stdcall('GetClientRect', 'bool', ['intptr_t', koffi.inout(RECT)]),
-    clientToScreen: user32.stdcall('ClientToScreen', 'bool', ['intptr_t', koffi.inout(POINT)]),
+    getClientRect: user32.stdcall('GetClientRect', 'bool', [
+      'intptr_t',
+      koffi.inout(koffi.pointer(RECT))
+    ]),
+    clientToScreen: user32.stdcall('ClientToScreen', 'bool', [
+      'intptr_t',
+      koffi.inout(koffi.pointer(POINT))
+    ]),
     windowFromPoint: user32.stdcall('WindowFromPoint', 'intptr_t', [POINT]),
     isWindow: user32.stdcall('IsWindow', 'bool', ['intptr_t']),
     getForegroundWindow: user32.stdcall('GetForegroundWindow', 'intptr_t', []),
@@ -157,7 +165,7 @@ function bind(): {
       'uint32',
       'uint32',
       'uint8 *',
-      koffi.inout(BITMAPINFOHEADER),
+      koffi.inout(koffi.pointer(BITMAPINFOHEADER)),
       'uint32'
     ])
   }
