@@ -6,6 +6,8 @@ import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
+import { appendDiag } from './agent/agentDiag'
+import { resolveLlmDataRoot } from './agent/llmConfig'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -51,6 +53,21 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '并发 agent 运行数已达上限（最多 3 个）' }
+    }
+
+    // ── diag: beginRun ───────────────────────────────────────────
+    {
+      const sandboxWanted = mode === 'pi' && getMainSettings().agentSandbox && process.platform === 'win32'
+      const diagDataRoot = resolveLlmDataRoot()
+      appendDiag(diagDataRoot, {
+        phase: 'beginRun',
+        sessionId,
+        runId: handle.runId,
+        mode,
+        sandboxWanted,
+        platform: process.platform,
+        ts: Date.now(),
+      })
     }
 
     const win = getMainWindow()

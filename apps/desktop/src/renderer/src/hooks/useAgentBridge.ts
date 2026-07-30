@@ -160,6 +160,10 @@ export function useAgentBridge() {
   const liveRunRef = useRef(new Map<string, string>())
   /** Re-entrancy lock — prevent double-submit (Bug 2). */
   const sendLockRef = useRef(false)
+  /** Sessions terminalized via live onAgentLog → onSend skips duplicate {ok:false} bubble. */
+  const terminalLiveRef = useRef(new Set<string>())
+  /** Sessions terminalized via onSend {ok:false} → onAgentLog skips duplicate. */
+  const terminalSyncRef = useRef(new Set<string>())
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
@@ -181,10 +185,15 @@ export function useAgentBridge() {
         live &&
         live !== event.runId
       ) {
-        return // superseded run — do not clear running / append terminal for old run
+        return // superseded run
+      }
+      // skip if onSend sync-return already handled this session's terminal
+      if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
+        if (terminalSyncRef.current.has(event.sessionId)) return
       }
       applyAgentEvent(event, dispatch, streamMsgRef.current)
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
+        terminalLiveRef.current.add(event.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
@@ -296,16 +305,19 @@ export function useAgentBridge() {
             message?: string
           }
           if (res && res.ok === false) {
-            dispatch({
-              type: 'message/append',
-              sessionId: sid,
-              message: {
-                id: uuid(),
-                role: 'system',
-                content: res.message ?? '执行失败',
-                createdAt: Date.now()
-              }
-            })
+            terminalSyncRef.current.add(sid)
+            if (!terminalLiveRef.current.has(sid)) {
+              dispatch({
+                type: 'message/append',
+                sessionId: sid,
+                message: {
+                  id: uuid(),
+                  role: 'system',
+                  content: res.message ?? '执行失败',
+                  createdAt: Date.now()
+                }
+              })
+            }
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
           }
           // success terminal events via onAgentLog

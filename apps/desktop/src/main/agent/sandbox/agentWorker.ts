@@ -5,7 +5,6 @@ import {
   SessionManager,
   SettingsManager,
   ModelRuntime,
-  getAgentDir,
 } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
@@ -15,6 +14,7 @@ import type { AgentEvent } from '../types'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
+import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 
@@ -61,7 +61,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
-  const agentDir = getAgentDir()
+
+  const sessionCwd = join(dataRoot, 'workspace')
+  mkdirSync(sessionCwd, { recursive: true })
+  const agentDir = join(dataRoot, 'pi')
+  mkdirSync(agentDir, { recursive: true })
+  process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   const modelRuntime = await ModelRuntime.create({
     authPath: join(dataRoot, 'pi', 'auth.json'),
@@ -92,7 +97,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   bridge.setSender(send)
 
   const resourceLoader = new DefaultResourceLoader({
-    cwd: process.cwd(),
+    cwd: sessionCwd,
     agentDir,
     extensionFactories: [createWorkerToolsExtension(toolNames, bridge)],
     noExtensions: true,
@@ -105,12 +110,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   await resourceLoader.reload()
 
   const { session } = await createAgentSession({
-    cwd: process.cwd(),
+    cwd: sessionCwd,
     model,
     modelRuntime,
     resourceLoader,
     noTools: 'builtin',
-    sessionManager: SessionManager.inMemory(process.cwd()),
+    sessionManager: SessionManager.inMemory(sessionCwd),
     settingsManager,
   })
 
@@ -121,22 +126,56 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     send({ type: 'event', event })
   }
 
-  // Subscribe: only forward assistant_text and final done/error/cancelled.
+  // Subscribe: forward assistant_text; capture stopReason for terminal classification.
   // Host synthesizes tool_start/tool_end around invokeTool, so worker MUST
   // NOT emit tool_execution_* events — that would double-emit.
+  let toolStartCount = 0
+  let assistantTextChars = 0
+  let lastStopReason: string | undefined
+  let lastErrorMessage: string | undefined
+
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     if (e.type === 'message_update') {
       const ame = e.assistantMessageEvent
       if (ame.type === 'text_delta') {
+        assistantTextChars += ame.delta.length
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
     }
-    // tool_execution_start / tool_execution_end intentionally ignored —
-    // host emits tool_start/tool_end.
+    if (e.type === 'message_end') {
+      const msg = e.message
+      if (msg && msg.role === 'assistant') {
+        const am = msg as import('@earendil-works/pi-ai').AssistantMessage
+        if (am.stopReason) lastStopReason = am.stopReason
+        if (am.errorMessage) lastErrorMessage = am.errorMessage
+      }
+    }
+    if (e.type === 'auto_retry_end') {
+      if (!e.success && e.finalError) {
+        lastStopReason = 'error'
+        lastErrorMessage = e.finalError
+      }
+    }
+    // tool_execution_start — count only; host synthesizes tool_start/tool_end,
+    // so worker MUST NOT emit tool events to avoid double-emit.
+    if (e.type === 'tool_execution_start') {
+      toolStartCount++
+    }
+    // tool_execution_end intentionally ignored — host emits tool_end.
   })
 
   try {
     await session.prompt(goal)
+
+    if (lastStopReason === 'error' || lastStopReason === 'aborted') {
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: lastErrorMessage || '模型调用失败' })
+      return
+    }
+    if (toolStartCount === 0 && assistantTextChars === 0) {
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: '模型无响应，请检查网络与模型配置' })
+      return
+    }
+
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
     if (aborted) {

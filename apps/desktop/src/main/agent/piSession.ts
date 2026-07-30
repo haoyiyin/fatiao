@@ -4,7 +4,6 @@ import {
   SessionManager,
   SettingsManager,
   ModelRuntime,
-  getAgentDir,
 } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
@@ -12,7 +11,9 @@ import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
 import { fatiaoToolsExtension, listBridgedToolNames } from './piTools'
+import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
+import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 
@@ -49,6 +50,28 @@ export async function runPiGoal(
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot })
   const dataRoot = resolveDataRoot(opts.dataRoot)
+  const bridgedToolNames = listBridgedToolNames()
+
+  // ── diag: compute pre-flight fields ───────────────────────────
+  let hasConfiguredAuthVal = false
+  let modelResolveMsg = ''
+  try {
+    const tempRt = await getModelAuthRuntime()
+    hasConfiguredAuthVal = tempRt.hasConfiguredAuth(llm.provider)
+  } catch { /* modelAuth not ready */ }
+  try {
+    resolveModel(
+      await ModelRuntime.create({
+        authPath: join(dataRoot, 'pi', 'auth.json'),
+        modelsPath: join(dataRoot, 'pi', 'models.json'),
+      }),
+      llm.provider,
+      llm.model,
+    )
+    modelResolveMsg = 'ok'
+  } catch (e) {
+    modelResolveMsg = `fail: ${e instanceof Error ? e.message : String(e)}`
+  }
 
   if (signal.aborted) {
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
@@ -57,7 +80,31 @@ export async function runPiGoal(
 
   await migrateLegacyLlmJsonIfNeeded().catch(() => {})
 
-  const agentDir = getAgentDir()
+  // ── session cwd & agent dir (use Fatiao dataRoot, not process.cwd / ~/.pi) ──
+  const sessionCwd = join(dataRoot, 'workspace')
+  mkdirSync(sessionCwd, { recursive: true })
+  const agentDir = join(dataRoot, 'pi')
+  mkdirSync(agentDir, { recursive: true })
+  process.env['PI_CODING_AGENT_DIR'] = agentDir
+
+  // ── diag: start (after paths set → logs real Fatiao dirs) ─────
+  appendDiag(dataRoot, {
+    phase: 'start',
+    sessionId,
+    runId,
+    ts: Date.now(),
+    FATIAO_DATA_ROOT: process.env['FATIAO_DATA_ROOT'] ?? '(unset)',
+    cwd: process.cwd(),
+    sessionCwd,
+    agentDir,
+    dataRoot,
+    provider: llm.provider,
+    model: llm.model,
+    bridgedToolCount: bridgedToolNames.length,
+    bridgedToolNames,
+    hasConfiguredAuth: hasConfiguredAuthVal,
+    modelResolve: modelResolveMsg,
+  })
 
   // Prefer shared runtime when modelAuth root set; else create with resolveDataRoot paths
   let modelRuntime: ModelRuntime
@@ -93,7 +140,7 @@ export async function runPiGoal(
   })
 
   const resourceLoader = new DefaultResourceLoader({
-    cwd: process.cwd(),
+    cwd: sessionCwd,
     agentDir,
     extensionFactories: [fatiaoToolsExtension],
     noExtensions: true,
@@ -106,26 +153,56 @@ export async function runPiGoal(
   await resourceLoader.reload()
 
   const { session } = await createAgentSession({
-    cwd: process.cwd(),
+    cwd: sessionCwd,
     model,
     modelRuntime,
     resourceLoader,
     noTools: 'builtin',
-    sessionManager: SessionManager.inMemory(process.cwd()),
+    sessionManager: SessionManager.inMemory(sessionCwd),
     settingsManager,
   })
 
   session.setActiveToolsByName(listBridgedToolNames())
 
+  // ── diag: run accumulator ─────────────────────────────────────
+  let toolStartCount = 0
+  let assistantTextChars = 0
+  const eventTypeCounts: Record<string, number> = {}
+  let lastStopReason: string | undefined
+  let lastErrorMessage: string | undefined
+
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+    eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
+
+    // Capture stopReason / errorMessage from the AssistantMessage on message_end.
+    // pi-agent-core AgentEvent.message_end carries { message: AgentMessage }.
+    if (event.type === 'message_end') {
+      const msg = event.message
+      if (msg && msg.role === 'assistant') {
+        const am = msg as import('@earendil-works/pi-ai').AssistantMessage
+        if (am.stopReason) lastStopReason = am.stopReason
+        if (am.errorMessage) lastErrorMessage = am.errorMessage
+      }
+    }
+
+    // Capture auto-retry failure.
+    if (event.type === 'auto_retry_end') {
+      if (!event.success && event.finalError) {
+        lastStopReason = 'error'
+        lastErrorMessage = event.finalError
+      }
+    }
+
     if (event.type === 'message_update') {
       const ame = event.assistantMessageEvent
       if (ame.type === 'text_delta') {
+        assistantTextChars += ame.delta.length
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
       return
     }
     if (event.type === 'tool_execution_start') {
+      toolStartCount++
       emit({
         sessionId,
         runId,
@@ -151,6 +228,7 @@ export async function runPiGoal(
   })
 
   let done = false
+  const startTs = Date.now()
 
   const onAbort = () => {
     // Best-effort abort; session may already be settling.
@@ -170,15 +248,98 @@ export async function runPiGoal(
   try {
     await session.prompt(goal)
     done = true
+    const durationMs = Date.now() - startTs
+
+    // Terminal classification: error/aborted stopReason or zero model activity → error.
+    if (lastStopReason === 'error' || lastStopReason === 'aborted') {
+      const msg = lastErrorMessage || '模型调用失败'
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+      appendDiag(dataRoot, {
+        phase: 'end',
+        sessionId,
+        runId,
+        ts: Date.now(),
+        terminal: 'error',
+        durationMs,
+        toolStartCount,
+        assistantTextChars,
+        lastStopReason: lastStopReason ?? null,
+        lastErrorMessage: lastErrorMessage ?? null,
+        eventTypeCounts,
+      })
+      return { ok: false, message: msg }
+    }
+
+    if (toolStartCount === 0 && assistantTextChars === 0) {
+      const msg = '模型无响应，请检查网络与模型配置'
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+      appendDiag(dataRoot, {
+        phase: 'end',
+        sessionId,
+        runId,
+        ts: Date.now(),
+        terminal: 'error',
+        durationMs,
+        toolStartCount,
+        assistantTextChars,
+        lastStopReason: lastStopReason ?? null,
+        lastErrorMessage: lastErrorMessage ?? null,
+        eventTypeCounts,
+      })
+      return { ok: false, message: msg }
+    }
+
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
+    appendDiag(dataRoot, {
+      phase: 'end',
+      sessionId,
+      runId,
+      ts: Date.now(),
+      terminal: 'done',
+      durationMs,
+      toolStartCount,
+      assistantTextChars,
+      lastStopReason: lastStopReason ?? null,
+      lastErrorMessage: lastErrorMessage ?? null,
+      eventTypeCounts,
+    })
     return { ok: true, message: 'done' }
   } catch (err) {
     if (signal.aborted && !done) {
+      const durationMs = Date.now() - startTs
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      appendDiag(dataRoot, {
+        phase: 'end',
+        sessionId,
+        runId,
+        ts: Date.now(),
+        terminal: 'cancelled',
+        durationMs,
+        toolStartCount,
+        assistantTextChars,
+        lastStopReason: lastStopReason ?? null,
+        lastErrorMessage: lastErrorMessage ?? null,
+        eventTypeCounts,
+      })
       return { ok: false, message: 'cancelled' }
     }
     const msg = err instanceof Error ? err.message : String(err)
+    const durationMs = Date.now() - startTs
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    appendDiag(dataRoot, {
+      phase: 'end',
+      sessionId,
+      runId,
+      ts: Date.now(),
+      terminal: 'error',
+      durationMs,
+      errorMessage: msg,
+      toolStartCount,
+      assistantTextChars,
+      lastStopReason: lastStopReason ?? null,
+      lastErrorMessage: lastErrorMessage ?? null,
+      eventTypeCounts,
+    })
     return { ok: false, message: msg }
   } finally {
     signal.removeEventListener('abort', onAbort)
