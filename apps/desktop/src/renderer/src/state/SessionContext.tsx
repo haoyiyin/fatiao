@@ -12,6 +12,7 @@ const makeSession = (id?: string): Session => ({
   title: '新任务',
   createdAt: Date.now(),
   updatedAt: Date.now(),
+  workflowId: null,
   messages: [],
   artifacts: []
 })
@@ -106,6 +107,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, title: action.title } : s
+        )
+      }
+    case 'session/setWorkflowId':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, workflowId: action.workflowId } : s
         )
       }
     case 'hydrate':

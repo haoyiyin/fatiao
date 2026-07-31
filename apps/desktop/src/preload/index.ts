@@ -109,7 +109,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real' }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
 
   // ── Model Auth ──
@@ -138,6 +138,63 @@ const api = {
     ipcRenderer.on('modelAuth:prompt', handler)
     return () => { ipcRenderer.removeListener('modelAuth:prompt', handler) }
   },
+
+  // ── Workflow ──
+  workflowList: (): Promise<unknown> => ipcRenderer.invoke('workflow:list'),
+  workflowGet: (params: { workflowId?: string; sessionId?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:get', params),
+  workflowApply: (params: {
+    sessionId?: string
+    workflowId?: string
+    mode: 'replace' | 'patch'
+    workflow?: unknown
+    ops?: unknown[]
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:apply', params),
+  workflowRun: (params: {
+    workflowId?: string
+    sessionId?: string
+    mode?: 'dry' | 'real'
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:run', params),
+  workflowCancel: (params: {
+    workflowId?: string
+    sessionId?: string
+    runId?: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:cancel', params),
+  workflowSubscribe: (params: {
+    workflowId?: string
+    sessionId?: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:subscribe', params),
+  onWorkflowChanged: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('workflow:changed', handler)
+    return () => { ipcRenderer.removeListener('workflow:changed', handler) }
+  },
+  onWorkflowLog: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('workflow:log', handler)
+    return () => { ipcRenderer.removeListener('workflow:log', handler) }
+  },
+
+  // ── Automations ──
+  automationsList: (): Promise<unknown> => ipcRenderer.invoke('automations:list'),
+  automationsUpsert: (params: {
+    id?: string
+    name?: string
+    workflowId?: string
+    enabled?: boolean
+    schedule?: { kind: 'interval'; intervalMs: number } | { kind: 'daily'; dailyAt: string }
+    maxRuns?: number | null
+    notes?: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('automations:upsert', params),
+  automationsRemove: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('automations:remove', params),
+  automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('automations:setEnabled', params),
 }
 
 if (process.contextIsolated) {

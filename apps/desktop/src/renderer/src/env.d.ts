@@ -59,7 +59,7 @@ automationPing: () => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real' }) => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
@@ -71,5 +71,44 @@ automationPing: () => Promise<unknown>
     modelAuthCancelLogin: () => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
+    // Workflow
+    workflowList: () => Promise<unknown>
+    workflowGet: (params: { workflowId?: string; sessionId?: string }) => Promise<unknown>
+    workflowApply: (params: {
+      sessionId?: string
+      workflowId?: string
+      mode: 'replace' | 'patch'
+      workflow?: unknown
+      ops?: unknown[]
+    }) => Promise<unknown>
+    workflowRun: (params: {
+      workflowId?: string
+      sessionId?: string
+      mode?: 'dry' | 'real'
+    }) => Promise<unknown>
+    workflowCancel: (params: {
+      workflowId?: string
+      sessionId?: string
+      runId?: string
+    }) => Promise<unknown>
+    workflowSubscribe: (params: {
+      workflowId?: string
+      sessionId?: string
+    }) => Promise<unknown>
+    onWorkflowChanged: (cb: (payload: unknown) => void) => (() => void)
+    onWorkflowLog: (cb: (payload: unknown) => void) => (() => void)
+    // Automations
+    automationsList: () => Promise<unknown>
+    automationsUpsert: (params: {
+      id?: string
+      name?: string
+      workflowId?: string
+      enabled?: boolean
+      schedule?: { kind: 'interval'; intervalMs: number } | { kind: 'daily'; dailyAt: string }
+      maxRuns?: number | null
+      notes?: string
+    }) => Promise<unknown>
+    automationsRemove: (params: { id: string }) => Promise<unknown>
+    automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
   }
 }

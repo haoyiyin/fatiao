@@ -17,21 +17,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [sandboxAvailable, setSandboxAvailable] = useState(false)
 
-  // Hydrate agentSandbox + sandboxAvailable from main on mount
+  // Hydrate agentSandbox + workflowRunMode + sandboxAvailable from main on mount
+  // workflowRunMode hydrate kept for storage compat; UI now uses per-doc runMode via OutputPanel
   useEffect(() => {
     const hydrate = async () => {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, sandboxAvailable: avail } = result.value
+          const { agentSandbox, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
-              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
             }
             saveSettings(next)
             return next
@@ -90,15 +92,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, sandboxAvailable: avail } = result.value
+          const { agentSandbox, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
-              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
             }
             saveSettings(next)
             return next

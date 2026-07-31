@@ -24,6 +24,10 @@
   --ft-radius-xl: 20px;
   --ft-radius-pill: 999px;
   --ft-ease: 150ms ease;
+  --ft-flow-node-bg: #1f1f1f;
+  --ft-flow-node-border: rgba(255, 255, 255, 0.18);
+  --ft-flow-grid: rgba(255, 255, 255, 0.08);
+  --ft-flow-minimap-mask: rgba(0, 0, 0, 0.55);
 }
 
 [data-theme="light"] {
@@ -45,6 +49,10 @@
   --ft-text-secondary: rgba(0, 0, 0, 0.55);
   --ft-text-muted: rgba(0, 0, 0, 0.35);
   --ft-text-title: #0a0a0a;
+  --ft-flow-node-bg: #ffffff;
+  --ft-flow-node-border: rgba(0, 0, 0, 0.15);
+  --ft-flow-grid: rgba(0, 0, 0, 0.08);
+  --ft-flow-minimap-mask: rgba(240, 240, 240, 0.7);
 }
 
 html,
@@ -817,23 +825,132 @@ body,
 /* ── Step 6 — Output Panel ── */
 .ft-output {
   height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--ft-bg-canvas);
 }
 .ft-output-header {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: center;
+  gap: 8px;
   padding: 8px 14px;
   border-bottom: none;
   flex-shrink: 0;
   background: transparent;
 }
+.ft-output-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ft-text-secondary, rgba(0, 0, 0, 0.65));
+  margin-right: auto;
+  white-space: nowrap;
+}
 .ft-output-body {
   flex: 1;
-  overflow: auto;
-  padding: 8px;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── Output Panel & Flow Editor ── */
+.ft-output-fullscreen {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ft-flow-host {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+  position: relative;
+}
+
+/* ── Shell expand (no remount) ── */
+/* Hide chat panel + bar; force remaining panel to fill full main width */
+.ft-shell-expanded .ft-sider {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  flex: 0 0 0 !important;
+}
+.ft-shell-expanded .ft-main {
+  width: 100% !important;
+  max-width: 100% !important;
+  flex: 1 1 auto !important;
+}
+.ft-shell-expanded .ft-splitter {
+  width: 100% !important;
+}
+.ft-shell-expanded .ft-splitter .ant-splitter-panel:first-child,
+.ft-shell-expanded .ft-splitter .ant-splitter-bar {
+  display: none !important;
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+  flex: 0 0 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.ft-shell-expanded .ft-splitter .ant-splitter-panel:last-child {
+  width: 100% !important;
+  max-width: none !important;
+  flex: 1 1 100% !important;
+  flex-basis: 100% !important;
+  flex-grow: 1 !important;
+  flex-shrink: 0 !important;
+  min-width: 0 !important;
+}
+.ft-shell-expanded .ft-output {
+  width: 100%;
+  height: 100%;
+}
+
+/* Flow nodes — theme-aware (dark: no white-on-white) */
+.ft-flow-node {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--ft-flow-node-border);
+  background: var(--ft-flow-node-bg);
+  color: var(--ft-text);
+  font-size: 12px;
+  min-width: 88px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.ft-flow-node-selected {
+  border-color: var(--ft-accent);
+}
+.ft-flow-host,
+.ft-flow-canvas,
+.ft-flow-canvas .react-flow {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--ft-bg-canvas);
+}
+.ft-flow-canvas .react-flow__node {
+  color: var(--ft-text);
+}
+.ft-flow-canvas .react-flow__controls {
+  background: var(--ft-bg-elevated);
+  border: var(--ft-border);
+  box-shadow: var(--ft-shadow-sm);
+}
+.ft-flow-canvas .react-flow__controls-button {
+  background: var(--ft-bg-elevated);
+  border-bottom: var(--ft-border);
+  fill: var(--ft-text);
+}
+.ft-flow-canvas .react-flow__minimap {
+  background: var(--ft-bg-elevated);
 }
 .ft-artifact-pre {
   font-size: 11px;

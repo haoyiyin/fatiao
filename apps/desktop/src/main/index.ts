@@ -7,9 +7,14 @@ import { registerCoreTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
+import { setWorkflowDataRoot } from './workflow/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
+import { registerWorkflowIpc } from './workflow/ipc'
+import { setAutomationsDataRoot } from './workflow/automationsStore'
+import { registerAutomationsIpc } from './automationsIpc'
+import { startScheduler, stopScheduler } from './workflow/scheduler'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
@@ -107,6 +112,8 @@ if (gotLock) {
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
+    setWorkflowDataRoot(dataRoot)
+    setAutomationsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
@@ -115,6 +122,9 @@ if (gotLock) {
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
+    registerWorkflowIpc(() => mainWindow)
+    registerAutomationsIpc()
+    startScheduler()
 
     createWindow()
 
@@ -126,6 +136,7 @@ if (gotLock) {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
+    stopScheduler()
     app.quit()
   }
 })

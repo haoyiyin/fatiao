@@ -33,9 +33,10 @@ function bridgeTool(def: { name: string; description: string }) {
         observation.value !== undefined
           ? JSON.stringify(observation.value)
           : "ok";
+      // details surfaces as tool_end.result for renderer (workflow bind needs .id)
       return {
         content: [{ type: "text" as const, text }],
-        details: undefined,
+        details: observation.value,
       };
     },
   });
@@ -57,7 +58,7 @@ export { CORE_TOOL_NAMES } from "../tools/adapters";
 
 /** API-safe names registered with pi / setActiveToolsByName / sandbox worker. */
 export function listBridgedToolNames(): string[] {
-  return CORE_TOOL_NAMES.map(toApiToolName);
+  return listToolDefs().map((d) => toApiToolName(d.name));
 }
 
 /** Self-check: count of tools that would be bridged. */

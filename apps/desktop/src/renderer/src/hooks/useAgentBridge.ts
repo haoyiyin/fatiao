@@ -58,6 +58,26 @@ function applyAgentEvent(
   }
 
   if (event.kind === 'tool_end' && event.call) {
+    // Bind session → workflow after agent authors graph (right panel needs workflowId).
+    // tool_end.result may be object (details) or JSON string (content text).
+    const toolName = event.call.name.replace(/_/g, '.')
+    if (event.ok && (toolName === 'workflow.apply' || toolName === 'workflow.get')) {
+      let doc: { id?: string } | null = null
+      if (event.result && typeof event.result === 'object') {
+        doc = event.result as { id?: string }
+      } else if (typeof event.result === 'string') {
+        try {
+          const parsed = JSON.parse(event.result) as { id?: string }
+          if (parsed && typeof parsed === 'object') doc = parsed
+        } catch {
+          /* not json */
+        }
+      }
+      if (doc && typeof doc.id === 'string' && doc.id.length > 0) {
+        dispatch({ type: 'session/setWorkflowId', sessionId: sid, workflowId: doc.id })
+      }
+    }
+
     // No tool-result chat bubble — right panel only.
     const valStr =
       event.result != null
@@ -138,6 +158,22 @@ export function useAgentBridge() {
   const terminalSyncRef = useRef(new Set<string>())
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
+
+  // workflow:changed from main apply/get — bind session without waiting for tool_end parse
+  useEffect(() => {
+    const unsub = window.api.onWorkflowChanged((payload) => {
+      const p = payload as { workflowId?: string; sessionId?: string | null }
+      if (!p.workflowId || !p.sessionId) return
+      dispatch({
+        type: 'session/setWorkflowId',
+        sessionId: p.sessionId,
+        workflowId: p.workflowId,
+      })
+    })
+    return () => {
+      unsub()
+    }
+  }, [dispatch])
 
   // Sole onAgentLog subscriber (AGENTS.md)
   useEffect(() => {

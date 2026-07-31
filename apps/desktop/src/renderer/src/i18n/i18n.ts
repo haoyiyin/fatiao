@@ -25,6 +25,13 @@ export type MessageKey =
   | 'output.collapse'
   | 'output.restore'
   | 'output.showResults'
+  | 'output.workflowEmpty'
+  | 'output.workflowLog'
+  | 'output.panelTitle'
+  | 'output.runModeDry'
+  | 'output.runModeReal'
+  | 'output.workflowRun'
+  | 'output.workflowStop'
   | 'settings.title'
   | 'settings.theme'
   | 'settings.themeDark'
@@ -43,6 +50,8 @@ export type MessageKey =
   | 'automation.lastRun'
   | 'automation.never'
   | 'automation.maxReached'
+  | 'automation.confirmReal'
+  | 'automation.confirmUnknown'
   | 'chat.running'
   | 'chat.stop'
   | 'chat.cancelled'
@@ -59,6 +68,10 @@ export type MessageKey =
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
+  | 'settings.workflowRunMode'
+  | 'settings.workflowRunModeDry'
+  | 'settings.workflowRunModeReal'
+  | 'settings.workflowRunModeDesc'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
@@ -114,6 +127,13 @@ const zh: Record<MessageKey, string> = {
   'output.collapse': '收起',
   'output.restore': '还原',
   'output.showResults': '显示结果',
+  'output.workflowEmpty': '暂无工作流 — 在对话中让 agent 生成',
+  'output.workflowLog': '运行日志',
+  'output.panelTitle': '工作流区域',
+  'output.runModeDry': '沙箱',
+  'output.runModeReal': '真实',
+  'output.workflowRun': '运行',
+  'output.workflowStop': '停止',
   'settings.title': '设置',
   'settings.theme': '外观',
   'settings.themeDark': '深色',
@@ -132,6 +152,8 @@ const zh: Record<MessageKey, string> = {
   'automation.lastRun': '上次运行',
   'automation.never': '从未',
   'automation.maxReached': '已达上限（50个），请先删除旧的自动化',
+  'automation.confirmReal': '该工作流为「真实系统」模式，启用后将按设定执行真实桌面操作。确定？',
+  'automation.confirmUnknown': '无法确认该工作流运行模式，启用可能执行真实操作。确定？',
   'chat.running': '运行中',
   'chat.stop': '停止',
   'chat.cancelled': '已取消',
@@ -148,6 +170,10 @@ const zh: Record<MessageKey, string> = {
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
+  'settings.workflowRunMode': '工作流模式',
+  'settings.workflowRunModeDry': '沙箱运行',
+  'settings.workflowRunModeReal': '真实系统',
+  'settings.workflowRunModeDesc': '沙箱：工作流 runner 跳过真实桌面 tool（不移动键鼠），仅走图并高亮。真实：invoke 真实 mouse/key/vision/app。与「沙箱模式」（规划进程隔离）是不同开关。',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
@@ -202,6 +228,13 @@ const en: Record<MessageKey, string> = {
   'output.collapse': 'Collapse',
   'output.restore': 'Restore',
   'output.showResults': 'Show Results',
+  'output.workflowEmpty': 'No workflow — ask the agent in chat to create one',
+  'output.workflowLog': 'Run Log',
+  'output.panelTitle': 'Workflow',
+  'output.runModeDry': 'Sandbox',
+  'output.runModeReal': 'Real',
+  'output.workflowRun': 'Run',
+  'output.workflowStop': 'Stop',
   'settings.title': 'Settings',
   'settings.theme': 'Appearance',
   'settings.themeDark': 'Dark',
@@ -220,6 +253,8 @@ const en: Record<MessageKey, string> = {
   'automation.lastRun': 'Last Run',
   'automation.never': 'Never',
   'automation.maxReached': 'Maximum reached (50). Please delete old automations first.',
+  'automation.confirmReal': 'This workflow runs in "Real system" mode. Enabling will execute real desktop operations as configured. Proceed?',
+  'automation.confirmUnknown': 'Cannot determine this workflow\'s run mode. Enabling may execute real desktop operations. Proceed?',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
   'chat.cancelled': 'Cancelled',
@@ -236,6 +271,10 @@ const en: Record<MessageKey, string> = {
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
+  'settings.workflowRunMode': 'Workflow mode',
+  'settings.workflowRunModeDry': 'Dry run',
+  'settings.workflowRunModeReal': 'Real system',
+  'settings.workflowRunModeDesc': 'Dry run: workflow runner skips real desktop tools (no mouse/key), still walks the graph and highlights nodes. Real system: invokes real mouse/key/vision/app. Independent of Sandbox mode (planning process isolation) above.',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',

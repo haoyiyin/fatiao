@@ -43,6 +43,9 @@ export default function AppShell(): JSX.Element {
   const active = store.sessions.find((s) => s.id === store.activeSessionId)
   const artifactCount = active?.artifacts.length ?? 0
   const hasArtifacts = artifactCount > 0
+  const hasWorkflow = Boolean(active?.workflowId)
+  // Always allow right panel when a task is selected (canvas can load by sessionId).
+  const hasActiveTask = Boolean(store.activeSessionId)
   const userCollapsed = store.activeSessionId ? !!collapsedMap[store.activeSessionId] : false
 
   useEffect(() => {
@@ -68,9 +71,28 @@ export default function AppShell(): JSX.Element {
     prevCountRef.current[id] = next
   }, [store.activeSessionId, artifactCount])
 
-  const outputVisible = hasArtifacts && !userCollapsed
+  // Auto-show when workflowId appears 0→N
+  const workflowIdRef = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    const id = store.activeSessionId
+    if (!id) return
+    const prev = workflowIdRef.current
+    const next = active?.workflowId
+    if (!prev && next) {
+      setCollapsedMap((m) => {
+        if (!m[id]) return m
+        const { [id]: _, ...rest } = m
+        return rest
+      })
+    }
+    workflowIdRef.current = next
+  }, [store.activeSessionId, active?.workflowId])
+
+  const outputVisible = (hasWorkflow || hasArtifacts || hasActiveTask) && !userCollapsed
 
   const { onSend, onStop, running } = useAgentBridge()
+
+  const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -95,10 +117,17 @@ export default function AppShell(): JSX.Element {
   const handleToggleExpand = useCallback(() => {
     setRightExpanded((prev) => {
       const next = !prev
-      const sizes: number[] = next ? [0, 100] : [...prevSizesRef.current]
-      setLayout((curLayout) => {
-        const nextLayout: LayoutState = { ...curLayout, rightExpanded: next, splitterSizes: sizes }
-        saveLayout(nextLayout)
+      // Controlled Panel size={isExpanded?100%:…} fills width; only persist flag.
+      // Keep layout.splitterSizes as last user drag — never write [0,100].
+      setLayout((cur) => {
+        if (next && !prev) {
+          prevSizesRef.current = [...cur.splitterSizes] as [number, number]
+        }
+        const nextLayout: LayoutState = { ...cur, rightExpanded: next }
+        saveLayout({
+          ...nextLayout,
+          splitterSizes: next ? prevSizesRef.current : nextLayout.splitterSizes,
+        })
         return nextLayout
       })
       return next
@@ -111,7 +140,7 @@ export default function AppShell(): JSX.Element {
     if (rightExpanded) {
       setRightExpanded(false)
       setLayout((prev) => {
-        const next = { ...prev, rightExpanded: false, splitterSizes: [...prevSizesRef.current] }
+        const next: LayoutState = { ...prev, rightExpanded: false }
         saveLayout(next)
         return next
       })
@@ -127,7 +156,7 @@ export default function AppShell(): JSX.Element {
   }, [store.activeSessionId])
 
   return (
-    <Layout className="ft-shell" style={{ height: '100vh' }}>
+    <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
       <Sider
         collapsible
         collapsed={layout.siderCollapsed}
@@ -137,6 +166,7 @@ export default function AppShell(): JSX.Element {
         theme={settings.theme}
         className="ft-sider"
         trigger={null}
+        style={isExpanded ? { display: 'none' } : undefined}
       >
         <LeftSidebar
           collapsed={layout.siderCollapsed}
@@ -150,13 +180,13 @@ export default function AppShell(): JSX.Element {
           <AutomationPanel />
         ) : outputVisible ? (
           <Splitter
-            key={rightExpanded ? 'exp' : 'norm'}
+            key="norm"
             className="ft-splitter"
             onResize={handleResize}>
             <Splitter.Panel
-              defaultSize={`${layout.splitterSizes[0]}%`}
-              min={rightExpanded ? 0 : '30%'}
-              style={rightExpanded ? { display: 'none' } : undefined}>
+              size={isExpanded ? '0%' : `${layout.splitterSizes[0]}%`}
+              min={isExpanded ? 0 : '30%'}
+              resizable={!isExpanded}>
               <ChatPanel
                 onSend={onSend}
                 onStop={onStop}
@@ -165,10 +195,10 @@ export default function AppShell(): JSX.Element {
               />
             </Splitter.Panel>
             <Splitter.Panel
-              defaultSize={`${layout.splitterSizes[1]}%`}
-              min={rightExpanded ? '100%' : '20%'}>
+              size={isExpanded ? '100%' : `${layout.splitterSizes[1]}%`}
+              min={isExpanded ? 0 : '20%'}>
               <OutputPanel
-                expanded={rightExpanded}
+                expanded={isExpanded}
                 onToggleExpand={handleToggleExpand}
                 onCollapse={handleCollapseOutput}
               />
@@ -179,7 +209,7 @@ export default function AppShell(): JSX.Element {
             onSend={onSend}
             onStop={onStop}
             running={running}
-            showResults={hasArtifacts && userCollapsed}
+            showResults={(hasArtifacts || hasWorkflow) && userCollapsed}
             onShowResults={handleShowOutput}
           />
         )}

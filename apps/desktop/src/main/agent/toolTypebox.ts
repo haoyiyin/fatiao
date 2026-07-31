@@ -108,6 +108,25 @@ const APP_START = Type.Object(
   { additionalProperties: false },
 );
 
+const WORKFLOW_GET = Type.Object(
+  {
+    sessionId: Type.Optional(Type.String()),
+    workflowId: Type.Optional(Type.String()),
+  },
+  { additionalProperties: false },
+);
+
+const WORKFLOW_APPLY = Type.Object(
+  {
+    sessionId: Type.Optional(Type.String()),
+    workflowId: Type.Optional(Type.String()),
+    mode: Type.Union([Type.Literal('replace'), Type.Literal('patch')]),
+    workflow: Type.Optional(Type.Unknown()),
+    ops: Type.Optional(Type.Array(Type.Unknown())),
+  },
+  { additionalProperties: false },
+);
+
 export const TOOL_TYPEBOX_BY_REGISTRY: Record<string, unknown> = {
   "mouse.moveTo": MOUSE_MOVE_TO,
   "mouse.moveR": MOUSE_MOVE_R,
@@ -134,6 +153,8 @@ export const TOOL_TYPEBOX_BY_REGISTRY: Record<string, unknown> = {
   "window.isBind": WINDOW_IS_BIND,
   "app.openPath": APP_OPEN_PATH,
   "app.start": APP_START,
+  "workflow.get": WORKFLOW_GET,
+  "workflow.apply": WORKFLOW_APPLY,
 };
 
 export function parametersForRegistry(name: string): unknown {

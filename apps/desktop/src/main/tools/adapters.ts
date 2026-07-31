@@ -3,6 +3,7 @@ import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import * as b from '../automation/backend'
 import { openPath, startApp } from './appOpen'
+import { registerWorkflowTools } from './workflowTools'
 
 // ── Result mapping helpers ──
 
@@ -247,4 +248,5 @@ export function registerCoreTools(): void {
   for (const def of CORE_TOOLS) {
     register(def)
   }
+  registerWorkflowTools()
 }

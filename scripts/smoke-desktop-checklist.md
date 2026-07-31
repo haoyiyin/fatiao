@@ -137,6 +137,34 @@ AppData root (after first launch): `%AppData%\Fatiao`
 
 **LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL`；stored 凭据 `%AppData%\Fatiao\pi\auth.json`（`ModelRuntime` SoR）；旧 `llm.json` 兼容；Settings UI「模型」区可管理。
 
+## 9. Workflow 枢轴（n8n-like 图 / runner / 自动化）
+
+> 计划：`~/.pi/plans/20260731-fatiao-workflow-n8n-pivot.md`
+
+- [ ] **9.1** 新任务对话 → agent 调用 `workflow.apply` → 右栏出现流程图（非仅 artifact 列表）
+- [ ] **9.2** `%AppData%\Fatiao\workflows\` 下有 `{id}.json` + `index.json`
+- [ ] **9.3** 拖拽节点位置 / 连线 → 重开 app 图仍在（patch 写盘）
+- [ ] **9.4** 右栏 ▶ 运行：节点高亮 running→ok；⏹ 可取消
+- [ ] **9.5** 设置「工作流运行」模拟 dry：mouse 不动；真实 real：`mouse.moveTo` 生效（与「沙箱模式」独立）
+- [ ] **9.6** Maximize 产出：Sider + chat 均不可见；还原后侧栏状态正常
+- [ ] **9.7** `toolsList` 含 `workflow.get` / `workflow.apply`；**无** agent 侧 `workflow.run`（仅 UI/scheduler）
+- [ ] **9.8** 控制流 fixture（可选）：if 真/假边；loop 有限次；wait + cancel
+- [ ] **9.9** 自动化：选 workflowId、interval≥30s、maxRuns=1、enable → app 保持打开触发一次后停；`%AppData%\Fatiao\automations.json` 持久化
+- [ ] **9.10** 密钥不出现在 workflow JSON
+
+| Check | PASS/FAIL | Notes |
+|-------|-----------|-------|
+| 9.1 agent 编图 → canvas | | |
+| 9.2 workflows 落盘 | | |
+| 9.3 拖拽写回 | | |
+| 9.4 Run/Stop 高亮 | | |
+| 9.5 dry vs real | | |
+| 9.6 全屏 maximize | | |
+| 9.7 workflow tools | | |
+| 9.8 控制流（可选） | | |
+| 9.9 自动化 timer | | |
+| 9.10 无密钥进图 | | |
+
 **Overall:** **WAIVED (risk-accept)** — see RISK-ACCEPT banner above
 
 ---

@@ -1,0 +1,143 @@
+import { listAutomations, saveAutomation, type Automation } from './automationsStore'
+import { workflowRunRegistry, runWorkflow } from './runner'
+import { getWorkflow as _getWorkflow } from './store'
+import { validateWorkflow as _validateWorkflow } from './schema'
+import type { WorkflowEvent } from './events'
+
+let timer: ReturnType<typeof setInterval> | null = null
+
+// ── Public ──
+
+export function startScheduler(): void {
+  if (timer) return
+  tick() // run immediately on start
+  timer = setInterval(tick, 15_000)
+}
+
+export function stopScheduler(): void {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+// ── Internal ──
+
+const MIN_INTERVAL_MS = 30_000
+
+function tick(): void {
+  const automations = listAutomations()
+  const now = Date.now()
+
+  // Already running? skip
+  if (workflowRunRegistry.isRunning()) return
+
+  for (const auto of automations) {
+    if (!auto.enabled) continue
+    if (!auto.workflowId) continue
+    if (auto.maxRuns != null && auto.runCount >= auto.maxRuns) continue
+    if (!isDue(auto, now)) continue
+
+    // Fire
+    void fireAutomation(auto).catch(() => {})
+    return // only 1 per tick
+  }
+}
+
+function isDue(auto: Automation, now: number): boolean {
+  const sched = auto.schedule
+
+  if (sched.kind === 'interval') {
+    const ms = Math.max(sched.intervalMs, MIN_INTERVAL_MS)
+    if (auto.lastRunAt == null) return true
+    return now - auto.lastRunAt >= ms
+  }
+
+  if (sched.kind === 'daily') {
+    const [h, m] = sched.dailyAt.split(':').map(Number)
+    if (isNaN(h) || isNaN(m)) return false
+    const nowDate = new Date(now)
+    const targetMin = h * 60 + m
+    const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes()
+
+    // Not the right minute yet
+    if (nowMin !== targetMin) return false
+
+    // Already ran today?
+    if (auto.lastRunAt != null) {
+      const lastDate = new Date(auto.lastRunAt)
+      if (
+        lastDate.getFullYear() === nowDate.getFullYear() &&
+        lastDate.getMonth() === nowDate.getMonth() &&
+        lastDate.getDate() === nowDate.getDate()
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+
+  return false
+}
+
+async function fireAutomation(auto: Automation): Promise<void> {
+  // Mark as "ran" immediately
+  auto.runCount++
+  auto.lastRunAt = Date.now()
+  auto.lastStatus = null
+  saveAutomation(auto)
+
+  // Resolve workflow
+  try {
+    const doc = _getWorkflow(auto.workflowId)
+    if (!doc) {
+      auto.lastStatus = 'fail'
+      saveAutomation(auto)
+      return
+    }
+
+    const structErr = _validateWorkflow(doc)
+    if (structErr) {
+      auto.lastStatus = 'fail'
+      saveAutomation(auto)
+      return
+    }
+
+    const runKey = `auto:${auto.id}`
+
+    if (workflowRunRegistry.isRunning()) {
+      // Should not happen due to guard in tick, but defense
+      auto.lastStatus = 'fail'
+      saveAutomation(auto)
+      return
+    }
+
+    const mode = doc.runMode === 'real' ? 'real' : 'dry'
+
+    const handle = workflowRunRegistry.beginRun(runKey, doc.id, doc.sessionId)
+    if (!handle) {
+      auto.lastStatus = 'fail'
+      saveAutomation(auto)
+      return
+    }
+
+    const emit = (event: WorkflowEvent) => {
+      return workflowRunRegistry.pushEvent(runKey, event)
+    }
+
+    await runWorkflow({ doc, runKey, handle, emit, mode })
+
+    const status = workflowRunRegistry.getStatus(runKey)
+    if (status === 'done') {
+      auto.lastStatus = 'ok'
+    } else if (status === 'cancelled') {
+      auto.lastStatus = 'cancelled'
+    } else if (status === 'error') {
+      auto.lastStatus = 'fail'
+    }
+  } catch {
+    auto.lastStatus = 'fail'
+  }
+
+  saveAutomation(auto)
+}

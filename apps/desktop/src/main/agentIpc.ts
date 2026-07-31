@@ -8,6 +8,7 @@ import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded } from './agent/model
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
+import { withAgentSessionId } from './agent/runContext'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -78,11 +79,27 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     try {
-      if (mode === 'pi') {
-        const sandboxWanted = getMainSettings().agentSandbox && process.platform === 'win32'
-        if (sandboxWanted) {
-          const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
-          const result = await runPiGoalSandboxed(goalStr, {
+      return await withAgentSessionId(sessionId, async () => {
+        if (mode === 'pi') {
+          const sandboxWanted = getMainSettings().agentSandbox && process.platform === 'win32'
+          if (sandboxWanted) {
+            const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
+            const result = await runPiGoalSandboxed(goalStr, {
+              sessionId,
+              runId: handle.runId,
+              signal: handle.controller.signal,
+              onEvent: emit,
+            })
+            const kind: AgentEventKind = handle.controller.signal.aborted
+              ? 'cancelled'
+              : result.ok
+                ? 'done'
+                : 'error'
+            runRegistry.finishRun(sessionId, kind, handle.runId)
+            return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
+          }
+          const { runPiGoal } = await import('./agent/piSession')
+          const result = await runPiGoal(goalStr, {
             sessionId,
             runId: handle.runId,
             signal: handle.controller.signal,
@@ -96,65 +113,51 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           runRegistry.finishRun(sessionId, kind, handle.runId)
           return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
         }
-        const { runPiGoal } = await import('./agent/piSession')
-        const result = await runPiGoal(goalStr, {
-          sessionId,
-          runId: handle.runId,
-          signal: handle.controller.signal,
-          onEvent: emit,
-        })
+
+        // steps | mock — sequential host + MockPlanner
+        const onLog = (s: AgentStepResult) => {
+          const now = Date.now()
+          emit({
+            sessionId,
+            runId: handle.runId,
+            kind: 'tool_start',
+            ts: now,
+            call: s.call,
+          })
+          emit({
+            sessionId,
+            runId: handle.runId,
+            kind: 'tool_end',
+            ts: now,
+            call: s.call,
+            ok: s.ok,
+            result: s.value,
+            message: s.message,
+          })
+        }
+
+        const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal })
         const kind: AgentEventKind = handle.controller.signal.aborted
           ? 'cancelled'
           : result.ok
             ? 'done'
             : 'error'
+        emit({
+          sessionId,
+          runId: handle.runId,
+          kind,
+          ts: Date.now(),
+          ok: result.ok,
+          message: result.message,
+        })
         runRegistry.finishRun(sessionId, kind, handle.runId)
-        return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
-      }
-
-      // steps | mock — sequential host + MockPlanner
-      const onLog = (s: AgentStepResult) => {
-        const now = Date.now()
-        emit({
-          sessionId,
-          runId: handle.runId,
-          kind: 'tool_start',
-          ts: now,
-          call: s.call,
-        })
-        emit({
-          sessionId,
-          runId: handle.runId,
-          kind: 'tool_end',
-          ts: now,
-          call: s.call,
-          ok: s.ok,
-          result: s.value,
-          message: s.message,
-        })
-      }
-
-      const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal })
-      const kind: AgentEventKind = handle.controller.signal.aborted
-        ? 'cancelled'
-        : result.ok
-          ? 'done'
-          : 'error'
-      emit({
-        sessionId,
-        runId: handle.runId,
-        kind,
-        ts: Date.now(),
-        ok: result.ok,
-        message: result.message,
+        if (handle.controller.signal.aborted) {
+          return { ok: false, message: result.message || 'cancelled' }
+        }
+        return result.ok
+          ? { ok: true, value: result }
+          : { ok: false, message: result.message || 'failed', value: result }
       })
-      runRegistry.finishRun(sessionId, kind, handle.runId)
-      if (handle.controller.signal.aborted) {
-        return { ok: false, message: result.message || 'cancelled' }
-      }
-      return result.ok
-        ? { ok: true, value: result }
-        : { ok: false, message: result.message || 'failed', value: result }
     } catch (err) {
       const kind: AgentEventKind = handle.controller.signal.aborted ? 'cancelled' : 'error'
       emit({
