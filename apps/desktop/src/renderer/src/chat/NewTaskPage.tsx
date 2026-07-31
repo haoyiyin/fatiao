@@ -80,7 +80,8 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
             onKeyDown={onKeyDown}
             placeholder={t(locale, 'composer.placeholder')}
             autoSize={{ minRows: 1, maxRows: 6 }}
-            disabled={disabled}
+            // Keep typing available; send button still respects disabled/submitting.
+            disabled={false}
             variant="borderless"
           />
           <Button

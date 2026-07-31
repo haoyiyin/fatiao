@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import * as b from '../automation/backend'
+import { openPath, startApp } from './appOpen'
 
 // ── Result mapping helpers ──
 
@@ -212,12 +213,35 @@ export const CORE_TOOLS: ToolDef[] = [
       const a = args as { hwnd: number }
       return { ok: true as const, value: b.isBind(a.hwnd) === 1 }
     }
+  },
+
+  // ── App ──
+  {
+    name: 'app.openPath',
+    description: '用系统默认程序打开文件或文件夹路径',
+    schema: z.object({ path: z.string().min(1) }),
+    fn: (args) => openPath(args as { path: string })
+  },
+  {
+    name: 'app.start',
+    description: '启动常见应用或已存在的 exe（白名单；禁止 cmd/powershell）',
+    schema: z.object({
+      target: z.string().min(1),
+      args: z.array(z.string()).max(8).optional()
+    }),
+    fn: (args) => {
+      const a = args as { target: string; args?: string[] }
+      return startApp(a.target, a.args)
+    }
   }
 ]
 
 // ── Self-check ──
 export const CORE_TOOL_NAMES = CORE_TOOLS.map(t => t.name)
 if (!CORE_TOOL_NAMES.includes('mouse.moveTo')) throw new Error('core tool check: missing mouse.moveTo')
+if (!CORE_TOOL_NAMES.includes('app.openPath') || !CORE_TOOL_NAMES.includes('app.start')) {
+  throw new Error('core tool check: missing app.openPath/app.start')
+}
 
 export function registerCoreTools(): void {
   for (const def of CORE_TOOLS) {

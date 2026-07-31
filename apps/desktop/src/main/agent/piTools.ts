@@ -1,12 +1,7 @@
-import { Type } from "typebox";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { invokeTool, listToolDefs } from "../tools/registry";
 import { CORE_TOOL_NAMES } from "../tools/adapters";
-
-// ponytail: loose TypeBox schema for model; Zod validates on invokeTool.
-// Upgrade path: convert Zod schemas to TypeBox per-tool if tighter model
-// awareness is needed.
-const looseParams = Type.Object({}, { additionalProperties: true });
+import { parametersForRegistry } from "./toolTypebox";
 
 /**
  * OpenAI/compatible function.name must match ^[a-zA-Z0-9_-]+$.
@@ -28,23 +23,18 @@ function bridgeTool(def: { name: string; description: string }) {
     name: apiName,
     label: def.name,
     description: def.description,
-    parameters: looseParams,
+    parameters: parametersForRegistry(def.name),
     async execute(_toolCallId, params, _signal) {
       const observation = await invokeTool(def.name, params);
-      if (observation.ok) {
-        const text =
-          observation.value !== undefined
-            ? JSON.stringify(observation.value)
-            : "ok";
-        return {
-          content: [{ type: "text" as const, text }],
-          details: undefined,
-        };
+      if (!observation.ok) {
+        throw new Error(observation.message ?? "tool failed");
       }
+      const text =
+        observation.value !== undefined
+          ? JSON.stringify(observation.value)
+          : "ok";
       return {
-        content: [
-          { type: "text" as const, text: `Error: ${observation.message}` },
-        ],
+        content: [{ type: "text" as const, text }],
         details: undefined,
       };
     },

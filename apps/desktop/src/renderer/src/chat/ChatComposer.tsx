@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -22,14 +23,27 @@ export default function ChatComposer({
   const { settings } = useSettings()
   const { locale } = settings
   const [text, setText] = useState('')
-  const textAreaRef = useRef<HTMLTextAreaElement>(null)
+  const textAreaRef = useRef<TextAreaRef>(null)
+
+  const focusInput = useCallback(() => {
+    // antd TextArea: prefer API focus(); fallback to native textarea
+    const r = textAreaRef.current
+    if (!r) return
+    if (typeof r.focus === 'function') {
+      r.focus()
+      return
+    }
+    r.resizableTextArea?.textArea?.focus()
+  }, [])
 
   useEffect(() => {
-    // focus composer when user switches to a session
-    if (store.activeSessionId) {
-      textAreaRef.current?.focus()
-    }
-  }, [store.activeSessionId])
+    if (store.activeSessionId) focusInput()
+  }, [store.activeSessionId, focusInput])
+
+  // Re-focus when run ends so "stuck then unlock" returns caret to input
+  useEffect(() => {
+    if (!running) focusInput()
+  }, [running, focusInput])
 
   const sendDisabled = text.trim().length === 0 || running
 
@@ -65,7 +79,9 @@ export default function ChatComposer({
           onKeyDown={onKeyDown}
           placeholder={placeholder}
           autoSize={{ minRows: 1, maxRows: 6 }}
-          disabled={running}
+          // Keep editable while agent runs — only send is blocked (stop button).
+          // disabled={running} was freezing the box when running flag stuck true.
+          disabled={false}
           variant="borderless"
         />
         {running ? (

@@ -1,9 +1,7 @@
-import { Type } from 'typebox'
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { randomUUID } from 'crypto'
 import type { WorkerToHost } from './protocol'
-
-const looseParams = Type.Object({}, { additionalProperties: true })
+import { parametersForApiName } from '../toolTypebox'
 
 export class PendingToolBridge {
   private pending = new Map<
@@ -101,22 +99,17 @@ export function createWorkerToolsExtension(
           name,
           label: name,
           description: `Fatiao tool: ${name}`,
-          parameters: looseParams,
+          parameters: parametersForApiName(name),
           async execute(_toolCallId, params, signal) {
             const callId = _toolCallId || randomUUID()
             const result = await bridge.requestTool(name, params, callId, signal)
-            if (result.ok) {
-              const text =
-                result.value !== undefined ? JSON.stringify(result.value) : 'ok'
-              return {
-                content: [{ type: 'text' as const, text }],
-                details: undefined,
-              }
+            if (!result.ok) {
+              throw new Error(result.message || 'tool failed')
             }
+            const text =
+              result.value !== undefined ? JSON.stringify(result.value) : 'ok'
             return {
-              content: [
-                { type: 'text' as const, text: `Error: ${result.message || 'unknown error'}` },
-              ],
+              content: [{ type: 'text' as const, text }],
               details: undefined,
             }
           },

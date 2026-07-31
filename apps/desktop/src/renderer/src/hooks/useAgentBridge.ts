@@ -52,40 +52,13 @@ function applyAgentEvent(
     return
   }
 
+  // tool_start: no chat bubble (internal). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
-    dispatch({
-      type: 'message/append',
-      sessionId: sid,
-      message: {
-        id: uuid(),
-        role: 'tool-call',
-        content: t(locale, 'chat.toolCall', { name: event.call.name }),
-        toolName: event.call.name,
-        toolArgs: event.call.args,
-        createdAt: event.ts || Date.now()
-      }
-    })
     return
   }
 
   if (event.kind === 'tool_end' && event.call) {
-    dispatch({
-      type: 'message/append',
-      sessionId: sid,
-      message: {
-        id: uuid(),
-        role: 'tool-result',
-        content: event.ok
-          ? typeof event.result === 'string'
-            ? event.result
-            : JSON.stringify(event.result)
-          : (event.message ?? t(locale, 'chat.toolFail')),
-        toolOk: event.ok,
-        toolValue: event.result,
-        createdAt: event.ts || Date.now()
-      }
-    })
-
+    // No tool-result chat bubble — right panel only.
     const valStr =
       event.result != null
         ? typeof event.result === 'string'
@@ -234,8 +207,18 @@ export function useAgentBridge() {
         // effect races agent:run beginRun and was wiping running:true.
         if (status === 'running') {
           dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+          if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        } else if (status === 'idle') {
+          // Sticky unlock: main has no run. Safe when not mid-send (sendLock).
+          // Fixes reload/switch leaving session.running true with no live agent.
+          if (!sendLockRef.current) {
+            const local = storeRef.current.sessions.find((s) => s.id === sid)
+            if (local?.running) {
+              dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+            }
+          }
         }
         // Replay only if we have no local tool messages yet for this run (reload gap)
         const key = runId ? `${sid}:${runId}` : sid
@@ -267,82 +250,94 @@ export function useAgentBridge() {
     async (text: string) => {
       const trimmed = text.trim()
       if (!trimmed) return
+      // Double-click guard only for kickoff — must NOT span full agent:run await.
+      // Holding lock for whole run blocked other sessions' sends (felt like frozen input).
       if (sendLockRef.current) return
       sendLockRef.current = true
 
-      try {
-        const cur = storeRef.current
-        let sid = cur.activeSessionId
-        const justCreated = !sid
-        if (!sid) {
-          sid = uuid()
-          dispatch({ type: 'session/create', sessionId: sid })
+      const cur = storeRef.current
+      let sid = cur.activeSessionId
+      // Same session already running → ignore (composer also blocks send).
+      if (sid) {
+        const active = cur.sessions.find((s) => s.id === sid)
+        if (active?.running) {
+          sendLockRef.current = false
+          return
         }
+      }
 
-        // Bug 1 fix: cur is stale after dispatch. New session always has title '新任务'.
-        if (justCreated) {
+      const justCreated = !sid
+      if (!sid) {
+        sid = uuid()
+        dispatch({ type: 'session/create', sessionId: sid })
+      }
+
+      // Bug 1 fix: cur is stale after dispatch. New session always has title '新任务'.
+      if (justCreated) {
+        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+      } else {
+        const session = cur.sessions.find((s) => s.id === sid)
+        if (session && (session.title === '新任务' || session.title === '新会话')) {
           dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
-        } else {
-          const session = cur.sessions.find((s) => s.id === sid)
-          if (session && (session.title === '新任务' || session.title === '新会话')) {
-            dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+        }
+      }
+
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
+      })
+
+      dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+      // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
+      // Without this:
+      // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
+      // 2) that drop also skips liveRunRef cleanup → next done treated as superseded
+      // Either path leaves ChatComposer disabled={running} forever for the session.
+      terminalSyncRef.current.delete(sid)
+      terminalLiveRef.current.delete(sid)
+      liveRunRef.current.delete(sid)
+      sendLockRef.current = false
+
+      try {
+        const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
+          ok?: boolean
+          message?: string
+        }
+        // agent:run awaits full run on main. Always unlock composer when invoke
+        // settles — do not rely solely on agent:log done (can be dropped/raced).
+        if (res && res.ok === false) {
+          terminalSyncRef.current.add(sid)
+          if (!terminalLiveRef.current.has(sid)) {
+            dispatch({
+              type: 'message/append',
+              sessionId: sid,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: res.message ?? t(localeRef.current, 'chat.failed'),
+                createdAt: Date.now()
+              }
+            })
           }
         }
-
+      } catch (err) {
         dispatch({
           type: 'message/append',
           sessionId: sid,
-          message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
+          message: {
+            id: uuid(),
+            role: 'system',
+            content:
+              err instanceof Error ? err.message : t(localeRef.current, 'chat.unknownError'),
+            createdAt: Date.now()
+          }
         })
-
-        dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-        // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
-        // Without this:
-        // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
-        // 2) that drop also skips liveRunRef cleanup → next done treated as superseded
-        // Either path leaves ChatComposer disabled={running} forever for the session.
-        terminalSyncRef.current.delete(sid)
-        terminalLiveRef.current.delete(sid)
-        liveRunRef.current.delete(sid)
-
-        try {
-          const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
-            ok?: boolean
-            message?: string
-          }
-          if (res && res.ok === false) {
-            terminalSyncRef.current.add(sid)
-            if (!terminalLiveRef.current.has(sid)) {
-              dispatch({
-                type: 'message/append',
-                sessionId: sid,
-                message: {
-                  id: uuid(),
-                  role: 'system',
-                  content: res.message ?? t(localeRef.current, 'chat.failed'),
-                  createdAt: Date.now()
-                }
-              })
-            }
-            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-          }
-          // success terminal events via onAgentLog
-        } catch (err) {
-          dispatch({
-            type: 'message/append',
-            sessionId: sid,
-            message: {
-              id: uuid(),
-              role: 'system',
-              content:
-                err instanceof Error ? err.message : t(localeRef.current, 'chat.unknownError'),
-              createdAt: Date.now()
-            }
-          })
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        }
       } finally {
-        sendLockRef.current = false
+        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        if (liveRunRef.current.get(sid)) {
+          liveRunRef.current.delete(sid)
+        }
       }
     },
     [dispatch]
@@ -356,12 +351,18 @@ export function useAgentBridge() {
     terminalSyncRef.current.delete(sid)
     void window.api.agentCancel({ sessionId: sid }).then((res) => {
       const r = res as { ok?: boolean; value?: { alreadyIdle?: boolean } }
-      // No live run on main → clear sticky UI running (stale flag).
-      // Also clear when cancel IPC fails: better unlock composer than stay stuck.
+      // No live run / cancel fail → unlock now.
+      // Live cancel: still force-unlock after short grace if cancelled log is lost.
       if ((r?.ok && r.value?.alreadyIdle) || r?.ok === false) {
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        return
       }
-      // ok:true without alreadyIdle → wait for cancelled agent:log to clear running
+      window.setTimeout(() => {
+        const still = storeRef.current.sessions.find((s) => s.id === sid)?.running
+        if (still) {
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        }
+      }, 1500)
     })
   }, [dispatch])
 

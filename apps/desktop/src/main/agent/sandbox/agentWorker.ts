@@ -114,12 +114,18 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     model,
     modelRuntime,
     resourceLoader,
-    noTools: 'builtin',
     sessionManager: SessionManager.inMemory(sessionCwd),
     settingsManager,
   })
 
-  session.setActiveToolsByName(toolNames)
+  // Agent-first: pi coding tools + Fatiao desktop extensions (bridged to main)
+  session.setActiveToolsByName([
+    'read',
+    'bash',
+    'edit',
+    'write',
+    ...toolNames,
+  ])
   currentSession = session
 
   const emit = (event: AgentEvent): void => {

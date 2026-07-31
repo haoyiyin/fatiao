@@ -157,12 +157,18 @@ export async function runPiGoal(
     model,
     modelRuntime,
     resourceLoader,
-    noTools: 'builtin',
     sessionManager: SessionManager.inMemory(sessionCwd),
     settingsManager,
   })
 
-  session.setActiveToolsByName(listBridgedToolNames())
+  // Agent-first: pi coding tools + Fatiao desktop extensions
+  session.setActiveToolsByName([
+    'read',
+    'bash',
+    'edit',
+    'write',
+    ...listBridgedToolNames(),
+  ])
 
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0

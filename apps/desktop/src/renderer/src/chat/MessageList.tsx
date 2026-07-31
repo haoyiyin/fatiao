@@ -26,9 +26,15 @@ export default function MessageList(): JSX.Element {
     )
   }
 
+  // Hide internal tool-call / tool-result; chat shows user + AI + system only.
+  // Tool outcomes still land in right-panel artifacts via useAgentBridge.
+  const visible = active.messages.filter(
+    (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system',
+  )
+
   return (
     <div className="ft-chat-messages">
-      {active.messages.map((m) => (
+      {visible.map((m) => (
         <MessageBubble key={m.id} message={m} />
       ))}
       <div ref={bottomRef} />
