@@ -166,20 +166,9 @@ export default function AutomationPanel(): JSX.Element {
   const handleEnableChange = useCallback(
     async (id: string, enabled: boolean, workflowId?: string) => {
       if (enabled) {
-        let needConfirm = true // unknown default
-        let confirmKey: 'automation.confirmReal' | 'automation.confirmUnknown' = 'automation.confirmUnknown'
-        if (workflowId) {
-          try {
-            const res = await api().workflowGet({ workflowId }) as { ok: boolean; value?: { runMode?: 'dry' | 'real' } }
-            if (res?.ok && res.value) {
-              needConfirm = res.value.runMode === 'real'
-              confirmKey = 'automation.confirmReal'
-            }
-          } catch {
-            // keep needConfirm true, confirmKey stays confirmUnknown
-          }
-        }
-        if (needConfirm && !window.confirm(t(locale, confirmKey))) return
+        // Always confirm for sandbox/real/unknown — both may invoke real desktop tools
+        const msg = t(locale, 'automation.confirmEnable') || '自动化运行可能调用真实桌面工具，确定启用？'
+        if (!window.confirm(msg)) return
       }
       const ok = await setEnabled(id, enabled)
       if (ok) {

@@ -1,5 +1,5 @@
 import { getWorkflow } from './store'
-import { invokeTool } from '../tools/registry'
+import type { Observation } from '../tools/types'
 import type { WorkflowDocument, WorkflowNode } from './schema'
 import type { WorkflowEvent, WorkflowEventKind, NodeRunStatus } from './events'
 import { resolveValueRef, evalPredicate, type RuntimeCtx } from './expr'
@@ -8,7 +8,7 @@ import { resolveValueRef, evalPredicate, type RuntimeCtx } from './expr'
 
 export type RunStatus = 'running' | 'done' | 'error' | 'cancelled'
 
-interface RunHandle {
+export interface RunHandle {
   workflowId: string
   runId: string
   sessionId?: string | null
@@ -21,7 +21,7 @@ interface RunHandle {
 export interface RunOpts {
   workflowId?: string
   sessionId?: string
-  mode?: 'dry' | 'real'
+  mode?: 'real'
 }
 
 // ── Registry (at most 1 concurrent workflow run) ──
@@ -152,9 +152,10 @@ export async function runWorkflow(opts: {
   runKey: string
   handle: RunHandle
   emit: (event: WorkflowEvent) => boolean
-  mode: 'dry' | 'real'
+  invokeTool: (toolId: string, args: unknown) => Promise<Observation>
+  mode: 'real'
 }): Promise<void> {
-  const { doc, runKey, handle, emit, mode } = opts
+  const { doc, runKey, handle, emit, invokeTool, mode } = opts
   const { signal } = handle.controller
 
   // Build node lookup
@@ -247,26 +248,21 @@ export async function runWorkflow(opts: {
 
         case 'tool': {
           const { toolId, args } = node.data
-          let result: unknown
-          if (mode === 'dry') {
-            result = { dry: true, toolId, args }
-          } else {
-            const obs = await invokeTool(toolId, args)
-            if (!obs.ok) {
-              setStatus(node.id, 'fail')
-              emitEvent('node_end', {
-                nodeId: node.id,
-                toolId,
-                ok: false,
-                result: obs,
-                message: obs.message,
-              })
-              emitEvent('workflow_error', { message: `Tool "${toolId}" failed: ${obs.message}` })
-              workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
-              return
-            }
-            result = obs
+          const obs = await invokeTool(toolId, args)
+          if (!obs.ok) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              toolId,
+              ok: false,
+              result: obs,
+              message: obs.message,
+            })
+            emitEvent('workflow_error', { message: `Tool "${toolId}" failed: ${obs.message}` })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
           }
+          const result = obs
 
           nodeOutputs[node.id] = result
           lastResult = result
@@ -388,34 +384,29 @@ export async function runWorkflow(opts: {
             emitEvent('node_start', { nodeId: child.id })
             try {
               if (child.type === 'tool') {
-                let childResult: unknown
-                if (mode === 'dry') {
-                  childResult = { dry: true, toolId: child.data.toolId, args: child.data.args }
-                } else {
-                  const obs = await invokeTool(child.data.toolId, child.data.args)
-                  if (!obs.ok) {
-                    setStatus(child.id, 'fail')
-                    emitEvent('node_end', {
-                      nodeId: child.id,
-                      toolId: child.data.toolId,
-                      ok: false,
-                      result: obs,
-                      message: obs.message,
-                    })
-                    setStatus(node.id, 'fail')
-                    emitEvent('node_end', {
-                      nodeId: node.id,
-                      ok: false,
-                      message: `parallel child "${child.data.toolId}" failed: ${obs.message}`,
-                    })
-                    emitEvent('workflow_error', {
-                      message: `Tool "${child.data.toolId}" failed: ${obs.message}`,
-                    })
-                    workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
-                    return
-                  }
-                  childResult = obs
+                const obs = await invokeTool(child.data.toolId, child.data.args)
+                if (!obs.ok) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    toolId: child.data.toolId,
+                    ok: false,
+                    result: obs,
+                    message: obs.message,
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: `parallel child "${child.data.toolId}" failed: ${obs.message}`,
+                  })
+                  emitEvent('workflow_error', {
+                    message: `Tool "${child.data.toolId}" failed: ${obs.message}`,
+                  })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
                 }
+                const childResult = obs
                 nodeOutputs[child.id] = childResult
                 lastResult = childResult
                 setStatus(child.id, 'ok')

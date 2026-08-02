@@ -101,6 +101,8 @@ const api = {
     ipcRenderer.invoke('agent:cancel', params),
   agentSubscribe: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:subscribe', params),
+  agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:answer', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)
@@ -109,7 +111,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real' }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'sandbox' | 'real' }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
 
   // ── Model Auth ──
@@ -154,7 +156,7 @@ const api = {
   workflowRun: (params: {
     workflowId?: string
     sessionId?: string
-    mode?: 'dry' | 'real'
+    mode?: 'sandbox' | 'real'
   }): Promise<unknown> =>
     ipcRenderer.invoke('workflow:run', params),
   workflowCancel: (params: {

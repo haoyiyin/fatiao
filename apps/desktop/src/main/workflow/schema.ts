@@ -24,19 +24,21 @@ const whileCondition = z.object({
 
 // ── Node data variants ──
 
-const StartData = z.object({ kind: z.literal('start') })
-const EndData = z.object({ kind: z.literal('end') })
+const StartData = z.object({ kind: z.literal('start'), comment: z.string().optional() })
+const EndData = z.object({ kind: z.literal('end'), comment: z.string().optional() })
 const ToolData = z.object({
   kind: z.literal('tool'),
   toolId: z.string().min(1),
   args: z.record(z.string(), z.unknown()).default({}),
   label: z.string().optional(),
+  comment: z.string().optional(),
 })
 const IfData = z.object({
   kind: z.literal('if'),
   op: cmpOp,
   left: ValueRefSchema,
   right: ValueRefSchema.optional(),
+  comment: z.string().optional(),
 })
 const SwitchData = z.object({
   kind: z.literal('switch'),
@@ -45,6 +47,7 @@ const SwitchData = z.object({
     z.object({ value: z.union([z.string(), z.number(), z.boolean()]), port: z.string().min(1) }),
   ),
   defaultPort: z.string().min(1),
+  comment: z.string().optional(),
 })
 const LoopData = z.object({
   kind: z.literal('loop'),
@@ -52,15 +55,18 @@ const LoopData = z.object({
   count: z.number().int().positive().optional(),
   maxIterations: z.number().int().min(1).max(1000).default(100),
   while: whileCondition.optional(),
+  comment: z.string().optional(),
 })
 const WaitData = z.object({
   kind: z.literal('wait'),
   ms: z.number().int().min(0).max(300_000),
+  comment: z.string().optional(),
 })
 const ParallelData = z.object({
   kind: z.literal('parallel'),
   mode: z.enum(['all', 'race']).default('all'),
   maxConcurrency: z.number().int().min(1).max(4).default(1),
+  comment: z.string().optional(),
 })
 
 // ── WorkflowNode (discriminated by type; data.kind automatically matches) ──
@@ -103,7 +109,10 @@ export const WorkflowDocument = z.object({
   nodes: z.array(WorkflowNode),
   edges: z.array(WorkflowEdge),
   viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }).optional(),
-  runMode: z.enum(['dry', 'real']).default('dry'),
+  runMode: z.preprocess(
+    (val) => (val === 'dry' ? 'sandbox' : val),
+    z.enum(['sandbox', 'real'])
+  ).default('sandbox'),
 })
 
 export type WorkflowDocument = z.infer<typeof WorkflowDocument>
@@ -111,6 +120,7 @@ export type WorkflowDocument = z.infer<typeof WorkflowDocument>
 // ── PatchOp ──
 
 export const PatchOp = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('setNodePosition'), nodeId: z.string().min(1), position: z.object({ x: z.number(), y: z.number() }) }),
   z.object({ op: z.literal('setNode'), node: WorkflowNode }),
   z.object({ op: z.literal('removeNode'), nodeId: z.string().min(1) }),
   z.object({ op: z.literal('setEdge'), edge: WorkflowEdge }),
@@ -118,7 +128,7 @@ export const PatchOp = z.discriminatedUnion('op', [
   z.object({ op: z.literal('setTitle'), title: z.string() }),
   z.object({ op: z.literal('setViewport'), viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }) }),
   z.object({ op: z.literal('setSessionId'), sessionId: z.string().nullable() }),
-  z.object({ op: z.literal('setRunMode'), runMode: z.enum(['dry', 'real']) }),
+  z.object({ op: z.literal('setRunMode'), runMode: z.preprocess((v) => v === 'dry' ? 'sandbox' : v, z.enum(['sandbox', 'real'])) }),
   z.object({ op: z.literal('replace'), workflow: WorkflowDocument }),
 ])
 
@@ -147,7 +157,7 @@ export const WorkflowReplaceInput = z.object({
   entryNodeId: z.string().optional(),
   viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }).optional(),
   version: z.number().optional(),
-  runMode: z.enum(['dry', 'real']).optional(),
+  runMode: z.preprocess((v) => v === 'dry' ? 'sandbox' : v, z.enum(['sandbox', 'real'])).optional(),
 }).passthrough()
 
 export type WorkflowReplaceInput = z.infer<typeof WorkflowReplaceInput>

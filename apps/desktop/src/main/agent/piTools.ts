@@ -1,6 +1,5 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { invokeTool, listToolDefs } from "../tools/registry";
-import { CORE_TOOL_NAMES } from "../tools/adapters";
 import { parametersForRegistry } from "./toolTypebox";
 
 /**
@@ -42,26 +41,37 @@ function bridgeTool(def: { name: string; description: string }) {
   });
 }
 
+/** Registry names the pi agent may call (orchestration + verify only). */
+export const AGENT_BRIDGED_REGISTRY_NAMES = [
+  'workflow.get',
+  'workflow.apply',
+  'workflow.run',
+] as const
+
 /**
- * Register all fatiao CORE_TOOLS as pi agent tools.
+ * Register workflow-only Fatiao tools with pi agent.
+ * Desktop mouse/key/vision/window tools stay in registry for runner + tools:invoke,
+ * NOT bridged to pi agent.
  *
- * Must be called after {@link registerCoreTools} populates the tool registry.
+ * Must be called after {@link registerCoreTools} + {@link registerWorkflowTools}.
  */
 export function fatiaoToolsExtension(pi: ExtensionAPI): void {
-  const defs = listToolDefs();
-  for (const def of defs) {
-    pi.registerTool(bridgeTool(def));
+  const allow = new Set<string>(AGENT_BRIDGED_REGISTRY_NAMES)
+  for (const def of listToolDefs()) {
+    if (!allow.has(def.name)) continue
+    pi.registerTool(bridgeTool(def))
   }
 }
 
-export { CORE_TOOL_NAMES } from "../tools/adapters";
-
 /** API-safe names registered with pi / setActiveToolsByName / sandbox worker. */
 export function listBridgedToolNames(): string[] {
-  return listToolDefs().map((d) => toApiToolName(d.name));
+  return AGENT_BRIDGED_REGISTRY_NAMES.map(toApiToolName)
 }
 
 /** Self-check: count of tools that would be bridged. */
 export function buildFatiaoPiToolsCount(): number {
-  return listToolDefs().length;
+  return AGENT_BRIDGED_REGISTRY_NAMES.length
 }
+
+// ponytail: CORE_TOOLS re-export kept for external consumers that import from piTools.
+export { CORE_TOOL_NAMES } from "../tools/adapters";

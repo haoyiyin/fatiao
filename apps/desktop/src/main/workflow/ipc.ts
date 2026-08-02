@@ -18,9 +18,9 @@ import {
   applyOps,
   genWorkflowId,
 } from './store'
-import { listTools } from '../tools/registry'
-import { workflowRunRegistry, runWorkflow } from './runner'
-import type { WorkflowEvent } from './events'
+import { listTools, invokeTool as invokeToolFn } from '../tools/registry'
+import { workflowRunRegistry } from './runner'
+import { startWorkflowRun } from './runService'
 import { setWorkflowNotifyWindow, broadcastWorkflowChanged } from './notify'
 
 // ── Result types ──
@@ -124,7 +124,7 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
           nodes: input.nodes ?? [],
           edges: input.edges ?? [],
           viewport: input.viewport,
-          runMode: input.runMode ?? existingDoc?.runMode ?? 'dry',
+          runMode: input.runMode ?? existingDoc?.runMode ?? 'sandbox',
         }
 
         const structErr = validateWorkflow(doc)
@@ -193,7 +193,7 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
   const RunParams = z.object({
     workflowId: z.string().optional(),
     sessionId: z.string().optional(),
-    mode: z.enum(['dry', 'real']).optional(),
+    mode: z.preprocess((v) => v === 'dry' ? 'sandbox' : v, z.enum(['sandbox', 'real'])).optional(),
   })
 
   ipcMain.handle('workflow:run', async (_e, params: unknown): Promise<Result<unknown>> => {
@@ -201,45 +201,13 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
       const parsed = RunParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { workflowId, sessionId, mode: explicitMode } = parsed.data
-
-      // Resolve doc
-      let doc: WorkflowDocumentType | null = null
-      if (workflowId) {
-        doc = getWorkflow(workflowId)
-      } else if (sessionId) {
-        doc = getWorkflowBySession(sessionId)
-      }
-      if (!doc) return failure('Workflow not found')
-
-      // Resolve run mode: explicit param > doc.runMode > dry
-      const mode = explicitMode ?? doc.runMode ?? 'dry'
-
-      const structErr = validateWorkflow(doc)
-      if (structErr) return failure(structErr)
-
-      const runKey = sessionId ?? doc.id
-
-      if (workflowRunRegistry.isRunning()) {
-        return failure('Workflow already running')
-      }
-
-      const handle = workflowRunRegistry.beginRun(runKey, doc.id, sessionId ?? doc.sessionId)
-      if (!handle) return failure('Workflow already running')
-
-      const win = getMainWindow()
-      const emit = (event: WorkflowEvent) => {
-        if (!workflowRunRegistry.pushEvent(runKey, event)) return false
-        win?.webContents.send('workflow:log', event)
-        return true
-      }
-
-      // Fire-and-forget
-      runWorkflow({ doc, runKey, handle, emit, mode }).catch(() => {
-        // errors already emitted via events
+      const result = await startWorkflowRun(parsed.data, {
+        invokeTool: invokeToolFn,
+        getMainWindow,
       })
 
-      return success({ runId: handle.runId, workflowId: doc.id })
+      if (!result.ok) return result
+      return success(result.value)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

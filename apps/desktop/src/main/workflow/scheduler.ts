@@ -1,5 +1,6 @@
 import { listAutomations, saveAutomation, type Automation } from './automationsStore'
 import { workflowRunRegistry, runWorkflow } from './runner'
+import { invokeTool } from '../tools/registry'
 import { getWorkflow as _getWorkflow } from './store'
 import { validateWorkflow as _validateWorkflow } from './schema'
 import type { WorkflowEvent } from './events'
@@ -112,7 +113,7 @@ async function fireAutomation(auto: Automation): Promise<void> {
       return
     }
 
-    const mode = doc.runMode === 'real' ? 'real' : 'dry'
+    const mode = doc.runMode === 'real' ? 'real' : 'sandbox'
 
     const handle = workflowRunRegistry.beginRun(runKey, doc.id, doc.sessionId)
     if (!handle) {
@@ -125,7 +126,12 @@ async function fireAutomation(auto: Automation): Promise<void> {
       return workflowRunRegistry.pushEvent(runKey, event)
     }
 
-    await runWorkflow({ doc, runKey, handle, emit, mode })
+    if (mode === 'sandbox') {
+      const { runWorkflowSandboxed } = await import('./sandbox/hostRun')
+      await runWorkflowSandboxed({ doc, runKey, handle, emit })
+    } else {
+      await runWorkflow({ doc, runKey, handle, emit, invokeTool, mode })
+    }
 
     const status = workflowRunRegistry.getStatus(runKey)
     if (status === 'done') {

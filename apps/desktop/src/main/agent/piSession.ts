@@ -13,6 +13,8 @@ import { SYSTEM_PROMPT } from './systemPrompt'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
+import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
+import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -142,7 +144,7 @@ export async function runPiGoal(
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
-    extensionFactories: [fatiaoToolsExtension],
+    extensionFactories: [fatiaoToolsExtension, askUserQuestionExtension],
     noExtensions: true,
     noSkills: true,
     noContextFiles: true,
@@ -161,13 +163,17 @@ export async function runPiGoal(
     settingsManager,
   })
 
-  // Agent-first: pi coding tools + Fatiao desktop extensions
+  // HITL context for ask_user_question (Modal via agent:log / agent:answer)
+  beginAskUserRunContext(sessionId, runId, emit)
+
+  // Agent-first: pi coding tools + workflow + ask_user_question
   session.setActiveToolsByName([
     'read',
     'bash',
     'edit',
     'write',
     ...listBridgedToolNames(),
+    ASK_USER_QUESTION_TOOL_NAME,
   ])
 
   // ── diag: run accumulator ─────────────────────────────────────
@@ -246,6 +252,7 @@ export async function runPiGoal(
     unsubscribe()
     void session.abort().catch(() => {})
     session.dispose()
+    endAskUserRunContext()
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
@@ -351,6 +358,7 @@ export async function runPiGoal(
   } finally {
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
+    endAskUserRunContext()
     session.dispose()
   }
 }

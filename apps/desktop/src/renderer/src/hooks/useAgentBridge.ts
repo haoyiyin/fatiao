@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
 import type { SessionAction } from '../types/session'
+import type { AskUserPrompt } from '../chat/AskUserModal'
 
 const uuid = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
@@ -78,13 +79,29 @@ function applyAgentEvent(
       }
     }
 
+    // workflow.run: prefer status/ok/message for readable artifact summary
+    let runSummary: string | null = null
+    if (toolName === 'workflow.run' && event.result && typeof event.result === 'object') {
+      const r = event.result as Record<string, unknown>
+      const status = typeof r.status === 'string' ? r.status : ''
+      const runOk = typeof r.ok === 'boolean' ? r.ok : !!event.ok
+      const msg = typeof r.message === 'string' ? r.message : ''
+      runSummary = status
+        ? (runOk ? `run ${status}` : `run ${status}: ${msg || 'error'}`)
+        : (runOk ? 'run done' : `run error: ${msg || 'unknown'}`)
+    }
+
     // No tool-result chat bubble — right panel only.
-    const valStr =
-      event.result != null
-        ? typeof event.result === 'string'
-          ? event.result
-          : JSON.stringify(event.result)
-        : (event.message ?? '')
+    // Prefer message on failure so artifact summary is human-readable.
+    const valStr = runSummary ?? (
+      event.ok === false && event.message
+        ? event.message
+        : event.result != null
+          ? typeof event.result === 'string'
+            ? event.result
+            : JSON.stringify(event.result)
+          : (event.message ?? '')
+    )
     const summary = valStr.length > 80 ? valStr.slice(0, 80) + '…' : valStr
     const looksLikePath =
       typeof event.result === 'string' &&
@@ -156,6 +173,7 @@ export function useAgentBridge() {
   const terminalLiveRef = useRef(new Set<string>())
   /** Sessions terminalized via onSend {ok:false} → onAgentLog skips duplicate. */
   const terminalSyncRef = useRef(new Set<string>())
+  const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
@@ -182,6 +200,20 @@ export function useAgentBridge() {
       const event = payload as AgentEvent
       if (!event.sessionId || !event.runId) return
       const live = liveRunRef.current.get(event.sessionId)
+      if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
+        liveRunRef.current.set(event.sessionId, event.runId)
+        setAskUserPrompt({
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          runId: event.runId,
+          askKind: event.askKind,
+          title: event.title,
+          options: event.options,
+          placeholder: event.placeholder,
+          message: event.message,
+        })
+        return
+      }
       if (
         event.kind === 'tool_start' ||
         event.kind === 'tool_end' ||
@@ -214,6 +246,9 @@ export function useAgentBridge() {
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
+        setAskUserPrompt((cur) =>
+          cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
+        )
       }
     })
     return () => {
@@ -402,5 +437,13 @@ export function useAgentBridge() {
     })
   }, [dispatch])
 
-  return { onSend, onStop, running }
+  const onAskUserAnswer = useCallback(
+    (requestId: string, value: string | boolean | null) => {
+      setAskUserPrompt((cur) => (cur?.requestId === requestId ? null : cur))
+      void window.api.agentAnswer({ requestId, value })
+    },
+    [],
+  )
+
+  return { onSend, onStop, running, askUserPrompt, onAskUserAnswer }
 }

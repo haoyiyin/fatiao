@@ -832,13 +832,23 @@ body,
 }
 .ft-output-header {
   display: flex;
-  justify-content: flex-start;
+  justify-content: space-between;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
   border-bottom: none;
   flex-shrink: 0;
   background: transparent;
+}
+.ft-output-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ft-output-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .ft-output-title {
   font-size: 13px;
@@ -951,6 +961,13 @@ body,
 }
 .ft-flow-canvas .react-flow__minimap {
   background: var(--ft-bg-elevated);
+}
+.ft-log-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .ft-artifact-pre {
   font-size: 11px;

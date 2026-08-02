@@ -27,7 +27,7 @@ export default function MessageList(): JSX.Element {
   }
 
   // Hide internal tool-call / tool-result; chat shows user + AI + system only.
-  // Tool outcomes still land in right-panel artifacts via useAgentBridge.
+  // Desktop tools run via workflow runner → 工作流日志; chat shows no tool bubbles.
   const visible = active.messages.filter(
     (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system',
   )

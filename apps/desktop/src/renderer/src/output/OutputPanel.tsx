@@ -1,14 +1,23 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Collapse, Empty, Segmented, Tag, Typography } from 'antd'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react'
+import { Button, Collapse, Empty, Segmented, Tag, Tooltip, Typography } from 'antd'
 import { ExpandOutlined, CompressOutlined, CaretRightOutlined, MenuFoldOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { Artifact } from '../types/session'
-import type { NodeRunStatus, WorkflowEvent } from '../types/workflow'
+import type { AppLocale } from '../i18n/i18n'
+import type { NodeRunStatus, WorkflowEvent, WorkflowLogEntry } from '../types/workflow'
 import FlowEditor from './FlowEditor'
 
-const { Text, Paragraph } = Typography
+const { Text } = Typography
 
 interface OutputPanelProps {
   expanded: boolean
@@ -16,18 +25,120 @@ interface OutputPanelProps {
   onCollapse: () => void
 }
 
+function applyWorkflowEvent(
+  evt: WorkflowEvent,
+  opts: {
+    setRunNodeStatus: Dispatch<SetStateAction<Record<string, NodeRunStatus>>>
+    setWorkflowLog: Dispatch<SetStateAction<WorkflowLogEntry[]>>
+    setWorkflowRunning: Dispatch<SetStateAction<boolean>>
+    currentRunIdRef: MutableRefObject<string | null>
+    logIdCounterRef: MutableRefObject<number>
+    startTsRef: MutableRefObject<Map<string, number>>
+  },
+): void {
+  const {
+    setRunNodeStatus,
+    setWorkflowLog,
+    setWorkflowRunning,
+    currentRunIdRef,
+    logIdCounterRef,
+    startTsRef,
+  } = opts
+
+  const pushLog = (entry: WorkflowLogEntry) => {
+    setWorkflowLog((prev) => {
+      const next = [...prev, entry]
+      return next.length > 200 ? next.slice(-200) : next
+    })
+  }
+
+  switch (evt.kind) {
+    case 'node_start':
+      if (evt.nodeStatus) {
+        setRunNodeStatus({ ...evt.nodeStatus })
+      } else if (evt.nodeId) {
+        setRunNodeStatus((prev) => ({
+          ...prev,
+          [evt.nodeId!]: 'running',
+        }))
+      }
+      if (evt.nodeId) {
+        startTsRef.current.set(`${evt.runId}:${evt.nodeId}`, evt.ts)
+      }
+      pushLog({
+        id: `log-${++logIdCounterRef.current}`,
+        kind: 'node_start',
+        ts: evt.ts,
+        nodeId: evt.nodeId,
+        toolId: evt.toolId,
+      })
+      break
+    case 'node_end': {
+      if (evt.nodeStatus) {
+        setRunNodeStatus({ ...evt.nodeStatus })
+      } else if (evt.nodeId) {
+        setRunNodeStatus((prev) => ({
+          ...prev,
+          [evt.nodeId!]: evt.ok ? 'ok' : 'fail',
+        }))
+      }
+      const key = evt.nodeId ? `${evt.runId}:${evt.nodeId}` : null
+      const startTs = key ? startTsRef.current.get(key) : undefined
+      if (key) startTsRef.current.delete(key)
+      const durationMs = startTs != null ? evt.ts - startTs : undefined
+      const dry =
+        evt.result != null &&
+        typeof evt.result === 'object' &&
+        'dry' in evt.result
+          ? (evt.result as Record<string, unknown>).dry === true
+          : undefined
+      pushLog({
+        id: `log-${++logIdCounterRef.current}`,
+        kind: 'node_end',
+        ts: evt.ts,
+        nodeId: evt.nodeId,
+        toolId: evt.toolId,
+        ok: evt.ok,
+        message: evt.message,
+        result: evt.result,
+        durationMs,
+        dry,
+      })
+      break
+    }
+    case 'workflow_done':
+    case 'workflow_cancelled':
+    case 'workflow_error':
+      if (evt.nodeStatus) setRunNodeStatus({ ...evt.nodeStatus })
+      setWorkflowRunning(false)
+      currentRunIdRef.current = null
+      pushLog({
+        id: `log-${++logIdCounterRef.current}`,
+        kind: evt.kind,
+        ts: evt.ts,
+        message: evt.message,
+      })
+      break
+  }
+}
+
 export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: OutputPanelProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
-  const artifacts = session?.artifacts ?? []
   const workflowId = session?.workflowId ?? null
 
   const [workflowRunning, setWorkflowRunning] = useState(false)
   const [runNodeStatus, setRunNodeStatus] = useState<Record<string, NodeRunStatus>>({})
-  const [docRunMode, setDocRunMode] = useState<'dry' | 'real'>('dry')
+  const [docRunMode, setDocRunMode] = useState<'sandbox' | 'real'>('sandbox')
+  const [workflowLog, setWorkflowLog] = useState<WorkflowLogEntry[]>([])
   const currentRunIdRef = useRef<string | null>(null)
+  /** Owner keys for live run — filter logs even if user switches session. */
+  const ownerSessionIdRef = useRef<string | null>(null)
+  const ownerWorkflowIdRef = useRef<string | null>(null)
+  const logIdCounterRef = useRef(0)
+  const startTsRef = useRef<Map<string, number>>(new Map())
 
   // Load doc runMode from backend when workflow/session changes
   const loadDocRunMode = useCallback(async () => {
@@ -35,9 +146,10 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
       const result = (await window.api.workflowGet({
         workflowId: workflowId ?? undefined,
         sessionId: store.activeSessionId ?? undefined
-      })) as { ok: boolean; value?: { runMode?: 'dry' | 'real' } }
+      })) as { ok: boolean; value?: { runMode?: string } }
       if (result?.ok && result?.value?.runMode) {
-        setDocRunMode(result.value.runMode)
+        const mode = result.value.runMode
+        setDocRunMode(mode === 'sandbox' || mode === 'real' ? mode : (mode === 'dry' ? 'sandbox' : 'sandbox'))
       }
     } catch {
       // ignore — main may not support workflowGet yet
@@ -64,42 +176,93 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   useEffect(() => {
     const unsub = window.api.onWorkflowLog((payload) => {
       const evt = payload as WorkflowEvent
-      // Only handle events for current session/workflow
-      const sessionId = session?.id ?? null
-      if (evt.sessionId && evt.sessionId !== store.activeSessionId) return
-      if (!evt.sessionId && evt.workflowId !== workflowId) return
+      // Prefer owner of live run; fall back to active session/workflow
+      const ownerSid = ownerSessionIdRef.current
+      const ownerWid = ownerWorkflowIdRef.current
+      if (ownerSid || ownerWid) {
+        if (evt.sessionId && ownerSid && evt.sessionId !== ownerSid) return
+        if (!evt.sessionId && ownerWid && evt.workflowId !== ownerWid) return
+      } else {
+        if (evt.sessionId && evt.sessionId !== store.activeSessionId) return
+        if (!evt.sessionId && evt.workflowId !== workflowId) return
+      }
 
-      switch (evt.kind) {
-        case 'node_start':
-        case 'node_end':
-          if (evt.nodeStatus) {
-            setRunNodeStatus({ ...evt.nodeStatus })
-          } else if (evt.nodeId) {
-            setRunNodeStatus((prev) => ({
-              ...prev,
-              [evt.nodeId!]: evt.kind === 'node_start' ? 'running' : evt.ok ? 'ok' : 'fail'
-            }))
-          }
-          break
-        case 'workflow_done':
-        case 'workflow_cancelled':
-        case 'workflow_error':
-          if (evt.nodeStatus) setRunNodeStatus({ ...evt.nodeStatus })
-          setWorkflowRunning(false)
-          currentRunIdRef.current = null
-          break
+      applyWorkflowEvent(evt, {
+        setRunNodeStatus,
+        setWorkflowLog,
+        setWorkflowRunning,
+        currentRunIdRef,
+        logIdCounterRef,
+        startTsRef,
+      })
+
+      if (
+        evt.kind === 'workflow_done' ||
+        evt.kind === 'workflow_cancelled' ||
+        evt.kind === 'workflow_error'
+      ) {
+        ownerSessionIdRef.current = null
+        ownerWorkflowIdRef.current = null
       }
     })
-    return () => { unsub() }
-  }, [store.activeSessionId, workflowId, session?.id])
+    return () => {
+      unsub()
+    }
+  }, [store.activeSessionId, workflowId])
 
-  // Subscribe for reattach on mount
+  // Subscribe for reattach / running state
   useEffect(() => {
-    if (workflowId || store.activeSessionId) {
-      window.api.workflowSubscribe({
-        workflowId: workflowId ?? undefined,
-        sessionId: store.activeSessionId ?? undefined
-      }).catch(() => {})
+    if (!workflowId && !store.activeSessionId) return
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = (await window.api.workflowSubscribe({
+          workflowId: workflowId ?? undefined,
+          sessionId: store.activeSessionId ?? undefined,
+        })) as {
+          ok?: boolean
+          value?: { status?: string; runId?: string; events?: WorkflowEvent[] }
+        }
+        if (cancelled || !res?.ok || !res.value) return
+        const { status, runId, events = [] } = res.value
+        if (status === 'running' && runId) {
+          currentRunIdRef.current = runId
+          ownerSessionIdRef.current = store.activeSessionId ?? null
+          ownerWorkflowIdRef.current = workflowId
+          setWorkflowRunning(true)
+          // replay ring buffer into log/status (fresh panel)
+          setWorkflowLog([])
+          setRunNodeStatus({})
+          startTsRef.current.clear()
+          for (const evt of events) {
+            applyWorkflowEvent(evt, {
+              setRunNodeStatus,
+              setWorkflowLog,
+              setWorkflowRunning,
+              currentRunIdRef,
+              logIdCounterRef,
+              startTsRef,
+            })
+          }
+        } else if (status !== 'running') {
+          // only clear if we think this panel owns a stuck run for this session
+          if (
+            currentRunIdRef.current &&
+            (ownerSessionIdRef.current === store.activeSessionId ||
+              ownerWorkflowIdRef.current === workflowId)
+          ) {
+            setWorkflowRunning(false)
+            currentRunIdRef.current = null
+            ownerSessionIdRef.current = null
+            ownerWorkflowIdRef.current = null
+          }
+        }
+      } catch {
+        // ignore subscribe errors
+      }
+    })()
+    return () => {
+      cancelled = true
     }
   }, [workflowId, store.activeSessionId])
 
@@ -111,34 +274,59 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
 
   const handleRun = useCallback(async () => {
     if (workflowRunning) {
-      // Stop
-      await window.api.workflowCancel({
-        workflowId: workflowId ?? undefined,
-        sessionId: store.activeSessionId ?? undefined,
-        runId: currentRunIdRef.current ?? undefined
-      })
-      setWorkflowRunning(false)
-      currentRunIdRef.current = null
+      // Stop — keep button as Stop until terminal event (or cancel ack)
+      try {
+        const res = (await window.api.workflowCancel({
+          workflowId: ownerWorkflowIdRef.current ?? workflowId ?? undefined,
+          sessionId: ownerSessionIdRef.current ?? store.activeSessionId ?? undefined,
+          runId: currentRunIdRef.current ?? undefined,
+        })) as { ok?: boolean; value?: { cancelled?: boolean; alreadyIdle?: boolean } }
+        if (res?.ok && res.value?.alreadyIdle) {
+          setWorkflowRunning(false)
+          currentRunIdRef.current = null
+          ownerSessionIdRef.current = null
+          ownerWorkflowIdRef.current = null
+        }
+        // cancelled:true → wait for workflow_cancelled event to clear UI
+      } catch {
+        setWorkflowRunning(false)
+        currentRunIdRef.current = null
+        ownerSessionIdRef.current = null
+        ownerWorkflowIdRef.current = null
+      }
       return
     }
-    // Run — clear previous status
+    // Run — clear previous status & log
     setRunNodeStatus({})
-    setWorkflowRunning(true)
+    setWorkflowLog([])
+    startTsRef.current.clear()
     try {
       const res = (await window.api.workflowRun({
         workflowId: workflowId ?? undefined,
         sessionId: store.activeSessionId ?? undefined,
-        mode: docRunMode
-      })) as { ok: boolean; runId?: string }
-      if (res?.runId) {
-        currentRunIdRef.current = res.runId
+        mode: docRunMode,
+      })) as {
+        ok?: boolean
+        message?: string
+        value?: { runId?: string; workflowId?: string }
+        runId?: string
       }
+      // IPC envelope: { ok, value: { runId } } (legacy flat runId tolerated)
+      const runId = res?.value?.runId ?? res?.runId
+      if (!res?.ok || !runId) {
+        setWorkflowRunning(false)
+        return
+      }
+      currentRunIdRef.current = runId
+      ownerSessionIdRef.current = store.activeSessionId ?? null
+      ownerWorkflowIdRef.current = res.value?.workflowId ?? workflowId
+      setWorkflowRunning(true)
     } catch {
       setWorkflowRunning(false)
     }
   }, [workflowRunning, workflowId, store.activeSessionId, docRunMode])
 
-  const handleRunModeChange = useCallback(async (val: 'dry' | 'real') => {
+  const handleRunModeChange = useCallback(async (val: 'sandbox' | 'real') => {
     setDocRunMode(val)
     try {
       await window.api.workflowApply({
@@ -152,33 +340,51 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     }
   }, [workflowId, store.activeSessionId])
 
+  // Build per-node last result map from workflowLog
+  const nodeResults = useMemo(() => {
+    const map: Record<string, { ok?: boolean; message?: string; result?: unknown; dry?: boolean }> = {}
+    for (const entry of workflowLog) {
+      if (entry.kind === 'node_end' && entry.nodeId) {
+        map[entry.nodeId] = {
+          ok: entry.ok,
+          message: entry.message,
+          result: entry.result,
+          dry: entry.dry
+        }
+      }
+    }
+    return map
+  }, [workflowLog])
+
   const canRun = !!(workflowId || store.activeSessionId)
 
   return (
     <div className="ft-output">
       <div className="ft-output-header">
-        <Button
-          type="text"
-          size="small"
-          disabled={!canRun}
-          icon={workflowRunning ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-          onClick={handleRun}
-          title={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
-          aria-label={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
-        />
-        {workflowId || store.activeSessionId ? (
-          <Segmented
+        <div className="ft-output-header-left">
+          <Button
+            type="text"
             size="small"
-            value={docRunMode}
-            onChange={(val) => handleRunModeChange(val as 'dry' | 'real')}
-            disabled={workflowRunning}
-            options={[
-              { label: t(locale, 'output.runModeDry'), value: 'dry' },
-              { label: t(locale, 'output.runModeReal'), value: 'real' }
-            ]}
+            disabled={!canRun}
+            icon={workflowRunning ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+            onClick={handleRun}
+            title={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
+            aria-label={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
           />
-        ) : null}
-        <div style={{ display: 'flex', gap: 4 }}>
+          {workflowId || store.activeSessionId ? (
+            <Segmented
+              size="small"
+              value={docRunMode}
+              onChange={(val) => handleRunModeChange(val as 'sandbox' | 'real')}
+              disabled={workflowRunning}
+              options={[
+                { label: <Tooltip title={t(locale, 'output.runModeSandboxTip')}><span>{t(locale, 'output.runModeSandbox')}</span></Tooltip>, value: 'sandbox' },
+                { label: <Tooltip title={t(locale, 'output.runModeSystemTip')}><span>{t(locale, 'output.runModeSystem')}</span></Tooltip>, value: 'real' }
+              ]}
+            />
+          ) : null}
+        </div>
+        <div className="ft-output-header-right">
           <Button
             type="text"
             size="small"
@@ -207,44 +413,103 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
                 onWorkflowId={handleWorkflowId}
                 nodeStatus={runNodeStatus}
                 running={workflowRunning}
+                nodeResults={nodeResults}
               />
             </div>
-            {artifacts.length > 0 && (
-              <Collapse
-                size="small"
-                ghost
-                style={{ flexShrink: 0, maxHeight: '30%', overflow: 'auto' }}
-                items={[
-                  {
-                    key: 'log',
-                    label: t(locale, 'output.workflowLog'),
-                    children: artifacts.map((a) => <ArtifactItem key={a.id} artifact={a} />)
-                  }
-                ]}
-              />
-            )}
+            <Collapse
+              size="small"
+              ghost
+              style={{ flexShrink: 0, maxHeight: '30%', overflow: 'auto' }}
+              items={[
+                {
+                  key: 'runlog',
+                  label: (
+                    <span>
+                      {t(locale, 'output.workflowLog')}
+                      {workflowRunning && (
+                        <Tag color="processing" style={{ marginLeft: 8, fontSize: 10 }}>
+                          {t(locale, 'chat.running')}
+                        </Tag>
+                      )}
+                      {workflowLog.length > 0 && (
+                        <Text type="secondary" style={{ marginLeft: 8, fontSize: 11 }}>
+                          {workflowLog.length}
+                        </Text>
+                      )}
+                    </span>
+                  ),
+                  children:
+                    workflowLog.length === 0 ? (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {t(locale, 'output.logEmpty')}
+                      </Text>
+                    ) : (
+                      workflowLog.map((entry) => (
+                        <LogEntryItem key={entry.id} entry={entry} locale={locale} />
+                      ))
+                    ),
+                },
+              ]}
+            />
           </>
-        ) : artifacts.length === 0 ? (
+        ) : (
           <Empty
             description={t(locale, 'output.empty')}
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             style={{ marginTop: 32 }}
           />
-        ) : (
-          artifacts.map((a) => <ArtifactItem key={a.id} artifact={a} />)
         )}
       </div>
     </div>
   )
 }
 
-function ArtifactItem({ artifact }: { artifact: Artifact }): JSX.Element {
+function LogEntryItem({ entry, locale }: { entry: WorkflowLogEntry; locale: AppLocale }): JSX.Element {
   const detailStr =
-    artifact.detail != null
-      ? typeof artifact.detail === 'string'
-        ? artifact.detail
-        : JSON.stringify(artifact.detail, null, 2)
+    entry.result != null
+      ? typeof entry.result === 'string'
+        ? entry.result
+        : JSON.stringify(entry.result, null, 2)
       : ''
+
+  const statusLabel = (() => {
+    switch (entry.kind) {
+      case 'node_start':
+        return t(locale, 'output.logNodeStart')
+      case 'node_end':
+        if (entry.dry) return t(locale, 'output.logNodeDry')
+        return entry.ok ? t(locale, 'output.logNodeOk') : t(locale, 'output.logNodeFail')
+      case 'workflow_done':
+        return t(locale, 'output.logWorkflowDone')
+      case 'workflow_error':
+        return t(locale, 'output.logWorkflowError')
+      case 'workflow_cancelled':
+        return t(locale, 'output.logWorkflowCancelled')
+    }
+  })()
+
+  const statusColor = (() => {
+    switch (entry.kind) {
+      case 'node_start':
+        return 'blue'
+      case 'node_end':
+        if (entry.dry) return 'orange'
+        return entry.ok ? 'green' : 'red'
+      case 'workflow_done':
+        return 'green'
+      case 'workflow_error':
+        return 'red'
+      case 'workflow_cancelled':
+        return 'default'
+    }
+  })()
+
+  const durationStr =
+    entry.durationMs != null
+      ? entry.durationMs >= 1000
+        ? `${(entry.durationMs / 1000).toFixed(1)}s`
+        : `${entry.durationMs}ms`
+      : undefined
 
   return (
     <Collapse
@@ -253,31 +518,40 @@ function ArtifactItem({ artifact }: { artifact: Artifact }): JSX.Element {
       expandIcon={({ isActive }) => <CaretRightOutlined rotate={isActive ? 90 : 0} />}
       items={[
         {
-          key: artifact.id,
+          key: entry.id,
           label: (
-            <span>
-              <Tag
-                color={artifact.ok === undefined ? 'default' : artifact.ok ? 'green' : 'red'}
-                style={{ marginRight: 4 }}>
-                {artifact.ok === undefined ? '···' : artifact.ok ? 'OK' : 'FAIL'}
+            <span className="ft-log-row">
+              <Tag color={statusColor} style={{ marginRight: 4 }}>
+                {statusLabel}
               </Tag>
-              <Text style={{ fontSize: 13 }}>{artifact.title}</Text>
+              {entry.nodeId && (
+                <Text code style={{ fontSize: 11, marginRight: 4 }}>
+                  {entry.nodeId}
+                </Text>
+              )}
+              {entry.toolId && (
+                <Tag style={{ fontSize: 10, marginRight: 4 }}>{entry.toolId}</Tag>
+              )}
+              {durationStr && (
+                <Text type="secondary" style={{ fontSize: 11, marginRight: 4 }}>
+                  {durationStr}
+                </Text>
+              )}
+              {entry.message && (
+                <Text style={{ fontSize: 12 }}>{entry.message}</Text>
+              )}
             </span>
           ),
-          children: (
-            <>
-              <Paragraph type="secondary" style={{ marginBottom: 4, fontSize: 12 }}>
-                {artifact.summary}
-              </Paragraph>
-              {detailStr && (
-                <pre className="ft-artifact-pre">
-                  {detailStr}
-                </pre>
-              )}
-            </>
+          children: detailStr ? (
+            <pre className="ft-artifact-pre">{detailStr}</pre>
+          ) : (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {t(locale, 'output.logNoResult')}
+            </Text>
           )
         }
       ]}
     />
   )
 }
+

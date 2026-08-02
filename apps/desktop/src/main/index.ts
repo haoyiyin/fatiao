@@ -117,7 +117,7 @@ if (gotLock) {
     setModelAuthDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
-    registerCoreTools()
+    registerCoreTools(() => mainWindow)
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()

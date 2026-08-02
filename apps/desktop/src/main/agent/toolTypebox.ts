@@ -127,6 +127,15 @@ const WORKFLOW_APPLY = Type.Object(
   { additionalProperties: false },
 );
 
+const WORKFLOW_RUN = Type.Object(
+  {
+    sessionId: Type.Optional(Type.String()),
+    workflowId: Type.Optional(Type.String()),
+    mode: Type.Optional(Type.Union([Type.Literal('sandbox'), Type.Literal('real')])),
+  },
+  { additionalProperties: false },
+);
+
 export const TOOL_TYPEBOX_BY_REGISTRY: Record<string, unknown> = {
   "mouse.moveTo": MOUSE_MOVE_TO,
   "mouse.moveR": MOUSE_MOVE_R,
@@ -155,6 +164,7 @@ export const TOOL_TYPEBOX_BY_REGISTRY: Record<string, unknown> = {
   "app.start": APP_START,
   "workflow.get": WORKFLOW_GET,
   "workflow.apply": WORKFLOW_APPLY,
+  "workflow.run": WORKFLOW_RUN,
 };
 
 export function parametersForRegistry(name: string): unknown {

@@ -28,10 +28,22 @@ export type MessageKey =
   | 'output.workflowEmpty'
   | 'output.workflowLog'
   | 'output.panelTitle'
-  | 'output.runModeDry'
-  | 'output.runModeReal'
   | 'output.workflowRun'
   | 'output.workflowStop'
+  | 'output.runModeSandbox'
+  | 'output.runModeSystem'
+  | 'output.runModeSandboxTip'
+  | 'output.runModeSystemTip'
+
+  | 'output.logEmpty'
+  | 'output.logNodeStart'
+  | 'output.logNodeOk'
+  | 'output.logNodeFail'
+  | 'output.logNodeDry'
+  | 'output.logWorkflowDone'
+  | 'output.logWorkflowError'
+  | 'output.logWorkflowCancelled'
+  | 'output.logNoResult'
   | 'settings.title'
   | 'settings.theme'
   | 'settings.themeDark'
@@ -52,6 +64,7 @@ export type MessageKey =
   | 'automation.maxReached'
   | 'automation.confirmReal'
   | 'automation.confirmUnknown'
+  | 'automation.confirmEnable'
   | 'chat.running'
   | 'chat.stop'
   | 'chat.cancelled'
@@ -68,10 +81,6 @@ export type MessageKey =
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
-  | 'settings.workflowRunMode'
-  | 'settings.workflowRunModeDry'
-  | 'settings.workflowRunModeReal'
-  | 'settings.workflowRunModeDesc'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
@@ -99,6 +108,35 @@ export type MessageKey =
   | 'settings.model.logoutConfirm'
   | 'settings.model.logoutDenyEnv'
   | 'settings.model.noModels'
+  | 'node.kind.start'
+  | 'node.kind.end'
+  | 'node.kind.wait'
+  | 'node.kind.if'
+  | 'node.kind.loop'
+  | 'node.kind.switch'
+  | 'node.kind.parallel'
+  | 'node.kind.tool'
+  | 'node.kind.script'
+  | 'node.kind.command'
+  | 'node.kind.skill'
+  | 'output.drawer.title'
+  | 'output.drawer.id'
+  | 'output.drawer.type'
+  | 'output.drawer.kind'
+  | 'output.drawer.toolId'
+  | 'output.drawer.args'
+  | 'output.drawer.lastStatus'
+  | 'output.drawer.lastMessage'
+  | 'output.drawer.lastResult'
+  | 'output.drawer.dry'
+  | 'output.drawer.noRun'
+  | 'output.drawer.comment'
+  | 'output.drawer.waitMs'
+  | 'askUser.title'
+  | 'askUser.ok'
+  | 'askUser.cancel'
+  | 'askUser.typeSomething'
+  | 'askUser.confirmHint'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -127,13 +165,25 @@ const zh: Record<MessageKey, string> = {
   'output.collapse': '收起',
   'output.restore': '还原',
   'output.showResults': '显示结果',
-  'output.workflowEmpty': '暂无工作流 — 在对话中让 agent 生成',
-  'output.workflowLog': '运行日志',
+  'output.workflowEmpty': '暂无工作流 — 在对话中让智能体生成',
+  'output.workflowLog': '工作流日志',
   'output.panelTitle': '工作流区域',
-  'output.runModeDry': '沙箱',
-  'output.runModeReal': '真实',
   'output.workflowRun': '运行',
   'output.workflowStop': '停止',
+  'output.runModeSandbox': '沙箱',
+  'output.runModeSystem': '系统',
+  'output.runModeSandboxTip': '隔离沙箱环境中跑工作流。',
+  'output.runModeSystemTip': '真实系统环境中跑工作流。',
+
+  'output.logEmpty': '等待运行…',
+  'output.logNodeStart': '开始',
+  'output.logNodeOk': '成功',
+  'output.logNodeFail': '失败',
+  'output.logNodeDry': '试运行',
+  'output.logWorkflowDone': '完成',
+  'output.logWorkflowError': '错误',
+  'output.logWorkflowCancelled': '已取消',
+  'output.logNoResult': '无详情',
   'settings.title': '设置',
   'settings.theme': '外观',
   'settings.themeDark': '深色',
@@ -154,6 +204,7 @@ const zh: Record<MessageKey, string> = {
   'automation.maxReached': '已达上限（50个），请先删除旧的自动化',
   'automation.confirmReal': '该工作流为「真实系统」模式，启用后将按设定执行真实桌面操作。确定？',
   'automation.confirmUnknown': '无法确认该工作流运行模式，启用可能执行真实操作。确定？',
+  'automation.confirmEnable': '自动化运行可能调用真实桌面工具，确定启用？',
   'chat.running': '运行中',
   'chat.stop': '停止',
   'chat.cancelled': '已取消',
@@ -170,10 +221,6 @@ const zh: Record<MessageKey, string> = {
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
-  'settings.workflowRunMode': '工作流模式',
-  'settings.workflowRunModeDry': '沙箱运行',
-  'settings.workflowRunModeReal': '真实系统',
-  'settings.workflowRunModeDesc': '沙箱：工作流 runner 跳过真实桌面 tool（不移动键鼠），仅走图并高亮。真实：invoke 真实 mouse/key/vision/app。与「沙箱模式」（规划进程隔离）是不同开关。',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
@@ -201,6 +248,35 @@ const zh: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': '确定退出该提供商登录？',
   'settings.model.logoutDenyEnv': '环境来源不可退出',
   'settings.model.noModels': '暂无可用模型',
+  'node.kind.start': '开始',
+  'node.kind.end': '结束',
+  'node.kind.wait': '等待',
+  'node.kind.if': '条件',
+  'node.kind.loop': '循环',
+  'node.kind.switch': '分支',
+  'node.kind.parallel': '并行',
+  'node.kind.tool': '工具',
+  'node.kind.script': '脚本',
+  'node.kind.command': '命令',
+  'node.kind.skill': '技能',
+  'output.drawer.title': '节点详情',
+  'output.drawer.id': 'ID',
+  'output.drawer.type': '类型',
+  'output.drawer.kind': '种类',
+  'output.drawer.toolId': '工具 ID',
+  'output.drawer.args': '参数',
+  'output.drawer.lastStatus': '最后状态',
+  'output.drawer.lastMessage': '消息',
+  'output.drawer.lastResult': '结果',
+  'output.drawer.dry': '试运行',
+  'output.drawer.noRun': '尚未运行',
+  'output.drawer.comment': '注释',
+  'output.drawer.waitMs': '等待时长',
+  'askUser.title': '需要你的选择',
+  'askUser.ok': '确定',
+  'askUser.cancel': '取消',
+  'askUser.typeSomething': '或自行输入…',
+  'askUser.confirmHint': '确定 = 是，取消 = 否',
 }
 
 const en: Record<MessageKey, string> = {
@@ -229,12 +305,24 @@ const en: Record<MessageKey, string> = {
   'output.restore': 'Restore',
   'output.showResults': 'Show Results',
   'output.workflowEmpty': 'No workflow — ask the agent in chat to create one',
-  'output.workflowLog': 'Run Log',
+  'output.workflowLog': 'Workflow log',
   'output.panelTitle': 'Workflow',
-  'output.runModeDry': 'Sandbox',
-  'output.runModeReal': 'Real',
   'output.workflowRun': 'Run',
   'output.workflowStop': 'Stop',
+  'output.runModeSandbox': 'Sandbox',
+  'output.runModeSystem': 'System',
+  'output.runModeSandboxTip': 'Run the workflow in an isolated sandbox environment.',
+  'output.runModeSystemTip': 'Run the workflow in the real system environment.',
+
+  'output.logEmpty': 'Waiting for run…',
+  'output.logNodeStart': 'START',
+  'output.logNodeOk': 'OK',
+  'output.logNodeFail': 'FAIL',
+  'output.logNodeDry': 'DRY',
+  'output.logWorkflowDone': 'DONE',
+  'output.logWorkflowError': 'ERROR',
+  'output.logWorkflowCancelled': 'CANCELLED',
+  'output.logNoResult': 'No details',
   'settings.title': 'Settings',
   'settings.theme': 'Appearance',
   'settings.themeDark': 'Dark',
@@ -255,6 +343,7 @@ const en: Record<MessageKey, string> = {
   'automation.maxReached': 'Maximum reached (50). Please delete old automations first.',
   'automation.confirmReal': 'This workflow runs in "Real system" mode. Enabling will execute real desktop operations as configured. Proceed?',
   'automation.confirmUnknown': 'Cannot determine this workflow\'s run mode. Enabling may execute real desktop operations. Proceed?',
+  'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
   'chat.cancelled': 'Cancelled',
@@ -271,10 +360,6 @@ const en: Record<MessageKey, string> = {
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
-  'settings.workflowRunMode': 'Workflow mode',
-  'settings.workflowRunModeDry': 'Dry run',
-  'settings.workflowRunModeReal': 'Real system',
-  'settings.workflowRunModeDesc': 'Dry run: workflow runner skips real desktop tools (no mouse/key), still walks the graph and highlights nodes. Real system: invokes real mouse/key/vision/app. Independent of Sandbox mode (planning process isolation) above.',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',
@@ -302,6 +387,35 @@ const en: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': 'Log out of this provider?',
   'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
   'settings.model.noModels': 'No models available',
+  'node.kind.start': 'Start',
+  'node.kind.end': 'End',
+  'node.kind.wait': 'Wait',
+  'node.kind.if': 'If',
+  'node.kind.loop': 'Loop',
+  'node.kind.switch': 'Switch',
+  'node.kind.parallel': 'Parallel',
+  'node.kind.tool': 'Tool',
+  'node.kind.script': 'Script',
+  'node.kind.command': 'Command',
+  'node.kind.skill': 'Skill',
+  'output.drawer.title': 'Node Details',
+  'output.drawer.id': 'ID',
+  'output.drawer.type': 'Type',
+  'output.drawer.kind': 'Kind',
+  'output.drawer.toolId': 'Tool ID',
+  'output.drawer.args': 'Arguments',
+  'output.drawer.lastStatus': 'Last Status',
+  'output.drawer.lastMessage': 'Message',
+  'output.drawer.lastResult': 'Result',
+  'output.drawer.dry': 'Dry Run',
+  'output.drawer.noRun': 'Not run yet',
+  'output.drawer.comment': 'Comment',
+  'output.drawer.waitMs': 'Wait duration',
+  'askUser.title': 'Your choice needed',
+  'askUser.ok': 'OK',
+  'askUser.cancel': 'Cancel',
+  'askUser.typeSomething': 'Or type something…',
+  'askUser.confirmHint': 'OK = yes, Cancel = no',
 }
 
 export function t(

@@ -24,6 +24,7 @@ export default defineConfig({
         input: {
           index: resolve('src/main/index.ts'),
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
+          workflowWorker: resolve('src/main/workflow/workflowWorker.ts'),
         },
         output: {
           entryFileNames: '[name].js',

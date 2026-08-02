@@ -24,6 +24,7 @@ export type AgentEventKind =
   | 'done'
   | 'error'
   | 'cancelled'
+  | 'ask_user'
 
 export type AgentEvent = {
   sessionId: string
@@ -36,4 +37,10 @@ export type AgentEvent = {
   result?: unknown
   message?: string
   fatiaoCode?: string
+  /** ask_user HITL */
+  requestId?: string
+  askKind?: 'select' | 'input' | 'confirm'
+  title?: string
+  options?: string[]
+  placeholder?: string
 }

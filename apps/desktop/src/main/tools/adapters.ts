@@ -1,3 +1,4 @@
+import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
@@ -244,9 +245,11 @@ if (!CORE_TOOL_NAMES.includes('app.openPath') || !CORE_TOOL_NAMES.includes('app.
   throw new Error('core tool check: missing app.openPath/app.start')
 }
 
-export function registerCoreTools(): void {
+export function registerCoreTools(
+  getMainWindow: () => BrowserWindow | null,
+): void {
   for (const def of CORE_TOOLS) {
     register(def)
   }
-  registerWorkflowTools()
+  registerWorkflowTools(getMainWindow)
 }

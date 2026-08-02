@@ -204,7 +204,7 @@ export function createEmptyWorkflow(opts: { title?: string; sessionId?: string |
     edges: [
       { id: edgeId, source: startId, target: endId },
     ],
-    runMode: 'dry' as const,
+    runMode: 'sandbox' as const,
   })
 }
 
@@ -218,6 +218,11 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
         const idx = doc.nodes.findIndex((n) => n.id === op.node.id)
         if (idx >= 0) doc.nodes[idx] = op.node
         else doc.nodes.push(op.node)
+        break
+      }
+      case 'setNodePosition': {
+        const node = doc.nodes.find((n) => n.id === op.nodeId)
+        if (node) node.position = { ...op.position }
         break
       }
       case 'removeNode': {
@@ -260,7 +265,7 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
         doc.entryNodeId = incoming.entryNodeId
         doc.viewport = incoming.viewport
         doc.sessionId = incoming.sessionId
-        doc.runMode = incoming.runMode ?? doc.runMode ?? 'dry'
+        doc.runMode = incoming.runMode ?? doc.runMode ?? 'sandbox'
         break
       }
     }

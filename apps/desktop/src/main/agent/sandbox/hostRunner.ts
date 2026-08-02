@@ -1,6 +1,4 @@
-import { spawn, type ChildProcess } from 'child_process'
 import { join } from 'path'
-import { existsSync } from 'fs'
 import { homedir } from 'os'
 import { app } from 'electron'
 import * as readline from 'readline'
@@ -11,54 +9,8 @@ import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
-import { createKillOnCloseJob, assignPidToJob, closeJob } from './winJob'
-import type { JobHandle } from './winJob'
-import { spawnRestrictedWorker, type RestrictedChild } from './winToken'
 import { mapSandboxError } from './sandboxErrors'
-
-// ── SandboxChild: normalized child process interface ─────────────────────
-
-interface SandboxChild {
-  pid: number
-  stdin: { write: (data: string) => boolean }
-  stdout: NodeJS.ReadableStream
-  stderr: NodeJS.ReadableStream | null
-  kill: () => void
-  onError: (cb: (err: Error) => void) => void
-  onExit: (cb: (code: number | null, signal: string | null) => void) => void
-  dispose: () => void
-  /** Whether exit has been observed (for abort path). */
-  exited: () => boolean
-}
-
-function adaptChildProcess(child: ChildProcess): SandboxChild {
-  return {
-    pid: child.pid!,
-    stdin: { write: (data: string) => child.stdin!.write(data) },
-    stdout: child.stdout!,
-    stderr: child.stderr ?? null,
-    kill: () => child.kill(),
-    onError: (cb) => child.on('error', cb),
-    onExit: (cb) => child.on('exit', cb),
-    dispose: () => {},
-    exited: () => child.exitCode !== null || child.killed,
-  }
-}
-
-function adaptRestrictedChild(rc: RestrictedChild): SandboxChild {
-  let _exited = false
-  return {
-    pid: rc.pid,
-    stdin: { write: (data: string) => { rc.writeStdin(data); return true } },
-    stdout: rc.stdout,
-    stderr: rc.stderr,
-    kill: () => rc.kill(),
-    onError: (_cb) => { /* spawnRestrictedWorker catches spawn failures */ },
-    onExit: (cb) => rc.onExit((code, signal) => { _exited = true; cb(code, signal) }),
-    dispose: () => rc.dispose(),
-    exited: () => _exited,
-  }
-}
+import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -67,54 +19,6 @@ function resolveDataRoot(dataRoot?: string): string {
     return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
   }
   return join(homedir(), '.fatiao')
-}
-
-function resolveWorkerPath(): string {
-  const candidates: string[] = []
-
-  // Packaged: ONLY real filesystem under app.asar.unpacked — never app.asar paths
-  try {
-    if (app?.isPackaged) {
-      const resources = process.resourcesPath
-      candidates.push(
-        join(resources, 'app.asar.unpacked', 'out', 'main', 'agentWorker.js'),
-        join(resources, 'app.asar.unpacked', 'agentWorker.js'),
-      )
-    }
-  } catch { /* ignore */ }
-
-  // Dev / unpackaged: __dirname may be out/main or out/main/chunks
-  candidates.push(
-    join(__dirname, 'agentWorker.js'),
-    join(__dirname, '..', 'agentWorker.js'),
-  )
-
-  for (const p of candidates) {
-    // Skip any path that still contains '.asar' but NOT 'app.asar.unpacked'
-    if (p.includes('.asar') && !p.includes('app.asar.unpacked')) continue
-    if (existsSync(p)) return p
-  }
-  throw new Error(`agentWorker not found. Tried: ${candidates.join(', ')}`)
-}
-
-// ── Env allowlist: only pass safe vars to worker ─────────────────────────
-
-function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const pass = [
-    'PATH', 'Path', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'windir',
-    'TEMP', 'TMP', 'TEMPDIR',
-    'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME',
-    'APPDATA', 'LOCALAPPDATA',
-    'COMPUTERNAME', 'USERNAME', 'USERDOMAIN',
-    'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
-    'OS', 'ComSpec', 'PATHEXT',
-  ]
-  const env: NodeJS.ProcessEnv = {}
-  for (const k of pass) {
-    if (process.env[k] !== undefined) env[k] = process.env[k]
-  }
-  Object.assign(env, extra)
-  return env
 }
 
 export async function runPiGoalSandboxed(
@@ -134,7 +38,7 @@ export async function runPiGoalSandboxed(
 
   let workerPath: string
   try {
-    workerPath = resolveWorkerPath()
+    workerPath = resolveWorkerScriptPath('agentWorker.js')
     appendDiag(dr, {
       phase: 'sandbox.workerPath',
       ok: true,
@@ -157,104 +61,37 @@ export async function runPiGoalSandboxed(
     return { ok: false, message: zh }
   }
 
-  const childEnv = buildWorkerEnv({
-    ELECTRON_RUN_AS_NODE: '1',
-    ...(llm.apiKey ? { FATIAO_LLM_API_KEY: llm.apiKey } : {}),
-    FATIAO_LLM_PROVIDER: llm.provider,
-    FATIAO_LLM_MODEL: llm.model,
-    FATIAO_DATA_ROOT: dr,
+  // ── Spawn sandboxed worker ─────────────────────────────────────────────
+  const spawned = spawnSandboxedWorker({
+    workerPath,
+    envExtra: {
+      ELECTRON_RUN_AS_NODE: '1',
+      ...(llm.apiKey ? { FATIAO_LLM_API_KEY: llm.apiKey } : {}),
+      FATIAO_LLM_PROVIDER: llm.provider,
+      FATIAO_LLM_MODEL: llm.model,
+      FATIAO_DATA_ROOT: dr,
+    },
+    runId,
   })
 
-  // ── Spawn: win32 restricted-token path, or normal spawn ────────────────
-  let child: SandboxChild
+  appendDiag(dr, {
+    phase: spawned.ok ? 'sandbox.spawn' : spawned.phase,
+    ok: spawned.ok,
+    platform: process.platform,
+    failRank: spawned.ok ? undefined : spawned.failRank,
+    message: spawned.ok ? undefined : spawned.message,
+    pid: spawned.ok ? spawned.child.pid : undefined,
+  })
 
-  if (process.platform === 'win32') {
-    const spawned = spawnRestrictedWorker({
-      execPath: process.execPath,
-      workerPath,
-      env: childEnv,
-      cwd: process.cwd(),
-    })
-    appendDiag(dr, {
-      phase: 'sandbox.spawn',
-      ok: spawned.ok,
-      platform: 'win32',
-      failRank: spawned.ok ? undefined : 2,
-      message: spawned.ok ? undefined : spawned.message,
-      pid: spawned.ok ? spawned.child.pid : undefined,
-    })
-    if (!spawned.ok) {
-      const zh = mapSandboxError(spawned.message)
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
-      return { ok: false, message: zh }
-    }
-    child = adaptRestrictedChild(spawned.child)
-  } else {
-    const cp = spawn(process.execPath, [workerPath], {
-      env: childEnv,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    child = adaptChildProcess(cp)
-    appendDiag(dr, {
-      phase: 'sandbox.spawn',
-      ok: true,
-      platform: process.platform,
-      pid: child.pid,
-    })
-  }
-
-  // Defensive: pid check (restricted child always has pid, normal spawn should too)
-  if (child.pid === undefined) {
-    child.kill()
-    const msg = 'agentWorker spawn produced no pid'
-    appendDiag(dr, {
-      phase: 'sandbox.spawn',
-      ok: false,
-      failRank: 3,
-      platform: process.platform,
-      message: msg,
-    })
-    const zh = mapSandboxError(msg)
+  if (!spawned.ok) {
+    const zh = mapSandboxError(spawned.message)
     onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
     return { ok: false, message: zh }
   }
 
-  // ── Windows sandbox: Job Object with KILL_ON_JOB_CLOSE ─────────────────
-  let job: JobHandle = { kind: 'noop' }
-  if (process.platform === 'win32') {
-    try {
-      job = createKillOnCloseJob(`fatiao-agent-${runId}`)
-    } catch (err) {
-      child.kill()
-      child.dispose()
-      const raw = `Job object creation failed: ${err instanceof Error ? err.message : String(err)}`
-      appendDiag(dr, {
-        phase: 'sandbox.job',
-        ok: false,
-        failRank: 4,
-        message: raw,
-      })
-      const zh = mapSandboxError(raw)
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
-      return { ok: false, message: zh }
-    }
+  const { child, job, cleanup: spawnCleanup } = spawned
 
-    const assigned = assignPidToJob(job, child.pid)
-    if (!assigned.ok) {
-      child.kill()
-      child.dispose()
-      closeJob(job)
-      appendDiag(dr, {
-        phase: 'sandbox.job',
-        ok: false,
-        failRank: 5,
-        message: assigned.message,
-      })
-      const zh = mapSandboxError(assigned.message)
-      onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
-      return { ok: false, message: zh }
-    }
+  if (process.platform === 'win32') {
     appendDiag(dr, {
       phase: 'sandbox.job',
       ok: true,
@@ -298,23 +135,7 @@ export async function runPiGoalSandboxed(
       } catch {
         /* ignore */
       }
-      try {
-        if (!child.exited()) {
-          child.kill()
-        }
-      } catch {
-        /* ignore */
-      }
-      try {
-        child.dispose()
-      } catch {
-        /* ignore */
-      }
-      try {
-        closeJob(job)
-      } catch {
-        /* ignore */
-      }
+      spawnCleanup()
     }
 
     const finalize = (ok: boolean, message: string): void => {

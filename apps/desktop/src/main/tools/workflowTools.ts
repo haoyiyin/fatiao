@@ -1,6 +1,7 @@
 import { z } from 'zod'
+import type { BrowserWindow } from 'electron'
 import type { Observation, ToolDef } from './types'
-import { register, listTools } from './registry'
+import { register, listTools, invokeTool as invokeToolFn } from './registry'
 import {
   getWorkflow,
   getWorkflowBySession,
@@ -17,6 +18,8 @@ import {
 import type { WorkflowDocument as WorkflowDocumentType, PatchOp as PatchOpType } from '../workflow/schema'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { broadcastWorkflowChanged } from '../workflow/notify'
+import { startWorkflowRun, waitForWorkflowTerminal } from '../workflow/runService'
+import type { TerminalSummary } from '../workflow/runService'
 
 function resolveSessionId(explicit?: string): string | undefined {
   return explicit ?? getCurrentAgentSessionId() ?? undefined
@@ -45,7 +48,82 @@ function validateToolNodes(
 
 // ── Tool defs ──
 
+// ── Stashed deps for workflow.run (set by registerWorkflowTools) ──
+let _getMainWindow: (() => BrowserWindow | null) | null = null
+
+function formatTerminal(summary: TerminalSummary): Observation {
+  const { runId, workflowId, ok, status, message, nodeResults } = summary
+  const value = { runId, workflowId, status, nodeResults }
+  if (ok) return { ok: true, value }
+  const failBits = nodeResults
+    .filter((n) => n.ok === false)
+    .slice(0, 5)
+    .map((n) => `${n.nodeId}${n.toolId ? `(${n.toolId})` : ''}: ${n.message ?? 'fail'}`)
+    .join('; ')
+  const base = message ?? `workflow terminated: ${status}`
+  return {
+    ok: false,
+    message: failBits ? `${base} | ${failBits}` : `${base} (runId=${runId})`,
+  }
+}
+
 export const WORKFLOW_TOOLS: ToolDef[] = [
+  {
+    name: 'workflow.run',
+    description:
+      '运行当前任务绑定的 workflow 图以验证。经 runner 执行 tool 节点；勿用桌面 tool 直调代替。',
+    schema: z.object({
+      sessionId: z.string().optional(),
+      workflowId: z.string().optional(),
+      mode: z.enum(['sandbox', 'real']).optional(),
+    }),
+    fn: async (args): Promise<Observation> => {
+      const raw = args as {
+        sessionId?: string
+        workflowId?: string
+        mode?: 'sandbox' | 'real'
+      }
+
+      const sessionId = resolveSessionId(raw.sessionId)
+      const { workflowId, mode } = raw
+
+      if (!_getMainWindow) {
+        return { ok: false, message: 'workflow.run: main window not available' }
+      }
+
+      // Resolve doc to check existence
+      let doc: WorkflowDocumentType | null = null
+      if (workflowId) {
+        doc = getWorkflow(workflowId)
+      } else if (sessionId) {
+        doc = getWorkflowBySession(sessionId)
+      }
+
+      if (!doc) {
+        if (sessionId && !workflowId) {
+          return {
+            ok: false,
+            message: 'No workflow bound to this session yet; create one with workflow.apply first',
+          }
+        }
+        return { ok: false, message: 'Workflow not found' }
+      }
+
+      const result = await startWorkflowRun(
+        { workflowId: doc.id, sessionId, mode },
+        { invokeTool: invokeToolFn, getMainWindow: _getMainWindow },
+      )
+
+      if (!result.ok) return result
+
+      const { runKey, runId } = result.value
+      const summary = await waitForWorkflowTerminal(runKey, runId, {
+        timeoutMs: 120_000,
+      })
+
+      return formatTerminal(summary)
+    },
+  },
   {
     name: 'workflow.get',
     description: '读取当前任务绑定的 workflow 图 JSON（WorkflowDocument）。优先传 sessionId。',
@@ -67,7 +145,20 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
         return { ok: false, message: 'need sessionId or workflowId' }
       }
 
-      if (!doc) return { ok: false, message: 'Workflow not found' }
+      if (!doc) {
+        // sessionId resolved but no doc yet — not an error, just empty
+        if (sessionId && !workflowId) {
+          return {
+            ok: true,
+            value: {
+              empty: true,
+              sessionId,
+              message: 'No workflow bound yet; use workflow.apply to create',
+            },
+          }
+        }
+        return { ok: false, message: 'Workflow not found' }
+      }
       return { ok: true, value: doc }
     },
   },
@@ -118,6 +209,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
           nodes: input.nodes ?? [],
           edges: input.edges ?? [],
           viewport: input.viewport,
+          runMode: input.runMode ?? 'sandbox',
         }
 
         const structErr = validateWorkflow(doc)
@@ -185,11 +277,17 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
 export const WORKFLOW_TOOL_NAMES = WORKFLOW_TOOLS.map((t) => t.name)
 
 // ── Self-check ──
-if (!WORKFLOW_TOOL_NAMES.includes('workflow.get') || !WORKFLOW_TOOL_NAMES.includes('workflow.apply')) {
-  throw new Error('workflow tool check: missing workflow.get / workflow.apply')
+const required = ['workflow.get', 'workflow.apply', 'workflow.run']
+for (const name of required) {
+  if (!WORKFLOW_TOOL_NAMES.includes(name)) {
+    throw new Error(`workflow tool check: missing ${name}`)
+  }
 }
 
-export function registerWorkflowTools(): void {
+export function registerWorkflowTools(
+  getMainWindow: () => BrowserWindow | null,
+): void {
+  _getMainWindow = getMainWindow
   for (const def of WORKFLOW_TOOLS) {
     register(def)
   }

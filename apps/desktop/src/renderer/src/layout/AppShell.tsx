@@ -7,6 +7,7 @@ import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { useAgentBridge } from '../hooks/useAgentBridge'
+import AskUserModal from '../chat/AskUserModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
@@ -29,6 +30,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store } = useSession()
+  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
@@ -89,8 +91,6 @@ export default function AppShell(): JSX.Element {
   }, [store.activeSessionId, active?.workflowId])
 
   const outputVisible = (hasWorkflow || hasArtifacts || hasActiveTask) && !userCollapsed
-
-  const { onSend, onStop, running } = useAgentBridge()
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
 
@@ -214,6 +214,11 @@ export default function AppShell(): JSX.Element {
           />
         )}
       </Layout>
+      <AskUserModal
+        prompt={askUserPrompt}
+        locale={settings.locale}
+        onAnswer={onAskUserAnswer}
+      />
     </Layout>
   )
 }
