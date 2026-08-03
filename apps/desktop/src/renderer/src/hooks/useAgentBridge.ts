@@ -370,6 +370,62 @@ export function useAgentBridge() {
       liveRunRef.current.delete(sid)
       sendLockRef.current = false
 
+      // Ensure per-session disk folder before agent:run
+      try {
+        const dirRes = (await window.api.sessionEnsureDir({
+          sessionId: sid,
+          firstMessage: trimmed,
+        })) as {
+          ok?: boolean
+          message?: string
+          value?: { relativeDir: string; createdDate: string; folderName: string }
+        }
+        if (dirRes?.ok && dirRes.value) {
+          dispatch({
+            type: 'session/setDir',
+            sessionId: sid,
+            sessionDir: dirRes.value.relativeDir,
+            createdDate: dirRes.value.createdDate,
+            folderName: dirRes.value.folderName,
+          })
+        } else {
+          const cur2 = storeRef.current
+          const sess2 = cur2.sessions.find((s) => s.id === sid)
+          if (!sess2?.sessionDir) {
+            dispatch({
+              type: 'message/append',
+              sessionId: sid,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: dirRes?.message ?? t(localeRef.current, 'chat.failed'),
+                createdAt: Date.now(),
+              },
+            })
+            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+            return
+          }
+          // existing session with sessionDir — proceed
+        }
+      } catch {
+        const cur2 = storeRef.current
+        const sess2 = cur2.sessions.find((s) => s.id === sid)
+        if (!sess2?.sessionDir) {
+          dispatch({
+            type: 'message/append',
+            sessionId: sid,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: t(localeRef.current, 'chat.failed'),
+              createdAt: Date.now(),
+            },
+          })
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          return
+        }
+      }
+
       try {
         const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
           ok?: boolean

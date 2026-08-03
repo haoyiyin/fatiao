@@ -111,5 +111,9 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     automationsRemove: (params: { id: string }) => Promise<unknown>
     automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
+    // Session
+    sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
+    sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
+    sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
   }
 }

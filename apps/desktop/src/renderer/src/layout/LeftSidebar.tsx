@@ -164,7 +164,14 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       onClick={(e) => {
                         e.stopPropagation()
                         if (window.confirm(t(locale, 'common.deleteConfirm'))) {
-                          dispatch({ type: 'session/delete', sessionId: s.id })
+                          void (async () => {
+                            try {
+                              await window.api.sessionDeleteDir({ sessionId: s.id })
+                            } catch {
+                              // best-effort, ignore failure
+                            }
+                            dispatch({ type: 'session/delete', sessionId: s.id })
+                          })()
                         }
                       }}
                       style={{ marginLeft: 4 }}

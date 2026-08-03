@@ -116,6 +116,15 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId ? { ...s, workflowId: action.workflowId } : s
         )
       }
+    case 'session/setDir':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId
+            ? { ...s, sessionDir: action.sessionDir, createdDate: action.createdDate, folderName: action.folderName }
+            : s
+        )
+      }
     case 'hydrate':
       return { ...action.store }
     default:

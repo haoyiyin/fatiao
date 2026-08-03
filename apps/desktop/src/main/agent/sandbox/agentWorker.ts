@@ -62,8 +62,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
 
-  const sessionCwd = join(dataRoot, 'workspace')
-  mkdirSync(sessionCwd, { recursive: true })
+  const sessionCwd = start.sessionCwd || (() => {
+    // legacy: sandbox worker started without sessionCwd (shouldn't happen after protocol update)
+    const legacy = join(dataRoot, 'workspace')
+    mkdirSync(legacy, { recursive: true })
+    return legacy
+  })()
   const agentDir = join(dataRoot, 'pi')
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir

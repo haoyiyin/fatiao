@@ -6,6 +6,7 @@ export type HostToWorker =
       goal: string
       sessionId: string
       runId: string
+      sessionCwd: string
       toolNames: string[]
       provider: string
       model: string

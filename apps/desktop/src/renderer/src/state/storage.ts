@@ -19,6 +19,13 @@ function capSessions(store: SessionsStore): SessionsStore {
   const sorted = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
   const kept = sorted.slice(0, MAX_SESSIONS)
   const keptIds = new Set(kept.map((s) => s.id))
+  const dropped = sorted.slice(MAX_SESSIONS)
+  // Fire-and-forget delete session dirs for capped sessions
+  for (const s of dropped) {
+    if (s.sessionDir) {
+      void window.api.sessionDeleteDir({ sessionId: s.id }).catch(() => {})
+    }
+  }
   return {
     ...store,
     sessions: kept,

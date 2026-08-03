@@ -18,6 +18,7 @@ import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUser
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
+import { resolveSessionCwd } from '../session/store'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -82,9 +83,8 @@ export async function runPiGoal(
 
   await migrateLegacyLlmJsonIfNeeded().catch(() => {})
 
-  // ── session cwd & agent dir (use Fatiao dataRoot, not process.cwd / ~/.pi) ──
-  const sessionCwd = join(dataRoot, 'workspace')
-  mkdirSync(sessionCwd, { recursive: true })
+  // ── session cwd & agent dir (use session-indexed folder, fallback to shared workspace) ──
+  const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
   const agentDir = join(dataRoot, 'pi')
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir

@@ -11,6 +11,7 @@ import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
+import { resolveSessionCwd } from '../../session/store'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -222,11 +223,14 @@ export async function runPiGoalSandboxed(
         if (started) return
         started = true
 
+        const sessionCwd = resolveSessionCwd(sessionId, dr)
+
         const startMsg: HostToWorker = {
           type: 'start',
           goal,
           sessionId,
           runId,
+          sessionCwd,
           toolNames: listBridgedToolNames(),
           provider: llm.provider,
           model: llm.model,

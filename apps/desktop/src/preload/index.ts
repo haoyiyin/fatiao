@@ -197,6 +197,14 @@ const api = {
     ipcRenderer.invoke('automations:remove', params),
   automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('automations:setEnabled', params),
+
+  // ── Session ──
+  sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:ensureDir', payload),
+  sessionDeleteDir: (payload: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:deleteDir', payload),
+  sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:getDir', payload),
 }
 
 if (process.contextIsolated) {

@@ -31,6 +31,9 @@ export interface Session {
   pinned?: boolean
   running?: boolean
   workflowId?: string | null
+  sessionDir?: string | null
+  createdDate?: string | null
+  folderName?: string | null
   messages: Message[]
   artifacts: Artifact[]
 }
@@ -58,5 +61,6 @@ export type SessionAction =
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
+  | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, shell } from 'electron'
+import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
@@ -13,7 +13,9 @@ import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import { registerWorkflowIpc } from './workflow/ipc'
 import { setAutomationsDataRoot } from './workflow/automationsStore'
+import { setSessionsDataRoot } from './session/store'
 import { registerAutomationsIpc } from './automationsIpc'
+import { registerSessionIpc } from './sessionIpc'
 import { startScheduler, stopScheduler } from './workflow/scheduler'
 import './automation/native/input' // fires INPUT size assert at startup
 
@@ -104,6 +106,11 @@ if (gotLock) {
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.fatiao.desktop')
 
+    // Default File/Edit menu is noise on Windows desktop apps; keep macOS app menu.
+    if (process.platform !== 'darwin') {
+      Menu.setApplicationMenu(null)
+    }
+
     app.on('browser-window-created', (_, window) => {
       optimizer.watchWindowShortcuts(window)
     })
@@ -114,6 +121,7 @@ if (gotLock) {
     setSettingsDataRoot(dataRoot)
     setWorkflowDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
+    setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
@@ -124,6 +132,7 @@ if (gotLock) {
     registerModelAuthIpc(() => mainWindow)
     registerWorkflowIpc(() => mainWindow)
     registerAutomationsIpc()
+    registerSessionIpc()
     startScheduler()
 
     createWindow()

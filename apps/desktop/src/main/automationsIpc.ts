@@ -5,6 +5,7 @@ import {
   upsertAutomation,
   removeAutomation,
   setAutomationEnabled,
+  snapshotWorkflowForAutomation,
 } from './workflow/automationsStore'
 
 // ── Result types ──
@@ -73,6 +74,10 @@ export function registerAutomationsIpc(): void {
       const parsed = UpsertSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const result = upsertAutomation(parsed.data as any)
+      // Snapshot if workflowId present and enabled (or becoming enabled)
+      if (result.workflowId && result.enabled) {
+        snapshotWorkflowForAutomation(result.id, result.workflowId)
+      }
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -96,6 +101,10 @@ export function registerAutomationsIpc(): void {
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const result = setAutomationEnabled(parsed.data.id, parsed.data.enabled)
       if (!result) return failure('Automation not found')
+      // Refresh snapshot when enabling
+      if (result.enabled && result.workflowId) {
+        snapshotWorkflowForAutomation(result.id, result.workflowId)
+      }
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

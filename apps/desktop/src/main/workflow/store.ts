@@ -1,5 +1,21 @@
-import { join, resolve, basename } from 'path'
+import { join, resolve, basename, sep, relative, isAbsolute } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from 'fs'
+import { getSessionEntry } from '../session/store'
+
+/** Resolve relative path under dataRoot; reject .. / absolute / escape. */
+function resolveUnderDataRoot(relativePath: string): string | null {
+  if (typeof relativePath !== 'string' || !relativePath) return null
+  const rel = relativePath.split(/[/\\]/).join('/')
+  if (rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return null
+  const parts = rel.split('/').filter((p) => p.length > 0)
+  if (parts.length === 0 || parts.some((p) => p === '.' || p === '..')) return null
+  const root = resolve(ensureDataRoot())
+  const abs = resolve(root, ...parts)
+  if (abs === root) return null
+  const out = relative(root, abs)
+  if (!out || out.startsWith('..') || isAbsolute(out)) return null
+  return abs
+}
 import {
   WorkflowDocument,
   type WorkflowDocument as WorkflowDocumentType,
@@ -34,6 +50,7 @@ interface IndexEntry {
   title: string
   updatedAt: number
   sessionId?: string | null
+  relativePath?: string | null // "sessions/20260803/打开微/workflow.json"
 }
 
 // ── Internal state ──
@@ -125,8 +142,26 @@ function removeIndexEntry(id: string): void {
 
 // ── Document I/O ──
 
+/** Resolve the on-disk path for a workflow id, preferring relativePath when present. */
+function resolveDocFile(id: string): string {
+  const safe = assertSafeWorkflowId(id)
+  const idx = loadIndex()
+  const entry = idx.items.find((it) => it.id === safe)
+  if (entry?.relativePath) {
+    let rel = entry.relativePath.split(/[/\\]/).join('/')
+    let fp = resolveUnderDataRoot(rel)
+    // Heal missing `sessions/` prefix from early bug
+    if ((!fp || !existsSync(fp)) && !rel.startsWith('sessions/')) {
+      const healed = resolveUnderDataRoot(`sessions/${rel}`)
+      if (healed) fp = healed
+    }
+    if (fp) return fp
+  }
+  return docPath(id) // legacy flat path
+}
+
 function loadDoc(id: string): WorkflowDocumentType | null {
-  const fp = docPath(id)
+  const fp = resolveDocFile(id)
   try {
     if (!existsSync(fp)) return null
     const raw = readFileSync(fp, 'utf-8')
@@ -137,6 +172,22 @@ function loadDoc(id: string): WorkflowDocumentType | null {
 }
 
 function saveDoc(doc: WorkflowDocumentType): void {
+  // Session-bound: write to session folder
+  if (doc.sessionId) {
+    const se = getSessionEntry(doc.sessionId)
+    if (se) {
+      const folder = se.relativeDir.split(sep).join('/')
+      const fp = resolveUnderDataRoot(`sessions/${folder}/workflow.json`)
+      if (fp) {
+        const sessionDir = resolve(fp, '..')
+        if (!existsSync(sessionDir)) mkdirSync(sessionDir, { recursive: true })
+        writeFileSync(fp, JSON.stringify(doc, null, 2), 'utf-8')
+        return
+      }
+      // poisoned relativeDir → fall through to legacy flat path
+    }
+  }
+  // Legacy flat path
   const dir = workflowsDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   writeFileSync(docPath(doc.id), JSON.stringify(doc, null, 2), 'utf-8')
@@ -154,6 +205,21 @@ export function getWorkflow(id: string): WorkflowDocumentType | null {
 }
 
 export function getWorkflowBySession(sessionId: string): WorkflowDocumentType | null {
+  // Prefer: direct session dir workflow.json
+  const se = getSessionEntry(sessionId)
+  if (se) {
+    const folder = se.relativeDir.split(sep).join('/')
+    const fp = resolveUnderDataRoot(`sessions/${folder}/workflow.json`)
+    if (fp && existsSync(fp)) {
+      try {
+        const raw = readFileSync(fp, 'utf-8')
+        return WorkflowDocument.parse(JSON.parse(raw))
+      } catch {
+        // fall through to index lookup
+      }
+    }
+  }
+  // Fallback: index first-match by sessionId
   const idx = loadIndex()
   const entry = idx.items.find((it) => it.sessionId === sessionId)
   if (!entry) return null
@@ -162,17 +228,62 @@ export function getWorkflowBySession(sessionId: string): WorkflowDocumentType | 
 
 export function saveWorkflow(doc: WorkflowDocumentType): WorkflowDocumentType {
   saveDoc(doc)
-  upsertIndexEntry({
+  const entry: IndexEntry = {
     id: doc.id,
     title: doc.title,
     updatedAt: doc.updatedAt,
     sessionId: doc.sessionId,
-  })
+  }
+  // Attach relativePath when session-bound (under dataRoot)
+  if (doc.sessionId) {
+    const se = getSessionEntry(doc.sessionId)
+    if (se) {
+      const folder = se.relativeDir.split(sep).join('/')
+      entry.relativePath = `sessions/${folder}/workflow.json`
+    }
+  }
+  upsertIndexEntry(entry)
+
+  // 7b: refresh snapshots for enabled automations that reference this workflow
+  _refreshAutomationSnapshots(doc)
+
   return doc
 }
 
+/** Inline snapshot refresh — avoids circular import from automationsStore. */
+function _refreshAutomationSnapshots(doc: WorkflowDocumentType): void {
+  const root = ensureDataRoot()
+  const fp = join(root, 'automations.json')
+  try {
+    if (!existsSync(fp)) return
+    const raw = readFileSync(fp, 'utf-8')
+    const store = JSON.parse(raw)
+    if (store?.version !== 1 || !Array.isArray(store?.items)) return
+
+    let changed = false
+    for (const auto of store.items) {
+      if (!auto.enabled || auto.workflowId !== doc.id) continue
+      // path-safe auto id (mirror automationsStore.assertSafeAutoId)
+      const aid = typeof auto.id === 'string' ? auto.id : ''
+      if (!aid || aid !== basename(aid) || /[\\/]/.test(aid) || aid.includes('..')) continue
+
+      const dir = join(root, 'automations', aid)
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'workflow.json'), JSON.stringify(doc, null, 2), 'utf-8')
+      auto.workflowSnapshotPath = `automations/${aid}/workflow.json`
+      auto.sourceSessionId = doc.sessionId ?? null
+      auto.updatedAt = Date.now()
+      changed = true
+    }
+
+    if (changed) writeFileSync(fp, JSON.stringify(store, null, 2), 'utf-8')
+  } catch {
+    // best-effort; snapshot refresh failures should not break saveWorkflow
+  }
+}
+
 export function deleteWorkflow(id: string): boolean {
-  const fp = docPath(id)
+  const fp = resolveDocFile(id)
   try {
     if (existsSync(fp)) unlinkSync(fp)
     removeIndexEntry(id)
@@ -180,6 +291,45 @@ export function deleteWorkflow(id: string): boolean {
   } catch {
     return false
   }
+}
+
+/** Delete all workflows bound to a session. Called by session delete (step 6). */
+export function deleteWorkflowBySession(sessionId: string): boolean {
+  const se = getSessionEntry(sessionId)
+  let deleted = false
+
+  // Remove workflow.json from session dir (jailed under dataRoot)
+  if (se) {
+    const folder = se.relativeDir.split(sep).join('/')
+    const fp = resolveUnderDataRoot(`sessions/${folder}/workflow.json`)
+    try {
+      if (fp && existsSync(fp)) {
+        unlinkSync(fp)
+        deleted = true
+      }
+    } catch {
+      // ignore fs errors
+    }
+  }
+
+  // Remove matching index entries
+  const idx = loadIndex()
+  const folder = se ? se.relativeDir.split(sep).join('/') : null
+  const relPrefixes = folder
+    ? [`sessions/${folder}/`, `${folder}/`] // second: tolerate pre-fix wrong paths
+    : []
+  const toRemove = idx.items.filter((it) =>
+    it.sessionId === sessionId ||
+    (it.relativePath != null && relPrefixes.some((p) => it.relativePath!.startsWith(p))),
+  )
+
+  if (toRemove.length > 0) {
+    idx.items = idx.items.filter((it) => !toRemove.includes(it))
+    saveIndex(idx)
+    deleted = true
+  }
+
+  return deleted
 }
 
 export function createEmptyWorkflow(opts: { title?: string; sessionId?: string | null } = {}): WorkflowDocumentType {

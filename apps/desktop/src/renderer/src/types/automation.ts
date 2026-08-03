@@ -11,6 +11,8 @@ export interface Automation {
   notes?: string
   createdAt: number
   updatedAt: number
+  workflowSnapshotPath?: string | null
+  sourceSessionId?: string | null
 }
 
 export type AutomationSchedule =

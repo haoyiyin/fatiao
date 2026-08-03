@@ -1,9 +1,15 @@
-import { listAutomations, saveAutomation, type Automation } from './automationsStore'
+import {
+  listAutomations,
+  saveAutomation,
+  resolveAutomationSnapshotFile,
+  type Automation,
+} from './automationsStore'
 import { workflowRunRegistry, runWorkflow } from './runner'
 import { invokeTool } from '../tools/registry'
 import { getWorkflow as _getWorkflow } from './store'
-import { validateWorkflow as _validateWorkflow } from './schema'
+import { validateWorkflow as _validateWorkflow, WorkflowDocument } from './schema'
 import type { WorkflowEvent } from './events'
+import { readFileSync, existsSync } from 'fs'
 
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -88,9 +94,21 @@ async function fireAutomation(auto: Automation): Promise<void> {
   auto.lastStatus = null
   saveAutomation(auto)
 
-  // Resolve workflow
+  // Resolve workflow — snapshot first (canonical path only; ignore free-form path string), then legacy store
   try {
-    const doc = _getWorkflow(auto.workflowId)
+    let doc = null
+    const snapFp = resolveAutomationSnapshotFile(auto.id)
+    if (snapFp && existsSync(snapFp)) {
+      try {
+        const raw = readFileSync(snapFp, 'utf-8')
+        doc = WorkflowDocument.parse(JSON.parse(raw))
+      } catch {
+        // snapshot broken, fall through to legacy
+      }
+    }
+    if (!doc) {
+      doc = _getWorkflow(auto.workflowId)
+    }
     if (!doc) {
       auto.lastStatus = 'fail'
       saveAutomation(auto)
