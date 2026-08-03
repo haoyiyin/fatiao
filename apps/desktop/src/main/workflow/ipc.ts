@@ -149,8 +149,23 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
         doc = getWorkflowBySession(sessionId)
       }
 
+      // Only seed start/end graph for structural graph edits.
+      // Metadata-only ops (setRunMode/setTitle/...) must not create ghost nodes.
+      const opsPreview = Array.isArray(ops) ? ops : []
+      const needsGraphSeed = opsPreview.some((raw) => {
+        const op = raw && typeof raw === 'object' && 'op' in raw ? String((raw as { op?: unknown }).op ?? '') : ''
+        return (
+          op === 'setNode' ||
+          op === 'removeNode' ||
+          op === 'setEdge' ||
+          op === 'removeEdge' ||
+          op === 'setNodePosition' ||
+          op === 'replace'
+        )
+      })
+
       if (!doc) {
-        if (sessionId) {
+        if (sessionId && needsGraphSeed) {
           doc = createEmptyWorkflow({ sessionId })
           saveWorkflow(doc)
         } else {

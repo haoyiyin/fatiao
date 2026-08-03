@@ -54,6 +54,17 @@ interface AuthEventPayload {
   message?: string
 }
 
+interface CustomModelRow {
+  id: string
+  name: string
+  baseUrl: string
+  modelId: string
+  headers?: Record<string, string>
+  hasKey: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
 // ---- helpers ----
 
 function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; message: string } {
@@ -104,6 +115,17 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   } | null>(null)
   const [promptValue, setPromptValue] = useState('')
 
+  // custom models
+  const [customModels, setCustomModels] = useState<CustomModelRow[]>([])
+  const [customModalOpen, setCustomModalOpen] = useState(false)
+  const [customEditingId, setCustomEditingId] = useState<string | null>(null)
+  const [customForm, setCustomForm] = useState<{
+    name: string
+    baseUrl: string
+    modelId: string
+    apiKey: string
+  }>({ name: '', baseUrl: '', modelId: '', apiKey: '' })
+
   // ---- data loading ----
 
   const loadStatus = useCallback(async () => {
@@ -129,10 +151,18 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     } catch { /* ignore */ }
   }, [])
 
+  const loadCustomModels = useCallback(async () => {
+    try {
+      const res = asResult<{ models: CustomModelRow[] }>(await window.api.modelAuthListCustomModels())
+      if (res.ok && Array.isArray(res.value.models)) setCustomModels(res.value.models)
+    } catch { /* ignore */ }
+  }, [])
+
   // hydrate on mount (SettingsDrawer destroyOnClose → remounts each open)
   useEffect(() => {
     loadStatus()
     loadModels()
+    loadCustomModels()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -171,7 +201,13 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         case 'login_done':
           loadStatus()
           loadModels()
+          loadCustomModels()
           loadProviders(searchQuery || undefined)
+          break
+        case 'custom_models_changed':
+          loadStatus()
+          loadModels()
+          loadCustomModels()
           break
         case 'error':
           message.error(t(locale, 'settings.model.loginFail', { message: ev.message ?? '' }))
@@ -196,7 +232,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           title: messageText,
           content: (
             <Input
-              placeholder="Code"
+              placeholder={t(locale, 'settings.model.deviceCodePlaceholder')}
               onChange={(e) => { inputVal = e.target.value }}
               style={{ marginTop: 12 }}
             />
@@ -300,14 +336,85 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     await loadStatus()
     await loadModels()
     if (searchQuery) await loadProviders(searchQuery)
+    await loadCustomModels()
+  }
+
+  // ---- custom model actions ----
+
+  function openCustomAdd() {
+    setCustomEditingId(null)
+    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '' })
+    setCustomModalOpen(true)
+  }
+
+  function openCustomEdit(m: CustomModelRow) {
+    setCustomEditingId(m.id)
+    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '' })
+    setCustomModalOpen(true)
+  }
+
+  async function handleCustomSave() {
+    const { name, baseUrl, modelId, apiKey } = customForm
+    if (!name.trim() || !baseUrl.trim() || !modelId.trim()) return
+    try {
+      const url = new URL(baseUrl)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        message.error(t(locale, 'settings.model.custom.invalidUrl'))
+        return
+      }
+    } catch {
+      message.error(t(locale, 'settings.model.custom.invalidUrl'))
+      return
+    }
+    const input: Parameters<typeof window.api.modelAuthUpsertCustomModel>[0] = {
+      name: name.trim(),
+      baseUrl: baseUrl.trim(),
+      modelId: modelId.trim(),
+    }
+    if (customEditingId) input.id = customEditingId
+    if (apiKey.trim()) input.apiKey = apiKey.trim()
+
+    const res = asResult<unknown>(await window.api.modelAuthUpsertCustomModel(input as { id: string; name: string; baseUrl: string; modelId: string; apiKey?: string }))
+    if (res.ok) {
+      message.success(t(locale, 'settings.model.custom.saveOk'))
+      setCustomModalOpen(false)
+      await loadCustomModels()
+      await loadModels()
+      await loadStatus()
+    } else {
+      const msg = res.message || ''
+      message.error(
+        /already exists|name already/i.test(msg)
+          ? t(locale, 'settings.model.custom.duplicateName')
+          : msg,
+      )
+    }
+  }
+
+  async function handleCustomRemove(id: string) {
+    const res = asResult<unknown>(await window.api.modelAuthRemoveCustomModel(id))
+    if (res.ok) {
+      message.success(t(locale, 'settings.model.custom.removeOk'))
+      await loadCustomModels()
+      await loadModels()
+    } else {
+      message.error(res.message)
+    }
   }
 
   // ---- derived ----
 
-  const modelOptions = models.map((m) => ({
-    label: `${m.providerId} / ${m.name ?? m.id}`,
-    value: `${m.providerId}/${m.id}`
-  }))
+  const customNameById = new Map(customModels.map((c) => [c.id, c.name]))
+  const modelOptions = models.map((m) => {
+    const customName = m.providerId.startsWith('custom_')
+      ? (customNameById.get(m.providerId) || m.name || m.id)
+      : null
+    return {
+      // custom: show user name only; catalog: provider / model
+      label: customName ?? `${m.providerId} / ${m.name ?? m.id}`,
+      value: `${m.providerId}/${m.id}`,
+    }
+  })
 
   const compositeDefault = status?.defaultProvider && status?.defaultModel
     ? `${status.defaultProvider}/${status.defaultModel}`
@@ -380,7 +487,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                 ] : undefined}
               >
                 <List.Item.Meta
-                  title={cred.name ?? cred.providerId}
+                  title={
+                    cred.providerId.startsWith('custom_')
+                      ? (customNameById.get(cred.providerId) || cred.name || cred.providerId)
+                      : (cred.name ?? cred.providerId)
+                  }
                   description={
                     <Space size={4} wrap>
                       {cred.type ? <Tag>{cred.type === 'api_key' ? t(locale, 'settings.model.apiKey') : t(locale, 'settings.model.oauth')}</Tag> : null}
@@ -482,6 +593,106 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           )}
         />
       )}
+
+      <Divider style={{ margin: '16px 0' }} />
+
+      {/* custom models */}
+      <div style={{ marginBottom: 8, fontWeight: 500 }}>
+        {t(locale, 'settings.model.custom')}
+      </div>
+
+      {customModels.length > 0 && (
+        <List
+          size="small"
+          dataSource={customModels}
+          style={{ marginBottom: 8 }}
+          renderItem={(m) => (
+            <List.Item
+              actions={[
+                <Button key="edit" size="small" type="link" onClick={() => openCustomEdit(m)}>
+                  {t(locale, 'settings.model.custom.edit')}
+                </Button>,
+                <Popconfirm
+                  key="remove"
+                  title={t(locale, 'settings.model.custom.removeConfirm')}
+                  onConfirm={() => handleCustomRemove(m.id)}
+                  okText={t(locale, 'common.delete')}
+                  cancelText={t(locale, 'common.cancel')}
+                >
+                  <Button size="small" danger type="link">
+                    {t(locale, 'settings.model.custom.remove')}
+                  </Button>
+                </Popconfirm>
+              ]}
+            >
+              <List.Item.Meta
+                title={m.name}
+                description={
+                  <Space size={4} wrap>
+                    <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+                      {m.modelId}
+                    </span>
+                    <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
+                      {m.baseUrl}
+                    </span>
+                    <Tag color={m.hasKey ? 'green' : 'default'}>
+                      {t(locale, m.hasKey ? 'settings.model.custom.hasKey' : 'settings.model.custom.noKey')}
+                    </Tag>
+                  </Space>
+                }
+              />
+            </List.Item>
+          )}
+        />
+      )}
+
+      <Button size="small" onClick={openCustomAdd} style={{ marginBottom: 16 }}>
+        {t(locale, 'settings.model.custom.add')}
+      </Button>
+
+      {/* custom model modal */}
+      <Modal
+        open={customModalOpen}
+        title={customEditingId ? t(locale, 'settings.model.custom.edit') : t(locale, 'settings.model.custom.add')}
+        onOk={handleCustomSave}
+        onCancel={() => setCustomModalOpen(false)}
+        okText={t(locale, 'common.save')}
+        cancelText={t(locale, 'common.cancel')}
+        destroyOnClose
+      >
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.name')}</div>
+          <Input
+            value={customForm.name}
+            onChange={(e) => setCustomForm(prev => ({ ...prev, name: e.target.value }))}
+            placeholder="My Model"
+          />
+        </div>
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.baseUrl')}</div>
+          <Input
+            value={customForm.baseUrl}
+            onChange={(e) => setCustomForm(prev => ({ ...prev, baseUrl: e.target.value }))}
+            placeholder="https://api.openai.com/v1"
+          />
+        </div>
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.modelId')}</div>
+          <Input
+            value={customForm.modelId}
+            onChange={(e) => setCustomForm(prev => ({ ...prev, modelId: e.target.value }))}
+            placeholder="gpt-4o"
+          />
+        </div>
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.apiKey')}</div>
+          <Input.Password
+            value={customForm.apiKey}
+            onChange={(e) => setCustomForm(prev => ({ ...prev, apiKey: e.target.value }))}
+            placeholder={customEditingId ? t(locale, 'settings.model.apiKeyHint') : 'sk-…'}
+          />
+        </div>
+      </Modal>
 
       {/* select-type prompt modal */}
       {promptModal && (

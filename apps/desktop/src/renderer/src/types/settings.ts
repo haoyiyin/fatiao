@@ -2,6 +2,11 @@ import type { AppLocale } from '../i18n/i18n'
 
 export type ThemeMode = 'light' | 'dark'
 
+export interface LastChatModel {
+  providerId: string
+  modelId: string
+}
+
 export interface AppSettings {
   version: 1
   theme: ThemeMode
@@ -9,6 +14,8 @@ export interface AppSettings {
   agentSandbox?: boolean
   agentMemory?: boolean
   workflowRunMode?: 'dry' | 'real'
+  /** Last model used in chat (per-task override memory for NewTask default). */
+  lastChatModel?: LastChatModel | null
 }
 
 export const defaultSettings: AppSettings = {
@@ -17,5 +24,6 @@ export const defaultSettings: AppSettings = {
   locale: 'zh',
   agentSandbox: false,
   agentMemory: true,
-  workflowRunMode: 'dry'
+  workflowRunMode: 'dry',
+  lastChatModel: null,
 }

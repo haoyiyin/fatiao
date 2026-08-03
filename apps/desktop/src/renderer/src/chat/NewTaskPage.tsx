@@ -1,29 +1,47 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button } from 'antd'
+import { Input, Button, Select } from 'antd'
 import { SendOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
+import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
+import type { ModelOverride } from '../types/session'
 
 const { TextArea } = Input
 
 const CHIP_KEYS = ['hero.chips.1', 'hero.chips.2', 'hero.chips.3', 'hero.chips.4']
 
 interface NewTaskPageProps {
-  onSubmit: (text: string) => void
+  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
   disabled?: boolean
 }
 
 export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageProps): JSX.Element {
   const { settings } = useSettings()
-  const { locale } = settings
+  const { locale, lastChatModel } = settings
   const [text, setText] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [modelVal, setModelVal] = useState<string | undefined>(() =>
+    modelValueFromOverride(lastChatModel ?? null),
+  )
   const submittingRef = useRef(false)
   const textAreaRef = useRef<HTMLTextAreaElement>(null)
+  const { options, loading: modelsLoading } = useChatModelOptions()
 
   useEffect(() => {
     textAreaRef.current?.focus()
   }, [])
+
+  // After options load: keep last model if still listed; else fall back to 默认
+  useEffect(() => {
+    if (modelsLoading) return
+    const preferred = modelValueFromOverride(lastChatModel ?? null)
+    if (!preferred) return
+    if (options.some((o) => o.value === preferred)) {
+      setModelVal((cur) => cur ?? preferred)
+    } else if (modelVal === preferred) {
+      setModelVal(undefined)
+    }
+  }, [modelsLoading, options, lastChatModel, modelVal])
 
   const trimmed = text.trim()
 
@@ -34,7 +52,8 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
     submittingRef.current = true
     setSubmitting(true)
     try {
-      onSubmit(currentTrimmed)
+      const mo = parseModelValue(modelVal ?? '')
+      onSubmit(currentTrimmed, { modelOverride: mo })
       setText('')
     } finally {
       queueMicrotask(() => {
@@ -42,7 +61,7 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
         setSubmitting(false)
       })
     }
-  }, [text, disabled, onSubmit])
+  }, [text, disabled, modelVal, onSubmit])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -83,6 +102,21 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
             // Keep typing available; send button still respects disabled/submitting.
             disabled={false}
             variant="borderless"
+          />
+          <Select
+            className="ft-composer-model"
+            size="small"
+            value={modelVal}
+            onChange={setModelVal}
+            options={[
+              { label: t(locale, 'composer.model.default'), value: '' },
+              ...options.map((o) => ({ label: o.label, value: o.value })),
+            ]}
+            placeholder={t(locale, 'composer.model.default')}
+            loading={modelsLoading}
+            popupMatchSelectWidth={false}
+            variant="borderless"
+            popupClassName="ft-composer-model-dropdown"
           />
           <Button
             type="primary"

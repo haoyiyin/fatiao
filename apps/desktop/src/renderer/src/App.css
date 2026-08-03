@@ -383,7 +383,8 @@ body,
   flex-shrink: 0;
   color: var(--ft-text-secondary);
 }
-.ft-session-item.active .ft-session-icon {
+.ft-session-item.active .ft-session-icon,
+.ft-session-item.running .ft-session-icon {
   color: var(--ft-accent);
 }
 .ft-session-title {
@@ -719,6 +720,30 @@ body,
   color: rgba(0, 0, 0, 0.45);
 }
 
+/* ── Pending spinner ── */
+.ft-bubble-pending {
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 12px 16px;
+}
+.ft-run-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(128, 128, 128, 0.25);
+  border-top-color: var(--ft-accent, #3dba8c);
+  border-radius: 50%;
+  animation: ft-spin 0.7s linear infinite;
+}
+@keyframes ft-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ft-run-spinner {
+    animation: none;
+  }
+}
+
 /* ── Step 6 — NewTaskPage ── */
 .ft-new-task {
   flex: 1;
@@ -750,6 +775,9 @@ body,
   border-radius: var(--ft-radius-lg);
   box-shadow: var(--ft-shadow-md);
   transition: border-color var(--ft-ease), box-shadow var(--ft-ease);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .ft-composer-card:focus-within {
   border-color: rgba(94, 234, 180, 0.45);
@@ -758,7 +786,8 @@ body,
 .ft-composer-card .ft-composer-input,
 .ft-composer-card .ft-composer-input.ant-input,
 .ft-composer-card textarea.ft-composer-input {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -777,6 +806,32 @@ body,
   padding: 0 16px;
   font-weight: 500;
   flex-shrink: 0;
+}
+/* Model picker: size to label, no chrome border; never steal full row */
+.ft-composer-card .ft-composer-model.ant-select {
+  flex: 0 0 auto;
+  width: fit-content !important;
+  max-width: 10em;
+  min-width: 4.5em;
+}
+.ft-composer-card .ft-composer-model .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding-inline: 4px !important;
+  height: auto !important;
+}
+.ft-composer-card .ft-composer-model.ant-select-focused .ant-select-selector,
+.ft-composer-card .ft-composer-model.ant-select-open .ant-select-selector {
+  border: none !important;
+  box-shadow: none !important;
+}
+.ft-composer-card .ft-composer-model .ant-select-selection-item {
+  padding-inline-end: 18px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 10em;
 }
 
 /* ── Step 5 — Automation Panel ── */

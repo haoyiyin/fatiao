@@ -1,10 +1,12 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button } from 'antd'
+import { Input, Button, Select } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { useChatModelOptions, modelValueFromOverride } from '../hooks/useChatModelOptions'
+import type { ModelOverride } from '../types/session'
 
 const { TextArea } = Input
 
@@ -19,11 +21,30 @@ export default function ChatComposer({
   onStop,
   disabled: running
 }: ChatComposerProps): JSX.Element {
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
   const [text, setText] = useState('')
   const textAreaRef = useRef<TextAreaRef>(null)
+  const { options, loading: modelsLoading } = useChatModelOptions()
+
+  const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
+  const modelOverride = activeSession?.modelOverride ?? null
+
+  const handleModelChange = useCallback(
+    (val: string | undefined) => {
+      if (!store.activeSessionId) return
+      let mo: ModelOverride | null = null
+      if (val) {
+        const idx = val.indexOf('::')
+        if (idx !== -1) {
+          mo = { providerId: val.slice(0, idx), modelId: val.slice(idx + 2) }
+        }
+      }
+      dispatch({ type: 'session/setModelOverride', sessionId: store.activeSessionId, modelOverride: mo })
+    },
+    [store.activeSessionId, dispatch]
+  )
 
   const focusInput = useCallback(() => {
     // antd TextArea: prefer API focus(); fallback to native textarea
@@ -83,6 +104,21 @@ export default function ChatComposer({
           // disabled={running} was freezing the box when running flag stuck true.
           disabled={false}
           variant="borderless"
+        />
+        <Select
+          className="ft-composer-model"
+          size="small"
+          value={modelValueFromOverride(modelOverride)}
+          onChange={handleModelChange}
+          options={[
+            { label: t(locale, 'composer.model.default'), value: '' },
+            ...options.map((o) => ({ label: o.label, value: o.value })),
+          ]}
+          placeholder={t(locale, 'composer.model.default')}
+          loading={modelsLoading}
+          popupMatchSelectWidth={false}
+          variant="borderless"
+          popupClassName="ft-composer-model-dropdown"
         />
         {running ? (
           <Button

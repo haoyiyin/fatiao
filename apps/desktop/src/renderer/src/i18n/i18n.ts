@@ -13,6 +13,9 @@ export type MessageKey =
   | 'composer.needTask'
   | 'composer.running'
   | 'composer.send'
+  | 'composer.model'
+  | 'composer.model.default'
+  | 'composer.model.custom'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -66,15 +69,41 @@ export type MessageKey =
   | 'automation.confirmReal'
   | 'automation.confirmUnknown'
   | 'automation.confirmEnable'
+  | 'automation.edit'
+  | 'automation.workflow'
+  | 'automation.workflowPlaceholder'
+  | 'automation.scheduleInterval'
+  | 'automation.scheduleIntervalSec'
+  | 'automation.scheduleDaily'
+  | 'automation.scheduleKindInterval'
+  | 'automation.scheduleKindDaily'
+  | 'automation.every'
+  | 'automation.minutes'
+  | 'automation.maxRuns'
+  | 'automation.unlimited'
+  | 'automation.notes'
+  | 'automation.notesPlaceholder'
+  | 'automation.deleteSuccess'
+  | 'automation.statusOk'
+  | 'automation.statusFail'
+  | 'automation.statusCancelled'
   | 'chat.running'
   | 'chat.stop'
   | 'chat.cancelled'
   | 'chat.failed'
   | 'chat.unknownError'
+  | 'chat.err.E_NO_CREDENTIALS'
+  | 'chat.err.E_MODEL_NOT_FOUND'
+  | 'chat.err.E_NO_RESPONSE'
+  | 'chat.err.E_MODEL_AUTH'
+  | 'chat.err.E_MODEL_RATE'
+  | 'chat.err.E_MODEL_NETWORK'
+  | 'chat.err.E_MODEL_ERROR'
   | 'chat.toolCall'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
+  | 'chat.pending'
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
@@ -113,6 +142,7 @@ export type MessageKey =
   | 'settings.model.envLocked'
   | 'settings.model.oauthOpened'
   | 'settings.model.deviceCode'
+  | 'settings.model.deviceCodePlaceholder'
   | 'settings.model.openVerify'
   | 'settings.model.loginBusy'
   | 'settings.model.loginOk'
@@ -121,6 +151,20 @@ export type MessageKey =
   | 'settings.model.logoutConfirm'
   | 'settings.model.logoutDenyEnv'
   | 'settings.model.noModels'
+  | 'settings.model.custom'
+  | 'settings.model.custom.add'
+  | 'settings.model.custom.edit'
+  | 'settings.model.custom.remove'
+  | 'settings.model.custom.name'
+  | 'settings.model.custom.baseUrl'
+  | 'settings.model.custom.modelId'
+  | 'settings.model.custom.hasKey'
+  | 'settings.model.custom.noKey'
+  | 'settings.model.custom.saveOk'
+  | 'settings.model.custom.removeOk'
+  | 'settings.model.custom.removeConfirm'
+  | 'settings.model.custom.invalidUrl'
+  | 'settings.model.custom.duplicateName'
   | 'node.kind.start'
   | 'node.kind.end'
   | 'node.kind.wait'
@@ -166,6 +210,9 @@ const zh: Record<MessageKey, string> = {
   'composer.needTask': '请先新建或选择任务',
   'composer.running': '执行中…',
   'composer.send': '发送',
+  'composer.model': '模型',
+  'composer.model.default': '默认',
+  'composer.model.custom': '{name}',
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
@@ -219,15 +266,41 @@ const zh: Record<MessageKey, string> = {
   'automation.confirmReal': '该工作流为「真实系统」模式，启用后将按设定执行真实桌面操作。确定？',
   'automation.confirmUnknown': '无法确认该工作流运行模式，启用可能执行真实操作。确定？',
   'automation.confirmEnable': '自动化运行可能调用真实桌面工具，确定启用？',
+  'automation.edit': '编辑自动化',
+  'automation.workflow': '工作流',
+  'automation.workflowPlaceholder': '选择工作流…',
+  'automation.scheduleInterval': '每 {n} 分钟',
+  'automation.scheduleIntervalSec': '每 {n} 秒',
+  'automation.scheduleDaily': '每天 {time}',
+  'automation.scheduleKindInterval': '间隔',
+  'automation.scheduleKindDaily': '每日',
+  'automation.every': '每',
+  'automation.minutes': '分钟',
+  'automation.maxRuns': '最大运行次数（选填）',
+  'automation.unlimited': '不限制',
+  'automation.notes': '备注（选填）',
+  'automation.notesPlaceholder': '备忘',
+  'automation.deleteSuccess': '已删除',
+  'automation.statusOk': '成功',
+  'automation.statusFail': '失败',
+  'automation.statusCancelled': '已取消',
   'chat.running': '运行中',
   'chat.stop': '停止',
   'chat.cancelled': '已取消',
   'chat.failed': '执行失败',
   'chat.unknownError': '未知错误',
+  'chat.err.E_NO_CREDENTIALS': '未配置模型密钥。请打开设置 → 模型，登录或添加自定义模型后再试。',
+  'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
+  'chat.err.E_NO_RESPONSE': '模型无响应。请检查网络与模型配置后重试。',
+  'chat.err.E_MODEL_AUTH': '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
+  'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
+  'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
+  'chat.err.E_MODEL_ERROR': '模型调用失败。请检查设置中的模型与密钥后重试。',
   'chat.toolCall': '调用工具: {name}',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
+  'chat.pending': '正在回复…',
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -241,7 +314,7 @@ const zh: Record<MessageKey, string> = {
   'skills.loadError': '加载失败',
   'skills.uninstallSuccess': '已卸载',
   'skills.uninstallError': '卸载失败',
-  'skills.memoryOffHint': '记忆已关闭：列表仍可清理，代理下次运行不会读写技能',
+  'skills.memoryOffHint': '记忆已关闭：列表仍可清理，智能体下次运行不会读写技能',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -266,6 +339,7 @@ const zh: Record<MessageKey, string> = {
   'settings.model.envLocked': '当前使用环境变量中的密钥，无法在此退出',
   'settings.model.oauthOpened': '已在浏览器打开登录页，完成后点刷新',
   'settings.model.deviceCode': '设备码：{code}',
+  'settings.model.deviceCodePlaceholder': '验证码',
   'settings.model.openVerify': '打开验证页',
   'settings.model.loginBusy': '登录进行中',
   'settings.model.loginOk': '登录成功',
@@ -274,6 +348,20 @@ const zh: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': '确定退出该提供商登录？',
   'settings.model.logoutDenyEnv': '环境来源不可退出',
   'settings.model.noModels': '暂无可用模型',
+  'settings.model.custom': '自定义模型',
+  'settings.model.custom.add': '添加自定义模型',
+  'settings.model.custom.edit': '编辑自定义模型',
+  'settings.model.custom.remove': '删除',
+  'settings.model.custom.name': '名称',
+  'settings.model.custom.baseUrl': '接口地址',
+  'settings.model.custom.modelId': '模型 ID',
+  'settings.model.custom.hasKey': '已配置密钥',
+  'settings.model.custom.noKey': '未配置密钥',
+  'settings.model.custom.saveOk': '已保存',
+  'settings.model.custom.removeOk': '已删除',
+  'settings.model.custom.removeConfirm': '确定删除该自定义模型？',
+  'settings.model.custom.invalidUrl': '请输入有效的 HTTP(S) 地址',
+  'settings.model.custom.duplicateName': '自定义模型名称已存在',
   'node.kind.start': '开始',
   'node.kind.end': '结束',
   'node.kind.wait': '等待',
@@ -318,9 +406,12 @@ const en: Record<MessageKey, string> = {
   'composer.needTask': 'Create or select a task first',
   'composer.running': 'Running…',
   'composer.send': 'Send',
+  'composer.model': 'Model',
+  'composer.model.default': 'Default',
+  'composer.model.custom': '{name}',
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
-  'hero.emptyTask.title': 'Fatio Ready',
+  'hero.emptyTask.title': 'Fatiao Ready',
   'hero.chips.1': 'Open Notepad',
   'hero.chips.2': 'Capture screen',
   'hero.chips.3': 'Organize desktop',
@@ -371,15 +462,41 @@ const en: Record<MessageKey, string> = {
   'automation.confirmReal': 'This workflow runs in "Real system" mode. Enabling will execute real desktop operations as configured. Proceed?',
   'automation.confirmUnknown': 'Cannot determine this workflow\'s run mode. Enabling may execute real desktop operations. Proceed?',
   'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
+  'automation.edit': 'Edit Automation',
+  'automation.workflow': 'Workflow',
+  'automation.workflowPlaceholder': 'Select workflow…',
+  'automation.scheduleInterval': 'Every {n} min',
+  'automation.scheduleIntervalSec': 'Every {n} s',
+  'automation.scheduleDaily': 'Daily at {time}',
+  'automation.scheduleKindInterval': 'Interval',
+  'automation.scheduleKindDaily': 'Daily',
+  'automation.every': 'Every',
+  'automation.minutes': 'min',
+  'automation.maxRuns': 'Max runs (optional)',
+  'automation.unlimited': 'Unlimited',
+  'automation.notes': 'Notes (optional)',
+  'automation.notesPlaceholder': 'Note',
+  'automation.deleteSuccess': 'Deleted',
+  'automation.statusOk': 'OK',
+  'automation.statusFail': 'Failed',
+  'automation.statusCancelled': 'Cancelled',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
   'chat.cancelled': 'Cancelled',
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
+  'chat.err.E_NO_CREDENTIALS': 'Model credentials not configured. Open Settings → Model to sign in or add a custom model.',
+  'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
+  'chat.err.E_NO_RESPONSE': 'No response from the model. Check network and model settings, then retry.',
+  'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
+  'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
+  'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
+  'chat.err.E_MODEL_ERROR': 'Model call failed. Check model and credentials in Settings, then retry.',
   'chat.toolCall': 'Tool: {name}',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
+  'chat.pending': 'Responding…',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
@@ -418,6 +535,7 @@ const en: Record<MessageKey, string> = {
   'settings.model.envLocked': 'Using an environment key; logout is unavailable here',
   'settings.model.oauthOpened': 'Browser opened for login. Click Refresh when done.',
   'settings.model.deviceCode': 'Device code: {code}',
+  'settings.model.deviceCodePlaceholder': 'Code',
   'settings.model.openVerify': 'Open verification page',
   'settings.model.loginBusy': 'Login already in progress',
   'settings.model.loginOk': 'Logged in',
@@ -426,6 +544,20 @@ const en: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': 'Log out of this provider?',
   'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
   'settings.model.noModels': 'No models available',
+  'settings.model.custom': 'Custom Models',
+  'settings.model.custom.add': 'Add custom model',
+  'settings.model.custom.edit': 'Edit custom model',
+  'settings.model.custom.remove': 'Delete',
+  'settings.model.custom.name': 'Name',
+  'settings.model.custom.baseUrl': 'Base URL',
+  'settings.model.custom.modelId': 'Model ID',
+  'settings.model.custom.hasKey': 'Key configured',
+  'settings.model.custom.noKey': 'No key',
+  'settings.model.custom.saveOk': 'Saved',
+  'settings.model.custom.removeOk': 'Deleted',
+  'settings.model.custom.removeConfirm': 'Delete this custom model?',
+  'settings.model.custom.invalidUrl': 'Enter a valid HTTP(S) URL',
+  'settings.model.custom.duplicateName': 'Custom model name already exists',
   'node.kind.start': 'Start',
   'node.kind.end': 'End',
   'node.kind.wait': 'Wait',

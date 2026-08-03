@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Button, Typography } from 'antd'
 import {
+  LoadingOutlined,
   PlusOutlined,
   MessageOutlined,
   DeleteOutlined,
@@ -105,7 +106,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         <div className="ft-sidebar-brand">
           <img
             src={logo}
-            alt="发条"
+            alt="fatiao"
             className="ft-sidebar-logo"
           />
           <Button
@@ -156,16 +157,21 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           ) : (
             sessions.map((s) => {
               const isActive = s.id === store.activeSessionId
+              const isRunning = !!s.running
               return (
                 <div
                   key={s.id}
-                  className={`ft-session-item${isActive ? ' active' : ''}`}
+                  className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
                   }}
                 >
-                  <MessageOutlined className="ft-session-icon" />
+                  {isRunning ? (
+                    <LoadingOutlined spin className="ft-session-icon" title={t(locale, 'chat.running')} aria-label={t(locale, 'chat.running')} />
+                  ) : (
+                    <MessageOutlined className="ft-session-icon" />
+                  )}
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <Text ellipsis className="ft-session-title">
                       {s.title}

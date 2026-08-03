@@ -53,7 +53,7 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[] }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string } }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
@@ -70,6 +70,18 @@ automationPing: () => Promise<unknown>
     modelAuthLogout: (providerId: string) => Promise<unknown>
     modelAuthAnswer: (requestId: string, value: string) => Promise<unknown>
     modelAuthCancelLogin: () => Promise<unknown>
+    // Custom Models
+    modelAuthListCustomModels: () => Promise<unknown>
+    modelAuthUpsertCustomModel: (params: {
+      id?: string
+      name: string
+      baseUrl: string
+      modelId: string
+      headers?: Record<string, string>
+      apiKey?: string
+    }) => Promise<unknown>
+    modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
+    modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
     // Workflow

@@ -2,10 +2,31 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { AppLocale } from '../i18n/i18n'
+import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
 import type { SessionAction } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
+
+const ERR_KEYS = new Set([
+  'E_NO_CREDENTIALS',
+  'E_MODEL_NOT_FOUND',
+  'E_NO_RESPONSE',
+  'E_MODEL_AUTH',
+  'E_MODEL_RATE',
+  'E_MODEL_NETWORK',
+  'E_MODEL_ERROR',
+])
+
+function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {
+  const code = event.fatiaoCode?.trim()
+  if (code && ERR_KEYS.has(code)) {
+    return t(locale, `chat.err.${code}` as MessageKey)
+  }
+  // Prefer already-friendly main message; never show empty
+  const msg = event.message?.trim()
+  if (msg) return msg
+  return t(locale, 'chat.failed')
+}
 
 const uuid = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
@@ -144,7 +165,7 @@ function applyAgentEvent(
           content:
             event.kind === 'cancelled'
               ? t(locale, 'chat.cancelled')
-              : (event.message ?? t(locale, 'chat.failed')),
+              : friendlyAgentError(locale, event),
           createdAt: event.ts || Date.now()
         }
       })
@@ -155,11 +176,13 @@ function applyAgentEvent(
 
 export function useAgentBridge() {
   const { store, dispatch } = useSession()
-  const { settings } = useSettings()
+  const { settings, setLastChatModel } = useSettings()
   const storeRef = useRef(store)
   storeRef.current = store
   const localeRef = useRef(settings.locale)
   localeRef.current = settings.locale
+  const setLastChatModelRef = useRef(setLastChatModel)
+  setLastChatModelRef.current = setLastChatModel
 
   const unsubRef = useRef<(() => void) | null>(null)
   const streamMsgRef = useRef<StreamMap>(new Map())
@@ -173,6 +196,14 @@ export function useAgentBridge() {
   const terminalLiveRef = useRef(new Set<string>())
   /** Sessions terminalized via onSend {ok:false} → onAgentLog skips duplicate. */
   const terminalSyncRef = useRef(new Set<string>())
+  /** Cancel intent timestamps — block reattach setRunning(true) for 2s (onSend clears intent). */
+  const cancelIntentRef = useRef(new Map<string, number>())
+  /** Per-session run generation — stale finally/safety-net must not kill a newer run. */
+  const runGenRef = useRef(new Map<string, number>())
+  /** Stop safety-net timer ids per session. */
+  const stopTimerRef = useRef(new Map<string, number>())
+  /** Sessions past setRunning(true) still in onSend path. Blocks reattach idle wipe. Not global sendLock. */
+  const kickoffRef = useRef(new Set<string>())
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
@@ -237,12 +268,20 @@ export function useAgentBridge() {
           }
           // one-shot: allow future runs' terminal events after this drop
           terminalSyncRef.current.delete(event.sessionId)
+          cancelIntentRef.current.delete(event.sessionId)
           return
         }
       }
-      applyAgentEvent(event, dispatch, streamMsgRef.current, localeRef.current)
-      if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
-        terminalLiveRef.current.add(event.sessionId)
+      // User hit Stop: main may still emit kind:error (stale process / race).
+      // Prefer cancelled bubble over "模型调用失败".
+      const mapped =
+        event.kind === 'error' && cancelIntentRef.current.has(event.sessionId)
+          ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
+          : event
+      applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current)
+      if (mapped.kind === 'done' || mapped.kind === 'error' || mapped.kind === 'cancelled') {
+        cancelIntentRef.current.delete(mapped.sessionId)
+        terminalLiveRef.current.add(mapped.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
@@ -274,17 +313,19 @@ export function useAgentBridge() {
         }
         if (cancelled || !res?.ok || !res.value) return
         const { status, runId, events = [] } = res.value
-        // idle must NOT clear local running: onSend creates session → this
-        // effect races agent:run beginRun and was wiping running:true.
+        // idle must NOT clear local running. onSend creates session + sets kickoffRef →
+        // reattach races agent:run beginRun and must not wipe running:true mid-send.
         if (status === 'running') {
-          dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+          const ci = cancelIntentRef.current.get(sid)
+          if (ci === undefined || Date.now() - ci >= 2000) {
+            dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+          }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
         } else if (status === 'idle') {
-          // Sticky unlock: main has no run. Safe when not mid-send (sendLock).
-          // Fixes reload/switch leaving session.running true with no live agent.
-          if (!sendLockRef.current) {
+          // Sticky unlock: main has no run. Skip wipe during kickoff (kickoffRef) or double-click lock (sendLockRef).
+          if (!sendLockRef.current && !kickoffRef.current.has(sid)) {
             const local = storeRef.current.sessions.find((s) => s.id === sid)
             if (local?.running) {
               dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
@@ -318,7 +359,7 @@ export function useAgentBridge() {
   }, [store.activeSessionId, dispatch])
 
   const onSend = useCallback(
-    async (text: string) => {
+    async (text: string, opts?: { modelOverride?: import('../types/session').ModelOverride | null }) => {
       const trimmed = text.trim()
       if (!trimmed) return
       // Double-click guard only for kickoff — must NOT span full agent:run await.
@@ -338,17 +379,25 @@ export function useAgentBridge() {
       }
 
       const justCreated = !sid
+      const mo = opts?.modelOverride
       if (!sid) {
         sid = uuid()
-        dispatch({ type: 'session/create', sessionId: sid })
+        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
+      } else if (mo) {
+        dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
       }
 
-      // Bug 1 fix: cur is stale after dispatch. New session always has title '新任务'.
+      // Bug 1 fix: cur is stale after dispatch. New session uses task.defaultTitle (zh/en).
       if (justCreated) {
         dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
       } else {
         const session = cur.sessions.find((s) => s.id === sid)
-        if (session && (session.title === '新任务' || session.title === '新会话')) {
+        const defaultTitles = new Set([
+          t('zh', 'task.defaultTitle'),
+          t('en', 'task.defaultTitle'),
+          '新会话', // legacy default
+        ])
+        if (session && defaultTitles.has(session.title)) {
           dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
         }
       }
@@ -359,6 +408,15 @@ export function useAgentBridge() {
         message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
       })
 
+      // New user send supersedes cancel intent — must show running immediately.
+      cancelIntentRef.current.delete(sid)
+      const prevStopTimer = stopTimerRef.current.get(sid)
+      if (prevStopTimer !== undefined) {
+        window.clearTimeout(prevStopTimer)
+        stopTimerRef.current.delete(sid)
+      }
+      const runGen = (runGenRef.current.get(sid) ?? 0) + 1
+      runGenRef.current.set(sid, runGen)
       dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
       // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
       // Without this:
@@ -368,6 +426,7 @@ export function useAgentBridge() {
       terminalSyncRef.current.delete(sid)
       terminalLiveRef.current.delete(sid)
       liveRunRef.current.delete(sid)
+      kickoffRef.current.add(sid)
       sendLockRef.current = false
 
       // Ensure per-session disk folder before agent:run
@@ -402,6 +461,7 @@ export function useAgentBridge() {
                 createdAt: Date.now(),
               },
             })
+            kickoffRef.current.delete(sid)
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
             return
           }
@@ -421,48 +481,103 @@ export function useAgentBridge() {
               createdAt: Date.now(),
             },
           })
+          kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
           return
         }
       }
 
       try {
-        const res = (await window.api.agentRun({ sessionId: sid, goal: trimmed })) as {
+        const cur3 = storeRef.current
+        const session = cur3.sessions.find((s) => s.id === sid)
+        const modelOverride = opts?.modelOverride ?? session?.modelOverride ?? undefined
+        // Remember last-used model for NewTask default (intent = send, not only success)
+        if (modelOverride?.providerId && modelOverride?.modelId) {
+          setLastChatModelRef.current({
+            providerId: modelOverride.providerId,
+            modelId: modelOverride.modelId,
+          })
+        }
+        const res = (await window.api.agentRun({
+          sessionId: sid,
+          goal: trimmed,
+          modelOverride,
+        })) as {
           ok?: boolean
           message?: string
+          fatiaoCode?: string
         }
+        // Stale invoke: user already stopped or started a newer run.
+        if (runGenRef.current.get(sid) !== runGen) return
         // agent:run awaits full run on main. Always unlock composer when invoke
         // settles — do not rely solely on agent:log done (can be dropped/raced).
         if (res && res.ok === false) {
-          terminalSyncRef.current.add(sid)
+          // User cancelled: prefer cancelled system line from agent:log, not generic error.
+          if (cancelIntentRef.current.has(sid)) {
+            if (!terminalLiveRef.current.has(sid)) {
+              terminalSyncRef.current.add(sid)
+              dispatch({
+                type: 'message/append',
+                sessionId: sid,
+                message: {
+                  id: uuid(),
+                  role: 'system',
+                  content: t(localeRef.current, 'chat.cancelled'),
+                  createdAt: Date.now(),
+                },
+              })
+            }
+          } else {
+            terminalSyncRef.current.add(sid)
+            if (!terminalLiveRef.current.has(sid)) {
+              dispatch({
+                type: 'message/append',
+                sessionId: sid,
+                message: {
+                  id: uuid(),
+                  role: 'system',
+                  content: friendlyAgentError(localeRef.current, res),
+                  createdAt: Date.now(),
+                },
+              })
+            }
+          }
+        }
+      } catch (err) {
+        if (runGenRef.current.get(sid) !== runGen) return
+        if (cancelIntentRef.current.has(sid)) {
           if (!terminalLiveRef.current.has(sid)) {
+            terminalSyncRef.current.add(sid)
             dispatch({
               type: 'message/append',
               sessionId: sid,
               message: {
                 id: uuid(),
                 role: 'system',
-                content: res.message ?? t(localeRef.current, 'chat.failed'),
-                createdAt: Date.now()
-              }
+                content: t(localeRef.current, 'chat.cancelled'),
+                createdAt: Date.now(),
+              },
             })
           }
+        } else {
+          dispatch({
+            type: 'message/append',
+            sessionId: sid,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: friendlyAgentError(localeRef.current, {
+                message: err instanceof Error ? err.message : undefined,
+              }),
+              createdAt: Date.now(),
+            },
+          })
         }
-      } catch (err) {
-        dispatch({
-          type: 'message/append',
-          sessionId: sid,
-          message: {
-            id: uuid(),
-            role: 'system',
-            content:
-              err instanceof Error ? err.message : t(localeRef.current, 'chat.unknownError'),
-            createdAt: Date.now()
-          }
-        })
       } finally {
-        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        if (liveRunRef.current.get(sid)) {
+        // Only this generation may clear running / liveRun (stop→resend race).
+        if (runGenRef.current.get(sid) === runGen) {
+          kickoffRef.current.delete(sid)
+          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
           liveRunRef.current.delete(sid)
         }
       }
@@ -476,21 +591,28 @@ export function useAgentBridge() {
     if (!sid) return
     // Allow cancelled agent:log through even if a prior sync fail marked the session.
     terminalSyncRef.current.delete(sid)
-    void window.api.agentCancel({ sessionId: sid }).then((res) => {
-      const r = res as { ok?: boolean; value?: { alreadyIdle?: boolean } }
-      // No live run / cancel fail → unlock now.
-      // Live cancel: still force-unlock after short grace if cancelled log is lost.
-      if ((r?.ok && r.value?.alreadyIdle) || r?.ok === false) {
+    cancelIntentRef.current.set(sid, Date.now())
+    // Bump gen so in-flight agentRun finally cannot re-lock a future send.
+    const stopGen = (runGenRef.current.get(sid) ?? 0) + 1
+    runGenRef.current.set(sid, stopGen)
+    // Unlock composer immediately — do not wait for agentCancel promise.
+    kickoffRef.current.delete(sid)
+    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+    void window.api.agentCancel({ sessionId: sid })
+    // Replace prior safety timer (double-stop).
+    const prev = stopTimerRef.current.get(sid)
+    if (prev !== undefined) window.clearTimeout(prev)
+    // Safety net: force-false only if still same gen + cancel intent + still running.
+    const timer = window.setTimeout(() => {
+      stopTimerRef.current.delete(sid)
+      if (runGenRef.current.get(sid) !== stopGen) return
+      if (!cancelIntentRef.current.has(sid)) return
+      const still = storeRef.current.sessions.find((s) => s.id === sid)?.running
+      if (still) {
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        return
       }
-      window.setTimeout(() => {
-        const still = storeRef.current.sessions.find((s) => s.id === sid)?.running
-        if (still) {
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        }
-      }, 1500)
-    })
+    }, 1500)
+    stopTimerRef.current.set(sid, timer)
   }, [dispatch])
 
   const onAskUserAnswer = useCallback(

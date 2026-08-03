@@ -4,7 +4,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded } from './agent/modelAuth'
+import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded, providerHasPiAuth } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -24,12 +24,25 @@ const RunSchema = z.object({
       }),
     )
     .optional(),
+  modelOverride: z
+    .object({
+      providerId: z.string().min(1),
+      modelId: z.string().min(1),
+    })
+    .optional(),
 })
 
-async function pickMode(steps: unknown[] | undefined): Promise<RunMode> {
+async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
   if (steps && steps.length > 0) return 'steps'
   const modeEnv = (process.env['FATIAO_AGENT_MODE'] || '').trim()
   if (modeEnv === 'mock') return 'mock'
+
+  if (modelOverride) {
+    await migrateLegacyLlmJsonIfNeeded().catch(() => {})
+    if (await providerHasPiAuth(modelOverride.providerId)) return 'pi'
+    return 'mock'
+  }
+
   // legacy env/file key
   const llm = resolveLlmConfig()
   if (modeEnv === 'pi' || hasPiCredentials(llm)) return 'pi'
@@ -65,9 +78,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps } = parsed.data
+    const { sessionId, goal, steps, modelOverride } = parsed.data
     const goalStr = goal ?? ''
-    const mode = await pickMode(steps)
+    const mode = await pickMode(steps, modelOverride)
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '并发智能体运行数已达上限（最多 3 个）' }
@@ -106,6 +119,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
               runId: handle.runId,
               signal: handle.controller.signal,
               onEvent: emit,
+              modelOverride: modelOverride ?? undefined,
             })
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
@@ -121,6 +135,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             runId: handle.runId,
             signal: handle.controller.signal,
             onEvent: emit,
+            modelOverride: modelOverride ?? undefined,
           })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
@@ -177,15 +192,19 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       })
     } catch (err) {
       const kind: AgentEventKind = handle.controller.signal.aborted ? 'cancelled' : 'error'
+      const raw = err instanceof Error ? err.message : String(err)
+      const { classifyAgentError } = await import('./agent/agentErrors')
+      const c = kind === 'cancelled' ? classifyAgentError('cancelled') : classifyAgentError(raw)
       emit({
         sessionId,
         runId: handle.runId,
         kind,
         ts: Date.now(),
-        message: err instanceof Error ? err.message : String(err),
+        message: c.message,
+        fatiaoCode: c.code,
       })
       runRegistry.finishRun(sessionId, kind, handle.runId)
-      return { ok: false, message: err instanceof Error ? err.message : String(err) }
+      return { ok: false, message: c.message, fatiaoCode: c.code }
     }
   })
 

@@ -9,8 +9,11 @@ import {
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveLlmConfig } from '../llmConfig'
+import { setSettingsDataRoot } from '../../settings/store'
+import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { SYSTEM_PROMPT } from '../systemPrompt'
 import type { AgentEvent } from '../types'
+import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -80,16 +83,21 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     modelsPath: join(dataRoot, 'pi', 'models.json'),
   })
 
+  // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox
+  setSettingsDataRoot(dataRoot)
+  try {
+    await ensureCustomProvidersRegistered(modelRuntime)
+  } catch {
+    // settings not initialized; custom models unavailable in sandbox
+  }
+
   if (llm.apiKey) {
     await modelRuntime.setRuntimeApiKey(provider || llm.provider, llm.apiKey)
   } else {
     const pid = provider || llm.provider
     if (!modelRuntime.hasConfiguredAuth(pid)) {
-      const creds = await modelRuntime.listCredentials()
-      if (!creds.length) {
-        send({ type: 'fatal', message: `No API key or stored credentials. Configure Settings → Model.` })
-        process.exit(1)
-      }
+      send({ type: 'fatal', message: `No credentials for ${pid}. Configure in Settings → Model.` })
+      process.exit(1)
     }
   }
 
@@ -196,12 +204,20 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   try {
     await session.prompt(goal)
 
-    if (lastStopReason === 'error' || lastStopReason === 'aborted') {
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: lastErrorMessage || '模型调用失败' })
+    // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
+    // Must emit cancelled — never E_MODEL_ERROR.
+    if (aborted || lastStopReason === 'aborted') {
+      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      return
+    }
+    if (lastStopReason === 'error') {
+      const c = classifyAgentError(lastErrorMessage || '模型调用失败')
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       return
     }
     if (toolStartCount === 0 && assistantTextChars === 0) {
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: '模型无响应，请检查网络与模型配置' })
+      const c = classifyAgentError('模型无响应，请检查网络与模型配置')
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       return
     }
 
@@ -211,8 +227,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       return
     }
-    const msg = err instanceof Error ? err.message : String(err)
-    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    const c = classifyAgentError(err instanceof Error ? err.message : String(err))
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()
     session.dispose()

@@ -7,10 +7,68 @@ import {
   buildModelAuthStatus,
   migrateLegacyLlmJsonIfNeeded,
   assertOpenExternalUrl,
+  listCustomModelMetas,
+  saveCustomModelMetas,
+  toProviderConfig,
+  ensureCustomProvidersRegistered,
+  unregisterCustomProvider,
+  hasCustomKey,
+  persistApiKey,
+  invalidateModelAuthRuntime,
   type ProviderAuthRow,
   type ModelRow,
   type ModelAuthStatus,
 } from './modelAuth'
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
+
+/** Persist custom API key: login → auth.json dual-write → recreate runtime → verify. */
+async function storeCustomApiKey(
+  runtime: ModelRuntime,
+  providerId: string,
+  apiKey: string,
+): Promise<boolean> {
+  try {
+    await runtime.login(providerId, 'api_key', {
+      signal: new AbortController().signal,
+      prompt: async () => apiKey,
+      notify: () => {},
+    })
+  } catch {
+    // login may fail if provider auth surface incomplete; still dual-write disk
+  }
+  // Always durable-write so sandbox worker + restart see auth.json
+  await persistApiKey(providerId, apiKey)
+  try {
+    await runtime.setRuntimeApiKey(providerId, apiKey)
+  } catch {
+    /* memory overlay best-effort */
+  }
+  // Force recreate so next getModelAuthRuntime reloads auth.json + customs
+  invalidateModelAuthRuntime()
+  const rt = await getModelAuthRuntime()
+  return rt.hasConfiguredAuth(providerId)
+}
+
+function broadcastCustomModelsChanged(getMainWindow: () => BrowserWindow | null): void {
+  const win = getMainWindow()
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('modelAuth:event', { type: 'custom_models_changed' })
+  }
+}
+
+function normalizeCustomName(name: string): string {
+  return name.trim().toLowerCase()
+}
+
+function findDuplicateCustomName(
+  metas: { id: string; name: string }[],
+  name: string,
+  excludeId?: string,
+): boolean {
+  const n = normalizeCustomName(name)
+  if (!n) return false
+  return metas.some((m) => m.id !== excludeId && normalizeCustomName(m.name) === n)
+}
 import { getMainSettings, setMainSettings } from '../settings/store'
 
 // ── Result types ──
@@ -56,6 +114,70 @@ const LogoutSchema = z.object({
 const AnswerSchema = z.object({
   requestId: z.string().min(1),
   value: z.string(),
+})
+
+// ── Custom model schemas ──
+
+const SENSITIVE_HEADER_PATTERN = /(auth|token|key|secret|password|cookie|bearer)/i
+const SENSITIVE_HEADER_NAMES = new Set([
+  'authorization', 'proxy-authorization', 'api-key', 'x-api-key',
+  'x-goog-api-key', 'openai-api-key', 'x-auth-token', 'cookie', 'set-cookie',
+])
+
+function isSensitiveHeader(name: string): boolean {
+  const lower = name.toLowerCase().trim()
+  return SENSITIVE_HEADER_NAMES.has(lower) || SENSITIVE_HEADER_PATTERN.test(lower)
+}
+
+function sanitizeHeaders(headers?: Record<string, string>): Record<string, string> | undefined {
+  if (!headers) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(headers)) {
+    if (!isSensitiveHeader(k)) {
+      out[k] = v
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+type CustomModelRow = {
+  id: string
+  name: string
+  baseUrl: string
+  modelId: string
+  hasKey: boolean
+  createdAt?: string
+  updatedAt?: string
+}
+
+function toCustomModelRow(meta: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string }, hasKey: boolean): CustomModelRow {
+  return {
+    id: meta.id,
+    name: meta.name,
+    baseUrl: meta.baseUrl,
+    modelId: meta.modelId,
+    hasKey,
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+  }
+}
+
+const UpsertCustomModelSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().min(1),
+  baseUrl: z.string().refine((v) => /^https?:\/\//.test(v), { message: 'baseUrl must be an http:// or https:// URL' }),
+  modelId: z.string().min(1),
+  headers: z.record(z.string(), z.string()).optional(),
+  apiKey: z.string().min(1).max(8192).optional(),
+})
+
+const RemoveCustomModelSchema = z.object({
+  id: z.string().min(1),
+})
+
+const SetCustomModelKeySchema = z.object({
+  id: z.string().min(1),
+  apiKey: z.string().min(1).max(8192),
 })
 
 // ── Login gate ──
@@ -271,19 +393,20 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const { providerId } = parsed.data
       const runtime = await getModelAuthRuntime()
 
+      const customNameById = new Map(
+        listCustomModelMetas().map((m) => [m.id, m.name] as const),
+      )
+      const withCustomName = (pid: string, id: string, name?: string): ModelRow => ({
+        providerId: pid,
+        id,
+        name: pid.startsWith('custom_') ? (customNameById.get(pid) ?? name) : name,
+      })
+
       let models: ModelRow[]
       if (providerId) {
-        models = runtime.getModels(providerId).map((m) => ({
-          providerId: providerId,
-          id: m.id,
-          name: m.name,
-        }))
+        models = runtime.getModels(providerId).map((m) => withCustomName(providerId, m.id, m.name))
       } else {
-        models = runtime.getAvailableSnapshot().map((m) => ({
-          providerId: m.provider,
-          id: m.id,
-          name: m.name,
-        }))
+        models = runtime.getAvailableSnapshot().map((m) => withCustomName(m.provider, m.id, m.name))
       }
 
       return success({ models })
@@ -412,6 +535,149 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         return success({ cancelled: true })
       }
       return success({ cancelled: false })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── listCustomModels ──
+  ipcMain.handle('modelAuth:listCustomModels', async (): Promise<Result<{ models: CustomModelRow[] }>> => {
+    try {
+      const runtime = await getModelAuthRuntime()
+      const metas = listCustomModelMetas()
+      const rows = await Promise.all(metas.map(async (m) =>
+        toCustomModelRow(m, await hasCustomKey(m.id, runtime)),
+      ))
+      return success({ models: rows })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── upsertCustomModel ──
+  ipcMain.handle('modelAuth:upsertCustomModel', async (_e, params: unknown): Promise<Result<CustomModelRow>> => {
+    try {
+      const parsed = UpsertCustomModelSchema.safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+
+      const { id, name: rawName, baseUrl, modelId, headers, apiKey } = parsed.data
+      const name = rawName.trim()
+      if (!name) return failure('Custom model name is required')
+      const sanitizedHeaders = sanitizeHeaders(headers)
+      const now = new Date().toISOString()
+      const metas = listCustomModelMetas()
+      if (findDuplicateCustomName(metas, name, id)) {
+        return failure('Custom model name already exists')
+      }
+      const runtime = await getModelAuthRuntime()
+
+      let entry: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string }
+
+      if (id) {
+        const idx = metas.findIndex((m) => m.id === id)
+        if (idx === -1) return failure(`Custom model ${id} not found`)
+
+        entry = {
+          ...metas[idx],
+          name,
+          baseUrl,
+          modelId,
+          headers: sanitizedHeaders,
+          updatedAt: now,
+        }
+        metas[idx] = entry as any
+
+        unregisterCustomProvider(id, runtime)
+        runtime.registerProvider(id, toProviderConfig(entry as any) as any)
+      } else {
+        const newId = `custom_${randomUUID()}`
+        entry = {
+          id: newId,
+          name,
+          baseUrl,
+          modelId,
+          headers: sanitizedHeaders,
+          createdAt: now,
+          updatedAt: now,
+        }
+        metas.push(entry as any)
+
+        runtime.registerProvider(newId, toProviderConfig(entry as any) as any)
+      }
+
+      saveCustomModelMetas(metas)
+
+      const targetId = id ?? entry.id
+      if (apiKey) {
+        const ok = await storeCustomApiKey(runtime, targetId, apiKey)
+        if (!ok) {
+          return failure('Failed to persist API key — credential not found after write')
+        }
+      }
+
+      broadcastCustomModelsChanged(getMainWindow)
+      const hasKey = await hasCustomKey(entry.id, await getModelAuthRuntime())
+      return success(toCustomModelRow(entry, hasKey))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── removeCustomModel ──
+  ipcMain.handle('modelAuth:removeCustomModel', async (_e, params: unknown): Promise<Result<{ id: string }>> => {
+    try {
+      const parsed = RemoveCustomModelSchema.safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+
+      const { id } = parsed.data
+      const metas = listCustomModelMetas()
+      const idx = metas.findIndex((m) => m.id === id)
+      if (idx === -1) return failure(`Custom model ${id} not found`)
+
+      metas.splice(idx, 1)
+      saveCustomModelMetas(metas)
+
+      const runtime = await getModelAuthRuntime()
+      unregisterCustomProvider(id, runtime)
+
+      try {
+        await runtime.logout(id)
+      } catch {
+        // no stored credentials
+      }
+
+      // Also clear any runtime-only api key override
+      try {
+        await runtime.removeRuntimeApiKey(id)
+      } catch {
+        // not set in runtime memory
+      }
+
+      broadcastCustomModelsChanged(getMainWindow)
+      return success({ id })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── setCustomModelKey ──
+  ipcMain.handle('modelAuth:setCustomModelKey', async (_e, params: unknown): Promise<Result<{ id: string }>> => {
+    try {
+      const parsed = SetCustomModelKeySchema.safeParse(params)
+      if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
+
+      const { id, apiKey } = parsed.data
+      const metas = listCustomModelMetas()
+      if (!metas.some((m) => m.id === id)) return failure(`Custom model ${id} not found`)
+
+      const runtime = await getModelAuthRuntime()
+      const ok = await storeCustomApiKey(runtime, id, apiKey)
+      if (!ok) {
+        return failure('Failed to persist API key — credential not found after write')
+      }
+
+      broadcastCustomModelsChanged(getMainWindow)
+      return success({ id })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

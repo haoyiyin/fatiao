@@ -100,13 +100,28 @@ export function loadSettings(): AppSettings {
     if (!raw) return { ...defaultSettings }
     const parsed = JSON.parse(raw)
     if (parsed?.version !== 1) return { ...defaultSettings }
+    let lastChatModel: AppSettings['lastChatModel'] = null
+    if (
+      parsed.lastChatModel &&
+      typeof parsed.lastChatModel === 'object' &&
+      typeof parsed.lastChatModel.providerId === 'string' &&
+      typeof parsed.lastChatModel.modelId === 'string' &&
+      parsed.lastChatModel.providerId &&
+      parsed.lastChatModel.modelId
+    ) {
+      lastChatModel = {
+        providerId: parsed.lastChatModel.providerId,
+        modelId: parsed.lastChatModel.modelId,
+      }
+    }
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : defaultSettings.theme,
       locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale,
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false,
       agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : true,
-      workflowRunMode: parsed.workflowRunMode === 'dry' || parsed.workflowRunMode === 'real' ? parsed.workflowRunMode : 'dry'
+      workflowRunMode: parsed.workflowRunMode === 'dry' || parsed.workflowRunMode === 'real' ? parsed.workflowRunMode : 'dry',
+      lastChatModel,
     }
   } catch {
     return { ...defaultSettings }

@@ -8,13 +8,14 @@ import {
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveLlmConfig } from './llmConfig'
-import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded } from './modelAuth'
+import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { getMainSettings } from '../settings/store'
 import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from './hermesTools'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
+import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import { mkdirSync } from 'fs'
@@ -48,12 +49,13 @@ export async function runPiGoal(
     signal: AbortSignal
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
+    modelOverride?: { providerId: string; modelId: string }
   },
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emit = (e: AgentEvent) => opts.onEvent(e)
   const { sessionId, runId, signal } = opts
 
-  const llm = resolveLlmConfig({ dataRoot: opts.dataRoot })
+  const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
   const dataRoot = resolveDataRoot(opts.dataRoot)
   const bridgedToolNames = listBridgedToolNames()
 
@@ -65,14 +67,8 @@ export async function runPiGoal(
     hasConfiguredAuthVal = tempRt.hasConfiguredAuth(llm.provider)
   } catch { /* modelAuth not ready */ }
   try {
-    resolveModel(
-      await ModelRuntime.create({
-        authPath: join(dataRoot, 'pi', 'auth.json'),
-        modelsPath: join(dataRoot, 'pi', 'models.json'),
-      }),
-      llm.provider,
-      llm.model,
-    )
+    const diagRt = await getModelAuthRuntime()
+    resolveModel(diagRt, llm.provider, llm.model)
     modelResolveMsg = 'ok'
   } catch (e) {
     modelResolveMsg = `fail: ${e instanceof Error ? e.message : String(e)}`
@@ -136,24 +132,27 @@ export async function runPiGoal(
       authPath: join(dataRoot, 'pi', 'auth.json'),
       modelsPath: join(dataRoot, 'pi', 'models.json'),
     })
+    await ensureCustomProvidersRegistered(modelRuntime)
   }
 
   if (llm.apiKey) {
     await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
-  } else {
-    const status = modelRuntime.getProviderAuthStatus(llm.provider)
-    const any =
-      modelRuntime.hasConfiguredAuth(llm.provider) ||
-      (await modelRuntime.listCredentials()).length > 0
-    if (!status.configured && !any) {
-      return {
-        ok: false,
-        message: `No credentials for ${llm.provider}. Configure in Settings → Model or set ${llm.apiKeyEnv}.`,
-      }
-    }
+  } else if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
+    const raw = `No credentials for ${llm.provider}. Configure in Settings → Model or set ${llm.apiKeyEnv}.`
+    const c = classifyAgentError(raw)
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+    return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
-  const model = resolveModel(modelRuntime, llm.provider, llm.model)
+  let model: Model<any>
+  try {
+    model = resolveModel(modelRuntime, llm.provider, llm.model)
+  } catch (e) {
+    const raw = e instanceof Error ? e.message : String(e)
+    const c = classifyAgentError(raw)
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+    return { ok: false, message: c.message, fatiaoCode: c.code }
+  }
 
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
@@ -284,10 +283,30 @@ export async function runPiGoal(
     done = true
     const durationMs = Date.now() - startTs
 
-    // Terminal classification: error/aborted stopReason or zero model activity → error.
-    if (lastStopReason === 'error' || lastStopReason === 'aborted') {
-      const msg = lastErrorMessage || '模型调用失败'
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
+    // Must emit cancelled — never E_MODEL_ERROR ("模型调用失败").
+    if (signal.aborted || lastStopReason === 'aborted') {
+      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      appendDiag(dataRoot, {
+        phase: 'end',
+        sessionId,
+        runId,
+        ts: Date.now(),
+        terminal: 'cancelled',
+        durationMs,
+        toolStartCount,
+        assistantTextChars,
+        lastStopReason: lastStopReason ?? null,
+        lastErrorMessage: lastErrorMessage ?? null,
+        eventTypeCounts,
+      })
+      return { ok: false, message: 'cancelled' }
+    }
+
+    // Real model failure stopReason → error.
+    if (lastStopReason === 'error') {
+      const c = classifyAgentError(lastErrorMessage || '模型调用失败')
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -299,14 +318,15 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        fatiaoCode: c.code,
         eventTypeCounts,
       })
-      return { ok: false, message: msg }
+      return { ok: false, message: c.message, fatiaoCode: c.code }
     }
 
     if (toolStartCount === 0 && assistantTextChars === 0) {
-      const msg = '模型无响应，请检查网络与模型配置'
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+      const c = classifyAgentError('模型无响应，请检查网络与模型配置')
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -318,9 +338,10 @@ export async function runPiGoal(
         assistantTextChars,
         lastStopReason: lastStopReason ?? null,
         lastErrorMessage: lastErrorMessage ?? null,
+        fatiaoCode: c.code,
         eventTypeCounts,
       })
-      return { ok: false, message: msg }
+      return { ok: false, message: c.message, fatiaoCode: c.code }
     }
 
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
@@ -339,7 +360,8 @@ export async function runPiGoal(
     })
     return { ok: true, message: 'done' }
   } catch (err) {
-    if (signal.aborted && !done) {
+    // User stop always wins — even if prompt threw a model-looking error.
+    if (signal.aborted) {
       const durationMs = Date.now() - startTs
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
@@ -357,9 +379,10 @@ export async function runPiGoal(
       })
       return { ok: false, message: 'cancelled' }
     }
-    const msg = err instanceof Error ? err.message : String(err)
+    const raw = err instanceof Error ? err.message : String(err)
+    const c = classifyAgentError(raw)
     const durationMs = Date.now() - startTs
-    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: msg })
+    emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     appendDiag(dataRoot, {
       phase: 'end',
       sessionId,
@@ -367,14 +390,15 @@ export async function runPiGoal(
       ts: Date.now(),
       terminal: 'error',
       durationMs,
-      errorMessage: msg,
+      errorMessage: raw,
+      fatiaoCode: c.code,
       toolStartCount,
       assistantTextChars,
       lastStopReason: lastStopReason ?? null,
       lastErrorMessage: lastErrorMessage ?? null,
       eventTypeCounts,
     })
-    return { ok: false, message: msg }
+    return { ok: false, message: c.message, fatiaoCode: c.code }
   } finally {
     signal.removeEventListener('abort', onAbort)
     unsubscribe()

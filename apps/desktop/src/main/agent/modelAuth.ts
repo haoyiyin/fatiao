@@ -1,8 +1,91 @@
-import { existsSync, readFileSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { CredentialInfo } from '@earendil-works/pi-ai'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
+import { getMainSettings, setMainSettings, type CustomModelMeta } from '../settings/store'
+
+// ─── custom model helpers ────────────────────────────────────────────────────
+
+export type { CustomModelMeta }
+
+/**
+ * Minimal ProviderConfigInput shape for registerProvider.
+ * ponytail: import ProviderConfigInput from pi-coding-agent when it becomes public API.
+ */
+export interface CustomProviderConfig {
+  name?: string
+  baseUrl?: string
+  api?: string
+  headers?: Record<string, string>
+  authHeader?: boolean
+  models?: Array<{
+    id: string
+    name: string
+    api?: string
+    baseUrl?: string
+    reasoning: boolean
+    input: ('text' | 'image')[]
+    cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
+    contextWindow: number
+    maxTokens: number
+    headers?: Record<string, string>
+  }>
+}
+
+/** Build a ProviderConfigInput from secret-free meta. apiKey stays in ModelRuntime auth store. */
+export function toProviderConfig(entry: CustomModelMeta): CustomProviderConfig {
+  return {
+    name: entry.name,
+    baseUrl: entry.baseUrl,
+    api: 'openai-completions',
+    headers: entry.headers,
+    authHeader: true,
+    models: [
+      {
+        id: entry.modelId,
+        name: entry.name,
+        api: 'openai-completions',
+        reasoning: false,
+        input: ['text', 'image'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 8192,
+      },
+    ],
+  }
+}
+
+export function listCustomModelMetas(): CustomModelMeta[] {
+  return getMainSettings().customModels ?? []
+}
+
+export function saveCustomModelMetas(list: CustomModelMeta[]): void {
+  setMainSettings({ customModels: list })
+}
+
+/** Register all custom model providers with the runtime. Idempotent-ish — re-registration overwrites. */
+export async function ensureCustomProvidersRegistered(runtime?: ModelRuntime): Promise<void> {
+  const rt = runtime ?? (await getModelAuthRuntime())
+  for (const entry of listCustomModelMetas()) {
+    rt.registerProvider(entry.id, toProviderConfig(entry) as any)
+  }
+}
+
+/** Unregister a custom provider. */
+export function unregisterCustomProvider(id: string, runtime?: ModelRuntime): void {
+  if (runtime) {
+    runtime.unregisterProvider(id)
+  }
+  // ponytail: when runtime not passed, caller must pass it explicitly.
+  // getModelAuthRuntime() is async so can't be used here synchronously.
+}
+
+/** Check whether a custom provider has a stored/runtime API key. */
+export async function hasCustomKey(id: string, runtime?: ModelRuntime): Promise<boolean> {
+  const rt = runtime ?? (await getModelAuthRuntime())
+  return rt.hasConfiguredAuth(id)
+}
 
 // ─── secret-free DTOs ─────────────────────────────────────────────────────────
 
@@ -52,12 +135,36 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
   const authPath = join(root, 'pi', 'auth.json')
   const modelsPath = join(root, 'pi', 'models.json')
   mkdirSync(join(root, 'pi'), { recursive: true })
-  runtimePromise = ModelRuntime.create({ authPath, modelsPath })
+  runtimePromise = ModelRuntime.create({ authPath, modelsPath }).then(async (rt) => {
+    await ensureCustomProvidersRegistered(rt)
+    return rt
+  })
   return runtimePromise
 }
 
-// ponytail: invalidate on logout if needed later (Step 3+)
-// function invalidateModelAuthRuntime(): void { runtimePromise = null }
+export function invalidateModelAuthRuntime(): void { runtimePromise = null }
+
+/** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
+export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
+  const root = getModelAuthDataRoot()
+  const authPath = join(root, 'pi', 'auth.json')
+
+  if (!existsSync(authPath)) {
+    mkdirSync(join(root, 'pi'), { recursive: true })
+  }
+
+  let data: Record<string, unknown> = {}
+  if (existsSync(authPath)) {
+    try {
+      data = JSON.parse(readFileSync(authPath, 'utf-8'))
+    } catch {
+      // corrupt file, start fresh
+    }
+  }
+
+  data[providerId] = { type: 'api_key', key: apiKey }
+  writeFileSync(authPath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
+}
 
 // ─── URL guard ────────────────────────────────────────────────────────────────
 
@@ -210,14 +317,12 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   }
 
   // ── canRunPi ──
+  // true if NOT mock AND any provider has auth (env, legacy, stored, runtime)
   const legacy = readLegacyFileApiKey(root)
-  const legacyForDefault = !!legacy.key && (!legacy.provider || legacy.provider === llm.provider)
-  const defaultHasAuth =
-    envHasKey ||
-    legacyForDefault ||
-    runtime.hasConfiguredAuth(llm.provider) ||
-    credInfos.some(c => c.providerId === llm.provider)
-  const canRunPi = !isMock && defaultHasAuth
+  const anyLegacy = !!legacy.key
+  const anyStored = credInfos.length > 0
+  const anyRuntime = runtime.getProviders().some(p => runtime.hasConfiguredAuth(p.id))
+  const canRunPi = !isMock && (envHasKey || anyLegacy || anyStored || anyRuntime)
 
   return {
     defaultProvider: llm.provider,
@@ -232,4 +337,27 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
 export async function hasConfiguredPiAuth(): Promise<boolean> {
   const status = await buildModelAuthStatus()
   return status.canRunPi
+}
+
+/** Check whether a specific provider can authenticate for pi mode.
+ *  custom_* never inherits env/legacy keys (auth.json / runtime only). */
+export async function providerHasPiAuth(providerId: string): Promise<boolean> {
+  const root = getModelAuthDataRoot()
+  const runtime = await getModelAuthRuntime()
+
+  if (runtime.hasConfiguredAuth(providerId)) return true
+
+  // custom providers must use stored/runtime auth only — no env/legacy misbind
+  if (providerId.startsWith('custom_')) return false
+
+  const envKey = process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
+  if (envKey) {
+    const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()
+    if (!envLock || envLock === providerId) return true
+  }
+
+  const legacy = readLegacyFileApiKey(root)
+  if (legacy.key && (!legacy.provider || legacy.provider === providerId)) return true
+
+  return false
 }

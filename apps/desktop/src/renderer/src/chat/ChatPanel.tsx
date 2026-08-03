@@ -6,9 +6,10 @@ import ChatComposer from './ChatComposer'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import type { ModelOverride } from '../types/session'
 
 interface ChatPanelProps {
-  onSend: (text: string) => void
+  onSend: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
   onStop: () => void
   running: boolean
   showResults?: boolean

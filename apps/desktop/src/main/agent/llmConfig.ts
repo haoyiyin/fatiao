@@ -40,7 +40,15 @@ function readFileConfig(dataRoot: string): LlmFile {
   }
 }
 
-export function resolveLlmConfig(opts?: { dataRoot?: string }): LlmConfig {
+/**
+ * Resolution order:
+ *   1. opts.override (per-task modelOverride from agent:run)
+ *   2. env FATIAO_LLM_PROVIDER / FATIAO_LLM_MODEL
+ *   3. settings llmProvider / llmModel
+ *   4. llm.json provider / model
+ *   5. defaults deepseek / deepseek-v4-flash
+ */
+export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string } }): LlmConfig {
   const dataRoot = resolveLlmDataRoot(opts?.dataRoot)
   const file = readFileConfig(dataRoot)
 
@@ -56,15 +64,35 @@ export function resolveLlmConfig(opts?: { dataRoot?: string }): LlmConfig {
   }
 
   const provider = (
-    process.env['FATIAO_LLM_PROVIDER'] || settingsProvider || file.provider || 'deepseek'
+    opts?.override?.providerId ||
+    process.env['FATIAO_LLM_PROVIDER'] ||
+    settingsProvider ||
+    file.provider ||
+    'deepseek'
   ).trim()
   const model = (
-    process.env['FATIAO_LLM_MODEL'] || settingsModel || file.model || 'deepseek-v4-flash'
+    opts?.override?.modelId ||
+    process.env['FATIAO_LLM_MODEL'] ||
+    settingsModel ||
+    file.model ||
+    'deepseek-v4-flash'
   ).trim()
 
+  // ── apiKey: security gate ──────────────────────────────────────
+  // custom_* providers MUST use ModelRuntime auth.json only.
+  // Binding a global env/file key to a custom baseUrl risks exfiltration.
+  let apiKey: string | undefined
   const apiKeyFromEnv =
     process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
-  const apiKey = apiKeyFromEnv || file.apiKey?.trim()
+
+  if (provider.startsWith('custom_')) {
+    apiKey = undefined
+  } else if (apiKeyFromEnv) {
+    const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()
+    apiKey = !envLock || envLock === provider ? apiKeyFromEnv : undefined
+  } else if (file.apiKey?.trim()) {
+    apiKey = !file.provider || file.provider === provider ? file.apiKey.trim() : undefined
+  }
 
   const apiKeyEnv = process.env['FATIAO_LLM_API_KEY']
     ? 'FATIAO_LLM_API_KEY'
@@ -88,7 +116,7 @@ export function hasPiCredentials(cfg?: LlmConfig): boolean {
 }
 
 /** Sync helper: resolve provider/model from env → settings → llm.json → defaults. */
-export function resolveDefaultModelIds(opts?: { dataRoot?: string }): { provider: string; model: string } {
+export function resolveDefaultModelIds(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string } }): { provider: string; model: string } {
   const c = resolveLlmConfig(opts)
   return { provider: c.provider, model: c.model }
 }

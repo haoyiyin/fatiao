@@ -136,9 +136,10 @@ function bind(): {
       koffi.inout(koffi.pointer(POINT))
     ]),
     findWindowW: user32.stdcall('FindWindowW', 'intptr_t', ['str16', 'str16']),
+    // lpString is caller-owned UTF-16 buffer (void*); koffi.out('str16') cannot be passed as 2-arg.
     getWindowTextW: user32.stdcall('GetWindowTextW', 'int32', [
       'intptr_t',
-      koffi.out('str16'),
+      'void *',
       'int32'
     ]),
     getWindowTextLengthW: user32.stdcall('GetWindowTextLengthW', 'int32', ['intptr_t']),

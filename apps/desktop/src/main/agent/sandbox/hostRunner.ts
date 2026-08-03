@@ -3,6 +3,7 @@ import { homedir } from 'os'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
+import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAuth'
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { parametersForRegistry } from '../toolTypebox'
@@ -32,12 +33,21 @@ export async function runPiGoalSandboxed(
     signal: AbortSignal
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
+    modelOverride?: { providerId: string; modelId: string }
   },
 ): Promise<{ ok: boolean; message: string }> {
-  const { sessionId, runId, signal, onEvent, dataRoot } = opts
+  const { sessionId, runId, signal, onEvent, dataRoot, modelOverride } = opts
 
   const dr = resolveDataRoot(dataRoot)
-  const llm = resolveLlmConfig({ dataRoot: dr })
+  const llm = resolveLlmConfig({ dataRoot: dr, override: modelOverride })
+
+  // Ensure custom providers are registered on main so tool path sees them
+  try {
+    const rt = await getModelAuthRuntime()
+    await ensureCustomProvidersRegistered(rt)
+  } catch {
+    // modelAuth dataRoot not ready; custom models won't work in sandbox
+  }
 
   let workerPath: string
   try {

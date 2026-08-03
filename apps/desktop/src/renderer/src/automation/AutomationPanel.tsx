@@ -122,10 +122,10 @@ export default function AutomationPanel(): JSX.Element {
       const ok = await removeAutomation(id)
       if (ok) {
         setItems((prev) => prev.filter((it) => it.id !== id))
-        message.success('已删除')
+        message.success(t(locale, 'automation.deleteSuccess'))
       }
     },
-    [],
+    [locale],
   )
 
   const handleSave = useCallback(async () => {
@@ -167,8 +167,7 @@ export default function AutomationPanel(): JSX.Element {
     async (id: string, enabled: boolean, workflowId?: string) => {
       if (enabled) {
         // Always confirm for sandbox/real/unknown — both may invoke real desktop tools
-        const msg = t(locale, 'automation.confirmEnable') || '自动化运行可能调用真实桌面工具，确定启用？'
-        if (!window.confirm(msg)) return
+        if (!window.confirm(t(locale, 'automation.confirmEnable'))) return
       }
       const ok = await setEnabled(id, enabled)
       if (ok) {
@@ -195,9 +194,10 @@ export default function AutomationPanel(): JSX.Element {
   const scheduleLabel = (sched: AutomationSchedule): string => {
     if (sched.kind === 'interval') {
       const mins = sched.intervalMs / 60_000
-      return `每 ${mins >= 1 ? mins + ' 分钟' : (mins * 60).toFixed(0) + ' 秒'}`
+      if (mins >= 1) return t(locale, 'automation.scheduleInterval', { n: mins })
+      return t(locale, 'automation.scheduleIntervalSec', { n: (mins * 60).toFixed(0) })
     }
-    return `每天 ${sched.dailyAt}`
+    return t(locale, 'automation.scheduleDaily', { time: sched.dailyAt })
   }
 
   return (
@@ -226,7 +226,11 @@ export default function AutomationPanel(): JSX.Element {
                   <Tag>{scheduleLabel(item.schedule)}</Tag>
                   {item.lastRunAt && item.lastStatus && (
                     <Tag color={item.lastStatus === 'ok' ? 'green' : item.lastStatus === 'fail' ? 'red' : 'orange'}>
-                      {item.lastStatus}
+                      {item.lastStatus === 'ok'
+                        ? t(locale, 'automation.statusOk')
+                        : item.lastStatus === 'fail'
+                          ? t(locale, 'automation.statusFail')
+                          : t(locale, 'automation.statusCancelled')}
                     </Tag>
                   )}
                   {item.maxRuns != null && (
@@ -264,7 +268,7 @@ export default function AutomationPanel(): JSX.Element {
       )}
 
       <Modal
-        title={editingId ? '编辑自动化' : t(locale, 'automation.new')}
+        title={editingId ? t(locale, 'automation.edit') : t(locale, 'automation.new')}
         open={modalOpen}
         onOk={handleSave}
         onCancel={() => setModalOpen(false)}
@@ -290,12 +294,12 @@ export default function AutomationPanel(): JSX.Element {
 
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              工作流
+              {t(locale, 'automation.workflow')}
             </Text>
             <Select
               value={form.workflowId || undefined}
               onChange={(v) => setForm((f) => ({ ...f, workflowId: v }))}
-              placeholder="选择工作流…"
+              placeholder={t(locale, 'automation.workflowPlaceholder')}
               style={{ width: '100%' }}
               options={workflows.map((w) => ({ label: w.title, value: w.id }))}
               showSearch
@@ -307,20 +311,20 @@ export default function AutomationPanel(): JSX.Element {
 
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              计划
+              {t(locale, 'automation.schedule')}
             </Text>
             <Radio.Group
               value={form.scheduleKind}
               onChange={(e) => setForm((f) => ({ ...f, scheduleKind: e.target.value }))}
               style={{ marginBottom: 8 }}
             >
-              <Radio.Button value="interval">间隔</Radio.Button>
-              <Radio.Button value="daily">每日</Radio.Button>
+              <Radio.Button value="interval">{t(locale, 'automation.scheduleKindInterval')}</Radio.Button>
+              <Radio.Button value="daily">{t(locale, 'automation.scheduleKindDaily')}</Radio.Button>
             </Radio.Group>
 
             {form.scheduleKind === 'interval' ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>每</span>
+                <span>{t(locale, 'automation.every')}</span>
                 <InputNumber
                   min={MIN_INTERVAL_MINUTES}
                   step={0.5}
@@ -328,7 +332,7 @@ export default function AutomationPanel(): JSX.Element {
                   onChange={(v) => setForm((f) => ({ ...f, intervalMinutes: v ?? 1 }))}
                   style={{ width: 100 }}
                 />
-                <span>分钟</span>
+                <span>{t(locale, 'automation.minutes')}</span>
               </div>
             ) : (
               <Input
@@ -342,25 +346,25 @@ export default function AutomationPanel(): JSX.Element {
 
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              最大运行次数（选填）
+              {t(locale, 'automation.maxRuns')}
             </Text>
             <InputNumber
               min={1}
               value={form.maxRuns ? Number(form.maxRuns) : undefined}
               onChange={(v) => setForm((f) => ({ ...f, maxRuns: v != null ? String(v) : '' }))}
-              placeholder="不限制"
+              placeholder={t(locale, 'automation.unlimited')}
               style={{ width: 120 }}
             />
           </div>
 
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              备注（选填）
+              {t(locale, 'automation.notes')}
             </Text>
             <Input.TextArea
               value={form.notes}
               onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))}
-              placeholder="备忘"
+              placeholder={t(locale, 'automation.notesPlaceholder')}
               rows={2}
             />
           </div>

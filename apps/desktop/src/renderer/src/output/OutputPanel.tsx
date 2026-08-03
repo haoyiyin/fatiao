@@ -328,6 +328,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
 
   const handleRunModeChange = useCallback(async (val: 'sandbox' | 'real') => {
     setDocRunMode(val)
+    // UI-only when no session/workflow; main refuses setRunMode seed of empty graph.
+    if (!workflowId && !store.activeSessionId) return
     try {
       await window.api.workflowApply({
         workflowId: workflowId ?? undefined,

@@ -95,7 +95,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[] }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string } }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),
@@ -130,6 +130,22 @@ const api = {
     ipcRenderer.invoke('modelAuth:answer', { requestId, value }),
   modelAuthCancelLogin: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:cancelLogin'),
+  // Custom Models
+  modelAuthListCustomModels: (): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:listCustomModels'),
+  modelAuthUpsertCustomModel: (params: {
+    id?: string
+    name: string
+    baseUrl: string
+    modelId: string
+    headers?: Record<string, string>
+    apiKey?: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:upsertCustomModel', params),
+  modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:removeCustomModel', { id }),
+  modelAuthSetCustomModelKey: (id: string, apiKey: string): Promise<unknown> =>
+    ipcRenderer.invoke('modelAuth:setCustomModelKey', { id, apiKey }),
   onModelAuthEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('modelAuth:event', handler)

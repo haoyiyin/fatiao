@@ -1,3 +1,5 @@
+export type ModelOverride = { providerId: string; modelId: string }
+
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
 
 export interface Message {
@@ -34,6 +36,7 @@ export interface Session {
   sessionDir?: string | null
   createdDate?: string | null
   folderName?: string | null
+  modelOverride?: ModelOverride | null
   messages: Message[]
   artifacts: Artifact[]
 }
@@ -51,7 +54,7 @@ export interface SessionsStore {
 }
 
 export type SessionAction =
-  | { type: 'session/create'; sessionId?: string }
+  | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null }
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message }
@@ -62,5 +65,6 @@ export type SessionAction =
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
+  | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

@@ -1,18 +1,20 @@
 import { createContext, useContext, useReducer, useEffect, type Dispatch, type ReactNode } from 'react'
-import type { SessionAction, SessionsStore, Session, Message, Artifact } from '../types/session'
-import { loadSessions, saveSessions } from './storage'
+import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
+import { loadSessions, saveSessions, loadSettings } from './storage'
+import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `${Date.now()}-${Math.random()}`
 }
 
-const makeSession = (id?: string): Session => ({
+const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
   id: id ?? uuid(),
-  title: '新任务',
+  title: t(loadSettings().locale, 'task.defaultTitle'),
   createdAt: Date.now(),
   updatedAt: Date.now(),
   workflowId: null,
+  modelOverride: modelOverride ?? null,
   messages: [],
   artifacts: []
 })
@@ -30,7 +32,7 @@ function createInitialState(): SessionsStore {
 function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
   switch (action.type) {
     case 'session/create': {
-      const s = makeSession(action.sessionId)
+      const s = makeSession(action.sessionId, action.modelOverride)
       return { ...state, activeSessionId: s.id, sessions: [s, ...state.sessions] }
     }
     case 'session/select':
@@ -114,6 +116,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, workflowId: action.workflowId } : s
+        )
+      }
+    case 'session/setModelOverride':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, modelOverride: action.modelOverride } : s
         )
       }
     case 'session/setDir':

@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react'
-import type { AppSettings, ThemeMode } from '../types/settings'
+import type { AppSettings, ThemeMode, LastChatModel } from '../types/settings'
 import type { AppLocale } from '../i18n/i18n'
 import { loadSettings, saveSettings } from './storage'
 
@@ -10,6 +10,7 @@ interface SettingsContextValue {
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
   setAgentMemory: (on: boolean) => void
+  setLastChatModel: (model: LastChatModel | null) => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -162,8 +163,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const setLastChatModel = useCallback((model: LastChatModel | null) => {
+    setSettings((prev) => {
+      const next = { ...prev, lastChatModel: model }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
   return (
-    <SettingsContext.Provider value={{ settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setAgentMemory }}>
+    <SettingsContext.Provider
+      value={{
+        settings,
+        sandboxAvailable,
+        setTheme,
+        setLocale,
+        setAgentSandbox,
+        setAgentMemory,
+        setLastChatModel,
+      }}
+    >
       {children}
     </SettingsContext.Provider>
   )

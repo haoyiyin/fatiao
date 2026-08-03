@@ -29,8 +29,11 @@ export function getWindowTitle(hwnd: number): string {
   if (hwnd === 0 || !isWindow(hwnd)) return ''
   const len = getWindowTextLengthW(hwnd)
   if (len <= 0) return ''
-  const ret = getWindowTextW(hwnd, len + 1)
-  return typeof ret === 'string' ? ret : ''
+  const maxChars = len + 1
+  const buf = Buffer.alloc(maxChars * 2)
+  const n = getWindowTextW(hwnd, buf, maxChars)
+  if (typeof n !== 'number' || n <= 0) return ''
+  return buf.toString('utf16le', 0, n * 2)
 }
 
 // ── GetClientRect (returns screen-space) ──
@@ -105,17 +108,22 @@ export function setWindowState(hwnd: number, state: WindowStateAction): number {
     case 'unlock':
       ok = enableWindow(hwnd, true)
       break
+    // ShowWindow return = previous visibility, NOT success. Treat as fire-and-check-alive.
     case 'hide':
-      ok = showWindow(hwnd, SW_HIDE)
+      showWindow(hwnd, SW_HIDE)
+      ok = isWindow(hwnd)
       break
     case 'show':
-      ok = showWindow(hwnd, SW_SHOW)
+      showWindow(hwnd, SW_SHOW)
+      ok = isWindow(hwnd)
       break
     case 'minimize':
-      ok = showWindow(hwnd, SW_MINIMIZE)
+      showWindow(hwnd, SW_MINIMIZE)
+      ok = isWindow(hwnd)
       break
     case 'maximize':
-      ok = showWindow(hwnd, SW_SHOWMAXIMIZED)
+      showWindow(hwnd, SW_SHOWMAXIMIZED)
+      ok = isWindow(hwnd)
       break
     default:
       return 0

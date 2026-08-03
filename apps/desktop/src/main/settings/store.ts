@@ -4,6 +4,19 @@ import { z } from 'zod'
 
 // ── Schema ──
 
+/** Custom model meta — secret-free. apiKey lives in ModelRuntime auth store, never here. */
+const CustomModelMetaSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  baseUrl: z.string().refine((v) => /^https?:\/\//.test(v), { message: 'baseUrl must be an http:// or https:// URL' }),
+  modelId: z.string().min(1),
+  headers: z.record(z.string(), z.string()).optional(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+})
+
+export type CustomModelMeta = z.infer<typeof CustomModelMetaSchema>
+
 const MainSettingsSchema = z.object({
   version: z.number().default(1),
   agentSandbox: z.boolean().default(false),
@@ -12,13 +25,14 @@ const MainSettingsSchema = z.object({
   workflowRunMode: z.enum(['dry', 'real']).default('dry'),
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
+  customModels: z.array(CustomModelMetaSchema).default([]),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, workflowRunMode: 'dry' })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, workflowRunMode: 'dry', customModels: [] })
 
 // ── Internal state ──
 
@@ -69,7 +83,14 @@ export function getMainSettings(): MainSettings {
   return cache
 }
 
-export function setMainSettings(partial: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; llmProvider?: string; llmModel?: string }): MainSettings {
+export function setMainSettings(partial: {
+  agentSandbox?: boolean
+  agentMemory?: boolean
+  workflowRunMode?: 'dry' | 'real'
+  llmProvider?: string
+  llmModel?: string
+  customModels?: CustomModelMeta[]
+}): MainSettings {
   const current = getMainSettings()
   const merged: MainSettings = { ...current, ...partial }
   saveToDisk(merged)
