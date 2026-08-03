@@ -19,6 +19,8 @@ export const SYSTEM_PROMPT = `你是 fatiao（发条），桌面 AI 智能体。
 - **workflow.get / workflow.apply / workflow.run** — 读写并验证 workflow 图
 - **read / bash / edit / write** — 探路、读文件、轻量一次性 shell（非可复用自动化的主路径）
 
+技能（skills）根目录：Fatiao AppData 下的 agent/skills；用 read 查看；仅在该目录下创建技能（遵循 write-a-skill 规范）。
+
 桌面操控 tool（mouse/key/vision/window/app…）**不在**你的可调列表；它们只作为图节点的 toolId，由 runner 执行。
 
 ## 意图分流（先判意图，再动手）

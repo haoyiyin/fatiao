@@ -112,12 +112,18 @@ export type MessageKey =
   | 'skills.empty'
   | 'skills.uninstall'
   | 'skills.uninstallConfirm'
-  | 'skills.scope.global'
-  | 'skills.scope.project'
   | 'skills.loadError'
   | 'skills.uninstallSuccess'
   | 'skills.uninstallError'
-  | 'skills.memoryOffHint'
+  | 'skills.importFolder'
+  | 'skills.installGithub'
+  | 'skills.githubModalTitle'
+  | 'skills.githubUrlPlaceholder'
+  | 'skills.importSuccess'
+  | 'skills.importError'
+  | 'skills.installSuccess'
+  | 'skills.installError'
+  | 'skills.githubUrlRequired'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
@@ -309,12 +315,18 @@ const zh: Record<MessageKey, string> = {
   'skills.empty': '暂无已安装技能',
   'skills.uninstall': '卸载',
   'skills.uninstallConfirm': '确定卸载该技能？',
-  'skills.scope.global': '全局',
-  'skills.scope.project': '项目',
   'skills.loadError': '加载失败',
   'skills.uninstallSuccess': '已卸载',
   'skills.uninstallError': '卸载失败',
-  'skills.memoryOffHint': '记忆已关闭：列表仍可清理，智能体下次运行不会读写技能',
+  'skills.importFolder': '从文件夹导入',
+  'skills.installGithub': '从 GitHub 安装',
+  'skills.githubModalTitle': '安装 GitHub 技能',
+  'skills.githubUrlPlaceholder': 'https://github.com/owner/repo/tree/...',
+  'skills.importSuccess': '已导入',
+  'skills.importError': '导入失败',
+  'skills.installSuccess': '已安装',
+  'skills.installError': '安装失败',
+  'skills.githubUrlRequired': '请输入 GitHub 链接',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -505,12 +517,18 @@ const en: Record<MessageKey, string> = {
   'skills.empty': 'No installed skills',
   'skills.uninstall': 'Uninstall',
   'skills.uninstallConfirm': 'Uninstall this skill?',
-  'skills.scope.global': 'Global',
-  'skills.scope.project': 'Project',
   'skills.loadError': 'Failed to load',
   'skills.uninstallSuccess': 'Uninstalled',
   'skills.uninstallError': 'Uninstall failed',
-  'skills.memoryOffHint': 'Memory is off: you can still remove skills; agent will not use them on next run',
+  'skills.importFolder': 'Import folder',
+  'skills.installGithub': 'Install from GitHub',
+  'skills.githubModalTitle': 'Install GitHub skill',
+  'skills.githubUrlPlaceholder': 'https://github.com/owner/repo/tree/...',
+  'skills.importSuccess': 'Imported',
+  'skills.importError': 'Import failed',
+  'skills.installSuccess': 'Installed',
+  'skills.installError': 'Install failed',
+  'skills.githubUrlRequired': 'Enter a GitHub URL',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',

@@ -85,6 +85,8 @@ export async function runPiGoal(
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
   const agentDir = join(dataRoot, 'pi')
   mkdirSync(agentDir, { recursive: true })
+  const skillsPath = join(dataRoot, 'agent', 'skills')
+  mkdirSync(skillsPath, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
@@ -165,6 +167,7 @@ export async function runPiGoal(
     extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
+    additionalSkillPaths: [skillsPath],
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,

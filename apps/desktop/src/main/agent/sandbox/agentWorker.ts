@@ -74,6 +74,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   })()
   const agentDir = join(dataRoot, 'pi')
   mkdirSync(agentDir, { recursive: true })
+  const skillsPath = join(dataRoot, 'agent', 'skills')
+  mkdirSync(skillsPath, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   const agentMemoryWanted = start.agentMemory !== false
@@ -132,6 +134,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
+    additionalSkillPaths: [skillsPath],
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,

@@ -6,7 +6,6 @@ export const HERMES_TOOL_NAMES = [
   'memory',
   'memory_search',
   'session_search',
-  'skill_manage',
 ] as const
 
 // ── Config ──────────────────────────────────────────────────────────

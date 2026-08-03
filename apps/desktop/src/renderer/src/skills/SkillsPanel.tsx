@@ -1,6 +1,10 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Tag, Empty, Typography, Modal, message } from 'antd'
-import { DeleteOutlined } from '@ant-design/icons'
+import { Button, List, Empty, Typography, Modal, Input, Space, message } from 'antd'
+import {
+  DeleteOutlined,
+  FolderOpenOutlined,
+  GithubOutlined,
+} from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
@@ -9,21 +13,11 @@ const { Text } = Typography
 interface SkillRow {
   skillId: string
   slug: string
-  scope: 'global' | 'project'
-  projectName?: string
   name: string
   description?: string
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
-
-function scopeBadge(
-  scope: 'global' | 'project',
-  locale: 'zh' | 'en',
-): { color: string; text: string } {
-  if (scope === 'global') return { color: 'blue', text: t(locale, 'skills.scope.global') }
-  return { color: 'purple', text: t(locale, 'skills.scope.project') }
-}
 
 export default function SkillsPanel(): JSX.Element {
   const { settings } = useSettings()
@@ -31,6 +25,10 @@ export default function SkillsPanel(): JSX.Element {
   const [skills, setSkills] = useState<SkillRow[]>([])
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [githubModalOpen, setGithubModalOpen] = useState(false)
+  const [githubUrl, setGithubUrl] = useState('')
+  const [installing, setInstalling] = useState(false)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -58,6 +56,59 @@ export default function SkillsPanel(): JSX.Element {
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  const handleImportFolder = useCallback(async () => {
+    setImporting(true)
+    try {
+      const res = (await api().skillsImportDir()) as {
+        ok: boolean
+        value?: SkillRow
+        message?: string
+        fatiaoCode?: string
+      }
+      if (res?.ok) {
+        message.success(t(locale, 'skills.importSuccess'))
+        await refresh()
+        return
+      }
+      // user cancelled folder dialog — don't toast
+      if (res?.fatiaoCode === 'E_CANCELLED') return
+      const msg = res?.message || ''
+      if (/cancelled|取消/i.test(msg)) return
+      message.error(res?.message || t(locale, 'skills.importError'))
+    } catch {
+      message.error(t(locale, 'skills.importError'))
+    } finally {
+      setImporting(false)
+    }
+  }, [locale, refresh])
+
+  const handleInstallGithub = useCallback(async () => {
+    if (!githubUrl.trim()) {
+      message.warning(t(locale, 'skills.githubUrlRequired'))
+      return
+    }
+    setInstalling(true)
+    try {
+      const res = (await api().skillsInstallGithub({ url: githubUrl.trim() })) as {
+        ok: boolean
+        value?: SkillRow
+        message?: string
+      }
+      if (res?.ok) {
+        message.success(t(locale, 'skills.installSuccess'))
+        setGithubModalOpen(false)
+        setGithubUrl('')
+        await refresh()
+        return
+      }
+      message.error(res?.message || t(locale, 'skills.installError'))
+    } catch {
+      message.error(t(locale, 'skills.installError'))
+    } finally {
+      setInstalling(false)
+    }
+  }, [locale, refresh, githubUrl])
 
   const handleUninstall = useCallback(
     (row: SkillRow) => {
@@ -91,19 +142,30 @@ export default function SkillsPanel(): JSX.Element {
     [locale, refresh],
   )
 
-  const memoryOff = settings.agentMemory === false
-
   return (
     <div className="ft-auto-panel">
       <div className="ft-auto-header">
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'skills.title')}
         </Text>
-        {memoryOff && (
-          <Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 4 }}>
-            {t(locale, 'skills.memoryOffHint')}
-          </Text>
-        )}
+        <Space style={{ marginTop: 8 }}>
+          <Button
+            size="small"
+            icon={<FolderOpenOutlined />}
+            loading={importing}
+            onClick={handleImportFolder}
+          >
+            {t(locale, 'skills.importFolder')}
+          </Button>
+          <Button
+            size="small"
+            icon={<GithubOutlined />}
+            loading={installing}
+            onClick={() => setGithubModalOpen(true)}
+          >
+            {t(locale, 'skills.installGithub')}
+          </Button>
+        </Space>
       </div>
 
       {loadFailed && skills.length === 0 && !loading ? (
@@ -114,38 +176,49 @@ export default function SkillsPanel(): JSX.Element {
         <List
           loading={loading}
           dataSource={skills}
-          renderItem={(row) => {
-            const badge = scopeBadge(row.scope, locale)
-            return (
-              <List.Item
-                actions={[
-                  <Button
-                    key="uninstall"
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
-                    onClick={() => handleUninstall(row)}
-                  >
-                    {t(locale, 'skills.uninstall')}
-                  </Button>,
-                ]}
-              >
-                <List.Item.Meta
-                  title={
-                    <span>
-                      <Tag color={badge.color}>{badge.text}</Tag>
-                      {row.projectName && <Tag>{row.projectName}</Tag>}
-                      <Text strong>{row.name}</Text>
-                    </span>
-                  }
-                  description={row.description || row.slug}
-                />
-              </List.Item>
-            )
-          }}
+          renderItem={(row) => (
+            <List.Item
+              actions={[
+                <Button
+                  key="uninstall"
+                  size="small"
+                  danger
+                  icon={<DeleteOutlined />}
+                  aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
+                  onClick={() => handleUninstall(row)}
+                >
+                  {t(locale, 'skills.uninstall')}
+                </Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={<Text strong>{row.name}</Text>}
+                description={row.description || row.slug}
+              />
+            </List.Item>
+          )}
         />
       )}
+
+      <Modal
+        title={t(locale, 'skills.githubModalTitle')}
+        open={githubModalOpen}
+        onOk={handleInstallGithub}
+        onCancel={() => {
+          setGithubModalOpen(false)
+          setGithubUrl('')
+        }}
+        okText={t(locale, 'common.save')}
+        cancelText={t(locale, 'common.cancel')}
+        confirmLoading={installing}
+      >
+        <Input
+          placeholder={t(locale, 'skills.githubUrlPlaceholder')}
+          value={githubUrl}
+          onChange={(e) => setGithubUrl(e.target.value)}
+          onPressEnter={handleInstallGithub}
+        />
+      </Modal>
     </div>
   )
 }

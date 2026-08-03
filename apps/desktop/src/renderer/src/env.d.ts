@@ -130,5 +130,7 @@ automationPing: () => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
+    skillsImportDir: () => Promise<unknown>
+    skillsInstallGithub: (args: { url: string }) => Promise<unknown>
   }
 }

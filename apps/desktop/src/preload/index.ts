@@ -226,6 +226,10 @@ const api = {
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
   skillsRemove: (args: { skillId: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:remove', args),
+  skillsImportDir: (): Promise<unknown> =>
+    ipcRenderer.invoke('skills:importDir'),
+  skillsInstallGithub: (args: { url: string }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:installGithub', args),
 }
 
 if (process.contextIsolated) {
