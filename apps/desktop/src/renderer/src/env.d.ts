@@ -60,7 +60,7 @@ automationPing: () => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'sandbox' | 'real' }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'sandbox' | 'real' }) => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
@@ -115,5 +115,8 @@ automationPing: () => Promise<unknown>
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
+    // Skills
+    skillsList: () => Promise<unknown>
+    skillsRemove: (args: { skillId: string }) => Promise<unknown>
   }
 }

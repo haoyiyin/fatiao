@@ -13,6 +13,7 @@ import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
 import { resolveSessionCwd } from '../../session/store'
+import { getMainSettings } from '../../settings/store'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -247,6 +248,7 @@ export async function runPiGoalSandboxed(
           toolDescriptions,
           provider: llm.provider,
           model: llm.model,
+          agentMemory: getMainSettings().agentMemory !== false,
         }
         child.stdin.write(encode(startMsg))
         return

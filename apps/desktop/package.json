@@ -25,7 +25,9 @@
     "react-markdown": "^9.0.3",
     "remark-gfm": "^4.0.0",
     "zod": "^4.4.3",
-    "@juicesharp/rpiv-ask-user-question": "^2.2.0"
+    "@juicesharp/rpiv-ask-user-question": "^2.2.0",
+    "better-sqlite3": "^11.9.1",
+    "pi-hermes-memory": "^0.9.2"
   },
   "devDependencies": {
     "@types/react": "^18.3.12",

@@ -11,6 +11,8 @@ import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
+import { getMainSettings } from '../settings/store'
+import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from './hermesTools'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
@@ -89,6 +91,21 @@ export async function runPiGoal(
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
+  // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
+  const agentMemoryWanted = getMainSettings().agentMemory !== false
+  const factories: any[] = [fatiaoToolsExtension, askUserQuestionExtension]
+  let hermesOn = false
+  if (agentMemoryWanted) {
+    ensureHermesConfig(agentDir)
+    const hermesFactory = await loadHermesFactory()
+    if (hermesFactory) {
+      factories.push(hermesFactory)
+      hermesOn = true
+    } else {
+      console.warn('[fatiao] hermes unavailable; continuing without memory')
+    }
+  }
+
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
     phase: 'start',
@@ -104,6 +121,8 @@ export async function runPiGoal(
     model: llm.model,
     bridgedToolCount: bridgedToolNames.length,
     bridgedToolNames,
+    agentMemory: agentMemoryWanted,
+    hermesOn,
     hasConfiguredAuth: hasConfiguredAuthVal,
     modelResolve: modelResolveMsg,
   })
@@ -144,7 +163,7 @@ export async function runPiGoal(
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
-    extensionFactories: [fatiaoToolsExtension, askUserQuestionExtension],
+    extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
     noContextFiles: true,
@@ -174,6 +193,7 @@ export async function runPiGoal(
     'write',
     ...listBridgedToolNames(),
     ASK_USER_QUESTION_TOOL_NAME,
+    ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
 
   // ── diag: run accumulator ─────────────────────────────────────

@@ -4,6 +4,7 @@ export type MessageKey =
   | 'nav.newTask'
   | 'nav.emptyTasks'
   | 'nav.automation'
+  | 'nav.skills'
   | 'nav.settings'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
@@ -78,9 +79,21 @@ export type MessageKey =
   | 'common.cancel'
   | 'common.save'
   | 'common.delete'
+  | 'skills.title'
+  | 'skills.empty'
+  | 'skills.uninstall'
+  | 'skills.uninstallConfirm'
+  | 'skills.scope.global'
+  | 'skills.scope.project'
+  | 'skills.loadError'
+  | 'skills.uninstallSuccess'
+  | 'skills.uninstallError'
+  | 'skills.memoryOffHint'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
+  | 'settings.memory'
+  | 'settings.memoryDesc'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
@@ -144,6 +157,7 @@ const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
   'nav.emptyTasks': '暂无任务',
   'nav.automation': '自动化',
+  'nav.skills': '技能',
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
@@ -164,7 +178,7 @@ const zh: Record<MessageKey, string> = {
   'output.expand': '展开',
   'output.collapse': '收起',
   'output.restore': '还原',
-  'output.showResults': '显示结果',
+  'output.showResults': '工作流',
   'output.workflowEmpty': '暂无工作流 — 在对话中让智能体生成',
   'output.workflowLog': '工作流日志',
   'output.panelTitle': '工作流区域',
@@ -218,9 +232,21 @@ const zh: Record<MessageKey, string> = {
   'common.cancel': '取消',
   'common.save': '保存',
   'common.delete': '删除',
+  'skills.title': '技能',
+  'skills.empty': '暂无已安装技能',
+  'skills.uninstall': '卸载',
+  'skills.uninstallConfirm': '确定卸载该技能？',
+  'skills.scope.global': '全局',
+  'skills.scope.project': '项目',
+  'skills.loadError': '加载失败',
+  'skills.uninstallSuccess': '已卸载',
+  'skills.uninstallError': '卸载失败',
+  'skills.memoryOffHint': '记忆已关闭：列表仍可清理，代理下次运行不会读写技能',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
+  'settings.memory': '记忆',
+  'settings.memoryDesc': '让 Fatiao 记住你的偏好和习惯，记忆仅你本人可见。',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
@@ -283,6 +309,7 @@ const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
   'nav.emptyTasks': 'No tasks',
   'nav.automation': 'Automation',
+  'nav.skills': 'Skills',
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
@@ -303,7 +330,7 @@ const en: Record<MessageKey, string> = {
   'output.expand': 'Expand',
   'output.collapse': 'Collapse',
   'output.restore': 'Restore',
-  'output.showResults': 'Show Results',
+  'output.showResults': 'Workflow',
   'output.workflowEmpty': 'No workflow — ask the agent in chat to create one',
   'output.workflowLog': 'Workflow log',
   'output.panelTitle': 'Workflow',
@@ -357,9 +384,21 @@ const en: Record<MessageKey, string> = {
   'common.cancel': 'Cancel',
   'common.save': 'Save',
   'common.delete': 'Delete',
+  'skills.title': 'Skills',
+  'skills.empty': 'No installed skills',
+  'skills.uninstall': 'Uninstall',
+  'skills.uninstallConfirm': 'Uninstall this skill?',
+  'skills.scope.global': 'Global',
+  'skills.scope.project': 'Project',
+  'skills.loadError': 'Failed to load',
+  'skills.uninstallSuccess': 'Uninstalled',
+  'skills.uninstallError': 'Uninstall failed',
+  'skills.memoryOffHint': 'Memory is off: you can still remove skills; agent will not use them on next run',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
+  'settings.memory': 'Memory',
+  'settings.memoryDesc': 'Let Fatiao remember your preferences and habits. Memory is visible only to you.',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',

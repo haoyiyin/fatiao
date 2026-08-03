@@ -9,6 +9,7 @@ interface SettingsContextValue {
   setTheme: (theme: ThemeMode) => void
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
+  setAgentMemory: (on: boolean) => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -24,15 +25,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
               workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
             }
             saveSettings(next)
@@ -92,15 +94,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
               workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
             }
             saveSettings(next)
@@ -113,8 +116,54 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const setAgentMemory = useCallback(async (on: boolean) => {
+    // Optimistic update
+    setSettings((prev) => {
+      const next = { ...prev, agentMemory: on }
+      saveSettings(next)
+      return next
+    })
+    try {
+      const result = (await window.api.settingsSet({ agentMemory: on })) as {
+        ok: boolean
+        value?: { agentMemory?: boolean }
+      }
+      if (!result?.ok) {
+        await rehydrate()
+      }
+    } catch (err) {
+      console.warn('Failed to persist agentMemory to main', err)
+      await rehydrate()
+    }
+
+    async function rehydrate() {
+      try {
+        const result = (await window.api.settingsGet()) as {
+          ok: boolean
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+        }
+        if (result?.ok && result.value) {
+          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          if (typeof avail === 'boolean') setSandboxAvailable(avail)
+          setSettings((prev) => {
+            const next = {
+              ...prev,
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
+              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
+            }
+            saveSettings(next)
+            return next
+          })
+        }
+      } catch (e) {
+        console.warn('Failed to rehydrate settings after setAgentMemory failure', e)
+      }
+    }
+  }, [])
+
   return (
-    <SettingsContext.Provider value={{ settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox }}>
+    <SettingsContext.Provider value={{ settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setAgentMemory }}>
       {children}
     </SettingsContext.Provider>
   )

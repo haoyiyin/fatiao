@@ -1,8 +1,9 @@
-import { useRef, useState, useCallback, useEffect } from 'react'
+import { useRef, useState, useCallback } from 'react'
 import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import AutomationPanel from '../automation/AutomationPanel'
+import SkillsPanel from '../skills/SkillsPanel'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -11,7 +12,7 @@ import AskUserModal from '../chat/AskUserModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
-type MainView = 'chat' | 'automation'
+type MainView = 'chat' | 'automation' | 'skills'
 
 const { Sider } = Layout
 
@@ -38,59 +39,13 @@ export default function AppShell(): JSX.Element {
     isValidSizes(layout.splitterSizes) ? [layout.splitterSizes[0], layout.splitterSizes[1]] : [70, 30]
   )
 
-  // Per-session collapse tracking
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({})
-  const prevCountRef = useRef<Record<string, number>>({})
+  // Per-session open tracking (default collapsed)
+  const [openedMap, setOpenedMap] = useState<Record<string, true>>({})
 
-  const active = store.sessions.find((s) => s.id === store.activeSessionId)
-  const artifactCount = active?.artifacts.length ?? 0
-  const hasArtifacts = artifactCount > 0
-  const hasWorkflow = Boolean(active?.workflowId)
-  // Always allow right panel when a task is selected (canvas can load by sessionId).
   const hasActiveTask = Boolean(store.activeSessionId)
-  const userCollapsed = store.activeSessionId ? !!collapsedMap[store.activeSessionId] : false
+  const isOpened = store.activeSessionId ? !!openedMap[store.activeSessionId] : false
 
-  useEffect(() => {
-    const id = store.activeSessionId
-    if (!id) return
-    const prev = prevCountRef.current[id] ?? 0
-    const next = artifactCount
-    if (prev === 0 && next > 0) {
-      // auto-show on 0→N
-      setCollapsedMap((m) => {
-        if (!m[id]) return m
-        const { [id]: _, ...rest } = m
-        return rest
-      })
-    }
-    if (next === 0 && collapsedMap[id]) {
-      // cleanup on artifacts→0
-      setCollapsedMap((m) => {
-        const { [id]: _, ...rest } = m
-        return rest
-      })
-    }
-    prevCountRef.current[id] = next
-  }, [store.activeSessionId, artifactCount])
-
-  // Auto-show when workflowId appears 0→N
-  const workflowIdRef = useRef<string | null | undefined>(undefined)
-  useEffect(() => {
-    const id = store.activeSessionId
-    if (!id) return
-    const prev = workflowIdRef.current
-    const next = active?.workflowId
-    if (!prev && next) {
-      setCollapsedMap((m) => {
-        if (!m[id]) return m
-        const { [id]: _, ...rest } = m
-        return rest
-      })
-    }
-    workflowIdRef.current = next
-  }, [store.activeSessionId, active?.workflowId])
-
-  const outputVisible = (hasWorkflow || hasArtifacts || hasActiveTask) && !userCollapsed
+  const outputVisible = hasActiveTask && isOpened
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
 
@@ -136,7 +91,10 @@ export default function AppShell(): JSX.Element {
 
   const handleCollapseOutput = useCallback(() => {
     if (!store.activeSessionId) return
-    setCollapsedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
+    setOpenedMap((m) => {
+      const { [store.activeSessionId!]: _, ...rest } = m
+      return rest
+    })
     if (rightExpanded) {
       setRightExpanded(false)
       setLayout((prev) => {
@@ -149,10 +107,7 @@ export default function AppShell(): JSX.Element {
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return
-    setCollapsedMap((m) => {
-      const { [store.activeSessionId!]: _, ...rest } = m
-      return rest
-    })
+    setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
 
   return (
@@ -178,6 +133,8 @@ export default function AppShell(): JSX.Element {
       <Layout className="ft-main">
         {mainView === 'automation' ? (
           <AutomationPanel />
+        ) : mainView === 'skills' ? (
+          <SkillsPanel />
         ) : outputVisible ? (
           <Splitter
             key="norm"
@@ -209,7 +166,7 @@ export default function AppShell(): JSX.Element {
             onSend={onSend}
             onStop={onStop}
             running={running}
-            showResults={(hasArtifacts || hasWorkflow) && userCollapsed}
+            showResults={Boolean(store.activeSessionId)}
             onShowResults={handleShowOutput}
           />
         )}

@@ -13,10 +13,14 @@ const piPackages = [
   '@earendil-works/pi-tui'
 ]
 
+// pi-hermes-memory ships only TS (main: src/index.ts). Must bundle+transpile into CJS main/worker.
+// better-sqlite3 stays external (native .node + asarUnpack).
+const bundleIntoMain = ['zod', ...piPackages, 'pi-hermes-memory']
+
 export default defineConfig({
   main: {
-    // Bundle ESM-only pi packages into CJS main; require() of package exports fails (import-only).
-    plugins: [externalizeDepsPlugin({ exclude: ['zod', ...piPackages] })],
+    // Bundle ESM-only pi packages + hermes TS into CJS main; require() of package exports fails (import-only).
+    plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain })],
     build: {
       outDir: resolve(outDir, 'main'),
       emptyOutDir: true,
@@ -25,6 +29,7 @@ export default defineConfig({
           index: resolve('src/main/index.ts'),
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
           workflowWorker: resolve('src/main/workflow/workflowWorker.ts'),
+          toolsE2e: resolve('src/main/toolsE2e.ts'),
         },
         output: {
           entryFileNames: '[name].js',

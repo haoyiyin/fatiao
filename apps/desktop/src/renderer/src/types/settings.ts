@@ -7,6 +7,7 @@ export interface AppSettings {
   theme: ThemeMode
   locale: AppLocale
   agentSandbox?: boolean
+  agentMemory?: boolean
   workflowRunMode?: 'dry' | 'real'
 }
 
@@ -15,5 +16,6 @@ export const defaultSettings: AppSettings = {
   theme: 'dark',
   locale: 'zh',
   agentSandbox: false,
+  agentMemory: true,
   workflowRunMode: 'dry'
 }

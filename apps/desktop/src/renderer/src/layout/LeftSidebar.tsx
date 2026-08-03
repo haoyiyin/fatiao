@@ -7,7 +7,8 @@ import {
   ThunderboltOutlined,
   SettingOutlined,
   MenuFoldOutlined,
-  MenuUnfoldOutlined
+  MenuUnfoldOutlined,
+  BookOutlined
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -19,8 +20,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'automation'
-  onMainViewChange: (v: 'chat' | 'automation') => void
+  mainView: 'chat' | 'automation' | 'skills'
+  onMainViewChange: (v: 'chat' | 'automation' | 'skills') => void
   onToggleCollapse: () => void
 }
 
@@ -74,6 +75,16 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
               aria-label={t(locale, 'nav.automation')}
             />
           </div>
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<BookOutlined />}
+              onClick={() => onMainViewChange('skills')}
+              style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.skills')}
+              aria-label={t(locale, 'nav.skills')}
+            />
+          </div>
         </div>
         <Button
           type="text"
@@ -121,6 +132,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           >
             <ThunderboltOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.automation')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
+            onClick={() => onMainViewChange('skills')}
+          >
+            <BookOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.skills')}</Text>
           </div>
         </div>
         <div className="ft-sidebar-list">

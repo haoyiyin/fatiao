@@ -14,6 +14,7 @@ import type { AgentEvent } from '../types'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
+import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from '../hermesTools'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -72,6 +73,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
+  const agentMemoryWanted = start.agentMemory !== false
+
   const modelRuntime = await ModelRuntime.create({
     authPath: join(dataRoot, 'pi', 'auth.json'),
     modelsPath: join(dataRoot, 'pi', 'models.json'),
@@ -100,10 +103,25 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   bridge = new PendingToolBridge()
   bridge.setSender(send)
 
+  const factories: Array<(pi: any) => void> = [
+    createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
+  ]
+  let hermesOn = false
+  if (agentMemoryWanted) {
+    ensureHermesConfig(agentDir)
+    const hermesFactory = await loadHermesFactory()
+    if (hermesFactory) {
+      factories.push(hermesFactory)
+      hermesOn = true
+    } else {
+      console.warn('[fatiao] hermes unavailable in worker; continuing without memory')
+    }
+  }
+
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
-    extensionFactories: [createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions)],
+    extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
     noContextFiles: true,
@@ -129,6 +147,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     'edit',
     'write',
     ...toolNames,
+    ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
   currentSession = session
 

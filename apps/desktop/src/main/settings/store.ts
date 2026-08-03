@@ -7,6 +7,7 @@ import { z } from 'zod'
 const MainSettingsSchema = z.object({
   version: z.number().default(1),
   agentSandbox: z.boolean().default(false),
+  agentMemory: z.boolean().default(true),
   // default dry — safer until user explicitly chooses real desktop input
   workflowRunMode: z.enum(['dry', 'real']).default('dry'),
   llmProvider: z.string().optional(),
@@ -17,7 +18,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, workflowRunMode: 'dry' })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, workflowRunMode: 'dry' })
 
 // ── Internal state ──
 
@@ -68,7 +69,7 @@ export function getMainSettings(): MainSettings {
   return cache
 }
 
-export function setMainSettings(partial: { agentSandbox?: boolean; workflowRunMode?: 'dry' | 'real'; llmProvider?: string; llmModel?: string }): MainSettings {
+export function setMainSettings(partial: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; llmProvider?: string; llmModel?: string }): MainSettings {
   const current = getMainSettings()
   const merged: MainSettings = { ...current, ...partial }
   saveToDisk(merged)

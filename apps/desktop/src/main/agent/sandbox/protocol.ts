@@ -14,6 +14,7 @@ export type HostToWorker =
       toolDescriptions?: Record<string, string>
       provider: string
       model: string
+      agentMemory: boolean
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }

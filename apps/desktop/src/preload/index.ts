@@ -111,7 +111,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; workflowRunMode?: 'sandbox' | 'real' }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'sandbox' | 'real' }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
 
   // ── Model Auth ──
@@ -205,6 +205,11 @@ const api = {
     ipcRenderer.invoke('session:deleteDir', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:getDir', payload),
+
+  // ── Skills ──
+  skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
+  skillsRemove: (args: { skillId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:remove', args),
 }
 
 if (process.contextIsolated) {

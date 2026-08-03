@@ -1,5 +1,5 @@
 import { Drawer, Radio, Segmented, Switch } from 'antd'
-import { BgColorsOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { BgColorsOutlined, GlobalOutlined, SafetyCertificateOutlined, DatabaseOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
@@ -12,7 +12,7 @@ interface SettingsDrawerProps {
 }
 
 export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): JSX.Element {
-  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
+  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setAgentMemory } = useSettings()
   const { locale } = settings
 
   return (
@@ -70,6 +70,19 @@ export default function SettingsDrawer({ open, onClose }: SettingsDrawerProps): 
             {t(locale, 'settings.sandboxUnavailable')}
           </span>
         )}
+      </div>
+
+      <div style={{ marginBottom: 24 }}>
+        <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.memory')}>
+          <DatabaseOutlined aria-label={t(locale, 'settings.memory')} />
+        </div>
+        <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+          {t(locale, 'settings.memoryDesc')}
+        </div>
+        <Switch
+          checked={settings.agentMemory !== false}
+          onChange={setAgentMemory}
+        />
       </div>
 
       <ModelAuthSection locale={locale} />
