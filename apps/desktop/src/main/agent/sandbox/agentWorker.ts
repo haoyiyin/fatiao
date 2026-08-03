@@ -57,7 +57,7 @@ let aborted = false
 // ─── run pi goal ──────────────────────────────────────────────────────────────
 
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
-  const { goal, sessionId, runId, toolNames, provider, model: modelId } = start
+  const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
 
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
@@ -103,7 +103,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
-    extensionFactories: [createWorkerToolsExtension(toolNames, bridge)],
+    extensionFactories: [createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions)],
     noExtensions: true,
     noSkills: true,
     noContextFiles: true,

@@ -8,6 +8,10 @@ export type HostToWorker =
       runId: string
       sessionCwd: string
       toolNames: string[]
+      /** apiName → JSON Schema object for defineTool parameters (from host Zod conversion) */
+      toolParameters: Record<string, unknown>
+      /** optional apiName → description */
+      toolDescriptions?: Record<string, string>
       provider: string
       model: string
     }

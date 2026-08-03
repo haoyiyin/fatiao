@@ -1,7 +1,6 @@
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { randomUUID } from 'crypto'
 import type { WorkerToHost } from './protocol'
-import { parametersForApiName } from '../toolTypebox'
 
 export class PendingToolBridge {
   private pending = new Map<
@@ -91,15 +90,23 @@ export class PendingToolBridge {
 export function createWorkerToolsExtension(
   toolNames: string[],
   bridge: PendingToolBridge,
+  toolParameters: Record<string, unknown>,
+  toolDescriptions?: Record<string, string>,
 ): (pi: ExtensionAPI) => void {
   return (pi: ExtensionAPI): void => {
     for (const name of toolNames) {
+      const params = toolParameters[name]
+      if (!params) {
+        throw new Error(`No toolParameters for tool: ${name}`)
+      }
+      const description = toolDescriptions?.[name] ?? `Fatiao tool: ${name}`
+
       pi.registerTool(
         defineTool({
           name,
           label: name,
-          description: `Fatiao tool: ${name}`,
-          parameters: parametersForApiName(name),
+          description,
+          parameters: params as any,
           async execute(_toolCallId, params, signal) {
             const callId = _toolCallId || randomUUID()
             const result = await bridge.requestTool(name, params, callId, signal)
@@ -110,7 +117,7 @@ export function createWorkerToolsExtension(
               result.value !== undefined ? JSON.stringify(result.value) : 'ok'
             return {
               content: [{ type: 'text' as const, text }],
-              details: undefined,
+              details: result.value,
             }
           },
         }),

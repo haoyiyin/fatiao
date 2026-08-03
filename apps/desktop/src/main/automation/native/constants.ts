@@ -40,3 +40,25 @@ export const MK_MBUTTON = 0x0010
 
 // WHEEL_DELTA
 export const WHEEL_DELTA = 120
+
+// Window Long indexes
+export const GWL_EXSTYLE = -20
+
+// Extended window styles
+export const WS_EX_TOPMOST = 0x00000008
+
+// SetWindowPos special HWND values
+export const HWND_TOPMOST = -1
+export const HWND_NOTOPMOST = -2
+
+// ShowWindow commands
+export const SW_HIDE = 0
+export const SW_SHOWNORMAL = 1
+export const SW_SHOWMAXIMIZED = 3
+export const SW_SHOW = 5
+export const SW_MINIMIZE = 6
+
+// SetWindowPos flags
+export const SWP_NOSIZE = 0x0001
+export const SWP_NOMOVE = 0x0002
+export const SWP_NOZORDER = 0x0004

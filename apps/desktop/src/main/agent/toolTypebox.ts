@@ -1,180 +1,46 @@
-import { Type } from "typebox";
+import { z } from 'zod'
+import type { TSchema } from 'typebox'
+import { getTool } from '../tools/registry'
 
-// ── TypeBox schemas matching Zod schemas in ../tools/adapters.ts ──
-// ponytail: hand-written mirror of Zod schemas. Keep in sync when adapters change.
+/**
+ * Single source: Zod on ToolDef (adapters / workflowTools).
+ * pi defineTool wants TypeBox TSchema; runtime only needs JSON Schema shape
+ * (type/properties/required). Convert Zod → JSON Schema and cast.
+ *
+ * Call only after registerCoreTools + registerWorkflowTools.
+ */
 
-const MOUSE_MOVE_TO = Type.Object(
-  { x: Type.Number(), y: Type.Number() },
-  { additionalProperties: false },
-);
+const cache = new Map<string, TSchema>()
 
-const MOUSE_MOVE_R = Type.Object(
-  { rx: Type.Number(), ry: Type.Number() },
-  { additionalProperties: false },
-);
-
-const EMPTY = Type.Object({}, { additionalProperties: false });
-
-const KEY_VK = Type.Object(
-  { vk: Type.Number() },
-  { additionalProperties: false },
-);
-
-const VISION_CAPTURE = Type.Object(
-  {
-    x1: Type.Number(),
-    y1: Type.Number(),
-    x2: Type.Number(),
-    y2: Type.Number(),
-    file: Type.String(),
-  },
-  { additionalProperties: false },
-);
-
-const VISION_GET_COLOR = Type.Object(
-  { x: Type.Number(), y: Type.Number() },
-  { additionalProperties: false },
-);
-
-const VISION_FIND_PIC = Type.Object(
-  {
-    x1: Type.Number(),
-    y1: Type.Number(),
-    x2: Type.Number(),
-    y2: Type.Number(),
-    picName: Type.String(),
-    deltaColor: Type.Optional(Type.String()),
-    sim: Type.Optional(Type.Number()),
-  },
-  { additionalProperties: false },
-);
-
-const VISION_FIND_COLOR = Type.Object(
-  {
-    x1: Type.Number(),
-    y1: Type.Number(),
-    x2: Type.Number(),
-    y2: Type.Number(),
-    color: Type.String(),
-    sim: Type.Optional(Type.Number()),
-  },
-  { additionalProperties: false },
-);
-
-const VISION_CMP_COLOR = Type.Object(
-  {
-    x: Type.Number(),
-    y: Type.Number(),
-    color: Type.String(),
-    sim: Type.Optional(Type.Number()),
-  },
-  { additionalProperties: false },
-);
-
-const WINDOW_FIND = Type.Object(
-  {
-    className: Type.Optional(Type.String()),
-    title: Type.Optional(Type.String()),
-  },
-  { additionalProperties: false },
-);
-
-const WINDOW_BIND = Type.Object(
-  {
-    hwnd: Type.Number(),
-    display: Type.Optional(Type.String()),
-    mouse: Type.Optional(Type.String()),
-    keypad: Type.Optional(Type.String()),
-    public: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-);
-
-const WINDOW_IS_BIND = Type.Object(
-  { hwnd: Type.Number() },
-  { additionalProperties: false },
-);
-
-const APP_OPEN_PATH = Type.Object(
-  { path: Type.String() },
-  { additionalProperties: false },
-);
-
-const APP_START = Type.Object(
-  {
-    target: Type.String(),
-    args: Type.Optional(Type.Array(Type.String())),
-  },
-  { additionalProperties: false },
-);
-
-const WORKFLOW_GET = Type.Object(
-  {
-    sessionId: Type.Optional(Type.String()),
-    workflowId: Type.Optional(Type.String()),
-  },
-  { additionalProperties: false },
-);
-
-const WORKFLOW_APPLY = Type.Object(
-  {
-    sessionId: Type.Optional(Type.String()),
-    workflowId: Type.Optional(Type.String()),
-    mode: Type.Union([Type.Literal('replace'), Type.Literal('patch')]),
-    workflow: Type.Optional(Type.Unknown()),
-    ops: Type.Optional(Type.Array(Type.Unknown())),
-  },
-  { additionalProperties: false },
-);
-
-const WORKFLOW_RUN = Type.Object(
-  {
-    sessionId: Type.Optional(Type.String()),
-    workflowId: Type.Optional(Type.String()),
-    mode: Type.Optional(Type.Union([Type.Literal('sandbox'), Type.Literal('real')])),
-  },
-  { additionalProperties: false },
-);
-
-export const TOOL_TYPEBOX_BY_REGISTRY: Record<string, unknown> = {
-  "mouse.moveTo": MOUSE_MOVE_TO,
-  "mouse.moveR": MOUSE_MOVE_R,
-  "mouse.leftClick": EMPTY,
-  "mouse.rightClick": EMPTY,
-  "mouse.middleClick": EMPTY,
-  "mouse.leftDown": EMPTY,
-  "mouse.leftUp": EMPTY,
-  "mouse.rightDown": EMPTY,
-  "mouse.rightUp": EMPTY,
-  "mouse.wheelUp": EMPTY,
-  "mouse.wheelDown": EMPTY,
-  "key.press": KEY_VK,
-  "key.down": KEY_VK,
-  "key.up": KEY_VK,
-  "vision.capture": VISION_CAPTURE,
-  "vision.getColor": VISION_GET_COLOR,
-  "vision.findPic": VISION_FIND_PIC,
-  "vision.findColor": VISION_FIND_COLOR,
-  "vision.cmpColor": VISION_CMP_COLOR,
-  "window.find": WINDOW_FIND,
-  "window.bind": WINDOW_BIND,
-  "window.unbind": EMPTY,
-  "window.isBind": WINDOW_IS_BIND,
-  "app.openPath": APP_OPEN_PATH,
-  "app.start": APP_START,
-  "workflow.get": WORKFLOW_GET,
-  "workflow.apply": WORKFLOW_APPLY,
-  "workflow.run": WORKFLOW_RUN,
-};
-
-export function parametersForRegistry(name: string): unknown {
-  const schema = TOOL_TYPEBOX_BY_REGISTRY[name];
-  if (!schema) throw new Error(`No TypeBox schema for tool: ${name}`);
-  return schema;
+function zodToPiParameters(schema: z.ZodType<unknown>): TSchema {
+  const json = z.toJSONSchema(schema) as Record<string, unknown>
+  // pi-ai / OpenAI-ish validators ignore $schema; drop noise
+  const { $schema: _drop, ...rest } = json
+  return rest as TSchema
 }
 
-export function parametersForApiName(apiName: string): unknown {
-  // Convert first _ to . (reverse of toApiToolName) then lookup
-  const registryName = apiName.includes(".") ? apiName : apiName.replace(/_/, ".");
-  return parametersForRegistry(registryName);
+export function parametersForRegistry(name: string): TSchema {
+  const hit = cache.get(name)
+  if (hit) return hit
+
+  const def = getTool(name)
+  if (!def) {
+    throw new Error(`No tool registered for schema: ${name}`)
+  }
+  const params = zodToPiParameters(def.schema)
+  cache.set(name, params)
+  return params
+}
+
+/** API name: first `_` → `.` (reverse of toApiToolName for single-dot ids). */
+export function parametersForApiName(apiName: string): TSchema {
+  const registryName = apiName.includes('.')
+    ? apiName
+    : apiName.replace(/_/, '.')
+  return parametersForRegistry(registryName)
+}
+
+/** Test / hot-reload helper — not used in prod path. */
+export function clearParametersCache(): void {
+  cache.clear()
 }

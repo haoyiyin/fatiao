@@ -1,14 +1,18 @@
 import {
   setCursorPos, sendInput, getCursorPos,
-  isWindow, setForegroundWindow, postMessageW
+  isWindow, setForegroundWindow, postMessageW,
+  getKeyState as win32GetKeyState, clientToScreen
 } from './native/win32'
+import { findWindow } from './windows'
+
+export { isWindow }
 import {
   INPUT_MOUSE, INPUT_KEYBOARD,
   MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
   MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
   MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
   MOUSEEVENTF_WHEEL,
-  KEYEVENTF_KEYUP,
+  KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
   WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP,
   WM_RBUTTONDOWN, WM_RBUTTONUP,
   WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -55,12 +59,13 @@ function checkWindowHwnd(): number {
 }
 
 function toScreen(x: number, y: number): { sx: number; sy: number } {
-  if (_session.isBound) {
+  if (_session.isBound && _session.displayMode === 'gdi') {
     const h = _session.hwnd
-    if (h !== 0) {
-      // ponytail: ClientToScreen conversion skipped — C# normal-mode uses desktop as special case;
-      // normal bind (mode 0/1) just forwards to SetCursorPos. Add ClientToScreen when gdi bind lands.
-      return { sx: x, sy: y }
+    if (h !== 0 && isWindow(h)) {
+      const pt = { x, y }
+      if (clientToScreen(h, pt)) {
+        return { sx: pt.x, sy: pt.y }
+      }
     }
   }
   return { sx: x, sy: y }
@@ -209,6 +214,25 @@ export function middleClick(): number {
   return sendTwo(mi(MOUSEEVENTF_MIDDLEDOWN), mi(MOUSEEVENTF_MIDDLEUP))
 }
 
+export async function doubleClick(): Promise<number> {
+  if (useWindowsMouse(_session)) {
+    const h = checkWindowHwnd()
+    if (h === 0) return 0
+    postMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, 0)
+    postMessageW(h, WM_LBUTTONUP, 0, 0)
+    await delay(120)
+    postMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, 0)
+    return postMessageW(h, WM_LBUTTONUP, 0, 0) ? 1 : 0
+  }
+  if (sendTwo(mi(MOUSEEVENTF_LEFTDOWN), mi(MOUSEEVENTF_LEFTUP)) === 0) return 0
+  await delay(120)
+  return sendTwo(mi(MOUSEEVENTF_LEFTDOWN), mi(MOUSEEVENTF_LEFTUP))
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 // ── Wheel ──
 export function wheelUp(): number {
   if (useWindowsMouse(_session)) {
@@ -260,8 +284,66 @@ export function keyUp(vk: number): number {
   return sendOne(ki(vk, KEYEVENTF_KEYUP))
 }
 
+export function getKeyState(vk: number): boolean {
+  return win32GetKeyState(vk) < 0
+}
+
+// ── Unicode text input ──
+// Uses SendInput with KEYEVENTF_UNICODE per UTF-16 code unit.
+// Surrogate pairs (emoji, CJK ext-B) work naturally: each surrogate sent as separate down+up pair.
+// PostMessage WM_CHAR not used here — SendInput is the reliable cross-application path.
+
+function kiUnicode(ch: number, flags: number) {
+  return {
+    type: INPUT_KEYBOARD,
+    U: { ki: { wVk: 0, wScan: ch, dwFlags: flags, time: 0, dwExtraInfo: 0 } }
+  }
+}
+
+export function sendText(
+  text: string,
+  hwnd?: number,
+  title?: string
+): { ok: boolean; message?: string } {
+  // Resolve target: hwnd > title > foreground
+  let target = 0
+  if (hwnd !== undefined && hwnd !== 0) {
+    if (isWindow(hwnd)) {
+      target = hwnd
+    } else {
+      return { ok: false, message: `hwnd ${hwnd} is not a valid window` }
+    }
+  } else if (title !== undefined && title !== '') {
+    target = findWindow(null, title)
+    if (target === 0) {
+      return { ok: false, message: `window with title "${title}" not found` }
+    }
+  }
+
+  // Bring target to foreground (skip if no target = use current foreground)
+  if (target !== 0) {
+    setForegroundWindow(target)
+  }
+
+  // Send each UTF-16 code unit (handles BMP + surrogate pairs)
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    sendOne(kiUnicode(ch, KEYEVENTF_UNICODE))
+    sendOne(kiUnicode(ch, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+  }
+
+  return { ok: true }
+}
+
 // ── Re-export window queries (for AutomationBackend interface) ──
-export { findWindow, getWindowTitle, getClientRectScreen as getClientRect, getMousePointWindow } from './windows'
+export {
+  findWindow, getWindowTitle, getClientRectScreen as getClientRect,
+  getMousePointWindow,
+  getWindowState, setWindowState,
+  setWindowPosFn as setWindowPos, setWindowSize, setWindowClientSize,
+  setWindowTitle, setTransparent
+} from './windows'
+export type { WindowState } from './windows'
 
 // ── Image / Capture (in-process only) ──
 import { captureRoi, captureToFile, getPixelColor, setDataRoot } from './capture'

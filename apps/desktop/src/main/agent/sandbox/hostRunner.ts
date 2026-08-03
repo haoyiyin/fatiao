@@ -3,8 +3,9 @@ import { homedir } from 'os'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
-import { invokeTool } from '../../tools/registry'
+import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
+import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import type { HostToWorker } from './protocol'
@@ -225,13 +226,25 @@ export async function runPiGoalSandboxed(
 
         const sessionCwd = resolveSessionCwd(sessionId, dr)
 
+        const toolNames = listBridgedToolNames()
+        const toolParameters: Record<string, unknown> = {}
+        const toolDescriptions: Record<string, string> = {}
+        for (const apiName of toolNames) {
+          const reg = fromApiToolName(apiName)
+          toolParameters[apiName] = parametersForRegistry(reg)
+          const def = getTool(reg)
+          if (def?.description) toolDescriptions[apiName] = def.description
+        }
+
         const startMsg: HostToWorker = {
           type: 'start',
           goal,
           sessionId,
           runId,
           sessionCwd,
-          toolNames: listBridgedToolNames(),
+          toolNames,
+          toolParameters,
+          toolDescriptions,
           provider: llm.provider,
           model: llm.model,
         }

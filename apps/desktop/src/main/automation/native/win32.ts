@@ -64,6 +64,19 @@ function bind(): {
   bitBlt: AnyFn
   getPixel: AnyFn
   getDIBits: AnyFn
+  getKeyState: AnyFn
+  isIconic: AnyFn
+  isZoomed: AnyFn
+  getWindowLongW: AnyFn
+  isHungAppWindow: AnyFn
+  enableWindow: AnyFn
+  showWindow: AnyFn
+  setWindowPos: AnyFn
+  getWindowRect: AnyFn
+  setWindowTextW: AnyFn
+  setLayeredWindowAttributes: AnyFn
+  setWindowLongW: AnyFn
+  messageBeep: AnyFn
 } {
   if (!isWin) {
     const names = [
@@ -91,7 +104,20 @@ function bind(): {
       'deleteObject',
       'bitBlt',
       'getPixel',
-      'getDIBits'
+      'getDIBits',
+      'getKeyState',
+      'isIconic',
+      'isZoomed',
+      'getWindowLongW',
+      'isHungAppWindow',
+      'enableWindow',
+      'showWindow',
+      'setWindowPos',
+      'getWindowRect',
+      'setWindowTextW',
+      'setLayeredWindowAttributes',
+      'setWindowLongW',
+      'messageBeep'
     ] as const
     return Object.fromEntries(names.map((n) => [n, stub(n)])) as ReturnType<typeof bind>
   }
@@ -167,7 +193,36 @@ function bind(): {
       'uint8 *',
       koffi.inout(koffi.pointer(BITMAPINFOHEADER)),
       'uint32'
-    ])
+    ]),
+    getKeyState: user32.stdcall('GetKeyState', 'int16', ['int32']),
+    isIconic: user32.stdcall('IsIconic', 'bool', ['intptr_t']),
+    isZoomed: user32.stdcall('IsZoomed', 'bool', ['intptr_t']),
+    getWindowLongW: user32.stdcall('GetWindowLongW', 'int32', ['intptr_t', 'int32']),
+    isHungAppWindow: user32.stdcall('IsHungAppWindow', 'bool', ['intptr_t']),
+    enableWindow: user32.stdcall('EnableWindow', 'bool', ['intptr_t', 'bool']),
+    showWindow: user32.stdcall('ShowWindow', 'bool', ['intptr_t', 'int32']),
+    setWindowPos: user32.stdcall('SetWindowPos', 'bool', [
+      'intptr_t',
+      'intptr_t',
+      'int32',
+      'int32',
+      'int32',
+      'int32',
+      'uint32'
+    ]),
+    getWindowRect: user32.stdcall('GetWindowRect', 'bool', [
+      'intptr_t',
+      koffi.inout(koffi.pointer(RECT))
+    ]),
+    setWindowTextW: user32.stdcall('SetWindowTextW', 'bool', ['intptr_t', 'str16']),
+    setLayeredWindowAttributes: user32.stdcall('SetLayeredWindowAttributes', 'bool', [
+      'intptr_t',
+      'uint32',
+      'uint8',
+      'uint32'
+    ]),
+    setWindowLongW: user32.stdcall('SetWindowLongW', 'int32', ['intptr_t', 'int32', 'int32']),
+    messageBeep: user32.stdcall('MessageBeep', 'bool', ['uint32'])
   }
 }
 
@@ -198,3 +253,16 @@ export const deleteObject = api.deleteObject
 export const bitBlt = api.bitBlt
 export const getPixel = api.getPixel
 export const getDIBits = api.getDIBits
+export const getKeyState = api.getKeyState
+export const isIconic = api.isIconic
+export const isZoomed = api.isZoomed
+export const getWindowLongW = api.getWindowLongW
+export const isHungAppWindow = api.isHungAppWindow
+export const enableWindow = api.enableWindow
+export const showWindow = api.showWindow
+export const setWindowPos = api.setWindowPos
+export const getWindowRect = api.getWindowRect
+export const setWindowTextW = api.setWindowTextW
+export const setLayeredWindowAttributes = api.setLayeredWindowAttributes
+export const setWindowLongW = api.setWindowLongW
+export const messageBeep = api.messageBeep

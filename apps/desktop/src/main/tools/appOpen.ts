@@ -2,6 +2,7 @@ import { shell } from 'electron'
 import path from 'path'
 import { spawn } from 'child_process'
 import fs from 'fs'
+import { assertOpenExternalUrl } from '../agent/modelAuth'
 
 const NULL_BYTE = '\x00'
 
@@ -39,6 +40,16 @@ export async function openPath(
   const errStr = await shell.openPath(v.path)
   if (errStr === '') return { ok: true, value: { path: v.path } }
   return { ok: false, message: errStr }
+}
+
+export async function openUrl(
+  args: { url: string },
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!assertOpenExternalUrl(args.url)) {
+    return { ok: false, message: 'URL not allowed' }
+  }
+  await shell.openExternal(args.url)
+  return { ok: true }
 }
 
 // Allowlist: basename (case-insensitive)

@@ -3,7 +3,7 @@
 let chain: Promise<void> = Promise.resolve()
 
 export function isInputTool(name: string): boolean {
-  return name.startsWith('mouse.') || name.startsWith('key.')
+  return name.startsWith('mouse.') || name.startsWith('key.') || name === 'window.clickClient' || name === 'vision.clickPic'
 }
 
 /** Run fn exclusively with other input-tool invocations. */
