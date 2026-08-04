@@ -31,9 +31,12 @@ const fontFix =
       ]
     : []
 
+// win32: never rely on shebang; if this file is used as ELECTRON_EXEC_PATH by mistake,
+// spawn electron.exe directly (fontFix is empty off-darwin anyway).
 const child = spawn(electronBin, [...fontFix, ...process.argv.slice(2)], {
   stdio: 'inherit',
-  env: process.env
+  env: process.env,
+  windowsHide: false,
 })
 
 child.on('exit', (code, signal) => {

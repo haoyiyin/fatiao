@@ -87,6 +87,9 @@ export type MessageKey =
   | 'automation.statusOk'
   | 'automation.statusFail'
   | 'automation.statusCancelled'
+  | 'chat.thinking.label'
+  | 'chat.thinking.expand'
+  | 'chat.thinking.collapse'
   | 'chat.running'
   | 'chat.stop'
   | 'chat.cancelled'
@@ -291,6 +294,9 @@ const zh: Record<MessageKey, string> = {
   'automation.statusOk': '成功',
   'automation.statusFail': '失败',
   'automation.statusCancelled': '已取消',
+  'chat.thinking.label': '思考过程',
+  'chat.thinking.expand': '展开思考',
+  'chat.thinking.collapse': '收起思考',
   'chat.running': '运行中',
   'chat.stop': '停止',
   'chat.cancelled': '已取消',
@@ -494,6 +500,9 @@ const en: Record<MessageKey, string> = {
   'automation.statusOk': 'OK',
   'automation.statusFail': 'Failed',
   'automation.statusCancelled': 'Cancelled',
+  'chat.thinking.label': 'Thinking',
+  'chat.thinking.expand': 'Expand thinking',
+  'chat.thinking.collapse': 'Collapse thinking',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
   'chat.cancelled': 'Cancelled',

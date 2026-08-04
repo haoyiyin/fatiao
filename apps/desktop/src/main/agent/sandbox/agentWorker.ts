@@ -182,6 +182,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
         assistantTextChars += ame.delta.length
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
+      if (ame.type === 'thinking_delta') {
+        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta })
+      }
     }
     if (e.type === 'message_end') {
       const msg = e.message

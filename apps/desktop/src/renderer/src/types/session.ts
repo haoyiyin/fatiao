@@ -12,6 +12,9 @@ export interface Message {
   role: MessageRole
   content: string
   createdAt: number
+  runId?: string
+  thinking?: string
+  thinkingCollapsed?: boolean
   toolName?: string
   toolArgs?: unknown
   toolOk?: boolean
@@ -65,7 +68,7 @@ export type SessionAction =
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message }
-  | { type: 'message/update'; sessionId: string; messageId: string; content: string; durationMs?: number }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string }
   | { type: 'artifact/append'; artifact: Artifact }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }

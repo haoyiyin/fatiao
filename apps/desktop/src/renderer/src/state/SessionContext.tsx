@@ -58,6 +58,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     }
     case 'message/update': {
       const now = Date.now()
+      const patch: Partial<Message> = {}
+      if (action.content !== undefined) patch.content = action.content
+      if (action.thinking !== undefined) patch.thinking = action.thinking
+      if (action.thinkingCollapsed !== undefined) patch.thinkingCollapsed = action.thinkingCollapsed
+      if (action.durationMs !== undefined) patch.durationMs = action.durationMs
+      if (action.runId !== undefined) patch.runId = action.runId
+      if (Object.keys(patch).length === 0) return state
       return {
         ...state,
         sessions: state.sessions.map((s) =>
@@ -66,9 +73,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
                 ...s,
                 updatedAt: now,
                 messages: s.messages.map((m) =>
-                  m.id === action.messageId
-                    ? { ...m, content: action.content, ...(action.durationMs !== undefined ? { durationMs: action.durationMs } : {}) }
-                    : m
+                  m.id === action.messageId ? { ...m, ...patch } : m
                 )
               }
             : s

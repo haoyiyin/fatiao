@@ -33,7 +33,7 @@ const uuid = (): string => {
   return `${Date.now()}-${Math.random()}`
 }
 
-type StreamMap = Map<string, { messageId: string; text: string; firstTextTs: number }>
+type StreamMap = Map<string, { messageId: string; text: string; thinking: string; firstTextTs: number; runId?: string }>
 
 function applyAgentEvent(
   event: AgentEvent,
@@ -45,13 +45,46 @@ function applyAgentEvent(
   const sid = event.sessionId
   if (!sid) return
 
+  if (event.kind === 'assistant_thinking' && event.text) {
+    const key = `${sid}:${event.runId}`
+    const prev = streamMsg.get(key)
+    const nowTs = event.ts || Date.now()
+    if (!prev) {
+      const messageId = uuid()
+      streamMsg.set(key, { messageId, text: '', thinking: event.text, firstTextTs: nowTs, runId: event.runId })
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: messageId,
+          role: 'assistant',
+          content: '',
+          thinking: event.text,
+          thinkingCollapsed: false,
+          createdAt: nowTs,
+          runId: event.runId
+        }
+      })
+    } else {
+      const nextThinking = prev.thinking + event.text
+      streamMsg.set(key, { ...prev, thinking: nextThinking })
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: prev.messageId,
+        thinking: nextThinking
+      })
+    }
+    return
+  }
+
   if (event.kind === 'assistant_text' && event.text) {
     const key = `${sid}:${event.runId}`
     const prev = streamMsg.get(key)
     const nowTs = event.ts || Date.now()
     if (!prev) {
       const messageId = uuid()
-      streamMsg.set(key, { messageId, text: event.text, firstTextTs: nowTs })
+      streamMsg.set(key, { messageId, text: event.text, thinking: '', firstTextTs: nowTs, runId: event.runId })
       dispatch({
         type: 'message/append',
         sessionId: sid,
@@ -59,12 +92,13 @@ function applyAgentEvent(
           id: messageId,
           role: 'assistant',
           content: event.text,
-          createdAt: nowTs
+          createdAt: nowTs,
+          runId: event.runId
         }
       })
     } else {
       const next = prev.text + event.text
-      streamMsg.set(key, { messageId: prev.messageId, text: next, firstTextTs: prev.firstTextTs })
+      streamMsg.set(key, { ...prev, text: next })
       dispatch({
         type: 'message/update',
         sessionId: sid,
@@ -155,13 +189,20 @@ function applyAgentEvent(
     const entry = streamMsg.get(key)
     if (entry) {
       const nowTs = event.ts || Date.now()
+      const patch: Record<string, unknown> = {
+        content: entry.text,
+        durationMs: Math.max(0, nowTs - entry.firstTextTs),
+      }
+      if (entry.thinking.length > 0) {
+        patch.thinkingCollapsed = true
+        patch.thinking = entry.thinking
+      }
       dispatch({
         type: 'message/update',
         sessionId: sid,
         messageId: entry.messageId,
-        content: entry.text,
-        durationMs: Math.max(0, nowTs - entry.firstTextTs)
-      })
+        ...patch
+      } as SessionAction)
     }
     streamMsg.delete(key)
     // no status bubble — agent text/tools already in chat
@@ -170,7 +211,18 @@ function applyAgentEvent(
   }
 
   if (event.kind === 'error' || event.kind === 'cancelled') {
-    streamMsg.delete(`${sid}:${event.runId}`)
+    const key = `${sid}:${event.runId}`
+    const entry = streamMsg.get(key)
+    if (entry && entry.thinking.length > 0) {
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: entry.messageId,
+        thinkingCollapsed: true,
+        thinking: entry.thinking
+      })
+    }
+    streamMsg.delete(key)
     if (!opts?.skipIfReplay) {
       dispatch({
         type: 'message/append',
@@ -202,8 +254,10 @@ export function useAgentBridge() {
 
   const unsubRef = useRef<(() => void) | null>(null)
   const streamMsgRef = useRef<StreamMap>(new Map())
-  /** Avoid double-painting tool bubbles on reattach when localStorage already has them. */
+  /** Skip ring replay once this sid:runId was already painted or reattached. */
   const replayedRunRef = useRef(new Set<string>())
+  /** Terminal runIds (`sid:runId`) — drop late assistant_* after done/error/cancelled. */
+  const sealedRunRef = useRef(new Set<string>())
   /** Live runId per session — ignore stale terminal events from superseded runs. */
   const liveRunRef = useRef(new Map<string, string>())
   /** Re-entrancy lock — prevent double-submit (Bug 2). */
@@ -246,6 +300,7 @@ export function useAgentBridge() {
     unsubRef.current = window.api.onAgentLog((payload) => {
       const event = payload as AgentEvent
       if (!event.sessionId || !event.runId) return
+      const runKey = `${event.sessionId}:${event.runId}`
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
         liveRunRef.current.set(event.sessionId, event.runId)
@@ -264,8 +319,11 @@ export function useAgentBridge() {
       if (
         event.kind === 'tool_start' ||
         event.kind === 'tool_end' ||
+        event.kind === 'assistant_thinking' ||
         event.kind === 'assistant_text'
       ) {
+        // Sealed = already terminalized; never open a second assistant unit for late deltas.
+        if (sealedRunRef.current.has(runKey)) return
         if (live && live !== event.runId) {
           return // superseded run progress
         }
@@ -287,6 +345,7 @@ export function useAgentBridge() {
               ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
               : event
           applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true })
+          sealedRunRef.current.add(runKey)
           if (liveRunRef.current.get(event.sessionId) === event.runId) {
             liveRunRef.current.delete(event.sessionId)
           }
@@ -307,6 +366,7 @@ export function useAgentBridge() {
           : event
       applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current)
       if (mapped.kind === 'done' || mapped.kind === 'error' || mapped.kind === 'cancelled') {
+        sealedRunRef.current.add(runKey)
         cancelIntentRef.current.delete(mapped.sessionId)
         terminalLiveRef.current.add(mapped.sessionId)
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
@@ -360,22 +420,74 @@ export function useAgentBridge() {
             }
           }
         }
-        // Replay only if we have no local tool messages yet for this run (reload gap)
+        // Replay guard: skip if local UI already has this run's content.
         const key = runId ? `${sid}:${runId}` : sid
         if (replayedRunRef.current.has(key)) return
-        const session = storeRef.current.sessions.find((s) => s.id === sid)
-        const hasToolMsgs = session?.messages.some(
-          (m) => m.role === 'tool-call' || m.role === 'tool-result'
-        )
-        if (hasToolMsgs || events.length === 0) {
+        const msgs = storeRef.current.sessions.find((s) => s.id === sid)?.messages ?? []
+
+        // Find last user index for legacy fallback
+        let lastUserIdx = -1
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i].role === 'user') {
+            lastUserIdx = i
+            break
+          }
+        }
+
+        // Local assistant exists for this runId, or any assistant after last user (legacy)
+        const localAssistantExists =
+          runId
+            ? msgs.some((m) => m.role === 'assistant' && m.runId === runId)
+            : lastUserIdx >= 0 &&
+              msgs.some((m, i) => i > lastUserIdx && m.role === 'assistant')
+
+        const isLive = runId ? streamMsgRef.current.has(`${sid}:${runId}`) : false
+        const isTerminal = status === 'done' || status === 'error' || status === 'cancelled'
+        // thinking-only runs (empty content) must still skip replay
+        const terminalHasContent =
+          isTerminal &&
+          lastUserIdx >= 0 &&
+          msgs.some(
+            (m, i) =>
+              i > lastUserIdx &&
+              m.role === 'assistant' &&
+              (m.content.length > 0 || (m.thinking?.length ?? 0) > 0),
+          )
+
+        const shouldSkip =
+          localAssistantExists ||
+          isLive ||
+          terminalHasContent ||
+          events.length === 0
+
+        if (shouldSkip) {
           replayedRunRef.current.add(key)
+          if (isTerminal && runId) sealedRunRef.current.add(`${sid}:${runId}`)
+          // Mid-run rebind: running + local assistant → rebind streamMsg so live
+          // deltas continue the existing bubble instead of appending a new one.
+          if (status === 'running' && localAssistantExists && runId) {
+            const lastAsst = [...msgs]
+              .reverse()
+              .find((m) => m.role === 'assistant' && m.runId === runId)
+            if (lastAsst && !streamMsgRef.current.has(`${sid}:${runId}`)) {
+              streamMsgRef.current.set(`${sid}:${runId}`, {
+                messageId: lastAsst.id,
+                text: lastAsst.content,
+                thinking: lastAsst.thinking ?? '',
+                firstTextTs: lastAsst.createdAt,
+                runId
+              })
+            }
+          }
           return
         }
+
         for (const ev of events) {
           applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, {
             skipIfReplay: ev.kind === 'done' || ev.kind === 'error' || ev.kind === 'cancelled'
           })
         }
+        if (isTerminal && runId) sealedRunRef.current.add(`${sid}:${runId}`)
         replayedRunRef.current.add(key)
       } catch {
         // ignore subscribe failures (main not ready)

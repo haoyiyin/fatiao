@@ -552,84 +552,111 @@ body,
   box-shadow: none;
 }
 
-/* ── Markdown inside bubbles ── */
-.ft-bubble:has(.ft-md) {
+/* ── Assistant plain response (no card chrome) ── */
+.ft-assistant-response {
+  color: var(--ft-text);
+  line-height: 1.55;
+  overflow-wrap: break-word;
+}
+
+.ft-bubble:has(.ft-md),
+.ft-assistant-response:has(.ft-md) {
   white-space: normal;
 }
-.ft-bubble .ft-md {
+.ft-bubble .ft-md,
+.ft-assistant-response .ft-md {
   white-space: normal;
   display: block;
   width: 100%;
   min-width: 0;
   text-align: start;
 }
-.ft-bubble .ft-md-plain {
+.ft-bubble .ft-md-plain,
+.ft-assistant-response .ft-md-plain {
   white-space: pre-wrap;
   word-break: break-word;
 }
-.ft-bubble .ft-md > *:first-child {
+.ft-bubble .ft-md > *:first-child,
+.ft-assistant-response .ft-md > *:first-child {
   margin-top: 0;
 }
-.ft-bubble .ft-md > *:last-child {
+.ft-bubble .ft-md > *:last-child,
+.ft-assistant-response .ft-md > *:last-child {
   margin-bottom: 0;
 }
-.ft-bubble .ft-md p {
+.ft-bubble .ft-md p,
+.ft-assistant-response .ft-md p {
   margin: 0 0 0.55em 0;
   white-space: pre-wrap;
 }
-.ft-bubble .ft-md p:last-child {
+.ft-bubble .ft-md p:last-child,
+.ft-assistant-response .ft-md p:last-child {
   margin-bottom: 0;
 }
 .ft-bubble .ft-md ul,
-.ft-bubble .ft-md ol {
+.ft-bubble .ft-md ol,
+.ft-assistant-response .ft-md ul,
+.ft-assistant-response .ft-md ol {
   margin: 0 0 0.55em 0;
   padding-left: 1.5em;
   list-style-position: outside;
 }
-.ft-bubble .ft-md ul {
+.ft-bubble .ft-md ul,
+.ft-assistant-response .ft-md ul {
   list-style-type: disc;
 }
-.ft-bubble .ft-md ol {
+.ft-bubble .ft-md ol,
+.ft-assistant-response .ft-md ol {
   list-style-type: decimal;
 }
-.ft-bubble .ft-md li {
+.ft-bubble .ft-md li,
+.ft-assistant-response .ft-md li {
   margin-bottom: 0.2em;
   display: list-item;
 }
-.ft-bubble .ft-md li > p {
+.ft-bubble .ft-md li > p,
+.ft-assistant-response .ft-md li > p {
   margin: 0;
 }
-.ft-bubble .ft-md h1 {
+.ft-bubble .ft-md h1,
+.ft-assistant-response .ft-md h1 {
   margin: 0.55em 0 0.35em 0;
   font-size: 1.2em;
   font-weight: 700;
   line-height: 1.35;
 }
-.ft-bubble .ft-md h2 {
+.ft-bubble .ft-md h2,
+.ft-assistant-response .ft-md h2 {
   margin: 0.55em 0 0.35em 0;
   font-size: 1.1em;
   font-weight: 700;
   line-height: 1.35;
 }
 .ft-bubble .ft-md h3,
-.ft-bubble .ft-md h4 {
+.ft-bubble .ft-md h4,
+.ft-assistant-response .ft-md h3,
+.ft-assistant-response .ft-md h4 {
   margin: 0.55em 0 0.35em 0;
   font-size: 1.05em;
   font-weight: 600;
   line-height: 1.35;
 }
-.ft-bubble .ft-md strong {
+.ft-bubble .ft-md strong,
+.ft-assistant-response .ft-md strong {
   font-weight: 700;
 }
-.ft-bubble .ft-md em {
+.ft-bubble .ft-md em,
+.ft-assistant-response .ft-md em {
   font-style: italic;
 }
-.ft-bubble .ft-md hr {
+.ft-bubble .ft-md hr,
+.ft-assistant-response .ft-md hr {
   border: none;
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   margin: 0.6em 0;
 }
-.ft-bubble .ft-md pre {
+.ft-bubble .ft-md pre,
+.ft-assistant-response .ft-md pre {
   margin: 0.35em 0 0.55em 0;
   padding: 8px 10px;
   border-radius: var(--ft-radius-sm);
@@ -639,11 +666,13 @@ body,
   font-size: 0.85em;
   white-space: pre;
 }
-.ft-bubble .ft-md code {
+.ft-bubble .ft-md code,
+.ft-assistant-response .ft-md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.88em;
 }
-.ft-bubble .ft-md :not(pre) > code {
+.ft-bubble .ft-md :not(pre) > code,
+.ft-assistant-response .ft-md :not(pre) > code {
   padding: 1px 4px;
   border-radius: 4px;
   background: rgba(0, 0, 0, 0.15);
@@ -652,17 +681,20 @@ body,
 .ft-bubble-user .ft-md pre {
   background: rgba(0, 0, 0, 0.18);
 }
-.ft-bubble .ft-md a {
+.ft-bubble .ft-md a,
+.ft-assistant-response .ft-md a {
   color: inherit;
   text-decoration: underline;
 }
-.ft-bubble .ft-md blockquote {
+.ft-bubble .ft-md blockquote,
+.ft-assistant-response .ft-md blockquote {
   margin: 0.35em 0 0.55em 0;
   padding: 2px 0 2px 10px;
   border-left: 3px solid rgba(255, 255, 255, 0.2);
   color: var(--ft-text-secondary);
 }
-.ft-bubble .ft-md table {
+.ft-bubble .ft-md table,
+.ft-assistant-response .ft-md table {
   border-collapse: collapse;
   width: 100%;
   margin: 0.4em 0 0.6em 0;
@@ -672,13 +704,16 @@ body,
   max-width: 100%;
 }
 .ft-bubble .ft-md th,
-.ft-bubble .ft-md td {
+.ft-bubble .ft-md td,
+.ft-assistant-response .ft-md th,
+.ft-assistant-response .ft-md td {
   border: 1px solid rgba(255, 255, 255, 0.12);
   padding: 4px 8px;
   text-align: left;
   vertical-align: top;
 }
-.ft-bubble .ft-md th {
+.ft-bubble .ft-md th,
+.ft-assistant-response .ft-md th {
   font-weight: 600;
   background: rgba(255, 255, 255, 0.06);
 }
@@ -690,14 +725,72 @@ body,
   background: rgba(0, 0, 0, 0.1);
 }
 [data-theme="light"] .ft-bubble .ft-md th,
-[data-theme="light"] .ft-bubble .ft-md td {
+[data-theme="light"] .ft-bubble .ft-md td,
+[data-theme="light"] .ft-assistant-response .ft-md th,
+[data-theme="light"] .ft-assistant-response .ft-md td {
   border-color: rgba(0, 0, 0, 0.1);
 }
-[data-theme="light"] .ft-bubble .ft-md th {
+[data-theme="light"] .ft-bubble .ft-md th,
+[data-theme="light"] .ft-assistant-response .ft-md th {
   background: rgba(0, 0, 0, 0.04);
 }
-.ft-bubble .ft-md del {
+.ft-bubble .ft-md del,
+.ft-assistant-response .ft-md del {
   opacity: 0.75;
+}
+
+/* ── Step 3 — Assistant thinking block ── */
+/* Thinking: plain gray text, no card/bubble chrome (same as .ft-assistant-response). */
+.ft-assistant-thinking {
+  width: 100%;
+  background: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+  margin: 0 0 6px;
+}
+.ft-assistant-thinking-collapsed {
+  /* collapsed: only header visible */
+}
+.ft-assistant-thinking-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  max-width: 100%;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  line-height: 1.3;
+  text-align: left;
+  font-family: inherit;
+  transition: color var(--ft-ease);
+}
+.ft-assistant-thinking-toggle:hover {
+  color: var(--ft-text);
+}
+.ft-assistant-thinking-chevron {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+.ft-assistant-thinking-body {
+  margin-top: 4px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  background: none;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 /* ── Step 5 — Bubble wrap + name label ── */
@@ -715,6 +808,32 @@ body,
 .ft-bubble-wrap-assistant {
   align-self: flex-start;
   align-items: flex-start;
+}
+/* fatiao avatar left of assistant content (project logo). */
+.ft-assistant-row {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.ft-assistant-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  margin-top: 2px;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.ft-assistant-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
 }
 .ft-bubble-wrap .ft-bubble {
   margin-bottom: 0;

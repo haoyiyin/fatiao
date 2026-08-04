@@ -1,8 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import type { Message } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
+import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
+import logo from '../assets/logo.png'
 
 function formatDuration(ms: number): string {
   const s = ms / 1000
@@ -51,24 +53,89 @@ class MdSafe extends Component<{ text: string }, { failed: boolean }> {
 
 export default function MessageBubble({ message }: { message: Message }): JSX.Element {
   const { settings } = useSettings()
+  const { store, dispatch } = useSession()
   const { locale } = settings
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
+
+  const thinking = message.thinking?.trim()
+  const thinkingCollapsed = message.thinkingCollapsed !== false
+  const hasContent = typeof message.content === 'string' && message.content.length > 0
+
+  const toggleThinking = (): void => {
+    if (!store.activeSessionId) return
+    dispatch({
+      type: 'message/update',
+      sessionId: store.activeSessionId,
+      messageId: message.id,
+      thinkingCollapsed: !thinkingCollapsed
+    })
+  }
 
   if (isUser || isAssistant) {
     const name = isUser
       ? t(locale, 'chat.name.user')
       : t(locale, 'chat.name.assistant')
     const body = typeof message.content === 'string' ? message.content : String(message.content ?? '')
-    return (
-      <div className={`ft-bubble-wrap${isUser ? ' ft-bubble-wrap-user' : ' ft-bubble-wrap-assistant'}`}>
-        <div className="ft-bubble-name">{name}</div>
+    const bodyBlock = hasContent ? (
+      isUser ? (
         <div className={roleClass(message.role)}>
           <MdSafe text={body} />
         </div>
-        {isAssistant && message.durationMs != null && (
-          <div className="ft-bubble-meta">{formatDuration(message.durationMs)}</div>
-        )}
+      ) : (
+        <div className="ft-assistant-response">
+          <MdSafe text={body} />
+        </div>
+      )
+    ) : null
+    const thinkingBlock =
+      isAssistant && thinking ? (
+        <div className={`ft-assistant-thinking${thinkingCollapsed ? ' ft-assistant-thinking-collapsed' : ''}`}>
+          <button
+            className="ft-assistant-thinking-toggle"
+            onClick={toggleThinking}
+            aria-expanded={!thinkingCollapsed}
+            aria-label={thinkingCollapsed ? t(locale, 'chat.thinking.expand') : t(locale, 'chat.thinking.collapse')}
+            title={thinkingCollapsed ? t(locale, 'chat.thinking.expand') : t(locale, 'chat.thinking.collapse')}
+          >
+            <span className="ft-assistant-thinking-chevron">{thinkingCollapsed ? '▸' : '▾'}</span>
+            <span>{t(locale, 'chat.thinking.label')}</span>
+          </button>
+          {!thinkingCollapsed && <div className="ft-assistant-thinking-body">{thinking}</div>}
+        </div>
+      ) : null
+    const metaBlock =
+      isAssistant && message.durationMs != null ? (
+        <div className="ft-bubble-meta">{formatDuration(message.durationMs)}</div>
+      ) : null
+
+    if (isAssistant) {
+      return (
+        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
+          <div className="ft-assistant-row">
+            <img
+              src={logo}
+              alt=""
+              className="ft-assistant-avatar"
+              width={28}
+              height={28}
+              draggable={false}
+            />
+            <div className="ft-assistant-col">
+              <div className="ft-bubble-name">{name}</div>
+              {thinkingBlock}
+              {bodyBlock}
+              {metaBlock}
+            </div>
+          </div>
+        </div>
+      )
+    }
+
+    return (
+      <div className="ft-bubble-wrap ft-bubble-wrap-user">
+        <div className="ft-bubble-name">{name}</div>
+        {bodyBlock}
       </div>
     )
   }

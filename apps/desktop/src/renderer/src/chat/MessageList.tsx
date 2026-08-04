@@ -83,7 +83,7 @@ export default function MessageList(): JSX.Element {
           aria-label={t(locale, 'chat.pending')}
         >
           <div className="ft-bubble-name">{t(locale, 'chat.name.assistant')}</div>
-          <div className="ft-bubble ft-bubble-assistant ft-bubble-pending">
+          <div className="ft-bubble-pending">
             <span className="ft-run-spinner" aria-hidden />
           </div>
         </div>

@@ -19,6 +19,7 @@ export interface AgentResult {
 
 export type AgentEventKind =
   | 'assistant_text'
+  | 'assistant_thinking'
   | 'tool_start'
   | 'tool_end'
   | 'done'

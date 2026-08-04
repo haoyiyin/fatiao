@@ -240,6 +240,9 @@ export async function runPiGoal(
         assistantTextChars += ame.delta.length
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
+      if (ame.type === 'thinking_delta') {
+        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta })
+      }
       return
     }
     if (event.type === 'tool_execution_start') {
