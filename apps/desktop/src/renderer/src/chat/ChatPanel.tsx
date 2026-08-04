@@ -1,4 +1,4 @@
-import { Tag, Button } from 'antd'
+import { Button } from 'antd'
 import { PartitionOutlined } from '@ant-design/icons'
 import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
@@ -32,9 +32,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
   return (
     <div className="ft-chat">
       <div className="ft-chat-header">
-        <div>
-          {running && <Tag color="processing">{t(locale, 'chat.running')}</Tag>}
-        </div>
+        <div />
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {showResults && onShowResults && (
             <Button

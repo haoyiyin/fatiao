@@ -100,6 +100,7 @@ export type MessageKey =
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.toolCall'
+  | 'chat.agentStatus.thinking'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
@@ -303,6 +304,7 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请检查设置中的模型与密钥后重试。',
   'chat.toolCall': '调用工具: {name}',
+  'chat.agentStatus.thinking': '思考中…',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
@@ -505,6 +507,7 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Check model and credentials in Settings, then retry.',
   'chat.toolCall': 'Tool: {name}',
+  'chat.agentStatus.thinking': 'Thinking…',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',

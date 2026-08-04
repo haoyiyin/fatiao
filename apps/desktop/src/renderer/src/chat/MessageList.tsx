@@ -9,19 +9,18 @@ export default function MessageList(): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
-  // Ephemeral pending indicator: show spinner when agent is running
-  // and no assistant reply has appeared after the last user message.
   const visible = active
     ? active.messages.filter(
         (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system',
       )
     : []
+
+  // Ephemeral pending: agent running and no assistant reply after last user message.
   const showPending = ((): boolean => {
     if (!active?.running) return false
     if (visible.length === 0) return true
-    // find last user message index
     let lastUserIdx = -1
     for (let i = visible.length - 1; i >= 0; i--) {
       if (visible[i].role === 'user') {
@@ -30,21 +29,40 @@ export default function MessageList(): JSX.Element {
       }
     }
     if (lastUserIdx === -1) {
-      // no user message yet — show if no assistant anywhere
       return !visible.some((m) => m.role === 'assistant')
     }
     return !visible.slice(lastUserIdx + 1).some((m) => m.role === 'assistant')
   })()
 
+  const lastContentLen = visible[visible.length - 1]?.content?.length ?? 0
+
+  // Pin bottom after send / status height change / stream. Use container scrollTop
+  // (not scrollIntoView) so layout shrink from composer status does not clip half a bubble.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [active?.messages.length, active?.running])
+    const el = listRef.current
+    if (!el) return
+    let cancelled = false
+    const pin = () => {
+      if (cancelled || !listRef.current) return
+      listRef.current.scrollTop = listRef.current.scrollHeight
+    }
+    pin()
+    const id = window.requestAnimationFrame(() => {
+      pin()
+      window.requestAnimationFrame(pin)
+    })
+    const t = window.setTimeout(pin, 80)
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(id)
+      window.clearTimeout(t)
+    }
+  }, [active?.messages.length, active?.running, showPending, lastContentLen])
 
   // No active session → hero.  No messages + not running → hero.
-  // But if running with no messages yet → show pending spinner (below).
   if (!active || (active.messages.length === 0 && !active.running)) {
     return (
-      <div className="ft-chat-messages">
+      <div className="ft-chat-messages" ref={listRef}>
         <div className="ft-hero">
           <h2 className="ft-hero-title">{t(locale, 'hero.emptyTask.title')}</h2>
           <p className="ft-hero-sub">{t(locale, 'hero.emptyTask.sub')}</p>
@@ -53,11 +71,8 @@ export default function MessageList(): JSX.Element {
     )
   }
 
-  // Hide internal tool-call / tool-result; chat shows user + AI + system only.
-  // Desktop tools run via workflow runner → workflow log; chat shows no tool bubbles.
-
   return (
-    <div className="ft-chat-messages">
+    <div className="ft-chat-messages" ref={listRef}>
       {visible.map((m) => (
         <MessageBubble key={m.id} message={m} />
       ))}
@@ -73,7 +88,6 @@ export default function MessageList(): JSX.Element {
           </div>
         </div>
       )}
-      <div ref={bottomRef} />
     </div>
   )
 }

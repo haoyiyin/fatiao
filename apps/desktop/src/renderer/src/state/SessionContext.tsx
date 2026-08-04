@@ -66,7 +66,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
                 ...s,
                 updatedAt: now,
                 messages: s.messages.map((m) =>
-                  m.id === action.messageId ? { ...m, content: action.content } : m
+                  m.id === action.messageId
+                    ? { ...m, content: action.content, ...(action.durationMs !== undefined ? { durationMs: action.durationMs } : {}) }
+                    : m
                 )
               }
             : s
@@ -98,10 +100,19 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === sid ? { ...s, running: action.running } : s
+          s.id === sid
+            ? { ...s, running: action.running, ...(action.running ? {} : { agentStatus: null }) }
+            : s
         )
       }
     }
+    case 'agent/setStatus':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, agentStatus: action.status } : s
+        )
+      }
     case 'session/clearActive':
       return { ...state, activeSessionId: null }
     case 'session/rename':

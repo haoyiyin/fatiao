@@ -33,7 +33,7 @@ const uuid = (): string => {
   return `${Date.now()}-${Math.random()}`
 }
 
-type StreamMap = Map<string, { messageId: string; text: string }>
+type StreamMap = Map<string, { messageId: string; text: string; firstTextTs: number }>
 
 function applyAgentEvent(
   event: AgentEvent,
@@ -48,9 +48,10 @@ function applyAgentEvent(
   if (event.kind === 'assistant_text' && event.text) {
     const key = `${sid}:${event.runId}`
     const prev = streamMsg.get(key)
+    const nowTs = event.ts || Date.now()
     if (!prev) {
       const messageId = uuid()
-      streamMsg.set(key, { messageId, text: event.text })
+      streamMsg.set(key, { messageId, text: event.text, firstTextTs: nowTs })
       dispatch({
         type: 'message/append',
         sessionId: sid,
@@ -58,12 +59,12 @@ function applyAgentEvent(
           id: messageId,
           role: 'assistant',
           content: event.text,
-          createdAt: event.ts || Date.now()
+          createdAt: nowTs
         }
       })
     } else {
       const next = prev.text + event.text
-      streamMsg.set(key, { messageId: prev.messageId, text: next })
+      streamMsg.set(key, { messageId: prev.messageId, text: next, firstTextTs: prev.firstTextTs })
       dispatch({
         type: 'message/update',
         sessionId: sid,
@@ -71,11 +72,13 @@ function applyAgentEvent(
         content: next
       })
     }
+    // Status stays thinking while streaming text; do not mirror body into composer chrome.
     return
   }
 
   // tool_start: no chat bubble (internal). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
+    dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'tool', name: event.call.name } })
     return
   }
 
@@ -143,11 +146,24 @@ function applyAgentEvent(
         ...(looksLikePath && typeof event.result === 'string' ? { path: event.result } : {})
       }
     })
+    dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
     return
   }
 
   if (event.kind === 'done') {
-    streamMsg.delete(`${sid}:${event.runId}`)
+    const key = `${sid}:${event.runId}`
+    const entry = streamMsg.get(key)
+    if (entry) {
+      const nowTs = event.ts || Date.now()
+      dispatch({
+        type: 'message/update',
+        sessionId: sid,
+        messageId: entry.messageId,
+        content: entry.text,
+        durationMs: Math.max(0, nowTs - entry.firstTextTs)
+      })
+    }
+    streamMsg.delete(key)
     // no status bubble — agent text/tools already in chat
     dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
     return
@@ -250,6 +266,9 @@ export function useAgentBridge() {
         event.kind === 'tool_end' ||
         event.kind === 'assistant_text'
       ) {
+        if (live && live !== event.runId) {
+          return // superseded run progress
+        }
         liveRunRef.current.set(event.sessionId, event.runId)
       } else if (
         (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') &&
@@ -262,13 +281,21 @@ export function useAgentBridge() {
       // Still force running:false + clean liveRun — never leave composer locked.
       if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
         if (terminalSyncRef.current.has(event.sessionId)) {
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: event.sessionId })
+          // finalize stream/duration; skip duplicate system bubble
+          const mapped =
+            event.kind === 'error' && cancelIntentRef.current.has(event.sessionId)
+              ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
+              : event
+          applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true })
           if (liveRunRef.current.get(event.sessionId) === event.runId) {
             liveRunRef.current.delete(event.sessionId)
           }
-          // one-shot: allow future runs' terminal events after this drop
           terminalSyncRef.current.delete(event.sessionId)
           cancelIntentRef.current.delete(event.sessionId)
+          terminalLiveRef.current.add(event.sessionId)
+          setAskUserPrompt((cur) =>
+            cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
+          )
           return
         }
       }
@@ -319,6 +346,7 @@ export function useAgentBridge() {
           const ci = cancelIntentRef.current.get(sid)
           if (ci === undefined || Date.now() - ci >= 2000) {
             dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+            dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
           }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
@@ -418,6 +446,7 @@ export function useAgentBridge() {
       const runGen = (runGenRef.current.get(sid) ?? 0) + 1
       runGenRef.current.set(sid, runGen)
       dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+      dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
       // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
       // Without this:
       // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped

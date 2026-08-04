@@ -47,7 +47,11 @@ function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {
 function stripRunning(store: SessionsStore): SessionsStore {
   return {
     ...store,
-    sessions: store.sessions.map((s) => (s.running ? { ...s, running: false } : s))
+    sessions: store.sessions.map((s) =>
+      s.running || 'agentStatus' in s
+        ? { ...s, running: false, agentStatus: undefined }
+        : s
+    )
   }
 }
 

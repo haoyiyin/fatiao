@@ -92,8 +92,13 @@ body,
   border-right: var(--ft-border) !important;
 }
 .ft-main {
-  background: var(--ft-bg-canvas);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   min-height: 0;
+  height: 100%;
+  background: var(--ft-bg-canvas);
+  overflow: hidden;
 }
 .ft-splitter {
   height: 100%;
@@ -430,7 +435,10 @@ body,
 .ft-chat {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--ft-bg-canvas);
 }
 .ft-chat-header {
@@ -445,8 +453,9 @@ body,
 }
 .ft-chat-messages {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 20px 20px 12px;
+  padding: 20px 20px 16px;
   display: flex;
   flex-direction: column;
 }
@@ -710,7 +719,8 @@ body,
 .ft-bubble-wrap .ft-bubble {
   margin-bottom: 0;
 }
-.ft-bubble-name {
+.ft-bubble-name,
+.ft-bubble-meta {
   font-size: 12px;
   line-height: 1.2;
   color: var(--ft-text-secondary, rgba(255, 255, 255, 0.45));
@@ -720,7 +730,7 @@ body,
   color: rgba(0, 0, 0, 0.45);
 }
 
-/* ── Pending spinner ── */
+/* ── Pending spinner (agent output row while waiting first token) ── */
 .ft-bubble-pending {
   min-height: 40px;
   display: flex;
@@ -761,9 +771,33 @@ body,
 
 /* ── Step 5 — Floating Composer ── */
 .ft-composer {
-  padding: 12px 16px 16px;
+  padding: 8px 16px 16px;
   background: transparent;
   flex-shrink: 0;
+  /* Implicit band between messages and input: status lives only here */
+  border-top: 1px solid transparent;
+}
+.ft-composer-status {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  text-align: left;
+  opacity: 0;
+  transition: opacity 250ms ease;
+  min-height: 0;
+  line-height: 1.3;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ft-composer-status--active {
+  /* Reserve one status line so message list height shrinks instead of covering bubbles */
+  min-height: 1.3em;
+  padding: 0 2px 8px;
+}
+.ft-composer-status--visible {
+  opacity: 1;
 }
 .ft-composer-card {
   display: flex;

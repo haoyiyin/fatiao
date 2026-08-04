@@ -1,3 +1,8 @@
+export type AgentStatus =
+  | { kind: 'thinking' }
+  | { kind: 'tool'; name: string }
+  | null
+
 export type ModelOverride = { providerId: string; modelId: string }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
@@ -11,6 +16,7 @@ export interface Message {
   toolArgs?: unknown
   toolOk?: boolean
   toolValue?: unknown
+  durationMs?: number
 }
 
 export interface Artifact {
@@ -32,6 +38,7 @@ export interface Session {
   updatedAt: number
   pinned?: boolean
   running?: boolean
+  agentStatus?: AgentStatus
   workflowId?: string | null
   sessionDir?: string | null
   createdDate?: string | null
@@ -58,10 +65,11 @@ export type SessionAction =
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message }
-  | { type: 'message/update'; sessionId: string; messageId: string; content: string }
+  | { type: 'message/update'; sessionId: string; messageId: string; content: string; durationMs?: number }
   | { type: 'artifact/append'; artifact: Artifact }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
+  | { type: 'agent/setStatus'; sessionId: string; status: AgentStatus }
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }

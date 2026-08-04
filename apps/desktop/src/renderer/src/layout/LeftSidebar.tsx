@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Button, Typography } from 'antd'
 import {
-  LoadingOutlined,
   PlusOutlined,
   MessageOutlined,
   DeleteOutlined,
@@ -167,11 +166,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                     onMainViewChange('chat')
                   }}
                 >
-                  {isRunning ? (
-                    <LoadingOutlined spin className="ft-session-icon" title={t(locale, 'chat.running')} aria-label={t(locale, 'chat.running')} />
-                  ) : (
-                    <MessageOutlined className="ft-session-icon" />
-                  )}
+                  <MessageOutlined className="ft-session-icon" />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <Text ellipsis className="ft-session-title">
                       {s.title}
