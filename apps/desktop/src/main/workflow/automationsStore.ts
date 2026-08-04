@@ -111,6 +111,11 @@ export function upsertAutomation(partial: Partial<Automation> & { id?: string })
     const idx = store.items.findIndex((a) => a.id === partial.id)
     if (idx >= 0) {
       store.items[idx] = { ...store.items[idx], ...partial, updatedAt: now }
+      // Upsert enable seed: if enabled with null lastRunAt, seed now
+      // so interval waits full intervalMs before first fire (not instant)
+      if (store.items[idx].enabled && store.items[idx].lastRunAt == null) {
+        store.items[idx].lastRunAt = now
+      }
       saveStore(store)
       return store.items[idx]
     }
@@ -128,7 +133,7 @@ export function upsertAutomation(partial: Partial<Automation> & { id?: string })
     schedule: partial.schedule ?? { kind: 'interval', intervalMs: 300_000 },
     maxRuns: partial.maxRuns ?? null,
     runCount: partial.runCount ?? 0,
-    lastRunAt: partial.lastRunAt ?? null,
+    lastRunAt: partial.lastRunAt ?? (partial.enabled ? now : null),
     lastStatus: partial.lastStatus ?? null,
     notes: partial.notes,
     createdAt: partial.createdAt ?? now,
@@ -163,7 +168,13 @@ export function setAutomationEnabled(id: string, enabled: boolean): Automation |
   const store = loadStore()
   const idx = store.items.findIndex((a) => a.id === id)
   if (idx < 0) return null
-  store.items[idx] = { ...store.items[idx], enabled, updatedAt: Date.now() }
+  const now = Date.now()
+  const item = { ...store.items[idx], enabled, updatedAt: now }
+  // SCH-INTERVAL: seed lastRunAt on enable so first fire waits intervalMs, not instant
+  if (enabled && item.lastRunAt == null) {
+    item.lastRunAt = now
+  }
+  store.items[idx] = item
   saveStore(store)
   return store.items[idx]
 }

@@ -22,6 +22,7 @@ import { listTools, invokeTool as invokeToolFn } from '../tools/registry'
 import { workflowRunRegistry } from './runner'
 import { startWorkflowRun } from './runService'
 import { setWorkflowNotifyWindow, broadcastWorkflowChanged } from './notify'
+import { refreshSnapshotsForWorkflow } from './automationsStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -136,6 +137,8 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
         }
 
         saveWorkflow(doc)
+        // Keep automation snapshots in sync so schedulers run the current graph.
+        refreshSnapshotsForWorkflow(doc.id)
         broadcastWorkflowChanged({ workflowId: doc.id, sessionId: doc.sessionId })
         return success(doc)
       }
@@ -197,6 +200,8 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
         doc = applyOps(doc.id, [{ op: 'setSessionId', sessionId }])
       }
 
+      // Keep automation snapshots in sync after graph edits.
+      refreshSnapshotsForWorkflow(doc.id)
       broadcastWorkflowChanged({ workflowId: doc.id, sessionId: doc.sessionId })
       return success(doc)
     } catch (err) {

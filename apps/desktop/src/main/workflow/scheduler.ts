@@ -56,7 +56,7 @@ function isDue(auto: Automation, now: number): boolean {
 
   if (sched.kind === 'interval') {
     const ms = Math.max(sched.intervalMs, MIN_INTERVAL_MS)
-    if (auto.lastRunAt == null) return true
+    if (auto.lastRunAt == null) return false
     return now - auto.lastRunAt >= ms
   }
 
@@ -67,10 +67,10 @@ function isDue(auto: Automation, now: number): boolean {
     const targetMin = h * 60 + m
     const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes()
 
-    // Not the right minute yet
-    if (nowMin !== targetMin) return false
+    // Not yet past the target minute
+    if (nowMin < targetMin) return false
 
-    // Already ran today?
+    // Already ran today (any terminal attempt blocks further daily fires)
     if (auto.lastRunAt != null) {
       const lastDate = new Date(auto.lastRunAt)
       if (
@@ -88,12 +88,6 @@ function isDue(auto: Automation, now: number): boolean {
 }
 
 async function fireAutomation(auto: Automation): Promise<void> {
-  // Mark as "ran" immediately
-  auto.runCount++
-  auto.lastRunAt = Date.now()
-  auto.lastStatus = null
-  saveAutomation(auto)
-
   // Resolve workflow — snapshot first (canonical path only; ignore free-form path string), then legacy store
   try {
     let doc = null
@@ -111,6 +105,7 @@ async function fireAutomation(auto: Automation): Promise<void> {
     }
     if (!doc) {
       auto.lastStatus = 'fail'
+      auto.lastRunAt = Date.now()
       saveAutomation(auto)
       return
     }
@@ -118,15 +113,21 @@ async function fireAutomation(auto: Automation): Promise<void> {
     const structErr = _validateWorkflow(doc)
     if (structErr) {
       auto.lastStatus = 'fail'
+      auto.lastRunAt = Date.now()
       saveAutomation(auto)
       return
     }
 
-    const runKey = `auto:${auto.id}`
+    // MUST match registry key contract (sessionId ?? workflowId), otherwise
+    // finishRun/pushEvent/getStatus key-mismatch → run status stays 'running'
+    // forever → global single-run lock wedged → no automation (or manual run)
+    // fires again until app restart. Regression: `auto:${auto.id}`.
+    const runKey = doc.sessionId ?? doc.id
 
     if (workflowRunRegistry.isRunning()) {
       // Should not happen due to guard in tick, but defense
       auto.lastStatus = 'fail'
+      auto.lastRunAt = Date.now()
       saveAutomation(auto)
       return
     }
@@ -136,6 +137,7 @@ async function fireAutomation(auto: Automation): Promise<void> {
     const handle = workflowRunRegistry.beginRun(runKey, doc.id, doc.sessionId)
     if (!handle) {
       auto.lastStatus = 'fail'
+      auto.lastRunAt = Date.now()
       saveAutomation(auto)
       return
     }
@@ -151,8 +153,10 @@ async function fireAutomation(auto: Automation): Promise<void> {
       await runWorkflow({ doc, runKey, handle, emit, invokeTool, mode })
     }
 
+    auto.lastRunAt = Date.now()
     const status = workflowRunRegistry.getStatus(runKey)
     if (status === 'done') {
+      auto.runCount++
       auto.lastStatus = 'ok'
     } else if (status === 'cancelled') {
       auto.lastStatus = 'cancelled'
@@ -161,6 +165,7 @@ async function fireAutomation(auto: Automation): Promise<void> {
     }
   } catch {
     auto.lastStatus = 'fail'
+    auto.lastRunAt = Date.now()
   }
 
   saveAutomation(auto)

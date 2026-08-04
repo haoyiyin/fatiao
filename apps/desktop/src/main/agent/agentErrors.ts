@@ -49,7 +49,9 @@ export function classifyAgentError(raw: string | undefined | null): {
     return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }
   }
   if (
-    /ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|fetch failed|network|socket|DNS|连接/i.test(msg)
+    /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|getaddr|Connection error|connection (failed|refused|reset|timed|closed)|timed out|DNS|无法连接/i.test(
+      msg,
+    )
   ) {
     return { code: 'E_MODEL_NETWORK', message: FRIENDLY_ZH.E_MODEL_NETWORK }
   }

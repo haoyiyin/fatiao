@@ -30,6 +30,7 @@ export default defineConfig({
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
           workflowWorker: resolve('src/main/workflow/workflowWorker.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
+          fullE2e: resolve('src/main/fullE2e.ts'),
         },
         output: {
           entryFileNames: '[name].js',

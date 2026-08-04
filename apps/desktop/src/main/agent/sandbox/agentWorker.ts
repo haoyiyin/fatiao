@@ -2,12 +2,11 @@ import * as readline from 'readline'
 import {
   createAgentSession,
   DefaultResourceLoader,
-  SessionManager,
   SettingsManager,
   ModelRuntime,
 } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
-import type { Model } from '@earendil-works/pi-ai/compat'
+import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
@@ -18,6 +17,7 @@ import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from '../hermesTools'
+import { openPiSessionManager } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -37,14 +37,7 @@ function resolveDataRoot(): string {
   return join(homedir(), '.fatiao')
 }
 
-function resolveModel(modelRuntime: ModelRuntime, provider: string, modelId: string): Model<any> {
-  const m = modelRuntime.getModel(provider, modelId)
-  if (m) return m
-  const all = modelRuntime.getAvailableSnapshot()
-  const fallback = all.find(x => x.id === modelId)
-  if (fallback) return fallback
-  throw new Error(`Model ${provider}/${modelId} not found in pi registry`)
-}
+
 
 // ─── write protocol message ───────────────────────────────────────────────────
 
@@ -98,12 +91,20 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   } else {
     const pid = provider || llm.provider
     if (!modelRuntime.hasConfiguredAuth(pid)) {
-      send({ type: 'fatal', message: `No credentials for ${pid}. Configure in Settings → Model.` })
+      const c = classifyAgentError(`No credentials for ${pid}. Configure in Settings → Model.`)
+      send({ type: 'fatal', message: c.message, fatiaoCode: c.code })
       process.exit(1)
     }
   }
 
-  const model = resolveModel(modelRuntime, provider || llm.provider, modelId || llm.model)
+  let model: any
+  try {
+    model = resolveModel(modelRuntime, provider || llm.provider, modelId || llm.model)
+  } catch (err) {
+    const c = classifyAgentError(err instanceof Error ? err.message : String(err))
+    send({ type: 'fatal', message: c.message, fatiaoCode: c.code })
+    process.exit(1)
+  }
 
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false },
@@ -147,7 +148,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     model,
     modelRuntime,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(sessionCwd),
+    sessionManager: openPiSessionManager(sessionCwd, start.piSessionDir),
     settingsManager,
   })
 
@@ -278,9 +279,10 @@ function main(): void {
       }
       started = true
       runGoal(msg).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err)
-        log('FATAL:', message)
-        send({ type: 'fatal', message })
+        const raw = err instanceof Error ? err.message : String(err)
+        log('FATAL:', raw)
+        const c = classifyAgentError(raw)
+        send({ type: 'fatal', message: c.message, fatiaoCode: c.code })
         process.exit(1)
       })
       return

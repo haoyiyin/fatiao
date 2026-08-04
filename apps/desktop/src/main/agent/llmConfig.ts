@@ -85,13 +85,24 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
   const apiKeyFromEnv =
     process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
 
+  // Base default provider (ignoring override) for unbound key gates
+  const baseProvider = (settingsProvider || file.provider || 'deepseek').trim()
+
   if (provider.startsWith('custom_')) {
     apiKey = undefined
   } else if (apiKeyFromEnv) {
     const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()
-    apiKey = !envLock || envLock === provider ? apiKeyFromEnv : undefined
+    if (envLock) {
+      apiKey = envLock === provider ? apiKeyFromEnv : undefined
+    } else {
+      // Unbound env key: only attach to the default provider (no override misbind)
+      apiKey = provider === baseProvider ? apiKeyFromEnv : undefined
+    }
   } else if (file.apiKey?.trim()) {
-    apiKey = !file.provider || file.provider === provider ? file.apiKey.trim() : undefined
+    const fileLock = file.provider?.trim()
+    apiKey = fileLock
+      ? (fileLock === provider ? file.apiKey.trim() : undefined)
+      : (provider === baseProvider ? file.apiKey.trim() : undefined)
   }
 
   const apiKeyEnv = process.env['FATIAO_LLM_API_KEY']

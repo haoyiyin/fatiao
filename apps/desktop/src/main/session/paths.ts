@@ -17,7 +17,8 @@ const RESERVED = new Set([
  */
 export function folderNameFromFirstMessage(text: string): string {
   const first5 = [...text.trim()].slice(0, 5)
-  let name = first5.join('').replace(/[\\/:*?"<>|]/g, '').trim()
+  // Strip forbidden filename chars + C0 control chars (\n\t\r… would make mkdir ENOENT)
+  let name = first5.join('').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '').trim()
 
   // Windows: trailing dots stripped by OS, trailing space also invisible
   name = name.replace(/[. ]+$/, '')

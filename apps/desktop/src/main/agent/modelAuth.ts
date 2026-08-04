@@ -353,7 +353,16 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
   const envKey = process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
   if (envKey) {
     const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()
-    if (!envLock || envLock === providerId) return true
+    if (envLock) return envLock === providerId
+    // Unbound env key: only for default provider (settings → llm.json → deepseek)
+    try {
+      const s = getMainSettings()
+      const file = readLegacyFileApiKey(getModelAuthDataRoot())
+      const base = (s.llmProvider || file.provider || 'deepseek').trim()
+      return providerId === base
+    } catch {
+      return providerId === 'deepseek'
+    }
   }
 
   const legacy = readLegacyFileApiKey(root)

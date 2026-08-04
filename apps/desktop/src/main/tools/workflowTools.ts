@@ -233,8 +233,24 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
         doc = getWorkflowBySession(sessionId)
       }
 
+      // Only seed start/end graph for structural graph edits (same rule as IPC).
+      // Metadata-only ops (setRunMode/setTitle/setSessionId/setViewport) on a
+      // missing doc must fail, not create ghost start+end nodes.
+      const opsPreview = Array.isArray(ops) ? ops : []
+      const needsGraphSeed = opsPreview.some((raw) => {
+        const op = raw && typeof raw === 'object' && 'op' in raw ? String((raw as { op?: unknown }).op ?? '') : ''
+        return (
+          op === 'setNode' ||
+          op === 'removeNode' ||
+          op === 'setEdge' ||
+          op === 'removeEdge' ||
+          op === 'setNodePosition' ||
+          op === 'replace'
+        )
+      })
+
       if (!doc) {
-        if (sessionId) {
+        if (sessionId && needsGraphSeed) {
           doc = createEmptyWorkflow({ sessionId })
           saveWorkflow(doc)
         } else {

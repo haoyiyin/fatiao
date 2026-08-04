@@ -1,12 +1,12 @@
 import {
   createAgentSession,
   DefaultResourceLoader,
-  SessionManager,
   SettingsManager,
   ModelRuntime,
 } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
+import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
 import { SYSTEM_PROMPT } from './systemPrompt'
@@ -22,6 +22,7 @@ import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { resolveSessionCwd } from '../session/store'
+import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -32,14 +33,7 @@ function resolveDataRoot(dataRoot?: string): string {
   return join(homedir(), '.fatiao')
 }
 
-function resolveModel(modelRuntime: ModelRuntime, provider: string, modelId: string): Model<any> {
-  const m = modelRuntime.getModel(provider, modelId)
-  if (m) return m
-  const all = modelRuntime.getAvailableSnapshot()
-  const fallback = all.find(x => x.id === modelId)
-  if (fallback) return fallback
-  throw new Error(`Model ${provider}/${modelId} not found in pi registry`)
-}
+
 
 export async function runPiGoal(
   goal: string,
@@ -115,6 +109,7 @@ export async function runPiGoal(
     sessionCwd,
     agentDir,
     dataRoot,
+    piSessionDir: resolvePiSessionDir(sessionCwd),
     provider: llm.provider,
     model: llm.model,
     bridgedToolCount: bridgedToolNames.length,
@@ -175,14 +170,26 @@ export async function runPiGoal(
   })
   await resourceLoader.reload()
 
+  const sessionManager = openPiSessionManager(sessionCwd)
+
   const { session } = await createAgentSession({
     cwd: sessionCwd,
     model,
     modelRuntime,
     resourceLoader,
-    sessionManager: SessionManager.inMemory(sessionCwd),
+    sessionManager,
     settingsManager,
   })
+
+  // Log session file for debugging
+  const sessionFile = sessionManager.getSessionFile()
+  if (sessionFile) {
+    appendDiag(dataRoot, {
+      phase: 'start',
+      sessionId,
+      piSessionFile: sessionFile,
+    })
+  }
 
   // HITL context for ask_user_question (Modal via agent:log / agent:answer)
   beginAskUserRunContext(sessionId, runId, emit)

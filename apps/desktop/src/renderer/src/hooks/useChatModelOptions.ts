@@ -35,14 +35,27 @@ export function useChatModelOptions() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [listRes, customRes] = await Promise.all([
+      const [listRes, customRes, statusRes] = await Promise.all([
         asResult<{ models: Array<{ providerId: string; id: string; name?: string }> }>(
           await window.api.modelAuthListModels()
         ),
         asResult<{
           models: Array<{ id: string; name: string; modelId: string; hasKey: boolean }>
         }>(await window.api.modelAuthListCustomModels()),
+        asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
+          await window.api.modelAuthStatus()
+        ),
       ])
+
+      // Build set of providers with configured auth.
+      // If status call fails, null means "don't filter" (safe fallback).
+      let configuredProviders: Set<string> | null = null
+      if (statusRes.ok && Array.isArray(statusRes.value.credentials)) {
+        configuredProviders = new Set<string>()
+        for (const c of statusRes.value.credentials) {
+          if (c.configured) configuredProviders.add(c.providerId)
+        }
+      }
 
       const seen = new Set<string>()
       const opts: ChatModelOption[] = []
@@ -67,6 +80,8 @@ export function useChatModelOptions() {
       if (listRes.ok && Array.isArray(listRes.value.models)) {
         for (const m of listRes.value.models) {
           if (m.providerId.startsWith('custom_')) continue
+          // Only show models for providers with configured auth (skip filter if status unavailable)
+          if (configuredProviders && !configuredProviders.has(m.providerId)) continue
           const value = `${m.providerId}::${m.id}`
           if (seen.has(value)) continue
           seen.add(value)

@@ -9,12 +9,14 @@ import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
+import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
+import { resolvePiSessionDir } from '../piSessionStore'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -236,6 +238,7 @@ export async function runPiGoalSandboxed(
         started = true
 
         const sessionCwd = resolveSessionCwd(sessionId, dr)
+        const piSessionDir = resolvePiSessionDir(sessionCwd)
 
         const toolNames = listBridgedToolNames()
         const toolParameters: Record<string, unknown> = {}
@@ -259,6 +262,7 @@ export async function runPiGoalSandboxed(
           provider: llm.provider,
           model: llm.model,
           agentMemory: getMainSettings().agentMemory !== false,
+          piSessionDir,
         }
         child.stdin.write(encode(startMsg))
         return
@@ -358,15 +362,17 @@ export async function runPiGoalSandboxed(
       }
 
       if (msg.type === 'fatal') {
+        const c = classifyAgentError(msg.message)
         onEvent({
           sessionId,
           runId,
           kind: 'error',
           ts: Date.now(),
-          message: msg.message,
+          message: c.message,
+          fatiaoCode: msg.fatiaoCode || c.code,
         })
         child.kill()
-        finalize(false, msg.message)
+        finalize(false, c.message)
         return
       }
     })

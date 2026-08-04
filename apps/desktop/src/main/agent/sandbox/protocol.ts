@@ -15,6 +15,7 @@ export type HostToWorker =
       provider: string
       model: string
       agentMemory: boolean
+      piSessionDir: string
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
@@ -22,7 +23,7 @@ export type HostToWorker =
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
   | { type: 'tool_call'; callId: string; name: string; args: unknown }
-  | { type: 'fatal'; message: string }
+  | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {

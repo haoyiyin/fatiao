@@ -81,6 +81,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const { sessionId, goal, steps, modelOverride } = parsed.data
     const goalStr = goal ?? ''
     const mode = await pickMode(steps, modelOverride)
+
+    // Serialize same-session runs: abort previous, await its jsonl writer to settle
+    if (runRegistry.getRun(sessionId)?.status === 'running') {
+      runRegistry.abortRun(sessionId)
+      await runRegistry.waitUntilIdle(sessionId)
+    }
+
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '并发智能体运行数已达上限（最多 3 个）' }

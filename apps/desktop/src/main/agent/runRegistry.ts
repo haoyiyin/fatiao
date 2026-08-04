@@ -11,6 +11,9 @@ export interface RunHandle {
   mode: RunMode
   events: AgentEvent[]
   startedAt: number
+  /** Resolved when the run reaches a terminal status (done/error/cancelled). */
+  done: Promise<void>
+  resolveDone: () => void
 }
 
 const MAX_EVENTS = 500
@@ -37,6 +40,9 @@ class RunRegistry {
     if (prev?.status === 'running') {
       prev.controller.abort()
       prev.status = 'cancelled'
+      // Prefer agentIpc abort+waitUntilIdle before beginRun. If caller skipped that,
+      // settle prev.done so waiters don't hang; old finishRun becomes no-op on runId.
+      this._settleRun(prev)
     }
 
     const othersRunning = this.countRunning()
@@ -45,6 +51,8 @@ class RunRegistry {
       return null
     }
 
+    let resolveDone!: () => void
+    const done = new Promise<void>((r) => { resolveDone = r })
     const handle: RunHandle = {
       sessionId,
       runId: `${sessionId}-${Date.now()}`,
@@ -53,6 +61,8 @@ class RunRegistry {
       mode,
       events: [],
       startedAt: Date.now(),
+      done,
+      resolveDone,
     }
     this.runs.set(sessionId, handle)
     return handle
@@ -80,7 +90,18 @@ class RunRegistry {
     if (!h || h.status !== 'running') return false
     h.controller.abort()
     h.status = 'cancelled'
+    // done settled by old handler's finishRun — agentIpc awaits it before beginRun
     return true
+  }
+
+  /**
+   * Resolve the done promise for a finished/cancelled run.
+   * Called from finishRun. Idempotent — double resolve is a no-op.
+   */
+  private _settleRun(h: RunHandle): void {
+    try { h.resolveDone() } catch {
+      // already settled — ok
+    }
   }
 
   /** No-op if runId superseded by a newer beginRun. */
@@ -88,6 +109,19 @@ class RunRegistry {
     const h = this.runs.get(sessionId)
     if (!h || h.runId !== runId) return
     h.status = status
+    this._settleRun(h)
+  }
+
+  /** Wait for previous run to settle before starting a new one on same session. */
+  async waitUntilIdle(sessionId: string, timeoutMs = 5000): Promise<void> {
+    const h = this.runs.get(sessionId)
+    if (!h) return
+    const done = h.done
+    if (!done) return
+    // ponytail: AbortController would be cleaner but adds api surface.
+    // Timeout prevents deadlock from a stuck run.
+    const timeout = new Promise<void>((r) => setTimeout(r, timeoutMs))
+    await Promise.race([done.catch(() => {}), timeout])
   }
 
   /** Drop events for superseded runs so ring buffer stays clean. */
