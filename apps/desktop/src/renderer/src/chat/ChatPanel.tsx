@@ -3,10 +3,12 @@ import { PartitionOutlined } from '@ant-design/icons'
 import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
+import TodoPanel from './TodoPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { ModelOverride } from '../types/session'
+import type { TodoSnapshot } from './TodoPanel'
 
 interface ChatPanelProps {
   onSend: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
@@ -14,9 +16,10 @@ interface ChatPanelProps {
   running: boolean
   showResults?: boolean
   onShowResults?: () => void
+  todoSnapshot?: TodoSnapshot | null
 }
 
-export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults }: ChatPanelProps): JSX.Element {
+export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -46,6 +49,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
         </div>
       </div>
       <MessageList />
+      <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer onSend={onSend} onStop={onStop} disabled={running} />
     </div>
   )

@@ -105,19 +105,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === sid
-            ? { ...s, running: action.running, ...(action.running ? {} : { agentStatus: null }) }
-            : s
+          s.id === sid ? { ...s, running: action.running } : s
         )
       }
     }
-    case 'agent/setStatus':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, agentStatus: action.status } : s
-        )
-      }
     case 'session/clearActive':
       return { ...state, activeSessionId: null }
     case 'session/rename':

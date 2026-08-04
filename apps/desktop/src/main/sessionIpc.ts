@@ -7,6 +7,7 @@ import {
   resolveSessionAbsolutePath,
 } from './session/store'
 import { deleteWorkflowBySession } from './workflow/store'
+import { clearTodoSession } from './agent/todo/todoStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -72,6 +73,7 @@ export function registerSessionIpc(): void {
 
       const { sessionId } = parsed.data
       deleteWorkflowBySession(sessionId)
+      clearTodoSession(sessionId)
       const result = deleteSessionDir(sessionId)
       return success(result)
     } catch (err) {

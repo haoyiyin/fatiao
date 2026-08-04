@@ -17,6 +17,7 @@ import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedW
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { resolvePiSessionDir } from '../piSessionStore'
+import { getTodoState, setTodoState } from '../todo/todoStore'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -250,6 +251,12 @@ export async function runPiGoalSandboxed(
           if (def?.description) toolDescriptions[apiName] = def.description
         }
 
+        const snap = getTodoState(sessionId)
+        const initialTodoState =
+          snap.tasks.length > 0 || snap.nextId > 1
+            ? { tasks: snap.tasks.map((t) => ({ ...t })), nextId: snap.nextId }
+            : undefined
+
         const startMsg: HostToWorker = {
           type: 'start',
           goal,
@@ -263,6 +270,7 @@ export async function runPiGoalSandboxed(
           model: llm.model,
           agentMemory: getMainSettings().agentMemory !== false,
           piSessionDir,
+          ...(initialTodoState ? { initialTodoState } : {}),
         }
         child.stdin.write(encode(startMsg))
         return
@@ -273,6 +281,19 @@ export async function runPiGoalSandboxed(
           ...msg.event,
           sessionId,
           runId,
+        }
+        // Mirror worker todo state so next run can rehydrate
+        if (e.kind === 'todo' && Array.isArray(e.tasks) && typeof e.nextId === 'number') {
+          setTodoState(sessionId, {
+            tasks: e.tasks.map((t) => ({
+              id: t.id,
+              subject: t.subject,
+              status: t.status,
+              ...(t.activeForm ? { activeForm: t.activeForm } : {}),
+              ...(t.blockedBy?.length ? { blockedBy: t.blockedBy } : {}),
+            })),
+            nextId: e.nextId,
+          })
         }
         // Host synthesizes tool_start/tool_end — strip any from worker
         if (e.kind === 'tool_start' || e.kind === 'tool_end') return

@@ -26,6 +26,7 @@ export type AgentEventKind =
   | 'error'
   | 'cancelled'
   | 'ask_user'
+  | 'todo'
 
 export type AgentEvent = {
   sessionId: string
@@ -44,4 +45,13 @@ export type AgentEvent = {
   title?: string
   options?: string[]
   placeholder?: string
+  /** todo snapshot */
+  tasks?: Array<{
+    id: number
+    subject: string
+    status: 'pending' | 'in_progress' | 'completed'
+    activeForm?: string
+    blockedBy?: number[]
+  }>
+  nextId?: number
 }

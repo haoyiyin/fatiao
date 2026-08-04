@@ -30,7 +30,6 @@ export default function ChatComposer({
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
-  const agentStatus = activeSession?.agentStatus ?? null
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
@@ -90,56 +89,8 @@ export default function ChatComposer({
     ? t(locale, 'composer.running')
     : t(locale, 'composer.placeholder')
 
-  // One-line process chrome only: thinking label or tool name (no thought body / args).
-  let statusLabel: string | null = null
-  if (running) {
-    if (agentStatus?.kind === 'tool') {
-      statusLabel = t(locale, 'chat.toolCall', { name: agentStatus.name })
-    } else {
-      statusLabel = t(locale, 'chat.agentStatus.thinking')
-    }
-  }
-
-  // Hold last label for ~250ms after clear so opacity fade-out has content
-  const [displayLabel, setDisplayLabel] = useState<string | null>(null)
-  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => {
-    if (statusLabel) {
-      if (hideTimerRef.current != null) {
-        clearTimeout(hideTimerRef.current)
-        hideTimerRef.current = null
-      }
-      setDisplayLabel(statusLabel)
-      return
-    }
-    // statusLabel is null — keep current text and schedule clear after transition
-    if (displayLabel) {
-      hideTimerRef.current = setTimeout(() => {
-        setDisplayLabel(null)
-        hideTimerRef.current = null
-      }, 250)
-    }
-    return () => {
-      if (hideTimerRef.current != null) {
-        clearTimeout(hideTimerRef.current)
-        hideTimerRef.current = null
-      }
-    }
-  }, [statusLabel]) // eslint-disable-line react-hooks/exhaustive-deps
-
   return (
     <div className="ft-composer">
-      <div
-        className={[
-          'ft-composer-status',
-          displayLabel ? 'ft-composer-status--active' : '',
-          statusLabel ? 'ft-composer-status--visible' : '',
-        ].filter(Boolean).join(' ')}
-        aria-live="polite"
-      >
-        {displayLabel}
-      </div>
       <div className="ft-composer-card">
         <TextArea
           ref={textAreaRef}

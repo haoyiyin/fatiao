@@ -47,11 +47,11 @@ function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {
 function stripRunning(store: SessionsStore): SessionsStore {
   return {
     ...store,
-    sessions: store.sessions.map((s) =>
-      s.running || 'agentStatus' in s
-        ? { ...s, running: false, agentStatus: undefined }
-        : s
-    )
+    sessions: store.sessions.map((s) => {
+      // Drop ephemeral runtime fields; also strip legacy agentStatus if present.
+      const { agentStatus: _drop, ...rest } = s as typeof s & { agentStatus?: unknown }
+      return s.running || 'agentStatus' in s ? { ...rest, running: false } : rest
+    })
   }
 }
 

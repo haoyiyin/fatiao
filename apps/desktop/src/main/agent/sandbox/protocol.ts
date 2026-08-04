@@ -16,6 +16,20 @@ export type HostToWorker =
       model: string
       agentMemory: boolean
       piSessionDir: string
+      /** Mirror of last known TaskState so worker rehydrates after restart. */
+      initialTodoState?: {
+        tasks: Array<{
+          id: number
+          subject: string
+          status: 'pending' | 'in_progress' | 'completed' | 'deleted'
+          description?: string
+          activeForm?: string
+          blockedBy?: number[]
+          owner?: string
+          metadata?: Record<string, unknown>
+        }>
+        nextId: number
+      }
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }

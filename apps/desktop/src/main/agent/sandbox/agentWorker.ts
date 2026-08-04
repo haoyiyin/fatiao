@@ -17,6 +17,14 @@ import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from '../hermesTools'
+import {
+  todoExtension,
+  TODO_TOOL_NAME,
+  beginTodoRunContext,
+  endTodoRunContext,
+  runWithTodoContext,
+} from '../todo/todoTool'
+import { getTodoState, setTodoState, emitTodoSnapshot } from '../todo/todoStore'
 import { openPiSessionManager } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
@@ -116,6 +124,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const factories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
+    todoExtension,
   ]
   let hermesOn = false
   if (agentMemoryWanted) {
@@ -159,12 +168,31 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     'edit',
     'write',
     ...toolNames,
+    TODO_TOOL_NAME,
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
   currentSession = session
 
+  // Rehydrate TaskState from host snapshot so todo tool sees prior run state
+  if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
+    setTodoState(sessionId, {
+      tasks: start.initialTodoState.tasks.map((t) => ({ ...t })),
+      nextId: start.initialTodoState.nextId || 1,
+    })
+  }
+
   const emit = (event: AgentEvent): void => {
     send({ type: 'event', event })
+  }
+
+  beginTodoRunContext(sessionId, runId, emit)
+
+  // Re-emit snapshot so UI panel syncs on worker restart (ring replay may miss)
+  if (
+    start.initialTodoState &&
+    getTodoState(sessionId).tasks.some((t) => t.status !== 'deleted')
+  ) {
+    emitTodoSnapshot(sessionId)
   }
 
   // Subscribe: forward assistant_text; capture stopReason for terminal classification.
@@ -209,7 +237,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   })
 
   try {
-    await session.prompt(goal)
+    await runWithTodoContext(sessionId, () => session.prompt(goal))
 
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
     // Must emit cancelled — never E_MODEL_ERROR.
@@ -242,6 +270,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     bridge?.rejectAll('session ended')
     bridge = null
     currentSession = null
+    endTodoRunContext(sessionId)
   }
 }
 

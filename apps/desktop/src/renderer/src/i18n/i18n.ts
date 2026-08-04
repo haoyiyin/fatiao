@@ -102,8 +102,6 @@ export type MessageKey =
   | 'chat.err.E_MODEL_RATE'
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
-  | 'chat.toolCall'
-  | 'chat.agentStatus.thinking'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
@@ -204,6 +202,10 @@ export type MessageKey =
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
+  | 'todo.heading'
+  | 'todo.collapse'
+  | 'todo.expand'
+  | 'todo.more'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -309,8 +311,6 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': '模型请求过于频繁。请稍后再试。',
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请检查设置中的模型与密钥后重试。',
-  'chat.toolCall': '调用工具: {name}',
-  'chat.agentStatus.thinking': '思考中…',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
@@ -411,6 +411,10 @@ const zh: Record<MessageKey, string> = {
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
+  'todo.heading': '待办',
+  'todo.collapse': '折叠待办',
+  'todo.expand': '展开待办',
+  'todo.more': '另有 {n} 项',
 }
 
 const en: Record<MessageKey, string> = {
@@ -515,8 +519,6 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_RATE': 'Rate limited by the model provider. Try again later.',
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Check model and credentials in Settings, then retry.',
-  'chat.toolCall': 'Tool: {name}',
-  'chat.agentStatus.thinking': 'Thinking…',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
@@ -617,6 +619,10 @@ const en: Record<MessageKey, string> = {
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
+  'todo.heading': 'Todos',
+  'todo.collapse': 'Collapse todos',
+  'todo.expand': 'Expand todos',
+  'todo.more': '+{n} more',
 }
 
 export function t(

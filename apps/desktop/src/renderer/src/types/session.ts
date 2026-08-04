@@ -1,8 +1,3 @@
-export type AgentStatus =
-  | { kind: 'thinking' }
-  | { kind: 'tool'; name: string }
-  | null
-
 export type ModelOverride = { providerId: string; modelId: string }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
@@ -41,7 +36,6 @@ export interface Session {
   updatedAt: number
   pinned?: boolean
   running?: boolean
-  agentStatus?: AgentStatus
   workflowId?: string | null
   sessionDir?: string | null
   createdDate?: string | null
@@ -72,7 +66,6 @@ export type SessionAction =
   | { type: 'artifact/append'; artifact: Artifact }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
-  | { type: 'agent/setStatus'; sessionId: string; status: AgentStatus }
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }

@@ -18,6 +18,13 @@ import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
+import {
+  todoExtension,
+  TODO_TOOL_NAME,
+  beginTodoRunContext,
+  endTodoRunContext,
+  runWithTodoContext,
+} from './todo/todoTool'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -85,7 +92,7 @@ export async function runPiGoal(
 
   // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
-  const factories: any[] = [fatiaoToolsExtension, askUserQuestionExtension]
+  const factories: any[] = [fatiaoToolsExtension, askUserQuestionExtension, todoExtension]
   let hermesOn = false
   if (agentMemoryWanted) {
     ensureHermesConfig(agentDir)
@@ -193,6 +200,7 @@ export async function runPiGoal(
 
   // HITL context for ask_user_question (Modal via agent:log / agent:answer)
   beginAskUserRunContext(sessionId, runId, emit)
+  beginTodoRunContext(sessionId, runId, emit)
 
   // Agent-first: pi coding tools + workflow + ask_user_question
   session.setActiveToolsByName([
@@ -202,6 +210,7 @@ export async function runPiGoal(
     'write',
     ...listBridgedToolNames(),
     ASK_USER_QUESTION_TOOL_NAME,
+    TODO_TOOL_NAME,
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
 
@@ -247,23 +256,26 @@ export async function runPiGoal(
     }
     if (event.type === 'tool_execution_start') {
       toolStartCount++
+      const name = fromApiToolName(event.toolName)
+      if (name === TODO_TOOL_NAME) return
       emit({
         sessionId,
         runId,
         kind: 'tool_start',
         ts: Date.now(),
-        // API name (mouse_moveTo) → product id for UI (mouse.moveTo)
-        call: { name: fromApiToolName(event.toolName), args: event.args },
+        call: { name, args: event.args },
       })
       return
     }
     if (event.type === 'tool_execution_end') {
+      const name = fromApiToolName(event.toolName)
+      if (name === TODO_TOOL_NAME) return
       emit({
         sessionId,
         runId,
         kind: 'tool_end',
         ts: Date.now(),
-        call: { name: fromApiToolName(event.toolName) },
+        call: { name },
         ok: !event.isError,
         result: event.result,
         message: event.isError ? String(event.result) : undefined,
@@ -285,6 +297,7 @@ export async function runPiGoal(
     void session.abort().catch(() => {})
     session.dispose()
     endAskUserRunContext()
+    endTodoRunContext(sessionId)
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
@@ -292,7 +305,7 @@ export async function runPiGoal(
   signal.addEventListener('abort', onAbort, { once: true })
 
   try {
-    await session.prompt(goal)
+    await runWithTodoContext(sessionId, () => session.prompt(goal))
     done = true
     const durationMs = Date.now() - startTs
 
@@ -416,6 +429,7 @@ export async function runPiGoal(
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
     endAskUserRunContext()
+    endTodoRunContext(sessionId)
     session.dispose()
   }
 }

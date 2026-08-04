@@ -6,6 +6,8 @@ import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
 import type { SessionAction } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
+import type { TodoSnapshot } from '../chat/TodoPanel'
+import { gcTodoCollapseMap } from '../chat/TodoPanel'
 
 const ERR_KEYS = new Set([
   'E_NO_CREDENTIALS',
@@ -112,7 +114,6 @@ function applyAgentEvent(
 
   // tool_start: no chat bubble (internal). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
-    dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'tool', name: event.call.name } })
     return
   }
 
@@ -180,7 +181,6 @@ function applyAgentEvent(
         ...(looksLikePath && typeof event.result === 'string' ? { path: event.result } : {})
       }
     })
-    dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
     return
   }
 
@@ -275,6 +275,8 @@ export function useAgentBridge() {
   /** Sessions past setRunning(true) still in onSend path. Blocks reattach idle wipe. Not global sendLock. */
   const kickoffRef = useRef(new Set<string>())
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
+  const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
+  const [todoTick, setTodoTick] = useState(0)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
@@ -294,6 +296,20 @@ export function useAgentBridge() {
     }
   }, [dispatch])
 
+  // GC todo snapshot map when sessions are deleted
+  useEffect(() => {
+    const ids = new Set(store.sessions.map((s) => s.id))
+    let changed = false
+    for (const k of todoBySessionRef.current.keys()) {
+      if (!ids.has(k)) {
+        todoBySessionRef.current.delete(k)
+        changed = true
+      }
+    }
+    gcTodoCollapseMap(ids)
+    if (changed) setTodoTick((t) => t + 1)
+  }, [store.sessions])
+
   // Sole onAgentLog subscriber (AGENTS.md)
   useEffect(() => {
     if (unsubRef.current) return
@@ -302,6 +318,15 @@ export function useAgentBridge() {
       if (!event.sessionId || !event.runId) return
       const runKey = `${event.sessionId}:${event.runId}`
       const live = liveRunRef.current.get(event.sessionId)
+      if (event.kind === 'todo' && Array.isArray(event.tasks)) {
+        todoBySessionRef.current.set(event.sessionId, {
+          tasks: event.tasks,
+          nextId: event.nextId ?? 0,
+          ts: event.ts,
+        })
+        setTodoTick((t) => t + 1)
+        return
+      }
       if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
         liveRunRef.current.set(event.sessionId, event.runId)
         setAskUserPrompt({
@@ -406,7 +431,6 @@ export function useAgentBridge() {
           const ci = cancelIntentRef.current.get(sid)
           if (ci === undefined || Date.now() - ci >= 2000) {
             dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-            dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
           }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
@@ -459,6 +483,20 @@ export function useAgentBridge() {
           isLive ||
           terminalHasContent ||
           events.length === 0
+
+        // Extract last todo snapshot regardless of skip guard
+        let lastTodo: AgentEvent | undefined
+        for (const ev of events) {
+          if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
+        }
+        if (lastTodo) {
+          todoBySessionRef.current.set(sid, {
+            tasks: lastTodo.tasks!,
+            nextId: lastTodo.nextId ?? 0,
+            ts: lastTodo.ts,
+          })
+          setTodoTick((t) => t + 1)
+        }
 
         if (shouldSkip) {
           replayedRunRef.current.add(key)
@@ -558,7 +596,6 @@ export function useAgentBridge() {
       const runGen = (runGenRef.current.get(sid) ?? 0) + 1
       runGenRef.current.set(sid, runGen)
       dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-      dispatch({ type: 'agent/setStatus', sessionId: sid, status: { kind: 'thinking' } })
       // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
       // Without this:
       // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
@@ -764,5 +801,9 @@ export function useAgentBridge() {
     [],
   )
 
-  return { onSend, onStop, running, askUserPrompt, onAskUserAnswer }
+  const activeId = store.activeSessionId
+  void todoTick
+  const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
+
+  return { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot }
 }
