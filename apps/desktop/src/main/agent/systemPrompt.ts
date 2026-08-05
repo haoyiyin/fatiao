@@ -1,9 +1,11 @@
 /**
  * Fatiao（发条）agent system prompt.
  * Product: task chat → intent-aware help; reusable automation → workflow graph + run verify.
- * Keep OS-neutral wording.
+ * Product chrome / workflow wording stays OS-neutral; shell guidance is runtime-aware via buildSystemPrompt.
  */
-/** Compact prompt for small/custom models — ≤2000 chars. */
+import type { ShellRuntime } from './shellDetect'
+
+/** Compact prompt for small/custom models — leave room for Runtime/Shell append (total <2000). */
 export const SYSTEM_PROMPT_SMALL = `你是发条（fatiao），桌面自动化 AI。只编 workflow JSON 图，不直接操控鼠标/键盘。runner 执行图中的 tool 节点。
 
 ## 语言
@@ -171,7 +173,54 @@ workflow_apply({ sessionId, mode: "patch", ops: [
 - 编图后必须 run 才算验证通过
 - 禁止假装可调桌面 tool API；只写图由 runner 调
 - 密钥不进 workflow JSON
-- **回复语言跟用户**（见上文「回复语言」）；勿因 prompt 中文而锁死中文；OS 中立
+- **回复语言跟用户**（见上文「回复语言」）；勿因 prompt 中文而锁死中文；产品文案 OS 中立，shell 见 Runtime env
 - 完成或无法完成时明确收束
 - 复杂/多步工作（≥3 步或用户给清单）用 **todo** 跟踪；琐碎单步与纯问答可跳过
 `
+
+function formatRuntimeEnv(runtime: ShellRuntime): string {
+  const shell = runtime.shellPath ?? 'unresolved'
+  return [
+    '## Runtime env (facts; do not invent conflicting OS claims)',
+    `- platform: ${runtime.platform}  arch: ${runtime.arch}`,
+    `- bash tool shell: ${shell} (${runtime.shellSource})`,
+    `- ${runtime.note}`,
+  ].join('\n')
+}
+
+const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
+- bash 在工具列表中；一次性命令优先 bash（非可复用自动化的主路径）。
+- **先探测再断言：** 路径/命令不明 → 先小 read/bash，看 stderr/exit 再改。**禁止**在未失败的 tool 调用前声称「机器没有 shell/bash/PowerShell/命令行」。
+- **试错：** tool 报错 → 按错误改命令（拼写/路径/flag）；同一失败命令 ≤2 次后停止并报告。
+- **Windows (platform=win32)：** 外层是 bash（Git Bash/MSYS）。要 PowerShell/cmd 原生能力时在 bash 内显式调用，例如：
+  powershell.exe -NoProfile -Command "..."
+  cmd.exe /c "..."
+  勿默认用户只有 Unix 工具，也勿把 bash tool 当成 cmd。
+- 非 Windows：优先 POSIX；bash 缺失时 pi 可能用 sh — 仍先探测。
+- 命令与 workflow JSON 勿写密钥。`
+
+function formatRuntimeSmall(runtime: ShellRuntime): string {
+  const shell =
+    runtime.shellPath == null
+      ? '?'
+      : runtime.shellPath.replace(/^.*[/\\]/, '').slice(0, 32) || '?'
+  return [
+    '',
+    '## Runtime',
+    `${runtime.platform}/${runtime.arch} shell=${shell}`,
+    '## Shell',
+    'probe bash first · retry from stderr · never claim no-shell without try · win32: powershell.exe/cmd.exe inside bash',
+  ].join('\n')
+}
+
+/** Production system prompt: base tier body + runtime env + shell probe rules. */
+export function buildSystemPrompt(tier: 'full' | 'small', runtime?: ShellRuntime): string {
+  if (tier === 'small') {
+    const base = SYSTEM_PROMPT_SMALL
+    if (!runtime) return base
+    return base + formatRuntimeSmall(runtime)
+  }
+  const base = SYSTEM_PROMPT
+  if (!runtime) return base
+  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n`
+}

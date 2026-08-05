@@ -11,7 +11,8 @@ import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { getMainSettings } from '../../settings/store'
-import { SYSTEM_PROMPT, SYSTEM_PROMPT_SMALL } from '../systemPrompt'
+import { buildSystemPrompt } from '../systemPrompt'
+import { detectShellRuntime } from '../shellDetect'
 import { resolvePromptTier } from '../promptTier'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
@@ -122,9 +123,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     process.exit(1)
   }
 
+  // Auto-compact when context near window; silent — no AgentEvent kind for UI.
+  const shellRuntime = detectShellRuntime()
   const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
+    compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
+    ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
   })
 
   bridge = new PendingToolBridge()
@@ -159,7 +163,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     systemPromptOverride: () => {
       const p = provider || llm.provider
       const customMeta = getMainSettings().customModels?.find((m) => m.id === p)
-      return resolvePromptTier({ provider: p, promptTier: customMeta?.promptTier }) === 'small' ? SYSTEM_PROMPT_SMALL : SYSTEM_PROMPT
+      const tier =
+        resolvePromptTier({ provider: p, promptTier: customMeta?.promptTier }) === 'small'
+          ? 'small'
+          : 'full'
+      return buildSystemPrompt(tier, shellRuntime)
     },
   })
   await resourceLoader.reload()

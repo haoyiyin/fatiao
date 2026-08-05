@@ -99,6 +99,8 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     'TEMP', 'TMP', 'TEMPDIR',
     'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'HOME',
     'APPDATA', 'LOCALAPPDATA',
+    // Git Bash resolve (pi getShellConfig + shellDetect) needs these on win32
+    'ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432',
     'COMPUTERNAME', 'USERNAME', 'USERDOMAIN',
     'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
     'OS', 'ComSpec', 'PATHEXT',

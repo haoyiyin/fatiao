@@ -9,7 +9,8 @@ import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
-import { SYSTEM_PROMPT, SYSTEM_PROMPT_SMALL } from './systemPrompt'
+import { buildSystemPrompt } from './systemPrompt'
+import { detectShellRuntime } from './shellDetect'
 import { resolvePromptTier } from './promptTier'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { getMainSettings } from '../settings/store'
@@ -166,9 +167,12 @@ export async function runPiGoal(
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
+  // Auto-compact when context near window; silent — no AgentEvent kind for UI.
+  const shellRuntime = detectShellRuntime()
   const settingsManager = SettingsManager.inMemory({
-    compaction: { enabled: false },
+    compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
+    ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
   })
 
   const resourceLoader = new DefaultResourceLoader({
@@ -183,7 +187,11 @@ export async function runPiGoal(
     noThemes: true,
     systemPromptOverride: () => {
       const customMeta = getMainSettings().customModels?.find((m) => m.id === llm.provider)
-      return resolvePromptTier({ provider: llm.provider, promptTier: customMeta?.promptTier }) === 'small' ? SYSTEM_PROMPT_SMALL : SYSTEM_PROMPT
+      const tier =
+        resolvePromptTier({ provider: llm.provider, promptTier: customMeta?.promptTier }) === 'small'
+          ? 'small'
+          : 'full'
+      return buildSystemPrompt(tier, shellRuntime)
     },
   })
   await resourceLoader.reload()
