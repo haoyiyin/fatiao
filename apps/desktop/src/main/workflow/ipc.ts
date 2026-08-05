@@ -16,13 +16,14 @@ import {
   saveWorkflow,
   createEmptyWorkflow,
   applyOps,
+  deleteWorkflow,
   genWorkflowId,
 } from './store'
 import { listTools, invokeTool as invokeToolFn } from '../tools/registry'
 import { workflowRunRegistry } from './runner'
 import { startWorkflowRun } from './runService'
 import { setWorkflowNotifyWindow, broadcastWorkflowChanged } from './notify'
-import { refreshSnapshotsForWorkflow } from './automationsStore'
+import { refreshSnapshotsForWorkflow, removeAutomationsForWorkflow } from './automationsStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -279,6 +280,26 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
         runId: run?.runId,
         events: workflowRunRegistry.getEvents(runKey),
       })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workflow:delete ──
+  const DeleteParams = z.object({
+    id: z.string(),
+  })
+
+  ipcMain.handle('workflow:delete', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = DeleteParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id } = parsed.data
+      const automationsRemoved = removeAutomationsForWorkflow(id)
+      const removed = deleteWorkflow(id)
+
+      return success({ removed, automationsRemoved })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

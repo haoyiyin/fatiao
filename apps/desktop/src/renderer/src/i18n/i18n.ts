@@ -8,6 +8,7 @@ export type MessageKey =
   | 'nav.settings'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
+  | 'nav.workflows'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -206,6 +207,17 @@ export type MessageKey =
   | 'todo.collapse'
   | 'todo.expand'
   | 'todo.more'
+  | 'workflows.tabWorkflows'
+  | 'workflows.tabAutomation'
+  | 'workflows.empty'
+  | 'workflows.deleteConfirm'
+  | 'workflows.deleteSuccess'
+  | 'workflows.boundSession'
+  | 'workflows.updatedAt'
+  | 'workflows.id'
+  | 'workflows.nodes'
+  | 'workflows.delete'
+  | 'workflows.previewEmpty'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -217,6 +229,7 @@ const zh: Record<MessageKey, string> = {
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
+  'nav.workflows': '工作流',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '描述你想完成的任务…',
   'composer.needTask': '请先新建或选择任务',
@@ -415,6 +428,17 @@ const zh: Record<MessageKey, string> = {
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
   'todo.more': '另有 {n} 项',
+  'workflows.tabWorkflows': '工作流',
+  'workflows.tabAutomation': '自动化',
+  'workflows.empty': '暂无工作流，在任务中生成后自动出现在此',
+  'workflows.deleteConfirm': '删除后不可恢复，并将移除 {n} 个关联自动化。确定？',
+  'workflows.deleteSuccess': '已删除工作流',
+  'workflows.boundSession': '关联任务',
+  'workflows.updatedAt': '更新于 {time}',
+  'workflows.id': 'ID',
+  'workflows.nodes': '{n} 个节点',
+  'workflows.delete': '删除',
+  'workflows.previewEmpty': '选择左侧工作流以在工作区查看节点',
 }
 
 const en: Record<MessageKey, string> = {
@@ -425,6 +449,7 @@ const en: Record<MessageKey, string> = {
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
+  'nav.workflows': 'Workflows',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe your task…',
   'composer.needTask': 'Create or select a task first',
@@ -623,6 +648,17 @@ const en: Record<MessageKey, string> = {
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',
   'todo.more': '+{n} more',
+  'workflows.tabWorkflows': 'Workflows',
+  'workflows.tabAutomation': 'Automation',
+  'workflows.empty': 'No workflows yet. Agent-generated graphs appear here.',
+  'workflows.deleteConfirm': 'Permanently delete and remove {n} linked automation(s)?',
+  'workflows.deleteSuccess': 'Workflow deleted',
+  'workflows.boundSession': 'Linked task',
+  'workflows.updatedAt': 'Updated {time}',
+  'workflows.id': 'ID',
+  'workflows.nodes': '{n} nodes',
+  'workflows.delete': 'Delete',
+  'workflows.previewEmpty': 'Select a workflow to view its nodes',
 }
 
 export function t(

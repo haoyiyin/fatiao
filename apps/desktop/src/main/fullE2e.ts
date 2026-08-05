@@ -17,6 +17,8 @@ import {
   getWorkflowBySession,
   genWorkflowId,
   deleteWorkflowBySession,
+  deleteWorkflow,
+  listWorkflowSummaries,
 } from './workflow/store'
 import {
   setSessionsDataRoot,
@@ -31,6 +33,8 @@ import {
   snapshotWorkflowForAutomation,
   listAutomations,
   refreshSnapshotsForWorkflow,
+  removeAutomationsForWorkflow,
+  listAutomationsByWorkflowId,
 } from './workflow/automationsStore'
 import { registerCoreTools, listTools, invokeTool } from './tools'
 import { openPiSessionManager, resolvePiSessionDir } from './agent/piSessionStore'
@@ -347,7 +351,7 @@ async function main(): Promise<number> {
     const a2 = ensureSessionDir('sess-a', 'other')
     check('session.idempotent', a2.relativeDir === a.relativeDir, 'same session → same dir')
 
-    // delete cascade: bind a workflow to session, delete session, workflow gone
+    // session delete unlinks sessionId but workflow survives in library
     ensureSessionDir('sess-del', '删除级联测试')
     const sessWf = linearGraph({ waitMs: 5, title: 'sesswf' })
     sessWf.sessionId = 'sess-del'
@@ -355,8 +359,11 @@ async function main(): Promise<number> {
     check('session.workflowBound', getWorkflow(sessWf.id) !== null, 'workflow saved')
     deleteSessionDir('sess-del')
     const cascaded = deleteWorkflowBySession('sess-del')
-    const gone = getWorkflow(sessWf.id)
-    check('session.deleteCascade', cascaded === true && gone === null, 'workflow cleared after session delete')
+    const survived = getWorkflow(sessWf.id)
+    check('session.deleteCascade', cascaded === true && survived !== null, 'workflow survives session delete')
+    check('session.sessionIdCleared', survived?.sessionId === null, 'sessionId cleared on index entry')
+    const summaries = listWorkflowSummaries()
+    check('library.survivesSessionDelete', summaries.some((s) => s.id === sessWf.id), 'workflow still in library list')
 
     // path jail: poisoned relativeDir entry resolves to null
     const indexFile = join(dataRoot, 'sessions', 'index.json')
@@ -433,6 +440,32 @@ async function main(): Promise<number> {
     // remove cleans snapshot dir
     removeAutomation(auto.id)
     check('auto.removeCleanup', !existsSync(join(dataRoot, 'automations', auto.id)), 'snapshot dir removed')
+  }
+
+  // ── 6b. Library: list order, delete cascade with automations ─────────
+  {
+    // listOrderDesc: save two workflows with staggered updatedAt
+    const wfA = linearGraph({ waitMs: 1, title: 'wwf-old' })
+    saveWorkflow(wfA)
+    await sleep(5)
+    const wfB = linearGraph({ waitMs: 1, title: 'wwf-new' })
+    saveWorkflow(wfB)
+    const order = listWorkflowSummaries()
+    const idxA = order.findIndex((s) => s.id === wfA.id)
+    const idxB = order.findIndex((s) => s.id === wfB.id)
+    check('library.listOrderDesc', idxA >= 0 && idxB >= 0 && idxB < idxA, `newer (idx=${idxB}) before older (idx=${idxA})`)
+
+    // deleteWorkflow + removeAutomationsForWorkflow: both gone
+    const wfDel = linearGraph({ waitMs: 1, title: 'wf-del-me' })
+    saveWorkflow(wfDel)
+    upsertAutomation({ name: 'auto-del', workflowId: wfDel.id, enabled: true, schedule: { kind: 'interval', intervalMs: 60_000 } })
+    const autosBefore = listAutomationsByWorkflowId(wfDel.id)
+    check('library.autoBound', autosBefore.length === 1, `automation linked before delete (${autosBefore.length})`)
+    removeAutomationsForWorkflow(wfDel.id)
+    deleteWorkflow(wfDel.id)
+    const autosAfter = listAutomationsByWorkflowId(wfDel.id)
+    const wfAfter = getWorkflow(wfDel.id)
+    check('library.deleteRemovesAutomations', autosAfter.length === 0 && wfAfter === null, `autos=${autosAfter.length} wf=${wfAfter ? 'exists' : 'null'}`)
   }
 
   // ── 7. Scheduler regression (bug 1): interval automation fires repeatedly ─

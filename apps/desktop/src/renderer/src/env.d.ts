@@ -108,6 +108,7 @@ automationPing: () => Promise<unknown>
       workflowId?: string
       sessionId?: string
     }) => Promise<unknown>
+    workflowDelete: (params: { id: string }) => Promise<unknown>
     onWorkflowChanged: (cb: (payload: unknown) => void) => (() => void)
     onWorkflowLog: (cb: (payload: unknown) => void) => (() => void)
     // Automations

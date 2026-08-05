@@ -144,6 +144,22 @@ export function upsertAutomation(partial: Partial<Automation> & { id?: string })
   return item
 }
 
+/** List automations that reference a specific workflow. */
+export function listAutomationsByWorkflowId(workflowId: string): Automation[] {
+  return listAutomations().filter((a) => a.workflowId === workflowId)
+}
+
+/** Remove all automations that reference a specific workflow.
+ *  Returns the number of automations removed. */
+export function removeAutomationsForWorkflow(workflowId: string): number {
+  const matches = listAutomationsByWorkflowId(workflowId)
+  let count = 0
+  for (const auto of matches) {
+    if (removeAutomation(auto.id)) count++
+  }
+  return count
+}
+
 export function removeAutomation(id: string): boolean {
   const safe = assertSafeAutoId(id)
   const store = loadStore()

@@ -186,6 +186,8 @@ const api = {
     sessionId?: string
   }): Promise<unknown> =>
     ipcRenderer.invoke('workflow:subscribe', params),
+  workflowDelete: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:delete', params),
   onWorkflowChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('workflow:changed', handler)

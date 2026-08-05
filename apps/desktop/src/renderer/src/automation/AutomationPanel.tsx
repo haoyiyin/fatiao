@@ -39,8 +39,10 @@ async function setEnabled(id: string, enabled: boolean): Promise<boolean> {
 }
 
 async function loadWorkflows(): Promise<{ id: string; title: string }[]> {
-  const res = await api().workflowList() as { ok: boolean; value?: { id: string; title: string }[] }
-  if (res?.ok && Array.isArray(res.value)) return res.value
+  const res = await api().workflowList() as { ok: boolean; value?: { id: string; title: string; updatedAt?: number }[] }
+  if (res?.ok && Array.isArray(res.value)) {
+    return [...res.value].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  }
   return []
 }
 
@@ -93,13 +95,17 @@ export default function AutomationPanel(): JSX.Element {
     void refresh()
   }, [refresh])
 
-  const openCreate = useCallback(() => {
+  const openCreate = useCallback(async () => {
+    const wfs = await loadWorkflows()
+    setWorkflows(wfs)
     setEditingId(null)
     setForm(emptyForm)
     setModalOpen(true)
   }, [])
 
-  const openEdit = useCallback((item: Automation) => {
+  const openEdit = useCallback(async (item: Automation) => {
+    const wfs = await loadWorkflows()
+    setWorkflows(wfs)
     setEditingId(item.id)
     const mins =
       item.schedule.kind === 'interval'
@@ -206,7 +212,7 @@ export default function AutomationPanel(): JSX.Element {
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'automation.title')}
         </Text>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} disabled={workflows.length === 0}>
           {t(locale, 'automation.new')}
         </Button>
       </div>

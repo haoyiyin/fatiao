@@ -23,6 +23,8 @@ interface OutputPanelProps {
   expanded: boolean
   onToggleExpand: () => void
   onCollapse: () => void
+  /** Library/preview: bind to this workflow id. When set, ignore session-derived workflowId for load/run/log filter. */
+  overrideWorkflowId?: string | null
 }
 
 function applyWorkflowEvent(
@@ -122,12 +124,15 @@ function applyWorkflowEvent(
   }
 }
 
-export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: OutputPanelProps): JSX.Element {
+export default function OutputPanel({ expanded, onToggleExpand, onCollapse, overrideWorkflowId }: OutputPanelProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  const session = store.sessions.find((s) => s.id === store.activeSessionId)
-  const workflowId = session?.workflowId ?? null
+
+  const libraryMode = overrideWorkflowId !== undefined
+  const session = libraryMode ? undefined : store.sessions.find((s) => s.id === store.activeSessionId)
+  const workflowId = libraryMode ? (overrideWorkflowId ?? null) : (session?.workflowId ?? null)
+  const sessionIdForIpc = libraryMode ? null : store.activeSessionId
 
   const [workflowRunning, setWorkflowRunning] = useState(false)
   const [runNodeStatus, setRunNodeStatus] = useState<Record<string, NodeRunStatus>>({})
@@ -145,7 +150,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     try {
       const result = (await window.api.workflowGet({
         workflowId: workflowId ?? undefined,
-        sessionId: store.activeSessionId ?? undefined
+        sessionId: sessionIdForIpc ?? undefined
       })) as { ok: boolean; value?: { runMode?: string } }
       if (result?.ok && result?.value?.runMode) {
         const mode = result.value.runMode
@@ -154,10 +159,10 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     } catch {
       // ignore — main may not support workflowGet yet
     }
-  }, [workflowId, store.activeSessionId])
+  }, [workflowId, sessionIdForIpc])
 
   useEffect(() => {
-    if (workflowId || store.activeSessionId) {
+    if (workflowId || sessionIdForIpc) {
       loadDocRunMode()
     }
   }, [loadDocRunMode])
@@ -166,12 +171,12 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   useEffect(() => {
     const unsub = window.api.onWorkflowChanged((payload) => {
       const p = payload as { workflowId?: string; sessionId?: string }
-      if (p.workflowId === workflowId || p.sessionId === store.activeSessionId) {
+      if (p.workflowId === workflowId || (sessionIdForIpc && p.sessionId === sessionIdForIpc)) {
         loadDocRunMode()
       }
     })
     return () => { unsub() }
-  }, [workflowId, store.activeSessionId, loadDocRunMode])
+  }, [workflowId, sessionIdForIpc, loadDocRunMode])
 
   useEffect(() => {
     const unsub = window.api.onWorkflowLog((payload) => {
@@ -183,7 +188,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
         if (evt.sessionId && ownerSid && evt.sessionId !== ownerSid) return
         if (!evt.sessionId && ownerWid && evt.workflowId !== ownerWid) return
       } else {
-        if (evt.sessionId && evt.sessionId !== store.activeSessionId) return
+        if (evt.sessionId && sessionIdForIpc && evt.sessionId !== sessionIdForIpc) return
         if (!evt.sessionId && evt.workflowId !== workflowId) return
       }
 
@@ -208,17 +213,17 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     return () => {
       unsub()
     }
-  }, [store.activeSessionId, workflowId])
+  }, [sessionIdForIpc, workflowId])
 
   // Subscribe for reattach / running state
   useEffect(() => {
-    if (!workflowId && !store.activeSessionId) return
+    if (!workflowId && !sessionIdForIpc) return
     let cancelled = false
     void (async () => {
       try {
         const res = (await window.api.workflowSubscribe({
           workflowId: workflowId ?? undefined,
-          sessionId: store.activeSessionId ?? undefined,
+          sessionId: sessionIdForIpc ?? undefined,
         })) as {
           ok?: boolean
           value?: { status?: string; runId?: string; events?: WorkflowEvent[] }
@@ -227,7 +232,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
         const { status, runId, events = [] } = res.value
         if (status === 'running' && runId) {
           currentRunIdRef.current = runId
-          ownerSessionIdRef.current = store.activeSessionId ?? null
+          ownerSessionIdRef.current = sessionIdForIpc ?? null
           ownerWorkflowIdRef.current = workflowId
           setWorkflowRunning(true)
           // replay ring buffer into log/status (fresh panel)
@@ -248,7 +253,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           // only clear if we think this panel owns a stuck run for this session
           if (
             currentRunIdRef.current &&
-            (ownerSessionIdRef.current === store.activeSessionId ||
+            (ownerSessionIdRef.current === sessionIdForIpc ||
               ownerWorkflowIdRef.current === workflowId)
           ) {
             setWorkflowRunning(false)
@@ -264,13 +269,14 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     return () => {
       cancelled = true
     }
-  }, [workflowId, store.activeSessionId])
+  }, [workflowId, sessionIdForIpc])
 
   const handleWorkflowId = useCallback((id: string) => {
+    if (libraryMode) return // no-op: library panel owns the workflow binding
     if (session?.id) {
       dispatch({ type: 'session/setWorkflowId', sessionId: session.id, workflowId: id })
     }
-  }, [session?.id, dispatch])
+  }, [libraryMode, session?.id, dispatch])
 
   const handleRun = useCallback(async () => {
     if (workflowRunning) {
@@ -278,7 +284,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
       try {
         const res = (await window.api.workflowCancel({
           workflowId: ownerWorkflowIdRef.current ?? workflowId ?? undefined,
-          sessionId: ownerSessionIdRef.current ?? store.activeSessionId ?? undefined,
+          sessionId: ownerSessionIdRef.current ?? sessionIdForIpc ?? undefined,
           runId: currentRunIdRef.current ?? undefined,
         })) as { ok?: boolean; value?: { cancelled?: boolean; alreadyIdle?: boolean } }
         if (res?.ok && res.value?.alreadyIdle) {
@@ -303,7 +309,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     try {
       const res = (await window.api.workflowRun({
         workflowId: workflowId ?? undefined,
-        sessionId: store.activeSessionId ?? undefined,
+        sessionId: sessionIdForIpc ?? undefined,
         mode: docRunMode,
       })) as {
         ok?: boolean
@@ -318,29 +324,29 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
         return
       }
       currentRunIdRef.current = runId
-      ownerSessionIdRef.current = store.activeSessionId ?? null
+      ownerSessionIdRef.current = sessionIdForIpc ?? null
       ownerWorkflowIdRef.current = res.value?.workflowId ?? workflowId
       setWorkflowRunning(true)
     } catch {
       setWorkflowRunning(false)
     }
-  }, [workflowRunning, workflowId, store.activeSessionId, docRunMode])
+  }, [workflowRunning, workflowId, sessionIdForIpc, docRunMode])
 
   const handleRunModeChange = useCallback(async (val: 'sandbox' | 'real') => {
     setDocRunMode(val)
     // UI-only when no session/workflow; main refuses setRunMode seed of empty graph.
-    if (!workflowId && !store.activeSessionId) return
+    if (!workflowId && !sessionIdForIpc) return
     try {
       await window.api.workflowApply({
         workflowId: workflowId ?? undefined,
-        sessionId: store.activeSessionId ?? undefined,
+        sessionId: sessionIdForIpc ?? undefined,
         mode: 'patch',
         ops: [{ op: 'setRunMode', runMode: val }]
       })
     } catch {
       // persist best-effort
     }
-  }, [workflowId, store.activeSessionId])
+  }, [workflowId, sessionIdForIpc])
 
   // Build per-node last result map from workflowLog
   const nodeResults = useMemo(() => {
@@ -358,7 +364,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     return map
   }, [workflowLog])
 
-  const canRun = !!(workflowId || store.activeSessionId)
+  const canRun = libraryMode ? !!overrideWorkflowId : !!(workflowId || store.activeSessionId)
 
   return (
     <div className="ft-output">
@@ -373,7 +379,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
             title={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
             aria-label={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
           />
-          {workflowId || store.activeSessionId ? (
+          {workflowId || (!libraryMode && store.activeSessionId) ? (
             <Segmented
               size="small"
               value={docRunMode}
@@ -406,12 +412,12 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
         </div>
       </div>
       <div className="ft-output-body">
-        {workflowId || store.activeSessionId ? (
+        {workflowId || (!libraryMode && store.activeSessionId) ? (
           <>
             <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
               <FlowEditor
                 workflowId={workflowId}
-                sessionId={store.activeSessionId}
+                sessionId={sessionIdForIpc}
                 onWorkflowId={handleWorkflowId}
                 nodeStatus={runNodeStatus}
                 running={workflowRunning}

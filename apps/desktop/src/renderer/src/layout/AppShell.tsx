@@ -2,7 +2,7 @@ import { useRef, useState, useCallback } from 'react'
 import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
-import AutomationPanel from '../automation/AutomationPanel'
+import WorkflowsPanel from '../workflows/WorkflowsPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
@@ -12,7 +12,7 @@ import AskUserModal from '../chat/AskUserModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
-type MainView = 'chat' | 'automation' | 'skills'
+type MainView = 'chat' | 'workflows' | 'skills'
 
 const { Sider } = Layout
 
@@ -30,7 +30,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
@@ -110,6 +110,14 @@ export default function AppShell(): JSX.Element {
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
 
+  /** Library 关联任务 tag → open that chat task. */
+  const handleOpenSession = useCallback((sessionId: string) => {
+    if (!store.sessions.some((s) => s.id === sessionId)) return
+    dispatch({ type: 'session/select', sessionId })
+    setMainView('chat')
+    setRightExpanded(false)
+  }, [store.sessions, dispatch])
+
   return (
     <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
       <Sider
@@ -131,8 +139,8 @@ export default function AppShell(): JSX.Element {
         />
       </Sider>
       <Layout className="ft-main">
-        {mainView === 'automation' ? (
-          <AutomationPanel />
+        {mainView === 'workflows' ? (
+          <WorkflowsPanel onOpenSession={handleOpenSession} />
         ) : mainView === 'skills' ? (
           <SkillsPanel />
         ) : outputVisible ? (

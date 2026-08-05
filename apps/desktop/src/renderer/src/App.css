@@ -1006,6 +1006,10 @@ body,
   color: var(--ft-text-secondary);
   margin-top: 2px;
 }
+.ft-auto-item.selected {
+  border-color: var(--ft-accent);
+  background: var(--ft-bg-active);
+}
 
 /* ── Step 6 — Output Panel ── */
 .ft-output {

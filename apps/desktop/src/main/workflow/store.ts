@@ -142,9 +142,14 @@ function removeIndexEntry(id: string): void {
 
 // ── Document I/O ──
 
-/** Resolve the on-disk path for a workflow id, preferring relativePath when present. */
+/** Resolve the on-disk path for a workflow id. Prefers flat library file; falls back to legacy relativePath. */
 function resolveDocFile(id: string): string {
   const safe = assertSafeWorkflowId(id)
+  // Prefer flat library file when it exists (new saves always write flat)
+  const flat = docPath(safe)
+  if (existsSync(flat)) return flat
+
+  // Legacy: resolve via index relativePath for old data under sessions/
   const idx = loadIndex()
   const entry = idx.items.find((it) => it.id === safe)
   if (entry?.relativePath) {
@@ -157,7 +162,7 @@ function resolveDocFile(id: string): string {
     }
     if (fp) return fp
   }
-  return docPath(id) // legacy flat path
+  return flat
 }
 
 function loadDoc(id: string): WorkflowDocumentType | null {
@@ -172,22 +177,6 @@ function loadDoc(id: string): WorkflowDocumentType | null {
 }
 
 function saveDoc(doc: WorkflowDocumentType): void {
-  // Session-bound: write to session folder
-  if (doc.sessionId) {
-    const se = getSessionEntry(doc.sessionId)
-    if (se) {
-      const folder = se.relativeDir.split(sep).join('/')
-      const fp = resolveUnderDataRoot(`sessions/${folder}/workflow.json`)
-      if (fp) {
-        const sessionDir = resolve(fp, '..')
-        if (!existsSync(sessionDir)) mkdirSync(sessionDir, { recursive: true })
-        writeFileSync(fp, JSON.stringify(doc, null, 2), 'utf-8')
-        return
-      }
-      // poisoned relativeDir → fall through to legacy flat path
-    }
-  }
-  // Legacy flat path
   const dir = workflowsDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
   writeFileSync(docPath(doc.id), JSON.stringify(doc, null, 2), 'utf-8')
@@ -197,7 +186,9 @@ function saveDoc(doc: WorkflowDocumentType): void {
 
 export function listWorkflowSummaries(): { id: string; title: string; updatedAt: number; sessionId?: string | null }[] {
   const idx = loadIndex()
-  return idx.items.map((it) => ({ id: it.id, title: it.title, updatedAt: it.updatedAt, sessionId: it.sessionId }))
+  return idx.items
+    .map((it) => ({ id: it.id, title: it.title, updatedAt: it.updatedAt, sessionId: it.sessionId }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 export function getWorkflow(id: string): WorkflowDocumentType | null {
@@ -233,14 +224,7 @@ export function saveWorkflow(doc: WorkflowDocumentType): WorkflowDocumentType {
     title: doc.title,
     updatedAt: doc.updatedAt,
     sessionId: doc.sessionId,
-  }
-  // Attach relativePath when session-bound (under dataRoot)
-  if (doc.sessionId) {
-    const se = getSessionEntry(doc.sessionId)
-    if (se) {
-      const folder = se.relativeDir.split(sep).join('/')
-      entry.relativePath = `sessions/${folder}/workflow.json`
-    }
+    // relativePath intentionally omitted — new saves are library-owned flat files
   }
   upsertIndexEntry(entry)
 
@@ -293,43 +277,59 @@ export function deleteWorkflow(id: string): boolean {
   }
 }
 
-/** Delete all workflows bound to a session. Called by session delete (step 6). */
+/** Unlink session from library workflows. Called by session delete (step 2).
+ *  Clears sessionId/relativePath on index entries; does NOT delete workflow files
+ *  or remove index entries. Only legacy session-dir workflow.json is unlinked. */
 export function deleteWorkflowBySession(sessionId: string): boolean {
   const se = getSessionEntry(sessionId)
-  let deleted = false
+  let unlinked = false
 
-  // Remove workflow.json from session dir (jailed under dataRoot)
+  // Best-effort: unlink legacy session dir workflow.json (orphan file only)
   if (se) {
     const folder = se.relativeDir.split(sep).join('/')
     const fp = resolveUnderDataRoot(`sessions/${folder}/workflow.json`)
     try {
       if (fp && existsSync(fp)) {
         unlinkSync(fp)
-        deleted = true
+        unlinked = true
       }
     } catch {
       // ignore fs errors
     }
   }
 
-  // Remove matching index entries
+  // Unlink index entries: clear sessionId + relativePath, keep entry + flat file
   const idx = loadIndex()
   const folder = se ? se.relativeDir.split(sep).join('/') : null
   const relPrefixes = folder
-    ? [`sessions/${folder}/`, `${folder}/`] // second: tolerate pre-fix wrong paths
+    ? [`sessions/${folder}/`, `${folder}/`]
     : []
-  const toRemove = idx.items.filter((it) =>
-    it.sessionId === sessionId ||
-    (it.relativePath != null && relPrefixes.some((p) => it.relativePath!.startsWith(p))),
-  )
 
-  if (toRemove.length > 0) {
-    idx.items = idx.items.filter((it) => !toRemove.includes(it))
-    saveIndex(idx)
-    deleted = true
+  for (const item of idx.items) {
+    const matches =
+      item.sessionId === sessionId ||
+      (item.relativePath != null && relPrefixes.some((p) => item.relativePath!.startsWith(p)))
+    if (matches) {
+      item.sessionId = null
+      item.relativePath = null
+      unlinked = true
+      // Also clear sessionId inside library doc body (SoR field, not index-only)
+      try {
+        const doc = loadDoc(item.id)
+        if (doc && doc.sessionId != null) {
+          doc.sessionId = null
+          doc.updatedAt = Date.now()
+          saveDoc(doc)
+          item.updatedAt = doc.updatedAt
+        }
+      } catch {
+        // best-effort; index unlink still stands
+      }
+    }
   }
 
-  return deleted
+  if (unlinked) saveIndex(idx)
+  return unlinked
 }
 
 export function createEmptyWorkflow(opts: { title?: string; sessionId?: string | null } = {}): WorkflowDocumentType {

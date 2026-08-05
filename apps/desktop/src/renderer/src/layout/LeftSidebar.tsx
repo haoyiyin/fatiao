@@ -4,7 +4,7 @@ import {
   PlusOutlined,
   MessageOutlined,
   DeleteOutlined,
-  ThunderboltOutlined,
+  ApartmentOutlined,
   SettingOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -20,8 +20,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'automation' | 'skills'
-  onMainViewChange: (v: 'chat' | 'automation' | 'skills') => void
+  mainView: 'chat' | 'workflows' | 'skills'
+  onMainViewChange: (v: 'chat' | 'workflows' | 'skills') => void
   onToggleCollapse: () => void
 }
 
@@ -68,11 +68,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
-              icon={<ThunderboltOutlined />}
-              onClick={() => onMainViewChange('automation')}
-              style={mainView === 'automation' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.automation')}
-              aria-label={t(locale, 'nav.automation')}
+              icon={<ApartmentOutlined />}
+              onClick={() => onMainViewChange('workflows')}
+              style={mainView === 'workflows' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.workflows')}
+              aria-label={t(locale, 'nav.workflows')}
             />
           </div>
           <div style={{ marginTop: 4 }}>
@@ -127,11 +127,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Text>{t(locale, 'nav.newTask')}</Text>
           </div>
           <div
-            className={`ft-nav-item${mainView === 'automation' ? ' active' : ''}`}
-            onClick={() => onMainViewChange('automation')}
+            className={`ft-nav-item${mainView === 'workflows' ? ' active' : ''}`}
+            onClick={() => onMainViewChange('workflows')}
           >
-            <ThunderboltOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.automation')}</Text>
+            <ApartmentOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.workflows')}</Text>
           </div>
           <div
             className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
