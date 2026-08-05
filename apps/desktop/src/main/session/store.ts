@@ -1,7 +1,7 @@
 import { join, resolve, relative, isAbsolute } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'fs'
 import {
-  folderNameFromFirstMessage,
+  folderNameFromTime,
   dateStampLocal,
   allocateFolder,
   assertSafeSessionId,
@@ -40,7 +40,7 @@ function resolveSessionDirAbs(relativeDir: string): string {
 
 export interface SessionIndexEntry {
   sessionId: string
-  /** Relative to dataRoot/sessions/, e.g. "20260803/打开微" (not including "sessions/") */
+  /** Relative to dataRoot/sessions/, e.g. "20260805/143052" (legacy may still be Chinese short name) */
   relativeDir: string
   createdDate: string
   folderName: string
@@ -136,12 +136,13 @@ export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
 /**
  * Idempotent: create or retrieve a per-session folder on disk.
  * - sessionId already in index → return existing (mkdir in case dir was lost)
- * - Otherwise → dateStampLocal → folderNameFromFirstMessage → mkdir date dir →
+ * - Otherwise → shared Date → dateStampLocal + folderNameFromTime (HHmmss) →
  *   allocateFolder → mkdir session dir → append index → return
+ * firstMessage kept for IPC back-compat; ignored for naming.
  */
 export function ensureSessionDir(
   sessionId: string,
-  firstMessage: string,
+  _firstMessage?: string,
 ): {
   sessionId: string
   relativeDir: string
@@ -165,8 +166,9 @@ export function ensureSessionDir(
     }
   }
 
-  const createdDate = dateStampLocal()
-  const folderName = folderNameFromFirstMessage(firstMessage)
+  const now = new Date()
+  const createdDate = dateStampLocal(now)
+  const folderName = folderNameFromTime(now)
 
   const dateDirAbs = join(sessionsDir(), createdDate)
   if (!existsSync(dateDirAbs)) mkdirSync(dateDirAbs, { recursive: true })

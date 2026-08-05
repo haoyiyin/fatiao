@@ -28,7 +28,7 @@ function formatZodError(err: z.ZodError): string {
 // ── Schemas ──
 const EnsureDirSchema = z.object({
   sessionId: z.string().min(1),
-  firstMessage: z.string(),
+  firstMessage: z.string().optional(),
 })
 
 const SessionIdSchema = z.object({

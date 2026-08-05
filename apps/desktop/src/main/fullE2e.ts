@@ -27,6 +27,11 @@ import {
   resolveSessionAbsolutePath,
 } from './session/store'
 import {
+  folderNameFromTime,
+  dateStampLocal,
+  allocateFolder,
+} from './session/paths'
+import {
   setAutomationsDataRoot,
   upsertAutomation,
   removeAutomation,
@@ -361,20 +366,32 @@ async function main(): Promise<number> {
 
   // ── 5. Session folder store ──────────────────────────────────────────
   {
-    // folderName: first 5 code points, strips invalid chars
+    // folderName: local HHmmss; firstMessage ignored for naming
     const a = ensureSessionDir('sess-a', '打开微\n信并发送消息')
-    check('session.folder5cp', a.folderName === '打开微信', `folderName=${a.folderName}`)
-    const b = ensureSessionDir('sess-b', 'a/b\\c:d*e?f"g<h>i|j')
-    check('session.folderStrip', b.folderName === 'abc', `strip invalid chars → ${b.folderName}`)
-    const c = ensureSessionDir('sess-c', '   ')
-    check('session.folderEmpty', c.folderName === 'task', `empty → ${c.folderName}`)
-    // session folder: control chars stripped (newline crashed mkdir)
-    const cr = ensureSessionDir('sess-cr', '行1\n行2')
-    check('session.controlChars', /[\u0000-\u001f]/.test(cr.folderName) === false, `strip control chars → ${JSON.stringify(cr.folderName)}`)
-    // same-day collision → _2
-    ensureSessionDir('sess-d1', '打开微')
-    const d = ensureSessionDir('sess-d2', '打开微')
-    check('session.folderCollision', d.folderName === '打开微_2', `collision → ${d.folderName}`)
+    check('session.folderHms', /^\d{6}$/.test(a.folderName), `folderName=${a.folderName}`)
+    check('session.folderIgnoresMsg', a.folderName !== '打开微信', `not first-message text → ${a.folderName}`)
+    const relNorm = a.relativeDir.replace(/\\/g, '/')
+    check(
+      'session.relativeDay',
+      relNorm === `${a.createdDate}/${a.folderName}`,
+      `relativeDir=${a.relativeDir}`,
+    )
+    check('session.createdDateYmd', /^\d{8}$/.test(a.createdDate), `createdDate=${a.createdDate}`)
+    check('session.noControlChars', !/[\u0000-\u001f]/.test(a.folderName), 'no C0 in HMS name')
+
+    // deterministic allocateFolder collision (occupy base under day dir)
+    const day = dateStampLocal()
+    const base = folderNameFromTime()
+    const dayAbs = join(dataRoot, 'sessions', day)
+    mkdirSync(dayAbs, { recursive: true })
+    mkdirSync(join(dayAbs, base), { recursive: true })
+    const allocated = allocateFolder(dayAbs, base)
+    check('session.allocateCollision', allocated === `${base}_2`, `allocated=${allocated}`)
+
+    // ensure still produces HMS (+ optional _N)
+    const d = ensureSessionDir('sess-d2', 'ignored-chinese-首句')
+    check('session.folderHms2', /^\d{6}(_\d+)?$/.test(d.folderName), `folderName=${d.folderName}`)
+
     // idempotent
     const a2 = ensureSessionDir('sess-a', 'other')
     check('session.idempotent', a2.relativeDir === a.relativeDir, 'same session → same dir')

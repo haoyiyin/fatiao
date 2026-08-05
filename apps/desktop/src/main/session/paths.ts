@@ -1,32 +1,15 @@
 import { existsSync } from 'fs'
 import { join } from 'path'
 
-// ── Reserved Windows device names ──
-const RESERVED = new Set([
-  'con', 'prn', 'aux', 'nul',
-  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
-  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
-])
-
 /**
- * Derive a safe folder name from the first message text.
- * - First 5 Unicode code points of trimmed text
- * - Strip forbidden filename chars
- * - Strip trailing dot+space (Windows quirk)
- * - Empty → "task", reserved device name → "task_${name}"
+ * Local 时分秒 folder name HHmmss (24h, zero-padded).
+ * Pure digits — never a Windows reserved device name.
  */
-export function folderNameFromFirstMessage(text: string): string {
-  const first5 = [...text.trim()].slice(0, 5)
-  // Strip forbidden filename chars + C0 control chars (\n\t\r… would make mkdir ENOENT)
-  let name = first5.join('').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '').trim()
-
-  // Windows: trailing dots stripped by OS, trailing space also invisible
-  name = name.replace(/[. ]+$/, '')
-
-  if (!name) return 'task'
-  if (RESERVED.has(name.toLowerCase())) return `task_${name}`
-
-  return name
+export function folderNameFromTime(now: Date = new Date()): string {
+  const hh = String(now.getHours()).padStart(2, '0')
+  const mm = String(now.getMinutes()).padStart(2, '0')
+  const ss = String(now.getSeconds()).padStart(2, '0')
+  return `${hh}${mm}${ss}`
 }
 
 /** Local calendar date stamp YYYYMMDD */
