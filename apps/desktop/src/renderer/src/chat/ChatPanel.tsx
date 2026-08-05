@@ -27,7 +27,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
   if (!store.activeSessionId) {
     return (
       <div className="ft-chat">
-        <NewTaskPage onSubmit={onSend} disabled={running} />
+        <NewTaskPage onSubmit={onSend} />
       </div>
     )
   }
@@ -50,7 +50,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
       </div>
       <MessageList />
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
-      <ChatComposer onSend={onSend} onStop={onStop} disabled={running} />
+      <ChatComposer onSend={onSend} onStop={onStop} running={running} />
     </div>
   )
 }

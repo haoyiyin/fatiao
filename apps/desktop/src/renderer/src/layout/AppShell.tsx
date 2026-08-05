@@ -1,4 +1,4 @@
-import { useRef, useState, useCallback } from 'react'
+import { useRef, useState, useCallback, useEffect } from 'react'
 import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
@@ -30,7 +30,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
-  const { store, dispatch } = useSession()
+  const { store } = useSession()
   const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
@@ -110,13 +110,21 @@ export default function AppShell(): JSX.Element {
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
 
-  /** Library 关联任务 tag → open that chat task. */
-  const handleOpenSession = useCallback((sessionId: string) => {
-    if (!store.sessions.some((s) => s.id === sessionId)) return
-    dispatch({ type: 'session/select', sessionId })
+  /** Library 关联任务 → shell leaves workflows view and shows chat. */
+  const handleNavigateToChat = useCallback(() => {
     setMainView('chat')
     setRightExpanded(false)
-  }, [store.sessions, dispatch])
+  }, [])
+
+  // Global hop from library 关联任务 (works even if prop chain missed)
+  useEffect(() => {
+    const onNav = () => {
+      setMainView('chat')
+      setRightExpanded(false)
+    }
+    window.addEventListener('fatiao:navigate-chat', onNav)
+    return () => window.removeEventListener('fatiao:navigate-chat', onNav)
+  }, [])
 
   return (
     <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
@@ -140,7 +148,7 @@ export default function AppShell(): JSX.Element {
       </Sider>
       <Layout className="ft-main">
         {mainView === 'workflows' ? (
-          <WorkflowsPanel onOpenSession={handleOpenSession} />
+          <WorkflowsPanel onNavigateToChat={handleNavigateToChat} />
         ) : mainView === 'skills' ? (
           <SkillsPanel />
         ) : outputVisible ? (

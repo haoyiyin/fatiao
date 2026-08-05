@@ -13,13 +13,14 @@ const { TextArea } = Input
 interface ChatComposerProps {
   onSend: (text: string) => void
   onStop?: () => void
-  disabled: boolean
+  /** Agent busy — show Stop only. Never locks the TextArea. */
+  running?: boolean
 }
 
 export default function ChatComposer({
   onSend,
   onStop,
-  disabled: running
+  running = false,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
@@ -47,21 +48,23 @@ export default function ChatComposer({
   )
 
   const focusInput = useCallback(() => {
-    // antd TextArea: prefer API focus(); fallback to native textarea
     const r = textAreaRef.current
     if (!r) return
-    if (typeof r.focus === 'function') {
-      r.focus()
-      return
-    }
-    r.resizableTextArea?.textArea?.focus()
+    if (typeof r.focus === 'function') r.focus()
+    else r.resizableTextArea?.textArea?.focus()
   }, [])
 
   useEffect(() => {
-    if (store.activeSessionId) focusInput()
+    if (!store.activeSessionId) return
+    const raf = window.requestAnimationFrame(focusInput)
+    const t = window.setTimeout(focusInput, 50)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.clearTimeout(t)
+    }
   }, [store.activeSessionId, focusInput])
 
-  // Re-focus when run ends so "stuck then unlock" returns caret to input
+  // Re-focus when run ends so caret returns after Stop/done.
   useEffect(() => {
     if (!running) focusInput()
   }, [running, focusInput])
@@ -73,21 +76,18 @@ export default function ChatComposer({
     if (!trimmed || !store.activeSessionId) return
     onSend(trimmed)
     setText('')
-  }, [text, store.activeSessionId, onSend, running])
+  }, [text, store.activeSessionId, onSend])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
         send()
       }
     },
-    [send, running]
+    [send]
   )
-
-  const placeholder = running
-    ? t(locale, 'composer.running')
-    : t(locale, 'composer.placeholder')
 
   return (
     <div className="ft-composer">
@@ -98,11 +98,8 @@ export default function ChatComposer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={onKeyDown}
-          placeholder={placeholder}
+          placeholder={t(locale, 'composer.placeholder')}
           autoSize={{ minRows: 1, maxRows: 6 }}
-          // Keep editable while agent runs — only send is blocked (stop button).
-          // disabled={running} was freezing the box when running flag stuck true.
-          disabled={false}
           variant="borderless"
         />
         <Select

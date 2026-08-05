@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button, Select } from 'antd'
+import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
@@ -12,10 +13,9 @@ const CHIP_KEYS = ['hero.chips.1', 'hero.chips.2', 'hero.chips.3', 'hero.chips.4
 
 interface NewTaskPageProps {
   onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
-  disabled?: boolean
 }
 
-export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageProps): JSX.Element {
+export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
   const { settings } = useSettings()
   const { locale, lastChatModel } = settings
   const [text, setText] = useState('')
@@ -24,12 +24,25 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
     modelValueFromOverride(lastChatModel ?? null),
   )
   const submittingRef = useRef(false)
-  const textAreaRef = useRef<HTMLTextAreaElement>(null)
+  const textAreaRef = useRef<TextAreaRef>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
 
-  useEffect(() => {
-    textAreaRef.current?.focus()
+  const focusInput = useCallback(() => {
+    const r = textAreaRef.current
+    if (!r) return
+    if (typeof r.focus === 'function') r.focus()
+    else r.resizableTextArea?.textArea?.focus()
   }, [])
+
+  // Mount + after sidebar blur: one rAF + one delayed reclaim (no spam timers).
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(focusInput)
+    const t = window.setTimeout(focusInput, 50)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.clearTimeout(t)
+    }
+  }, [focusInput])
 
   // After options load: keep last model if still listed; else fall back to 默认
   useEffect(() => {
@@ -48,7 +61,7 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
   const send = useCallback(() => {
     if (submittingRef.current) return
     const currentTrimmed = text.trim()
-    if (!currentTrimmed || disabled) return
+    if (!currentTrimmed) return
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -61,10 +74,11 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
         setSubmitting(false)
       })
     }
-  }, [text, disabled, modelVal, onSubmit])
+  }, [text, modelVal, onSubmit])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
         send()
@@ -99,8 +113,6 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
             onKeyDown={onKeyDown}
             placeholder={t(locale, 'composer.placeholder')}
             autoSize={{ minRows: 1, maxRows: 6 }}
-            // Keep typing available; send button still respects disabled/submitting.
-            disabled={false}
             variant="borderless"
           />
           <Select
@@ -121,7 +133,7 @@ export default function NewTaskPage({ onSubmit, disabled = false }: NewTaskPageP
           <Button
             type="primary"
             icon={<SendOutlined />}
-            disabled={!trimmed || disabled || submitting}
+            disabled={!trimmed || submitting}
             onClick={send}
             title={t(locale, 'composer.send')}
             aria-label={t(locale, 'composer.send')}

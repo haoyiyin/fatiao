@@ -213,6 +213,7 @@ export type MessageKey =
   | 'workflows.deleteConfirm'
   | 'workflows.deleteSuccess'
   | 'workflows.boundSession'
+  | 'workflows.boundSessionMissing'
   | 'workflows.updatedAt'
   | 'workflows.id'
   | 'workflows.nodes'
@@ -434,6 +435,7 @@ const zh: Record<MessageKey, string> = {
   'workflows.deleteConfirm': '删除后不可恢复，并将移除 {n} 个关联自动化。确定？',
   'workflows.deleteSuccess': '已删除工作流',
   'workflows.boundSession': '关联任务',
+  'workflows.boundSessionMissing': '关联任务已不存在',
   'workflows.updatedAt': '更新于 {time}',
   'workflows.id': 'ID',
   'workflows.nodes': '{n} 个节点',
@@ -654,6 +656,7 @@ const en: Record<MessageKey, string> = {
   'workflows.deleteConfirm': 'Permanently delete and remove {n} linked automation(s)?',
   'workflows.deleteSuccess': 'Workflow deleted',
   'workflows.boundSession': 'Linked task',
+  'workflows.boundSessionMissing': 'Linked task no longer exists',
   'workflows.updatedAt': 'Updated {time}',
   'workflows.id': 'ID',
   'workflows.nodes': '{n} nodes',

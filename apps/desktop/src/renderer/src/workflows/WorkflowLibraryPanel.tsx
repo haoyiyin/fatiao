@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
-import { Button, Tag, Empty, Typography, Popconfirm, message } from 'antd'
+import { Button, Empty, Typography, Popconfirm, message } from 'antd'
 import { DeleteOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
@@ -19,8 +19,8 @@ interface WorkflowSummary {
 interface Props {
   selectedId?: string | null
   onSelect?: (id: string | null) => void
-  /** Only called when session still exists in local task list. */
-  onOpenSession?: (sessionId: string) => void
+  /** After selecting a live task, parent should switch mainView to chat. */
+  onNavigateToChat?: () => void
 }
 
 // ── IPC helpers ──
@@ -51,11 +51,11 @@ async function countLinkedAutomations(workflowId: string): Promise<number> {
 export default function WorkflowLibraryPanel({
   selectedId,
   onSelect,
-  onOpenSession,
+  onNavigateToChat,
 }: Props): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const [items, setItems] = useState<WorkflowSummary[]>([])
   const [loading, setLoading] = useState(false)
   const [deleteCounts, setDeleteCounts] = useState<Record<string, number>>({})
@@ -96,6 +96,26 @@ export default function WorkflowLibraryPanel({
     setDeleteCounts((prev) => ({ ...prev, [id]: n }))
   }, [])
 
+  const openBoundSession = useCallback(
+    (sessionId: string, workflowId: string) => {
+      let target = store.sessions.find((s) => s.id === sessionId) ?? null
+      if (!target && workflowId) {
+        target = store.sessions.find((s) => s.workflowId === workflowId) ?? null
+      }
+      if (!target) {
+        message.warning(t(locale, 'workflows.boundSessionMissing'))
+        return
+      }
+      dispatch({ type: 'session/select', sessionId: target.id })
+      onNavigateToChat?.()
+      // Belt-and-suspenders: shell also listens (prop chain cannot silently no-op)
+      window.dispatchEvent(
+        new CustomEvent('fatiao:navigate-chat', { detail: { sessionId: target.id } }),
+      )
+    },
+    [store.sessions, dispatch, onNavigateToChat, locale],
+  )
+
   return (
     <div className="ft-auto-panel">
       <div className="ft-auto-header">
@@ -126,16 +146,23 @@ export default function WorkflowLibraryPanel({
                       })}
                     </span>
                     {item.sessionId && liveSessionIds.has(item.sessionId) && (
-                      <Tag
-                        style={{ marginLeft: 8, cursor: 'pointer' }}
+                      <Button
+                        type="link"
+                        size="small"
+                        style={{ marginLeft: 4, paddingInline: 4, height: 'auto', fontSize: 12 }}
                         title={t(locale, 'workflows.boundSession')}
-                        onClick={(e) => {
+                        onMouseDown={(e) => {
+                          e.preventDefault()
                           e.stopPropagation()
-                          onOpenSession?.(item.sessionId!)
+                        }}
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          openBoundSession(item.sessionId!, item.id)
                         }}
                       >
                         {t(locale, 'workflows.boundSession')}
-                      </Tag>
+                      </Button>
                     )}
                   </div>
                 </div>

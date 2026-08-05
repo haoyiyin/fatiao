@@ -10,11 +10,11 @@ import { t } from '../i18n/i18n'
 type TabKey = 'workflows' | 'automation'
 
 interface Props {
-  /** Jump to chat task when user clicks live 关联任务 tag. */
-  onOpenSession?: (sessionId: string) => void
+  /** After library selects a live task, switch shell to chat. */
+  onNavigateToChat?: () => void
 }
 
-export default function WorkflowsPanel({ onOpenSession }: Props): JSX.Element {
+export default function WorkflowsPanel({ onNavigateToChat }: Props): JSX.Element {
   const { settings } = useSettings()
   const { locale } = settings
   const [tab, setTab] = useState<TabKey>('workflows')
@@ -64,7 +64,7 @@ export default function WorkflowsPanel({ onOpenSession }: Props): JSX.Element {
               <WorkflowLibraryPanel
                 selectedId={previewId}
                 onSelect={onSelect}
-                onOpenSession={onOpenSession}
+                onNavigateToChat={onNavigateToChat}
               />
             </Splitter.Panel>
             <Splitter.Panel size={outputExpanded ? '100%' : undefined} min={outputExpanded ? 0 : '30%'}>
@@ -82,7 +82,7 @@ export default function WorkflowsPanel({ onOpenSession }: Props): JSX.Element {
             <WorkflowLibraryPanel
               selectedId={previewId}
               onSelect={onSelect}
-              onOpenSession={onOpenSession}
+              onNavigateToChat={onNavigateToChat}
             />
           </div>
         )

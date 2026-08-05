@@ -630,7 +630,7 @@ export function useAgentBridge() {
       // Without this:
       // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
       // 2) that drop also skips liveRunRef cleanup → next done treated as superseded
-      // Either path leaves ChatComposer disabled={running} forever for the session.
+      // Either path leaves session.running sticky (Stop chrome stuck; TextArea stays editable).
       terminalSyncRef.current.delete(sid)
       terminalLiveRef.current.delete(sid)
       liveRunRef.current.delete(sid)

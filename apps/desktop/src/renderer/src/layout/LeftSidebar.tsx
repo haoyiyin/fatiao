@@ -34,6 +34,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const sessions = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
 
   const handleNewTask = () => {
+    // Drop focus from this nav button so remounted NewTaskPage textarea can take caret.
+    // Otherwise: no blinking caret, keys go nowhere, paste still works until focus settles.
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
     dispatch({ type: 'session/clearActive' })
     onMainViewChange('chat')
   }
