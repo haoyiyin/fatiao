@@ -246,11 +246,17 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
       const parsed = CancelParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { workflowId, sessionId } = parsed.data
-      const runKey = sessionId ?? workflowId
-      if (!runKey) return failure('workflowId or sessionId required')
+      const { workflowId, sessionId, runId } = parsed.data
 
-      const aborted = workflowRunRegistry.abortRun(runKey)
+      let aborted: boolean
+      if (runId) {
+        aborted = workflowRunRegistry.abortRunByRunId(runId)
+      } else {
+        const runKey = sessionId ?? workflowId
+        if (!runKey) return failure('workflowId, sessionId, or runId required')
+        aborted = workflowRunRegistry.abortRun(runKey)
+      }
+
       return aborted
         ? success({ cancelled: true })
         : success({ alreadyIdle: true })
@@ -263,6 +269,7 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
   const SubscribeParams = z.object({
     workflowId: z.string().optional(),
     sessionId: z.string().optional(),
+    runId: z.string().optional(),
   })
 
   ipcMain.handle('workflow:subscribe', async (_e, params: unknown): Promise<Result<unknown>> => {
@@ -270,9 +277,19 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
       const parsed = SubscribeParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { workflowId, sessionId } = parsed.data
+      const { workflowId, sessionId, runId } = parsed.data
+
+      if (runId) {
+        const handle = workflowRunRegistry.getHandleByRunId(runId)
+        return success({
+          status: workflowRunRegistry.getStatusByRunId(runId),
+          runId: handle?.runId,
+          events: workflowRunRegistry.getEventsByRunId(runId),
+        })
+      }
+
       const runKey = sessionId ?? workflowId
-      if (!runKey) return failure('workflowId or sessionId required')
+      if (!runKey) return failure('workflowId, sessionId, or runId required')
 
       const run = workflowRunRegistry.getRun(runKey)
       return success({

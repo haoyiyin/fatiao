@@ -206,7 +206,8 @@ function applyAgentEvent(
     }
     streamMsg.delete(key)
     // no status bubble — agent text/tools already in chat
-    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+    // running flag: do NOT clear here — queue drain may still own session.
+    // onAgentLog / onSend finally re-sync via agentSubscribe.busy.
     return
   }
 
@@ -238,7 +239,29 @@ function applyAgentEvent(
         }
       })
     }
-    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+    // running flag: re-sync after terminal (queue may still be busy)
+  }
+}
+
+/** Main busy = active run OR pending queue (agent:subscribe.busy / status+queueLength). */
+async function syncSessionBusy(
+  sid: string,
+  dispatch: (a: SessionAction) => void,
+): Promise<void> {
+  try {
+    const res = (await window.api.agentSubscribe({ sessionId: sid })) as {
+      ok?: boolean
+      value?: { status?: string; queueLength?: number; busy?: boolean }
+    }
+    if (!res?.ok || !res.value) return
+    const { status, queueLength = 0, busy } = res.value
+    const isBusy =
+      typeof busy === 'boolean'
+        ? busy
+        : status === 'running' || queueLength > 0
+    dispatch({ type: 'agent/setRunning', running: isBusy, sessionId: sid })
+  } catch {
+    // ignore
   }
 }
 
@@ -380,6 +403,7 @@ export function useAgentBridge() {
           setAskUserPrompt((cur) =>
             cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
           )
+          void syncSessionBusy(event.sessionId, dispatch)
           return
         }
       }
@@ -400,6 +424,7 @@ export function useAgentBridge() {
         setAskUserPrompt((cur) =>
           cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
         )
+        void syncSessionBusy(mapped.sessionId, dispatch)
       }
     })
     return () => {
@@ -421,22 +446,35 @@ export function useAgentBridge() {
             status: string
             runId?: string
             events?: AgentEvent[]
+            queueLength?: number
+            busy?: boolean
           }
         }
         if (cancelled || !res?.ok || !res.value) return
-        const { status, runId, events = [] } = res.value
-        // idle must NOT clear local running. onSend creates session + sets kickoffRef →
-        // reattach races agent:run beginRun and must not wipe running:true mid-send.
-        if (status === 'running') {
+        const {
+          status,
+          runId,
+          events = [],
+          queueLength = 0,
+          busy,
+        } = res.value
+        // idle must NOT clear local running during kickoff. Busy = run OR queue.
+        const isBusy =
+          typeof busy === 'boolean'
+            ? busy
+            : status === 'running' || queueLength > 0
+        if (isBusy) {
           const ci = cancelIntentRef.current.get(sid)
           if (ci === undefined || Date.now() - ci >= 2000) {
             dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
           }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          if (!kickoffRef.current.has(sid)) {
+            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          }
         } else if (status === 'idle') {
-          // Sticky unlock: main has no run. Skip wipe during kickoff (kickoffRef) or double-click lock (sendLockRef).
+          // Sticky unlock: main has no run and no queue. Skip wipe during kickoff.
           if (!sendLockRef.current && !kickoffRef.current.has(sid)) {
             const local = storeRef.current.sessions.find((s) => s.id === sid)
             if (local?.running) {
@@ -547,14 +585,6 @@ export function useAgentBridge() {
 
       const cur = storeRef.current
       let sid = cur.activeSessionId
-      // Same session already running → ignore (composer also blocks send).
-      if (sid) {
-        const active = cur.sessions.find((s) => s.id === sid)
-        if (active?.running) {
-          sendLockRef.current = false
-          return
-        }
-      }
 
       const justCreated = !sid
       const mo = opts?.modelOverride
@@ -752,11 +782,12 @@ export function useAgentBridge() {
           })
         }
       } finally {
-        // Only this generation may clear running / liveRun (stop→resend race).
+        // Only this generation may leave kickoff. Running follows main busy
+        // (active run OR remaining queue) — do not force false while drain runs.
         if (runGenRef.current.get(sid) === runGen) {
           kickoffRef.current.delete(sid)
-          dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
           liveRunRef.current.delete(sid)
+          void syncSessionBusy(sid, dispatch)
         }
       }
     },
@@ -773,22 +804,21 @@ export function useAgentBridge() {
     // Bump gen so in-flight agentRun finally cannot re-lock a future send.
     const stopGen = (runGenRef.current.get(sid) ?? 0) + 1
     runGenRef.current.set(sid, stopGen)
-    // Unlock composer immediately — do not wait for agentCancel promise.
+    // Cancel current only; queue may still drain — re-sync busy after cancel ack.
     kickoffRef.current.delete(sid)
-    dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-    void window.api.agentCancel({ sessionId: sid })
+    void window.api.agentCancel({ sessionId: sid }).finally(() => {
+      if (runGenRef.current.get(sid) !== stopGen) return
+      void syncSessionBusy(sid, dispatch)
+    })
     // Replace prior safety timer (double-stop).
     const prev = stopTimerRef.current.get(sid)
     if (prev !== undefined) window.clearTimeout(prev)
-    // Safety net: force-false only if still same gen + cancel intent + still running.
+    // Safety net: if still same gen + cancel intent, re-sync busy (queue may remain).
     const timer = window.setTimeout(() => {
       stopTimerRef.current.delete(sid)
       if (runGenRef.current.get(sid) !== stopGen) return
       if (!cancelIntentRef.current.has(sid)) return
-      const still = storeRef.current.sessions.find((s) => s.id === sid)?.running
-      if (still) {
-        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-      }
+      void syncSessionBusy(sid, dispatch)
     }, 1500)
     stopTimerRef.current.set(sid, timer)
   }, [dispatch])

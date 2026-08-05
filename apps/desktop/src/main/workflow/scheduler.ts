@@ -8,6 +8,7 @@ import { workflowRunRegistry, runWorkflow } from './runner'
 import { invokeTool } from '../tools/registry'
 import { getWorkflow as _getWorkflow } from './store'
 import { validateWorkflow as _validateWorkflow, WorkflowDocument } from './schema'
+import { resolveWorkflowRunKey } from './runService'
 import type { WorkflowEvent } from './events'
 import { readFileSync, existsSync } from 'fs'
 
@@ -36,18 +37,18 @@ function tick(): void {
   const automations = listAutomations()
   const now = Date.now()
 
-  // Already running? skip
-  if (workflowRunRegistry.isRunning()) return
-
+  const fires: Promise<void>[] = []
   for (const auto of automations) {
     if (!auto.enabled) continue
     if (!auto.workflowId) continue
     if (auto.maxRuns != null && auto.runCount >= auto.maxRuns) continue
     if (!isDue(auto, now)) continue
 
-    // Fire
-    void fireAutomation(auto).catch(() => {})
-    return // only 1 per tick
+    fires.push(fireAutomation(auto))
+  }
+
+  if (fires.length > 0) {
+    Promise.allSettled(fires).catch(() => {})
   }
 }
 
@@ -118,29 +119,16 @@ async function fireAutomation(auto: Automation): Promise<void> {
       return
     }
 
-    // MUST match registry key contract (sessionId ?? workflowId), otherwise
-    // finishRun/pushEvent/getStatus key-mismatch → run status stays 'running'
-    // forever → global single-run lock wedged → no automation (or manual run)
-    // fires again until app restart. Regression: `auto:${auto.id}`.
-    const runKey = doc.sessionId ?? doc.id
-
-    if (workflowRunRegistry.isRunning()) {
-      // Should not happen due to guard in tick, but defense
-      auto.lastStatus = 'fail'
-      auto.lastRunAt = Date.now()
-      saveAutomation(auto)
-      return
-    }
+    const runKey = resolveWorkflowRunKey({ sessionId: doc.sessionId, workflowId: doc.id }, doc)
 
     const mode = doc.runMode === 'real' ? 'real' : 'sandbox'
 
+    // Claim stamp BEFORE begin/await so interval isDue cannot re-fire every 15s
+    // while a long run is still in flight (no global isRunning gate anymore).
+    auto.lastRunAt = Date.now()
+    saveAutomation(auto)
+
     const handle = workflowRunRegistry.beginRun(runKey, doc.id, doc.sessionId)
-    if (!handle) {
-      auto.lastStatus = 'fail'
-      auto.lastRunAt = Date.now()
-      saveAutomation(auto)
-      return
-    }
 
     const emit = (event: WorkflowEvent) => {
       return workflowRunRegistry.pushEvent(runKey, event)
@@ -153,8 +141,8 @@ async function fireAutomation(auto: Automation): Promise<void> {
       await runWorkflow({ doc, runKey, handle, emit, invokeTool, mode })
     }
 
-    auto.lastRunAt = Date.now()
-    const status = workflowRunRegistry.getStatus(runKey)
+    // Status of THIS fire only (not latest for runKey under multi-run).
+    const status = workflowRunRegistry.getStatusByRunId(handle.runId)
     if (status === 'done') {
       auto.runCount++
       auto.lastStatus = 'ok'
@@ -162,10 +150,14 @@ async function fireAutomation(auto: Automation): Promise<void> {
       auto.lastStatus = 'cancelled'
     } else if (status === 'error') {
       auto.lastStatus = 'fail'
+    } else {
+      // unexpected non-terminal — mark fail so UI not stuck on prior ok
+      auto.lastStatus = 'fail'
     }
   } catch {
     auto.lastStatus = 'fail'
-    auto.lastRunAt = Date.now()
+    // lastRunAt may already be claimed; still stamp if never set
+    if (auto.lastRunAt == null) auto.lastRunAt = Date.now()
   }
 
   saveAutomation(auto)

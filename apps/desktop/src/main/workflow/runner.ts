@@ -24,83 +24,165 @@ export interface RunOpts {
   mode?: 'real'
 }
 
-// ── Registry (at most 1 concurrent workflow run) ──
+// ── Registry (multi concurrent workflow runs by runId) ──
 
 const MAX_EVENTS = 500
+const MAX_TERMINAL_HANDLES = 64
 
 class WorkflowRunRegistry {
-  private run: RunHandle | null = null
+  private byRunId = new Map<string, RunHandle>()
+  private bySessionId = new Map<string, Set<string>>()
+  private byWorkflowId = new Map<string, Set<string>>()
+  private _counter = 0
+
+  // ── helpers ──
+
+  private indexHandle(h: RunHandle): void {
+    if (h.sessionId) {
+      let s = this.bySessionId.get(h.sessionId)
+      if (!s) { s = new Set(); this.bySessionId.set(h.sessionId, s) }
+      s.add(h.runId)
+    }
+    let s = this.byWorkflowId.get(h.workflowId)
+    if (!s) { s = new Set(); this.byWorkflowId.set(h.workflowId, s) }
+    s.add(h.runId)
+  }
+
+  /** latest running for a set of runIds; if none running, latest terminal */
+  private latestFor(ids: Set<string>): RunHandle | undefined {
+    let best: RunHandle | undefined
+    for (const id of ids) {
+      const h = this.byRunId.get(id)
+      if (!h) continue
+      if (!best) { best = h; continue }
+      if (h.status === 'running' && best.status !== 'running') { best = h }
+      else if (h.status === best.status && h.startedAt > best.startedAt) { best = h }
+    }
+    return best
+  }
+
+  /** running handles for a set of runIds, sorted by startedAt descending */
+  private runningFor(ids: Set<string>): RunHandle[] {
+    const out: RunHandle[] = []
+    for (const id of ids) {
+      const h = this.byRunId.get(id)
+      if (h && h.status === 'running') out.push(h)
+    }
+    out.sort((a, b) => b.startedAt - a.startedAt)
+    return out
+  }
+
+  private resolveIds(runKey: string): Set<string> | undefined {
+    return this.bySessionId.get(runKey) ?? this.byWorkflowId.get(runKey)
+  }
+
+  private pruneOneTerminal(): void {
+    let oldestId: string | undefined
+    let oldestTs = Infinity
+    for (const [id, h] of this.byRunId) {
+      if (h.status === 'running') continue
+      if (h.startedAt < oldestTs) { oldestTs = h.startedAt; oldestId = id }
+    }
+    if (!oldestId) return
+    const h = this.byRunId.get(oldestId)!
+    this.byRunId.delete(oldestId)
+    this.bySessionId.get(h.sessionId ?? '')?.delete(oldestId)
+    this.byWorkflowId.get(h.workflowId)?.delete(oldestId)
+  }
+
+  // ── public API ──
 
   getRun(runKey: string): RunHandle | undefined {
-    if (!this.run) return undefined
-    const key = this.run.sessionId ?? this.run.workflowId
-    return key === runKey ? this.run : undefined
+    const ids = this.resolveIds(runKey)
+    if (!ids) return undefined
+    return this.latestFor(ids)
+  }
+
+  getHandleByRunId(runId: string): RunHandle | undefined {
+    return this.byRunId.get(runId)
+  }
+
+  getStatusByRunId(runId: string): RunStatus | 'idle' {
+    return this.byRunId.get(runId)?.status ?? 'idle'
+  }
+
+  getEventsByRunId(runId: string): WorkflowEvent[] {
+    return this.byRunId.get(runId)?.events.slice() ?? []
   }
 
   isRunning(): boolean {
-    return this.run?.status === 'running'
+    return this.countRunning() > 0
   }
 
-  beginRun(runKey: string, workflowId: string, sessionId?: string | null): RunHandle | null {
-    if (this.isRunning()) return null
+  countRunning(): number {
+    let n = 0
+    for (const h of this.byRunId.values()) {
+      if (h.status === 'running') n++
+    }
+    return n
+  }
 
-    // abort previous if any (defensive)
-    if (this.run) {
-      this.run.controller.abort()
-      this.run.status = 'cancelled'
+  beginRun(runKey: string, workflowId: string, sessionId?: string | null): RunHandle {
+    // Soft GC
+    if (this.byRunId.size >= MAX_TERMINAL_HANDLES) {
+      this.pruneOneTerminal()
     }
 
+    const runId = `wf_${Date.now()}_${++this._counter}`
     const handle: RunHandle = {
       workflowId,
-      runId: `wf_${Date.now()}`,
+      runId,
       sessionId,
       controller: new AbortController(),
       status: 'running',
       events: [],
       startedAt: Date.now(),
     }
-    this.run = handle
+    this.byRunId.set(runId, handle)
+    this.indexHandle(handle)
     return handle
   }
 
   abortRun(runKey: string): boolean {
-    const h = this.run
+    const ids = this.resolveIds(runKey)
+    if (!ids) return false
+    const running = this.runningFor(ids)
+    const target = running[0] // latest running
+    if (!target) return false
+    target.controller.abort()
+    target.status = 'cancelled'
+    return true
+  }
+
+  abortRunByRunId(runId: string): boolean {
+    const h = this.byRunId.get(runId)
     if (!h || h.status !== 'running') return false
-    const key = h.sessionId ?? h.workflowId
-    if (key !== runKey) return false
     h.controller.abort()
     h.status = 'cancelled'
     return true
   }
 
   finishRun(runKey: string, status: RunStatus, runId: string): void {
-    const h = this.run
-    if (!h || h.runId !== runId) return
-    const key = h.sessionId ?? h.workflowId
-    if (key !== runKey) return
+    // Match by runId first — ignore runKey if runId found
+    const h = this.byRunId.get(runId)
+    if (!h) return
     h.status = status
+    // ponytail: terminal handles stay indexed for getEvents/getStatus until GC prunes them
   }
 
   getEvents(runKey: string): WorkflowEvent[] {
-    const h = this.run
-    if (!h) return []
-    const key = h.sessionId ?? h.workflowId
-    if (key !== runKey) return []
-    return h.events.slice()
+    const h = this.getRun(runKey)
+    return h?.events.slice() ?? []
   }
 
   getStatus(runKey: string): RunStatus | 'idle' {
-    const h = this.run
-    if (!h) return 'idle'
-    const key = h.sessionId ?? h.workflowId
-    return key === runKey ? h.status : 'idle'
+    return this.getRun(runKey)?.status ?? 'idle'
   }
 
   pushEvent(runKey: string, event: WorkflowEvent): boolean {
-    const h = this.run
+    // Match by event.runId — runKey ignored when runId matches
+    const h = event.runId ? this.byRunId.get(event.runId) : undefined
     if (!h) return false
-    const key = h.sessionId ?? h.workflowId
-    if (key !== runKey || h.runId !== event.runId) return false
     h.events.push(event)
     if (h.events.length > MAX_EVENTS) {
       h.events = h.events.slice(-MAX_EVENTS)

@@ -66,11 +66,11 @@ export default function ChatComposer({
     if (!running) focusInput()
   }, [running, focusInput])
 
-  const sendDisabled = text.trim().length === 0 || running
+  const sendDisabled = text.trim().length === 0
 
   const send = useCallback(() => {
     const trimmed = text.trim()
-    if (!trimmed || !store.activeSessionId || running) return
+    if (!trimmed || !store.activeSessionId) return
     onSend(trimmed)
     setText('')
   }, [text, store.activeSessionId, onSend, running])
@@ -79,7 +79,7 @@ export default function ChatComposer({
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault()
-        if (!running) send()
+        send()
       }
     },
     [send, running]
@@ -120,7 +120,16 @@ export default function ChatComposer({
           variant="borderless"
           popupClassName="ft-composer-model-dropdown"
         />
-        {running ? (
+        {/* Running: Send still queues follow-up (main MAX_SESSION_QUEUE); Stop aborts current only. */}
+        <Button
+          type="primary"
+          icon={<SendOutlined />}
+          disabled={sendDisabled}
+          onClick={send}
+          title={t(locale, 'composer.send')}
+          aria-label={t(locale, 'composer.send')}
+        />
+        {running && (
           <Button
             type="primary"
             danger
@@ -128,15 +137,6 @@ export default function ChatComposer({
             onClick={() => onStop?.()}
             title={t(locale, 'chat.stop')}
             aria-label={t(locale, 'chat.stop')}
-          />
-        ) : (
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            disabled={sendDisabled}
-            onClick={send}
-            title={t(locale, 'composer.send')}
-            aria-label={t(locale, 'composer.send')}
           />
         )}
       </div>

@@ -72,25 +72,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     return answerAskUser(requestId, value === undefined ? null : value)
   })
 
-  ipcMain.handle('agent:run', async (_e, params: unknown) => {
-    const parsed = RunSchema.safeParse(params)
-    if (!parsed.success) {
-      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
-    }
-
-    const { sessionId, goal, steps, modelOverride } = parsed.data
-    const goalStr = goal ?? ''
+  // ── Core execution: run a single goal (beginRun → execute → finishRun) ──
+  // Caller must ensure session is idle before calling.
+  async function executeGoal(
+    sessionId: string,
+    goalStr: string,
+    steps: unknown[] | undefined,
+    modelOverride: { providerId: string; modelId: string } | undefined,
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const mode = await pickMode(steps, modelOverride)
-
-    // Serialize same-session runs: abort previous, await its jsonl writer to settle
-    if (runRegistry.getRun(sessionId)?.status === 'running') {
-      runRegistry.abortRun(sessionId)
-      await runRegistry.waitUntilIdle(sessionId)
-    }
-
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
-      return { ok: false, message: '并发智能体运行数已达上限（最多 3 个）' }
+      return { ok: false, message: '内部错误：会话仍在运行', fatiaoCode: 'E_SESSION_RUNNING' }
     }
 
     // ── diag: beginRun ───────────────────────────────────────────
@@ -213,6 +206,74 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: c.message, fatiaoCode: c.code }
     }
+  }
+
+  // ── Drain queued goals for session after terminal ──
+  async function tryDrainQueue(sessionId: string): Promise<void> {
+    while (!runRegistry.isRunning(sessionId)) {
+      const item = runRegistry.peekQueue(sessionId)
+      if (!item) return
+      try {
+        const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride)
+        // If beginRun failed (session still running), don't pop — retry next drain
+        if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
+          return
+        }
+        runRegistry.dequeue(sessionId)
+        item.resolve(result)
+      } catch (err) {
+        runRegistry.dequeue(sessionId)
+        item.reject(err instanceof Error ? err : new Error(String(err)))
+      }
+      // Loop: if executeGoal left session idle (terminal) and queue has more, continue
+    }
+  }
+
+  ipcMain.handle('agent:run', async (_e, params: unknown) => {
+    const parsed = RunSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+
+    const { sessionId, goal, steps, modelOverride } = parsed.data
+    const goalStr = goal ?? ''
+
+    const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
+      new Promise((resolve) => {
+        const enqResult = runRegistry.enqueue(sessionId, {
+          goal: goalStr,
+          steps: steps as { name: string; args?: unknown }[] | undefined,
+          modelOverride,
+          enqueuedAt: Date.now(),
+          resolve,
+          reject: (err: Error) => {
+            resolve({ ok: false, message: err.message })
+          },
+        })
+        if (!enqResult.ok) {
+          resolve({ ok: false, message: enqResult.message })
+        }
+        // Otherwise pending until tryDrainQueue resolves this item
+      })
+
+    // Busy or non-empty queue → enqueue (FIFO). Kick drain if idle-but-queued
+    // (orphan queue) so items are not stuck without an active run.
+    // Race: two idle agent:run both pass isRunning → second beginRun null
+    // (E_SESSION_RUNNING) → enqueue, not surface as internal error.
+    if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
+      const pending = enqueueAwait()
+      if (!runRegistry.isRunning(sessionId)) {
+        void tryDrainQueue(sessionId)
+      }
+      return pending
+    }
+
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride)
+    if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
+      return enqueueAwait()
+    }
+    await tryDrainQueue(sessionId)
+    return result
   })
 
   ipcMain.handle('agent:cancel', async (_e, params: unknown) => {
@@ -246,6 +307,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         runId: run?.runId,
         mode: run?.mode,
         events: runRegistry.getEvents(sessionId),
+        // busy = active run OR pending queue (renderer keeps Stop/running chrome)
+        queueLength: runRegistry.queueLength(sessionId),
+        busy:
+          runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0,
       },
     }
   })

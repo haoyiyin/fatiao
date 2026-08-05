@@ -17,11 +17,20 @@ export interface RunHandle {
 }
 
 const MAX_EVENTS = 500
-/** Cap concurrent agent runs (env override later). */
-export const MAX_CONCURRENT_RUNS = 3
+export const MAX_SESSION_QUEUE = 8
+
+export interface QueuedGoal {
+  goal: string
+  steps?: { name: string; args?: unknown }[]
+  modelOverride?: { providerId: string; modelId: string }
+  enqueuedAt: number
+  resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
+  reject: (err: Error) => void
+}
 
 class RunRegistry {
   private runs = new Map<string, RunHandle>()
+  private queues = new Map<string, QueuedGoal[]>()
 
   countRunning(): number {
     let n = 0
@@ -32,22 +41,11 @@ class RunRegistry {
   }
 
   /**
-   * Start a run. If same session already running, abort it first.
-   * If global concurrent cap hit (other sessions), returns null.
+   * Start a run. If same session already running, returns null (caller should enqueue).
    */
   beginRun(sessionId: string, mode: RunMode = 'mock'): RunHandle | null {
     const prev = this.runs.get(sessionId)
     if (prev?.status === 'running') {
-      prev.controller.abort()
-      prev.status = 'cancelled'
-      // Prefer agentIpc abort+waitUntilIdle before beginRun. If caller skipped that,
-      // settle prev.done so waiters don't hang; old finishRun becomes no-op on runId.
-      this._settleRun(prev)
-    }
-
-    const othersRunning = this.countRunning()
-    // same session already cancelled above so not counted as running
-    if (othersRunning >= MAX_CONCURRENT_RUNS) {
       return null
     }
 
@@ -137,6 +135,55 @@ class RunRegistry {
 
   isRunning(sessionId: string): boolean {
     return this.runs.get(sessionId)?.status === 'running'
+  }
+
+  // ── per-session queue ──
+
+  enqueue(sessionId: string, item: QueuedGoal): { ok: true; position: number } | { ok: false; message: string } {
+    let q = this.queues.get(sessionId)
+    if (!q) {
+      q = []
+      this.queues.set(sessionId, q)
+    }
+    if (q.length >= MAX_SESSION_QUEUE) {
+      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+    }
+    q.push(item)
+    return { ok: true, position: q.length }
+  }
+
+  queueLength(sessionId: string): number {
+    return this.queues.get(sessionId)?.length ?? 0
+  }
+
+  /**
+   * Pop the next queued goal for a session.
+   * Caller must have already claimed beginRun (i.e. session is idle) or this returns undefined.
+   */
+  dequeue(sessionId: string): QueuedGoal | undefined {
+    const q = this.queues.get(sessionId)
+    if (!q || q.length === 0) return undefined
+    return q.shift()
+  }
+
+  peekQueue(sessionId: string): QueuedGoal | undefined {
+    const q = this.queues.get(sessionId)
+    if (!q || q.length === 0) return undefined
+    return q[0]
+  }
+
+  /** Called when queue drain fails to begin a run — put item back at front. */
+  requeueFront(sessionId: string, item: QueuedGoal): void {
+    const q = this.queues.get(sessionId)
+    if (!q) {
+      this.queues.set(sessionId, [item])
+      return
+    }
+    q.unshift(item)
+  }
+
+  clearQueue(sessionId: string): void {
+    this.queues.delete(sessionId)
   }
 }
 

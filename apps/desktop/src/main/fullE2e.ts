@@ -40,6 +40,7 @@ import { registerCoreTools, listTools, invokeTool } from './tools'
 import { openPiSessionManager, resolvePiSessionDir } from './agent/piSessionStore'
 import type { Observation } from './tools'
 import { workflowRunRegistry } from './workflow/runner'
+import { runRegistry as agentRunRegistry } from './agent/runRegistry'
 import { startScheduler, stopScheduler } from './workflow/scheduler'
 import { startWorkflowRun, waitForWorkflowTerminal } from './workflow/runService'
 import { classifyAgentError } from './agent/agentErrors'
@@ -143,30 +144,29 @@ async function main(): Promise<number> {
   console.log(`dataRoot=${dataRoot}`)
   console.log(`tools.list count=${listTools().length}`)
 
-  // ── 1. Registry key contract (bug 1 regression guard) ──────────────
+  // ── 1. Registry multi-concurrent (Phase 4: unlimited concurrent) ──
   {
-    const h1 = workflowRunRegistry.beginRun('doc1', 'doc1', null)
-    check('registry.beginRun', !!h1 && workflowRunRegistry.isRunning(), 'run started')
-    if (h1) {
-      workflowRunRegistry.finishRun('doc1', 'done', h1.runId)
-      check(
-        'registry.finishRun.matchingKey',
-        !workflowRunRegistry.isRunning() && workflowRunRegistry.getStatus('doc1') === 'done',
-        'status done after matching-key finish',
-      )
+    // Two beginRun without finish → both running
+    const hA = workflowRunRegistry.beginRun('docA', 'wfA', null)
+    const hB = workflowRunRegistry.beginRun('docB', 'wfB', null)
+    check('registry.beginRun.multi', workflowRunRegistry.countRunning() >= 2, `countRunning=${workflowRunRegistry.countRunning()}`)
+
+    if (hA && hB) {
+      // finishRun by runId succeeds even if runKey is wrong
+      workflowRunRegistry.finishRun('wrong-runkey', 'done', hA.runId)
+      check('registry.finishRun.byRunId', workflowRunRegistry.getStatusByRunId(hA.runId) === 'done', 'finish by runId with wrong runKey')
+
+      // Wrong runId finish is no-op for other runs
+      workflowRunRegistry.finishRun('docB', 'done', 'nonexistent-run-id')
+      check('registry.finishRun.wrongRunIdNoop', workflowRunRegistry.countRunning() >= 1, `countRunning=${workflowRunRegistry.countRunning()} (B still running)`)
+
+      // finishRun B
+      workflowRunRegistry.finishRun('docB', 'done', hB.runId)
+      check('registry.finishRun.bothDone', workflowRunRegistry.countRunning() === 0, `countRunning=${workflowRunRegistry.countRunning()}`)
     }
-    // Wrong-key finish must NOT unstick (documents the old `auto:${id}` wedge)
-    const h2 = workflowRunRegistry.beginRun('doc2', 'doc2', null)
-    if (h2) {
-      workflowRunRegistry.finishRun('auto:xxx', 'done', h2.runId)
-      check(
-        'registry.finishRun.wrongKeyNoop',
-        workflowRunRegistry.isRunning(),
-        'wrong key leaves run stuck running (scheduler must never do this)',
-      )
-      workflowRunRegistry.finishRun('doc2', 'done', h2.runId)
-      check('registry.recover', !workflowRunRegistry.isRunning(), 'matching key recovers')
-    }
+
+    // isRunning() now means countRunning() > 0
+    check('registry.isRunning.gate', !workflowRunRegistry.isRunning(), 'isRunning false when all done')
   }
 
   // ── 2. Model error classification (bug 2: misleading E_MODEL_ERROR) ─
@@ -317,17 +317,45 @@ async function main(): Promise<number> {
       void runKey
     }
 
-    // concurrency: second run while first active → rejected
-    const c1 = linearGraph({ waitMs: 600, title: 'c1' })
+    // concurrency: two different docs both ok (multi-concurrent)
+    const c1 = linearGraph({ waitMs: 300, title: 'c1' })
     saveWorkflow(c1)
-    const c2 = linearGraph({ waitMs: 600, title: 'c2' })
+    const c2 = linearGraph({ waitMs: 300, title: 'c2' })
     saveWorkflow(c2)
     const first = await startWorkflowRun({ workflowId: c1.id }, { invokeTool, getMainWindow: () => null })
-    check('run.concurrent.first', first.ok === true, 'first run ok')
-    if (first.ok) {
-      const second = await startWorkflowRun({ workflowId: c2.id }, { invokeTool, getMainWindow: () => null })
-      check('run.concurrent.reject', second.ok === false, `second run rejected (${second.ok ? '' : second.message})`)
-      await waitForWorkflowTerminal(first.value.runKey, first.value.runId, { timeoutMs: 8000 })
+    check('run.concurrent.ok.first', first.ok === true, `first run ok (runId=${first.ok ? first.value.runId : ''})`)
+    const second = await startWorkflowRun({ workflowId: c2.id }, { invokeTool, getMainWindow: () => null })
+    check('run.concurrent.ok.second', second.ok === true, `second run ok (runId=${second.ok ? second.value.runId : ''})`)
+    if (first.ok && second.ok) {
+      check('run.concurrent.ok.distinctRunIds', first.value.runId !== second.value.runId, 'distinct runIds')
+      const s1 = await waitForWorkflowTerminal(first.value.runKey, first.value.runId, { timeoutMs: 8000 })
+      const s2 = await waitForWorkflowTerminal(second.value.runKey, second.value.runId, { timeoutMs: 8000 })
+      check('run.concurrent.ok.bothDone', s1.status === 'done' && s2.status === 'done', `both done: s1=${s1.status} s2=${s2.status}`)
+    }
+
+    // Stuck-key regression: doc with sessionId, start without sessionId in args
+    const stuckDoc = linearGraph({ waitMs: 50, title: 'stuck-key' })
+    stuckDoc.sessionId = 't-bound-stuck'
+    saveWorkflow(stuckDoc)
+    const stuckRes = await startWorkflowRun({ workflowId: stuckDoc.id }, { invokeTool, getMainWindow: () => null })
+    check('run.stuckKey.start', stuckRes.ok === true, `stuck key run started (${stuckRes.ok ? stuckRes.value.runId : ('message' in stuckRes ? stuckRes.message : '')})`)
+    if (stuckRes.ok) {
+      const stuckSum = await waitForWorkflowTerminal(stuckRes.value.runKey, stuckRes.value.runId, { timeoutMs: 8000 })
+      check('run.stuckKey.terminal', stuckSum.status === 'done', `stuck key terminal: ${stuckSum.status}`)
+      check('run.stuckKey.countRunning', workflowRunRegistry.countRunning() === 0, `countRunning=${workflowRunRegistry.countRunning()}`)
+    }
+
+    // Same-doc parallel: two starts same workflowId, both ok, distinct runIds
+    const sdDoc = linearGraph({ waitMs: 300, title: 'same-doc' })
+    saveWorkflow(sdDoc)
+    const sd1 = await startWorkflowRun({ workflowId: sdDoc.id }, { invokeTool, getMainWindow: () => null })
+    const sd2 = await startWorkflowRun({ workflowId: sdDoc.id }, { invokeTool, getMainWindow: () => null })
+    check('run.sameDoc.bothOk', sd1.ok === true && sd2.ok === true, `sd1=${sd1.ok} sd2=${sd2.ok}`)
+    if (sd1.ok && sd2.ok) {
+      check('run.sameDoc.distinctRunIds', sd1.value.runId !== sd2.value.runId, `sd1=${sd1.value.runId} sd2=${sd2.value.runId}`)
+      const sdSum1 = await waitForWorkflowTerminal(sd1.value.runKey, sd1.value.runId, { timeoutMs: 8000 })
+      const sdSum2 = await waitForWorkflowTerminal(sd2.value.runKey, sd2.value.runId, { timeoutMs: 8000 })
+      check('run.sameDoc.bothDone', sdSum1.status === 'done' && sdSum2.status === 'done', `sd1=${sdSum1.status} sd2=${sdSum2.status}`)
     }
   }
 
@@ -520,6 +548,96 @@ async function main(): Promise<number> {
       `second fire runCount=${after2?.runCount} lastStatus=${after2?.lastStatus} running=${workflowRunRegistry.isRunning()}`,
     )
     stopScheduler()
+  }
+
+  // ── 8. Agent queue registry tests (no LLM) ──
+  {
+    const sessionA = 'agent-queue-A'
+    const sessionB = 'agent-queue-B'
+
+    // beginRun session A
+    const hA = agentRunRegistry.beginRun(sessionA, 'mock')
+    check('agentQueue.beginRun', hA !== null, 'session A run started')
+
+    if (hA) {
+      // Enqueue 2 goals while A running
+      const r1 = agentRunRegistry.enqueue(sessionA, {
+        goal: 'goal-1',
+        enqueuedAt: Date.now(),
+        resolve: () => {},
+        reject: () => {},
+      })
+      const r2 = agentRunRegistry.enqueue(sessionA, {
+        goal: 'goal-2',
+        enqueuedAt: Date.now(),
+        resolve: () => {},
+        reject: () => {},
+      })
+      check('agentQueue.enqueue.ok', r1.ok === true && r2.ok === true, `enqueued 2 goals`)
+      check('agentQueue.queueLength', agentRunRegistry.queueLength(sessionA) === 2, `queueLength=${agentRunRegistry.queueLength(sessionA)}`)
+
+      // Enqueue up to MAX_SESSION_QUEUE (8), 9th fails
+      let enqCount = 2
+      while (enqCount < 8) {
+        const r = agentRunRegistry.enqueue(sessionA, {
+          goal: `goal-${enqCount + 1}`,
+          enqueuedAt: Date.now(),
+          resolve: () => {},
+          reject: () => {},
+        })
+        if (!r.ok) break
+        enqCount++
+      }
+      check('agentQueue.capFill', enqCount === 8, `filled to ${enqCount} (max ${agentRunRegistry.queueLength(sessionA)})`)
+      const r9 = agentRunRegistry.enqueue(sessionA, {
+        goal: 'goal-9-overcap',
+        enqueuedAt: Date.now(),
+        resolve: () => {},
+        reject: () => {},
+      })
+      check('agentQueue.cap9thFails', r9.ok === false, `9th enqueue rejected: ${'message' in r9 ? r9.message : ''}`)
+
+      // beginRun same session while running → null (no abort)
+      const hA2 = agentRunRegistry.beginRun(sessionA, 'mock')
+      check('agentQueue.beginRunWhileRunning', hA2 === null, 'same session beginRun while running → null')
+
+      // Cross-session: beginRun session B while A running → succeeds
+      const hB = agentRunRegistry.beginRun(sessionB, 'mock')
+      check('agentQueue.crossSession', hB !== null, 'session B run started while A running')
+      if (hB) agentRunRegistry.finishRun(sessionB, 'done', hB.runId)
+
+      // finishRun A
+      agentRunRegistry.finishRun(sessionA, 'done', hA.runId)
+      check('agentQueue.finishRun.done', agentRunRegistry.getStatus(sessionA) === 'done', `status=${agentRunRegistry.getStatus(sessionA)}`)
+
+      // dequeue top of queue
+      const dq = agentRunRegistry.dequeue(sessionA)
+      check('agentQueue.dequeue', dq?.goal === 'goal-1', `dequeued: ${dq?.goal}`)
+      check('agentQueue.queueLengthAfterDeq', agentRunRegistry.queueLength(sessionA) === 7, `len=${agentRunRegistry.queueLength(sessionA)}`)
+
+      // dequeue until empty
+      while (agentRunRegistry.dequeue(sessionA)) { /* drain */ }
+      check('agentQueue.dequeueDrain', agentRunRegistry.queueLength(sessionA) === 0, 'queue drained')
+      check('agentQueue.dequeueEmpty', agentRunRegistry.dequeue(sessionA) === undefined, 'dequeue empty → undefined')
+
+      // requeue front
+      agentRunRegistry.requeueFront(sessionA, {
+        goal: 'requeued',
+        enqueuedAt: Date.now(),
+        resolve: () => {},
+        reject: () => {},
+      })
+      check('agentQueue.requeueFront', agentRunRegistry.peekQueue(sessionA)?.goal === 'requeued', 'requeued at front')
+
+      // clear
+      agentRunRegistry.clearQueue(sessionA)
+      check('agentQueue.clearQueue', agentRunRegistry.queueLength(sessionA) === 0, 'cleared')
+
+      // beginRun session A after finish → succeeds
+      const hA3 = agentRunRegistry.beginRun(sessionA, 'mock')
+      check('agentQueue.beginRunAfterFinish', hA3 !== null, 'session A beginRun after finish')
+      if (hA3) agentRunRegistry.finishRun(sessionA, 'done', hA3.runId)
+    }
   }
 
   const report = { dataRoot, total: results.length, pass: results.length - failed, fail: failed, results }

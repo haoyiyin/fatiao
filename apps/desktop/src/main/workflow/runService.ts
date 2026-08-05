@@ -9,6 +9,20 @@ import { invokeTool as _invokeTool } from '../tools/registry'
 import { workflowRunRegistry, runWorkflow } from './runner'
 import type { WorkflowEvent } from './events'
 
+// ── Run key helper ──
+
+/**
+ * Single source of truth for workflow run identity.
+ * `args.sessionId ?? doc.sessionId ?? doc.id` — ensures start, finish,
+ * and registry lookups always agree on the same key.
+ */
+export function resolveWorkflowRunKey(
+  args: { sessionId?: string | null; workflowId?: string },
+  doc: { id: string; sessionId?: string | null },
+): string {
+  return args.sessionId ?? doc.sessionId ?? doc.id
+}
+
 // ── Types ──
 
 export interface StartWorkflowRunArgs {
@@ -58,14 +72,10 @@ export async function startWorkflowRun(
   const structErr = validateWorkflow(doc)
   if (structErr) return { ok: false, message: structErr }
 
-  const runKey = sessionId ?? doc.id
-
-  if (workflowRunRegistry.isRunning()) {
-    return { ok: false, message: 'Workflow already running' }
-  }
+  const runKey = resolveWorkflowRunKey({ sessionId, workflowId }, doc)
 
   const handle = workflowRunRegistry.beginRun(runKey, doc.id, sessionId ?? doc.sessionId)
-  if (!handle) return { ok: false, message: 'Workflow already running' }
+  // beginRun always creates a handle now — no global single-run gate
 
   const win = deps.getMainWindow()
   const emit = (event: WorkflowEvent) => {
@@ -105,12 +115,16 @@ const ABORT_DRAIN_MS = 300
 const MAX_NODE_RESULTS = 50
 
 function buildTerminalSummary(
-  runKey: string,
+  _runKey: string,
   runId: string,
   status: 'done' | 'error' | 'cancelled' | 'timeout',
 ): TerminalSummary {
-  const events = workflowRunRegistry.getEvents(runKey).filter((e) => e.runId === runId)
-  const workflowId = events[0]?.workflowId ?? ''
+  // Multi same-key: getEvents(runKey) is latest-only — always read by runId.
+  const events = workflowRunRegistry.getEventsByRunId(runId)
+  const workflowId =
+    events[0]?.workflowId ??
+    workflowRunRegistry.getHandleByRunId(runId)?.workflowId ??
+    ''
 
   const nodeResults: TerminalSummary['nodeResults'] = []
   const seen = new Set<string>()
@@ -147,16 +161,16 @@ export async function waitForWorkflowTerminal(
   const deadline = Date.now() + timeoutMs
 
   while (true) {
-    const status = workflowRunRegistry.getStatus(runKey)
+    const status = workflowRunRegistry.getStatusByRunId(runId)
     if (status !== 'running' && status !== 'idle') {
       return buildTerminalSummary(runKey, runId, status as 'done' | 'error' | 'cancelled')
     }
 
     if (Date.now() >= deadline) {
-      workflowRunRegistry.abortRun(runKey)
+      workflowRunRegistry.abortRunByRunId(runId)
       // Let abort propagate — runner checks signal.aborted on next tick
       await new Promise((r) => setTimeout(r, ABORT_DRAIN_MS))
-      const finalStatus = workflowRunRegistry.getStatus(runKey)
+      const finalStatus = workflowRunRegistry.getStatusByRunId(runId)
       return buildTerminalSummary(
         runKey,
         runId,
