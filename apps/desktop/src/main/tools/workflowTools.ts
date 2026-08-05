@@ -16,6 +16,7 @@ import {
   validateWorkflow,
 } from '../workflow/schema'
 import type { WorkflowDocument as WorkflowDocumentType, PatchOp as PatchOpType } from '../workflow/schema'
+import { coerceWorkflowApplyArgs, formatApplyError } from '../workflow/applyArgs'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { broadcastWorkflowChanged } from '../workflow/notify'
 import { startWorkflowRun, waitForWorkflowTerminal } from '../workflow/runService'
@@ -71,7 +72,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
   {
     name: 'workflow.run',
     description:
-      '运行当前任务绑定的 workflow 图以验证。经 runner 执行 tool 节点；勿用桌面 tool 直调代替。',
+      '运行当前 session 绑定的 workflow 图验证。Runner 执行 tool 节点，勿用桌面 tool 直调。',
     schema: z.object({
       sessionId: z.string().optional(),
       workflowId: z.string().optional(),
@@ -126,7 +127,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
   },
   {
     name: 'workflow.get',
-    description: '读取当前任务绑定的 workflow 图 JSON（WorkflowDocument）。优先传 sessionId。',
+    description: '读取当前 session 绑定的 workflow 图 JSON。无图返回 empty:true，用 workflow.apply 创建。优先传 sessionId。',
     schema: z.object({
       sessionId: z.string().optional(),
       workflowId: z.string().optional(),
@@ -164,7 +165,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
   },
   {
     name: 'workflow.apply',
-    description: '创建或修改 workflow 图。mode=replace 提交完整图；mode=patch 用 ops 增量改。节点 tool.toolId 必须是已注册英文 tool id（如 mouse.moveTo）。',
+    description: '优先 mode=patch，ops 为对象数组 [{op:"setNode",...}]，切勿传字符串 workflow/ops。也可 mode=replace 提交完整图。节点 toolId 须为已注册英文 tool id。',
     schema: z.object({
       sessionId: z.string().optional(),
       workflowId: z.string().optional(),
@@ -183,16 +184,25 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
       const sessionId = resolveSessionId(raw.sessionId)
       const { workflowId, mode, workflow, ops } = raw
 
+      const coerceResult = coerceWorkflowApplyArgs({ mode, workflow, ops })
+      if (!coerceResult.ok) {
+        return { ok: false, message: formatApplyError({ class: coerceResult.class, mode }) }
+      }
+
       const toolList = listTools()
       const now = Date.now()
 
       if (mode === 'replace') {
         // Parse input via same schema as IPC
-        const parsed = WorkflowReplaceInput.safeParse(workflow ?? {})
+        const parsed = WorkflowReplaceInput.safeParse(coerceResult.workflow ?? {})
         if (!parsed.success) {
           return {
             ok: false,
-            message: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+            message: formatApplyError({
+              class: 'object',
+              mode,
+              zodIssues: parsed.error.issues.map((i) => ({ path: i.path.map(String), message: i.message })),
+            }),
           }
         }
 
@@ -236,7 +246,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
       // Only seed start/end graph for structural graph edits (same rule as IPC).
       // Metadata-only ops (setRunMode/setTitle/setSessionId/setViewport) on a
       // missing doc must fail, not create ghost start+end nodes.
-      const opsPreview = Array.isArray(ops) ? ops : []
+      const opsPreview = coerceResult.ops ?? (Array.isArray(ops) ? ops : [])
       const needsGraphSeed = opsPreview.some((raw) => {
         const op = raw && typeof raw === 'object' && 'op' in raw ? String((raw as { op?: unknown }).op ?? '') : ''
         return (
@@ -258,14 +268,19 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
         }
       }
 
-      if (ops && ops.length > 0) {
+      const effectiveOps = coerceResult.ops ?? ops
+      if (effectiveOps && effectiveOps.length > 0) {
         const patchOps: PatchOpType[] = []
-        for (const rawOp of ops) {
+        for (const rawOp of effectiveOps) {
           const po = PatchOp.safeParse(rawOp)
           if (!po.success) {
             return {
               ok: false,
-              message: po.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '),
+              message: formatApplyError({
+                class: 'ops_invalid',
+                mode,
+                zodIssues: po.error.issues.map((i) => ({ path: i.path.map(String), message: i.message })),
+              }),
             }
           }
           patchOps.push(po.data)

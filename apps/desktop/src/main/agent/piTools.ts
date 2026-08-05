@@ -1,6 +1,8 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { invokeTool, listToolDefs } from "../tools/registry";
 import { parametersForRegistry } from "./toolTypebox";
+import { checkCircuit, recordResult } from "./toolCircuitBreaker";
+import { getCurrentAgentSessionId, getCurrentAgentRunId } from "./runContext";
 
 /**
  * OpenAI/compatible function.name must match ^[a-zA-Z0-9_-]+$.
@@ -24,7 +26,23 @@ function bridgeTool(def: { name: string; description: string }) {
     description: def.description,
     parameters: parametersForRegistry(def.name),
     async execute(_toolCallId, params, _signal) {
+      // P0.2 circuit breaker: check before invoking.
+      const sid = getCurrentAgentSessionId();
+      const rid = getCurrentAgentRunId();
+      if (sid && rid) {
+        const check = checkCircuit(sid, rid, def.name);
+        if (!check.allowed) {
+          throw new Error(check.message!);
+        }
+      }
+
       const observation = await invokeTool(def.name, params);
+
+      // Record result for circuit breaker.
+      if (sid && rid) {
+        recordResult(sid, rid, def.name, observation.ok, observation.message);
+      }
+
       if (!observation.ok) {
         throw new Error(observation.message ?? "tool failed");
       }

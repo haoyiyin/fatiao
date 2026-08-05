@@ -6,6 +6,10 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import type { ModelOverride } from '../types/session'
+import {
+  FOCUS_COMPOSER_EVENT,
+  scheduleComposerFocus,
+} from './composerFocus'
 
 const { TextArea } = Input
 
@@ -25,28 +29,24 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   )
   const submittingRef = useRef(false)
   const textAreaRef = useRef<TextAreaRef>(null)
-  const { options, loading: modelsLoading } = useChatModelOptions()
+  const { options } = useChatModelOptions()
 
-  const focusInput = useCallback(() => {
-    const r = textAreaRef.current
-    if (!r) return
-    if (typeof r.focus === 'function') r.focus()
-    else r.resizableTextArea?.textArea?.focus()
-  }, [])
-
-  // Mount + after sidebar blur: one rAF + one delayed reclaim (no spam timers).
+  // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
-    const raf = window.requestAnimationFrame(focusInput)
-    const t = window.setTimeout(focusInput, 50)
-    return () => {
-      window.cancelAnimationFrame(raf)
-      window.clearTimeout(t)
+    let stop = scheduleComposerFocus(textAreaRef)
+    const onReq = () => {
+      stop()
+      stop = scheduleComposerFocus(textAreaRef)
     }
-  }, [focusInput])
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
+    return () => {
+      stop()
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
+    }
+  }, [])
 
   // After options load: keep last model if still listed; else fall back to 默认
   useEffect(() => {
-    if (modelsLoading) return
     const preferred = modelValueFromOverride(lastChatModel ?? null)
     if (!preferred) return
     if (options.some((o) => o.value === preferred)) {
@@ -54,7 +54,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     } else if (modelVal === preferred) {
       setModelVal(undefined)
     }
-  }, [modelsLoading, options, lastChatModel, modelVal])
+  }, [options, lastChatModel, modelVal])
 
   const trimmed = text.trim()
 
@@ -125,7 +125,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               ...options.map((o) => ({ label: o.label, value: o.value })),
             ]}
             placeholder={t(locale, 'composer.model.default')}
-            loading={modelsLoading}
+            // Never loading spinner here — antd Select loading steals caret from TextArea
+            // for the duration of modelAuth IPC (felt as "input locked for a while").
+            loading={false}
+            tabIndex={-1}
             popupMatchSelectWidth={false}
             variant="borderless"
             popupClassName="ft-composer-model-dropdown"

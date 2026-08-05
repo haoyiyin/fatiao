@@ -6,6 +6,7 @@ import { resolveLlmConfig } from '../llmConfig'
 import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAuth'
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
+import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
@@ -159,6 +160,7 @@ export async function runPiGoalSandboxed(
       settled = true
       signal.removeEventListener('abort', onAbort)
       cleanup()
+      clearRun(sessionId, runId);
       resolve({ ok, message })
     }
 
@@ -340,8 +342,30 @@ export async function runPiGoalSandboxed(
           call: { name: registryName, args },
         })
 
+        // P0.2 circuit breaker: check before invoking.
+        const cbCheck = checkCircuit(sessionId, runId, registryName);
+        if (!cbCheck.allowed) {
+          if (settled) return;
+          onEvent({
+            sessionId,
+            runId,
+            kind: 'tool_end',
+            ts: Date.now(),
+            call: { name: registryName },
+            ok: false,
+            message: cbCheck.message,
+          })
+          child.stdin.write(
+            encode({ type: 'tool_result', callId, ok: false, message: cbCheck.message }),
+          )
+          return
+        }
+
         invokeTool(registryName, args)
           .then((result) => {
+            // Record for circuit breaker
+            recordResult(sessionId, runId, registryName, result.ok, result.message);
+
             if (settled) return
             onEvent({
               sessionId,
@@ -365,6 +389,7 @@ export async function runPiGoalSandboxed(
           .catch((err) => {
             if (settled) return
             const errMsg = err instanceof Error ? err.message : String(err)
+            recordResult(sessionId, runId, registryName, false, errMsg);
             onEvent({
               sessionId,
               runId,

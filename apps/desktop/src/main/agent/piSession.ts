@@ -9,10 +9,17 @@ import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
-import { SYSTEM_PROMPT } from './systemPrompt'
+import { SYSTEM_PROMPT, SYSTEM_PROMPT_SMALL } from './systemPrompt'
+import { resolvePromptTier } from './promptTier'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { getMainSettings } from '../settings/store'
-import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from './hermesTools'
+import {
+  HERMES_TOOL_NAMES,
+  ensureHermesConfig,
+  isHermesNativeAbiError,
+  isHermesToolName,
+  loadHermesFactory,
+} from './hermesTools'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
@@ -30,6 +37,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
+import { clearRun } from './toolCircuitBreaker'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -173,7 +181,10 @@ export async function runPiGoal(
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPromptOverride: () => SYSTEM_PROMPT,
+    systemPromptOverride: () => {
+      const customMeta = getMainSettings().customModels?.find((m) => m.id === llm.provider)
+      return resolvePromptTier({ provider: llm.provider, promptTier: customMeta?.promptTier }) === 'small' ? SYSTEM_PROMPT_SMALL : SYSTEM_PROMPT
+    },
   })
   await resourceLoader.reload()
 
@@ -213,6 +224,34 @@ export async function runPiGoal(
     TODO_TOOL_NAME,
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
+
+  let hermesDead = false
+  const dropHermesTools = (): void => {
+    if (!hermesOn || hermesDead) return
+    hermesDead = true
+    hermesOn = false
+    try {
+      session.setActiveToolsByName([
+        'read',
+        'bash',
+        'edit',
+        'write',
+        ...listBridgedToolNames(),
+        ASK_USER_QUESTION_TOOL_NAME,
+        TODO_TOOL_NAME,
+      ])
+    } catch {
+      /* session may be settling */
+    }
+    console.warn('[fatiao] hermes ABI fail; dropped memory tools for this run')
+    appendDiag(dataRoot, {
+      phase: 'hermesDead',
+      sessionId,
+      runId,
+      hermesOn: false,
+      hermesDeadReason: 'native_abi',
+    })
+  }
 
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0
@@ -270,6 +309,13 @@ export async function runPiGoal(
     if (event.type === 'tool_execution_end') {
       const name = fromApiToolName(event.toolName)
       if (name === TODO_TOOL_NAME) return
+      if (
+        event.isError &&
+        isHermesToolName(name) &&
+        isHermesNativeAbiError(event.result ?? event)
+      ) {
+        dropHermesTools()
+      }
       emit({
         sessionId,
         runId,
@@ -431,5 +477,6 @@ export async function runPiGoal(
     endAskUserRunContext()
     endTodoRunContext(sessionId)
     session.dispose()
+    clearRun(sessionId, runId);
   }
 }

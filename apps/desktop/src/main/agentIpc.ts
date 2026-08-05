@@ -9,6 +9,8 @@ import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
 import { withAgentSessionId } from './agent/runContext'
+import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
+import { clearRun } from './agent/toolCircuitBreaker'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
@@ -110,6 +112,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     try {
       return await withAgentSessionId(sessionId, async () => {
+        setCurrentAgentRunId(handle.runId)
         if (mode === 'pi') {
           const sandboxWanted = getMainSettings().agentSandbox && process.platform === 'win32'
           if (sandboxWanted) {
@@ -205,6 +208,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       })
       runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: c.message, fatiaoCode: c.code }
+    } finally {
+      setCurrentAgentRunId(null);
+      clearRun(sessionId, handle.runId);
     }
   }
 

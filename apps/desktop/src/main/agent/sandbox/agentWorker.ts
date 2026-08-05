@@ -10,13 +10,21 @@ import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
-import { SYSTEM_PROMPT } from '../systemPrompt'
+import { getMainSettings } from '../../settings/store'
+import { SYSTEM_PROMPT, SYSTEM_PROMPT_SMALL } from '../systemPrompt'
+import { resolvePromptTier } from '../promptTier'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
-import { HERMES_TOOL_NAMES, ensureHermesConfig, loadHermesFactory } from '../hermesTools'
+import {
+  HERMES_TOOL_NAMES,
+  ensureHermesConfig,
+  isHermesNativeAbiError,
+  isHermesToolName,
+  loadHermesFactory,
+} from '../hermesTools'
 import {
   todoExtension,
   TODO_TOOL_NAME,
@@ -148,7 +156,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPromptOverride: () => SYSTEM_PROMPT,
+    systemPromptOverride: () => {
+      const p = provider || llm.provider
+      const customMeta = getMainSettings().customModels?.find((m) => m.id === p)
+      return resolvePromptTier({ provider: p, promptTier: customMeta?.promptTier }) === 'small' ? SYSTEM_PROMPT_SMALL : SYSTEM_PROMPT
+    },
   })
   await resourceLoader.reload()
 
@@ -172,6 +184,19 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
   currentSession = session
+
+  let hermesDead = false
+  const dropHermesTools = (): void => {
+    if (!hermesOn || hermesDead) return
+    hermesDead = true
+    hermesOn = false
+    try {
+      session.setActiveToolsByName(['read', 'bash', 'edit', 'write', ...toolNames, TODO_TOOL_NAME])
+    } catch {
+      /* settling */
+    }
+    console.warn('[fatiao] hermes ABI fail in worker; dropped memory tools for this run')
+  }
 
   // Rehydrate TaskState from host snapshot so todo tool sees prior run state
   if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
@@ -233,7 +258,17 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     if (e.type === 'tool_execution_start') {
       toolStartCount++
     }
-    // tool_execution_end intentionally ignored — host emits tool_end.
+    // tool_execution_end: host emits tool_end; still watch hermes ABI thrash.
+    if (e.type === 'tool_execution_end') {
+      const name = e.toolName
+      if (
+        e.isError &&
+        isHermesToolName(name) &&
+        isHermesNativeAbiError(e.result ?? e)
+      ) {
+        dropHermesTools()
+      }
+    }
   })
 
   try {

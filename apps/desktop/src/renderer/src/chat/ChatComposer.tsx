@@ -7,6 +7,10 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { useChatModelOptions, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import type { ModelOverride } from '../types/session'
+import {
+  FOCUS_COMPOSER_EVENT,
+  scheduleComposerFocus,
+} from './composerFocus'
 
 const { TextArea } = Input
 
@@ -27,7 +31,7 @@ export default function ChatComposer({
   const { locale } = settings
   const [text, setText] = useState('')
   const textAreaRef = useRef<TextAreaRef>(null)
-  const { options, loading: modelsLoading } = useChatModelOptions()
+  const { options } = useChatModelOptions()
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
@@ -47,27 +51,24 @@ export default function ChatComposer({
     [store.activeSessionId, dispatch]
   )
 
-  const focusInput = useCallback(() => {
-    const r = textAreaRef.current
-    if (!r) return
-    if (typeof r.focus === 'function') r.focus()
-    else r.resizableTextArea?.textArea?.focus()
-  }, [])
-
   useEffect(() => {
     if (!store.activeSessionId) return
-    const raf = window.requestAnimationFrame(focusInput)
-    const t = window.setTimeout(focusInput, 50)
-    return () => {
-      window.cancelAnimationFrame(raf)
-      window.clearTimeout(t)
+    let stop = scheduleComposerFocus(textAreaRef)
+    const onReq = () => {
+      stop()
+      stop = scheduleComposerFocus(textAreaRef)
     }
-  }, [store.activeSessionId, focusInput])
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
+    return () => {
+      stop()
+      window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
+    }
+  }, [store.activeSessionId])
 
   // Re-focus when run ends so caret returns after Stop/done.
   useEffect(() => {
-    if (!running) focusInput()
-  }, [running, focusInput])
+    if (!running) scheduleComposerFocus(textAreaRef, { attempts: 4, gapMs: 30 })
+  }, [running])
 
   const sendDisabled = text.trim().length === 0
 
@@ -112,7 +113,9 @@ export default function ChatComposer({
             ...options.map((o) => ({ label: o.label, value: o.value })),
           ]}
           placeholder={t(locale, 'composer.model.default')}
-          loading={modelsLoading}
+          // Never loading spinner — steals caret from TextArea during modelAuth IPC.
+          loading={false}
+          tabIndex={-1}
           popupMatchSelectWidth={false}
           variant="borderless"
           popupClassName="ft-composer-model-dropdown"

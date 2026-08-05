@@ -28,72 +28,92 @@ export function modelValueFromOverride(o: ModelOverride | null | undefined): str
   return `${o.providerId}::${o.modelId}`
 }
 
+// Module cache: NewTaskPage remount must NOT flip Select loading=true (antd spinner steals caret).
+let cachedOptions: ChatModelOption[] = []
+let inflight: Promise<ChatModelOption[]> | null = null
+
+async function fetchOptions(): Promise<ChatModelOption[]> {
+  const [listRes, customRes, statusRes] = await Promise.all([
+    asResult<{ models: Array<{ providerId: string; id: string; name?: string }> }>(
+      await window.api.modelAuthListModels()
+    ),
+    asResult<{
+      models: Array<{ id: string; name: string; modelId: string; hasKey: boolean }>
+    }>(await window.api.modelAuthListCustomModels()),
+    asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
+      await window.api.modelAuthStatus()
+    ),
+  ])
+
+  let configuredProviders: Set<string> | null = null
+  if (statusRes.ok && Array.isArray(statusRes.value.credentials)) {
+    configuredProviders = new Set<string>()
+    for (const c of statusRes.value.credentials) {
+      if (c.configured) configuredProviders.add(c.providerId)
+    }
+  }
+
+  const seen = new Set<string>()
+  const opts: ChatModelOption[] = []
+
+  if (customRes.ok && Array.isArray(customRes.value.models)) {
+    for (const m of customRes.value.models) {
+      if (!m.hasKey) continue
+      const value = `${m.id}::${m.modelId}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      opts.push({
+        label: m.name || m.modelId,
+        value,
+        providerId: m.id,
+        modelId: m.modelId,
+      })
+    }
+  }
+
+  if (listRes.ok && Array.isArray(listRes.value.models)) {
+    for (const m of listRes.value.models) {
+      if (m.providerId.startsWith('custom_')) continue
+      if (configuredProviders && !configuredProviders.has(m.providerId)) continue
+      const value = `${m.providerId}::${m.id}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      opts.push({
+        label: `${m.providerId} / ${m.name ?? m.id}`,
+        value,
+        providerId: m.providerId,
+        modelId: m.id,
+      })
+    }
+  }
+
+  return opts
+}
+
+function loadShared(): Promise<ChatModelOption[]> {
+  if (inflight) return inflight
+  inflight = fetchOptions()
+    .then((opts) => {
+      cachedOptions = opts
+      return opts
+    })
+    .catch(() => cachedOptions)
+    .finally(() => {
+      inflight = null
+    })
+  return inflight
+}
+
 export function useChatModelOptions() {
-  const [options, setOptions] = useState<ChatModelOption[]>([])
-  const [loading, setLoading] = useState(false)
+  // Seed from cache so remount never starts with empty + loading spinner.
+  const [options, setOptions] = useState<ChatModelOption[]>(() => cachedOptions)
+  // Only show loading when we truly have nothing yet (first app paint).
+  const [loading, setLoading] = useState(() => cachedOptions.length === 0)
 
   const load = useCallback(async () => {
-    setLoading(true)
+    if (cachedOptions.length === 0) setLoading(true)
     try {
-      const [listRes, customRes, statusRes] = await Promise.all([
-        asResult<{ models: Array<{ providerId: string; id: string; name?: string }> }>(
-          await window.api.modelAuthListModels()
-        ),
-        asResult<{
-          models: Array<{ id: string; name: string; modelId: string; hasKey: boolean }>
-        }>(await window.api.modelAuthListCustomModels()),
-        asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
-          await window.api.modelAuthStatus()
-        ),
-      ])
-
-      // Build set of providers with configured auth.
-      // If status call fails, null means "don't filter" (safe fallback).
-      let configuredProviders: Set<string> | null = null
-      if (statusRes.ok && Array.isArray(statusRes.value.credentials)) {
-        configuredProviders = new Set<string>()
-        for (const c of statusRes.value.credentials) {
-          if (c.configured) configuredProviders.add(c.providerId)
-        }
-      }
-
-      const seen = new Set<string>()
-      const opts: ChatModelOption[] = []
-
-      // Custom models first (display name), then catalog models.
-      // Skip catalog rows for custom_* — listCustomModels owns those labels.
-      if (customRes.ok && Array.isArray(customRes.value.models)) {
-        for (const m of customRes.value.models) {
-          if (!m.hasKey) continue
-          const value = `${m.id}::${m.modelId}`
-          if (seen.has(value)) continue
-          seen.add(value)
-          opts.push({
-            label: m.name || m.modelId,
-            value,
-            providerId: m.id,
-            modelId: m.modelId,
-          })
-        }
-      }
-
-      if (listRes.ok && Array.isArray(listRes.value.models)) {
-        for (const m of listRes.value.models) {
-          if (m.providerId.startsWith('custom_')) continue
-          // Only show models for providers with configured auth (skip filter if status unavailable)
-          if (configuredProviders && !configuredProviders.has(m.providerId)) continue
-          const value = `${m.providerId}::${m.id}`
-          if (seen.has(value)) continue
-          seen.add(value)
-          opts.push({
-            label: `${m.providerId} / ${m.name ?? m.id}`,
-            value,
-            providerId: m.providerId,
-            modelId: m.id,
-          })
-        }
-      }
-
+      const opts = await loadShared()
       setOptions(opts)
     } catch {
       /* ignore — main not ready */
@@ -102,13 +122,13 @@ export function useChatModelOptions() {
   }, [])
 
   useEffect(() => {
-    load()
+    void load()
     const unsub = window.api.onModelAuthEvent((payload: unknown) => {
       const t =
         payload && typeof payload === 'object' && 'type' in payload
           ? String((payload as { type?: unknown }).type ?? '')
           : ''
-      if (t === 'custom_models_changed' || t === 'login_done') load()
+      if (t === 'custom_models_changed' || t === 'login_done') void load()
     })
     return () => {
       unsub?.()

@@ -13,6 +13,9 @@ const CustomModelMetaSchema = z.object({
   headers: z.record(z.string(), z.string()).optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
+  contextWindow: z.number().int().positive().optional(),
+  maxTokens: z.number().int().positive().optional(),
+  promptTier: z.enum(['small', 'full']).optional(),
 })
 
 export type CustomModelMeta = z.infer<typeof CustomModelMetaSchema>

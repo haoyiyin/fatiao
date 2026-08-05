@@ -3,6 +3,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
+import logo from '../assets/logo.png'
 
 export default function MessageList(): JSX.Element {
   const { store } = useSession()
@@ -82,9 +83,21 @@ export default function MessageList(): JSX.Element {
           aria-live="polite"
           aria-label={t(locale, 'chat.pending')}
         >
-          <div className="ft-bubble-name">{t(locale, 'chat.name.assistant')}</div>
-          <div className="ft-bubble-pending">
-            <span className="ft-run-spinner" aria-hidden />
+          <div className="ft-assistant-row">
+            <img
+              src={logo}
+              alt=""
+              className="ft-assistant-avatar"
+              width={28}
+              height={28}
+              draggable={false}
+            />
+            <div className="ft-assistant-col">
+              <div className="ft-bubble-name">{t(locale, 'chat.name.assistant')}</div>
+              <div className="ft-bubble-pending">
+                <span className="ft-run-spinner" aria-hidden />
+              </div>
+            </div>
           </div>
         </div>
       )}

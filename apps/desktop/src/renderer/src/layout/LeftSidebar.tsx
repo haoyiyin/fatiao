@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Button, Typography } from 'antd'
+import { useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { Button, Modal, Typography } from 'antd'
 import {
   PlusOutlined,
   MessageOutlined,
@@ -14,6 +14,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import SettingsDrawer from './SettingsDrawer'
+import { requestComposerFocus } from '../chat/composerFocus'
 import logo from '../assets/logo.png'
 
 const { Text } = Typography
@@ -34,13 +35,58 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const sessions = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
 
   const handleNewTask = () => {
-    // Drop focus from this nav button so remounted NewTaskPage textarea can take caret.
-    // Otherwise: no blinking caret, keys go nowhere, paste still works until focus settles.
+    // Nav click leaves activeElement on the sidebar control. Blur + explicit
+    // composer request so TextArea gets a live caret (paste-only = focus not on textarea).
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
     dispatch({ type: 'session/clearActive' })
     onMainViewChange('chat')
+    // Already on hero: NewTaskPage does not remount — must re-request focus.
+    requestComposerFocus()
+    window.setTimeout(() => requestComposerFocus(), 0)
+    window.setTimeout(() => requestComposerFocus(), 50)
+    window.setTimeout(() => requestComposerFocus(), 150)
+  }
+
+  /**
+   * mousedown default moves keyboard focus to the clicked control.
+   * preventDefault stops that steal so composer can take caret after click.
+   */
+  const preventSidebarFocus = (e: ReactMouseEvent) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+  }
+
+  const handleDeleteSession = (sessionId: string) => {
+    const goesToHero =
+      store.sessions.length <= 1 ||
+      (store.activeSessionId === sessionId && store.sessions.length === 1)
+    Modal.confirm({
+      title: t(locale, 'common.deleteConfirm'),
+      okText: t(locale, 'common.delete'),
+      cancelText: t(locale, 'common.cancel'),
+      okButtonProps: { danger: true },
+      // In-page modal keeps Electron window focus (unlike window.confirm OS dialog).
+      centered: true,
+      onOk: async () => {
+        try {
+          await window.api.sessionDeleteDir({ sessionId })
+        } catch {
+          // best-effort
+        }
+        dispatch({ type: 'session/delete', sessionId })
+        if (goesToHero) {
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur()
+          }
+          requestComposerFocus()
+          window.setTimeout(() => requestComposerFocus(), 0)
+          window.setTimeout(() => requestComposerFocus(), 50)
+          window.setTimeout(() => requestComposerFocus(), 150)
+        }
+      },
+    })
   }
 
   if (collapsed) {
@@ -51,6 +97,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             size="small"
             type="text"
             icon={<MenuUnfoldOutlined />}
+            onMouseDown={preventSidebarFocus}
             onClick={onToggleCollapse}
             title={t(locale, 'nav.sider.expand')}
             aria-label={t(locale, 'nav.sider.expand')}
@@ -65,6 +112,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Button
               type="text"
               icon={<PlusOutlined />}
+              onMouseDown={preventSidebarFocus}
               onClick={handleNewTask}
               title={t(locale, 'nav.newTask')}
               aria-label={t(locale, 'nav.newTask')}
@@ -74,6 +122,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Button
               type="text"
               icon={<ApartmentOutlined />}
+              onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('workflows')}
               style={mainView === 'workflows' ? { color: 'var(--ft-accent)' } : undefined}
               title={t(locale, 'nav.workflows')}
@@ -84,6 +133,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Button
               type="text"
               icon={<BookOutlined />}
+              onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('skills')}
               style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
               title={t(locale, 'nav.skills')}
@@ -94,6 +144,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         <Button
           type="text"
           icon={<SettingOutlined />}
+          onMouseDown={preventSidebarFocus}
           onClick={() => setSettingsOpen(true)}
           style={{ display: 'block', margin: '0 auto' }}
           title={t(locale, 'nav.settings')}
@@ -117,6 +168,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             size="small"
             type="text"
             icon={<MenuFoldOutlined />}
+            onMouseDown={preventSidebarFocus}
             onClick={onToggleCollapse}
             title={t(locale, 'nav.sider.collapse')}
             aria-label={t(locale, 'nav.sider.collapse')}
@@ -126,6 +178,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         <div className="ft-sidebar-nav">
           <div
             className={`ft-nav-item${mainView === 'chat' && !store.activeSessionId ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
             onClick={handleNewTask}
           >
             <PlusOutlined className="ft-nav-icon" />
@@ -133,6 +186,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           </div>
           <div
             className={`ft-nav-item${mainView === 'workflows' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('workflows')}
           >
             <ApartmentOutlined className="ft-nav-icon" />
@@ -140,6 +194,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           </div>
           <div
             className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('skills')}
           >
             <BookOutlined className="ft-nav-icon" />
@@ -166,9 +221,12 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                 <div
                   key={s.id}
                   className={`ft-session-item${isActive ? ' active' : ''}${isRunning ? ' running' : ''}`}
+                  onMouseDown={preventSidebarFocus}
                   onClick={() => {
                     dispatch({ type: 'session/select', sessionId: s.id })
                     onMainViewChange('chat')
+                    requestComposerFocus()
+                    window.setTimeout(() => requestComposerFocus(), 50)
                   }}
                 >
                   <MessageOutlined className="ft-session-icon" />
@@ -185,18 +243,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       type="text"
                       size="small"
                       icon={<DeleteOutlined />}
+                      onMouseDown={(e) => {
+                        e.stopPropagation()
+                        preventSidebarFocus(e)
+                      }}
                       onClick={(e) => {
                         e.stopPropagation()
-                        if (window.confirm(t(locale, 'common.deleteConfirm'))) {
-                          void (async () => {
-                            try {
-                              await window.api.sessionDeleteDir({ sessionId: s.id })
-                            } catch {
-                              // best-effort, ignore failure
-                            }
-                            dispatch({ type: 'session/delete', sessionId: s.id })
-                          })()
-                        }
+                        handleDeleteSession(s.id)
                       }}
                       style={{ marginLeft: 4 }}
                     />
@@ -210,6 +263,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <Button
             icon={<SettingOutlined />}
             block
+            onMouseDown={preventSidebarFocus}
             onClick={() => setSettingsOpen(true)}
           >
             {t(locale, 'nav.settings')}
