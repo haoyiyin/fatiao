@@ -646,9 +646,28 @@ async function main(): Promise<number> {
       })
       check('agentQueue.requeueFront', agentRunRegistry.peekQueue(sessionA)?.goal === 'requeued', 'requeued at front')
 
-      // clear
+      // clear (before: returns items so caller can settle)
       agentRunRegistry.clearQueue(sessionA)
       check('agentQueue.clearQueue', agentRunRegistry.queueLength(sessionA) === 0, 'cleared')
+
+      // cancel clears queue (settling pending promises)
+      {
+        let settleMsg = ''
+        agentRunRegistry.enqueue(sessionA, {
+          goal: 'will-be-cancelled',
+          enqueuedAt: Date.now(),
+          resolve: (v) => { settleMsg = (v.message ?? '') },
+          reject: () => {},
+        })
+        const cleared2 = agentRunRegistry.clearQueue(sessionA)
+        // simulate agent:cancel settling
+        for (const item of cleared2) {
+          item.resolve({ ok: false, message: '队列已清空', fatiaoCode: 'E_QUEUE_CLEARED' })
+        }
+        check('agentQueue.cancelClearsQueue',
+          agentRunRegistry.queueLength(sessionA) === 0 && settleMsg === '队列已清空',
+          `queue=${agentRunRegistry.queueLength(sessionA)} settleMsg=${settleMsg}`)
+      }
 
       // beginRun session A after finish → succeeds
       const hA3 = agentRunRegistry.beginRun(sessionA, 'mock')

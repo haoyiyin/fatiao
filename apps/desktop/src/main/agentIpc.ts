@@ -282,6 +282,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     return result
   })
 
+  /** Cancel current run AND clear the per-session FIFO queue. */
   ipcMain.handle('agent:cancel', async (_e, params: unknown) => {
     const CancelSchema = z.object({ sessionId: z.string().min(1) })
     const parsed = CancelSchema.safeParse(params)
@@ -291,6 +292,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     const { sessionId } = parsed.data
     const aborted = runRegistry.abortRun(sessionId)
+    const cleared = runRegistry.clearQueue(sessionId)
+    for (const item of cleared) {
+      item.resolve({ ok: false, message: '队列已清空', fatiaoCode: 'E_QUEUE_CLEARED' })
+    }
     return aborted
       ? { ok: true }
       : { ok: true, value: { alreadyIdle: true } }

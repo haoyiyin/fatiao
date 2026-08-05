@@ -965,6 +965,65 @@ body,
   max-width: 10em;
 }
 
+/* ── Step 5 — Queue Strip ── */
+.ft-queue-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 0;
+  max-height: 156px;
+  overflow-y: auto;
+}
+.ft-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  background: var(--ft-bg-hover);
+  border-radius: var(--ft-radius-sm);
+  min-height: 32px;
+}
+.ft-queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ft-text-secondary);
+}
+.ft-queue-input {
+  flex: 1;
+  min-width: 0;
+}
+.ft-queue-input.ant-input {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: var(--ft-text) !important;
+  font-size: 13px;
+  padding: 0 !important;
+}
+.ft-queue-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.ft-queue-btn.ant-btn-text {
+  color: var(--ft-text-muted);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--ft-radius-sm);
+}
+.ft-queue-btn.ant-btn-text:hover {
+  color: var(--ft-text);
+  background: var(--ft-bg-active);
+}
+
 /* ── Step 5 — Automation Panel ── */
 .ft-auto-panel {
   height: 100%;

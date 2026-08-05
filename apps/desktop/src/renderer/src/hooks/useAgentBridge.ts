@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction } from '../types/session'
+import type { SessionAction, QueuedMessage } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
 import { gcTodoCollapseMap } from '../chat/TodoPanel'
@@ -297,6 +297,12 @@ export function useAgentBridge() {
   const stopTimerRef = useRef(new Map<string, number>())
   /** Sessions past setRunning(true) still in onSend path. Blocks reattach idle wipe. Not global sendLock. */
   const kickoffRef = useRef(new Set<string>())
+  /** Per-session deferred message queue (renderer-side, cap 8). */
+  const queueRef = useRef(new Map<string, QueuedMessage[]>())
+  /** Per-session drain lock — sync claim before await runOne. */
+  const drainLockRef = useRef(new Set<string>())
+  const [queueTick, setQueueTick] = useState(0)
+  const bumpQueue = () => setQueueTick((t) => t + 1)
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
@@ -327,6 +333,13 @@ export function useAgentBridge() {
       if (!ids.has(k)) {
         todoBySessionRef.current.delete(k)
         changed = true
+      }
+    }
+    // GC queue map
+    for (const k of queueRef.current.keys()) {
+      if (!ids.has(k)) {
+        queueRef.current.delete(k)
+        drainLockRef.current.delete(k)
       }
     }
     gcTodoCollapseMap(ids)
@@ -574,108 +587,105 @@ export function useAgentBridge() {
     }
   }, [store.activeSessionId, dispatch])
 
-  const onSend = useCallback(
-    async (text: string, opts?: { modelOverride?: import('../types/session').ModelOverride | null }) => {
-      const trimmed = text.trim()
-      if (!trimmed) return
-      // Double-click guard only for kickoff — must NOT span full agent:run await.
-      // Holding lock for whole run blocked other sessions' sends (felt like frozen input).
-      if (sendLockRef.current) return
-      sendLockRef.current = true
+  // ---- Queue helpers ----
+  const MAX_QUEUE = 8
 
-      const cur = storeRef.current
-      let sid = cur.activeSessionId
+  const enqueueFollowUp = (sid: string, text: string): boolean => {
+    const q = queueRef.current.get(sid) ?? []
+    if (q.length >= MAX_QUEUE) return false
+    const entry: QueuedMessage = { id: uuid(), text, createdAt: Date.now() }
+    queueRef.current.set(sid, [...q, entry])
+    bumpQueue()
+    return true
+  }
 
-      const justCreated = !sid
-      const mo = opts?.modelOverride
-      if (!sid) {
-        sid = uuid()
-        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
-      } else if (mo) {
-        dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
+  const clearSessionQueue = (sid: string): void => {
+    queueRef.current.delete(sid)
+    drainLockRef.current.delete(sid)
+    bumpQueue()
+  }
+
+  // ---- tryDrainQueue (plain, uses refs) ----
+  const tryDrainQueue = async (sid: string): Promise<void> => {
+    if (drainLockRef.current.has(sid)) return
+    // Do NOT gate on session.running — runOne finally still has running=true until
+    // async syncSessionBusy; kickoffRef is the in-flight guard (cleared before drain).
+    if (kickoffRef.current.has(sid)) return
+    const q = queueRef.current.get(sid)
+    if (!q || q.length === 0) return
+    const next = q[0]
+    if (!next.text.trim()) {
+      // drop empty entry, retry
+      const rest = q.slice(1)
+      queueRef.current.set(sid, rest)
+      bumpQueue()
+      await tryDrainQueue(sid)
+      return
+    }
+    // Sync claim: lock + shift before await
+    drainLockRef.current.add(sid)
+    const shifted = q.slice(1)
+    queueRef.current.set(sid, shifted)
+    bumpQueue()
+    try {
+      await runOne(sid, next.text)
+    } finally {
+      drainLockRef.current.delete(sid)
+      // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
+      // Stop path sets cancelIntent + clears queue; that alone stops the chain.
+      // Nested tryDrain from runOne finally is no-op while lock held; we own continue here.
+      if (!cancelIntentRef.current.has(sid)) {
+        await tryDrainQueue(sid)
       }
+    }
+  }
 
-      // Bug 1 fix: cur is stale after dispatch. New session uses task.defaultTitle (zh/en).
-      if (justCreated) {
-        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
-      } else {
-        const session = cur.sessions.find((s) => s.id === sid)
-        const defaultTitles = new Set([
-          t('zh', 'task.defaultTitle'),
-          t('en', 'task.defaultTitle'),
-          '新会话', // legacy default
-        ])
-        if (session && defaultTitles.has(session.title)) {
-          dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
-        }
-      }
+  // ---- runOne = current onSend body, extracted for drain reuse ----
+  const runOne = async (
+    sid: string,
+    text: string,
+    opts?: { modelOverride?: import('../types/session').ModelOverride | null },
+  ): Promise<void> => {
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      message: { id: uuid(), role: 'user', content: text, createdAt: Date.now() },
+    })
 
-      dispatch({
-        type: 'message/append',
+    // New user send supersedes cancel intent — must show running immediately.
+    cancelIntentRef.current.delete(sid)
+    const prevStopTimer = stopTimerRef.current.get(sid)
+    if (prevStopTimer !== undefined) {
+      window.clearTimeout(prevStopTimer)
+      stopTimerRef.current.delete(sid)
+    }
+    const runGen = (runGenRef.current.get(sid) ?? 0) + 1
+    runGenRef.current.set(sid, runGen)
+    dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
+    terminalSyncRef.current.delete(sid)
+    terminalLiveRef.current.delete(sid)
+    liveRunRef.current.delete(sid)
+    kickoffRef.current.add(sid)
+
+    // Ensure per-session disk folder before agent:run
+    try {
+      const dirRes = (await window.api.sessionEnsureDir({
         sessionId: sid,
-        message: { id: uuid(), role: 'user', content: trimmed, createdAt: Date.now() }
-      })
-
-      // New user send supersedes cancel intent — must show running immediately.
-      cancelIntentRef.current.delete(sid)
-      const prevStopTimer = stopTimerRef.current.get(sid)
-      if (prevStopTimer !== undefined) {
-        window.clearTimeout(prevStopTimer)
-        stopTimerRef.current.delete(sid)
+        firstMessage: text,
+      })) as {
+        ok?: boolean
+        message?: string
+        value?: { relativeDir: string; createdDate: string; folderName: string }
       }
-      const runGen = (runGenRef.current.get(sid) ?? 0) + 1
-      runGenRef.current.set(sid, runGen)
-      dispatch({ type: 'agent/setRunning', running: true, sessionId: sid })
-      // Fresh run: clear prior terminal mutex + live runId so done/error can clear running.
-      // Without this:
-      // 1) prior agentRun {ok:false} leaves terminalSyncRef set → next terminal agent:log dropped
-      // 2) that drop also skips liveRunRef cleanup → next done treated as superseded
-      // Either path leaves session.running sticky (Stop chrome stuck; TextArea stays editable).
-      terminalSyncRef.current.delete(sid)
-      terminalLiveRef.current.delete(sid)
-      liveRunRef.current.delete(sid)
-      kickoffRef.current.add(sid)
-      sendLockRef.current = false
-
-      // Ensure per-session disk folder before agent:run
-      try {
-        const dirRes = (await window.api.sessionEnsureDir({
+      if (dirRes?.ok && dirRes.value) {
+        dispatch({
+          type: 'session/setDir',
           sessionId: sid,
-          firstMessage: trimmed,
-        })) as {
-          ok?: boolean
-          message?: string
-          value?: { relativeDir: string; createdDate: string; folderName: string }
-        }
-        if (dirRes?.ok && dirRes.value) {
-          dispatch({
-            type: 'session/setDir',
-            sessionId: sid,
-            sessionDir: dirRes.value.relativeDir,
-            createdDate: dirRes.value.createdDate,
-            folderName: dirRes.value.folderName,
-          })
-        } else {
-          const cur2 = storeRef.current
-          const sess2 = cur2.sessions.find((s) => s.id === sid)
-          if (!sess2?.sessionDir) {
-            dispatch({
-              type: 'message/append',
-              sessionId: sid,
-              message: {
-                id: uuid(),
-                role: 'system',
-                content: dirRes?.message ?? t(localeRef.current, 'chat.failed'),
-                createdAt: Date.now(),
-              },
-            })
-            kickoffRef.current.delete(sid)
-            dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-            return
-          }
-          // existing session with sessionDir — proceed
-        }
-      } catch {
+          sessionDir: dirRes.value.relativeDir,
+          createdDate: dirRes.value.createdDate,
+          folderName: dirRes.value.folderName,
+        })
+      } else {
         const cur2 = storeRef.current
         const sess2 = cur2.sessions.find((s) => s.id === sid)
         if (!sess2?.sessionDir) {
@@ -685,74 +695,58 @@ export function useAgentBridge() {
             message: {
               id: uuid(),
               role: 'system',
-              content: t(localeRef.current, 'chat.failed'),
+              content: dirRes?.message ?? t(localeRef.current, 'chat.failed'),
               createdAt: Date.now(),
             },
           })
           kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          if (!cancelIntentRef.current.has(sid)) void tryDrainQueue(sid)
           return
         }
       }
-
-      try {
-        const cur3 = storeRef.current
-        const session = cur3.sessions.find((s) => s.id === sid)
-        const modelOverride = opts?.modelOverride ?? session?.modelOverride ?? undefined
-        // Remember last-used model for NewTask default (intent = send, not only success)
-        if (modelOverride?.providerId && modelOverride?.modelId) {
-          setLastChatModelRef.current({
-            providerId: modelOverride.providerId,
-            modelId: modelOverride.modelId,
-          })
-        }
-        const res = (await window.api.agentRun({
+    } catch {
+      const cur2 = storeRef.current
+      const sess2 = cur2.sessions.find((s) => s.id === sid)
+      if (!sess2?.sessionDir) {
+        dispatch({
+          type: 'message/append',
           sessionId: sid,
-          goal: trimmed,
-          modelOverride,
-        })) as {
-          ok?: boolean
-          message?: string
-          fatiaoCode?: string
-        }
-        // Stale invoke: user already stopped or started a newer run.
-        if (runGenRef.current.get(sid) !== runGen) return
-        // agent:run awaits full run on main. Always unlock composer when invoke
-        // settles — do not rely solely on agent:log done (can be dropped/raced).
-        if (res && res.ok === false) {
-          // User cancelled: prefer cancelled system line from agent:log, not generic error.
-          if (cancelIntentRef.current.has(sid)) {
-            if (!terminalLiveRef.current.has(sid)) {
-              terminalSyncRef.current.add(sid)
-              dispatch({
-                type: 'message/append',
-                sessionId: sid,
-                message: {
-                  id: uuid(),
-                  role: 'system',
-                  content: t(localeRef.current, 'chat.cancelled'),
-                  createdAt: Date.now(),
-                },
-              })
-            }
-          } else {
-            terminalSyncRef.current.add(sid)
-            if (!terminalLiveRef.current.has(sid)) {
-              dispatch({
-                type: 'message/append',
-                sessionId: sid,
-                message: {
-                  id: uuid(),
-                  role: 'system',
-                  content: friendlyAgentError(localeRef.current, res),
-                  createdAt: Date.now(),
-                },
-              })
-            }
-          }
-        }
-      } catch (err) {
-        if (runGenRef.current.get(sid) !== runGen) return
+          message: {
+            id: uuid(),
+            role: 'system',
+            content: t(localeRef.current, 'chat.failed'),
+            createdAt: Date.now(),
+          },
+        })
+        kickoffRef.current.delete(sid)
+        dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+        if (!cancelIntentRef.current.has(sid)) void tryDrainQueue(sid)
+        return
+      }
+    }
+
+    try {
+      const cur3 = storeRef.current
+      const session = cur3.sessions.find((s) => s.id === sid)
+      const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
+      if (mo?.providerId && mo?.modelId) {
+        setLastChatModelRef.current({
+          providerId: mo.providerId,
+          modelId: mo.modelId,
+        })
+      }
+      const res = (await window.api.agentRun({
+        sessionId: sid,
+        goal: text,
+        modelOverride: mo,
+      })) as {
+        ok?: boolean
+        message?: string
+        fatiaoCode?: string
+      }
+      if (runGenRef.current.get(sid) !== runGen) return
+      if (res && res.ok === false) {
         if (cancelIntentRef.current.has(sid)) {
           if (!terminalLiveRef.current.has(sid)) {
             terminalSyncRef.current.add(sid)
@@ -768,43 +762,149 @@ export function useAgentBridge() {
             })
           }
         } else {
+          terminalSyncRef.current.add(sid)
+          if (!terminalLiveRef.current.has(sid)) {
+            dispatch({
+              type: 'message/append',
+              sessionId: sid,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: friendlyAgentError(localeRef.current, res),
+                createdAt: Date.now(),
+              },
+            })
+          }
+        }
+      }
+    } catch (err) {
+      if (runGenRef.current.get(sid) !== runGen) return
+      if (cancelIntentRef.current.has(sid)) {
+        if (!terminalLiveRef.current.has(sid)) {
+          terminalSyncRef.current.add(sid)
           dispatch({
             type: 'message/append',
             sessionId: sid,
             message: {
               id: uuid(),
               role: 'system',
-              content: friendlyAgentError(localeRef.current, {
-                message: err instanceof Error ? err.message : undefined,
-              }),
+              content: t(localeRef.current, 'chat.cancelled'),
               createdAt: Date.now(),
             },
           })
         }
-      } finally {
-        // Only this generation may leave kickoff. Running follows main busy
-        // (active run OR remaining queue) — do not force false while drain runs.
-        if (runGenRef.current.get(sid) === runGen) {
-          kickoffRef.current.delete(sid)
-          liveRunRef.current.delete(sid)
-          void syncSessionBusy(sid, dispatch)
+      } else {
+        dispatch({
+          type: 'message/append',
+          sessionId: sid,
+          message: {
+            id: uuid(),
+            role: 'system',
+            content: friendlyAgentError(localeRef.current, {
+              message: err instanceof Error ? err.message : undefined,
+            }),
+            createdAt: Date.now(),
+          },
+        })
+      }
+    } finally {
+      if (runGenRef.current.get(sid) === runGen) {
+        kickoffRef.current.delete(sid)
+        liveRunRef.current.delete(sid)
+        void syncSessionBusy(sid, dispatch)
+        // Drain queue after terminal (unless cancelled or gen bumped)
+        if (!cancelIntentRef.current.has(sid)) {
+          void tryDrainQueue(sid)
         }
       }
+    }
+  }
+
+  // ---- onSend: route to enqueue or runOne. Returns false if queue full (composer keeps text). ----
+  const onSend = useCallback(
+    async (
+      text: string,
+      opts?: { modelOverride?: import('../types/session').ModelOverride | null },
+    ): Promise<boolean> => {
+      const trimmed = text.trim()
+      if (!trimmed) return false
+      if (sendLockRef.current) return false
+      sendLockRef.current = true
+
+      const cur = storeRef.current
+      let sid = cur.activeSessionId
+
+      const justCreated = !sid
+      const mo = opts?.modelOverride
+      if (!sid) {
+        sid = uuid()
+        dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
+      } else if (mo) {
+        dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
+      }
+
+      if (justCreated) {
+        dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+      } else {
+        const session = cur.sessions.find((s) => s.id === sid)
+        const defaultTitles = new Set([
+          t('zh', 'task.defaultTitle'),
+          t('en', 'task.defaultTitle'),
+          '新会话',
+        ])
+        if (session && defaultTitles.has(session.title)) {
+          dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+        }
+      }
+
+      sendLockRef.current = false
+
+      // New session → always runOne (no queue before session exists)
+      if (justCreated) {
+        await runOne(sid, trimmed, opts)
+        return true
+      }
+
+      // Existing session: enqueue if running/kickoff/drainLock
+      const cur2 = storeRef.current
+      const session = cur2.sessions.find((s) => s.id === sid)
+      const isBusy =
+        session?.running ||
+        kickoffRef.current.has(sid) ||
+        drainLockRef.current.has(sid)
+
+      if (isBusy) {
+        return enqueueFollowUp(sid, trimmed)
+      }
+
+      // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
+      const pending = queueRef.current.get(sid)
+      if (pending && pending.length > 0) {
+        const ok = enqueueFollowUp(sid, trimmed)
+        if (ok) void tryDrainQueue(sid)
+        return ok
+      }
+
+      // Idle → runOne directly
+      await runOne(sid, trimmed, opts)
+      return true
     },
-    [dispatch]
+    [dispatch],
   )
 
   const onStop = useCallback(() => {
     const cur = storeRef.current
     const sid = cur.activeSessionId
     if (!sid) return
+    // Clear renderer queue first — stop means discard pending.
+    clearSessionQueue(sid)
     // Allow cancelled agent:log through even if a prior sync fail marked the session.
     terminalSyncRef.current.delete(sid)
     cancelIntentRef.current.set(sid, Date.now())
     // Bump gen so in-flight agentRun finally cannot re-lock a future send.
     const stopGen = (runGenRef.current.get(sid) ?? 0) + 1
     runGenRef.current.set(sid, stopGen)
-    // Cancel current only; queue may still drain — re-sync busy after cancel ack.
+    // Cancel current only; queue cleared above.
     kickoffRef.current.delete(sid)
     void window.api.agentCancel({ sessionId: sid }).finally(() => {
       if (runGenRef.current.get(sid) !== stopGen) return
@@ -831,9 +931,55 @@ export function useAgentBridge() {
     [],
   )
 
+  const updateQueuedMessage = useCallback((id: string, text: string): boolean => {
+    const sid = storeRef.current.activeSessionId
+    if (!sid) return false
+    const trimmed = text.trim()
+    if (!trimmed) return false
+    const q = queueRef.current.get(sid)
+    if (!q) return false
+    const idx = q.findIndex((m) => m.id === id)
+    if (idx === -1) return false
+    const next = [...q]
+    next[idx] = { ...next[idx], text: trimmed }
+    queueRef.current.set(sid, next)
+    bumpQueue()
+    return true
+  }, [])
+
+  const cancelQueuedMessage = useCallback((id: string): void => {
+    const sid = storeRef.current.activeSessionId
+    if (!sid) return
+    const q = queueRef.current.get(sid)
+    if (!q) return
+    const idx = q.findIndex((m) => m.id === id)
+    if (idx === -1) return
+    const next = [...q]
+    next.splice(idx, 1)
+    if (next.length === 0) {
+      queueRef.current.delete(sid)
+    } else {
+      queueRef.current.set(sid, next)
+    }
+    bumpQueue()
+  }, [])
+
   const activeId = store.activeSessionId
   void todoTick
+  void queueTick
   const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
 
-  return { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot }
+  const messageQueue: QueuedMessage[] = activeId ? (queueRef.current.get(activeId) ?? []) : []
+
+  return {
+    onSend,
+    onStop,
+    running,
+    askUserPrompt,
+    onAskUserAnswer,
+    todoSnapshot,
+    messageQueue,
+    updateQueuedMessage,
+    cancelQueuedMessage,
+  }
 }

@@ -7,19 +7,26 @@ import TodoPanel from './TodoPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { ModelOverride } from '../types/session'
+import type { ModelOverride, QueuedMessage } from '../types/session'
 import type { TodoSnapshot } from './TodoPanel'
 
 interface ChatPanelProps {
-  onSend: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
+  onSend: (
+    text: string,
+    opts?: { modelOverride?: ModelOverride | null },
+  ) => void | boolean | Promise<void | boolean>
   onStop: () => void
   running: boolean
   showResults?: boolean
   onShowResults?: () => void
   todoSnapshot?: TodoSnapshot | null
+  /** Active-session queue (renderer-side). Phase C QueueStrip consumes these. */
+  messageQueue?: QueuedMessage[]
+  updateQueuedMessage?: (id: string, text: string) => boolean
+  cancelQueuedMessage?: (id: string) => void
 }
 
-export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot }: ChatPanelProps): JSX.Element {
+export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -50,7 +57,14 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
       </div>
       <MessageList />
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
-      <ChatComposer onSend={onSend} onStop={onStop} running={running} />
+      <ChatComposer
+        onSend={onSend}
+        onStop={onStop}
+        running={running}
+        messageQueue={messageQueue ?? []}
+        onQueueUpdate={updateQueuedMessage}
+        onQueueCancel={cancelQueuedMessage}
+      />
     </div>
   )
 }

@@ -182,8 +182,12 @@ class RunRegistry {
     q.unshift(item)
   }
 
-  clearQueue(sessionId: string): void {
+  /** @returns removed items so caller can settle their promises. Empty array if none. */
+  clearQueue(sessionId: string): QueuedGoal[] {
+    const q = this.queues.get(sessionId)
+    if (!q) return []
     this.queues.delete(sessionId)
+    return q.splice(0)
   }
 }
 

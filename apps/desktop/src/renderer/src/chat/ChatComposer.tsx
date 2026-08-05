@@ -1,30 +1,38 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select } from 'antd'
+import { Input, Button, Select, message } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { useChatModelOptions, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import type { ModelOverride } from '../types/session'
+import type { ModelOverride, QueuedMessage } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
+import QueueStrip from './QueueStrip'
 
 const { TextArea } = Input
 
 interface ChatComposerProps {
-  onSend: (text: string) => void
+  /** Returns false when queue full — composer keeps text. */
+  onSend: (text: string) => void | boolean | Promise<void | boolean>
   onStop?: () => void
   /** Agent busy — show Stop only. Never locks the TextArea. */
   running?: boolean
+  messageQueue?: QueuedMessage[]
+  onQueueUpdate?: (id: string, text: string) => boolean
+  onQueueCancel?: (id: string) => void
 }
 
 export default function ChatComposer({
   onSend,
   onStop,
   running = false,
+  messageQueue,
+  onQueueUpdate,
+  onQueueCancel,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
@@ -75,9 +83,16 @@ export default function ChatComposer({
   const send = useCallback(() => {
     const trimmed = text.trim()
     if (!trimmed || !store.activeSessionId) return
-    onSend(trimmed)
+    // Clear immediately — onSend may await full agentRun; don't leave draft until done.
+    // Queue full returns false → restore draft + toast.
     setText('')
-  }, [text, store.activeSessionId, onSend])
+    void Promise.resolve(onSend(trimmed)).then((ok) => {
+      if (ok === false) {
+        setText(trimmed)
+        message.warning(t(locale, 'queue.full'))
+      }
+    })
+  }, [text, store.activeSessionId, onSend, locale])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -92,6 +107,14 @@ export default function ChatComposer({
 
   return (
     <div className="ft-composer">
+      {messageQueue && messageQueue.length > 0 && onQueueUpdate && onQueueCancel && (
+        <QueueStrip
+          items={messageQueue}
+          locale={locale}
+          onUpdate={onQueueUpdate}
+          onCancel={onQueueCancel}
+        />
+      )}
       <div className="ft-composer-card">
         <TextArea
           ref={textAreaRef}
@@ -120,16 +143,7 @@ export default function ChatComposer({
           variant="borderless"
           popupClassName="ft-composer-model-dropdown"
         />
-        {/* Running: Send still queues follow-up (main MAX_SESSION_QUEUE); Stop aborts current only. */}
-        <Button
-          type="primary"
-          icon={<SendOutlined />}
-          disabled={sendDisabled}
-          onClick={send}
-          title={t(locale, 'composer.send')}
-          aria-label={t(locale, 'composer.send')}
-        />
-        {running && (
+        {running ? (
           <Button
             type="primary"
             danger
@@ -137,6 +151,15 @@ export default function ChatComposer({
             onClick={() => onStop?.()}
             title={t(locale, 'chat.stop')}
             aria-label={t(locale, 'chat.stop')}
+          />
+        ) : (
+          <Button
+            type="primary"
+            icon={<SendOutlined />}
+            disabled={sendDisabled}
+            onClick={send}
+            title={t(locale, 'composer.send')}
+            aria-label={t(locale, 'composer.send')}
           />
         )}
       </div>

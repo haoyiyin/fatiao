@@ -1,5 +1,12 @@
 export type ModelOverride = { providerId: string; modelId: string }
 
+/** Renderer-owned follow-up queue item (in-memory only; not persisted). */
+export type QueuedMessage = {
+  id: string
+  text: string
+  createdAt: number
+}
+
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
 
 export interface Message {

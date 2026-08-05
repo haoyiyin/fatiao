@@ -107,6 +107,13 @@ export type MessageKey =
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
+  | 'queue.label'
+  | 'queue.edit'
+  | 'queue.save'
+  | 'queue.cancel'
+  | 'queue.delete'
+  | 'queue.full'
+  | 'queue.emptyReject'
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
@@ -329,6 +336,13 @@ const zh: Record<MessageKey, string> = {
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
+  'queue.label': '消息队列',
+  'queue.edit': '编辑',
+  'queue.save': '保存',
+  'queue.cancel': '取消编辑',
+  'queue.delete': '移出队列',
+  'queue.full': '队列已满（最多 8 条）',
+  'queue.emptyReject': '不能保存空消息',
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -550,6 +564,13 @@ const en: Record<MessageKey, string> = {
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
+  'queue.label': 'Message Queue',
+  'queue.edit': 'Edit',
+  'queue.save': 'Save',
+  'queue.cancel': 'Cancel edit',
+  'queue.delete': 'Remove from queue',
+  'queue.full': 'Queue full (max 8)',
+  'queue.emptyReject': 'Cannot save empty message',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',

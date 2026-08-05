@@ -31,7 +31,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store } = useSession()
-  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot } = useAgentBridge()
+  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
@@ -166,6 +166,9 @@ export default function AppShell(): JSX.Element {
                 running={running}
                 showResults={false}
                 todoSnapshot={todoSnapshot}
+                messageQueue={messageQueue}
+                updateQueuedMessage={updateQueuedMessage}
+                cancelQueuedMessage={cancelQueuedMessage}
               />
             </Splitter.Panel>
             <Splitter.Panel
@@ -186,6 +189,9 @@ export default function AppShell(): JSX.Element {
             showResults={Boolean(store.activeSessionId)}
             onShowResults={handleShowOutput}
             todoSnapshot={todoSnapshot}
+            messageQueue={messageQueue}
+            updateQueuedMessage={updateQueuedMessage}
+            cancelQueuedMessage={cancelQueuedMessage}
           />
         )}
       </Layout>
