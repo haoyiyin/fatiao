@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import {
   Button, Divider, Input, List, Modal, Popconfirm, Radio, Select, Space, Tag, message
 } from 'antd'
-import { CloudOutlined, ReloadOutlined } from '@ant-design/icons'
+import { ReloadOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -158,7 +158,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     } catch { /* ignore */ }
   }, [])
 
-  // hydrate on mount (SettingsDrawer destroyOnClose → remounts each open)
+  // hydrate on mount (SettingsPanel Model tab mount / page remount)
   useEffect(() => {
     loadStatus()
     loadModels()
@@ -424,10 +424,6 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
   return (
     <div>
-      <div style={{ marginBottom: 8, fontWeight: 500 }} title={t(locale, 'settings.model')}>
-        <CloudOutlined aria-label={t(locale, 'settings.model')} />
-      </div>
-
       {status?.envLocked && (
         <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.model.envLocked')}

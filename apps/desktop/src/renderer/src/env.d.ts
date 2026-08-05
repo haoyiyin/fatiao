@@ -133,5 +133,13 @@ automationPing: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
     skillsImportDir: () => Promise<unknown>
     skillsInstallGithub: (args: { url: string }) => Promise<unknown>
+    // Memory
+    memoryList: () => Promise<unknown>
+    memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }) => Promise<unknown>
+    memoryReplace: (args: {
+      target: 'user' | 'memory' | 'failure'
+      content: string
+      newText: string
+    }) => Promise<unknown>
   }
 }

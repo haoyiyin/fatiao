@@ -139,6 +139,23 @@ export type MessageKey =
   | 'settings.sandboxUnavailable'
   | 'settings.memory'
   | 'settings.memoryDesc'
+  | 'settings.memory.userSection'
+  | 'settings.memory.globalSection'
+  | 'settings.memory.failureSection'
+  | 'settings.memory.empty'
+  | 'settings.memory.count'
+  | 'settings.memory.loadError'
+  | 'settings.memory.deleteConfirm'
+  | 'settings.memory.deleteSuccess'
+  | 'settings.memory.deleteError'
+  | 'settings.memory.refresh'
+  | 'settings.memory.sqliteSoftWarn'
+  | 'settings.memory.edit'
+  | 'settings.memory.editTitle'
+  | 'settings.memory.save'
+  | 'settings.memory.saveSuccess'
+  | 'settings.memory.saveError'
+  | 'settings.memory.editEmpty'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
@@ -181,6 +198,9 @@ export type MessageKey =
   | 'settings.model.custom.removeConfirm'
   | 'settings.model.custom.invalidUrl'
   | 'settings.model.custom.duplicateName'
+  | 'settings.tabGeneral'
+  | 'settings.tabModel'
+  | 'settings.tabMemory'
   | 'node.kind.start'
   | 'node.kind.end'
   | 'node.kind.wait'
@@ -368,6 +388,23 @@ const zh: Record<MessageKey, string> = {
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.memory': '记忆',
   'settings.memoryDesc': '让 Fatiao 记住你的偏好和习惯，记忆仅你本人可见。',
+  'settings.memory.userSection': '用户偏好',
+  'settings.memory.globalSection': '全局记忆',
+  'settings.memory.failureSection': '失败教训',
+  'settings.memory.empty': '暂无记忆条目',
+  'settings.memory.count': '{n} 条',
+  'settings.memory.loadError': '加载记忆失败',
+  'settings.memory.deleteConfirm': '确定删除这条记忆？',
+  'settings.memory.deleteSuccess': '已删除',
+  'settings.memory.deleteError': '删除失败',
+  'settings.memory.refresh': '刷新',
+  'settings.memory.sqliteSoftWarn': '已从文件删除；搜索索引可能稍后同步',
+  'settings.memory.edit': '编辑',
+  'settings.memory.editTitle': '编辑记忆',
+  'settings.memory.save': '保存',
+  'settings.memory.saveSuccess': '已保存',
+  'settings.memory.saveError': '保存失败',
+  'settings.memory.editEmpty': '内容不能为空',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
@@ -410,6 +447,9 @@ const zh: Record<MessageKey, string> = {
   'settings.model.custom.removeConfirm': '确定删除该自定义模型？',
   'settings.model.custom.invalidUrl': '请输入有效的 HTTP(S) 地址',
   'settings.model.custom.duplicateName': '自定义模型名称已存在',
+  'settings.tabGeneral': '通用',
+  'settings.tabModel': '模型',
+  'settings.tabMemory': '记忆',
   'node.kind.start': '开始',
   'node.kind.end': '结束',
   'node.kind.wait': '等待',
@@ -596,6 +636,23 @@ const en: Record<MessageKey, string> = {
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.memory': 'Memory',
   'settings.memoryDesc': 'Let Fatiao remember your preferences and habits. Memory is visible only to you.',
+  'settings.memory.userSection': 'User preferences',
+  'settings.memory.globalSection': 'Global memory',
+  'settings.memory.failureSection': 'Failure lessons',
+  'settings.memory.empty': 'No memory entries yet',
+  'settings.memory.count': '{n} entries',
+  'settings.memory.loadError': 'Failed to load memory',
+  'settings.memory.deleteConfirm': 'Delete this memory entry?',
+  'settings.memory.deleteSuccess': 'Deleted',
+  'settings.memory.deleteError': 'Failed to delete',
+  'settings.memory.refresh': 'Refresh',
+  'settings.memory.sqliteSoftWarn': 'Removed from file; search index may sync later',
+  'settings.memory.edit': 'Edit',
+  'settings.memory.editTitle': 'Edit memory',
+  'settings.memory.save': 'Save',
+  'settings.memory.saveSuccess': 'Saved',
+  'settings.memory.saveError': 'Failed to save',
+  'settings.memory.editEmpty': 'Content cannot be empty',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',
@@ -638,6 +695,9 @@ const en: Record<MessageKey, string> = {
   'settings.model.custom.removeConfirm': 'Delete this custom model?',
   'settings.model.custom.invalidUrl': 'Enter a valid HTTP(S) URL',
   'settings.model.custom.duplicateName': 'Custom model name already exists',
+  'settings.tabGeneral': 'General',
+  'settings.tabModel': 'Model',
+  'settings.tabMemory': 'Memory',
   'node.kind.start': 'Start',
   'node.kind.end': 'End',
   'node.kind.wait': 'Wait',

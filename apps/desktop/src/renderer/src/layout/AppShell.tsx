@@ -4,6 +4,7 @@ import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import WorkflowsPanel from '../workflows/WorkflowsPanel'
 import SkillsPanel from '../skills/SkillsPanel'
+import SettingsPanel from './SettingsPanel'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -12,7 +13,7 @@ import AskUserModal from '../chat/AskUserModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
-type MainView = 'chat' | 'workflows' | 'skills'
+type MainView = 'chat' | 'workflows' | 'skills' | 'settings'
 
 const { Sider } = Layout
 
@@ -151,6 +152,8 @@ export default function AppShell(): JSX.Element {
           <WorkflowsPanel onNavigateToChat={handleNavigateToChat} />
         ) : mainView === 'skills' ? (
           <SkillsPanel />
+        ) : mainView === 'settings' ? (
+          <SettingsPanel />
         ) : outputVisible ? (
           <Splitter
             key="norm"

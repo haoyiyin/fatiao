@@ -1,4 +1,4 @@
-import { useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { type MouseEvent as ReactMouseEvent } from 'react'
 import { Button, Modal, Typography } from 'antd'
 import {
   PlusOutlined,
@@ -13,7 +13,6 @@ import {
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import SettingsDrawer from './SettingsDrawer'
 import { requestComposerFocus } from '../chat/composerFocus'
 import logo from '../assets/logo.png'
 
@@ -21,8 +20,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'workflows' | 'skills'
-  onMainViewChange: (v: 'chat' | 'workflows' | 'skills') => void
+  mainView: 'chat' | 'workflows' | 'skills' | 'settings'
+  onMainViewChange: (v: 'chat' | 'workflows' | 'skills' | 'settings') => void
   onToggleCollapse: () => void
 }
 
@@ -30,7 +29,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  const [settingsOpen, setSettingsOpen] = useState(false)
 
   const sessions = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
 
@@ -145,12 +143,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           type="text"
           icon={<SettingOutlined />}
           onMouseDown={preventSidebarFocus}
-          onClick={() => setSettingsOpen(true)}
-          style={{ display: 'block', margin: '0 auto' }}
+          onClick={() => onMainViewChange('settings')}
+          style={{ display: 'block', margin: '0 auto', color: mainView === 'settings' ? 'var(--ft-accent)' : undefined }}
           title={t(locale, 'nav.settings')}
           aria-label={t(locale, 'nav.settings')}
         />
-        <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       </>
     )
   }
@@ -264,13 +261,13 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             icon={<SettingOutlined />}
             block
             onMouseDown={preventSidebarFocus}
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => onMainViewChange('settings')}
+            style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
           >
             {t(locale, 'nav.settings')}
           </Button>
         </div>
       </div>
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </>
   )
 }

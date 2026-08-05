@@ -232,6 +232,16 @@ const api = {
     ipcRenderer.invoke('skills:importDir'),
   skillsInstallGithub: (args: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:installGithub', args),
+
+  // ── Memory (hermes markdown) ──
+  memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),
+  memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }): Promise<unknown> =>
+    ipcRenderer.invoke('memory:remove', args),
+  memoryReplace: (args: {
+    target: 'user' | 'memory' | 'failure'
+    content: string
+    newText: string
+  }): Promise<unknown> => ipcRenderer.invoke('memory:replace', args),
 }
 
 if (process.contextIsolated) {

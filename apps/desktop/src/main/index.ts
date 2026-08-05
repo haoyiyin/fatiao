@@ -17,6 +17,7 @@ import { setSessionsDataRoot } from './session/store'
 import { registerAutomationsIpc } from './automationsIpc'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
+import { registerMemoryIpc } from './memoryIpc'
 import { startScheduler, stopScheduler } from './workflow/scheduler'
 import './automation/native/input' // fires INPUT size assert at startup
 
@@ -135,6 +136,7 @@ if (gotLock) {
     registerAutomationsIpc()
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
+    registerMemoryIpc(dataRoot)
     startScheduler()
 
     createWindow()
