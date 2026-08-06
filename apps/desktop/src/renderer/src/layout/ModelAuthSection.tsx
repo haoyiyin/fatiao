@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Button, Input, List, Modal, App, Popconfirm, Radio, Segmented, Select, Slider, Space, Tag
+  Button, Input, InputNumber, List, Modal, App, Popconfirm, Radio, Segmented, Select, Space, Tag
 } from 'antd'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
@@ -127,7 +127,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     modelId: string
     apiKey: string
     contextWindow: number
-  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768 })
+    maxTokens: number
+  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768, maxTokens: 8192 })
+  // maxTokens slider untouched → follow contextWindow auto-derive (mirrors main: min(8192, max(1024, ctx/4)))
+  const [maxTokensTouched, setMaxTokensTouched] = useState(false)
+  const derivedMaxTokens = (ctx: number) => Math.min(8192, Math.max(1024, Math.floor(ctx / 4)))
 
   // add modal mode (builtin|custom), only used when !customEditingId
   const [addMode, setAddMode] = useState<'builtin' | 'custom'>('custom')
@@ -332,14 +336,17 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     setLoginProviderId(null)
     setApiKey('')
     setSearchQuery('')
-    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768 })
+    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768, maxTokens: 8192 })
+    setMaxTokensTouched(false)
     setCustomModalOpen(true)
     void loadProviders()
   }
 
   function openCustomEdit(m: CustomModelRow) {
     setCustomEditingId(m.id)
-    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: m.contextWindow ?? 32768 })
+    const ctx = m.contextWindow ?? 32768
+    setMaxTokensTouched(m.maxTokens != null)
+    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: ctx, maxTokens: m.maxTokens ?? derivedMaxTokens(ctx) })
     setCustomModalOpen(true)
   }
 
@@ -361,6 +368,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       baseUrl: baseUrl.trim(),
       modelId: modelId.trim(),
       contextWindow: customForm.contextWindow,
+      maxTokens: customForm.maxTokens,
     }
     if (customEditingId) input.id = customEditingId
     if (apiKey.trim()) input.apiKey = apiKey.trim()
@@ -699,34 +707,31 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                 placeholder={customEditingId ? t(locale, 'settings.model.apiKeyHint') : 'sk-…'}
               />
             </div>
-            <div style={{ marginBottom: 4 }}>
-              <div style={{ marginBottom: 8, fontSize: 13 }}>
-                {t(locale, 'settings.model.custom.contextWindow')}
-                {' — '}
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {customForm.contextWindow >= 1024
-                    ? `${Math.round(customForm.contextWindow / 1024)}k`
-                    : customForm.contextWindow}
-                </span>
-                {' tokens'}
-              </div>
-              {/* Sparse marks only — dense labels overlap on narrow modal. */}
-              <div style={{ padding: '0 4px 20px' }}>
-                <Slider
-                  min={4096}
-                  max={1048576}
-                  step={1024}
-                  value={customForm.contextWindow}
-                  onChange={(v) => setCustomForm(prev => ({ ...prev, contextWindow: v }))}
-                  tooltip={{ formatter: (v) => (v != null && v >= 1024 ? `${Math.round(v / 1024)}k` : String(v ?? '')) }}
-                  marks={{
-                    4096: '4k',
-                    32768: '32k',
-                    131072: '128k',
-                    1048576: '1M',
-                  }}
-                />
-              </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.contextWindow')}</div>
+              <InputNumber
+                min={4096}
+                max={1048576}
+                step={1024}
+                value={customForm.contextWindow}
+                onChange={(v) => setCustomForm(prev => ({ ...prev, contextWindow: v ?? prev.contextWindow, maxTokens: maxTokensTouched ? prev.maxTokens : derivedMaxTokens(v ?? prev.contextWindow) }))}
+                style={{ width: '100%' }}
+              />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.maxTokens')}</div>
+              <InputNumber
+                min={512}
+                max={262144}
+                step={512}
+                value={customForm.maxTokens}
+                onChange={(v) => {
+                  if (v == null) return
+                  setMaxTokensTouched(true)
+                  setCustomForm(prev => ({ ...prev, maxTokens: v }))
+                }}
+                style={{ width: '100%' }}
+              />
             </div>
           </>
         )}

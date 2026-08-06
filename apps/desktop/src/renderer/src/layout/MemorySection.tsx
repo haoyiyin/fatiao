@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react'
 import { Button, List, Empty, Typography, Modal, App, Space, Switch, Input } from 'antd'
-import { DeleteOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons'
+import { DeleteOutlined, EditOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
@@ -177,16 +177,6 @@ export default function MemorySection(): JSX.Element {
         </div>
         <Space>
           <Switch checked={settings.agentMemory !== false} onChange={setAgentMemory} />
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={loading}
-            onClick={() => void refresh()}
-            title={t(locale, 'settings.memory.refresh')}
-            aria-label={t(locale, 'settings.memory.refresh')}
-          >
-            {t(locale, 'settings.memory.refresh')}
-          </Button>
         </Space>
       </div>
 

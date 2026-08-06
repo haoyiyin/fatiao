@@ -174,6 +174,7 @@ const UpsertCustomModelSchema = z.object({
   headers: z.record(z.string(), z.string()).optional(),
   apiKey: z.string().min(1).max(8192).optional(),
   contextWindow: z.number().int().min(4096).max(1048576).optional(),
+  maxTokens: z.number().int().min(512).max(262144).optional(),
 })
 
 const RemoveCustomModelSchema = z.object({
@@ -551,7 +552,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const parsed = UpsertCustomModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
-      const { id, name: rawName, baseUrl, modelId, headers, apiKey, contextWindow } = parsed.data
+      const { id, name: rawName, baseUrl, modelId, headers, apiKey, contextWindow, maxTokens } = parsed.data
       const name = rawName.trim()
       if (!name) return failure('Custom model name is required')
       const sanitizedHeaders = sanitizeHeaders(headers)
@@ -575,7 +576,12 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           modelId,
           headers: sanitizedHeaders,
           updatedAt: now,
-          ...(contextWindow !== undefined ? { contextWindow, maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) } : {}),
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
+          ...(maxTokens !== undefined
+            ? { maxTokens }
+            : contextWindow !== undefined
+              ? { maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) }
+              : {}),
         }
         metas[idx] = entry as any
 
@@ -591,7 +597,12 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           headers: sanitizedHeaders,
           createdAt: now,
           updatedAt: now,
-          ...(contextWindow !== undefined ? { contextWindow, maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) } : {}),
+          ...(contextWindow !== undefined ? { contextWindow } : {}),
+          ...(maxTokens !== undefined
+            ? { maxTokens }
+            : contextWindow !== undefined
+              ? { maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) }
+              : {}),
         }
         metas.push(entry as any)
 

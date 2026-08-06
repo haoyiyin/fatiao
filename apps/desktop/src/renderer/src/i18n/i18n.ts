@@ -174,7 +174,6 @@ export type MessageKey =
   | 'settings.memory.deleteConfirm'
   | 'settings.memory.deleteSuccess'
   | 'settings.memory.deleteError'
-  | 'settings.memory.refresh'
   | 'settings.memory.sqliteSoftWarn'
   | 'settings.memory.edit'
   | 'settings.memory.editTitle'
@@ -192,6 +191,7 @@ export type MessageKey =
   | 'settings.model.add.mode.builtin'
   | 'settings.model.add.mode.custom'
   | 'settings.model.custom.contextWindow'
+  | 'settings.model.custom.maxTokens'
   | 'settings.model.configuredEmpty'
   | 'settings.model.search'
   | 'settings.model.login'
@@ -469,7 +469,6 @@ const zh: Record<MessageKey, string> = {
   'settings.memory.deleteConfirm': '确定删除这条记忆？',
   'settings.memory.deleteSuccess': '已删除',
   'settings.memory.deleteError': '删除失败',
-  'settings.memory.refresh': '刷新',
   'settings.memory.sqliteSoftWarn': '已从文件删除；搜索索引可能稍后同步',
   'settings.memory.edit': '编辑',
   'settings.memory.editTitle': '编辑记忆',
@@ -487,6 +486,7 @@ const zh: Record<MessageKey, string> = {
   'settings.model.add.mode.builtin': '内置提供商',
   'settings.model.add.mode.custom': '自定义',
   'settings.model.custom.contextWindow': '上下文长度',
+  'settings.model.custom.maxTokens': '最大输出 Tokens',
   'settings.model.configuredEmpty': '添加模型后，在对话中选择',
   'settings.model.search': '搜索提供商…',
   'settings.model.login': '登录',
@@ -763,7 +763,6 @@ const en: Record<MessageKey, string> = {
   'settings.memory.deleteConfirm': 'Delete this memory entry?',
   'settings.memory.deleteSuccess': 'Deleted',
   'settings.memory.deleteError': 'Failed to delete',
-  'settings.memory.refresh': 'Refresh',
   'settings.memory.sqliteSoftWarn': 'Removed from file; search index may sync later',
   'settings.memory.edit': 'Edit',
   'settings.memory.editTitle': 'Edit memory',
@@ -781,6 +780,7 @@ const en: Record<MessageKey, string> = {
   'settings.model.add.mode.builtin': 'Built-in provider',
   'settings.model.add.mode.custom': 'Custom',
   'settings.model.custom.contextWindow': 'Context length',
+  'settings.model.custom.maxTokens': 'Max output tokens',
   'settings.model.configuredEmpty': 'Add a model, then pick it in chat',
   'settings.model.search': 'Search providers…',
   'settings.model.login': 'Login',
