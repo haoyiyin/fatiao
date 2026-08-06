@@ -217,7 +217,8 @@ export async function migrateLegacyLlmJsonIfNeeded(): Promise<void> {
   if (!legacy.key || !legacy.key.length) return
 
   const llm = resolveLlmConfig({ dataRoot: root })
-  const provider = legacy.provider || llm.provider
+  const provider = (legacy.provider || llm.provider || '').trim()
+  if (!provider) return
 
   const runtime = await getModelAuthRuntime()
   const creds = await runtime.listCredentials()
@@ -280,7 +281,7 @@ export async function buildModelAuthStatus(): Promise<ModelAuthStatus> {
   }
 
   // surface env-locked default-provider credential if not already listed
-  if (envHasKey) {
+  if (envHasKey && llm.provider) {
     const already = rows.some(r => r.providerId === llm.provider && r.source === 'environment')
     if (!already) {
       const provider = runtime.getProvider(llm.provider)
@@ -354,14 +355,14 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
   if (envKey) {
     const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()
     if (envLock) return envLock === providerId
-    // Unbound env key: only for default provider (settings → llm.json → deepseek)
+    // Unbound env key: only for settings/file base provider — NEVER invent deepseek
     try {
       const s = getMainSettings()
       const file = readLegacyFileApiKey(getModelAuthDataRoot())
-      const base = (s.llmProvider || file.provider || 'deepseek').trim()
-      return providerId === base
+      const base = (s.llmProvider || file.provider || '').trim()
+      return !!base && providerId === base
     } catch {
-      return providerId === 'deepseek'
+      return false
     }
   }
 
@@ -369,4 +370,44 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
   if (legacy.key && (!legacy.provider || legacy.provider === providerId)) return true
 
   return false
+}
+
+// ─── runnable chat options (mirrors useChatModelOptions filter) ───────────────
+
+/** Collect every chat model that has usable auth right now.
+ *  Matches the logic in useChatModelOptions: custom with hasKey, catalog with configured auth, skip custom_*. */
+export async function listRunnableChatOptions(): Promise<Array<{ providerId: string; modelId: string }>> {
+  const runtime = await getModelAuthRuntime()
+  const seen = new Set<string>()
+  const result: Array<{ providerId: string; modelId: string }> = []
+
+  // 1. Custom models with configured auth
+  for (const entry of listCustomModelMetas()) {
+    if (!(await hasCustomKey(entry.id, runtime))) continue
+    const key = `${entry.id}::${entry.modelId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push({ providerId: entry.id, modelId: entry.modelId })
+  }
+
+  // 2. Non-custom providers with configured auth — each model
+  for (const provider of runtime.getProviders()) {
+    if (provider.id.startsWith('custom_')) continue
+    if (!runtime.hasConfiguredAuth(provider.id)) continue
+    for (const model of runtime.getModels(provider.id)) {
+      const key = `${provider.id}::${model.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push({ providerId: provider.id, modelId: model.id })
+    }
+  }
+
+  return result
+}
+
+/** Return the single runnable chat option when exactly one exists, else undefined. */
+export async function resolveAutoModelOverride(): Promise<{ providerId: string; modelId: string } | undefined> {
+  const options = await listRunnableChatOptions()
+  if (options.length === 1) return options[0]
+  return undefined
 }

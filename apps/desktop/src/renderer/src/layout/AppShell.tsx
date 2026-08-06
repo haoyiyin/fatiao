@@ -5,6 +5,7 @@ import ChatPanel from '../chat/ChatPanel'
 import WorkflowsPanel from '../workflows/WorkflowsPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import SettingsPanel from './SettingsPanel'
+import { OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -34,6 +35,8 @@ export default function AppShell(): JSX.Element {
   const { store } = useSession()
   const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
+  /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
+  const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
   const prevSizesRef = useRef<[number, number]>(
@@ -127,6 +130,25 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener('fatiao:navigate-chat', onNav)
   }, [])
 
+  // Composer "add custom model" → Settings Model tab (tab state owned here, not pending consume)
+  useEffect(() => {
+    const onOpenModel = () => {
+      setSettingsTab('model')
+      setMainView('settings')
+      setRightExpanded(false)
+    }
+    window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenModel)
+    return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenModel)
+  }, [])
+
+  const handleMainViewChange = useCallback((v: MainView) => {
+    // Sidebar → settings: start on general (composer jump sets model before mainView)
+    if (v === 'settings' && mainView !== 'settings') {
+      setSettingsTab('general')
+    }
+    setMainView(v)
+  }, [mainView])
+
   return (
     <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
       <Sider
@@ -143,7 +165,7 @@ export default function AppShell(): JSX.Element {
         <LeftSidebar
           collapsed={layout.siderCollapsed}
           mainView={mainView}
-          onMainViewChange={setMainView}
+          onMainViewChange={handleMainViewChange}
           onToggleCollapse={() => handleCollapse(!layout.siderCollapsed)}
         />
       </Sider>
@@ -153,7 +175,7 @@ export default function AppShell(): JSX.Element {
         ) : mainView === 'skills' ? (
           <SkillsPanel />
         ) : mainView === 'settings' ? (
-          <SettingsPanel />
+          <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : outputVisible ? (
           <Splitter
             key="norm"

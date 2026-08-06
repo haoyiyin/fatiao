@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Button, Divider, Input, List, Modal, Popconfirm, Radio, Select, Space, Tag, message
+  Button, Input, List, Modal, Popconfirm, Radio, Segmented, Select, Slider, Space, Tag, message
 } from 'antd'
-import { ReloadOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -63,6 +62,8 @@ interface CustomModelRow {
   hasKey: boolean
   createdAt?: string
   updatedAt?: string
+  contextWindow?: number
+  maxTokens?: number
 }
 
 // ---- helpers ----
@@ -107,7 +108,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   const [authType, setAuthType] = useState<'api_key' | 'oauth'>('api_key')
   const [apiKey, setApiKey] = useState('')
   const [loggingIn, setLoggingIn] = useState(false)
-  const [loading, setLoading] = useState(false)
+
   const [promptModal, setPromptModal] = useState<{
     requestId: string
     message?: string
@@ -124,17 +125,19 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     baseUrl: string
     modelId: string
     apiKey: string
-  }>({ name: '', baseUrl: '', modelId: '', apiKey: '' })
+    contextWindow: number
+  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768 })
+
+  // add modal mode (builtin|custom), only used when !customEditingId
+  const [addMode, setAddMode] = useState<'builtin' | 'custom'>('custom')
 
   // ---- data loading ----
 
   const loadStatus = useCallback(async () => {
-    setLoading(true)
     try {
       const res = asResult<StatusValue>(await window.api.modelAuthStatus())
       if (res.ok) setStatus(res.value)
     } catch { /* ignore */ }
-    setLoading(false)
   }, [])
 
   const loadModels = useCallback(async () => {
@@ -261,19 +264,6 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
   // ---- actions ----
 
-  async function handleSetDefault(composite: string) {
-    const idx = composite.indexOf('/')
-    if (idx === -1) return
-    const providerId = composite.slice(0, idx)
-    const modelId = composite.slice(idx + 1)
-    const res = asResult<unknown>(await window.api.modelAuthSetDefaultModel(providerId, modelId))
-    if (res.ok) {
-      loadStatus()
-    } else {
-      message.error(res.message)
-    }
-  }
-
   function openLogin(p: ProviderRow) {
     setLoginProviderId(p.providerId)
     if (p.supportsOauth && !p.supportsApiKey) setAuthType('oauth')
@@ -283,14 +273,14 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     setApiKey('')
   }
 
-  async function handleLogin(providerId: string) {
+  async function handleLogin(providerId: string): Promise<boolean> {
     if (loggingIn) {
       message.warning(t(locale, 'settings.model.loginBusy'))
-      return
+      return false
     }
     if (authType === 'api_key' && !apiKey.trim()) {
       message.error(t(locale, 'settings.model.loginFail', { message: 'API key required' }))
-      return
+      return false
     }
     setLoggingIn(true)
     try {
@@ -301,7 +291,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       }))
       if (!res.ok) {
         message.error(t(locale, 'settings.model.loginFail', { message: res.message }))
-        return
+        return false
       }
       setApiKey('')
       setLoginProviderId(null)
@@ -309,6 +299,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       await loadStatus()
       await loadModels()
       await loadProviders(searchQuery || undefined)
+      return true
     } finally {
       setLoggingIn(false)
     }
@@ -332,24 +323,22 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     }
   }
 
-  async function handleRefresh() {
-    await loadStatus()
-    await loadModels()
-    if (searchQuery) await loadProviders(searchQuery)
-    await loadCustomModels()
-  }
-
   // ---- custom model actions ----
 
   function openCustomAdd() {
     setCustomEditingId(null)
-    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '' })
+    setAddMode('custom')
+    setLoginProviderId(null)
+    setApiKey('')
+    setSearchQuery('')
+    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768 })
     setCustomModalOpen(true)
+    void loadProviders()
   }
 
   function openCustomEdit(m: CustomModelRow) {
     setCustomEditingId(m.id)
-    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '' })
+    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: m.contextWindow ?? 32768 })
     setCustomModalOpen(true)
   }
 
@@ -370,6 +359,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       name: name.trim(),
       baseUrl: baseUrl.trim(),
       modelId: modelId.trim(),
+      contextWindow: customForm.contextWindow,
     }
     if (customEditingId) input.id = customEditingId
     if (apiKey.trim()) input.apiKey = apiKey.trim()
@@ -405,22 +395,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   // ---- derived ----
 
   const customNameById = new Map(customModels.map((c) => [c.id, c.name]))
-  const modelOptions = models.map((m) => {
-    const customName = m.providerId.startsWith('custom_')
-      ? (customNameById.get(m.providerId) || m.name || m.id)
-      : null
-    return {
-      // custom: show user name only; catalog: provider / model
-      label: customName ?? `${m.providerId} / ${m.name ?? m.id}`,
-      value: `${m.providerId}/${m.id}`,
-    }
-  })
 
-  const compositeDefault = status?.defaultProvider && status?.defaultModel
-    ? `${status.defaultProvider}/${status.defaultModel}`
-    : undefined
-
-  const hasCredentials = (status?.credentials?.length ?? 0) > 0
+  // built-in credentials only (exclude custom_)
+  const builtinCredentials = (status?.credentials ?? []).filter(c => !c.providerId.startsWith('custom_'))
+  const hasBuiltinCredentials = builtinCredentials.length > 0
+  const noModelsConfigured = customModels.length === 0 && !hasBuiltinCredentials
 
   return (
     <div>
@@ -430,42 +409,15 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </div>
       )}
 
-      {/* current model */}
-      <div style={{ marginBottom: 16 }}>
-        <div style={{ marginBottom: 4, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
-          {t(locale, 'settings.model.current')}
-        </div>
-        <Select
-          value={compositeDefault}
-          onChange={handleSetDefault}
-          options={modelOptions}
-          placeholder={t(locale, 'settings.model.select')}
-          style={{ width: '100%' }}
-          notFoundContent={t(locale, 'settings.model.noModels')}
-          popupMatchSelectWidth={false}
-          disabled={status?.envLocked || status?.defaultSource === 'env'}
-        />
-      </div>
-
-      <Button
-        icon={<ReloadOutlined />}
-        loading={loading}
-        onClick={handleRefresh}
-        size="small"
-        style={{ marginBottom: 16 }}
-      >
-        {t(locale, 'settings.model.refresh')}
-      </Button>
-
-      {/* configured credentials */}
-      {hasCredentials && (
+      {/* configured credentials (built-in only) */}
+      {hasBuiltinCredentials && (
         <>
           <div style={{ marginBottom: 4, fontSize: 13, fontWeight: 500 }}>
             {t(locale, 'settings.model.configured')}
           </div>
           <List
             size="small"
-            dataSource={status!.credentials}
+            dataSource={builtinCredentials}
             renderItem={(cred) => (
               <List.Item
                 actions={cred.canLogout ? [
@@ -483,11 +435,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                 ] : undefined}
               >
                 <List.Item.Meta
-                  title={
-                    cred.providerId.startsWith('custom_')
-                      ? (customNameById.get(cred.providerId) || cred.name || cred.providerId)
-                      : (cred.name ?? cred.providerId)
-                  }
+                  title={cred.name ?? cred.providerId}
                   description={
                     <Space size={4} wrap>
                       {cred.type ? <Tag>{cred.type === 'api_key' ? t(locale, 'settings.model.apiKey') : t(locale, 'settings.model.oauth')}</Tag> : null}
@@ -501,45 +449,168 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </>
       )}
 
-      <Divider style={{ margin: '16px 0' }} />
-
-      {/* add provider */}
-      <div style={{ marginBottom: 8, fontWeight: 500 }}>
-        {t(locale, 'settings.model.add')}
-      </div>
-
-      <Input.Search
-        placeholder={t(locale, 'settings.model.search')}
-        value={searchQuery}
-        onChange={(e) => setSearchQuery(e.target.value)}
-        allowClear
-        style={{ marginBottom: 8 }}
-      />
-
-      {providers.length > 0 && (
-        <List
-          size="small"
-          dataSource={providers}
-          renderItem={(p) => (
-            <div style={{ marginBottom: 8 }}>
+      {/* custom models list */}
+      {customModels.length > 0 && (
+        <>
+          <div style={{ marginBottom: 4, marginTop: hasBuiltinCredentials ? 12 : 0, fontSize: 13, fontWeight: 500 }}>
+            {t(locale, 'settings.model.custom')}
+          </div>
+          <List
+            size="small"
+            dataSource={customModels}
+            style={{ marginBottom: 8 }}
+            renderItem={(m) => (
               <List.Item
-                onClick={() => openLogin(p)}
-                style={{ cursor: 'pointer' }}
+                actions={[
+                  <Button key="edit" size="small" type="link" onClick={() => openCustomEdit(m)}>
+                    {t(locale, 'settings.model.custom.edit')}
+                  </Button>,
+                  <Popconfirm
+                    key="remove"
+                    title={t(locale, 'settings.model.custom.removeConfirm')}
+                    onConfirm={() => handleCustomRemove(m.id)}
+                    okText={t(locale, 'common.delete')}
+                    cancelText={t(locale, 'common.cancel')}
+                  >
+                    <Button size="small" danger type="link">
+                      {t(locale, 'settings.model.custom.remove')}
+                    </Button>
+                  </Popconfirm>
+                ]}
               >
                 <List.Item.Meta
-                  title={p.name ?? p.providerId}
-                  description={p.configured ? (
-                    <Tag color="blue">{t(locale, 'settings.model.configured')}</Tag>
-                  ) : null}
+                  title={m.name}
+                  description={
+                    <Space size={4} wrap>
+                      <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
+                        {m.modelId}
+                      </span>
+                      <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
+                        {m.baseUrl}
+                      </span>
+                      {m.contextWindow ? (
+                        <Tag>{Math.round(m.contextWindow / 1024)}k</Tag>
+                      ) : null}
+                      <Tag color={m.hasKey ? 'green' : 'default'}>
+                        {t(locale, m.hasKey ? 'settings.model.custom.hasKey' : 'settings.model.custom.noKey')}
+                      </Tag>
+                    </Space>
+                  }
                 />
               </List.Item>
+            )}
+          />
+        </>
+      )}
 
-              {loginProviderId === p.providerId && (
+      {/* empty state */}
+      {noModelsConfigured && (
+        <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+          {t(locale, 'settings.model.configuredEmpty')}
+        </div>
+      )}
+
+      <Button type="primary" onClick={openCustomAdd} style={{ marginBottom: 16 }}>
+        {t(locale, 'settings.model.addModel')}
+      </Button>
+
+      {/* add/edit modal */}
+      <Modal
+        open={customModalOpen}
+        title={
+          customEditingId
+            ? t(locale, 'settings.model.custom.edit')
+            : t(locale, 'settings.model.addModel')
+        }
+        onOk={() => {
+          if (customEditingId || addMode === 'custom') {
+            handleCustomSave()
+          }
+          // builtin mode: login is handled inline, no modal-ok action
+        }}
+        onCancel={() => {
+          setCustomModalOpen(false)
+          setLoginProviderId(null)
+          setApiKey('')
+          setLoggingIn(false)
+        }}
+        okText={customEditingId || addMode === 'custom' ? t(locale, 'common.save') : undefined}
+        okButtonProps={{
+          hidden: !customEditingId && addMode === 'builtin',
+        }}
+        cancelText={t(locale, 'common.cancel')}
+        destroyOnClose
+        width={560}
+      >
+        {/* mode selector — only when adding (not editing) */}
+        {!customEditingId && (
+          <div style={{ marginBottom: 16 }}>
+            <Segmented
+              value={addMode}
+              onChange={(val) => {
+                const mode = val as 'builtin' | 'custom'
+                setAddMode(mode)
+                setLoginProviderId(null)
+                setApiKey('')
+                setLoggingIn(false)
+                if (mode === 'builtin') {
+                  setSearchQuery('')
+                  void loadProviders()
+                }
+              }}
+              options={[
+                { label: t(locale, 'settings.model.add.mode.builtin'), value: 'builtin' },
+                { label: t(locale, 'settings.model.add.mode.custom'), value: 'custom' },
+              ]}
+              block
+            />
+          </div>
+        )}
+
+        {/* builtin mode UI */}
+        {!customEditingId && addMode === 'builtin' && (() => {
+          // Catalog only — never list custom_* entries as "built-in providers".
+          const builtinProviders = providers.filter((p) => !p.providerId.startsWith('custom_'))
+          const selectedBuiltin = builtinProviders.find((p) => p.providerId === loginProviderId) ?? null
+          return (
+            <>
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.add.mode.builtin')}</div>
+                <Select
+                  showSearch
+                  allowClear
+                  style={{ width: '100%' }}
+                  placeholder={t(locale, 'settings.model.search')}
+                  value={loginProviderId ?? undefined}
+                  optionFilterProp="label"
+                  filterOption={(input, option) => {
+                    const label = String(option?.label ?? '').toLowerCase()
+                    const value = String(option?.value ?? '').toLowerCase()
+                    const q = input.trim().toLowerCase()
+                    return !q || label.includes(q) || value.includes(q)
+                  }}
+                  options={builtinProviders.map((p) => ({
+                    value: p.providerId,
+                    label: p.name ?? p.providerId,
+                  }))}
+                  onChange={(val) => {
+                    if (!val) {
+                      handleCancelLogin()
+                      return
+                    }
+                    const p = builtinProviders.find((x) => x.providerId === val)
+                    if (p) openLogin(p)
+                  }}
+                  notFoundContent={t(locale, 'settings.model.noModels')}
+                  popupMatchSelectWidth
+                />
+              </div>
+
+              {selectedBuiltin && (
                 <div style={{
                   padding: '8px 12px',
                   background: 'var(--ft-bg-elevated)',
                   borderRadius: 6,
-                  marginTop: 4
                 }}>
                   <div style={{ marginBottom: 8, fontSize: 13, fontWeight: 500 }}>
                     {t(locale, 'settings.model.authType')}
@@ -549,10 +620,10 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                     onChange={(e) => setAuthType(e.target.value)}
                     style={{ marginBottom: 12 }}
                   >
-                    <Radio value="api_key" disabled={!p.supportsApiKey}>
+                    <Radio value="api_key" disabled={!selectedBuiltin.supportsApiKey}>
                       {t(locale, 'settings.model.apiKey')}
                     </Radio>
-                    <Radio value="oauth" disabled={!p.supportsOauth}>
+                    <Radio value="oauth" disabled={!selectedBuiltin.supportsOauth}>
                       {t(locale, 'settings.model.oauth')}
                     </Radio>
                   </Radio.Group>
@@ -575,7 +646,10 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                     <Button
                       type="primary"
                       loading={loggingIn}
-                      onClick={() => handleLogin(p.providerId)}
+                      onClick={async () => {
+                        const ok = await handleLogin(selectedBuiltin.providerId)
+                        if (ok) setCustomModalOpen(false)
+                      }}
                     >
                       {t(locale, 'settings.model.login')}
                     </Button>
@@ -585,109 +659,76 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                   </Space>
                 </div>
               )}
-            </div>
-          )}
-        />
-      )}
+            </>
+          )
+        })()}
 
-      <Divider style={{ margin: '16px 0' }} />
-
-      {/* custom models */}
-      <div style={{ marginBottom: 8, fontWeight: 500 }}>
-        {t(locale, 'settings.model.custom')}
-      </div>
-
-      {customModels.length > 0 && (
-        <List
-          size="small"
-          dataSource={customModels}
-          style={{ marginBottom: 8 }}
-          renderItem={(m) => (
-            <List.Item
-              actions={[
-                <Button key="edit" size="small" type="link" onClick={() => openCustomEdit(m)}>
-                  {t(locale, 'settings.model.custom.edit')}
-                </Button>,
-                <Popconfirm
-                  key="remove"
-                  title={t(locale, 'settings.model.custom.removeConfirm')}
-                  onConfirm={() => handleCustomRemove(m.id)}
-                  okText={t(locale, 'common.delete')}
-                  cancelText={t(locale, 'common.cancel')}
-                >
-                  <Button size="small" danger type="link">
-                    {t(locale, 'settings.model.custom.remove')}
-                  </Button>
-                </Popconfirm>
-              ]}
-            >
-              <List.Item.Meta
-                title={m.name}
-                description={
-                  <Space size={4} wrap>
-                    <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
-                      {m.modelId}
-                    </span>
-                    <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
-                      {m.baseUrl}
-                    </span>
-                    <Tag color={m.hasKey ? 'green' : 'default'}>
-                      {t(locale, m.hasKey ? 'settings.model.custom.hasKey' : 'settings.model.custom.noKey')}
-                    </Tag>
-                  </Space>
-                }
+        {/* custom mode UI */}
+        {(customEditingId || addMode === 'custom') && (
+          <>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.name')}</div>
+              <Input
+                value={customForm.name}
+                onChange={(e) => setCustomForm(prev => ({ ...prev, name: e.target.value }))}
+                placeholder="My Model"
               />
-            </List.Item>
-          )}
-        />
-      )}
-
-      <Button size="small" onClick={openCustomAdd} style={{ marginBottom: 16 }}>
-        {t(locale, 'settings.model.custom.add')}
-      </Button>
-
-      {/* custom model modal */}
-      <Modal
-        open={customModalOpen}
-        title={customEditingId ? t(locale, 'settings.model.custom.edit') : t(locale, 'settings.model.custom.add')}
-        onOk={handleCustomSave}
-        onCancel={() => setCustomModalOpen(false)}
-        okText={t(locale, 'common.save')}
-        cancelText={t(locale, 'common.cancel')}
-        destroyOnClose
-      >
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.name')}</div>
-          <Input
-            value={customForm.name}
-            onChange={(e) => setCustomForm(prev => ({ ...prev, name: e.target.value }))}
-            placeholder="My Model"
-          />
-        </div>
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.baseUrl')}</div>
-          <Input
-            value={customForm.baseUrl}
-            onChange={(e) => setCustomForm(prev => ({ ...prev, baseUrl: e.target.value }))}
-            placeholder="https://api.openai.com/v1"
-          />
-        </div>
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.modelId')}</div>
-          <Input
-            value={customForm.modelId}
-            onChange={(e) => setCustomForm(prev => ({ ...prev, modelId: e.target.value }))}
-            placeholder="gpt-4o"
-          />
-        </div>
-        <div style={{ marginBottom: 12 }}>
-          <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.apiKey')}</div>
-          <Input.Password
-            value={customForm.apiKey}
-            onChange={(e) => setCustomForm(prev => ({ ...prev, apiKey: e.target.value }))}
-            placeholder={customEditingId ? t(locale, 'settings.model.apiKeyHint') : 'sk-…'}
-          />
-        </div>
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.baseUrl')}</div>
+              <Input
+                value={customForm.baseUrl}
+                onChange={(e) => setCustomForm(prev => ({ ...prev, baseUrl: e.target.value }))}
+                placeholder="https://api.openai.com/v1"
+              />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.modelId')}</div>
+              <Input
+                value={customForm.modelId}
+                onChange={(e) => setCustomForm(prev => ({ ...prev, modelId: e.target.value }))}
+                placeholder="gpt-4o"
+              />
+            </div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.apiKey')}</div>
+              <Input.Password
+                value={customForm.apiKey}
+                onChange={(e) => setCustomForm(prev => ({ ...prev, apiKey: e.target.value }))}
+                placeholder={customEditingId ? t(locale, 'settings.model.apiKeyHint') : 'sk-…'}
+              />
+            </div>
+            <div style={{ marginBottom: 4 }}>
+              <div style={{ marginBottom: 8, fontSize: 13 }}>
+                {t(locale, 'settings.model.custom.contextWindow')}
+                {' — '}
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                  {customForm.contextWindow >= 1024
+                    ? `${Math.round(customForm.contextWindow / 1024)}k`
+                    : customForm.contextWindow}
+                </span>
+                {' tokens'}
+              </div>
+              {/* Sparse marks only — dense labels overlap on narrow modal. */}
+              <div style={{ padding: '0 4px 20px' }}>
+                <Slider
+                  min={4096}
+                  max={1048576}
+                  step={1024}
+                  value={customForm.contextWindow}
+                  onChange={(v) => setCustomForm(prev => ({ ...prev, contextWindow: v }))}
+                  tooltip={{ formatter: (v) => (v != null && v >= 1024 ? `${Math.round(v / 1024)}k` : String(v ?? '')) }}
+                  marks={{
+                    4096: '4k',
+                    32768: '32k',
+                    131072: '128k',
+                    1048576: '1M',
+                  }}
+                />
+              </div>
+            </div>
+          </>
+        )}
       </Modal>
 
       {/* select-type prompt modal */}

@@ -10,6 +10,7 @@ import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
+import { openSettingsModelPage } from '../layout/settingsNav'
 
 const { TextArea } = Input
 
@@ -45,13 +46,15 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
   }, [])
 
-  // After options load: keep last model if still listed; else fall back to 默认
+  // After options load: prefer lastChatModel, else auto-select single option.
   useEffect(() => {
     const preferred = modelValueFromOverride(lastChatModel ?? null)
-    if (!preferred) return
-    if (options.some((o) => o.value === preferred)) {
+    if (preferred && options.some((o) => o.value === preferred)) {
       setModelVal((cur) => cur ?? preferred)
-    } else if (modelVal === preferred) {
+    } else if (options.length === 1) {
+      setModelVal(options[0].value)
+    } else if (modelVal && !options.some((o) => o.value === modelVal)) {
+      // Current modelVal no longer in options — clear it.
       setModelVal(undefined)
     }
   }, [options, lastChatModel, modelVal])
@@ -65,7 +68,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     submittingRef.current = true
     setSubmitting(true)
     try {
-      const mo = parseModelValue(modelVal ?? '')
+      const mo = modelVal
+        ? parseModelValue(modelVal)
+        : options.length === 1
+          ? { providerId: options[0].providerId, modelId: options[0].modelId }
+          : null
       onSubmit(currentTrimmed, { modelOverride: mo })
       setText('')
     } finally {
@@ -74,7 +81,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [text, modelVal, onSubmit])
+  }, [text, modelVal, onSubmit, options])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -86,6 +93,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     },
     [send]
   )
+
+  // Send disabled: empty text, or need model but none resolved.
+  const needModel = options.length !== 1 && !modelVal
+  const sendDisabled = !trimmed || submitting || needModel || options.length === 0
 
   return (
     <div className="ft-new-task">
@@ -119,12 +130,25 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             className="ft-composer-model"
             size="small"
             value={modelVal}
-            onChange={setModelVal}
+            onChange={(val) => {
+              if (val === '__add_custom_model__') {
+                openSettingsModelPage()
+                return
+              }
+              setModelVal(val)
+            }}
             options={[
-              { label: t(locale, 'composer.model.default'), value: '' },
               ...options.map((o) => ({ label: o.label, value: o.value })),
+              {
+                label: t(locale, 'composer.model.addCustom'),
+                value: '__add_custom_model__',
+              },
             ]}
-            placeholder={t(locale, 'composer.model.default')}
+            placeholder={
+              options.length === 0
+                ? t(locale, 'composer.model.noneConfigured')
+                : t(locale, 'composer.model.placeholder')
+            }
             // Never loading spinner here — antd Select loading steals caret from TextArea
             // for the duration of modelAuth IPC (felt as "input locked for a while").
             loading={false}
@@ -136,7 +160,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           <Button
             type="primary"
             icon={<SendOutlined />}
-            disabled={!trimmed || submitting}
+            disabled={sendDisabled}
             onClick={send}
             title={t(locale, 'composer.send')}
             aria-label={t(locale, 'composer.send')}

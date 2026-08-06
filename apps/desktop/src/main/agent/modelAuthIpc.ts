@@ -148,9 +148,11 @@ type CustomModelRow = {
   hasKey: boolean
   createdAt?: string
   updatedAt?: string
+  contextWindow?: number
+  maxTokens?: number
 }
 
-function toCustomModelRow(meta: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string }, hasKey: boolean): CustomModelRow {
+function toCustomModelRow(meta: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string; contextWindow?: number; maxTokens?: number }, hasKey: boolean): CustomModelRow {
   return {
     id: meta.id,
     name: meta.name,
@@ -159,6 +161,8 @@ function toCustomModelRow(meta: { id: string; name: string; baseUrl: string; mod
     hasKey,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
+    contextWindow: meta.contextWindow,
+    maxTokens: meta.maxTokens,
   }
 }
 
@@ -169,6 +173,7 @@ const UpsertCustomModelSchema = z.object({
   modelId: z.string().min(1),
   headers: z.record(z.string(), z.string()).optional(),
   apiKey: z.string().min(1).max(8192).optional(),
+  contextWindow: z.number().int().min(4096).max(1048576).optional(),
 })
 
 const RemoveCustomModelSchema = z.object({
@@ -302,26 +307,12 @@ function createAuthInteraction(
 // ── Status override ──
 
 async function buildStatusWithSettingsOverride(
-  getMainWindow: () => BrowserWindow | null,
+  _getMainWindow: () => BrowserWindow | null,
 ): Promise<ModelAuthStatus> {
   await migrateLegacyLlmJsonIfNeeded()
-  const status = await buildModelAuthStatus()
-  const settings = getMainSettings()
-
-  // Override defaults from settings if no env provider/model and settings has values
-  const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
-  const envModel = process.env['FATIAO_LLM_MODEL']?.trim()
-
-  if (!envProvider && !envModel && (settings.llmProvider || settings.llmModel)) {
-    return {
-      ...status,
-      defaultProvider: settings.llmProvider ?? status.defaultProvider,
-      defaultModel: settings.llmModel ?? status.defaultModel,
-      defaultSource: 'settings' as const,
-    }
-  }
-
-  return status
+  // Product default model UI removed: do not rehydrate settings llmProvider/llmModel
+  // into status.default*. Chat pick + env lock only.
+  return buildModelAuthStatus()
 }
 
 // ── Register ──
@@ -560,7 +551,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const parsed = UpsertCustomModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
-      const { id, name: rawName, baseUrl, modelId, headers, apiKey } = parsed.data
+      const { id, name: rawName, baseUrl, modelId, headers, apiKey, contextWindow } = parsed.data
       const name = rawName.trim()
       if (!name) return failure('Custom model name is required')
       const sanitizedHeaders = sanitizeHeaders(headers)
@@ -571,7 +562,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       }
       const runtime = await getModelAuthRuntime()
 
-      let entry: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string }
+      let entry: { id: string; name: string; baseUrl: string; modelId: string; headers?: Record<string, string>; createdAt?: string; updatedAt?: string; contextWindow?: number; maxTokens?: number }
 
       if (id) {
         const idx = metas.findIndex((m) => m.id === id)
@@ -584,6 +575,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           modelId,
           headers: sanitizedHeaders,
           updatedAt: now,
+          ...(contextWindow !== undefined ? { contextWindow, maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) } : {}),
         }
         metas[idx] = entry as any
 
@@ -599,6 +591,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           headers: sanitizedHeaders,
           createdAt: now,
           updatedAt: now,
+          ...(contextWindow !== undefined ? { contextWindow, maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) } : {}),
         }
         metas.push(entry as any)
 

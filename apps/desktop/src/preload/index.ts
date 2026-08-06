@@ -140,6 +140,7 @@ const api = {
     modelId: string
     headers?: Record<string, string>
     apiKey?: string
+    contextWindow?: number
   }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:upsertCustomModel', params),
   modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>

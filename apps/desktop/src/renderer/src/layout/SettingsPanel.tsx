@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { Segmented, Radio, Switch } from 'antd'
 import {
   SettingOutlined,
@@ -14,20 +13,23 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import ModelAuthSection from './ModelAuthSection'
 import MemorySection from './MemorySection'
+import type { SettingsTabKey } from './settingsNav'
 
-type TabKey = 'general' | 'model' | 'memory'
+interface SettingsPanelProps {
+  tab: SettingsTabKey
+  onTabChange: (tab: SettingsTabKey) => void
+}
 
-export default function SettingsPanel(): JSX.Element {
+export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
-  const [tab, setTab] = useState<TabKey>('general')
 
   return (
     <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div style={{ padding: '12px 16px 0', display: 'flex', alignItems: 'center' }}>
         <Segmented
           value={tab}
-          onChange={(val) => setTab(val as TabKey)}
+          onChange={(val) => onTabChange(val as SettingsTabKey)}
           options={[
             { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
             { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },

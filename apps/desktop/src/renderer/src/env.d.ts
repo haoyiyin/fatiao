@@ -79,6 +79,7 @@ automationPing: () => Promise<unknown>
       modelId: string
       headers?: Record<string, string>
       apiKey?: string
+      contextWindow?: number
     }) => Promise<unknown>
     modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
     modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>

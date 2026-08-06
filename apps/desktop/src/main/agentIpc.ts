@@ -4,7 +4,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded, providerHasPiAuth } from './agent/modelAuth'
+import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -82,7 +82,14 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
-    const mode = await pickMode(steps, modelOverride)
+    // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
+    let effectiveOverride = modelOverride
+    const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
+    if (!effectiveOverride && !envLocked) {
+      const auto = await resolveAutoModelOverride()
+      if (auto) effectiveOverride = auto
+    }
+    const mode = await pickMode(steps, effectiveOverride)
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '内部错误：会话仍在运行', fatiaoCode: 'E_SESSION_RUNNING' }
@@ -122,7 +129,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
               runId: handle.runId,
               signal: handle.controller.signal,
               onEvent: emit,
-              modelOverride: modelOverride ?? undefined,
+              modelOverride: effectiveOverride ?? undefined,
             })
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
@@ -138,7 +145,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             runId: handle.runId,
             signal: handle.controller.signal,
             onEvent: emit,
-            modelOverride: modelOverride ?? undefined,
+            modelOverride: effectiveOverride ?? undefined,
           })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'

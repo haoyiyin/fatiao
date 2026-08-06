@@ -17,6 +17,10 @@ export type MessageKey =
   | 'composer.model'
   | 'composer.model.default'
   | 'composer.model.custom'
+  | 'composer.model.required'
+  | 'composer.model.noneConfigured'
+  | 'composer.model.placeholder'
+  | 'composer.model.addCustom'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -162,6 +166,11 @@ export type MessageKey =
   | 'settings.model.refresh'
   | 'settings.model.configured'
   | 'settings.model.add'
+  | 'settings.model.addModel'
+  | 'settings.model.add.mode.builtin'
+  | 'settings.model.add.mode.custom'
+  | 'settings.model.custom.contextWindow'
+  | 'settings.model.configuredEmpty'
   | 'settings.model.search'
   | 'settings.model.login'
   | 'settings.model.logout'
@@ -266,6 +275,10 @@ const zh: Record<MessageKey, string> = {
   'composer.model': '模型',
   'composer.model.default': '默认',
   'composer.model.custom': '{name}',
+  'composer.model.required': '请选择模型',
+  'composer.model.noneConfigured': '请先在设置中添加模型',
+  'composer.model.placeholder': '选择模型',
+  'composer.model.addCustom': '添加自定义模型…',
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
@@ -411,6 +424,11 @@ const zh: Record<MessageKey, string> = {
   'settings.model.refresh': '刷新',
   'settings.model.configured': '已配置',
   'settings.model.add': '添加提供商',
+  'settings.model.addModel': '添加模型',
+  'settings.model.add.mode.builtin': '内置提供商',
+  'settings.model.add.mode.custom': '自定义',
+  'settings.model.custom.contextWindow': '上下文长度',
+  'settings.model.configuredEmpty': '添加模型后，在对话中选择',
   'settings.model.search': '搜索提供商…',
   'settings.model.login': '登录',
   'settings.model.logout': '退出',
@@ -514,6 +532,10 @@ const en: Record<MessageKey, string> = {
   'composer.model': 'Model',
   'composer.model.default': 'Default',
   'composer.model.custom': '{name}',
+  'composer.model.required': 'Select a model',
+  'composer.model.noneConfigured': 'Add a model in Settings first',
+  'composer.model.placeholder': 'Select model',
+  'composer.model.addCustom': 'Add custom model…',
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
@@ -659,6 +681,11 @@ const en: Record<MessageKey, string> = {
   'settings.model.refresh': 'Refresh',
   'settings.model.configured': 'Configured',
   'settings.model.add': 'Add provider',
+  'settings.model.addModel': 'Add model',
+  'settings.model.add.mode.builtin': 'Built-in provider',
+  'settings.model.add.mode.custom': 'Custom',
+  'settings.model.custom.contextWindow': 'Context length',
+  'settings.model.configuredEmpty': 'Add a model, then pick it in chat',
   'settings.model.search': 'Search providers…',
   'settings.model.login': 'Login',
   'settings.model.logout': 'Logout',

@@ -43,10 +43,8 @@ function readFileConfig(dataRoot: string): LlmFile {
 /**
  * Resolution order:
  *   1. opts.override (per-task modelOverride from agent:run)
- *   2. env FATIAO_LLM_PROVIDER / FATIAO_LLM_MODEL
- *   3. settings llmProvider / llmModel
- *   4. llm.json provider / model
- *   5. defaults deepseek / deepseek-v4-flash
+ *   2. Env only when BOTH FATIAO_LLM_PROVIDER and FATIAO_LLM_MODEL are set
+ *   3. Else empty string (not deepseek; caller must validate)
  */
 export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string } }): LlmConfig {
   const dataRoot = resolveLlmDataRoot(opts?.dataRoot)
@@ -63,19 +61,19 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
     // dataRoot not initialized yet
   }
 
+  const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
+  const envModel = process.env['FATIAO_LLM_MODEL']?.trim()
+  const envIdsLocked = !!(envProvider && envModel)
+
   const provider = (
     opts?.override?.providerId ||
-    process.env['FATIAO_LLM_PROVIDER'] ||
-    settingsProvider ||
-    file.provider ||
-    'deepseek'
+    (envIdsLocked ? envProvider : '') ||
+    ''
   ).trim()
   const model = (
     opts?.override?.modelId ||
-    process.env['FATIAO_LLM_MODEL'] ||
-    settingsModel ||
-    file.model ||
-    'deepseek-v4-flash'
+    (envIdsLocked ? envModel : '') ||
+    ''
   ).trim()
 
   // ── apiKey: security gate ──────────────────────────────────────
@@ -86,7 +84,8 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
     process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
 
   // Base default provider (ignoring override) for unbound key gates
-  const baseProvider = (settingsProvider || file.provider || 'deepseek').trim()
+  // No hard-coded deepseek fallback — only settings/file for legacy key binding
+  const baseProvider = (settingsProvider || file.provider || '').trim()
 
   if (provider.startsWith('custom_')) {
     apiKey = undefined
@@ -96,13 +95,13 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
       apiKey = envLock === provider ? apiKeyFromEnv : undefined
     } else {
       // Unbound env key: only attach to the default provider (no override misbind)
-      apiKey = provider === baseProvider ? apiKeyFromEnv : undefined
+      apiKey = (provider && provider === baseProvider) ? apiKeyFromEnv : undefined
     }
   } else if (file.apiKey?.trim()) {
     const fileLock = file.provider?.trim()
     apiKey = fileLock
       ? (fileLock === provider ? file.apiKey.trim() : undefined)
-      : (provider === baseProvider ? file.apiKey.trim() : undefined)
+      : ((provider && provider === baseProvider) ? file.apiKey.trim() : undefined)
   }
 
   const apiKeyEnv = process.env['FATIAO_LLM_API_KEY']
@@ -126,7 +125,7 @@ export function hasPiCredentials(cfg?: LlmConfig): boolean {
   return c.agentMode === 'pi' && !!c.apiKey
 }
 
-/** Sync helper: resolve provider/model from env → settings → llm.json → defaults. */
+/** Sync helper: resolve provider/model (override → env-locked → empty). */
 export function resolveDefaultModelIds(opts?: { dataRoot?: string; override?: { providerId: string; modelId: string } }): { provider: string; model: string } {
   const c = resolveLlmConfig(opts)
   return { provider: c.provider, model: c.model }

@@ -12,12 +12,16 @@ import {
   scheduleComposerFocus,
 } from './composerFocus'
 import QueueStrip from './QueueStrip'
+import { openSettingsModelPage } from '../layout/settingsNav'
 
 const { TextArea } = Input
 
 interface ChatComposerProps {
   /** Returns false when queue full — composer keeps text. */
-  onSend: (text: string) => void | boolean | Promise<void | boolean>
+  onSend: (
+    text: string,
+    opts?: { modelOverride?: ModelOverride | null },
+  ) => void | boolean | Promise<void | boolean>
   onStop?: () => void
   /** Agent busy — show Stop only. Never locks the TextArea. */
   running?: boolean
@@ -46,6 +50,10 @@ export default function ChatComposer({
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
+      if (val === '__add_custom_model__') {
+        openSettingsModelPage()
+        return
+      }
       if (!store.activeSessionId) return
       let mo: ModelOverride | null = null
       if (val) {
@@ -78,21 +86,46 @@ export default function ChatComposer({
     if (!running) scheduleComposerFocus(textAreaRef, { attempts: 4, gapMs: 30 })
   }, [running])
 
-  const sendDisabled = text.trim().length === 0
+  const resolvedModel = modelOverride ?? (options.length === 1 ? options[0] : null)
+  const sendDisabled = text.trim().length === 0 || resolvedModel === null
+
+  // Preselect when only one model available and session has no override yet.
+  useEffect(() => {
+    if (!modelOverride && options.length === 1 && store.activeSessionId) {
+      const o = options[0]
+      dispatch({
+        type: 'session/setModelOverride',
+        sessionId: store.activeSessionId,
+        modelOverride: { providerId: o.providerId, modelId: o.modelId },
+      })
+    }
+  }, [options, modelOverride, store.activeSessionId, dispatch])
 
   const send = useCallback(() => {
     const trimmed = text.trim()
     if (!trimmed || !store.activeSessionId) return
+    // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
+    let mo: ModelOverride | null = modelOverride
+    if (!mo && options.length === 1) {
+      const o = options[0]
+      mo = { providerId: o.providerId, modelId: o.modelId }
+      dispatch({
+        type: 'session/setModelOverride',
+        sessionId: store.activeSessionId,
+        modelOverride: mo,
+      })
+    }
+    if (!mo) return
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
     // Queue full returns false → restore draft + toast.
     setText('')
-    void Promise.resolve(onSend(trimmed)).then((ok) => {
+    void Promise.resolve(onSend(trimmed, { modelOverride: mo })).then((ok) => {
       if (ok === false) {
         setText(trimmed)
         message.warning(t(locale, 'queue.full'))
       }
     })
-  }, [text, store.activeSessionId, onSend, locale])
+  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -132,10 +165,17 @@ export default function ChatComposer({
           value={modelValueFromOverride(modelOverride)}
           onChange={handleModelChange}
           options={[
-            { label: t(locale, 'composer.model.default'), value: '' },
             ...options.map((o) => ({ label: o.label, value: o.value })),
+            {
+              label: t(locale, 'composer.model.addCustom'),
+              value: '__add_custom_model__',
+            },
           ]}
-          placeholder={t(locale, 'composer.model.default')}
+          placeholder={
+            options.length === 0
+              ? t(locale, 'composer.model.noneConfigured')
+              : t(locale, 'composer.model.placeholder')
+          }
           // Never loading spinner — steals caret from TextArea during modelAuth IPC.
           loading={false}
           tabIndex={-1}
