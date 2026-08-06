@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
-import { Button, Empty, Typography, Popconfirm, message } from 'antd'
-import { DeleteOutlined } from '@ant-design/icons'
+import { Button, Empty, Typography, Popconfirm, App } from 'antd'
+import { DeleteOutlined, DownloadOutlined, UploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
@@ -46,6 +46,23 @@ async function countLinkedAutomations(workflowId: string): Promise<number> {
   return 0
 }
 
+async function exportTemplate(id: string): Promise<{ ok: boolean; message?: string }> {
+  const res = (await api().workflowExportTemplate({ workflowId: id })) as {
+    ok: boolean
+    message?: string
+  }
+  return res
+}
+
+async function importTemplate(): Promise<{
+  ok: boolean
+  message?: string
+  value?: { workflowId: string; title: string }
+}> {
+  const res = (await api().workflowImportTemplate()) as any
+  return res
+}
+
 // ── Component ──
 
 export default function WorkflowLibraryPanel({
@@ -53,12 +70,15 @@ export default function WorkflowLibraryPanel({
   onSelect,
   onNavigateToChat,
 }: Props): JSX.Element {
+  const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
   const { store, dispatch } = useSession()
   const [items, setItems] = useState<WorkflowSummary[]>([])
   const [loading, setLoading] = useState(false)
   const [deleteCounts, setDeleteCounts] = useState<Record<string, number>>({})
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
 
   // Live task ids only — deleted chats must not show 关联任务
   const liveSessionIds = useMemo(
@@ -84,7 +104,7 @@ export default function WorkflowLibraryPanel({
       const ok = await removeWorkflow(id)
       if (ok) {
         setItems((prev) => prev.filter((it) => it.id !== id))
-        message.success(t(locale, 'workflows.deleteSuccess'))
+        msg.success(t(locale, 'workflows.deleteSuccess'))
         if (id === selectedId) onSelect?.(null)
       }
     },
@@ -96,6 +116,40 @@ export default function WorkflowLibraryPanel({
     setDeleteCounts((prev) => ({ ...prev, [id]: n }))
   }, [])
 
+  const handleExport = useCallback(
+    async (id: string) => {
+      setBusyId(id)
+      try {
+        const res = await exportTemplate(id)
+        if (res.ok) {
+          msg.success(t(locale, 'workflows.exportSuccess', { path: res.message ?? '' }))
+        } else {
+          msg.error(t(locale, 'workflows.exportFailed', { msg: res.message ?? '' }))
+        }
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [locale],
+  )
+
+  const handleImport = useCallback(async () => {
+    setImporting(true)
+    try {
+      const res = await importTemplate()
+      if (res.ok) {
+        msg.success(
+          t(locale, 'workflows.importSuccess', { title: res.value?.title ?? '' }),
+        )
+        await refresh()
+      } else {
+        msg.error(t(locale, 'workflows.importFailed', { msg: res.message ?? '' }))
+      }
+    } finally {
+      setImporting(false)
+    }
+  }, [locale, refresh])
+
   const openBoundSession = useCallback(
     (sessionId: string, workflowId: string) => {
       let target = store.sessions.find((s) => s.id === sessionId) ?? null
@@ -103,7 +157,7 @@ export default function WorkflowLibraryPanel({
         target = store.sessions.find((s) => s.workflowId === workflowId) ?? null
       }
       if (!target) {
-        message.warning(t(locale, 'workflows.boundSessionMissing'))
+        msg.warning(t(locale, 'workflows.boundSessionMissing'))
         return
       }
       dispatch({ type: 'session/select', sessionId: target.id })
@@ -122,6 +176,15 @@ export default function WorkflowLibraryPanel({
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'workflows.tabWorkflows')}
         </Text>
+        <Button
+          size="small"
+          icon={<UploadOutlined />}
+          title={t(locale, 'workflows.import')}
+          loading={importing}
+          onClick={handleImport}
+        >
+          {t(locale, 'workflows.import')}
+        </Button>
       </div>
 
       {items.length === 0 && !loading ? (
@@ -166,6 +229,16 @@ export default function WorkflowLibraryPanel({
                     )}
                   </div>
                 </div>
+                <Button
+                  size="small"
+                  icon={<DownloadOutlined />}
+                  title={t(locale, 'workflows.export')}
+                  disabled={busyId === item.id}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handleExport(item.id)
+                  }}
+                />
                 <Popconfirm
                   title={t(locale, 'workflows.deleteConfirm', {
                     n: deleteCounts[item.id] ?? 0,

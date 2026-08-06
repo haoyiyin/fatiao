@@ -3,6 +3,14 @@ import { invokeTool, listToolDefs } from "../tools/registry";
 import { parametersForRegistry } from "./toolTypebox";
 import { checkCircuit, recordResult } from "./toolCircuitBreaker";
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from "./runContext";
+import {
+  isDeniedTool,
+  isAgentBridgedTool,
+  requiresApproval,
+  riskForTool,
+  allBridgedRegistryNames,
+} from "./bridgePolicy";
+import { requestApproval } from "./approvalQueue";
 
 /**
  * OpenAI/compatible function.name must match ^[a-zA-Z0-9_-]+$.
@@ -36,6 +44,18 @@ function bridgeTool(def: { name: string; description: string }) {
         }
       }
 
+      // Phase 2: gate mutators & injectors behind user approval.
+      if (requiresApproval(def.name)) {
+        const decision = await requestApproval({
+          toolName: def.name,
+          args: params,
+          risk: riskForTool(def.name),
+        });
+        if (decision !== 'approved') {
+          throw new Error(`tool approval rejected: ${def.name}`);
+        }
+      }
+
       const observation = await invokeTool(def.name, params);
 
       // Record result for circuit breaker.
@@ -59,24 +79,24 @@ function bridgeTool(def: { name: string; description: string }) {
   });
 }
 
-/** Registry names the pi agent may call (orchestration + verify only). */
-export const AGENT_BRIDGED_REGISTRY_NAMES = [
-  'workflow.get',
-  'workflow.apply',
-  'workflow.run',
-] as const
+/**
+ * Registry names the pi agent may call (Stage-1 + Stage-2 + Stage-3 allowlist).
+ * Hard denylist: process.kill must never appear here.
+ * Stage-1: free (no approval). Stage-2/3: gated by approval queue.
+ */
+export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames()
 
 /**
- * Register workflow-only Fatiao tools with pi agent.
- * Desktop mouse/key/vision/window tools stay in registry for runner + tools:invoke,
- * NOT bridged to pi agent.
+ * Register Fatiao tools with pi agent.
+ * Stage-1: free; Stage-2/3: gated by approval queue.
+ * process.kill is denied — never bridged.
  *
  * Must be called after {@link registerCoreTools} + {@link registerWorkflowTools}.
  */
 export function fatiaoToolsExtension(pi: ExtensionAPI): void {
-  const allow = new Set<string>(AGENT_BRIDGED_REGISTRY_NAMES)
   for (const def of listToolDefs()) {
-    if (!allow.has(def.name)) continue
+    if (isDeniedTool(def.name)) continue
+    if (!isAgentBridgedTool(def.name)) continue
     pi.registerTool(bridgeTool(def))
   }
 }

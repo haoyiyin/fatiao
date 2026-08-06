@@ -80,8 +80,24 @@ export type MessageKey =
   | 'automation.scheduleInterval'
   | 'automation.scheduleIntervalSec'
   | 'automation.scheduleDaily'
+  | 'automation.scheduleDailyShort'
   | 'automation.scheduleKindInterval'
   | 'automation.scheduleKindDaily'
+  | 'automation.scheduleKindOnce'
+  | 'automation.scheduleKindWeekly'
+  | 'automation.scheduleOnce'
+  | 'automation.scheduleWeekly'
+  | 'automation.onceAt'
+  | 'automation.weekDays'
+  | 'automation.timeZone'
+  | 'automation.timeZoneSystem'
+  | 'automation.day0'
+  | 'automation.day1'
+  | 'automation.day2'
+  | 'automation.day3'
+  | 'automation.day4'
+  | 'automation.day5'
+  | 'automation.day6'
   | 'automation.every'
   | 'automation.minutes'
   | 'automation.maxRuns'
@@ -111,6 +127,12 @@ export type MessageKey =
   | 'chat.name.assistant'
   | 'chat.name.user'
   | 'chat.pending'
+  | 'chat.permissionMode'
+  | 'chat.permissionDefault'
+  | 'chat.permissionFull'
+  | 'chat.permissionFullConfirmTitle'
+  | 'chat.permissionFullConfirmDesc'
+  | 'chat.permissionFullConfirmOk'
   | 'queue.label'
   | 'queue.edit'
   | 'queue.save'
@@ -239,6 +261,14 @@ export type MessageKey =
   | 'askUser.cancel'
   | 'askUser.typeSomething'
   | 'askUser.confirmHint'
+  | 'approval.title'
+  | 'approval.approve'
+  | 'approval.reject'
+  | 'approval.approveAll'
+  | 'approval.rejectAll'
+  | 'approval.tool'
+  | 'approval.risk'
+  | 'approval.args'
   | 'todo.heading'
   | 'todo.collapse'
   | 'todo.expand'
@@ -255,6 +285,12 @@ export type MessageKey =
   | 'workflows.nodes'
   | 'workflows.delete'
   | 'workflows.previewEmpty'
+  | 'workflows.export'
+  | 'workflows.import'
+  | 'workflows.exportSuccess'
+  | 'workflows.exportFailed'
+  | 'workflows.importSuccess'
+  | 'workflows.importFailed'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -292,7 +328,7 @@ const zh: Record<MessageKey, string> = {
   'output.collapse': '收起',
   'output.restore': '还原',
   'output.showResults': '工作流',
-  'output.workflowEmpty': '暂无工作流 — 在对话中让智能体生成',
+  'output.workflowEmpty': '暂无工作流 — 在对话中让 fatiao 生成',
   'output.workflowLog': '工作流日志',
   'output.panelTitle': '工作流区域',
   'output.workflowRun': '运行',
@@ -338,8 +374,24 @@ const zh: Record<MessageKey, string> = {
   'automation.scheduleInterval': '每 {n} 分钟',
   'automation.scheduleIntervalSec': '每 {n} 秒',
   'automation.scheduleDaily': '每天 {time}',
+  'automation.scheduleDailyShort': '时间',
   'automation.scheduleKindInterval': '间隔',
   'automation.scheduleKindDaily': '每日',
+  'automation.scheduleKindOnce': '一次',
+  'automation.scheduleKindWeekly': '每周',
+  'automation.scheduleOnce': '{time} 执行一次',
+  'automation.scheduleWeekly': '每周 {days} {time}',
+  'automation.onceAt': '执行时间',
+  'automation.weekDays': '星期',
+  'automation.timeZone': '时区',
+  'automation.timeZoneSystem': '系统默认',
+  'automation.day0': '日',
+  'automation.day1': '一',
+  'automation.day2': '二',
+  'automation.day3': '三',
+  'automation.day4': '四',
+  'automation.day5': '五',
+  'automation.day6': '六',
   'automation.every': '每',
   'automation.minutes': '分钟',
   'automation.maxRuns': '最大运行次数（选填）',
@@ -369,6 +421,13 @@ const zh: Record<MessageKey, string> = {
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
   'chat.pending': '正在回复…',
+  'chat.permissionMode': '运行权限',
+  'chat.permissionDefault': '默认权限',
+  'chat.permissionFull': '完全授权',
+  'chat.permissionFullConfirmTitle': '开启完全授权？',
+  'chat.permissionFullConfirmDesc':
+    '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
+  'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'queue.label': '消息队列',
   'queue.edit': '编辑',
   'queue.save': '保存',
@@ -397,7 +456,7 @@ const zh: Record<MessageKey, string> = {
   'skills.installError': '安装失败',
   'skills.githubUrlRequired': '请输入 GitHub 链接',
   'settings.sandbox': '沙箱模式',
-  'settings.sandboxDesc': '让智能体运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
+  'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
   'settings.memory': '记忆',
   'settings.memoryDesc': '让 Fatiao 记住你的偏好和习惯，记忆仅你本人可见。',
@@ -497,6 +556,14 @@ const zh: Record<MessageKey, string> = {
   'askUser.cancel': '取消',
   'askUser.typeSomething': '或自行输入…',
   'askUser.confirmHint': '确定 = 是，取消 = 否',
+  'approval.title': '批准工具调用',
+  'approval.approve': '批准',
+  'approval.reject': '拒绝',
+  'approval.approveAll': '全部批准',
+  'approval.rejectAll': '全部拒绝',
+  'approval.tool': '工具',
+  'approval.risk': '风险',
+  'approval.args': '参数',
   'todo.heading': '待办',
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
@@ -513,6 +580,12 @@ const zh: Record<MessageKey, string> = {
   'workflows.nodes': '{n} 个节点',
   'workflows.delete': '删除',
   'workflows.previewEmpty': '选择左侧工作流以在工作区查看节点',
+  'workflows.export': '导出模板',
+  'workflows.import': '导入模板',
+  'workflows.exportSuccess': '已导出：{path}',
+  'workflows.exportFailed': '导出失败：{msg}',
+  'workflows.importSuccess': '已导入：{title}',
+  'workflows.importFailed': '导入失败：{msg}',
 }
 
 const en: Record<MessageKey, string> = {
@@ -549,7 +622,7 @@ const en: Record<MessageKey, string> = {
   'output.collapse': 'Collapse',
   'output.restore': 'Restore',
   'output.showResults': 'Workflow',
-  'output.workflowEmpty': 'No workflow — ask the agent in chat to create one',
+  'output.workflowEmpty': 'No workflow — ask fatiao in chat to create one',
   'output.workflowLog': 'Workflow log',
   'output.panelTitle': 'Workflow',
   'output.workflowRun': 'Run',
@@ -595,8 +668,24 @@ const en: Record<MessageKey, string> = {
   'automation.scheduleInterval': 'Every {n} min',
   'automation.scheduleIntervalSec': 'Every {n} s',
   'automation.scheduleDaily': 'Daily at {time}',
+  'automation.scheduleDailyShort': 'Time',
   'automation.scheduleKindInterval': 'Interval',
   'automation.scheduleKindDaily': 'Daily',
+  'automation.scheduleKindOnce': 'Once',
+  'automation.scheduleKindWeekly': 'Weekly',
+  'automation.scheduleOnce': 'Once at {time}',
+  'automation.scheduleWeekly': '{days} {time}',
+  'automation.onceAt': 'Run at',
+  'automation.weekDays': 'Weekdays',
+  'automation.timeZone': 'Time zone',
+  'automation.timeZoneSystem': 'System default',
+  'automation.day0': 'Sun',
+  'automation.day1': 'Mon',
+  'automation.day2': 'Tue',
+  'automation.day3': 'Wed',
+  'automation.day4': 'Thu',
+  'automation.day5': 'Fri',
+  'automation.day6': 'Sat',
   'automation.every': 'Every',
   'automation.minutes': 'min',
   'automation.maxRuns': 'Max runs (optional)',
@@ -626,6 +715,13 @@ const en: Record<MessageKey, string> = {
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
   'chat.pending': 'Responding…',
+  'chat.permissionMode': 'Permission',
+  'chat.permissionDefault': 'Default',
+  'chat.permissionFull': 'Full access',
+  'chat.permissionFullConfirmTitle': 'Enable full access?',
+  'chat.permissionFullConfirmDesc':
+    'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
+  'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'queue.label': 'Message Queue',
   'queue.edit': 'Edit',
   'queue.save': 'Save',
@@ -654,7 +750,7 @@ const en: Record<MessageKey, string> = {
   'skills.installError': 'Install failed',
   'skills.githubUrlRequired': 'Enter a GitHub URL',
   'settings.sandbox': 'Sandbox mode',
-  'settings.sandboxDesc': 'Run the agent in an isolated sandbox so it stays away from the real OS and important files.',
+  'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
   'settings.memory': 'Memory',
   'settings.memoryDesc': 'Let Fatiao remember your preferences and habits. Memory is visible only to you.',
@@ -754,6 +850,14 @@ const en: Record<MessageKey, string> = {
   'askUser.cancel': 'Cancel',
   'askUser.typeSomething': 'Or type something…',
   'askUser.confirmHint': 'OK = yes, Cancel = no',
+  'approval.title': 'Approve tool call',
+  'approval.approve': 'Approve',
+  'approval.reject': 'Reject',
+  'approval.approveAll': 'Approve all',
+  'approval.rejectAll': 'Reject all',
+  'approval.tool': 'Tool',
+  'approval.risk': 'Risk',
+  'approval.args': 'Args',
   'todo.heading': 'Todos',
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',
@@ -770,6 +874,12 @@ const en: Record<MessageKey, string> = {
   'workflows.nodes': '{n} nodes',
   'workflows.delete': 'Delete',
   'workflows.previewEmpty': 'Select a workflow to view its nodes',
+  'workflows.export': 'Export',
+  'workflows.import': 'Import',
+  'workflows.exportSuccess': 'Exported: {path}',
+  'workflows.exportFailed': 'Export failed: {msg}',
+  'workflows.importSuccess': 'Imported: {title}',
+  'workflows.importFailed': 'Import failed: {msg}',
 }
 
 export function t(

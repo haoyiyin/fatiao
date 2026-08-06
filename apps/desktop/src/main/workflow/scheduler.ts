@@ -11,6 +11,7 @@ import { validateWorkflow as _validateWorkflow, WorkflowDocument } from './schem
 import { resolveWorkflowRunKey } from './runService'
 import type { WorkflowEvent } from './events'
 import { readFileSync, existsSync } from 'fs'
+import { isAutomationDue } from './scheduleDue'
 
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -31,8 +32,6 @@ export function stopScheduler(): void {
 
 // ── Internal ──
 
-const MIN_INTERVAL_MS = 30_000
-
 function tick(): void {
   const automations = listAutomations()
   const now = Date.now()
@@ -42,7 +41,7 @@ function tick(): void {
     if (!auto.enabled) continue
     if (!auto.workflowId) continue
     if (auto.maxRuns != null && auto.runCount >= auto.maxRuns) continue
-    if (!isDue(auto, now)) continue
+    if (!isAutomationDue(auto.schedule, now, auto.lastRunAt)) continue
 
     fires.push(fireAutomation(auto))
   }
@@ -50,42 +49,6 @@ function tick(): void {
   if (fires.length > 0) {
     Promise.allSettled(fires).catch(() => {})
   }
-}
-
-function isDue(auto: Automation, now: number): boolean {
-  const sched = auto.schedule
-
-  if (sched.kind === 'interval') {
-    const ms = Math.max(sched.intervalMs, MIN_INTERVAL_MS)
-    if (auto.lastRunAt == null) return false
-    return now - auto.lastRunAt >= ms
-  }
-
-  if (sched.kind === 'daily') {
-    const [h, m] = sched.dailyAt.split(':').map(Number)
-    if (isNaN(h) || isNaN(m)) return false
-    const nowDate = new Date(now)
-    const targetMin = h * 60 + m
-    const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes()
-
-    // Not yet past the target minute
-    if (nowMin < targetMin) return false
-
-    // Already ran today (any terminal attempt blocks further daily fires)
-    if (auto.lastRunAt != null) {
-      const lastDate = new Date(auto.lastRunAt)
-      if (
-        lastDate.getFullYear() === nowDate.getFullYear() &&
-        lastDate.getMonth() === nowDate.getMonth() &&
-        lastDate.getDate() === nowDate.getDate()
-      ) {
-        return false
-      }
-    }
-    return true
-  }
-
-  return false
 }
 
 async function fireAutomation(auto: Automation): Promise<void> {
@@ -126,6 +89,10 @@ async function fireAutomation(auto: Automation): Promise<void> {
     // Claim stamp BEFORE begin/await so interval isDue cannot re-fire every 15s
     // while a long run is still in flight (no global isRunning gate anymore).
     auto.lastRunAt = Date.now()
+    // once: disable immediately on claim so only one fire ever
+    if (auto.schedule.kind === 'once') {
+      auto.enabled = false
+    }
     saveAutomation(auto)
 
     const handle = workflowRunRegistry.beginRun(runKey, doc.id, doc.sessionId)

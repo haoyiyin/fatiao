@@ -17,6 +17,8 @@ export interface AgentResult {
   message?: string
 }
 
+export type ToolRisk = 'none' | 'input' | 'mutate' | 'network' | 'secret'
+
 export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
@@ -26,6 +28,7 @@ export type AgentEventKind =
   | 'error'
   | 'cancelled'
   | 'ask_user'
+  | 'approval'
   | 'todo'
 
 export type AgentEvent = {
@@ -39,8 +42,9 @@ export type AgentEvent = {
   result?: unknown
   message?: string
   fatiaoCode?: string
-  /** ask_user HITL */
+  /** ask_user / approval HITL */
   requestId?: string
+  risk?: ToolRisk
   askKind?: 'select' | 'input' | 'confirm'
   title?: string
   options?: string[]

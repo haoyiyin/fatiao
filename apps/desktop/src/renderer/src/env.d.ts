@@ -53,10 +53,17 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string } }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full' }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
+    agentApprove: (params: {
+      requestId?: string
+      approved: boolean
+      sessionId?: string
+      runId?: string
+      all?: boolean
+    }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
@@ -110,6 +117,8 @@ automationPing: () => Promise<unknown>
       sessionId?: string
     }) => Promise<unknown>
     workflowDelete: (params: { id: string }) => Promise<unknown>
+    workflowExportTemplate: (params: { workflowId: string }) => Promise<unknown>
+    workflowImportTemplate: () => Promise<unknown>
     onWorkflowChanged: (cb: (payload: unknown) => void) => (() => void)
     onWorkflowLog: (cb: (payload: unknown) => void) => (() => void)
     // Automations
@@ -119,7 +128,11 @@ automationPing: () => Promise<unknown>
       name?: string
       workflowId?: string
       enabled?: boolean
-      schedule?: { kind: 'interval'; intervalMs: number } | { kind: 'daily'; dailyAt: string }
+      schedule?:
+        | { kind: 'interval'; intervalMs: number }
+        | { kind: 'daily'; dailyAt: string; timeZone?: string }
+        | { kind: 'once'; at: string; timeZone?: string }
+        | { kind: 'weekly'; days: number[]; at: string; timeZone?: string }
       maxRuns?: number | null
       notes?: string
     }) => Promise<unknown>

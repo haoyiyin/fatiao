@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, Modal, Space, message, Switch, Input } from 'antd'
+import { Button, List, Empty, Typography, Modal, App, Space, Switch, Input } from 'antd'
 import { DeleteOutlined, EditOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -46,6 +46,7 @@ const sectionConfigs: {
 ]
 
 export default function MemorySection(): JSX.Element {
+  const { modal, message: msg } = App.useApp()
   const { settings, setAgentMemory } = useSettings()
   const { locale } = settings
   const [listValue, setListValue] = useState<ListValue | null>(null)
@@ -67,14 +68,14 @@ export default function MemorySection(): JSX.Element {
       }
       if (!res?.ok || !res.value) {
         setLoadFailed(true)
-        message.error(res?.message || t(locale, 'settings.memory.loadError'))
+        msg.error(res?.message || t(locale, 'settings.memory.loadError'))
         return
       }
       setLoadFailed(false)
       setListValue(res.value)
     } catch {
       setLoadFailed(true)
-      message.error(t(locale, 'settings.memory.loadError'))
+      msg.error(t(locale, 'settings.memory.loadError'))
     } finally {
       setLoading(false)
     }
@@ -101,7 +102,7 @@ export default function MemorySection(): JSX.Element {
     if (!editEntry) return
     const next = editText.trim()
     if (!next) {
-      message.warning(t(locale, 'settings.memory.editEmpty'))
+      msg.warning(t(locale, 'settings.memory.editEmpty'))
       return
     }
     setSaving(true)
@@ -116,16 +117,16 @@ export default function MemorySection(): JSX.Element {
         message?: string
       }
       if (res?.ok) {
-        message.success(t(locale, 'settings.memory.saveSuccess'))
+        msg.success(t(locale, 'settings.memory.saveSuccess'))
         setEditOpen(false)
         setEditEntry(null)
         setEditText('')
         await refresh()
       } else {
-        message.error(res?.message || t(locale, 'settings.memory.saveError'))
+        msg.error(res?.message || t(locale, 'settings.memory.saveError'))
       }
     } catch {
-      message.error(t(locale, 'settings.memory.saveError'))
+      msg.error(t(locale, 'settings.memory.saveError'))
     } finally {
       setSaving(false)
     }
@@ -133,7 +134,7 @@ export default function MemorySection(): JSX.Element {
 
   const handleDelete = useCallback(
     (entry: MemoryEntry) => {
-      Modal.confirm({
+      modal.confirm({
         title: t(locale, 'settings.memory.deleteConfirm'),
         content: entry.preview,
         okText: t(locale, 'common.delete'),
@@ -150,13 +151,13 @@ export default function MemorySection(): JSX.Element {
               message?: string
             }
             if (res.ok) {
-              message.success(t(locale, 'settings.memory.deleteSuccess'))
+              msg.success(t(locale, 'settings.memory.deleteSuccess'))
               await refresh()
             } else {
-              message.error(res.message || t(locale, 'settings.memory.deleteError'))
+              msg.error(res.message || t(locale, 'settings.memory.deleteError'))
             }
           } catch {
-            message.error(t(locale, 'settings.memory.deleteError'))
+            msg.error(t(locale, 'settings.memory.deleteError'))
           }
         },
       })

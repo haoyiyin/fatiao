@@ -7,6 +7,8 @@ import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAu
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
+import { requiresApproval, riskForTool } from '../bridgePolicy'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval, PermissionMode } from '../approvalQueue'
 import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
@@ -38,6 +40,7 @@ export async function runPiGoalSandboxed(
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
+    permissionMode?: PermissionMode
   },
 ): Promise<{ ok: boolean; message: string }> {
   const { sessionId, runId, signal, onEvent, dataRoot, modelOverride } = opts
@@ -137,6 +140,9 @@ export async function runPiGoalSandboxed(
     /* closed during cleanup */
   })
 
+  // ── Approval context: wire emit so gated tools can park for approval ──
+  beginApprovalRunContext(sessionId, runId, onEvent, opts.permissionMode)
+
   return new Promise<{ ok: boolean; message: string }>((resolve) => {
     let settled = false
     let started = false
@@ -160,6 +166,7 @@ export async function runPiGoalSandboxed(
       settled = true
       signal.removeEventListener('abort', onAbort)
       cleanup()
+      endApprovalRunContext()
       clearRun(sessionId, runId);
       resolve({ ok, message })
     }
@@ -361,8 +368,34 @@ export async function runPiGoalSandboxed(
           return
         }
 
-        invokeTool(registryName, args)
-          .then((result) => {
+        void (async () => {
+          try {
+            // Phase 2: gate mutators & injectors behind user approval
+            if (requiresApproval(registryName)) {
+              const decision = await requestApproval({
+                toolName: registryName,
+                args,
+                risk: riskForTool(registryName),
+              })
+              if (decision !== 'approved') {
+                if (settled) return
+                onEvent({
+                  sessionId,
+                  runId,
+                  kind: 'tool_end',
+                  ts: Date.now(),
+                  call: { name: registryName },
+                  ok: false,
+                  message: `tool approval rejected: ${registryName}`,
+                })
+                child.stdin.write(
+                  encode({ type: 'tool_result', callId, ok: false, message: `tool approval rejected: ${registryName}` }),
+                )
+                return
+              }
+            }
+
+            const result = await invokeTool(registryName, args)
             // Record for circuit breaker
             recordResult(sessionId, runId, registryName, result.ok, result.message);
 
@@ -379,14 +412,13 @@ export async function runPiGoalSandboxed(
             })
 
             child.stdin.write(
-                encode(
-                  result.ok
-                    ? { type: 'tool_result', callId, ok: true, value: result.value }
-                    : { type: 'tool_result', callId, ok: false, message: result.message },
-                ),
-              )
-          })
-          .catch((err) => {
+              encode(
+                result.ok
+                  ? { type: 'tool_result', callId, ok: true, value: result.value }
+                  : { type: 'tool_result', callId, ok: false, message: result.message },
+              ),
+            )
+          } catch (err) {
             if (settled) return
             const errMsg = err instanceof Error ? err.message : String(err)
             recordResult(sessionId, runId, registryName, false, errMsg);
@@ -401,9 +433,10 @@ export async function runPiGoalSandboxed(
             })
 
             child.stdin.write(
-                encode({ type: 'tool_result', callId, ok: false, message: errMsg }),
-              )
-          })
+              encode({ type: 'tool_result', callId, ok: false, message: errMsg }),
+            )
+          }
+        })()
         return
       }
 

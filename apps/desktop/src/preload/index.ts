@@ -95,7 +95,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string } }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full' }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),
@@ -103,6 +103,13 @@ const api = {
     ipcRenderer.invoke('agent:subscribe', params),
   agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
     ipcRenderer.invoke('agent:answer', params),
+  agentApprove: (params: {
+    requestId?: string
+    approved: boolean
+    sessionId?: string
+    runId?: string
+    all?: boolean
+  }): Promise<unknown> => ipcRenderer.invoke('agent:approve', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)
@@ -189,6 +196,10 @@ const api = {
     ipcRenderer.invoke('workflow:subscribe', params),
   workflowDelete: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('workflow:delete', params),
+  workflowExportTemplate: (params: { workflowId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:exportTemplate', params),
+  workflowImportTemplate: (): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:importTemplate'),
   onWorkflowChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('workflow:changed', handler)
@@ -207,7 +218,23 @@ const api = {
     name?: string
     workflowId?: string
     enabled?: boolean
-    schedule?: { kind: 'interval'; intervalMs: number } | { kind: 'daily'; dailyAt: string }
+    schedule?: {
+      kind: 'interval'
+      intervalMs: number
+    } | {
+      kind: 'daily'
+      dailyAt: string
+      timeZone?: string
+    } | {
+      kind: 'once'
+      at: string
+      timeZone?: string
+    } | {
+      kind: 'weekly'
+      days: number[]
+      at: string
+      timeZone?: string
+    }
     maxRuns?: number | null
     notes?: string
   }): Promise<unknown> =>

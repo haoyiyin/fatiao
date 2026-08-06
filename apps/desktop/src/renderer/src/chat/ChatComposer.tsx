@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, message } from 'antd'
+import { Input, Button, Select, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -13,6 +13,7 @@ import {
 } from './composerFocus'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
+import { useConfirmFullPermission } from './permissionConfirm'
 
 const { TextArea } = Input
 
@@ -41,9 +42,11 @@ export default function ChatComposer({
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  const { message: msg } = App.useApp()
   const [text, setText] = useState('')
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options } = useChatModelOptions()
+  const confirmFullPermission = useConfirmFullPermission()
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
@@ -122,7 +125,7 @@ export default function ChatComposer({
     void Promise.resolve(onSend(trimmed, { modelOverride: mo })).then((ok) => {
       if (ok === false) {
         setText(trimmed)
-        message.warning(t(locale, 'queue.full'))
+        msg.warning(t(locale, 'queue.full'))
       }
     })
   }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch])
@@ -149,16 +152,46 @@ export default function ChatComposer({
         />
       )}
       <div className="ft-composer-card">
-        <TextArea
-          ref={textAreaRef}
-          className="ft-composer-input"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={t(locale, 'composer.placeholder')}
-          autoSize={{ minRows: 1, maxRows: 6 }}
-          variant="borderless"
-        />
+        <div className="ft-composer-input-wrap">
+          <Select
+            className="ft-composer-permission"
+            size="small"
+            variant="borderless"
+            popupMatchSelectWidth={false}
+            style={{ maxWidth: 110, flexShrink: 0 }}
+            value={activeSession?.permissionMode ?? 'default'}
+            onChange={(val) => {
+              if (!store.activeSessionId) return
+              const apply = (mode: 'default' | 'full') =>
+                dispatch({
+                  type: 'session/setPermissionMode',
+                  sessionId: store.activeSessionId!,
+                  permissionMode: mode,
+                })
+              if (val === 'full') {
+                confirmFullPermission(locale, () => apply('full'))
+              } else {
+                apply('default')
+              }
+            }}
+            options={[
+              { value: 'default', label: t(locale, 'chat.permissionDefault') },
+              { value: 'full', label: t(locale, 'chat.permissionFull') },
+            ]}
+            title={t(locale, 'chat.permissionMode')}
+            aria-label={t(locale, 'chat.permissionMode')}
+          />
+          <TextArea
+            ref={textAreaRef}
+            className="ft-composer-input"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={onKeyDown}
+            placeholder={t(locale, 'composer.placeholder')}
+            autoSize={{ minRows: 1, maxRows: 6 }}
+            variant="borderless"
+          />
+        </div>
         <Select
           className="ft-composer-model"
           size="small"

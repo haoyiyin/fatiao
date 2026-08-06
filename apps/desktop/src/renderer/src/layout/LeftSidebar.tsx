@@ -1,5 +1,5 @@
 import { type MouseEvent as ReactMouseEvent } from 'react'
-import { Button, Modal, Typography } from 'antd'
+import { Button, App, Typography } from 'antd'
 import {
   PlusOutlined,
   MessageOutlined,
@@ -26,6 +26,7 @@ interface LeftSidebarProps {
 }
 
 export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse }: LeftSidebarProps): JSX.Element {
+  const { modal } = App.useApp()
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -60,7 +61,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
     const goesToHero =
       store.sessions.length <= 1 ||
       (store.activeSessionId === sessionId && store.sessions.length === 1)
-    Modal.confirm({
+    modal.confirm({
       title: t(locale, 'common.deleteConfirm'),
       okText: t(locale, 'common.delete'),
       cancelText: t(locale, 'common.cancel'),

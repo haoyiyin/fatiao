@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, Modal, Input, Space, message } from 'antd'
+import { Button, List, Empty, Typography, Modal, App, Input, Space } from 'antd'
 import {
   DeleteOutlined,
   FolderOpenOutlined,
@@ -20,6 +20,7 @@ interface SkillRow {
 const api = (): Window['api'] => (window as unknown as Window).api
 
 export default function SkillsPanel(): JSX.Element {
+  const { modal, message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
   const [skills, setSkills] = useState<SkillRow[]>([])
@@ -40,14 +41,14 @@ export default function SkillsPanel(): JSX.Element {
       }
       if (!res?.ok || !Array.isArray(res.value)) {
         setLoadFailed(true)
-        message.error(res?.message || t(locale, 'skills.loadError'))
+        msg.error(res?.message || t(locale, 'skills.loadError'))
         return
       }
       setLoadFailed(false)
       setSkills(res.value)
     } catch {
       setLoadFailed(true)
-      message.error(t(locale, 'skills.loadError'))
+      msg.error(t(locale, 'skills.loadError'))
     } finally {
       setLoading(false)
     }
@@ -67,17 +68,17 @@ export default function SkillsPanel(): JSX.Element {
         fatiaoCode?: string
       }
       if (res?.ok) {
-        message.success(t(locale, 'skills.importSuccess'))
+        msg.success(t(locale, 'skills.importSuccess'))
         await refresh()
         return
       }
       // user cancelled folder dialog — don't toast
       if (res?.fatiaoCode === 'E_CANCELLED') return
-      const msg = res?.message || ''
-      if (/cancelled|取消/i.test(msg)) return
-      message.error(res?.message || t(locale, 'skills.importError'))
+      const errMsg = res?.message || ''
+      if (/cancelled|取消/i.test(errMsg)) return
+      msg.error(res?.message || t(locale, 'skills.importError'))
     } catch {
-      message.error(t(locale, 'skills.importError'))
+      msg.error(t(locale, 'skills.importError'))
     } finally {
       setImporting(false)
     }
@@ -85,7 +86,7 @@ export default function SkillsPanel(): JSX.Element {
 
   const handleInstallGithub = useCallback(async () => {
     if (!githubUrl.trim()) {
-      message.warning(t(locale, 'skills.githubUrlRequired'))
+      msg.warning(t(locale, 'skills.githubUrlRequired'))
       return
     }
     setInstalling(true)
@@ -96,15 +97,15 @@ export default function SkillsPanel(): JSX.Element {
         message?: string
       }
       if (res?.ok) {
-        message.success(t(locale, 'skills.installSuccess'))
+        msg.success(t(locale, 'skills.installSuccess'))
         setGithubModalOpen(false)
         setGithubUrl('')
         await refresh()
         return
       }
-      message.error(res?.message || t(locale, 'skills.installError'))
+      msg.error(res?.message || t(locale, 'skills.installError'))
     } catch {
-      message.error(t(locale, 'skills.installError'))
+      msg.error(t(locale, 'skills.installError'))
     } finally {
       setInstalling(false)
     }
@@ -112,7 +113,7 @@ export default function SkillsPanel(): JSX.Element {
 
   const handleUninstall = useCallback(
     (row: SkillRow) => {
-      Modal.confirm({
+      modal.confirm({
         title: t(locale, 'skills.uninstallConfirm'),
         content: row.name,
         okText: t(locale, 'skills.uninstall'),
@@ -126,15 +127,15 @@ export default function SkillsPanel(): JSX.Element {
               message?: string
             }
             if (res?.ok && res.value?.removed === true) {
-              message.success(t(locale, 'skills.uninstallSuccess'))
+              msg.success(t(locale, 'skills.uninstallSuccess'))
               await refresh()
               return
             }
-            message.error(
+            msg.error(
               res?.message || res?.value?.message || t(locale, 'skills.uninstallError'),
             )
           } catch {
-            message.error(t(locale, 'skills.uninstallError'))
+            msg.error(t(locale, 'skills.uninstallError'))
           }
         },
       })

@@ -17,7 +17,9 @@ export interface Automation {
 
 export type AutomationSchedule =
   | { kind: 'interval'; intervalMs: number }
-  | { kind: 'daily'; dailyAt: string }
+  | { kind: 'daily'; dailyAt: string; timeZone?: string } // HH:mm, optional IANA
+  | { kind: 'once'; at: string; timeZone?: string } // ISO-8601 instant or YYYY-MM-DDTHH:mm wall clock
+  | { kind: 'weekly'; days: number[]; at: string; timeZone?: string } // days: 0=Sun..6=Sat, HH:mm
 
 export interface AutomationsStore {
   version: 1

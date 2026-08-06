@@ -11,6 +11,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { useAgentBridge } from '../hooks/useAgentBridge'
 import AskUserModal from '../chat/AskUserModal'
+import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
@@ -33,7 +34,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store } = useSession()
-  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage } = useAgentBridge()
+  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
@@ -224,6 +225,11 @@ export default function AppShell(): JSX.Element {
         prompt={askUserPrompt}
         locale={settings.locale}
         onAnswer={onAskUserAnswer}
+      />
+      <ApprovalModal
+        prompt={approvalPrompt}
+        locale={settings.locale}
+        onResolve={onApprovalResolve}
       />
     </Layout>
   )

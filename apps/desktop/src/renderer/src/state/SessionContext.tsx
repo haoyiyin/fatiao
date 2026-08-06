@@ -15,6 +15,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   updatedAt: Date.now(),
   workflowId: null,
   modelOverride: modelOverride ?? null,
+  permissionMode: 'default',
   messages: [],
   artifacts: []
 })
@@ -130,6 +131,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, modelOverride: action.modelOverride } : s
+        )
+      }
+    case 'session/setPermissionMode':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
         )
       }
     case 'session/setDir':

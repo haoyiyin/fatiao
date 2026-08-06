@@ -25,6 +25,7 @@ import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
+import { beginApprovalRunContext, endApprovalRunContext, PermissionMode } from './approvalQueue'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import {
   todoExtension,
@@ -60,6 +61,7 @@ export async function runPiGoal(
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
+    permissionMode?: PermissionMode
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emit = (e: AgentEvent) => opts.onEvent(e)
@@ -219,6 +221,7 @@ export async function runPiGoal(
 
   // HITL context for ask_user_question (Modal via agent:log / agent:answer)
   beginAskUserRunContext(sessionId, runId, emit)
+  beginApprovalRunContext(sessionId, runId, emit, opts.permissionMode)
   beginTodoRunContext(sessionId, runId, emit)
 
   // Agent-first: pi coding tools + workflow + ask_user_question
@@ -351,6 +354,7 @@ export async function runPiGoal(
     void session.abort().catch(() => {})
     session.dispose()
     endAskUserRunContext()
+    endApprovalRunContext()
     endTodoRunContext(sessionId)
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
@@ -483,6 +487,7 @@ export async function runPiGoal(
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
     endAskUserRunContext()
+    endApprovalRunContext()
     endTodoRunContext(sessionId)
     session.dispose()
     clearRun(sessionId, runId);

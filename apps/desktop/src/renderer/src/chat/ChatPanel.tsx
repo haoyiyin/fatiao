@@ -13,7 +13,7 @@ import type { TodoSnapshot } from './TodoPanel'
 interface ChatPanelProps {
   onSend: (
     text: string,
-    opts?: { modelOverride?: ModelOverride | null },
+    opts?: { modelOverride?: ModelOverride | null; permissionMode?: 'default' | 'full' },
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void
   running: boolean

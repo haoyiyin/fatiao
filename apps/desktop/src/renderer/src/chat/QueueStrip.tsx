@@ -1,5 +1,5 @@
 import { useState, useCallback, type KeyboardEvent } from 'react'
-import { Button, Input, message } from 'antd'
+import { Button, Input, App } from 'antd'
 import { EditOutlined, DeleteOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
@@ -13,6 +13,7 @@ interface QueueStripProps {
 }
 
 export default function QueueStrip({ items, locale, onUpdate, onCancel }: QueueStripProps): JSX.Element | null {
+  const { message: msg } = App.useApp()
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
 
@@ -26,7 +27,7 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel }: QueueS
     const trimmed = editDraft.trim()
     if (!trimmed) {
       // empty reject — stay in edit, keep draft
-      message.warning(t(locale, 'queue.emptyReject'))
+      msg.warning(t(locale, 'queue.emptyReject'))
       return
     }
     if (onUpdate(editingId, trimmed)) {

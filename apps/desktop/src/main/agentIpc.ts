@@ -12,6 +12,7 @@ import { withAgentSessionId } from './agent/runContext'
 import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
+import { resolveApproval, resolveAllForRun, setApprovalWindowGetter } from './agent/approvalQueue'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -32,6 +33,7 @@ const RunSchema = z.object({
       modelId: z.string().min(1),
     })
     .optional(),
+  permissionMode: z.enum(['default', 'full']).default('default'),
 })
 
 async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
@@ -59,6 +61,7 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
 
 export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): void {
   setAskUserWindowGetter(getMainWindow)
+  setApprovalWindowGetter(getMainWindow)
 
   ipcMain.handle('agent:answer', async (_e, params: unknown) => {
     const Schema = z.object({
@@ -81,6 +84,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
+    permissionMode: 'default' | 'full' = 'default',
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
     let effectiveOverride = modelOverride
@@ -130,6 +134,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
               signal: handle.controller.signal,
               onEvent: emit,
               modelOverride: effectiveOverride ?? undefined,
+              permissionMode,
             })
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
@@ -146,6 +151,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             signal: handle.controller.signal,
             onEvent: emit,
             modelOverride: effectiveOverride ?? undefined,
+            permissionMode,
           })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
@@ -227,7 +233,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       const item = runRegistry.peekQueue(sessionId)
       if (!item) return
       try {
-        const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride)
+        const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode)
         // If beginRun failed (session still running), don't pop — retry next drain
         if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
           return
@@ -248,7 +254,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode } = parsed.data
     const goalStr = goal ?? ''
 
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
@@ -257,6 +263,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           goal: goalStr,
           steps: steps as { name: string; args?: unknown }[] | undefined,
           modelOverride,
+          permissionMode,
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -281,12 +288,40 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
     await tryDrainQueue(sessionId)
     return result
+  })
+
+  // ── Approval ──
+  ipcMain.handle('agent:approve', async (_e, params: unknown) => {
+    const SingleSchema = z.object({
+      requestId: z.string().min(1),
+      approved: z.boolean(),
+    })
+    const BulkSchema = z.object({
+      sessionId: z.string().min(1),
+      runId: z.string().min(1),
+      approved: z.boolean(),
+      all: z.literal(true),
+    })
+
+    const bulk = BulkSchema.safeParse(params)
+    if (bulk.success) {
+      const { sessionId, runId, approved } = bulk.data
+      const count = resolveAllForRun(sessionId, runId, approved)
+      return { ok: true, value: { resolved: count } }
+    }
+
+    const single = SingleSchema.safeParse(params)
+    if (!single.success) {
+      return { ok: false, message: single.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { requestId, approved } = single.data
+    return resolveApproval(requestId, approved)
   })
 
   /** Cancel current run AND clear the per-session FIFO queue. */

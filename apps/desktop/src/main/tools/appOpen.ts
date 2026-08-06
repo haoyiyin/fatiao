@@ -151,11 +151,13 @@ export function startApp(
   }
 
   try {
+    // GUI allowlist apps (notepad/calc/…) need a visible window.
+    // windowsHide:true → process lives but MainWindowHandle=0 (invisible notepad).
     const child = spawn(v.command, args, {
       detached: true,
       stdio: 'ignore',
       shell: false,
-      windowsHide: true,
+      windowsHide: false,
     })
     child.unref()
     return { ok: true, value: { pid: child.pid ?? undefined, target: v.command } }

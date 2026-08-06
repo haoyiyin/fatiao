@@ -11,13 +11,14 @@ import {
   scheduleComposerFocus,
 } from './composerFocus'
 import { openSettingsModelPage } from '../layout/settingsNav'
+import { useConfirmFullPermission } from './permissionConfirm'
 
 const { TextArea } = Input
 
 const CHIP_KEYS = ['hero.chips.1', 'hero.chips.2', 'hero.chips.3', 'hero.chips.4']
 
 interface NewTaskPageProps {
-  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null }) => void
+  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null; permissionMode?: 'default' | 'full' }) => void
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
@@ -25,12 +26,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const { locale, lastChatModel } = settings
   const [text, setText] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [permissionMode, setPermissionMode] = useState<'default' | 'full'>('default')
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),
   )
   const submittingRef = useRef(false)
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options } = useChatModelOptions()
+  const confirmFullPermission = useConfirmFullPermission()
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
@@ -73,7 +76,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         : options.length === 1
           ? { providerId: options[0].providerId, modelId: options[0].modelId }
           : null
-      onSubmit(currentTrimmed, { modelOverride: mo })
+      onSubmit(currentTrimmed, { modelOverride: mo, permissionMode })
       setText('')
     } finally {
       queueMicrotask(() => {
@@ -81,7 +84,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [text, modelVal, onSubmit, options])
+  }, [text, modelVal, onSubmit, options, permissionMode])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -116,16 +119,39 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       </div>
       <div className="ft-composer">
         <div className="ft-composer-card">
-          <TextArea
-            ref={textAreaRef}
-            className="ft-composer-input"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={t(locale, 'composer.placeholder')}
-            autoSize={{ minRows: 1, maxRows: 6 }}
-            variant="borderless"
-          />
+          <div className="ft-composer-input-wrap">
+            <Select
+              className="ft-composer-permission"
+              size="small"
+              variant="borderless"
+              popupMatchSelectWidth={false}
+              style={{ maxWidth: 110, flexShrink: 0 }}
+              value={permissionMode}
+              onChange={(val) => {
+                if (val === 'full') {
+                  confirmFullPermission(locale, () => setPermissionMode('full'))
+                } else {
+                  setPermissionMode('default')
+                }
+              }}
+              options={[
+                { value: 'default', label: t(locale, 'chat.permissionDefault') },
+                { value: 'full', label: t(locale, 'chat.permissionFull') },
+              ]}
+              title={t(locale, 'chat.permissionMode')}
+              aria-label={t(locale, 'chat.permissionMode')}
+            />
+            <TextArea
+              ref={textAreaRef}
+              className="ft-composer-input"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={t(locale, 'composer.placeholder')}
+              autoSize={{ minRows: 1, maxRows: 6 }}
+              variant="borderless"
+            />
+          </div>
           <Select
             className="ft-composer-model"
             size="small"

@@ -24,6 +24,7 @@ import { workflowRunRegistry } from './runner'
 import { startWorkflowRun } from './runService'
 import { setWorkflowNotifyWindow, broadcastWorkflowChanged } from './notify'
 import { refreshSnapshotsForWorkflow, removeAutomationsForWorkflow } from './automationsStore'
+import { exportWorkflowTemplate, importWorkflowTemplate } from './templateExport'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -317,6 +318,33 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
       const removed = deleteWorkflow(id)
 
       return success({ removed, automationsRemoved })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workflow:exportTemplate ──
+  const ExportTemplateParams = z.object({
+    workflowId: z.string().min(1),
+  })
+
+  ipcMain.handle('workflow:exportTemplate', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ExportTemplateParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const r = await exportWorkflowTemplate(getMainWindow, parsed.data.workflowId)
+      return r.ok ? success(r) : failure(r.message)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workflow:importTemplate ──
+  ipcMain.handle('workflow:importTemplate', async (): Promise<Result<unknown>> => {
+    try {
+      const r = await importWorkflowTemplate(getMainWindow)
+      return r.ok ? success(r.value) : failure(r.message)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

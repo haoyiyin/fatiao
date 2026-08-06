@@ -48,6 +48,7 @@ export interface Session {
   createdDate?: string | null
   folderName?: string | null
   modelOverride?: ModelOverride | null
+  permissionMode?: 'default' | 'full'
   messages: Message[]
   artifacts: Artifact[]
 }
@@ -77,5 +78,6 @@ export type SessionAction =
   | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
+  | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: 'default' | 'full' }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

@@ -38,6 +38,18 @@ const ScheduleSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('daily'),
     dailyAt: z.string().regex(/^\d{2}:\d{2}$/),
+    timeZone: z.string().max(64).optional(),
+  }),
+  z.object({
+    kind: z.literal('once'),
+    at: z.string().min(1),
+    timeZone: z.string().max(64).optional(),
+  }),
+  z.object({
+    kind: z.literal('weekly'),
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    at: z.string().regex(/^\d{2}:\d{2}$/),
+    timeZone: z.string().max(64).optional(),
   }),
 ])
 

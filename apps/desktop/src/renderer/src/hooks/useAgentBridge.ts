@@ -6,6 +6,7 @@ import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
 import type { SessionAction, QueuedMessage } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
+import type { ApprovalPrompt } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
 import { gcTodoCollapseMap } from '../chat/TodoPanel'
 
@@ -304,6 +305,7 @@ export function useAgentBridge() {
   const [queueTick, setQueueTick] = useState(0)
   const bumpQueue = () => setQueueTick((t) => t + 1)
   const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
+  const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
 
@@ -377,6 +379,19 @@ export function useAgentBridge() {
         })
         return
       }
+      if (event.kind === 'approval' && event.requestId && event.call?.name) {
+        liveRunRef.current.set(event.sessionId, event.runId)
+        setApprovalPrompt({
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          runId: event.runId,
+          toolName: event.call.name,
+          args: event.call.args,
+          risk: event.risk,
+          title: event.title,
+        })
+        return
+      }
       if (
         event.kind === 'tool_start' ||
         event.kind === 'tool_end' ||
@@ -416,6 +431,9 @@ export function useAgentBridge() {
           setAskUserPrompt((cur) =>
             cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
           )
+          setApprovalPrompt((cur) =>
+            cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
+          )
           void syncSessionBusy(event.sessionId, dispatch)
           return
         }
@@ -435,6 +453,9 @@ export function useAgentBridge() {
           liveRunRef.current.delete(event.sessionId)
         }
         setAskUserPrompt((cur) =>
+          cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
+        )
+        setApprovalPrompt((cur) =>
           cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
         )
         void syncSessionBusy(mapped.sessionId, dispatch)
@@ -730,6 +751,7 @@ export function useAgentBridge() {
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
+      const permissionMode = session?.permissionMode ?? 'default'
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -740,6 +762,7 @@ export function useAgentBridge() {
         sessionId: sid,
         goal: text,
         modelOverride: mo,
+        permissionMode,
       })) as {
         ok?: boolean
         message?: string
@@ -824,7 +847,7 @@ export function useAgentBridge() {
   const onSend = useCallback(
     async (
       text: string,
-      opts?: { modelOverride?: import('../types/session').ModelOverride | null },
+      opts?: { modelOverride?: import('../types/session').ModelOverride | null; permissionMode?: 'default' | 'full' },
     ): Promise<boolean> => {
       const trimmed = text.trim()
       if (!trimmed) return false
@@ -839,6 +862,9 @@ export function useAgentBridge() {
       if (!sid) {
         sid = uuid()
         dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
+        if (opts?.permissionMode) {
+          dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
+        }
       } else if (mo) {
         dispatch({ type: 'session/setModelOverride', sessionId: sid, modelOverride: mo })
       }
@@ -931,6 +957,26 @@ export function useAgentBridge() {
     [],
   )
 
+  const onApprovalResolve = useCallback(
+    (
+      opts:
+        | { requestId: string; approved: boolean }
+        | { sessionId: string; runId: string; approved: boolean; all: true },
+    ) => {
+      if ('all' in opts) {
+        if (opts.all) {
+          setApprovalPrompt((cur) =>
+            cur && cur.sessionId === opts.sessionId && cur.runId === opts.runId ? null : cur,
+          )
+        }
+      } else {
+        setApprovalPrompt((cur) => (cur?.requestId === opts.requestId ? null : cur))
+      }
+      void window.api.agentApprove(opts)
+    },
+    [],
+  )
+
   const updateQueuedMessage = useCallback((id: string, text: string): boolean => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return false
@@ -981,5 +1027,7 @@ export function useAgentBridge() {
     messageQueue,
     updateQueuedMessage,
     cancelQueuedMessage,
+    approvalPrompt,
+    onApprovalResolve,
   }
 }

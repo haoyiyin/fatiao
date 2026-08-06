@@ -18,6 +18,23 @@ console.log(`  SMALL_base=${SYSTEM_PROMPT_SMALL.length} chars, FULL_base=${SYSTE
 assert(/mode:\s*"patch"/.test(SYSTEM_PROMPT_SMALL), 'contains mode:"patch"')
 assert(/禁止/.test(SYSTEM_PROMPT_SMALL) || /坏例/.test(SYSTEM_PROMPT_SMALL), 'contains 禁止 or 坏例')
 assert(SYSTEM_PROMPT_SMALL.includes('ask_user_question'), 'contains ask_user_question')
+// Intent-first: post-success reuse signal
+assert(/成功后/.test(SYSTEM_PROMPT_SMALL), 'SMALL contains 成功后')
+assert(/可复用/.test(SYSTEM_PROMPT_SMALL) || /reuse/.test(SYSTEM_PROMPT_SMALL), 'SMALL contains 可复用/reuse')
+assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT_SMALL), 'SMALL contains Stage-1 desktop tool (app_start etc)')
+assert(/clipboard_get|clipboard\.get/.test(SYSTEM_PROMPT_SMALL), 'SMALL contains clipboard_get')
+// No obsolete "no desktop" claims
+assert(!/不直接操控/.test(SYSTEM_PROMPT_SMALL), 'SMALL does NOT contain 不直接操控')
+assert(!/不假装调桌面 API/.test(SYSTEM_PROMPT_SMALL), 'SMALL does NOT contain 不假装调桌面 API')
+assert(!/没有桌面工具/.test(SYSTEM_PROMPT_SMALL), 'SMALL does NOT contain 没有桌面工具')
+// FULL checks
+assert(/成功后/.test(SYSTEM_PROMPT), 'FULL contains 成功后')
+assert(/可复用|reuse/.test(SYSTEM_PROMPT), 'FULL contains 可复用/reuse')
+assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT), 'FULL contains Stage-1 desktop tool')
+assert(!/不直接操控/.test(SYSTEM_PROMPT), 'FULL does NOT contain 不直接操控')
+assert(!/不假装调桌面 API/.test(SYSTEM_PROMPT), 'FULL does NOT contain 不假装调桌面 API')
+assert(!/桌面操控 tool.*不在/.test(SYSTEM_PROMPT), 'FULL does NOT contain obsolete 桌面操控不在列表')
+assert(/apply-before-success|失败时 apply|先做成再说/.test(SYSTEM_PROMPT), 'FULL contains apply-before-success guard')
 
 // 3. Tier resolution
 assert(resolvePromptTier({ provider: 'custom_xxx' }) === 'small', 'custom_xxx → small')

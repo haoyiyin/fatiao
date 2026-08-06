@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Button, Input, List, Modal, Popconfirm, Radio, Segmented, Select, Slider, Space, Tag, message
+  Button, Input, List, Modal, App, Popconfirm, Radio, Segmented, Select, Slider, Space, Tag
 } from 'antd'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
@@ -100,6 +100,7 @@ interface Props {
 }
 
 export default function ModelAuthSection({ locale }: Props): JSX.Element {
+  const { modal, message: msg } = App.useApp()
   const [status, setStatus] = useState<StatusValue | null>(null)
   const [models, setModels] = useState<ModelItem[]>([])
   const [searchQuery, setSearchQuery] = useState('')
@@ -183,12 +184,12 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       const ev = payload
       switch (ev.type) {
         case 'auth_url':
-          message.info(t(locale, 'settings.model.oauthOpened'))
+          msg.info(t(locale, 'settings.model.oauthOpened'))
           break
         case 'device_code': {
           const code = ev.userCode ?? ev.code ?? ''
           const uri = ev.verificationUri ?? ev.verificationUrl ?? ''
-          message.info(
+          msg.info(
             <span>
               {t(locale, 'settings.model.deviceCode', { code })}
               {uri ? (
@@ -213,7 +214,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           loadCustomModels()
           break
         case 'error':
-          message.error(t(locale, 'settings.model.loginFail', { message: ev.message ?? '' }))
+          msg.error(t(locale, 'settings.model.loginFail', { message: ev.message ?? '' }))
           setLoggingIn(false)
           loadStatus()
           break
@@ -231,7 +232,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
       if (type === 'manual_code') {
         let inputVal = ''
-        Modal.confirm({
+        modal.confirm({
           title: messageText,
           content: (
             <Input
@@ -275,11 +276,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
   async function handleLogin(providerId: string): Promise<boolean> {
     if (loggingIn) {
-      message.warning(t(locale, 'settings.model.loginBusy'))
+      msg.warning(t(locale, 'settings.model.loginBusy'))
       return false
     }
     if (authType === 'api_key' && !apiKey.trim()) {
-      message.error(t(locale, 'settings.model.loginFail', { message: 'API key required' }))
+      msg.error(t(locale, 'settings.model.loginFail', { message: 'API key required' }))
       return false
     }
     setLoggingIn(true)
@@ -290,12 +291,12 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         apiKey: authType === 'api_key' ? apiKey : undefined
       }))
       if (!res.ok) {
-        message.error(t(locale, 'settings.model.loginFail', { message: res.message }))
+        msg.error(t(locale, 'settings.model.loginFail', { message: res.message }))
         return false
       }
       setApiKey('')
       setLoginProviderId(null)
-      message.success(t(locale, 'settings.model.loginOk'))
+      msg.success(t(locale, 'settings.model.loginOk'))
       await loadStatus()
       await loadModels()
       await loadProviders(searchQuery || undefined)
@@ -315,11 +316,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   async function handleLogout(providerId: string) {
     const res = asResult<unknown>(await window.api.modelAuthLogout(providerId))
     if (res.ok) {
-      message.success(t(locale, 'settings.model.logoutOk'))
+      msg.success(t(locale, 'settings.model.logoutOk'))
       loadStatus()
       loadModels()
     } else {
-      message.error(res.message)
+      msg.error(res.message)
     }
   }
 
@@ -348,11 +349,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     try {
       const url = new URL(baseUrl)
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        message.error(t(locale, 'settings.model.custom.invalidUrl'))
+        msg.error(t(locale, 'settings.model.custom.invalidUrl'))
         return
       }
     } catch {
-      message.error(t(locale, 'settings.model.custom.invalidUrl'))
+      msg.error(t(locale, 'settings.model.custom.invalidUrl'))
       return
     }
     const input: Parameters<typeof window.api.modelAuthUpsertCustomModel>[0] = {
@@ -366,17 +367,17 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
 
     const res = asResult<unknown>(await window.api.modelAuthUpsertCustomModel(input as { id: string; name: string; baseUrl: string; modelId: string; apiKey?: string }))
     if (res.ok) {
-      message.success(t(locale, 'settings.model.custom.saveOk'))
+      msg.success(t(locale, 'settings.model.custom.saveOk'))
       setCustomModalOpen(false)
       await loadCustomModels()
       await loadModels()
       await loadStatus()
     } else {
-      const msg = res.message || ''
-      message.error(
-        /already exists|name already/i.test(msg)
+      const errText = res.message || ''
+      msg.error(
+        /already exists|name already/i.test(errText)
           ? t(locale, 'settings.model.custom.duplicateName')
-          : msg,
+          : errText,
       )
     }
   }
@@ -384,11 +385,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   async function handleCustomRemove(id: string) {
     const res = asResult<unknown>(await window.api.modelAuthRemoveCustomModel(id))
     if (res.ok) {
-      message.success(t(locale, 'settings.model.custom.removeOk'))
+      msg.success(t(locale, 'settings.model.custom.removeOk'))
       await loadCustomModels()
       await loadModels()
     } else {
-      message.error(res.message)
+      msg.error(res.message)
     }
   }
 
