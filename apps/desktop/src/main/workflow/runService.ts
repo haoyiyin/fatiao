@@ -8,6 +8,8 @@ import type { WorkflowDocument } from './schema'
 import { invokeTool as _invokeTool } from '../tools/registry'
 import { workflowRunRegistry, runWorkflow } from './runner'
 import type { WorkflowEvent } from './events'
+import { getAction } from '../actions/actionsStore'
+import { createExpandAction } from '../actions/expandAction'
 
 // ── Run key helper ──
 
@@ -49,6 +51,27 @@ export interface StartWorkflowRunDeps {
   getMainWindow: () => BrowserWindow | null
 }
 
+// ── Code-consent gate (shared by runService / hooks trigger / scheduler) ──
+
+/**
+ * True when a doc contains code nodes OR action nodes whose steps embed code.
+ * Action-embedded code steps must pass the same doc-level codeApproval gate.
+ */
+export function workflowHasUnapprovedCode(
+  doc: WorkflowDocument,
+  getActionFn: (id: string) => { steps: { toolId: string }[] } | undefined,
+): boolean {
+  if (doc.nodes.some((n) => n.type === 'code')) return true
+  return doc.nodes
+    .filter((n) => n.type === 'action')
+    .some((n) => {
+      const actionId = (n.data as { actionId?: string }).actionId
+      if (!actionId) return false
+      const action = getActionFn(actionId)
+      return !!action?.steps.some((s) => s.toolId === 'code')
+    })
+}
+
 // ── startWorkflowRun ──
 
 export async function startWorkflowRun(
@@ -72,6 +95,14 @@ export async function startWorkflowRun(
   const structErr = validateWorkflow(doc)
   if (structErr) return { ok: false, message: structErr }
 
+  // Code-node consent gate: refuse first run without doc-level approval.
+  if (workflowHasUnapprovedCode(doc, getAction) && doc.codeApproval?.status !== 'approved') {
+    return {
+      ok: false,
+      message: '工作流包含代码节点，需先在「工作流」界面确认后运行。',
+    }
+  }
+
   const runKey = resolveWorkflowRunKey({ sessionId, workflowId }, doc)
 
   const handle = workflowRunRegistry.beginRun(runKey, doc.id, sessionId ?? doc.sessionId)
@@ -91,7 +122,17 @@ export async function startWorkflowRun(
       // errors already emitted via events
     })
   } else {
-    runWorkflow({ doc, runKey, handle, emit, invokeTool: deps.invokeTool, mode: 'real' }).catch(() => {
+    const { execCodeNode } = await import('./codeNode/codeNodeHost')
+    runWorkflow({
+      doc,
+      runKey,
+      handle,
+      emit,
+      invokeTool: deps.invokeTool,
+      execCodeNode,
+      expandAction: createExpandAction({ invokeTool: deps.invokeTool, execCodeNode, getAction }),
+      mode: 'real',
+    }).catch(() => {
       // errors already emitted via events
     })
   }

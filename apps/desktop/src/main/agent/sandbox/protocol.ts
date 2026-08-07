@@ -16,6 +16,12 @@ export type HostToWorker =
       model: string
       agentMemory: boolean
       piSessionDir: string
+      /** Egress proxy port on localhost (0 or absent = no proxy). */
+      proxyPort?: number
+      /** Allowed HTTPS hosts for the sandbox network lock. */
+      networkAllowlist?: string[]
+      /** Enable fs write-path jail (default true). */
+      sandboxHardening?: boolean
       /** Mirror of last known TaskState so worker rehydrates after restart. */
       initialTodoState?: {
         tasks: Array<{

@@ -17,6 +17,9 @@ asarUnpack:
   - "**/node_modules/@earendil-works/**"
   - "**/node_modules/better-sqlite3/**"
   - "**/node_modules/pi-hermes-memory/**"
+  - "**/node_modules/ffi-rs/**"
+  - "**/node_modules/@ff-labs/**"
+  - "**/node_modules/@silvia-odwyer/**"
 win:
   icon: build/icon.ico
   target:

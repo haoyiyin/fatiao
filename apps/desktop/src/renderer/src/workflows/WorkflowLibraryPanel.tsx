@@ -1,9 +1,10 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
-import { Button, Empty, Typography, Popconfirm, App } from 'antd'
-import { DeleteOutlined, DownloadOutlined, UploadOutlined } from '@ant-design/icons'
+import { Button, Empty, Typography, Popconfirm, App, Tag } from 'antd'
+import { DeleteOutlined, DownloadOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
+import type { MessageKey } from '../i18n/i18n'
 
 const { Text } = Typography
 
@@ -14,6 +15,22 @@ interface WorkflowSummary {
   title: string
   updatedAt: number
   sessionId?: string | null
+}
+
+interface HookBrief {
+  id: string
+  workflowId: string
+  enabled: boolean
+  lastFiredAt?: number | null
+  lastStatus?: string | null
+  source: { kind: 'fileWatch' | 'hotkey' | 'imap' | 'webhook' }
+}
+
+const HOOK_TRIGGER_KEYS: Record<HookBrief['source']['kind'], MessageKey> = {
+  fileWatch: 'hooks.trigger.fileWatch',
+  hotkey: 'hooks.trigger.hotkey',
+  imap: 'hooks.trigger.imap',
+  webhook: 'hooks.trigger.webhook',
 }
 
 interface Props {
@@ -44,6 +61,12 @@ async function countLinkedAutomations(workflowId: string): Promise<number> {
     return res.value.filter((a) => a.workflowId === workflowId).length
   }
   return 0
+}
+
+async function loadHooks(): Promise<HookBrief[]> {
+  const res = (await api().hooksList()) as { ok: boolean; value?: HookBrief[] }
+  if (res?.ok && Array.isArray(res.value)) return res.value
+  return []
 }
 
 async function exportTemplate(id: string): Promise<{ ok: boolean; message?: string }> {
@@ -79,6 +102,7 @@ export default function WorkflowLibraryPanel({
   const [deleteCounts, setDeleteCounts] = useState<Record<string, number>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
+  const [hooks, setHooks] = useState<HookBrief[]>([])
 
   // Live task ids only — deleted chats must not show 关联任务
   const liveSessionIds = useMemo(
@@ -86,12 +110,25 @@ export default function WorkflowLibraryPanel({
     [store.sessions],
   )
 
+  // workflowId → enabled trigger hooks (read-only badges; agent manages hooks)
+  const hooksByWorkflow = useMemo(() => {
+    const map = new Map<string, HookBrief[]>()
+    for (const h of hooks) {
+      if (!h.enabled) continue
+      const arr = map.get(h.workflowId) ?? []
+      arr.push(h)
+      map.set(h.workflowId, arr)
+    }
+    return map
+  }, [hooks])
+
   const refresh = useCallback(async () => {
     setLoading(true)
-    const list = await loadWorkflowList()
+    const [list, hookList] = await Promise.all([loadWorkflowList(), loadHooks()])
     // defensive client sort: newest first
     list.sort((a, b) => b.updatedAt - a.updatedAt)
     setItems(list)
+    setHooks(hookList)
     setLoading(false)
   }, [])
 
@@ -208,6 +245,16 @@ export default function WorkflowLibraryPanel({
                         time: new Date(item.updatedAt).toLocaleString(),
                       })}
                     </span>
+                    {(hooksByWorkflow.get(item.id) ?? []).map((h) => (
+                      <Tag
+                        key={h.id}
+                        icon={<ThunderboltOutlined />}
+                        style={{ marginLeft: 6, fontSize: 11, lineHeight: '16px' }}
+                        title={`${t(locale, HOOK_TRIGGER_KEYS[h.source.kind])}${h.lastStatus ? ` · ${h.lastStatus}` : ''}`}
+                      >
+                        {t(locale, HOOK_TRIGGER_KEYS[h.source.kind])}
+                      </Tag>
+                    ))}
                     {item.sessionId && liveSessionIds.has(item.sessionId) && (
                       <Button
                         type="link"

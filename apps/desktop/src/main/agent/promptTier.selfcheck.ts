@@ -35,6 +35,14 @@ assert(!/不直接操控/.test(SYSTEM_PROMPT), 'FULL does NOT contain 不直接�
 assert(!/不假装调桌面 API/.test(SYSTEM_PROMPT), 'FULL does NOT contain 不假装调桌面 API')
 assert(!/桌面操控 tool.*不在/.test(SYSTEM_PROMPT), 'FULL does NOT contain obsolete 桌面操控不在列表')
 assert(/apply-before-success|失败时 apply|先做成再说/.test(SYSTEM_PROMPT), 'FULL contains apply-before-success guard')
+// New pivot (2026-08-06): code node, hooks, web.fetch/web.search
+assert(/code.*沙箱|沙箱.*code|code 节点/.test(SYSTEM_PROMPT), 'FULL contains code node guidance')
+assert(/web\.fetch.*web\.search|web\.search.*web\.fetch/.test(SYSTEM_PROMPT), 'FULL contains web.fetch/web.search')
+assert(/hooks/.test(SYSTEM_PROMPT), 'FULL contains hooks')
+assert(/沙箱 JS 纯计算/.test(SYSTEM_PROMPT), 'FULL contains code pure compute constraint')
+assert(/web\.fetch.*web\.search|web\.search.*web\.fetch/.test(SYSTEM_PROMPT_SMALL), 'SMALL contains web.fetch/web.search')
+assert(!/无.*web.*搜索|无.*搜索.*web|无 web/.test(SYSTEM_PROMPT), 'FULL does NOT contain stale 无 web 搜索')
+assert(!/脚本编辑器/.test(SYSTEM_PROMPT), 'FULL does NOT contain 脚本编辑器 as capability')
 
 // 3. Tier resolution
 assert(resolvePromptTier({ provider: 'custom_xxx' }) === 'small', 'custom_xxx → small')

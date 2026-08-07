@@ -8,7 +8,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react'
-import { Button, Collapse, Empty, Segmented, Tag, Tooltip, Typography } from 'antd'
+import { Button, Collapse, Empty, Modal, Segmented, Tag, Tooltip, Typography } from 'antd'
 import { ExpandOutlined, CompressOutlined, CaretRightOutlined, MenuFoldOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -302,6 +302,53 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, over
       }
       return
     }
+
+    // Code-node consent: preflight check before running.
+    let codeNodeApproved = true // default: no code nodes, or already approved
+    try {
+      const docResult = (await window.api.workflowGet({
+        workflowId: workflowId ?? undefined,
+        sessionId: sessionIdForIpc ?? undefined,
+      })) as {
+        ok?: boolean
+        value?: { nodes?: { type: string }[]; codeApproval?: { status: string } }
+      }
+      if (docResult?.ok && docResult.value) {
+        const doc = docResult.value
+        const hasCodeNode = (doc.nodes ?? []).some((n) => n.type === 'code')
+        const approved = doc.codeApproval?.status === 'approved'
+        if (hasCodeNode && !approved) {
+          codeNodeApproved = await new Promise<boolean>((resolve) => {
+            Modal.confirm({
+              title: t(locale, 'workflow.codeNodeConfirm.title'),
+              icon: null,
+              content: t(locale, 'workflow.codeNodeConfirm.desc'),
+              okText: t(locale, 'workflow.codeNodeConfirm.ok'),
+              cancelText: t(locale, 'workflow.codeNodeConfirm.cancel'),
+              okType: 'danger',
+              onOk: async () => {
+                try {
+                  await window.api.workflowApproveCodeNodes({
+                    workflowId: workflowId ?? undefined,
+                    sessionId: sessionIdForIpc ?? undefined,
+                  })
+                } catch {
+                  // approval failed silently; run gate in main will still block
+                }
+                resolve(true)
+              },
+              onCancel: () => {
+                resolve(false)
+              },
+            })
+          })
+        }
+      }
+    } catch {
+      // preflight failed — let main-side gate handle it
+    }
+    if (!codeNodeApproved) return
+
     // Run — clear previous status & log
     setRunNodeStatus({})
     setWorkflowLog([])
@@ -330,7 +377,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, over
     } catch {
       setWorkflowRunning(false)
     }
-  }, [workflowRunning, workflowId, sessionIdForIpc, docRunMode])
+  }, [workflowRunning, workflowId, sessionIdForIpc, docRunMode, locale])
 
   const handleRunModeChange = useCallback(async (val: 'sandbox' | 'real') => {
     setDocRunMode(val)

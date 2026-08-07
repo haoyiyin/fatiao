@@ -118,7 +118,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'sandbox' | 'real' }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
 
   // ── Model Auth ──
@@ -196,6 +196,11 @@ const api = {
     ipcRenderer.invoke('workflow:subscribe', params),
   workflowDelete: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('workflow:delete', params),
+  workflowApproveCodeNodes: (params: {
+    workflowId?: string
+    sessionId?: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('workflow:approveCodeNodes', params),
   workflowExportTemplate: (params: { workflowId: string }): Promise<unknown> =>
     ipcRenderer.invoke('workflow:exportTemplate', params),
   workflowImportTemplate: (): Promise<unknown> =>
@@ -244,6 +249,39 @@ const api = {
   automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('automations:setEnabled', params),
 
+  // ── Hooks ──
+  hooksList: (): Promise<unknown> => ipcRenderer.invoke('hooks:list'),
+  hooksUpsert: (params: {
+    id?: string
+    workflowId?: string
+    enabled?: boolean
+    source?: {
+      kind: 'fileWatch'
+      paths: string[]
+      debounceMs: number
+    } | {
+      kind: 'hotkey'
+      accelerator: string
+    } | {
+      kind: 'imap'
+      config?: unknown
+    }
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('hooks:upsert', params),
+  hooksRemove: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('hooks:remove', params),
+  hooksToggle: (params: { id: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('hooks:toggle', params),
+  hooksSetImapConfig: (params: {
+    host: string
+    port: number
+    user: string
+    password: string
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('hooks:setImapConfig', params),
+  hooksGetImapConfig: (): Promise<unknown> =>
+    ipcRenderer.invoke('hooks:getImapConfig'),
+
   // ── Session ──
   sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:ensureDir', payload),
@@ -270,6 +308,13 @@ const api = {
     content: string
     newText: string
   }): Promise<unknown> => ipcRenderer.invoke('memory:replace', args),
+
+  // ── Actions ──
+  actionsList: (): Promise<unknown> => ipcRenderer.invoke('actions:list'),
+  actionsGet: (params: { actionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('actions:get', params),
+  actionsRemove: (params: { actionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('actions:remove', params),
 }
 
 if (process.contextIsolated) {

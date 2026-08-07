@@ -158,6 +158,7 @@ async function main(): Promise<number> {
     'window.getMousePointWindow', 'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
     'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
     'app.openPath', 'app.start', 'app.openUrl',
+    'web.fetch', 'web.search',
     'system.beep', 'process.kill', 'mail.send',
     'clipboard.get', 'clipboard.set',
     'workflow.get', 'workflow.apply', 'workflow.run',
@@ -205,6 +206,16 @@ async function main(): Promise<number> {
   await runCase('app.openUrl', { url: 'http://evil.example' }, okFalse, 'non-https reject')
   await runCase('app.openPath', { path: '\\\\server\\share' }, okFalse, 'UNC reject')
   await runCase('app.start', { target: 'cmd.exe' }, okFalse, 'deny cmd')
+
+  // web (network) — tolerate flaky network: classified failures are OK
+  await runCase('web.fetch', { url: 'http://example.com/' }, okFalse, 'http reject (HTTPS only)')
+  await runCase('web.fetch', { url: 'https://127.0.0.1/' }, okFalse, 'loopback SSRF reject')
+  await runCase(
+    'web.search',
+    { query: 'fatiao' },
+    (o) => o.ok === true || (o.ok === false && /E_SEARCH|E_FETCH/.test(o.fatiaoCode ?? '')),
+    'search returns results or classified failure',
+  )
 
   // clipboard roundtrip
   const marker = `fatiao-e2e-${Date.now()}`
@@ -441,6 +452,56 @@ async function main(): Promise<number> {
     console.log('FAIL mail.send fake server setup', e)
   } finally {
     if (smtp) await smtp.close()
+  }
+
+  // ── web.fetch ──
+  // Schema reject
+  await runCase('web.fetch', {}, okFalse, 'missing url → ok:false')
+  await runCase('web.fetch', { url: '' }, okFalse, 'empty url → ok:false')
+  // SSRF: http scheme denied
+  await runCase(
+    'web.fetch',
+    { url: 'http://example.com' },
+    (o) => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF',
+    'http:// → E_FETCH_SSRF',
+  )
+  // SSRF: private IP (10.x.x.x) denied
+  await runCase(
+    'web.fetch',
+    { url: 'https://10.0.0.1/' },
+    (o) => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF',
+    '10.0.0.1 → E_FETCH_SSRF',
+  )
+  // Valid HTTPS page (example.com — stable, public)
+  await runCase(
+    'web.fetch',
+    { url: 'https://example.com/', timeoutMs: 15_000 },
+    (o) => o.ok === true && typeof o.value === 'object' && (o.value as { title?: string })?.title !== undefined,
+    'https://example.com → ok',
+  )
+
+  // ── web.search ──
+  // Schema reject
+  await runCase('web.search', {}, okFalse, 'missing query → ok:false')
+  await runCase('web.search', { query: '' }, okFalse, 'empty query → ok:false')
+  // Real search: retry once if rate-limited
+  let searchObs: Observation | undefined
+  for (let attempt = 0; attempt < 2; attempt++) {
+    searchObs = await runCase(
+      'web.search',
+      { query: 'example domain', numResults: 3 },
+      (o) => {
+        if (o.ok === true) {
+          const v = o.value as { results?: unknown[] }
+          return Array.isArray(v?.results) && v.results.length > 0
+        }
+        // Accept classified failures for network flakiness
+        return o.fatiaoCode === 'E_SEARCH_PROVIDER' || o.fatiaoCode === 'E_SEARCH_RATE_LIMIT'
+      },
+      'search "example domain" → results OR classified failure',
+    )
+    if (searchObs?.ok === true) break
+    if (attempt === 0) await sleep(2000) // backoff before retry
   }
 
   // workflow.*

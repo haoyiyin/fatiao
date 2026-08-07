@@ -10,6 +10,8 @@ const KIND_LABEL_KEYS: Record<string, string> = {
   switch: 'node.kind.switch',
   parallel: 'node.kind.parallel',
   tool: 'node.kind.tool',
+  code: 'node.kind.code',
+  action: 'node.kind.action',
   // future-friendly (i18n may fall back to raw kind if key missing)
   script: 'node.kind.script',
   command: 'node.kind.command',
@@ -110,6 +112,24 @@ export function getNodeTitle(
     if (mode === 'count' && typeof data?.count === 'number') return `${base} ×${data.count}`
     if (mode === 'while') return `${base} while`
     return base
+  }
+
+  // code — 代码 / Code + first line of module/code truncated
+  if (kind === 'code') {
+    const base = humanizeKind('code', locale)
+    const firstLine = pickStr(data, ['code', 'module'])
+    if (firstLine) {
+      const line = firstLine.split('\n')[0].trim()
+      return `${base}: ${shortArg(line, 40)}`
+    }
+    return base
+  }
+
+  // action — 动作 / Action + actionId
+  if (kind === 'action') {
+    const base = humanizeKind('action', locale)
+    const actionId = typeof data?.actionId === 'string' ? data.actionId : undefined
+    return actionId ? `${base}: ${shortArg(actionId, 32)}` : base
   }
 
   // Future / generic action-like nodes: script, command, skill, bash

@@ -3,7 +3,7 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools } from './tools'
+import { registerCoreTools, registerFileSearchTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -19,6 +19,12 @@ import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { startScheduler, stopScheduler } from './workflow/scheduler'
+import { setHooksDataRoot } from './hooks/hooksStore'
+import { setActionsDataRoot } from './actions/actionsStore'
+import { startHooksEngine, stopHooksEngine } from './hooks/hooksEngine'
+import { registerHooksIpc } from './hooks/hooksIpc'
+import { setImapDataRoot } from './hooks/imapConfig'
+import { setImapPollerDataRoot } from './hooks/imapPoller'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
@@ -125,9 +131,14 @@ if (gotLock) {
     setAutomationsDataRoot(dataRoot)
     setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
+    setHooksDataRoot(dataRoot)
+    setImapDataRoot(dataRoot)
+    setImapPollerDataRoot(dataRoot)
+    setActionsDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
+    registerFileSearchTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
@@ -137,7 +148,11 @@ if (gotLock) {
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     registerMemoryIpc(dataRoot)
+    registerHooksIpc()
     startScheduler()
+    startHooksEngine((event) => {
+      console.log('[hooks] emit:', event.hookId, event.workflowId, event.source.kind)
+    })
 
     createWindow()
 
@@ -150,6 +165,7 @@ if (gotLock) {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     stopScheduler()
+    stopHooksEngine()
     app.quit()
   }
 })

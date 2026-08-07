@@ -1,8 +1,9 @@
 import { getWorkflow } from './store'
 import type { Observation } from '../tools/types'
+import { isDeniedToolName } from '../tools/denyList'
 import type { WorkflowDocument, WorkflowNode } from './schema'
 import type { WorkflowEvent, WorkflowEventKind, NodeRunStatus } from './events'
-import { resolveValueRef, evalPredicate, type RuntimeCtx } from './expr'
+import { resolveValueRef, resolveArgsRefs, evalPredicate, resolveInputs, type RuntimeCtx } from './expr'
 
 // ── Types ──
 
@@ -229,15 +230,20 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
 
 // ── Runner ──
 
+export { type RuntimeCtx } from './expr'
+
 export async function runWorkflow(opts: {
   doc: WorkflowDocument
   runKey: string
   handle: RunHandle
   emit: (event: WorkflowEvent) => boolean
   invokeTool: (toolId: string, args: unknown) => Promise<Observation>
+  execCodeNode?: (code: string, params: unknown, signal: AbortSignal) => Promise<Observation>
+  expandAction?: (actionId: string, params: unknown, ctx: RuntimeCtx) => Promise<Observation>
   mode: 'real'
+  initialVars?: Record<string, unknown>
 }): Promise<void> {
-  const { doc, runKey, handle, emit, invokeTool, mode } = opts
+  const { doc, runKey, handle, emit, invokeTool, execCodeNode, mode } = opts
   const { signal } = handle.controller
 
   // Build node lookup
@@ -258,6 +264,16 @@ export async function runWorkflow(opts: {
   const nodeStatus: Record<string, NodeRunStatus> = {}
   const nodeOutputs: Record<string, unknown> = {}
   let lastResult: unknown
+  const ctx: RuntimeCtx = {
+    vars: {
+      ...(doc.vars ?? {}),
+      ...resolveInputs(doc.inputs, opts.initialVars ?? {}),
+      ...(opts.initialVars ?? {}),
+    },
+    lastResult: undefined as unknown,
+    nodeOutputs,
+    signal,
+  }
   const loopState = new Map<string, { i: number }>()
   let visits = 0
   const MAX_VISITS = 10000
@@ -309,7 +325,8 @@ export async function runWorkflow(opts: {
     setStatus(node.id, 'running')
     emitEvent('node_start', { nodeId: node.id })
 
-    const ctx: RuntimeCtx = { vars: {}, lastResult, nodeOutputs }
+    ctx.lastResult = lastResult
+    // ctx.nodeOutputs already aliased above
 
     try {
       switch (node.type) {
@@ -330,7 +347,25 @@ export async function runWorkflow(opts: {
 
         case 'tool': {
           const { toolId, args } = node.data
-          const obs = await invokeTool(toolId, args)
+
+          // Deny-list backstop (defense in depth; validate gates should already catch)
+          if (isDeniedToolName(toolId)) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              toolId,
+              ok: false,
+              message: `该工具不允许在工作流中使用："${toolId}"`,
+            })
+            emitEvent('workflow_error', {
+              message: `该工具不允许在工作流中使用："${toolId}"`,
+            })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
+          }
+
+          const resolvedArgs = resolveArgsRefs(args, ctx)
+          const obs = await invokeTool(toolId, resolvedArgs)
           if (!obs.ok) {
             setStatus(node.id, 'fail')
             emitEvent('node_end', {
@@ -355,6 +390,80 @@ export async function runWorkflow(opts: {
             ok: true,
             result,
           })
+          currentId = pickNextEdge(doc.edges, currentId)?.target
+          break
+        }
+
+        case 'code': {
+          const { code, params } = node.data
+          if (!execCodeNode) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              ok: false,
+              message: 'code node executor not wired (execCodeNode is undefined)',
+            })
+            emitEvent('workflow_error', { message: 'code node executor not wired' })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
+          }
+          const resolvedParams = params ? resolveArgsRefs(params, ctx) : {}
+          const timeoutMs = 30_000
+          const codeSignal = AbortSignal.any?.([signal, AbortSignal.timeout(timeoutMs)]) ?? signal
+          const result = await execCodeNode(code, resolvedParams, codeSignal)
+          if (!result.ok) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              ok: false,
+              result,
+              message: result.message,
+            })
+            emitEvent('workflow_error', { message: `Code node failed: ${result.message}` })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
+          }
+          nodeOutputs[node.id] = result
+          lastResult = result
+          setStatus(node.id, 'ok')
+          emitEvent('node_end', { nodeId: node.id, ok: true, result })
+          currentId = pickNextEdge(doc.edges, currentId)?.target
+          break
+        }
+
+        case 'action': {
+          const { actionId, params } = node.data
+          const { expandAction } = opts
+          if (!expandAction) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              ok: false,
+              message: 'action executor not wired',
+            })
+            emitEvent('workflow_error', { message: 'action executor not wired' })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
+          }
+          const resolvedParams = params ? resolveArgsRefs(params, ctx) : {}
+          const result = await expandAction(actionId, resolvedParams, ctx)
+          if (!result.ok) {
+            setStatus(node.id, 'fail')
+            emitEvent('node_end', {
+              nodeId: node.id,
+              actionId,
+              ok: false,
+              result,
+              message: result.message,
+            })
+            emitEvent('workflow_error', { message: `Action "${actionId}" failed: ${result.message}` })
+            workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+            return
+          }
+          nodeOutputs[node.id] = result
+          lastResult = result
+          setStatus(node.id, 'ok')
+          emitEvent('node_end', { nodeId: node.id, actionId, ok: true, result })
           currentId = pickNextEdge(doc.edges, currentId)?.target
           break
         }
@@ -466,7 +575,30 @@ export async function runWorkflow(opts: {
             emitEvent('node_start', { nodeId: child.id })
             try {
               if (child.type === 'tool') {
-                const obs = await invokeTool(child.data.toolId, child.data.args)
+                // Deny-list backstop (defense in depth)
+                if (isDeniedToolName(child.data.toolId)) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    toolId: child.data.toolId,
+                    ok: false,
+                    message: `该工具不允许在工作流中使用："${child.data.toolId}"`,
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: `该工具不允许在工作流中使用："${child.data.toolId}"`,
+                  })
+                  emitEvent('workflow_error', {
+                    message: `该工具不允许在工作流中使用："${child.data.toolId}"`,
+                  })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
+                }
+
+                const childResolvedArgs = resolveArgsRefs(child.data.args, ctx)
+                const obs = await invokeTool(child.data.toolId, childResolvedArgs)
                 if (!obs.ok) {
                   setStatus(child.id, 'fail')
                   emitEvent('node_end', {
@@ -493,6 +625,100 @@ export async function runWorkflow(opts: {
                 lastResult = childResult
                 setStatus(child.id, 'ok')
                 emitEvent('node_end', { nodeId: child.id, toolId: child.data.toolId, ok: true, result: childResult })
+              } else if (child.type === 'code') {
+                const { code, params } = child.data
+                if (!execCodeNode) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    ok: false,
+                    message: 'code node executor not wired (execCodeNode is undefined)',
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: 'parallel child code node: executor not wired',
+                  })
+                  emitEvent('workflow_error', { message: 'code node executor not wired' })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
+                }
+                const resolvedParams = params ? resolveArgsRefs(params, ctx) : {}
+                const timeoutMs = 30_000
+                const childCodeSignal = AbortSignal.any?.([signal, AbortSignal.timeout(timeoutMs)]) ?? signal
+                const codeResult = await execCodeNode(code, resolvedParams, childCodeSignal)
+                if (!codeResult.ok) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    ok: false,
+                    result: codeResult,
+                    message: codeResult.message,
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: `parallel child code node failed: ${codeResult.message}`,
+                  })
+                  emitEvent('workflow_error', {
+                    message: `Code node failed: ${codeResult.message}`,
+                  })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
+                }
+                nodeOutputs[child.id] = codeResult
+                lastResult = codeResult
+                setStatus(child.id, 'ok')
+                emitEvent('node_end', { nodeId: child.id, ok: true, result: codeResult })
+              } else if (child.type === 'action') {
+                const { actionId, params } = child.data
+                const { expandAction } = opts
+                if (!expandAction) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    ok: false,
+                    message: 'action executor not wired',
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: 'parallel child action node: executor not wired',
+                  })
+                  emitEvent('workflow_error', { message: 'action executor not wired' })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
+                }
+                const resolvedActionParams = params ? resolveArgsRefs(params, ctx) : {}
+                const actionResult = await expandAction(actionId, resolvedActionParams, ctx)
+                if (!actionResult.ok) {
+                  setStatus(child.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: child.id,
+                    actionId,
+                    ok: false,
+                    result: actionResult,
+                    message: actionResult.message,
+                  })
+                  setStatus(node.id, 'fail')
+                  emitEvent('node_end', {
+                    nodeId: node.id,
+                    ok: false,
+                    message: `parallel child action "${actionId}" failed: ${actionResult.message}`,
+                  })
+                  emitEvent('workflow_error', {
+                    message: `Action "${actionId}" failed: ${actionResult.message}`,
+                  })
+                  workflowRunRegistry.finishRun(runKey, 'error', handle.runId)
+                  return
+                }
+                nodeOutputs[child.id] = actionResult
+                lastResult = actionResult
+                setStatus(child.id, 'ok')
+                emitEvent('node_end', { nodeId: child.id, actionId, ok: true, result: actionResult })
               } else if (child.type === 'wait') {
                 await delay(child.data.ms, signal)
                 setStatus(child.id, 'ok')

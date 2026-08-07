@@ -68,6 +68,20 @@ const ParallelData = z.object({
   maxConcurrency: z.number().int().min(1).max(4).default(1),
   comment: z.string().optional(),
 })
+const CodeData = z.object({
+  kind: z.literal('code'),
+  code: z.string().min(1),
+  params: z.record(z.string(), ValueRefSchema).optional(),
+  label: z.string().optional(),
+  comment: z.string().optional(),
+})
+const ActionData = z.object({
+  kind: z.literal('action'),
+  actionId: z.string().min(1),
+  params: z.record(z.string(), ValueRefSchema).optional(),
+  label: z.string().optional(),
+  comment: z.string().optional(),
+})
 
 // ── WorkflowNode (discriminated by type; data.kind automatically matches) ──
 
@@ -80,6 +94,8 @@ export const WorkflowNode = z.discriminatedUnion('type', [
   z.object({ id: z.string().min(1), type: z.literal('loop'), position: positionSchema, data: LoopData }),
   z.object({ id: z.string().min(1), type: z.literal('wait'), position: positionSchema, data: WaitData }),
   z.object({ id: z.string().min(1), type: z.literal('parallel'), position: positionSchema, data: ParallelData }),
+  z.object({ id: z.string().min(1), type: z.literal('code'), position: positionSchema, data: CodeData }),
+  z.object({ id: z.string().min(1), type: z.literal('action'), position: positionSchema, data: ActionData }),
 ])
 
 export type WorkflowNode = z.infer<typeof WorkflowNode>
@@ -109,10 +125,26 @@ export const WorkflowDocument = z.object({
   nodes: z.array(WorkflowNode),
   edges: z.array(WorkflowEdge),
   viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }).optional(),
+  codeApproval: z
+    .object({
+      status: z.enum(['approved', 'pending']),
+      approvedAt: z.number().optional(),
+    })
+    .optional(),
   runMode: z.preprocess(
     (val) => (val === 'dry' ? 'sandbox' : val),
     z.enum(['sandbox', 'real'])
   ).default('sandbox'),
+  inputs: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        schema: z.unknown().optional(),
+        default: z.unknown().optional(),
+      }),
+    )
+    .optional(),
+  vars: z.record(z.string(), z.unknown()).optional(),
 })
 
 export type WorkflowDocument = z.infer<typeof WorkflowDocument>
@@ -130,6 +162,8 @@ export const PatchOp = z.discriminatedUnion('op', [
   z.object({ op: z.literal('setSessionId'), sessionId: z.string().nullable() }),
   z.object({ op: z.literal('setRunMode'), runMode: z.preprocess((v) => v === 'dry' ? 'sandbox' : v, z.enum(['sandbox', 'real'])) }),
   z.object({ op: z.literal('replace'), workflow: WorkflowDocument }),
+  z.object({ op: z.literal('setVars'), vars: z.record(z.string(), z.unknown()) }),
+  z.object({ op: z.literal('setInputs'), inputs: z.array(z.object({ name: z.string().min(1), schema: z.unknown().optional(), default: z.unknown().optional() })) }),
 ])
 
 export type PatchOp = z.infer<typeof PatchOp>
@@ -158,6 +192,10 @@ export const WorkflowReplaceInput = z.object({
   viewport: z.object({ x: z.number(), y: z.number(), zoom: z.number() }).optional(),
   version: z.number().optional(),
   runMode: z.preprocess((v) => v === 'dry' ? 'sandbox' : v, z.enum(['sandbox', 'real'])).optional(),
+  inputs: z
+    .array(z.object({ name: z.string().min(1), schema: z.unknown().optional(), default: z.unknown().optional() }))
+    .optional(),
+  vars: z.record(z.string(), z.unknown()).optional(),
 }).passthrough()
 
 export type WorkflowReplaceInput = z.infer<typeof WorkflowReplaceInput>

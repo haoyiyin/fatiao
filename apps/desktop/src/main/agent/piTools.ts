@@ -9,6 +9,7 @@ import {
   requiresApproval,
   riskForTool,
   allBridgedRegistryNames,
+  resolveSessionCaptureFile,
 } from "./bridgePolicy";
 import { requestApproval } from "./approvalQueue";
 
@@ -53,6 +54,20 @@ function bridgeTool(def: { name: string; description: string }) {
         });
         if (decision !== 'approved') {
           throw new Error(`tool approval rejected: ${def.name}`);
+        }
+      }
+
+      // vision.capture writes under dataRoot; rewrite relative file to the
+      // session cwd so the agent can read it back with its builtin read/bash.
+      if (def.name === "vision.capture") {
+        const p = params as Record<string, unknown> | undefined;
+        if (p && typeof p.file === "string") {
+          const sid = getCurrentAgentSessionId() ?? undefined;
+          p.file = resolveSessionCaptureFile(
+            p.file,
+            sid,
+            process.env["FATIAO_DATA_ROOT"] ?? "",
+          );
         }
       }
 

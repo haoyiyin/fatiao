@@ -1,3 +1,6 @@
 export type { Observation, ToolDef } from './types'
 export { register, listTools, invokeTool } from './registry'
 export { registerCoreTools, CORE_TOOL_NAMES } from './adapters'
+export { WEB_FETCH_TOOL, WEB_SEARCH_TOOL, WEB_TOOL_NAMES } from './webTools'
+export { ACTION_TOOLS, ACTION_TOOL_NAMES, registerActionTools } from './actionTools'
+export { FILE_SEARCH_TOOLS, registerFileSearchTools } from './fileSearch'

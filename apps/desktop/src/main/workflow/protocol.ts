@@ -5,9 +5,10 @@ import type { Observation } from '../tools/types'
 // ── Host → Worker ──
 
 export type HostToWorker =
-  | { type: 'start'; runId: string; doc: WorkflowDocument; mode: 'sandbox' | 'real' }
+  | { type: 'start'; runId: string; doc: WorkflowDocument; mode: 'sandbox' | 'real'; initialVars?: Record<string, unknown> }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string } & Observation
+  | { type: 'code_result'; callId: string } & Observation
 
 // ── Worker → Host ──
 
@@ -15,6 +16,7 @@ export type WorkerToHost =
   | { type: 'ready' }
   | { type: 'workflow_event'; event: WorkflowEvent }
   | { type: 'tool_call'; id: string; toolId: string; args: unknown }
+  | { type: 'code_call'; id: string; code: string; params: unknown }
   | { type: 'fatal'; message: string }
 
 // ── NDJSON codec ──

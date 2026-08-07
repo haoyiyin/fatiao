@@ -21,6 +21,8 @@ export interface SandboxChild {
 }
 
 function adaptChildProcess(child: ChildProcess): SandboxChild {
+  // EPIPE guard: prevent unhandled 'error' on stdin pipe from crashing main process
+  child.stdin?.on('error', () => {})
   return {
     pid: child.pid!,
     stdin: { write: (data: string) => child.stdin!.write(data) },

@@ -19,6 +19,8 @@ interface SettingsValue {
   agentSandbox: boolean
   agentMemory: boolean
   workflowRunMode: 'dry' | 'real'
+  sandboxNetwork: 'locked' | 'open'
+  sandboxHardening: boolean
   platform: NodeJS.Platform
   sandboxAvailable: boolean
 }
@@ -29,6 +31,8 @@ function buildSettingsValue(): SettingsValue {
     agentSandbox: s.agentSandbox,
     agentMemory: s.agentMemory,
     workflowRunMode: s.workflowRunMode,
+    sandboxNetwork: s.sandboxNetwork,
+    sandboxHardening: s.sandboxHardening,
     platform: process.platform,
     sandboxAvailable: process.platform === 'win32',
   }
@@ -38,7 +42,8 @@ function buildSettingsValue(): SettingsValue {
 const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
   agentMemory: z.boolean().optional(),
-  workflowRunMode: z.enum(['dry', 'real']).optional(),
+  sandboxNetwork: z.enum(['locked', 'open']).optional(),
+  sandboxHardening: z.boolean().optional(),
 })
 
 // ── Format Zod errors ──
@@ -65,7 +70,7 @@ export function registerSettingsIpc(): void {
       }
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
-        setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real' })
+        setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
       }
       return success(buildSettingsValue())
     } catch (err) {

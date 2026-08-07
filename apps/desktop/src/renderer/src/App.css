@@ -880,13 +880,16 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 24px 16px 48px;
+  padding: 24px 16px 0;
   min-height: 0;
+}
+.ft-new-task .ft-hero {
+  width: 100%;
+  padding-bottom: 24px;
 }
 .ft-new-task .ft-composer {
   width: min(560px, 100%);
-  padding-top: 20px;
+  padding-bottom: 16px;
 }
 
 /* ── Step 5 — Floating Composer ── */

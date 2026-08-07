@@ -15,7 +15,11 @@ const piPackages = [
 
 // pi-hermes-memory ships only TS (main: src/index.ts). Must bundle+transpile into CJS main/worker.
 // better-sqlite3 stays external (native .node + asarUnpack).
-const bundleIntoMain = ['zod', ...piPackages, 'pi-hermes-memory']
+// @ff-labs/fff-node stays EXTERNAL (not bundled): its loader locates the native DLL
+// relative to its own node_modules path (pkg.name probe + platform bin package), which
+// breaks inside a bundle. It is ESM-only, so fileSearch.ts loads it via await import()
+// (dynamic ESM import works from CJS main). ffi-rs + @ff-labs/fff-bin-* also stay external + asarUnpack.
+const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'pi-hermes-memory', 'turndown', '@mozilla/readability', 'linkedom']
 
 export default defineConfig({
   main: {
@@ -25,12 +29,20 @@ export default defineConfig({
       outDir: resolve(outDir, 'main'),
       emptyOutDir: true,
       rollupOptions: {
+        // photon-node ships a .wasm asset next to its CJS entry; bundling it into
+        // out/main breaks the wasm read (bundle __dirname ≠ package dir) and read
+        // tool image resize silently fails (loadPhoton → null). Keep it external.
+        external: ['@silvia-odwyer/photon-node'],
         input: {
           index: resolve('src/main/index.ts'),
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
           workflowWorker: resolve('src/main/workflow/workflowWorker.ts'),
+          codeNodeWorker: resolve('src/main/workflow/codeNode/codeNodeWorker.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
           fullE2e: resolve('src/main/fullE2e.ts'),
+          agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
+          runAgentE2e: resolve('src/main/runAgentE2e.ts'),
+          sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
         },
         output: {
           entryFileNames: '[name].js',

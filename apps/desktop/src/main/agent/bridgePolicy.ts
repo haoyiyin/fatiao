@@ -7,15 +7,41 @@
  * Deny:              process.kill must NEVER be bridged.
  */
 
+import { join, isAbsolute } from 'path'
+import { resolveSessionCwd } from '../session/store'
 import type { ToolRisk } from './types'
 
 export type { ToolRisk }
 
+import { DENIED_TOOL_NAMES } from '../tools/denyList'
+
+/**
+ * vision.capture writes its file under dataRoot (resolveUnderDataRoot), but the
+ * agent's builtin read/bash cwd is the per-session folder. Rewrite relative
+ * capture targets to the session cwd so the agent can read back its screenshots
+ * at the same relative path it asked for.
+ * ponytail: vision.findPic* template paths share this split — revisit when
+ * template handling gets a session-aware resolve.
+ */
+export function resolveSessionCaptureFile(
+  file: string,
+  sessionId: string | undefined,
+  dataRoot: string,
+): string {
+  if (!sessionId || isAbsolute(file)) return file
+  try {
+    return join(resolveSessionCwd(sessionId, dataRoot), file)
+  } catch {
+    return file
+  }
+}
+
 /** Hard deny — must never appear in any bridged list. */
-export const AGENT_BRIDGE_DENY = ['process.kill'] as const
+export const AGENT_BRIDGE_DENY = DENIED_TOOL_NAMES
 
 /** Stage-1: free tools (read-only / safe desktop open). */
 export const STAGE1_FREE_TOOLS = [
+  'action.get',
   'workflow.get',
   'workflow.apply',
   'workflow.run',
@@ -36,10 +62,16 @@ export const STAGE1_FREE_TOOLS = [
   'vision.findPic',
   'vision.findColor',
   'vision.cmpColor',
+  'web.fetch',
+  'web.search',
+  'file.search',
+  'file.grep',
 ] as const
 
 /** Stage-2: mutators — need user approval. */
 export const STAGE2_GATED_TOOLS = [
+  'action.apply',
+  'action.run',
   'window.bind',
   'window.unbind',
   'window.setState',
@@ -89,6 +121,7 @@ const riskMap: Record<string, ToolRisk> = {}
 
 for (const t of STAGE1_FREE_TOOLS) riskMap[t] = 'none'
 for (const t of STAGE2_GATED_TOOLS) riskMap[t] = 'mutate'
+riskMap['action.run'] = 'network' // executes arbitrary tool chain
 for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
 
 // Override specific tools with more accurate risk
@@ -96,6 +129,8 @@ riskMap['mail.send'] = 'network'
 riskMap['app.openUrl'] = 'network'
 riskMap['app.openPath'] = 'network'
 riskMap['app.start'] = 'network'
+riskMap['web.fetch'] = 'network'
+riskMap['web.search'] = 'network'
 
 export function isDeniedTool(name: string): boolean {
   return denySet.has(name)

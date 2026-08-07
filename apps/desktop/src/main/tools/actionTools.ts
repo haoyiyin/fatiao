@@ -1,0 +1,222 @@
+import { z } from 'zod'
+import type { Observation, ToolDef } from './types'
+import { register, invokeTool as invokeToolFn } from './registry'
+import { isDeniedToolName } from './denyList'
+import { listActions, getAction, upsertAction, assertSafeActionId } from '../actions/actionsStore'
+import type { Action } from '../actions/actionsStore'
+
+// ── Shared schemas ──
+
+const ActionSchemaZod = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(256),
+  description: z.string().max(4096).default(''),
+  paramsSchema: z
+    .object({})
+    .passthrough()
+    .optional(),
+  steps: z
+    .array(
+      z.object({
+        toolId: z.string().min(1),
+        args: z.record(z.string(), z.unknown()),
+      }),
+    )
+    .min(1)
+    .max(128),
+})
+
+// ── Tool defs ──
+
+export const ACTION_TOOLS: ToolDef[] = [
+  // ── action.get ──
+  {
+    name: 'action.get',
+    description: '获取已保存的 action 定义（通过 actionId）。若不存在返回 ok:false。',
+    schema: z.object({
+      actionId: z.string().min(1).max(128),
+    }),
+    fn: (args): Observation => {
+      const { actionId } = args as { actionId: string }
+      try {
+        const action = getAction(actionId)
+        if (!action) {
+          return {
+            ok: false,
+            message: `Action not found: "${actionId}"`,
+            fatiaoCode: 'NOT_FOUND',
+          }
+        }
+        return { ok: true, value: action }
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        }
+      }
+    },
+  },
+
+  // ── action.apply ──
+  {
+    name: 'action.apply',
+    description:
+      '创建或更新 action 定义。传入完整的 action 对象（包括 id、title、description、steps）。steps 为工具调用数组 [{toolId, args}]，不能包含 action 工具本身。',
+    schema: z.object({
+      action: ActionSchemaZod,
+    }),
+    fn: (args): Observation => {
+      const { action } = args as { action: Action }
+      try {
+        const result = upsertAction(action as Action)
+        return { ok: true, value: { actionId: result.id } }
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        }
+      }
+    },
+  },
+
+  // ── action.run ──
+  {
+    name: 'action.run',
+    description:
+      '运行已保存的 action（按 actionId）。按顺序执行 steps 中的每个工具调用。代码步骤暂未接入（C2-2）。',
+    schema: z.object({
+      actionId: z.string().min(1).max(128),
+      params: z.record(z.string(), z.unknown()).optional().default({}),
+    }),
+    fn: async (args): Promise<Observation> => {
+      const { actionId, params } = args as {
+        actionId: string
+        params?: Record<string, unknown>
+      }
+
+      let actionDef: Action | undefined
+      try {
+        actionDef = getAction(actionId)
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        }
+      }
+
+      if (!actionDef) {
+        return {
+          ok: false,
+          message: `Action not found: "${actionId}"`,
+          fatiaoCode: 'NOT_FOUND',
+        }
+      }
+
+      if (!actionDef.steps || actionDef.steps.length === 0) {
+        return {
+          ok: false,
+          message: `Action "${actionId}" has no steps`,
+        }
+      }
+
+      const results: Array<{
+        stepIndex: number
+        toolId: string
+        ok: boolean
+        value?: unknown
+        message?: string
+      }> = []
+
+      for (let i = 0; i < actionDef.steps.length; i++) {
+        const step = actionDef.steps[i]
+
+        // Deny-list gate: reject forbidden tools before execution
+        if (isDeniedToolName(step.toolId)) {
+          return {
+            ok: false as const,
+            message: `该工具不允许在工作流中使用："${step.toolId}"`,
+          } as Observation
+        }
+
+        // C2-2: code steps are not wired yet
+        if (step.toolId === 'code') {
+          results.push({
+            stepIndex: i,
+            toolId: 'code',
+            ok: false,
+            message: 'Code step not wired yet (C2-2)',
+          })
+          return {
+            ok: false as const,
+            message: `Step ${i} failed: code step not wired yet (C2-2)`,
+            value: results,
+          } as Observation
+        }
+
+        try {
+          // Merge params into step args (params override step defaults)
+          // Simple shallow merge: params keys override same-named args keys
+          const mergedArgs: Record<string, unknown> = { ...step.args }
+          if (params) {
+            for (const [k, v] of Object.entries(params)) {
+              mergedArgs[k] = v
+            }
+          }
+
+          const obs = await invokeToolFn(step.toolId, mergedArgs)
+          results.push({
+            stepIndex: i,
+            toolId: step.toolId,
+            ok: obs.ok,
+            value: obs.ok ? obs.value : undefined,
+            message: obs.ok ? undefined : obs.message,
+          })
+
+          if (!obs.ok) {
+            return {
+              ok: false as const,
+              message: `Step ${i} (${step.toolId}) failed: ${obs.message}`,
+              value: results,
+            } as Observation
+          }
+        } catch (err) {
+          results.push({
+            stepIndex: i,
+            toolId: step.toolId,
+            ok: false,
+            message: err instanceof Error ? err.message : String(err),
+          })
+          return {
+            ok: false as const,
+            message: `Step ${i} (${step.toolId}) threw: ${err instanceof Error ? err.message : String(err)}`,
+            value: results,
+          } as Observation
+        }
+      }
+
+      return {
+        ok: true,
+        value: {
+          actionId,
+          steps: results,
+        },
+      }
+    },
+  },
+]
+
+export const ACTION_TOOL_NAMES = ACTION_TOOLS.map((t) => t.name)
+
+// ── Self-check ──
+const required = ['action.get', 'action.apply', 'action.run']
+for (const name of required) {
+  if (!ACTION_TOOL_NAMES.includes(name)) {
+    throw new Error(`action tool check: missing ${name}`)
+  }
+}
+
+export function registerActionTools(): void {
+  for (const def of ACTION_TOOLS) {
+    register(def)
+  }
+}

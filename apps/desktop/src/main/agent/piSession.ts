@@ -13,6 +13,7 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { resolvePromptTier } from './promptTier'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
+import { createBashWithHardTimeout } from './bashGuard'
 import { getMainSettings } from '../settings/store'
 import {
   HERMES_TOOL_NAMES,
@@ -103,7 +104,12 @@ export async function runPiGoal(
 
   // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
-  const factories: any[] = [fatiaoToolsExtension, askUserQuestionExtension, todoExtension]
+  const factories: any[] = [
+    fatiaoToolsExtension,
+    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
+    askUserQuestionExtension,
+    todoExtension,
+  ]
   let hermesOn = false
   if (agentMemoryWanted) {
     ensureHermesConfig(agentDir)

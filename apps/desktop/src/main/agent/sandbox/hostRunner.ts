@@ -7,7 +7,7 @@ import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAu
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
-import { requiresApproval, riskForTool } from '../bridgePolicy'
+import { requiresApproval, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
 import { beginApprovalRunContext, endApprovalRunContext, requestApproval, PermissionMode } from '../approvalQueue'
 import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
@@ -17,6 +17,7 @@ import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
+import { startEgressProxy, stopEgressProxy } from './egressProxy'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { resolvePiSessionDir } from '../piSessionStore'
@@ -48,6 +49,57 @@ export async function runPiGoalSandboxed(
   const dr = resolveDataRoot(dataRoot)
   const llm = resolveLlmConfig({ dataRoot: dr, override: modelOverride })
 
+  // ── Network lock: egress proxy + worker allowlist (unless sandboxNetwork:'open') ──
+  // Worker may only reach allowlisted hosts through the localhost CONNECT proxy.
+  let egressHandle: { port: number; close: () => Promise<void> } | undefined
+  let proxyPort: number | undefined
+  let networkAllowlist: string[] | undefined
+  try {
+    if (getMainSettings().sandboxNetwork !== 'open') {
+      const hosts = new Set<string>(['localhost:443', '127.0.0.1:443'])
+      const addHost = (baseUrl: string): void => {
+        try {
+          const u = new URL(baseUrl)
+          const port = u.port || (u.protocol === 'http:' ? '80' : '443')
+          hosts.add(`${u.hostname}:${port}`)
+        } catch { /* ignore */ }
+      }
+      try {
+        const rt = await getModelAuthRuntime()
+        for (const p of rt.getProviders()) {
+          if (p.baseUrl) addHost(p.baseUrl)
+        }
+      } catch {
+        // modelAuth not ready — catalog hosts unknown, defaults below still apply
+      }
+      for (const m of getMainSettings().customModels ?? []) {
+        if (m.baseUrl) addHost(m.baseUrl)
+      }
+      // Known provider default endpoints (no baseUrl on the provider ⇒ built-in host)
+      const defaults: Record<string, string> = {
+        openai: 'api.openai.com:443',
+        deepseek: 'api.deepseek.com:443',
+        anthropic: 'api.anthropic.com:443',
+        gemini: 'generativelanguage.googleapis.com:443',
+        xai: 'api.x.ai:443',
+        openrouter: 'openrouter.ai:443',
+      }
+      const key = llm.provider.startsWith('custom_') ? '' : llm.provider
+      if (key && defaults[key]) hosts.add(defaults[key])
+      networkAllowlist = [...hosts]
+      egressHandle = await startEgressProxy(networkAllowlist, dr)
+      proxyPort = egressHandle.port
+    }
+  } catch (err) {
+    // Lock failure is a hard error — do NOT silently continue with lock off.
+    appendDiag(dr, {
+      phase: 'sandbox.egress.startFailed',
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    })
+    throw err
+  }
+
   // Ensure custom providers are registered on main so tool path sees them
   try {
     const rt = await getModelAuthRuntime()
@@ -78,6 +130,7 @@ export async function runPiGoalSandboxed(
     })
     const zh = mapSandboxError(msg)
     onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+    await egressHandle?.close()
     return { ok: false, message: zh }
   }
 
@@ -106,6 +159,7 @@ export async function runPiGoalSandboxed(
   if (!spawned.ok) {
     const zh = mapSandboxError(spawned.message)
     onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+    await egressHandle?.close()
     return { ok: false, message: zh }
   }
 
@@ -152,6 +206,17 @@ export async function runPiGoalSandboxed(
       if (abortTimer) {
         clearTimeout(abortTimer)
         abortTimer = null
+      }
+      if (egressHandle) {
+        const h = egressHandle
+        egressHandle = undefined
+        h.close().catch(() => {
+          /* ignore */
+        })
+      } else {
+        stopEgressProxy().catch(() => {
+          /* ignore */
+        })
       }
       try {
         rl.close()
@@ -247,39 +312,54 @@ export async function runPiGoalSandboxed(
         if (started) return
         started = true
 
-        const sessionCwd = resolveSessionCwd(sessionId, dr)
-        const piSessionDir = resolvePiSessionDir(sessionCwd)
+        let startMsg: HostToWorker | undefined
+        try {
+          const sessionCwd = resolveSessionCwd(sessionId, dr)
+          const piSessionDir = resolvePiSessionDir(sessionCwd)
 
-        const toolNames = listBridgedToolNames()
-        const toolParameters: Record<string, unknown> = {}
-        const toolDescriptions: Record<string, string> = {}
-        for (const apiName of toolNames) {
-          const reg = fromApiToolName(apiName)
-          toolParameters[apiName] = parametersForRegistry(reg)
-          const def = getTool(reg)
-          if (def?.description) toolDescriptions[apiName] = def.description
-        }
+          const toolNames = listBridgedToolNames()
+          const toolParameters: Record<string, unknown> = {}
+          const toolDescriptions: Record<string, string> = {}
+          for (const apiName of toolNames) {
+            const reg = fromApiToolName(apiName)
+            toolParameters[apiName] = parametersForRegistry(reg)
+            const def = getTool(reg)
+            if (def?.description) toolDescriptions[apiName] = def.description
+          }
 
-        const snap = getTodoState(sessionId)
-        const initialTodoState =
-          snap.tasks.length > 0 || snap.nextId > 1
-            ? { tasks: snap.tasks.map((t) => ({ ...t })), nextId: snap.nextId }
-            : undefined
+          const snap = getTodoState(sessionId)
+          const initialTodoState =
+            snap.tasks.length > 0 || snap.nextId > 1
+              ? { tasks: snap.tasks.map((t) => ({ ...t })), nextId: snap.nextId }
+              : undefined
 
-        const startMsg: HostToWorker = {
-          type: 'start',
-          goal,
-          sessionId,
-          runId,
-          sessionCwd,
-          toolNames,
-          toolParameters,
-          toolDescriptions,
-          provider: llm.provider,
-          model: llm.model,
-          agentMemory: getMainSettings().agentMemory !== false,
-          piSessionDir,
-          ...(initialTodoState ? { initialTodoState } : {}),
+          startMsg = {
+            type: 'start',
+            goal,
+            sessionId,
+            runId,
+            sessionCwd,
+            toolNames,
+            toolParameters,
+            toolDescriptions,
+            provider: llm.provider,
+            model: llm.model,
+            agentMemory: getMainSettings().agentMemory !== false,
+            piSessionDir,
+            sandboxHardening: getMainSettings().sandboxHardening !== false,
+            ...(networkAllowlist ? { networkAllowlist } : {}),
+            ...(proxyPort ? { proxyPort } : {}),
+            ...(initialTodoState ? { initialTodoState } : {}),
+          }
+        } catch (err) {
+          // Registry not initialized / a bridged tool missing — surface a clean
+          // error instead of an uncaught main-process exception (Electron popup).
+          const raw = err instanceof Error ? err.message : String(err)
+          appendDiag(dr, { phase: 'sandbox.startPayload', failRank: 7, message: raw, settled })
+          const zh = mapSandboxError(`agentWorker start payload failed: ${raw}`)
+          onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
+          finalize(false, zh)
+          return
         }
         child.stdin.write(encode(startMsg))
         return
@@ -396,6 +476,12 @@ export async function runPiGoalSandboxed(
             }
 
             const result = await invokeTool(registryName, args)
+            // vision.capture writes under dataRoot; rewrite relative file to the
+            // session cwd (same contract as the in-process bridge in piTools.ts).
+            if (registryName === 'vision.capture' && args && typeof (args as { file?: unknown }).file === 'string') {
+              const args2 = args as { file: string }
+              args2.file = resolveSessionCaptureFile(args2.file, sessionId, dr)
+            }
             // Record for circuit breaker
             recordResult(sessionId, runId, registryName, result.ok, result.message);
 

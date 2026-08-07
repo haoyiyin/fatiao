@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { BrowserWindow } from 'electron'
 import type { Observation, ToolDef } from './types'
 import { register, listTools, invokeTool as invokeToolFn } from './registry'
+import { isDeniedToolName } from './denyList'
 import {
   getWorkflow,
   getWorkflowBySession,
@@ -39,8 +40,25 @@ function validateToolNodes(
   const names = new Set(registryTools.map((t) => t.name))
   for (const node of nodes) {
     if (node.type === 'tool' && node.data.kind === 'tool' && node.data.toolId) {
+      if (isDeniedToolName(node.data.toolId)) {
+        return `该工具不允许在工作流中使用："${node.data.toolId}"（节点 "${node.id}"）`
+      }
       if (!names.has(node.data.toolId)) {
         return `Tool not registered: "${node.data.toolId}" on node "${node.id}"`
+      }
+    }
+  }
+  return null
+}
+
+function validateCodeNodes(nodes: WorkflowDocumentType['nodes']): string | null {
+  for (const node of nodes) {
+    if (node.type === 'code' && node.data.kind === 'code') {
+      if (!node.data.code || node.data.code.trim().length === 0) {
+        return `代码节点 "${node.id}" 的代码内容为空`
+      }
+      if (node.data.code.length >= 64 * 1024) {
+        return `代码节点 "${node.id}" 的代码超过 64KB 限制`
       }
     }
   }
@@ -72,7 +90,7 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
   {
     name: 'workflow.run',
     description:
-      '运行当前 session 绑定的 workflow 图验证。Runner 执行 tool 节点，勿用桌面 tool 直调。',
+      '运行当前 session 绑定的 workflow 图验证。如工作流含代码节点需先在界面确认。Runner 执行 tool 节点，勿用桌面 tool 直调。',
     schema: z.object({
       sessionId: z.string().optional(),
       workflowId: z.string().optional(),
@@ -230,6 +248,9 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
           if (toolErr) return { ok: false, message: toolErr }
         }
 
+        const codeErr = validateCodeNodes(doc.nodes)
+        if (codeErr) return { ok: false, message: codeErr }
+
         saveWorkflow(doc)
         notifyDoc(doc)
         return { ok: true, value: doc }
@@ -292,6 +313,9 @@ export const WORKFLOW_TOOLS: ToolDef[] = [
           const toolErr = validateToolNodes(doc.nodes, toolList)
           if (toolErr) return { ok: false, message: toolErr }
         }
+
+        const codeErr = validateCodeNodes(doc.nodes)
+        if (codeErr) return { ok: false, message: codeErr }
       }
 
       // Bind sessionId if provided and not already set

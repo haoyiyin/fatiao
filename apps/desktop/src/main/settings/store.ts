@@ -26,6 +26,10 @@ const MainSettingsSchema = z.object({
   agentMemory: z.boolean().default(true),
   // default dry — safer until user explicitly chooses real desktop input
   workflowRunMode: z.enum(['dry', 'real']).default('dry'),
+  /** Sandbox network egress: 'locked' = allowlist via main-side proxy; 'open' = unrestricted. */
+  sandboxNetwork: z.enum(['locked', 'open']).default('locked'),
+  /** Worker fs write-path jail: true = writes outside sandbox roots throw E_ACCESS_DENIED. */
+  sandboxHardening: z.boolean().default(true),
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
   customModels: z.array(CustomModelMetaSchema).default([]),
@@ -35,7 +39,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, workflowRunMode: 'dry', customModels: [] })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, workflowRunMode: 'dry', sandboxNetwork: 'locked', sandboxHardening: true, customModels: [] })
 
 // ── Internal state ──
 
@@ -90,6 +94,8 @@ export function setMainSettings(partial: {
   agentSandbox?: boolean
   agentMemory?: boolean
   workflowRunMode?: 'dry' | 'real'
+  sandboxNetwork?: 'locked' | 'open'
+  sandboxHardening?: boolean
   llmProvider?: string
   llmModel?: string
   customModels?: CustomModelMeta[]

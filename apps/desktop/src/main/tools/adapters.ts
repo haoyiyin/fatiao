@@ -7,7 +7,9 @@ import * as b from '../automation/backend'
 import { messageBeep } from '../automation/native/win32'
 import { openPath, startApp, openUrl } from './appOpen'
 import { registerWorkflowTools } from './workflowTools'
+import { registerActionTools } from './actionTools'
 import { mailSendTool } from './mailSend'
+import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
 // ── Result mapping helpers ──
 
@@ -24,8 +26,8 @@ function findResult(r: { ret: number; x: number; y: number }): Observation {
 
 // ── Tool definitions ──
 
+// ── Mouse ──
 export const CORE_TOOLS: ToolDef[] = [
-  // ── Mouse ──
   {
     name: 'mouse.moveTo',
     description: '移动鼠标到绝对坐标',
@@ -497,6 +499,10 @@ export const CORE_TOOLS: ToolDef[] = [
     fn: (args) => mailSendTool(args)
   },
 
+  // ── Web ──
+  WEB_FETCH_TOOL,
+  WEB_SEARCH_TOOL,
+
   // ── Clipboard ──
   {
     name: 'clipboard.get',
@@ -536,4 +542,5 @@ export function registerCoreTools(
     register(def)
   }
   registerWorkflowTools(getMainWindow)
+  registerActionTools()
 }

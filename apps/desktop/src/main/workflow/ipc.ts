@@ -20,10 +20,13 @@ import {
   genWorkflowId,
 } from './store'
 import { listTools, invokeTool as invokeToolFn } from '../tools/registry'
+import { isDeniedToolName } from '../tools/denyList'
 import { workflowRunRegistry } from './runner'
 import { startWorkflowRun } from './runService'
 import { setWorkflowNotifyWindow, broadcastWorkflowChanged } from './notify'
 import { refreshSnapshotsForWorkflow, removeAutomationsForWorkflow } from './automationsStore'
+import { listHooksByWorkflowId, toggleHook } from '../hooks/hooksStore'
+import { listActions, getAction, removeAction } from '../actions/actionsStore'
 import { exportWorkflowTemplate, importWorkflowTemplate } from './templateExport'
 
 // ── Result types ──
@@ -50,8 +53,25 @@ function validateToolNodes(nodes: WorkflowDocumentType['nodes'], registryTools: 
   const names = new Set(registryTools.map((t) => t.name))
   for (const node of nodes) {
     if (node.type === 'tool' && node.data.kind === 'tool' && node.data.toolId) {
+      if (isDeniedToolName(node.data.toolId)) {
+        return `该工具不允许在工作流中使用："${node.data.toolId}"（节点 "${node.id}"）`
+      }
       if (!names.has(node.data.toolId)) {
         return `Tool not registered: "${node.data.toolId}" on node "${node.id}"`
+      }
+    }
+  }
+  return null
+}
+
+function validateCodeNodes(nodes: WorkflowDocumentType['nodes']): string | null {
+  for (const node of nodes) {
+    if (node.type === 'code' && node.data.kind === 'code') {
+      if (!node.data.code || node.data.code.trim().length === 0) {
+        return `代码节点 "${node.id}" 的代码内容为空`
+      }
+      if (node.data.code.length >= 64 * 1024) {
+        return `代码节点 "${node.id}" 的代码超过 64KB 限制`
       }
     }
   }
@@ -128,6 +148,8 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
           edges: input.edges ?? [],
           viewport: input.viewport,
           runMode: input.runMode ?? existingDoc?.runMode ?? 'sandbox',
+          inputs: input.inputs,
+          vars: input.vars,
         }
 
         const structErr = validateWorkflow(doc)
@@ -137,6 +159,9 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
           const toolErr = validateToolNodes(doc.nodes, toolList)
           if (toolErr) return failure(toolErr)
         }
+
+        const codeErr = validateCodeNodes(doc.nodes)
+        if (codeErr) return failure(codeErr)
 
         saveWorkflow(doc)
         // Keep automation snapshots in sync so schedulers run the current graph.
@@ -195,6 +220,9 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
           const toolErr = validateToolNodes(doc.nodes, toolList)
           if (toolErr) return failure(toolErr)
         }
+
+        const codeErr = validateCodeNodes(doc.nodes)
+        if (codeErr) return failure(codeErr)
       }
 
       // Bind sessionId if provided and not already set
@@ -303,6 +331,109 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
     }
   })
 
+  // ── workflow:approveCodeNodes ──
+  const ApproveCodeNodesParams = z.object({
+    workflowId: z.string().optional(),
+    sessionId: z.string().optional(),
+  })
+
+  ipcMain.handle('workflow:approveCodeNodes', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ApproveCodeNodesParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { workflowId, sessionId } = parsed.data
+
+      let doc: WorkflowDocumentType | null = null
+      if (workflowId) {
+        doc = getWorkflow(workflowId)
+      } else if (sessionId) {
+        doc = getWorkflowBySession(sessionId)
+      } else {
+        return failure('workflowId or sessionId required')
+      }
+
+      if (!doc) return failure('Workflow not found')
+
+      doc = {
+        ...doc,
+        codeApproval: { status: 'approved', approvedAt: Date.now() },
+      }
+
+      saveWorkflow(doc)
+      broadcastWorkflowChanged({ workflowId: doc.id, sessionId: doc.sessionId })
+      return success(doc)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workflow:setVars ──
+  const SetVarsParams = z.object({
+    workflowId: z.string().optional(),
+    sessionId: z.string().optional(),
+    vars: z.record(z.string(), z.unknown()),
+  })
+
+  ipcMain.handle('workflow:setVars', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = SetVarsParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { workflowId, sessionId, vars } = parsed.data
+
+      let doc: WorkflowDocumentType | null = null
+      if (workflowId) {
+        doc = getWorkflow(workflowId)
+      } else if (sessionId) {
+        doc = getWorkflowBySession(sessionId)
+      } else {
+        return failure('workflowId or sessionId required')
+      }
+
+      if (!doc) return failure('Workflow not found')
+
+      doc = applyOps(doc.id, [{ op: 'setVars', vars }])
+      broadcastWorkflowChanged({ workflowId: doc.id, sessionId: doc.sessionId })
+      return success(doc)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── workflow:setInputs ──
+  const SetInputsParams = z.object({
+    workflowId: z.string().optional(),
+    sessionId: z.string().optional(),
+    inputs: z.array(z.object({ name: z.string().min(1), schema: z.unknown().optional(), default: z.unknown().optional() })),
+  })
+
+  ipcMain.handle('workflow:setInputs', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = SetInputsParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { workflowId, sessionId, inputs } = parsed.data
+
+      let doc: WorkflowDocumentType | null = null
+      if (workflowId) {
+        doc = getWorkflow(workflowId)
+      } else if (sessionId) {
+        doc = getWorkflowBySession(sessionId)
+      } else {
+        return failure('workflowId or sessionId required')
+      }
+
+      if (!doc) return failure('Workflow not found')
+
+      doc = applyOps(doc.id, [{ op: 'setInputs', inputs }])
+      broadcastWorkflowChanged({ workflowId: doc.id, sessionId: doc.sessionId })
+      return success(doc)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
   // ── workflow:delete ──
   const DeleteParams = z.object({
     id: z.string(),
@@ -315,9 +446,14 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
 
       const { id } = parsed.data
       const automationsRemoved = removeAutomationsForWorkflow(id)
+      // Disable (not delete) hooks referencing this workflowId
+      let hooksDisabled = 0
+      for (const hook of listHooksByWorkflowId(id)) {
+        if (hook.enabled && toggleHook(hook.id, false)) hooksDisabled++
+      }
       const removed = deleteWorkflow(id)
 
-      return success({ removed, automationsRemoved })
+      return success({ removed, automationsRemoved, hooksDisabled })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -345,6 +481,51 @@ export function registerWorkflowIpc(getMainWindow: () => BrowserWindow | null): 
     try {
       const r = await importWorkflowTemplate(getMainWindow)
       return r.ok ? success(r.value) : failure(r.message)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── actions:list ──
+  ipcMain.handle('actions:list', async (): Promise<Result<unknown>> => {
+    try {
+      return success(listActions())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── actions:get ──
+  const ActionsGetParams = z.object({
+    actionId: z.string().min(1).max(128),
+  })
+
+  ipcMain.handle('actions:get', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ActionsGetParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const action = getAction(parsed.data.actionId)
+      if (!action) return failure(`Action not found: "${parsed.data.actionId}"`)
+      return success(action)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── actions:remove ──
+  const ActionsRemoveParams = z.object({
+    actionId: z.string().min(1).max(128),
+  })
+
+  ipcMain.handle('actions:remove', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ActionsRemoveParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const removed = removeAction(parsed.data.actionId)
+      if (!removed) return failure(`Action not found: "${parsed.data.actionId}"`)
+      return success({ removed: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

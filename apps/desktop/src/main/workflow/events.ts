@@ -15,6 +15,7 @@ export type WorkflowEvent = {
   ts: number
   nodeId?: string
   toolId?: string
+  actionId?: string
   ok?: boolean
   result?: unknown
   message?: string

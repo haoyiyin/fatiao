@@ -18,6 +18,7 @@ import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
+import { createBashWithHardTimeout } from '../bashGuard'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
   HERMES_TOOL_NAMES,
@@ -38,6 +39,9 @@ import { openPiSessionManager } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
+
+import { installNetworkLock } from './networkLock'
+import { installFsJail } from './fsJail'
 
 // ─── stderr logger ────────────────────────────────────────────────────────────
 const log = (...args: unknown[]) =>
@@ -73,6 +77,15 @@ let aborted = false
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
 
+  // ── Network lock: install BEFORE any pi session / model init ──────────
+  if (start.networkAllowlist && start.networkAllowlist.length > 0 && start.proxyPort && start.proxyPort > 0) {
+    installNetworkLock({
+      allowlist: start.networkAllowlist,
+      proxyPort: start.proxyPort,
+    })
+    log('[networkLock] installed for:', start.networkAllowlist.join(', '))
+  }
+
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
 
@@ -82,6 +95,12 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     mkdirSync(legacy, { recursive: true })
     return legacy
   })()
+
+  // ── FS jail: install BEFORE pi session so builtin read/write/edit tools are jailed ──
+  if (start.sandboxHardening !== false) {
+    installFsJail([dataRoot, sessionCwd])
+    log('[fsJail] installed for roots:', dataRoot, sessionCwd)
+  }
   const agentDir = join(dataRoot, 'pi')
   mkdirSync(agentDir, { recursive: true })
   const skillsPath = join(dataRoot, 'agent', 'skills')
@@ -136,6 +155,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const factories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
+    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd)),
     todoExtension,
   ]
   let hermesOn = false

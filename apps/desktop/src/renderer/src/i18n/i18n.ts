@@ -243,6 +243,8 @@ export type MessageKey =
   | 'node.kind.script'
   | 'node.kind.command'
   | 'node.kind.skill'
+  | 'node.kind.code'
+  | 'node.kind.action'
   | 'output.drawer.title'
   | 'output.drawer.id'
   | 'output.drawer.type'
@@ -291,6 +293,15 @@ export type MessageKey =
   | 'workflows.exportFailed'
   | 'workflows.importSuccess'
   | 'workflows.importFailed'
+  | 'workflow.codeNodeConfirm.title'
+  | 'workflow.codeNodeConfirm.ok'
+  | 'workflow.codeNodeConfirm.cancel'
+  | 'workflow.codeNodeConfirm.desc'
+  | 'workflow.codeNodeNotApproved'
+  | 'hooks.trigger.fileWatch'
+  | 'hooks.trigger.hotkey'
+  | 'hooks.trigger.imap'
+  | 'hooks.trigger.webhook'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -538,6 +549,8 @@ const zh: Record<MessageKey, string> = {
   'node.kind.script': '脚本',
   'node.kind.command': '命令',
   'node.kind.skill': '技能',
+  'node.kind.code': '代码',
+  'node.kind.action': '动作',
   'output.drawer.title': '节点详情',
   'output.drawer.id': 'ID',
   'output.drawer.type': '类型',
@@ -586,6 +599,15 @@ const zh: Record<MessageKey, string> = {
   'workflows.exportFailed': '导出失败：{msg}',
   'workflows.importSuccess': '已导入：{title}',
   'workflows.importFailed': '导入失败：{msg}',
+  'workflow.codeNodeConfirm.title': '代码节点确认',
+  'workflow.codeNodeConfirm.ok': '确认运行',
+  'workflow.codeNodeConfirm.cancel': '取消',
+  'workflow.codeNodeConfirm.desc': '该工作流包含代码节点（脚本）。确认运行前请知悉代码将在受限沙箱中执行。',
+  'workflow.codeNodeNotApproved': '工作流包含代码节点，需先在「工作流」界面确认后运行。',
+  'hooks.trigger.fileWatch': '文件监听',
+  'hooks.trigger.hotkey': '热键',
+  'hooks.trigger.imap': '邮件',
+  'hooks.trigger.webhook': 'Webhook',
 }
 
 const en: Record<MessageKey, string> = {
@@ -832,6 +854,8 @@ const en: Record<MessageKey, string> = {
   'node.kind.script': 'Script',
   'node.kind.command': 'Command',
   'node.kind.skill': 'Skill',
+  'node.kind.code': 'Code',
+  'node.kind.action': 'Action',
   'output.drawer.title': 'Node Details',
   'output.drawer.id': 'ID',
   'output.drawer.type': 'Type',
@@ -880,6 +904,15 @@ const en: Record<MessageKey, string> = {
   'workflows.exportFailed': 'Export failed: {msg}',
   'workflows.importSuccess': 'Imported: {title}',
   'workflows.importFailed': 'Import failed: {msg}',
+  'workflow.codeNodeConfirm.title': 'Code Node Confirmation',
+  'workflow.codeNodeConfirm.ok': 'Run',
+  'workflow.codeNodeConfirm.cancel': 'Cancel',
+  'workflow.codeNodeConfirm.desc': 'This workflow contains code nodes (scripts). Please be aware that code will execute in a restricted sandbox.',
+  'workflow.codeNodeNotApproved': 'Workflow contains code nodes. Please confirm in the Workflow panel before running.',
+  'hooks.trigger.fileWatch': 'File Watch',
+  'hooks.trigger.hotkey': 'Hotkey',
+  'hooks.trigger.imap': 'Email',
+  'hooks.trigger.webhook': 'Webhook',
 }
 
 export function t(

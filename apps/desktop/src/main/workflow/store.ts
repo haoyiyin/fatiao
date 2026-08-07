@@ -362,12 +362,15 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
   const doc = loadDoc(workflowId)
   if (!doc) throw new Error(`Workflow not found: ${workflowId}`)
 
+  let structuralChange = false
+
   for (const op of ops) {
     switch (op.op) {
       case 'setNode': {
         const idx = doc.nodes.findIndex((n) => n.id === op.node.id)
         if (idx >= 0) doc.nodes[idx] = op.node
         else doc.nodes.push(op.node)
+        structuralChange = true
         break
       }
       case 'setNodePosition': {
@@ -378,16 +381,19 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
       case 'removeNode': {
         doc.nodes = doc.nodes.filter((n) => n.id !== op.nodeId)
         doc.edges = doc.edges.filter((e) => e.source !== op.nodeId && e.target !== op.nodeId)
+        structuralChange = true
         break
       }
       case 'setEdge': {
         const idx = doc.edges.findIndex((e) => e.id === op.edge.id)
         if (idx >= 0) doc.edges[idx] = op.edge as WorkflowEdge
         else (doc.edges as WorkflowEdge[]).push(op.edge as WorkflowEdge)
+        structuralChange = true
         break
       }
       case 'removeEdge': {
         doc.edges = doc.edges.filter((e) => e.id !== op.edgeId)
+        structuralChange = true
         break
       }
       case 'setTitle': {
@@ -406,8 +412,18 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
         doc.runMode = op.runMode
         break
       }
+      case 'setVars': {
+        doc.vars = op.vars
+        break
+      }
+      case 'setInputs': {
+        doc.inputs = op.inputs
+        break
+      }
       case 'replace': {
-        // merge replace: preserve id and runMode
+        // Full document replace — carry every WorkflowDocument field.
+        // Preserve id, createdAt from old doc if incoming lacks them.
+        // Don't flag as structuralChange — the incoming doc owns its own codeApproval.
         const incoming = op.workflow
         doc.title = incoming.title
         doc.nodes = incoming.nodes
@@ -416,9 +432,19 @@ export function applyOps(workflowId: string, ops: PatchOp[]): WorkflowDocumentTy
         doc.viewport = incoming.viewport
         doc.sessionId = incoming.sessionId
         doc.runMode = incoming.runMode ?? doc.runMode ?? 'sandbox'
+        doc.vars = incoming.vars
+        doc.inputs = incoming.inputs
+        doc.codeApproval = incoming.codeApproval
+        if (incoming.createdAt != null) doc.createdAt = incoming.createdAt
+        if (incoming.version != null) doc.version = incoming.version
         break
       }
     }
+  }
+
+  // Structural changes invalidate prior code approval — user must re-consent.
+  if (structuralChange) {
+    doc.codeApproval = undefined
   }
 
   doc.updatedAt = Date.now()

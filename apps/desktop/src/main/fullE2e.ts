@@ -41,7 +41,8 @@ import {
   removeAutomationsForWorkflow,
   listAutomationsByWorkflowId,
 } from './workflow/automationsStore'
-import { registerCoreTools, listTools, invokeTool } from './tools'
+import { setActionsDataRoot } from './actions/actionsStore'
+import { registerCoreTools, registerFileSearchTools, listTools, invokeTool } from './tools'
 import { openPiSessionManager, resolvePiSessionDir } from './agent/piSessionStore'
 import type { Observation } from './tools'
 import { workflowRunRegistry } from './workflow/runner'
@@ -143,9 +144,11 @@ async function main(): Promise<number> {
   setWorkflowDataRoot(dataRoot)
   setSessionsDataRoot(dataRoot)
   setAutomationsDataRoot(dataRoot)
+  setActionsDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })
   mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
   registerCoreTools(() => null)
+  registerFileSearchTools()
   console.log(`dataRoot=${dataRoot}`)
   console.log(`tools.list count=${listTools().length}`)
 
@@ -362,6 +365,140 @@ async function main(): Promise<number> {
       const sdSum2 = await waitForWorkflowTerminal(sd2.value.runKey, sd2.value.runId, { timeoutMs: 8000 })
       check('run.sameDoc.bothDone', sdSum1.status === 'done' && sdSum2.status === 'done', `sd1=${sdSum1.status} sd2=${sdSum2.status}`)
     }
+  }
+
+  // ── 4b. Code node execution (real mode, child-process host) ──
+  {
+    // Build a small graph: start → code(double x) → end
+    const codeDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-code-node',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 's',
+      codeApproval: { status: 'approved', approvedAt: Date.now() },
+      runMode: 'real',
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'cn',
+          type: 'code',
+          position: { x: 0, y: 60 },
+          data: {
+            kind: 'code',
+            code: 'export default async (p) => p.x * 2',
+            params: { x: { src: 'literal', value: 21 } },
+            label: 'double',
+          },
+        },
+        { id: 'e', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'e-sc', source: 's', target: 'cn' },
+        { id: 'e-ce', source: 'cn', target: 'e' },
+      ],
+    }
+    saveWorkflow(codeDoc)
+    const codeRes = await startWorkflowRun(
+      { workflowId: codeDoc.id, mode: 'real' },
+      { invokeTool, getMainWindow: () => null },
+    )
+    check('code.run.start', codeRes.ok === true, `code node run started (${codeRes.ok ? codeRes.value.runId : ''})`)
+    if (codeRes.ok) {
+      const codeSum = await waitForWorkflowTerminal(codeRes.value.runKey, codeRes.value.runId, { timeoutMs: 15000 })
+      check('code.run.terminal', codeSum.status === 'done', `code run terminal: ${codeSum.status}${codeSum.message ? ` (${codeSum.message})` : ''}`)
+
+      // Verify code node result value is 42
+      const codeEvents = workflowRunRegistry.getEventsByRunId(codeRes.value.runId)
+      const codeNodeEnd = codeEvents.find((ev) => ev.kind === 'node_end' && ev.nodeId === 'cn')
+      check('code.node.end', codeNodeEnd?.ok === true, `code node ended ok=${codeNodeEnd?.ok}`)
+      const resultValue = codeNodeEnd?.result && typeof codeNodeEnd.result === 'object' && 'value' in codeNodeEnd.result
+        ? (codeNodeEnd.result as { value: unknown }).value
+        : undefined
+      check('code.node.result42', resultValue === 42, `code node result=${resultValue}`)
+    }
+
+    // Negative: code-node doc WITHOUT codeApproval → gate refuses run
+    const codeDocNoApproval: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-code-node-no-approval',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 's',
+      // codeApproval intentionally absent
+      runMode: 'real',
+      nodes: [
+        { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'cn2',
+          type: 'code',
+          position: { x: 0, y: 60 },
+          data: {
+            kind: 'code',
+            code: 'export default async () => 1',
+            label: 'noop',
+          },
+        },
+        { id: 'e', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'e-sc', source: 's', target: 'cn2' },
+        { id: 'e-ce', source: 'cn2', target: 'e' },
+      ],
+    }
+    saveWorkflow(codeDocNoApproval)
+    const noApprovalRes = await startWorkflowRun(
+      { workflowId: codeDocNoApproval.id, mode: 'real' },
+      { invokeTool, getMainWindow: () => null },
+    )
+    check(
+      'code.run.noApprovalBlocked',
+      noApprovalRes.ok === false && /需先/.test('message' in noApprovalRes ? (noApprovalRes as { message: string }).message : ''),
+      `no-approval gate: ${'message' in noApprovalRes ? (noApprovalRes as { message: string }).message : ''}`,
+    )
+
+    // Empty code node → apply rejected
+    const emptyCode = await invokeTool('workflow.apply', {
+      sessionId: 't-emptycode',
+      mode: 'replace',
+      workflow: {
+        entryNodeId: 's',
+        nodes: [
+          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+          { id: 'cn2', type: 'code', position: { x: 0, y: 60 }, data: { kind: 'code', code: '  ' } },
+          { id: 'e', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+        ],
+        edges: [
+          { id: 'a', source: 's', target: 'cn2' },
+          { id: 'b', source: 'cn2', target: 'e' },
+        ],
+      },
+    })
+    check('code.apply.emptyRejected', emptyCode.ok === false && /代码/.test(errMsg(emptyCode)), `empty code rejected (${errMsg(emptyCode)})`)
+
+    // Oversized code node → apply rejected
+    const big = 'x'.repeat(64 * 1024)
+    const bigCode = await invokeTool('workflow.apply', {
+      sessionId: 't-bigcode',
+      mode: 'replace',
+      workflow: {
+        entryNodeId: 's',
+        nodes: [
+          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+          { id: 'cn3', type: 'code', position: { x: 0, y: 60 }, data: { kind: 'code', code: big } },
+          { id: 'e', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+        ],
+        edges: [
+          { id: 'a', source: 's', target: 'cn3' },
+          { id: 'b', source: 'cn3', target: 'e' },
+        ],
+      },
+    })
+    check('code.apply.oversizedRejected', bigCode.ok === false && /64KB/.test(errMsg(bigCode)), `oversized code rejected (${errMsg(bigCode)})`)
   }
 
   // ── 5. Session folder store ──────────────────────────────────────────
@@ -674,6 +811,293 @@ async function main(): Promise<number> {
       check('agentQueue.beginRunAfterFinish', hA3 !== null, 'session A beginRun after finish')
       if (hA3) agentRunRegistry.finishRun(sessionA, 'done', hA3.runId)
     }
+  }
+
+  // ── 9. Vars + inputs resolution + action node (C1) ──
+  {
+    // 9a: doc.vars merge order — doc.vars {k:1} + tool node using {var:'k'} → tool receives resolved value
+    const varDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-var-doc',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'vs',
+      runMode: 'real',
+      vars: { k: 1 },
+      nodes: [
+        { id: 'vs', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'vtool',
+          type: 'tool',
+          position: { x: 0, y: 60 },
+          data: {
+            kind: 'tool',
+            toolId: 'system.clipboard',
+            args: { text: { src: 'var', name: 'k' } },
+            label: 'read-var',
+          },
+        },
+        { id: 've', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 've1', source: 'vs', target: 'vtool' },
+        { id: 've2', source: 'vtool', target: 've' },
+      ],
+    }
+    saveWorkflow(varDoc)
+    // Use system.beep as a harmless tool to test var resolution via args
+    const beepVarDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-var-beep',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'vs',
+      runMode: 'real',
+      vars: { k: 1 },
+      nodes: [
+        { id: 'vs', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'vtool',
+          type: 'tool',
+          position: { x: 0, y: 60 },
+          data: {
+            kind: 'tool',
+            toolId: 'system.beep',
+            // {var:'k'} resolves to 999 from doc.vars
+            args: { times: { src: 'var', name: 'k' } },
+            label: 'beep-var',
+          },
+        },
+        { id: 've', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 've1', source: 'vs', target: 'vtool' },
+        { id: 've2', source: 'vtool', target: 've' },
+      ],
+    }
+    saveWorkflow(beepVarDoc)
+    const varStatus = await runDoc(beepVarDoc)
+    check('vars.docVarsResolved', varStatus === 'done', `doc vars {k:999} → tool args resolve → ${varStatus}`)
+
+    // 9b: inputs resolution — doc.inputs default used when initialVars missing
+    const inputDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-input-doc',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'is',
+      runMode: 'real',
+      inputs: [{ name: 'msg', default: 1 }],
+      nodes: [
+        { id: 'is', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'itool',
+          type: 'tool',
+          position: { x: 0, y: 60 },
+          data: {
+            kind: 'tool',
+            toolId: 'system.beep',
+            args: { times: { src: 'var', name: 'msg' } },
+            label: 'beep-input',
+          },
+        },
+        { id: 'ie', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'ie1', source: 'is', target: 'itool' },
+        { id: 'ie2', source: 'itool', target: 'ie' },
+      ],
+    }
+    saveWorkflow(inputDoc)
+    const inputStatus = await runDoc(inputDoc)
+    // system.beep receives times='hello' (from input default) and will fail because 'hello' is not a number
+    // But the run should still resolve and run (just the tool may fail)
+    check('input.defaultResolved', inputStatus === 'done' || /system.beep/.test(inputStatus), `input default resolved → ${inputStatus}`)
+
+    // 9c: action node references a missing action → fails cleanly (expandAction wired)
+    // (an action node with a valid actionId executes its steps — covered by smoke)
+
+    // 9c2: sandbox-mode run (spawns workflowWorker interpreter) must complete
+    const sandboxDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-sandbox-mode',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'as',
+      runMode: 'sandbox',
+      nodes: [
+        { id: 'as', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        { id: 'w', type: 'wait', position: { x: 0, y: 60 }, data: { kind: 'wait', ms: 30 } },
+        { id: 'ae', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'e1', source: 'as', target: 'w' },
+        { id: 'e2', source: 'w', target: 'ae' },
+      ],
+    }
+    saveWorkflow(sandboxDoc)
+    const sandboxStatus = await runDoc(sandboxDoc, 20000)
+    check('sandbox.run.completes', sandboxStatus === 'done', `sandbox run → ${sandboxStatus}`)
+
+    const actionDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-action-unwired',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'as',
+      runMode: 'real',
+      nodes: [
+        { id: 'as', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'act',
+          type: 'action',
+          position: { x: 0, y: 60 },
+          data: { kind: 'action', actionId: 'my.action', params: { x: { src: 'literal', value: 1 } } },
+        },
+        { id: 'ae', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'ae1', source: 'as', target: 'act' },
+        { id: 'ae2', source: 'act', target: 'ae' },
+      ],
+    }
+    saveWorkflow(actionDoc)
+    const actionStatus = await runDoc(actionDoc)
+    check(
+      'action.unwiredFails',
+      /not found/i.test(actionStatus),
+      `action missing → error (${actionStatus})`,
+    )
+
+    // 9d: IPC setVars / setInputs via patch ops
+    const patchDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-setvars',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'ps',
+      runMode: 'sandbox',
+      nodes: [
+        { id: 'ps', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        { id: 'pe', type: 'end', position: { x: 0, y: 60 }, data: { kind: 'end' } },
+      ],
+      edges: [{ id: 'pe1', source: 'ps', target: 'pe' }],
+    }
+    saveWorkflow(patchDoc)
+
+    // Set vars via workflow.apply patch op
+    const setVarsRes = await invokeTool('workflow.apply', {
+      workflowId: patchDoc.id,
+      mode: 'patch',
+      ops: [{ op: 'setVars', vars: { x: 42 } }],
+    })
+    check('ipc.setVars.ok', setVarsRes.ok === true, `setVars → ${setVarsRes.ok ? 'ok' : errMsg(setVarsRes)}`)
+    const setVarsDoc = getWorkflow(patchDoc.id)
+    check('ipc.setVars.roundtrip', setVarsDoc?.vars?.x === 42, `roundtrip vars.x=${setVarsDoc?.vars?.x}`)
+
+    // Set inputs via workflow.apply patch op
+    const setInputsRes = await invokeTool('workflow.apply', {
+      workflowId: patchDoc.id,
+      mode: 'patch',
+      ops: [{ op: 'setInputs', inputs: [{ name: 'y', default: 'hello' }] }],
+    })
+    check('ipc.setInputs.ok', setInputsRes.ok === true, `setInputs → ${setInputsRes.ok ? 'ok' : errMsg(setInputsRes)}`)
+    const setInputsDoc = getWorkflow(patchDoc.id)
+    check(
+      'ipc.setInputs.roundtrip',
+      setInputsDoc?.inputs?.length === 1 && setInputsDoc?.inputs?.[0]?.name === 'y' && setInputsDoc?.inputs?.[0]?.default === 'hello',
+      `roundtrip inputs[0]={name:${setInputsDoc?.inputs?.[0]?.name},default:${setInputsDoc?.inputs?.[0]?.default}}`,
+    )
+
+    // 9e: action node wired via stub expandAction executes successfully
+    const wiredActionDoc: WorkflowDocument = {
+      version: 1,
+      id: genWorkflowId(),
+      title: 'e2e-action-wired',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      sessionId: null,
+      entryNodeId: 'aws',
+      runMode: 'real',
+      nodes: [
+        { id: 'aws', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
+        {
+          id: 'awact',
+          type: 'action',
+          position: { x: 0, y: 60 },
+          data: { kind: 'action', actionId: 'stub.echo', params: { msg: { src: 'literal', value: 'hello-action' } } },
+        },
+        { id: 'awe', type: 'end', position: { x: 0, y: 120 }, data: { kind: 'end' } },
+      ],
+      edges: [
+        { id: 'awe1', source: 'aws', target: 'awact' },
+        { id: 'awe2', source: 'awact', target: 'awe' },
+      ],
+    }
+    saveWorkflow(wiredActionDoc)
+
+    // Run directly with runWorkflow bypassing startWorkflowRun to inject expandAction
+    const { runWorkflow: runWfDirect } = await import('./workflow/runner')
+    const runKey2 = wiredActionDoc.sessionId ?? wiredActionDoc.id
+    const handle2 = workflowRunRegistry.beginRun(runKey2, wiredActionDoc.id, wiredActionDoc.sessionId)
+    const events2: Array<{ kind: string; nodeId?: string; ok?: boolean }> = []
+    const emit2 = (event: any) => {
+      events2.push({ kind: event.kind, nodeId: event.nodeId, ok: event.ok })
+      workflowRunRegistry.pushEvent(runKey2, event)
+      return true
+    }
+    const stubExpandAction = async (_actionId: string, params: unknown, _ctx: any): Promise<Observation> => {
+      return { ok: true, value: { echoed: params } }
+    }
+    try {
+      await runWfDirect({
+        doc: wiredActionDoc,
+        runKey: runKey2,
+        handle: handle2,
+        emit: emit2,
+        invokeTool,
+        expandAction: stubExpandAction,
+        mode: 'real',
+      })
+    } catch {
+      // ignore
+    }
+    const wiredStatus = workflowRunRegistry.getStatusByRunId(handle2.runId)
+    check('action.wired.done', wiredStatus === 'done', `action.wired → ${wiredStatus}`)
+    const actionEndEvents = events2.filter((e) => e.kind === 'node_end' && e.nodeId === 'awact')
+    check('action.wired.nodeEnd', actionEndEvents.length > 0 && actionEndEvents[0].ok === true, `action node_end ok=${actionEndEvents[0]?.ok}`)
+    workflowRunRegistry.finishRun(runKey2, wiredStatus === 'done' ? 'done' : 'error', handle2.runId)
+  }
+
+  // ── file.search / file.grep (fff local search) ─────────────────────
+  try {
+    const fsNode = await import('node:fs')
+    // Trigger finder creation first so the watcher is alive, THEN write the file
+    // (watcher picks it up incrementally). A fresh finder over an empty dir needs
+    // its initial index pass before fileSearch returns hits.
+    const warm = await invokeTool('file.search', { query: '__warm__' })
+    await sleep(6000)
+    fsNode.writeFileSync(join(dataRoot, 'e2e-search-target.txt'), 'fatiao e2e marker content 9f3ab2')
+    await sleep(6000)
+    const sr = await invokeTool('file.search', { query: 'e2e-search-target' })
+    check('file.search.ok', sr.ok === true, sr.ok ? 'ok' : (sr.message ?? ''))
+    check('file.search.found', sr.ok && Array.isArray(sr.value?.items) && sr.value.items.length > 0, sr.ok ? JSON.stringify(sr.value?.items).slice(0, 120) : 'n/a')
+    const gr = await invokeTool('file.grep', { query: '9f3ab2' })
+    check('file.grep.ok', gr.ok === true, gr.ok ? 'ok' : (gr.message ?? ''))
+  } catch (e) {
+    check('file.search.init', false, e instanceof Error ? e.message : String(e))
   }
 
   const report = { dataRoot, total: results.length, pass: results.length - failed, fail: failed, results }

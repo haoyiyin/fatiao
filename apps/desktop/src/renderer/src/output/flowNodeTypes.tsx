@@ -142,6 +142,51 @@ export const ParallelFlowNode = memo(function ParallelFlowNode({ data, selected 
   )
 })
 
+export const CodeFlowNode = memo(function CodeFlowNode({ data, selected }: NodeProps) {
+  const d = data as FlowNodeData & { code?: string; module?: string }
+  const codeText = d.code ?? d.module ?? ''
+  const lines = codeText.split('\n').filter((l) => l.trim().length > 0)
+  const preview = lines.slice(0, 2).join('\n')
+  const truncated = preview.length > 80 ? preview.slice(0, 80) + '…' : preview
+  return (
+    <BaseNode data={d} selected={selected} color="#fa8c16">
+      <Handle type="target" position={Position.Left} id="in" />
+      {d.label}
+      {truncated && (
+        <div
+          style={{
+            fontSize: 10,
+            opacity: 0.65,
+            marginTop: 2,
+            fontFamily: 'var(--ft-font-mono, monospace)',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-all',
+            maxWidth: 180,
+          }}
+          title={preview}
+        >
+          {truncated}
+        </div>
+      )}
+      <Handle type="source" position={Position.Right} id="out" />
+    </BaseNode>
+  )
+})
+
+export const ActionFlowNode = memo(function ActionFlowNode({ data, selected }: NodeProps) {
+  const d = data as FlowNodeData & { actionId?: string }
+  return (
+    <BaseNode data={d} selected={selected} color="#52c41a">
+      <Handle type="target" position={Position.Left} id="in" />
+      {d.label}
+      {d.actionId && (
+        <div style={{ fontSize: 10, opacity: 0.65, marginTop: 2 }}>{d.actionId}</div>
+      )}
+      <Handle type="source" position={Position.Right} id="out" />
+    </BaseNode>
+  )
+})
+
 export const flowNodeTypes = {
   start: StartFlowNode,
   end: EndFlowNode,
@@ -151,4 +196,6 @@ export const flowNodeTypes = {
   loop: LoopFlowNode,
   switch: SwitchFlowNode,
   parallel: ParallelFlowNode,
+  code: CodeFlowNode,
+  action: ActionFlowNode,
 }

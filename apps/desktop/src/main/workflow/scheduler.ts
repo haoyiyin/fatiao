@@ -8,7 +8,9 @@ import { workflowRunRegistry, runWorkflow } from './runner'
 import { invokeTool } from '../tools/registry'
 import { getWorkflow as _getWorkflow } from './store'
 import { validateWorkflow as _validateWorkflow, WorkflowDocument } from './schema'
-import { resolveWorkflowRunKey } from './runService'
+import { resolveWorkflowRunKey, workflowHasUnapprovedCode } from './runService'
+import { getAction } from '../actions/actionsStore'
+import { createExpandAction } from '../actions/expandAction'
 import type { WorkflowEvent } from './events'
 import { readFileSync, existsSync } from 'fs'
 import { isAutomationDue } from './scheduleDue'
@@ -82,6 +84,14 @@ async function fireAutomation(auto: Automation): Promise<void> {
       return
     }
 
+    // Code-node consent gate: refuse scheduled run without doc-level approval.
+    if (workflowHasUnapprovedCode(doc, getAction) && doc.codeApproval?.status !== 'approved') {
+      auto.lastStatus = 'fail'
+      auto.lastRunAt = Date.now()
+      saveAutomation(auto)
+      return
+    }
+
     const runKey = resolveWorkflowRunKey({ sessionId: doc.sessionId, workflowId: doc.id }, doc)
 
     const mode = doc.runMode === 'real' ? 'real' : 'sandbox'
@@ -105,7 +115,17 @@ async function fireAutomation(auto: Automation): Promise<void> {
       const { runWorkflowSandboxed } = await import('./sandbox/hostRun')
       await runWorkflowSandboxed({ doc, runKey, handle, emit })
     } else {
-      await runWorkflow({ doc, runKey, handle, emit, invokeTool, mode })
+      const { execCodeNode } = await import('./codeNode/codeNodeHost')
+      await runWorkflow({
+        doc,
+        runKey,
+        handle,
+        emit,
+        invokeTool,
+        execCodeNode,
+        expandAction: createExpandAction({ invokeTool, execCodeNode, getAction }),
+        mode: 'real',
+      })
     }
 
     // Status of THIS fire only (not latest for runKey under multi-run).

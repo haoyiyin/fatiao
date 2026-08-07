@@ -67,7 +67,7 @@ automationPing: () => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'sandbox' | 'real' }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
@@ -118,6 +118,7 @@ automationPing: () => Promise<unknown>
       sessionId?: string
     }) => Promise<unknown>
     workflowDelete: (params: { id: string }) => Promise<unknown>
+    workflowApproveCodeNodes: (params: { workflowId?: string; sessionId?: string }) => Promise<unknown>
     workflowExportTemplate: (params: { workflowId: string }) => Promise<unknown>
     workflowImportTemplate: () => Promise<unknown>
     onWorkflowChanged: (cb: (payload: unknown) => void) => (() => void)
@@ -139,6 +140,37 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     automationsRemove: (params: { id: string }) => Promise<unknown>
     automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
+    // Hooks
+    hooksList: () => Promise<unknown>
+    hooksUpsert: (params: {
+      id?: string
+      workflowId?: string
+      enabled?: boolean
+      source?: {
+        kind: 'fileWatch'
+        paths: string[]
+        debounceMs: number
+      } | {
+        kind: 'hotkey'
+        accelerator: string
+      } | {
+        kind: 'imap'
+        config?: unknown
+      } | {
+        kind: 'webhook'
+        token?: string
+        port?: number
+      }
+    }) => Promise<unknown>
+    hooksRemove: (params: { id: string }) => Promise<unknown>
+    hooksToggle: (params: { id: string; enabled: boolean }) => Promise<unknown>
+    hooksSetImapConfig: (params: {
+      host: string
+      port: number
+      user: string
+      password: string
+    }) => Promise<unknown>
+    hooksGetImapConfig: () => Promise<unknown>
     // Session
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
@@ -156,5 +188,9 @@ automationPing: () => Promise<unknown>
       content: string
       newText: string
     }) => Promise<unknown>
+    // Actions
+    actionsList: () => Promise<unknown>
+    actionsGet: (params: { actionId: string }) => Promise<unknown>
+    actionsRemove: (params: { actionId: string }) => Promise<unknown>
   }
 }

@@ -12,6 +12,7 @@ import type { HostToWorker } from '../protocol'
 import { encode, parseLine } from '../protocol'
 import { mapSandboxError } from '../../agent/sandbox/sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from '../../agent/sandbox/spawnSandboxedWorker'
+import { execCodeNode } from '../codeNode/codeNodeHost'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -28,8 +29,9 @@ export async function runWorkflowSandboxed(opts: {
   handle: RunHandle
   emit: (event: WorkflowEvent) => boolean
   dataRoot?: string
+  initialVars?: Record<string, unknown>
 }): Promise<void> {
-  const { doc, runKey, handle, emit, dataRoot } = opts
+  const { doc, runKey, handle, emit, dataRoot, initialVars } = opts
   const dr = resolveDataRoot(dataRoot)
   const runId = handle.runId
   const { signal } = handle.controller
@@ -133,6 +135,9 @@ export async function runWorkflowSandboxed(opts: {
     let started = false
     let abortTimer: ReturnType<typeof setTimeout> | null = null
 
+    // Track in-flight code calls so we can abort them on worker exit/fatal
+    const pendingCodeCallSignals = new Map<string, AbortController>()
+
     const cleanup = (): void => {
       if (abortTimer) {
         clearTimeout(abortTimer)
@@ -146,6 +151,11 @@ export async function runWorkflowSandboxed(opts: {
       if (settled) return
       settled = true
       signal.removeEventListener('abort', onAbort)
+      // Abort in-flight code calls so codeNodeWorker children are killed promptly
+      for (const [, ac] of pendingCodeCallSignals) {
+        try { ac.abort() } catch { /* ignore */ }
+      }
+      pendingCodeCallSignals.clear()
       cleanup()
       workflowRunRegistry.finishRun(runKey, status, runId)
       resolve()
@@ -242,6 +252,7 @@ export async function runWorkflowSandboxed(opts: {
           runId,
           doc,
           mode: 'real', // worker always invokes tools for real
+          initialVars,
         }
         child.stdin.write(encode(startMsg))
         return
@@ -295,6 +306,61 @@ export async function runWorkflowSandboxed(opts: {
             const errMsg = err instanceof Error ? err.message : String(err)
             child.stdin.write(
               encode({ type: 'tool_result', callId: id, ok: false, message: errMsg }),
+            )
+          })
+        return
+      }
+
+      if (msg.type === 'code_call') {
+        const { id, code, params } = msg
+
+        // Validate required fields
+        if (typeof id !== 'string' || typeof code !== 'string') {
+          child.stdin.write(
+            encode({ type: 'code_result', callId: id ?? '', ok: false, message: 'Invalid code_call: id and code are required' }),
+          )
+          return
+        }
+
+        appendDiag(dr, {
+          phase: 'sandbox.workflow.codeCall',
+          callId: id,
+          codeLen: code.length,
+        })
+
+        // Combine handle signal with a local controller so we can abort on worker exit
+        const codeAc = new AbortController()
+        pendingCodeCallSignals.set(id, codeAc)
+
+        const onHandleAbort = (): void => codeAc.abort()
+        signal.addEventListener('abort', onHandleAbort, { once: true })
+
+        // Use AbortSignal.any if available, else fall back to codeAc.signal
+        const codeSignal: AbortSignal =
+          AbortSignal.any !== undefined
+            ? AbortSignal.any([signal, codeAc.signal])
+            : codeAc.signal
+
+        execCodeNode(code, params, codeSignal)
+          .then((result) => {
+            signal.removeEventListener('abort', onHandleAbort)
+            pendingCodeCallSignals.delete(id)
+            if (settled) return
+            child.stdin.write(
+              encode(
+                result.ok
+                  ? { type: 'code_result', callId: id, ok: true, value: result.value }
+                  : { type: 'code_result', callId: id, ok: false, message: result.message },
+              ),
+            )
+          })
+          .catch((err) => {
+            signal.removeEventListener('abort', onHandleAbort)
+            pendingCodeCallSignals.delete(id)
+            if (settled) return
+            const errMsg = err instanceof Error ? err.message : String(err)
+            child.stdin.write(
+              encode({ type: 'code_result', callId: id, ok: false, message: errMsg }),
             )
           })
         return

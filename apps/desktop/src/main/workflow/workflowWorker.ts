@@ -6,6 +6,9 @@ import type { WorkflowEvent } from './events'
 import type { Observation } from '../tools/types'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
+import { getAction } from '../actions/actionsStore'
+import { createExpandAction } from '../actions/expandAction'
+
 
 const log = (...args: unknown[]) =>
   process.stderr.write(args.map(String).join(' ') + '\n')
@@ -24,6 +27,15 @@ const pendingTools = new Map<
   }
 >()
 
+// ── Pending code bridge ─────────────────────────────────────────────────
+const pendingCodeCalls = new Map<
+  string,
+  {
+    resolve: (result: Observation) => void
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
+
 let aborted = false
 
 function resolveToolResult(callId: string, obs: Observation): void {
@@ -34,12 +46,67 @@ function resolveToolResult(callId: string, obs: Observation): void {
   entry.resolve(obs)
 }
 
+function resolveCodeResult(callId: string, obs: Observation): void {
+  const entry = pendingCodeCalls.get(callId)
+  if (!entry) return
+  pendingCodeCalls.delete(callId)
+  clearTimeout(entry.timer)
+  entry.resolve(obs)
+}
+
 function rejectAll(reason: string): void {
   for (const [, entry] of pendingTools) {
     clearTimeout(entry.timer)
     entry.reject(new Error(reason))
   }
   pendingTools.clear()
+  // Resolve (not reject) pending code calls so runner sees clean node failure
+  for (const [, entry] of pendingCodeCalls) {
+    clearTimeout(entry.timer)
+    entry.resolve({ ok: false, message: reason })
+  }
+  pendingCodeCalls.clear()
+}
+
+// ── Code bridge: relays code execution to host via NDJSON ───────────────
+// Never runs user code in-process — code_call/code_result protocol only.
+function bridgeExecCodeNode(
+  code: string,
+  params: unknown,
+  signal: AbortSignal,
+): Promise<Observation> {
+  if (signal.aborted) {
+    return Promise.resolve({ ok: false, message: 'Code execution aborted' })
+  }
+
+  const id = randomUUID()
+  send({ type: 'code_call', id, code, params })
+
+  return new Promise<Observation>((resolve) => {
+    let settled = false
+
+    const finalize = (result: Observation): void => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      clearTimeout(timer)
+      pendingCodeCalls.delete(id)
+      resolve(result)
+    }
+
+    // Safety-net timeout (runner already has 30 s; this is a backstop)
+    const timer = setTimeout(() => {
+      finalize({ ok: false, message: 'Code execution timed out' })
+    }, 60_000)
+
+    const onAbort = (): void => {
+      finalize({ ok: false, message: 'Code execution aborted' })
+    }
+
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    pendingCodeCalls.set(id, { resolve: finalize, timer })
+  })
 }
 
 // ── Main ────────────────────────────────────────────────────────────────
@@ -67,13 +134,22 @@ function main(): void {
       return
     }
 
+    if (msg.type === 'code_result') {
+      resolveCodeResult(msg.callId, {
+        ok: msg.ok,
+        value: msg.value,
+        message: msg.message,
+      })
+      return
+    }
+
     if (msg.type === 'start') {
       if (started) {
         log('WARN: duplicate start ignored')
         return
       }
       started = true
-      const { runId, doc } = msg
+      const { runId, doc, initialVars } = msg
 
       controller = new AbortController()
 
@@ -108,8 +184,19 @@ function main(): void {
         })
       }
 
-      // Always real invoke — isolation is the process, tools are bridged
-      runWorkflow({ doc, runKey, handle, emit, invokeTool, mode: 'real' })
+      // Real invoke: tools bridged to host, code nodes bridged via code_call/code_result.
+      // User code NEVER runs in the worker process.
+      runWorkflow({
+        doc,
+        runKey,
+        handle,
+        emit,
+        invokeTool,
+        execCodeNode: bridgeExecCodeNode,
+        expandAction: createExpandAction({ invokeTool, execCodeNode: bridgeExecCodeNode, getAction }),
+        mode: 'real',
+        initialVars,
+      })
         .then(() => {
           // Terminal event already emitted by runner; exit cleanly
           process.exit(0)
