@@ -1,5 +1,7 @@
 import { app, BrowserWindow, Menu, shell } from 'electron'
 import { join } from 'path'
+import { homedir } from 'os'
+import { appendFileSync, mkdirSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
@@ -26,6 +28,35 @@ import { registerHooksIpc } from './hooks/hooksIpc'
 import { setImapDataRoot } from './hooks/imapConfig'
 import { setImapPollerDataRoot } from './hooks/imapPoller'
 import './automation/native/input' // fires INPUT size assert at startup
+
+// ── Global error capture ──────────────────────────────────────────────────────
+// No handler ⇒ Electron shows the modal "A JavaScript error occurred in the main
+// process" dialog and keeps a partially-broken main alive. Network-originated
+// errors (ECONNRESET etc.) are transient — log the full stack and continue.
+function crashLogPath(): string {
+  const dr =
+    process.env['FATIAO_DATA_ROOT'] ||
+    (process.platform === 'win32'
+      ? join(process.env['APPDATA'] || homedir(), 'Fatiao')
+      : join(homedir(), '.fatiao'))
+  return join(dr, 'logs', 'errors.log')
+}
+function appendCrash(kind: string, detail: unknown): void {
+  try {
+    const p = crashLogPath()
+    mkdirSync(join(p, '..'), { recursive: true })
+    const stack = detail instanceof Error ? (detail.stack ?? detail.message) : String(detail)
+    appendFileSync(p, `[${new Date().toISOString()}] ${kind}: ${stack}\n`)
+  } catch {
+    // never throw from the crash handler
+  }
+}
+process.on('uncaughtException', (err) => {
+  appendCrash('uncaughtException', err)
+})
+process.on('unhandledRejection', (reason) => {
+  appendCrash('unhandledRejection', reason)
+})
 
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
 // CLI wrapper prepends flags before entry; appendSwitch covers packaged/non-wrapper.

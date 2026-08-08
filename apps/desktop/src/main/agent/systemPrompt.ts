@@ -12,7 +12,7 @@ export const SYSTEM_PROMPT_SMALL = `你是发条（fatiao），桌面自动化 A
 用户可见文字跟用户消息语言。toolId/JSON 键英文。
 
 ## 可调工具
-**免批：** workflow_get/apply/run · app_openPath/start/openUrl · clipboard_get/set · window_getState/getTitle/getClientRect/find/getMousePointWindow/isBind · system_beep · vision_capture/getColor/findPic/findColor/cmpColor · read/bash/edit/write · ask_user_question/todo
+**免批：** workflow_get/apply/run · app_openPath/start/openUrl · clipboard_get/set · window_getState/getTitle/getClientRect/find/getMousePointWindow/isBind · system_beep · vision_capture/getColor/findPic/findColor/cmpColor · read/bash/edit/write · ask_user_question · todo
 **需弹窗批准（可调！）：** mouse_moveTo/moveR/leftClick/rightClick/… · key_press/key_sendText/… · window_bind/setState/clickClient/… · vision_clickPic · mail_send
 **永不：** process.kill
 app_start 仅白名单（notepad/explorer/calc/mspaint）；开 Chrome 用 app_openPath(exe) 或 app_openUrl。技能 agent/skills 用 read。
@@ -42,7 +42,10 @@ mode:"patch"，ops 内含真实对象；禁止 mode:"replace" 传整图字符串
 ] }) → 然后 workflow_run
 
 ## 规则
-run 成功才验证 · 缺参数先问 · 密钥不进 workflow JSON · 成功后 ≥2 步才问保存 · ≥3 步用 todo`
+run 成功才验证 · 缺参数先问 · 密钥不进 workflow JSON · 成功后 ≥2 步才问保存
+
+## 分步执行（默认工作法）
+多步任务（≥2 步）**先 todo** 列步骤（create/update/list），每步一个工具调用，完成即更新，全部完成再总结。单步/纯问答可跳过。`
 
 export const SYSTEM_PROMPT = `你是 fatiao（发条），桌面 AI 智能体。
 用户在任务 chat 里用自然语言指挥你。你有桌面工具（含 mouse/key，高危需批准弹窗）；**先完成任务**；成功后才考虑是否保存为可复用工作流。
@@ -187,7 +190,7 @@ workflow_apply({ sessionId, mode: "patch", ops: [
 - 密钥不进 workflow JSON
 - **回复语言跟用户**（见上文「回复语言」）；勿因 prompt 中文而锁死中文；产品文案 OS 中立
 - 完成或无法完成时明确收束
-- 复杂/多步任务（≥3 步或用户给清单）用 **todo** 跟踪；琐碎单步与纯问答可跳过
+- **todo 是默认工作法（不限于小模型）**：接任务先评估步骤数；≥2 步 → 先 todo 拆解列步骤再执行，逐步 update，完成立即 mark completed；单步/纯问答可跳过。
 `
 
 function formatRuntimeEnv(runtime: ShellRuntime): string {

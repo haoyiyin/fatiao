@@ -42,7 +42,7 @@ function check(name: string, pass: boolean, detail: string): void {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-const E2E_GOAL = `请依次执行以下任务，每步严格使用指定的工具，每完成一步就汇报该步成功或失败（不许跳过任何一步，不许只用文字回答替代工具调用）：
+const E2E_GOAL = process.env['E2E_GOAL'] ?? `请依次执行以下任务，每步严格使用指定的工具，每完成一步就汇报该步成功或失败（不许跳过任何一步，不许只用文字回答替代工具调用）：
 1. 用 file.search 搜索名字含 "workflow" 的文件，汇报找到几个
 2. 用 file.grep 在内容里搜 "vision.capture"，汇报匹配的文件
 3. 用 web.search 查 "TypeScript"，汇报第一个结果标题
@@ -79,7 +79,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     if (e.kind === 'tool_start') {
       const name = (e as any).call?.name ?? ''
       toolCalls[name] = { start: (toolCalls[name]?.start ?? 0) + 1 }
-      console.log(`  [${mode}] tool_start ${name}`)
+      console.log(`  [${mode}] tool_start ${name} args=${JSON.stringify((e as any).call?.args ?? null).slice(0, 200)}`)
     }
     if (e.kind === 'tool_end') {
       const name = (e as any).call?.name ?? ''

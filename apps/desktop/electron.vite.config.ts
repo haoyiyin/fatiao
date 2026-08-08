@@ -43,6 +43,8 @@ export default defineConfig({
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
+          browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
+          reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
         },
         output: {
           entryFileNames: '[name].js',
