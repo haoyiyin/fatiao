@@ -12,7 +12,9 @@ import { setDataRoot } from './automation/backend'
 import { setWorkflowDataRoot } from './workflow/store'
 import { setSessionsDataRoot } from './session/store'
 import { setAutomationsDataRoot } from './workflow/automationsStore'
+import { setArtifactDataRoot } from './artifact/store'
 import { registerCoreTools, listTools, invokeTool } from './tools'
+import { setCurrentAgentSessionId } from './agent/runContext'
 import type { Observation } from './tools'
 
 type CaseResult = {
@@ -71,6 +73,10 @@ function sleep(ms: number): Promise<void> {
 function startFakeSmtp(port: number): Promise<{ close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
     const server = createServer((sock) => {
+      // Client RST (mail.send destroys its socket) fires an 'error' here —
+      // without a listener it becomes an uncaughtException and Electron pops
+      // "A JavaScript error occurred in the main process" (see reproEconnE2e.ts).
+      sock.on('error', () => { /* expected: client reset */ })
       let stage = 0
       const write = (s: string) => sock.write(s)
       write('220 fake.smtp ready\r\n')
@@ -137,6 +143,7 @@ async function main(): Promise<number> {
   setWorkflowDataRoot(dataRoot)
   setSessionsDataRoot(dataRoot)
   setAutomationsDataRoot(dataRoot)
+  setArtifactDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })
   mkdirSync(join(dataRoot, 'workflows'), { recursive: true })
   mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
@@ -162,6 +169,7 @@ async function main(): Promise<number> {
     'system.beep', 'process.kill', 'mail.send',
     'clipboard.get', 'clipboard.set',
     'workflow.get', 'workflow.apply', 'workflow.run',
+    'artifact.create', 'artifact.update', 'artifact.get', 'artifact.list',
   ].sort()
 
   const missing = EXPECTED.filter((n) => !listed.includes(n))
@@ -580,6 +588,148 @@ async function main(): Promise<number> {
     }
   }
 
+  // ── artifact.* tools ──
+  const artifactSessionId = `e2e-artifact-${Date.now()}`
+  setCurrentAgentSessionId(artifactSessionId)
+
+  // artifact.create with valid document content
+  const createObs = await runCase(
+    'artifact.create',
+    {
+      title: 'e2e-doc',
+      format: 'document',
+      content: { format: 'document', markdown: '# Hello' },
+    },
+    (o) =>
+      o.ok === true &&
+      typeof (o.value as { id?: string })?.id === 'string' &&
+      (o.value as { format?: string })?.format === 'document' &&
+      (o.value as { title?: string })?.title === 'e2e-doc' &&
+      (o.value as { status?: string })?.status === 'draft',
+    'create document → ok, id/format/title/status',
+  )
+  const artifactId =
+    createObs.ok && createObs.value && typeof createObs.value === 'object'
+      ? String((createObs.value as { id: string }).id)
+      : ''
+
+  // artifact.create with invalid format (pdf not in enum)
+  await runCase(
+    'artifact.create',
+    {
+      title: 'bad-format',
+      format: 'pdf' as string,
+      content: { format: 'document', markdown: '# Hi' },
+    },
+    okFalse,
+    'create invalid format → ok:false',
+  )
+
+  // artifact.create with invalid content for format (spreadsheet missing required columns)
+  await runCase(
+    'artifact.create',
+    {
+      title: 'bad-content',
+      format: 'spreadsheet' as string,
+      content: { format: 'spreadsheet' as string },
+    },
+    okFalse,
+    'create invalid content → ok:false (missing columns/rows)',
+  )
+
+  // artifact.update (change markdown)
+  if (artifactId) {
+    await runCase(
+      'artifact.update',
+      {
+        id: artifactId,
+        content: { format: 'document', markdown: '# Updated' },
+      },
+      (o) =>
+        o.ok === true &&
+        (o.value as { id?: string })?.id === artifactId &&
+        (o.value as { title?: string })?.title === 'e2e-doc',
+      'update markdown → ok',
+    )
+  }
+
+  // artifact.update on nonexistent id
+  await runCase(
+    'artifact.update',
+    { id: 'art_nonexist_00000000_00000000_999', content: { format: 'document', markdown: '# Nope' } },
+    (o) => !o.ok && (o.fatiaoCode === 'NOT_FOUND' || /not found/i.test(o.message ?? '')),
+    'update nonexistent → NOT_FOUND',
+  )
+
+  // artifact.get roundtrip + content matches
+  if (artifactId) {
+    const getObs = await runCase(
+      'artifact.get',
+      { id: artifactId },
+      (o) =>
+        o.ok === true &&
+        (o.value as { id?: string })?.id === artifactId &&
+        ((o.value as { content?: { markdown?: string } })?.content as { markdown?: string })
+          ?.markdown === '# Updated',
+      'get roundtrip content matches',
+    )
+    void getObs
+  }
+
+  // artifact.list for session
+  const listObs = await runCase(
+    'artifact.list',
+    {},
+    (o) => o.ok === true && Array.isArray(o.value),
+    'list returns array',
+  )
+  if (listObs.ok && Array.isArray(listObs.value) && artifactId) {
+    const found = listObs.value.some((m: unknown) => (m as { id?: string })?.id === artifactId)
+    results.push({
+      name: 'artifact.list.includesCreated',
+      pass: found,
+      expect: 'list includes created id',
+      observation: { ok: found, value: { found, count: listObs.value.length } },
+      ms: 0,
+    })
+    console.log(found ? `PASS artifact.list.includesCreated` : `FAIL artifact.list.includesCreated`)
+  } else if (artifactId) {
+    results.push({
+      name: 'artifact.list.includesCreated',
+      pass: false,
+      expect: 'list includes created id',
+      observation: { ok: false, message: 'list not ok or missing id' },
+      ms: 0,
+    })
+    console.log('FAIL artifact.list.includesCreated — list not ok or missing id')
+  }
+
+  // traversal attempt: artifact.get with '../evil' id
+  await runCase(
+    'artifact.get',
+    { id: '../evil' },
+    okFalse,
+    'get ../evil → ok:false (assertSafeArtifactId)',
+  )
+
+  // artifact.get on nonexistent id
+  await runCase(
+    'artifact.get',
+    { id: 'art_nonexist_00000000_00000001_998' },
+    (o) => !o.ok && (o.fatiaoCode === 'NOT_FOUND' || /not found/i.test(o.message ?? '')),
+    'get nonexistent → NOT_FOUND',
+  )
+
+  // artifact.list for specific session
+  await runCase(
+    'artifact.list',
+    { sessionId: artifactSessionId },
+    (o) => o.ok === true && Array.isArray(o.value),
+    'list by sessionId',
+  )
+
+  setCurrentAgentSessionId(null)
+
   // coverage: every expected tool name appears at least once in results (prefix match)
   const covered = new Set(results.map((r) => r.name.split('.').slice(0, 2).join('.')))
   // better: any result name starts with tool id
@@ -647,6 +797,10 @@ async function main(): Promise<number> {
 }
 
 // Avoid clobbering running Fatiao single-instance; this entry never calls requestSingleInstanceLock.
+// Harness entry is its own electron-vite input and does NOT load index.ts's crash hooks — a stray
+// network reset would otherwise pop Electron's "A JavaScript error occurred" modal. Log + fail instead.
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err))
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason))
 app.whenReady().then(async () => {
   let code = 1
   try {

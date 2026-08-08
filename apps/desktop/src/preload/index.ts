@@ -309,6 +309,38 @@ const api = {
     newText: string
   }): Promise<unknown> => ipcRenderer.invoke('memory:replace', args),
 
+  // ── Artifacts ──
+  artifactList: (params: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:list', params),
+  artifactGet: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:get', params),
+  artifactUpdate: (params: {
+    id: string
+    content?: unknown
+    title?: string
+    status?: 'draft' | 'final'
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:update', params),
+  artifactCreate: (params: {
+    sessionId: string
+    format: 'document' | 'spreadsheet' | 'slides' | 'app'
+    title: string
+    content: unknown
+    status?: 'draft' | 'final'
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:create', params),
+  artifactDelete: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:delete', params),
+  artifactExport: (params: { id: string; binary?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:export', params),
+  artifactGetImage: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:getImage', params),
+  onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('artifact:changed', handler)
+    return () => { ipcRenderer.removeListener('artifact:changed', handler) }
+  },
+
   // ── Actions ──
   actionsList: (): Promise<unknown> => ipcRenderer.invoke('actions:list'),
   actionsGet: (params: { actionId: string }): Promise<unknown> =>

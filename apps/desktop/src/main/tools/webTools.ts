@@ -17,7 +17,15 @@ const MAX_CHUNK_WAIT_MS = 60_000 // 60 s total body read
 
 async function htmlToMarkdown(html: string, baseUrl: string): Promise<{ markdown: string; title: string }> {
   // Dynamic imports to avoid loading until actually needed
-  const { parseHTML } = await import('linkedom')
+  let parseHTML: (h: string) => { document: Document }
+  try {
+    ;({ parseHTML } = await import('linkedom'))
+  } catch (err) {
+    throw {
+      message: `HTML parser unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      fatiaoCode: FatiaoErrorCode.FETCH_NETWORK,
+    } satisfies FetchError
+  }
   const { isProbablyReaderable, Readability } = await import('@mozilla/readability')
   const TurndownService = (await import('turndown')).default
 

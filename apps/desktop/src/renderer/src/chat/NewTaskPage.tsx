@@ -22,11 +22,13 @@ interface NewTaskPageProps {
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
-  const { settings } = useSettings()
-  const { locale, lastChatModel } = settings
+  const { settings, setLastPermissionMode } = useSettings()
+  const { locale, lastChatModel, lastPermissionMode } = settings
   const [text, setText] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [permissionMode, setPermissionMode] = useState<'default' | 'full'>('default')
+  const [permissionMode, setPermissionMode] = useState<'default' | 'full'>(
+    lastPermissionMode ?? 'default',
+  )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),
   )
@@ -129,9 +131,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               value={permissionMode}
               onChange={(val) => {
                 if (val === 'full') {
-                  confirmFullPermission(locale, () => setPermissionMode('full'))
+                  confirmFullPermission(locale, () => {
+                    setPermissionMode('full')
+                    setLastPermissionMode('full')
+                  })
                 } else {
                   setPermissionMode('default')
+                  setLastPermissionMode('default')
                 }
               }}
               options={[

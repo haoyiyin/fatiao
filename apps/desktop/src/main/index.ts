@@ -10,10 +10,12 @@ import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
 import { setWorkflowDataRoot } from './workflow/store'
+import { setArtifactDataRoot } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import { registerWorkflowIpc } from './workflow/ipc'
+import { registerArtifactIpc } from './artifact/ipc'
 import { setAutomationsDataRoot } from './workflow/automationsStore'
 import { setSessionsDataRoot } from './session/store'
 import { registerAutomationsIpc } from './automationsIpc'
@@ -159,6 +161,7 @@ if (gotLock) {
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
     setWorkflowDataRoot(dataRoot)
+    setArtifactDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
     setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
@@ -175,6 +178,7 @@ if (gotLock) {
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
     registerWorkflowIpc(() => mainWindow)
+    registerArtifactIpc(() => mainWindow)
     registerAutomationsIpc()
     registerSessionIpc()
     registerSkillsIpc(dataRoot)

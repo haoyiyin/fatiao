@@ -1,12 +1,15 @@
 import { useEffect, useRef } from 'react'
+import React from 'react'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import MessageBubble from './MessageBubble'
+import ArtifactChatCard from './ArtifactChatCard'
+import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
 
 export default function MessageList(): JSX.Element {
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
@@ -75,7 +78,26 @@ export default function MessageList(): JSX.Element {
   return (
     <div className="ft-chat-messages" ref={listRef}>
       {visible.map((m) => (
-        <MessageBubble key={m.id} message={m} />
+        <React.Fragment key={m.id}>
+          <MessageBubble message={m} />
+          {m.role === 'assistant' && m.artifactIds && m.artifactIds.length > 0 && (
+            <div className="ft-artifact-card-group">
+              {m.artifactIds.map((aid) => {
+                const a = active?.artifacts.find((x) => x.id === aid)
+                if (!a) return null
+                return (
+                  <ArtifactChatCard
+                    key={a.id}
+                    artifact={a}
+                    onOpen={() =>
+                      dispatch({ type: 'ui/selectArtifact', sessionId: active!.id, artifactId: a.id })
+                    }
+                  />
+                )
+              })}
+            </div>
+          )}
+        </React.Fragment>
       ))}
       {showPending && (
         <div
@@ -99,6 +121,25 @@ export default function MessageList(): JSX.Element {
               </div>
             </div>
           </div>
+        </div>
+      )}
+      {/* Unlinked artifact tray: artifacts with format but no messageId */}
+      {active.artifacts.filter((a) => a.format && !a.messageId).length > 0 && (
+        <div className="ft-artifact-tray">
+          {active.artifacts
+            .filter((a) => a.format && !a.messageId)
+            .map((a) => (
+              <button
+                key={a.id}
+                className="ft-artifact-tray-row"
+                onClick={() =>
+                  dispatch({ type: 'ui/selectArtifact', sessionId: active.id, artifactId: a.id })
+                }
+              >
+                <FormatGlyph format={a.format} size="sm" />
+                <span className="ft-artifact-tray-title">{a.title}</span>
+              </button>
+            ))}
         </div>
       )}
     </div>

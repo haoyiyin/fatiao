@@ -33,7 +33,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
-  const { store } = useSession()
+  const { store, dispatch } = useSession()
   const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
@@ -48,7 +48,12 @@ export default function AppShell(): JSX.Element {
   const [openedMap, setOpenedMap] = useState<Record<string, true>>({})
 
   const hasActiveTask = Boolean(store.activeSessionId)
-  const isOpened = store.activeSessionId ? !!openedMap[store.activeSessionId] : false
+  const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
+  // Panel opens when the user explicitly opened it (openedMap) OR clicked an artifact
+  // card (activeArtifactId). It never auto-opens just because an artifact/workflow exists.
+  const isOpened = store.activeSessionId
+    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId
+    : false
 
   const outputVisible = hasActiveTask && isOpened
 
@@ -96,6 +101,10 @@ export default function AppShell(): JSX.Element {
 
   const handleCollapseOutput = useCallback(() => {
     if (!store.activeSessionId) return
+    // Collapse must also drop the selected artifact so the panel stays closed until the user re-opens.
+    if (activeSession?.activeArtifactId) {
+      dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
+    }
     setOpenedMap((m) => {
       const { [store.activeSessionId!]: _, ...rest } = m
       return rest
@@ -108,7 +117,7 @@ export default function AppShell(): JSX.Element {
         return next
       })
     }
-  }, [store.activeSessionId, rightExpanded])
+  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, dispatch])
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return

@@ -42,6 +42,19 @@ import {
   listAutomationsByWorkflowId,
 } from './workflow/automationsStore'
 import { setActionsDataRoot } from './actions/actionsStore'
+import {
+  setArtifactDataRoot,
+  saveArtifact,
+  loadArtifact,
+  listArtifactMeta,
+  deleteArtifact,
+  deleteArtifactsBySession,
+  genArtifactId,
+  assertSafeArtifactId,
+} from './artifact/store'
+import { exportArtifactFile, resolveExportFormat } from './artifact/export'
+import type { ArtifactDocumentType } from './artifact/schema'
+import { FatiaoErrorCode } from '@fatiao/shared'
 import { registerCoreTools, registerFileSearchTools, listTools, invokeTool } from './tools'
 import { openPiSessionManager, resolvePiSessionDir } from './agent/piSessionStore'
 import type { Observation } from './tools'
@@ -145,6 +158,7 @@ async function main(): Promise<number> {
   setSessionsDataRoot(dataRoot)
   setAutomationsDataRoot(dataRoot)
   setActionsDataRoot(dataRoot)
+  setArtifactDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })
   mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
   registerCoreTools(() => null)
@@ -1081,6 +1095,208 @@ async function main(): Promise<number> {
     workflowRunRegistry.finishRun(runKey2, wiredStatus === 'done' ? 'done' : 'error', handle2.runId)
   }
 
+  // ── 10. Artifact store/export ────────────────────────────────────────
+  {
+    // store roundtrip
+    const artId = genArtifactId()
+    const doc: ArtifactDocumentType = {
+      id: artId,
+      sessionId: 'e2e-artifact-session',
+      format: 'document',
+      title: 'roundtrip test',
+      status: 'draft',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'document', markdown: '# Roundtrip content' },
+    }
+    const meta = await saveArtifact(doc)
+    check('artifact.save.returnsMeta', meta.id === artId && meta.format === 'document', `id=${meta.id} format=${meta.format}`)
+
+    const loaded = await loadArtifact(artId)
+    check('artifact.load.roundtrip', loaded !== null && loaded.content.format === 'document' && (loaded.content as { markdown: string }).markdown === '# Roundtrip content', `loaded=${loaded?.id}`)
+
+    // index entry present
+    const idx = listArtifactMeta({ sessionId: 'e2e-artifact-session' })
+    check('artifact.index.hasEntry', idx.some((m) => m.id === artId), `index len=${idx.length}`)
+
+    // corrupt file: write garbage → load returns null (quarantine)
+    const corruptId = genArtifactId()
+    const corruptDoc: ArtifactDocumentType = {
+      id: corruptId,
+      sessionId: 'e2e-artifact-session',
+      format: 'document',
+      title: 'corrupt me',
+      status: 'draft',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'document', markdown: '# Before corrupt' },
+    }
+    await saveArtifact(corruptDoc)
+    // Overwrite with garbage
+    const corruptPath = join(dataRoot, 'artifacts', `${corruptId}.json`)
+    writeFileSync(corruptPath, '{ not valid json at all !!! }')
+    const corruptLoaded = await loadArtifact(corruptId)
+    check('artifact.corrupt.returnsNull', corruptLoaded === null, `corrupt → ${corruptLoaded ? 'not null!' : 'null'}`)
+    // file should be renamed .corrupt.*
+    const corruptFileGone = !existsSync(corruptPath)
+    check('artifact.corrupt.quarantine', corruptFileGone, `original file renamed: ${corruptFileGone}`)
+
+    // deleteArtifact
+    const delId = genArtifactId()
+    const delDoc: ArtifactDocumentType = {
+      id: delId,
+      sessionId: 'e2e-artifact-session',
+      format: 'document',
+      title: 'to delete',
+      status: 'draft',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'document', markdown: '# Bye' },
+    }
+    await saveArtifact(delDoc)
+    const delResult = await deleteArtifact(delId)
+    check('artifact.delete.returnsTrue', delResult === true, `deleted=${delResult}`)
+    const afterDel = await loadArtifact(delId)
+    check('artifact.delete.gone', afterDel === null, `load after delete=${afterDel ? 'exists' : 'null'}`)
+    const idxAfterDel = listArtifactMeta({ sessionId: 'e2e-artifact-session' })
+    check('artifact.delete.indexGone', !idxAfterDel.some((m) => m.id === delId), 'index entry removed')
+
+    // deleteArtifactsBySession
+    const sessionA = 'e2e-artifact-batch-A'
+    const sessionB = 'e2e-artifact-batch-B'
+    const idA1 = genArtifactId()
+    const idA2 = genArtifactId()
+    const idB1 = genArtifactId()
+    for (const [id, sid] of [[idA1, sessionA], [idA2, sessionA], [idB1, sessionB]] as const) {
+      await saveArtifact({
+        id,
+        sessionId: sid,
+        format: 'document',
+        title: `batch-${id}`,
+        status: 'draft',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        content: { format: 'document', markdown: '# Batch' },
+      })
+    }
+    const deletedCount = await deleteArtifactsBySession(sessionA)
+    check('artifact.deleteBySession.count', deletedCount >= 2, `deleted=${deletedCount}`)
+    const surviver = await loadArtifact(idB1)
+    check('artifact.deleteBySession.otherKept', surviver !== null, `session B artifact kept=${surviver?.id}`)
+    const aAfter = listArtifactMeta({ sessionId: sessionA })
+    check('artifact.deleteBySession.allGone', aAfter.length === 0, `session A count=${aAfter.length}`)
+
+    // assertSafeArtifactId rejects '../' and absolute paths
+    check('artifact.safeId.rejectsDotDot', (() => { try { assertSafeArtifactId('..'); return false } catch { return true } })(), '.. rejected')
+    check('artifact.safeId.rejectsSlash', (() => { try { assertSafeArtifactId('foo/bar'); return false } catch { return true } })(), 'slash rejected')
+    check('artifact.safeId.rejectsAbsPath', (() => { try { assertSafeArtifactId('/etc/passwd'); return false } catch { return true } })(), 'absolute path rejected')
+
+    // export: md buffer non-empty (document, binary=false)
+    const expDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'document',
+      title: 'export test',
+      status: 'final',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'document', markdown: '# Export\n\nHello world.' },
+    }
+    const mdResult = await exportArtifactFile(expDoc, { binary: false })
+    check('artifact.export.md.buffer', Buffer.isBuffer(mdResult.buffer) && mdResult.buffer.length > 0 && mdResult.ext === 'md', `len=${mdResult.buffer.length} ext=${mdResult.ext}`)
+
+    // spreadsheet → csv with quoting (binary=false)
+    const csvDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'spreadsheet',
+      title: 'csv test',
+      status: 'final',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'spreadsheet', columns: ['Name', 'Bio'], rows: [['Alice', 'Likes, commas']] },
+    }
+    const csvResult = await exportArtifactFile(csvDoc, { binary: false })
+    check('artifact.export.csv.ext', csvResult.ext === 'csv', `ext=${csvResult.ext}`)
+    const csvStr = csvResult.buffer.toString('utf-8')
+    check('artifact.export.csv.quotes', csvStr.includes('"Likes, commas"'), `csv content: ${csvStr.slice(0, 80)}`)
+
+    // slides → txt contains slide titles (binary=false)
+    const slidesDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'slides',
+      title: 'slides test',
+      status: 'final',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'slides', slides: [{ title: 'Slide One', bullets: ['Point A'] }, { title: 'Slide Two', bullets: [] }] },
+    }
+    const txtResult = await exportArtifactFile(slidesDoc, { binary: false })
+    check('artifact.export.txt.ext', txtResult.ext === 'txt', `ext=${txtResult.ext}`)
+    const txtStr = txtResult.buffer.toString('utf-8')
+    check('artifact.export.txt.hasTitle', txtStr.includes('Slide One') && txtStr.includes('Slide Two'), `txt: ${txtStr.slice(0, 100)}`)
+
+    // binary=true → docx/xlsx/pptx buffers pass zip magic (PK\x03\x04)
+    const wordDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'word',
+      title: 'word test',
+      status: 'final',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'word', markdown: '# Word\n\nHello world.' },
+    }
+    const docxResult = await exportArtifactFile(wordDoc, { binary: true })
+    check('artifact.export.docx.magic', docxResult.buffer[0] === 0x50 && docxResult.buffer[1] === 0x4b, 'PK header')
+
+    const xlsxResult = await exportArtifactFile(csvDoc, { binary: true })
+    check('artifact.export.xlsx.magic', xlsxResult.buffer[0] === 0x50 && xlsxResult.buffer[1] === 0x4b, 'PK header')
+
+    const pptxResult = await exportArtifactFile(slidesDoc, { binary: true })
+    check('artifact.export.pptx.magic', pptxResult.buffer[0] === 0x50 && pptxResult.buffer[1] === 0x4b, 'PK header')
+
+    // resolveExportFormat: binary=false → md/csv/txt; binary=true → docx/xlsx/pptx
+    check('artifact.resolveExport.md', resolveExportFormat(expDoc, false).ext === 'md', 'document false→md')
+    // document 恒导 md（用户要求：md 文件导出即 md 格式）；word 导 docx
+    check('artifact.resolveExport.docxIsMd', resolveExportFormat(expDoc, true).ext === 'md', 'document true→md')
+    const wdDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'word',
+      title: 'word test',
+      status: 'draft',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'word', markdown: '# W' },
+    }
+    check('artifact.resolveExport.wordDocx', resolveExportFormat(wdDoc, true).ext === 'docx', 'word true→docx')
+    check('artifact.resolveExport.csv', resolveExportFormat(csvDoc, false).ext === 'csv', 'spreadsheet false→csv')
+    check('artifact.resolveExport.xlsx', resolveExportFormat(csvDoc, true).ext === 'xlsx', 'spreadsheet true→xlsx')
+    check('artifact.resolveExport.txt', resolveExportFormat(slidesDoc, false).ext === 'txt', 'slides false→txt')
+    check('artifact.resolveExport.pptx', resolveExportFormat(slidesDoc, true).ext === 'pptx', 'slides true→pptx')
+
+    // 'app' format → throws
+    const appDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'app',
+      title: 'app test',
+      status: 'draft',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: { format: 'app', payload: {} },
+    }
+    let appThrew = false
+    try {
+      resolveExportFormat(appDoc, false)
+    } catch {
+      appThrew = true
+    }
+    check('artifact.resolveExport.appThrows', appThrew, 'app format → throws')
+  }
+
   // ── file.search / file.grep (fff local search) ─────────────────────
   try {
     const fsNode = await import('node:fs')
@@ -1109,6 +1325,10 @@ async function main(): Promise<number> {
   return failed === 0 ? 0 : 1
 }
 
+// Harness entry is its own electron-vite input and does NOT load index.ts's crash hooks — a stray
+// network reset would otherwise pop Electron's "A JavaScript error occurred" modal. Log + fail instead.
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err))
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason))
 app.whenReady().then(async () => {
   let code = 1
   try {

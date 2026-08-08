@@ -1,0 +1,86 @@
+import { z } from 'zod'
+
+// ── Artifact format enum ──
+
+export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'slides', 'app', 'image', 'html'])
+
+export type ArtifactFormatType = z.infer<typeof ArtifactFormat>
+
+// ── Content schemas (discriminated by format) ──
+
+export const ArtifactContentSchema = z.discriminatedUnion('format', [
+  z.object({
+    format: z.literal('document'),
+    markdown: z.string().max(524288),
+  }),
+  z.object({
+    format: z.literal('word'),
+    /** Stored as markdown; edited WYSIWYG (contenteditable) in the renderer, exported as .docx. */
+    markdown: z.string().max(524288),
+  }),
+  z.object({
+    format: z.literal('spreadsheet'),
+    columns: z.array(z.string()).max(64),
+    rows: z.array(z.array(z.string())).max(2000),
+  }),
+  z.object({
+    format: z.literal('slides'),
+    slides: z
+      .array(
+        z.object({
+          title: z.string().max(200),
+          bullets: z.array(z.string()).max(20),
+        }),
+      )
+      .max(50),
+  }),
+  z.object({
+    format: z.literal('app'),
+    payload: z.unknown(),
+  }),
+  z.object({
+    format: z.literal('image'),
+    /** File produced under dataRoot (e.g. bash-rendered PNG in session cwd). Jailed on read. */
+    path: z.string().max(2048).optional(),
+    /** Inline image (data:image/...). Alternative to path. */
+    dataUrl: z.string().max(16 * 1024 * 1024).optional(),
+    alt: z.string().max(200).optional(),
+  }),
+  z.object({
+    format: z.literal('html'),
+    html: z.string().max(1048576),
+  }),
+])
+
+export type ArtifactContent = z.infer<typeof ArtifactContentSchema>
+
+// ── ArtifactDocument (SoR) ──
+
+export const ArtifactDocument = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().min(1),
+  runId: z.string().optional(),
+  format: ArtifactFormat,
+  title: z.string().min(1).max(200),
+  status: z.enum(['draft', 'final']),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  content: ArtifactContentSchema,
+  sourceTool: z.string().optional(),
+})
+
+export type ArtifactDocumentType = z.infer<typeof ArtifactDocument>
+
+// ── ArtifactMeta (index entry — no content, adds sizeHint) ──
+
+export const ArtifactMeta = z.object({
+  id: z.string().min(1),
+  sessionId: z.string().min(1),
+  format: ArtifactFormat,
+  title: z.string().min(1).max(200),
+  status: z.enum(['draft', 'final']),
+  updatedAt: z.number(),
+  sizeHint: z.number(),
+})
+
+export type ArtifactMetaType = z.infer<typeof ArtifactMeta>

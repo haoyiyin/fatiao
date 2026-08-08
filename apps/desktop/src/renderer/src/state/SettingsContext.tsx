@@ -11,6 +11,7 @@ interface SettingsContextValue {
   setAgentSandbox: (on: boolean) => void
   setAgentMemory: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
+  setLastPermissionMode: (mode: 'default' | 'full') => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
@@ -171,6 +172,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const setLastPermissionMode = useCallback((mode: 'default' | 'full') => {
+    setSettings((prev) => {
+      const next = { ...prev, lastPermissionMode: mode }
+      saveSettings(next)
+      return next
+    })
+  }, [])
+
   return (
     <SettingsContext.Provider
       value={{
@@ -181,6 +190,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setAgentSandbox,
         setAgentMemory,
         setLastChatModel,
+        setLastPermissionMode,
       }}
     >
       {children}

@@ -15,8 +15,10 @@ import { mkdirSync, rmSync, existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { setModelAuthDataRoot } from './agent/modelAuth'
+import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
 import { setSessionsDataRoot } from './session/store'
+import { setArtifactDataRoot } from './artifact/store'
 import { registerCoreTools, registerFileSearchTools } from './tools'
 import { runPiGoal } from './agent/piSession'
 import { runPiGoalSandboxed } from './agent/sandbox/hostRunner'
@@ -97,11 +99,15 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   const startedAt = Date.now()
   let result: { ok: boolean; message: string }
   try {
-    if (mode === 'inproc') {
-      result = await runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
-    } else {
-      result = await runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
-    }
+    // Mirror agentIpc: the agent bridge binds tools to the current session via
+    // withAgentSessionId — without it artifact.* / workflow.* see no active session.
+    result = await withAgentSessionId(sessionId, async () => {
+      setCurrentAgentRunId(runId)
+      if (mode === 'inproc') {
+        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
+      }
+      return runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
+    })
   } catch (e) {
     result = { ok: false, message: e instanceof Error ? e.message : String(e) }
   } finally {
@@ -170,6 +176,7 @@ async function main(): Promise<number> {
   process.env['FATIAO_DATA_ROOT'] = dr
   setModelAuthDataRoot(dr)
   setSettingsDataRoot(dr)
+  setArtifactDataRoot(dr)
   setSessionsDataRoot(dr)
   // Same init as apps/desktop/src/main/index.ts — the agent bridge + hostRunner
   // build tool schemas from the registry; without this every bridged schema throws.

@@ -188,6 +188,26 @@ automationPing: () => Promise<unknown>
       content: string
       newText: string
     }) => Promise<unknown>
+    // Artifacts
+    artifactList: (params: { sessionId: string }) => Promise<unknown>
+    artifactGet: (params: { id: string }) => Promise<unknown>
+    artifactUpdate: (params: {
+      id: string
+      content?: unknown
+      title?: string
+      status?: 'draft' | 'final'
+    }) => Promise<unknown>
+    artifactCreate: (params: {
+      sessionId: string
+      format: 'document' | 'spreadsheet' | 'slides' | 'app'
+      title: string
+      content: unknown
+      status?: 'draft' | 'final'
+    }) => Promise<unknown>
+    artifactDelete: (params: { id: string }) => Promise<unknown>
+    artifactExport: (params: { id: string; binary?: boolean }) => Promise<unknown>
+    artifactGetImage: (params: { id: string }) => Promise<unknown>
+    onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
     // Actions
     actionsList: () => Promise<unknown>
     actionsGet: (params: { actionId: string }) => Promise<unknown>

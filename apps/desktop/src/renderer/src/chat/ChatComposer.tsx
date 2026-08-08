@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
 import { Input, Button, Select, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
@@ -40,7 +40,7 @@ export default function ChatComposer({
   onQueueCancel,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
-  const { settings } = useSettings()
+  const { settings, setLastPermissionMode } = useSettings()
   const { locale } = settings
   const { message: msg } = App.useApp()
   const [text, setText] = useState('')
@@ -50,6 +50,17 @@ export default function ChatComposer({
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
+  const modelValue = modelValueFromOverride(modelOverride)
+
+  const selectModelOptions = useMemo(() => {
+    if (!modelValue || options.some((o) => o.value === modelValue)) return options
+    const idx = modelValue.indexOf('::')
+    const modelId = idx !== -1 ? modelValue.slice(idx + 2) : modelValue
+    return [
+      ...options,
+      { label: `${modelId}（${t(locale, 'composer.model.deleted')}）`, value: modelValue, providerId: '', modelId: '' },
+    ]
+  }, [modelValue, options, locale])
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
@@ -162,12 +173,14 @@ export default function ChatComposer({
             value={activeSession?.permissionMode ?? 'default'}
             onChange={(val) => {
               if (!store.activeSessionId) return
-              const apply = (mode: 'default' | 'full') =>
+              const apply = (mode: 'default' | 'full') => {
                 dispatch({
                   type: 'session/setPermissionMode',
                   sessionId: store.activeSessionId!,
                   permissionMode: mode,
                 })
+                setLastPermissionMode(mode)
+              }
               if (val === 'full') {
                 confirmFullPermission(locale, () => apply('full'))
               } else {
@@ -195,10 +208,10 @@ export default function ChatComposer({
         <Select
           className="ft-composer-model"
           size="small"
-          value={modelValueFromOverride(modelOverride)}
+          value={modelValue}
           onChange={handleModelChange}
           options={[
-            ...options.map((o) => ({ label: o.label, value: o.value })),
+            ...selectModelOptions.map((o) => ({ label: o.label, value: o.value })),
             {
               label: t(locale, 'composer.model.addCustom'),
               value: '__add_custom_model__',

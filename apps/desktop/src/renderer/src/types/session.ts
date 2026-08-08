@@ -22,7 +22,10 @@ export interface Message {
   toolOk?: boolean
   toolValue?: unknown
   durationMs?: number
+  artifactIds?: string[]
 }
+
+export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'slides' | 'app' | 'image' | 'html'
 
 export interface Artifact {
   id: string
@@ -34,6 +37,13 @@ export interface Artifact {
   summary: string
   detail?: unknown
   path?: string
+  // v2 fields — format presence distinguishes new-format artifacts from legacy tool-result ones
+  format?: ArtifactFormat
+  status?: 'draft' | 'final'
+  editable?: boolean
+  downloadable?: boolean
+  runId?: string
+  messageId?: string
 }
 
 export interface Session {
@@ -51,6 +61,9 @@ export interface Session {
   permissionMode?: 'default' | 'full'
   messages: Message[]
   artifacts: Artifact[]
+  // ephemeral — never persisted (stripped before storage)
+  activeArtifactId?: string | null
+  openedArtifactIds?: string[]
 }
 
 export interface LayoutState {
@@ -71,7 +84,8 @@ export type SessionAction =
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message }
   | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string }
-  | { type: 'artifact/append'; artifact: Artifact }
+  | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string }
+  | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }
@@ -79,5 +93,7 @@ export type SessionAction =
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: 'default' | 'full' }
+  | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
+  | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

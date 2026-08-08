@@ -19,7 +19,12 @@ const piPackages = [
 // relative to its own node_modules path (pkg.name probe + platform bin package), which
 // breaks inside a bundle. It is ESM-only, so fileSearch.ts loads it via await import()
 // (dynamic ESM import works from CJS main). ffi-rs + @ff-labs/fff-bin-* also stay external + asarUnpack.
-const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'pi-hermes-memory', 'turndown', '@mozilla/readability', 'linkedom']
+// linkedom stays EXTERNAL: vite generates a THROWING stub for its optional peer `canvas`
+// in dev mode when bundled ("Could not resolve canvas imported by linkedom"), which breaks
+// web.search/web.fetch in dev. External → runtime Node ESM import → linkedom's own
+// require('canvas') try/catch falls back to its canvas-shim. webTools/webSearch load it via
+// await import() so external is fine.
+const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'pi-hermes-memory', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
 
 export default defineConfig({
   main: {

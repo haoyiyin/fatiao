@@ -82,14 +82,61 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       }
     }
     case 'artifact/append': {
+      const a = action.artifact
+      const { messageId: msgId, runId } = action
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== a.sessionId) return s
+          // Dedupe: skip if artifact id already exists (prevents duplicate cards after replay)
+          if (s.artifacts.some((x) => x.id === a.id)) return s
+          const now = Date.now()
+          // link artifact to message
+          const targetMsgId =
+            msgId ||
+            (runId
+              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+              : undefined)
+          let nextMessages = s.messages
+          if (targetMsgId) {
+            nextMessages = s.messages.map((m) => {
+              if (m.id !== targetMsgId) return m
+              const ids = m.artifactIds ?? []
+              return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
+            })
+          }
+          return {
+            ...s,
+            updatedAt: now,
+            artifacts: [...s.artifacts, a],
+            messages: nextMessages,
+          }
+        })
+      }
+    }
+    case 'artifact/update': {
       const now = Date.now()
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === action.artifact.sessionId
-            ? { ...s, updatedAt: now, artifacts: [...s.artifacts, action.artifact] }
+          s.id === action.sessionId
+            ? {
+                ...s,
+                updatedAt: now,
+                artifacts: s.artifacts.map((a) =>
+                  a.id === action.artifactId
+                    ? {
+                        ...a,
+                        ...(action.status !== undefined ? { status: action.status } : {}),
+                        ...(action.title !== undefined ? { title: action.title } : {}),
+                        ...(action.editable !== undefined ? { editable: action.editable } : {}),
+                        ...(action.downloadable !== undefined ? { downloadable: action.downloadable } : {}),
+                      }
+                    : a
+                ),
+              }
             : s
-        )
+        ),
       }
     }
     case 'artifact/clear':
@@ -108,6 +155,42 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         sessions: state.sessions.map((s) =>
           s.id === sid ? { ...s, running: action.running } : s
         )
+      }
+    }
+    case 'ui/selectArtifact':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const ids = s.openedArtifactIds ?? []
+          return {
+            ...s,
+            activeArtifactId: action.artifactId,
+            openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
+          }
+        }),
+      }
+    case 'ui/closeArtifact': {
+      // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则退回工作流 tab
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const ids = s.openedArtifactIds ?? []
+          if (!action.artifactId) {
+            // legacy：无 artifactId → 仅清激活
+            return { ...s, activeArtifactId: null }
+          }
+          const next = ids.filter((id) => id !== action.artifactId)
+          // 关闭激活 tab → 切到剩余第一个；一个不剩 → 退回工作流 tab（面板由 AppShell openedMap 决定显隐）
+          const active =
+            s.activeArtifactId === action.artifactId
+              ? next.length > 0
+                ? next[0]
+                : null
+              : s.activeArtifactId
+          return { ...s, openedArtifactIds: next, activeArtifactId: active }
+        }),
       }
     }
     case 'session/clearActive':

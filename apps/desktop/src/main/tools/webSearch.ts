@@ -92,6 +92,20 @@ async function fetchHtml(url: string, ua: string): Promise<{ html: string; statu
   return { html, status: resp.status }
 }
 
+/** Parse engine HTML and run the extractor; parser failures are NOT blocks/rate-limits. */
+async function parseEngineHtml<T>(engine: string, html: string, extract: (doc: Document) => T): Promise<T> {
+  try {
+    const { parseHTML } = await import('linkedom')
+    const { document } = parseHTML(html)
+    return extract(document)
+  } catch (err) {
+    throw {
+      message: `${engine}: failed to parse results HTML (${err instanceof Error ? err.message : String(err)})`,
+      fatiaoCode: FatiaoErrorCode.SEARCH_PROVIDER,
+    } satisfies FetchError
+  }
+}
+
 // ── Engines ──
 
 export interface RawResult { title: string; url: string; snippet: string }
@@ -126,20 +140,20 @@ async function searchDdgLite(query: string, num: number, ua: string): Promise<Ra
   const url = `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}&kl=us-en`
   const { html, status } = await fetchHtml(url, ua)
   if (isBlocked(html, status)) throw { message: 'DuckDuckGo rate limit or block detected', fatiaoCode: FatiaoErrorCode.SEARCH_RATE_LIMIT, blocked: true } satisfies FetchError
-  const { parseHTML } = await import('linkedom')
-  const { document } = parseHTML(html)
-  const linkEls = document.querySelectorAll('a.result-link')
-  const results: RawResult[] = []
-  for (let i = 0; i < linkEls.length && results.length < num; i++) {
-    const link = linkEls[i]
-    const href = link.getAttribute('href')
-    if (!href) continue
-    const title = (link.textContent ?? '').trim()
-    if (!title) continue
-    const snippet = (link.parentElement?.querySelector('.result-snippet')?.textContent ?? '').trim()
-    results.push({ title, url: decodeUddg(href), snippet })
-  }
-  return results
+  return parseEngineHtml('ddg', html, (document) => {
+    const linkEls = document.querySelectorAll('a.result-link')
+    const results: RawResult[] = []
+    for (let i = 0; i < linkEls.length && results.length < num; i++) {
+      const link = linkEls[i]
+      const href = link.getAttribute('href')
+      if (!href) continue
+      const title = (link.textContent ?? '').trim()
+      if (!title) continue
+      const snippet = (link.parentElement?.querySelector('.result-snippet')?.textContent ?? '').trim()
+      results.push({ title, url: decodeUddg(href), snippet })
+    }
+    return results
+  })
 }
 
 // Bing — market pinned (mkt=en-US) so IP geolocation can't shift results/blocking
@@ -147,20 +161,20 @@ async function searchBing(query: string, num: number, ua: string): Promise<RawRe
   const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&mkt=en-US`
   const { html, status } = await fetchHtml(url, ua)
   if (isBlocked(html, status)) throw { message: 'Bing rate limit or block detected', fatiaoCode: FatiaoErrorCode.SEARCH_RATE_LIMIT, blocked: true } satisfies FetchError
-  const { parseHTML } = await import('linkedom')
-  const { document } = parseHTML(html)
-  const blocks = document.querySelectorAll('li.b_algo')
-  const results: RawResult[] = []
-  for (let i = 0; i < blocks.length && results.length < num; i++) {
-    const a = blocks[i].querySelector('h2 a')
-    if (!a) continue
-    const title = (a.textContent ?? '').trim()
-    const href = a.getAttribute('href')
-    if (!title || !href) continue
-    const snippet = (blocks[i].querySelector('.b_caption p')?.textContent ?? '').trim()
-    results.push({ title, url: href, snippet })
-  }
-  return results
+  return parseEngineHtml('bing', html, (document) => {
+    const blocks = document.querySelectorAll('li.b_algo')
+    const results: RawResult[] = []
+    for (let i = 0; i < blocks.length && results.length < num; i++) {
+      const a = blocks[i].querySelector('h2 a')
+      if (!a) continue
+      const title = (a.textContent ?? '').trim()
+      const href = a.getAttribute('href')
+      if (!title || !href) continue
+      const snippet = (blocks[i].querySelector('.b_caption p')?.textContent ?? '').trim()
+      results.push({ title, url: href, snippet })
+    }
+    return results
+  })
 }
 
 // Mojeek — privacy engine, tolerant of scraping; safe=0 keeps web results
@@ -168,20 +182,20 @@ async function searchMojeek(query: string, num: number, ua: string): Promise<Raw
   const url = `https://www.mojeek.com/search?q=${encodeURIComponent(query)}&safe=0`
   const { html, status } = await fetchHtml(url, ua)
   if (isBlocked(html, status)) throw { message: 'Mojeek rate limit or block detected', fatiaoCode: FatiaoErrorCode.SEARCH_RATE_LIMIT, blocked: true } satisfies FetchError
-  const { parseHTML } = await import('linkedom')
-  const { document } = parseHTML(html)
-  const items = document.querySelectorAll('ul.results-standard li, .results .result')
-  const results: RawResult[] = []
-  for (let i = 0; i < items.length && results.length < num; i++) {
-    const a = items[i].querySelector('a.title, h2 a.title, h2 a') ?? items[i].querySelector('a')
-    if (!a) continue
-    const title = (a.textContent ?? '').trim()
-    const href = a.getAttribute('href')
-    if (!title || !href) continue
-    const snippet = (items[i].querySelector('p.s, .description')?.textContent ?? '').trim()
-    results.push({ title, url: href, snippet })
-  }
-  return results
+  return parseEngineHtml('mojeek', html, (document) => {
+    const items = document.querySelectorAll('ul.results-standard li, .results .result')
+    const results: RawResult[] = []
+    for (let i = 0; i < items.length && results.length < num; i++) {
+      const a = items[i].querySelector('a.title, h2 a.title, h2 a') ?? items[i].querySelector('a')
+      if (!a) continue
+      const title = (a.textContent ?? '').trim()
+      const href = a.getAttribute('href')
+      if (!title || !href) continue
+      const snippet = (items[i].querySelector('p.s, .description')?.textContent ?? '').trim()
+      results.push({ title, url: href, snippet })
+    }
+    return results
+  })
 }
 
 // ── Orchestration ──
@@ -271,12 +285,13 @@ export const WEB_SEARCH_TOOL: ToolDef = {
     }
 
     if (good.length === 0) {
-      const rateLimited = errors.some((e) => e.fatiaoCode === FatiaoErrorCode.SEARCH_RATE_LIMIT)
+      const rateLimited =
+        errors.length > 0 && errors.every((e) => e.fatiaoCode === FatiaoErrorCode.SEARCH_RATE_LIMIT)
       const first = errors[0]?.message ?? 'no search engine responded'
       return {
         ok: false,
-        message: rateLimited ? `All search engines rate-limited or blocked (${first})` : first,
-        fatiaoCode: rateLimited ? FatiaoErrorCode.SEARCH_RATE_LIMIT : FatiaoErrorCode.FETCH_NETWORK,
+        message: rateLimited ? `All search engines rate-limited or blocked (${first})` : `Search failed: ${first}`,
+        fatiaoCode: rateLimited ? FatiaoErrorCode.SEARCH_RATE_LIMIT : FatiaoErrorCode.SEARCH_PROVIDER,
       }
     }
 

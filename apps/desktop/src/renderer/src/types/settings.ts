@@ -16,6 +16,8 @@ export interface AppSettings {
   workflowRunMode?: 'dry' | 'real'
   /** Last model used in chat (per-task override memory for NewTask default). */
   lastChatModel?: LastChatModel | null
+  /** Last permission mode selected; used as default for new sessions. */
+  lastPermissionMode?: 'default' | 'full' | null
 }
 
 export const defaultSettings: AppSettings = {
@@ -26,4 +28,5 @@ export const defaultSettings: AppSettings = {
   agentMemory: true,
   workflowRunMode: 'dry',
   lastChatModel: null,
+  lastPermissionMode: null,
 }

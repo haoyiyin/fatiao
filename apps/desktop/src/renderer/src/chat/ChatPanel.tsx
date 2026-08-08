@@ -1,5 +1,5 @@
 import { Button } from 'antd'
-import { PartitionOutlined } from '@ant-design/icons'
+import { MenuFoldOutlined } from '@ant-design/icons'
 import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
@@ -47,7 +47,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
           {showResults && onShowResults && (
             <Button
               size="small"
-              icon={<PartitionOutlined />}
+              icon={<MenuFoldOutlined />}
               onClick={onShowResults}
               title={t(locale, 'output.showResults')}
               aria-label={t(locale, 'output.showResults')}

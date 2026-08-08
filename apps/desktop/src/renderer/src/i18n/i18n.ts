@@ -21,6 +21,7 @@ export type MessageKey =
   | 'composer.model.noneConfigured'
   | 'composer.model.placeholder'
   | 'composer.model.addCustom'
+  | 'composer.model.deleted'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -53,6 +54,27 @@ export type MessageKey =
   | 'output.logWorkflowError'
   | 'output.logWorkflowCancelled'
   | 'output.logNoResult'
+  | 'output.tabWorkflow'
+  | 'output.tabArtifactClose'
+  | 'output.artifactEmpty'
+  | 'output.artifactLoading'
+  | 'output.dirty'
+  | 'output.saved'
+  | 'output.saving'
+  | 'output.download'
+  | 'output.exporting'
+  | 'output.exportDone'
+  | 'output.editingDisabled'
+  | 'output.undo'
+  | 'output.redo'
+  | 'output.sheet.addRow'
+  | 'output.sheet.addCol'
+  | 'output.sheet.delRow'
+  | 'output.sheet.delCol'
+  | 'output.slides.add'
+  | 'output.slides.moveUp'
+  | 'output.slides.moveDown'
+  | 'output.slides.delete'
   | 'settings.title'
   | 'settings.theme'
   | 'settings.themeDark'
@@ -302,6 +324,14 @@ export type MessageKey =
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
   | 'hooks.trigger.webhook'
+  | 'artifact.format.doc'
+  | 'artifact.format.sheet'
+  | 'artifact.format.slides'
+  | 'artifact.format.app'
+  | 'artifact.draft'
+  | 'artifact.card.preview'
+  | 'artifact.card.open'
+  | 'artifact.err.notFound'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -326,6 +356,7 @@ const zh: Record<MessageKey, string> = {
   'composer.model.noneConfigured': '请先在设置中添加模型',
   'composer.model.placeholder': '选择模型',
   'composer.model.addCustom': '添加自定义模型…',
+  'composer.model.deleted': '已删除',
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
@@ -358,6 +389,27 @@ const zh: Record<MessageKey, string> = {
   'output.logWorkflowError': '错误',
   'output.logWorkflowCancelled': '已取消',
   'output.logNoResult': '无详情',
+  'output.tabWorkflow': '工作流',
+  'output.tabArtifactClose': '关闭工件',
+  'output.artifactEmpty': '工件内容为空',
+  'output.artifactLoading': '加载中…',
+  'output.dirty': '未保存',
+  'output.saved': '已保存',
+  'output.saving': '保存中…',
+  'output.download': '导出',
+  'output.exporting': '导出中…',
+  'output.exportDone': '已导出',
+  'output.editingDisabled': '只读',
+  'output.undo': '撤销',
+  'output.redo': '重做',
+  'output.sheet.addRow': '加行',
+  'output.sheet.addCol': '加列',
+  'output.sheet.delRow': '删行',
+  'output.sheet.delCol': '删列',
+  'output.slides.add': '添加幻灯片',
+  'output.slides.moveUp': '上移',
+  'output.slides.moveDown': '下移',
+  'output.slides.delete': '删除',
   'settings.title': '设置',
   'settings.theme': '外观',
   'settings.themeDark': '深色',
@@ -608,6 +660,14 @@ const zh: Record<MessageKey, string> = {
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
   'hooks.trigger.webhook': 'Webhook',
+  'artifact.format.doc': '文档',
+  'artifact.format.sheet': '表格',
+  'artifact.format.slides': '演示',
+  'artifact.format.app': '应用',
+  'artifact.draft': '草稿',
+  'artifact.card.preview': '新建 {noun} · 点击预览',
+  'artifact.card.open': '{noun} · 点击打开',
+  'artifact.err.notFound': '产物不存在',
 }
 
 const en: Record<MessageKey, string> = {
@@ -631,6 +691,7 @@ const en: Record<MessageKey, string> = {
   'composer.model.noneConfigured': 'Add a model in Settings first',
   'composer.model.placeholder': 'Select model',
   'composer.model.addCustom': 'Add custom model…',
+  'composer.model.deleted': 'deleted',
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
@@ -663,6 +724,27 @@ const en: Record<MessageKey, string> = {
   'output.logWorkflowError': 'ERROR',
   'output.logWorkflowCancelled': 'CANCELLED',
   'output.logNoResult': 'No details',
+  'output.tabWorkflow': 'Workflow',
+  'output.tabArtifactClose': 'Close artifact',
+  'output.artifactEmpty': 'Artifact is empty',
+  'output.artifactLoading': 'Loading…',
+  'output.dirty': 'Unsaved',
+  'output.saved': 'Saved',
+  'output.saving': 'Saving…',
+  'output.download': 'Export',
+  'output.exporting': 'Exporting…',
+  'output.exportDone': 'Exported',
+  'output.editingDisabled': 'Read-only',
+  'output.undo': 'Undo',
+  'output.redo': 'Redo',
+  'output.sheet.addRow': 'Add row',
+  'output.sheet.addCol': 'Add column',
+  'output.sheet.delRow': 'Delete row',
+  'output.sheet.delCol': 'Delete column',
+  'output.slides.add': 'Add slide',
+  'output.slides.moveUp': 'Move up',
+  'output.slides.moveDown': 'Move down',
+  'output.slides.delete': 'Delete',
   'settings.title': 'Settings',
   'settings.theme': 'Appearance',
   'settings.themeDark': 'Dark',
@@ -913,6 +995,14 @@ const en: Record<MessageKey, string> = {
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',
   'hooks.trigger.webhook': 'Webhook',
+  'artifact.format.doc': 'Doc',
+  'artifact.format.sheet': 'Sheet',
+  'artifact.format.slides': 'Slides',
+  'artifact.format.app': 'App',
+  'artifact.draft': 'Draft',
+  'artifact.card.preview': 'New {noun} · Click to preview',
+  'artifact.card.open': '{noun} · Click to open',
+  'artifact.err.notFound': 'Artifact not found',
 }
 
 export function t(

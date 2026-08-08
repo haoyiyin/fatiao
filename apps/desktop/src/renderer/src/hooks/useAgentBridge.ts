@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction, QueuedMessage } from '../types/session'
+import type { SessionAction, QueuedMessage, Artifact } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
@@ -122,6 +122,52 @@ function applyAgentEvent(
     // Bind session → workflow after agent authors graph (right panel needs workflowId).
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
+    // Detect artifact tools BEFORE legacy path — emit new-format index entry, no chat bubble.
+    if (event.ok && (toolName === 'artifact.create' || toolName === 'artifact.update')) {
+      let result: { id?: string; format?: string; title?: string; status?: string } | null = null
+      if (event.result && typeof event.result === 'object') {
+        result = event.result as unknown as typeof result
+      } else if (typeof event.result === 'string') {
+        try { const parsed = JSON.parse(event.result); if (parsed && typeof parsed === 'object') result = parsed } catch { /* not json */ }
+      }
+      if (result && typeof result.id === 'string' && result.id.length > 0 && result.format) {
+        const fmt = result.format as import('../types/session').ArtifactFormat
+        const runId = event.runId
+        const streamEntry = streamMsg.get(`${sid}:${runId}`)
+        const messageId = streamEntry?.messageId
+        const now = event.ts || Date.now()
+        dispatch({
+          type: 'artifact/append',
+          runId,
+          messageId,
+          artifact: {
+            id: result.id,
+            sessionId: sid,
+            createdAt: now,
+            kind: 'tool-result',
+            title: result.title ?? '',
+            ok: true,
+            summary: '',
+            format: fmt,
+            status: (result.status as Artifact['status']) ?? 'draft',
+            editable: true,
+            downloadable: true,
+            runId,
+            messageId,
+          },
+        })
+        if (toolName === 'artifact.update' && result.status) {
+          dispatch({
+            type: 'artifact/update',
+            sessionId: sid,
+            artifactId: result.id,
+            status: result.status as Artifact['status'],
+            ...(result.title ? { title: result.title } : {}),
+          })
+        }
+        return
+      }
+    }
     if (event.ok && (toolName === 'workflow.apply' || toolName === 'workflow.get')) {
       let doc: { id?: string } | null = null
       if (event.result && typeof event.result === 'object') {

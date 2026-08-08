@@ -1,0 +1,395 @@
+import { ipcMain, BrowserWindow, dialog } from 'electron'
+import { z } from 'zod'
+import { FatiaoErrorCode } from '@fatiao/shared'
+import {
+  ArtifactDocument,
+  type ArtifactDocumentType,
+  type ArtifactMetaType,
+} from './schema'
+import {
+  genArtifactId,
+  listArtifactMeta,
+  loadArtifact,
+  saveArtifact,
+  deleteArtifact,
+  assertSafeArtifactId,
+  resolveArtifactPath,
+} from './store'
+import { exportArtifactFile, resolveExportFormat } from './export'
+import { readFileSync, statSync, existsSync, writeFileSync } from 'fs'
+import { extname } from 'path'
+
+// ── Result types ──
+type Ok<T> = { ok: true; value: T }
+type Err = { ok: false; message: string; fatiaoCode?: string }
+type Result<T> = Ok<T> | Err
+
+function success<T>(value: T): Ok<T> {
+  return { ok: true, value }
+}
+function failure(message: string, fatiaoCode?: string): Err {
+  return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+}
+
+function formatZodError(err: z.ZodError): string {
+  return (err.issues as { path: PropertyKey[]; message: string }[])
+    .map((e) => `${e.path.join('.')}: ${e.message}`)
+    .join('; ')
+}
+
+// ── Notify / broadcast ──
+
+let getMainWindow: (() => BrowserWindow | null) | null = null
+
+function broadcastArtifactChanged(payload: {
+  id: string
+  artifactId: string
+  sessionId: string
+  meta: ArtifactMetaType
+}): void {
+  const wnd = getMainWindow?.()
+  if (wnd && !wnd.isDestroyed()) {
+    wnd.webContents.send('artifact:changed', payload)
+  }
+}
+
+// Module-level notifier for agent-tool writes. tools.ts reads it via getArtifactChangeNotifier()
+// (static import of ipc.ts is fine — ipc.ts never imports tools.ts); wiring happens inside
+// registerArtifactIpc so the broadcast re-derives meta from the saved doc.
+let artifactChangeNotifier: ((change: { artifactId: string; sessionId: string }) => void) | null = null
+
+export function setArtifactChangeNotifier(
+  fn: ((change: { artifactId: string; sessionId: string }) => void) | null,
+): void {
+  artifactChangeNotifier = fn
+}
+
+export function getArtifactChangeNotifier(): ((change: { artifactId: string; sessionId: string }) => void) | null {
+  return artifactChangeNotifier
+}
+
+// ── IPC registration ──
+
+export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
+  getMainWindow = getWin
+
+  // Wire the agent-tool notifier (tools.ts create/update) to a real broadcast.
+  // Meta is re-derived from the saved doc so the renderer gets a consistent payload.
+  setArtifactChangeNotifier(async (change) => {
+    try {
+      const doc = await loadArtifact(change.artifactId)
+      if (!doc) return
+      broadcastArtifactChanged({
+        id: doc.id,
+        artifactId: doc.id,
+        sessionId: doc.sessionId,
+        meta: {
+          id: doc.id,
+          sessionId: doc.sessionId,
+          format: doc.format,
+          title: doc.title,
+          status: doc.status,
+          updatedAt: doc.updatedAt,
+          sizeHint: JSON.stringify(doc.content).length,
+        },
+      })
+    } catch (err) {
+      // Corrupt/missing artifact file must never take down main (unhandledRejection).
+      console.warn('[artifact] change notifier failed:', err)
+    }
+  })
+
+  // ── artifact:list ──
+  const ListParams = z.object({
+    sessionId: z.string().min(1),
+  })
+
+  ipcMain.handle('artifact:list', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ListParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId } = parsed.data
+      assertSafeArtifactId(sessionId) // ensure sessionId doesn't traverse
+      const items = listArtifactMeta({ sessionId })
+      return success(items)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:get ──
+  const GetParams = z.object({
+    id: z.string().min(1),
+  })
+
+  ipcMain.handle('artifact:get', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = GetParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id } = parsed.data
+      assertSafeArtifactId(id)
+      const doc = await loadArtifact(id)
+      if (!doc) {
+        return failure(
+          '产物不存在或已被删除。',
+          FatiaoErrorCode.ARTIFACT_NOT_FOUND,
+        )
+      }
+      return success(doc)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:update ──
+  const UpdateParams = z.object({
+    id: z.string().min(1),
+    content: z.unknown().optional(),
+    title: z.string().min(1).max(200).optional(),
+    status: z.enum(['draft', 'final']).optional(),
+  })
+
+  ipcMain.handle('artifact:update', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = UpdateParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id, content, title, status } = parsed.data
+      assertSafeArtifactId(id)
+
+      const existing = await loadArtifact(id)
+      if (!existing) {
+        return failure(
+          '产物不存在或已被删除。',
+          FatiaoErrorCode.ARTIFACT_NOT_FOUND,
+        )
+      }
+
+      const updated: ArtifactDocumentType = {
+        id: existing.id,
+        sessionId: existing.sessionId,
+        format: existing.format,
+        createdAt: existing.createdAt,
+        runId: existing.runId,
+        sourceTool: existing.sourceTool,
+        title: title ?? existing.title,
+        status: status ?? existing.status,
+        content: content !== undefined ? content : existing.content,
+        updatedAt: Date.now(),
+      } as ArtifactDocumentType
+
+      // Full re-validate against schema
+      const parsed2 = ArtifactDocument.safeParse(updated)
+      if (!parsed2.success) return failure(formatZodError(parsed2.error))
+
+      const meta = await saveArtifact(parsed2.data)
+      broadcastArtifactChanged({
+        id: meta.id,
+        artifactId: meta.id,
+        sessionId: meta.sessionId,
+        meta,
+      })
+      return success(meta)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:create ──
+  const CreateParams = z.object({
+    sessionId: z.string().min(1),
+    format: z.enum(['document', 'spreadsheet', 'slides', 'app']),
+    title: z.string().min(1).max(200),
+    content: z.unknown(),
+    status: z.enum(['draft', 'final']).optional(),
+  })
+
+  ipcMain.handle('artifact:create', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = CreateParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId, format, title, content, status } = parsed.data
+      assertSafeArtifactId(sessionId)
+
+      const now = Date.now()
+      // Build candidate doc
+      const candidate = {
+        id: genArtifactId(),
+        sessionId,
+        format,
+        title,
+        status: status ?? 'draft',
+        createdAt: now,
+        updatedAt: now,
+        content,
+      }
+
+      // Validate full doc against schema
+      const parsed2 = ArtifactDocument.safeParse(candidate)
+      if (!parsed2.success) return failure(formatZodError(parsed2.error))
+
+      const meta = await saveArtifact(parsed2.data)
+      broadcastArtifactChanged({
+        id: meta.id,
+        artifactId: meta.id,
+        sessionId: meta.sessionId,
+        meta,
+      })
+      return success(meta)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:delete ──
+  const DeleteParams = z.object({
+    id: z.string().min(1),
+  })
+
+  ipcMain.handle('artifact:delete', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = DeleteParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id } = parsed.data
+      assertSafeArtifactId(id)
+
+      // Load meta before delete for broadcast payload
+      const existing = await loadArtifact(id)
+      const removed = await deleteArtifact(id)
+      if (!removed) {
+        return failure(
+          '产物不存在或已被删除。',
+          FatiaoErrorCode.ARTIFACT_NOT_FOUND,
+        )
+      }
+
+      // Always broadcast delete so renderer removes stale views.
+      // Use existing meta if load succeeded, otherwise minimal payload.
+      broadcastArtifactChanged({
+        id,
+        artifactId: id,
+        sessionId: existing?.sessionId ?? '',
+        meta: existing
+          ? {
+              id,
+              sessionId: existing.sessionId,
+              format: existing.format,
+              title: existing.title,
+              status: existing.status,
+              updatedAt: existing.updatedAt,
+              sizeHint: 0,
+            }
+          : {
+              id,
+              sessionId: '',
+              format: 'app' as const,
+              title: '',
+              status: 'draft' as const,
+              updatedAt: Date.now(),
+              sizeHint: 0,
+            },
+      })
+      return success({ deleted: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:getImage ──
+  const GetImageParams = z.object({
+    id: z.string().min(1),
+  })
+
+  // Renderer previews image artifacts via a data URL (renderer cannot read fs).
+  ipcMain.handle('artifact:getImage', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = GetImageParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id } = parsed.data
+      assertSafeArtifactId(id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      if (doc.content.format !== 'image') {
+        return failure('Not an image artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+
+      if (doc.content.dataUrl !== undefined) {
+        return success({ dataUrl: doc.content.dataUrl })
+      }
+      if (!doc.content.path) {
+        return failure('Image artifact has no source', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+      const abs = resolveArtifactPath(doc.content.path)
+      if (!existsSync(abs)) return failure('图片文件不存在。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const MAX_IMG = 12 * 1024 * 1024
+      const size = statSync(abs).size
+      if (size > MAX_IMG) return failure('图片过大，无法预览。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      const ext = extname(abs).toLowerCase().replace('.', '')
+      const mime = ext === 'jpg' ? 'jpeg' : ext
+      const dataUrl = `data:image/${mime};base64,${readFileSync(abs).toString('base64')}`
+      return success({ dataUrl })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:export ──
+  const ExportParams = z.object({
+    id: z.string().min(1),
+    binary: z.boolean().optional(),
+  })
+
+  ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = ExportParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id, binary: binaryParam } = parsed.data
+      assertSafeArtifactId(id)
+
+      // S4.4: binary export default ON — S4.1 spike confirmed docx/xlsx/pptx bundles are valid.
+      // Set FATIAO_OFFICE_EXPORT_BINARY=0 to force md/csv/txt fallback (v1 env-only escape hatch; no settings toggle yet).
+      const binary = binaryParam ?? (process.env.FATIAO_OFFICE_EXPORT_BINARY === '0' ? false : true)
+
+      const doc = await loadArtifact(id)
+      if (!doc) {
+        return failure(
+          '产物不存在或已被删除。',
+          FatiaoErrorCode.ARTIFACT_NOT_FOUND,
+        )
+      }
+
+      const format = resolveExportFormat(doc, binary)
+      const filterExt = format.ext.toUpperCase()
+      const win = getMainWindow?.()
+      if (!win) {
+        return failure('No main window available for save dialog', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      }
+
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: '导出产物',
+        defaultPath: `${doc.title || 'artifact'}.${format.ext}`,
+        filters: [{ name: filterExt, extensions: [format.ext] }],
+      })
+
+      if (canceled || !filePath) {
+        return success({ canceled: true })
+      }
+
+      const result = await exportArtifactFile(doc, { binary })
+      writeFileSync(filePath, result.buffer)
+
+      return success({ path: filePath, ext: format.ext })
+    } catch (err) {
+      return failure(
+        err instanceof Error ? err.message : String(err),
+        FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
+      )
+    }
+  })
+}

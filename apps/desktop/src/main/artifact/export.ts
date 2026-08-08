@@ -1,0 +1,316 @@
+import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
+import ExcelJS from 'exceljs'
+import PptxGenJS from 'pptxgenjs'
+import type { ArtifactDocumentType } from './schema'
+
+// ── Types ──
+
+export interface ExportResult {
+  filename: string
+  ext: string
+  buffer: Buffer
+}
+
+export interface ExportFormat {
+  ext: 'docx' | 'xlsx' | 'pptx' | 'md' | 'csv' | 'txt' | 'html'
+  binary: boolean
+}
+
+// ── Filename sanitizer ──
+
+const ILLEGAL_CHARS_RE = /[\\/:*?"<>|\x00-\x1f]/g
+
+function sanitizeFilename(title: string): string {
+  let safe = title.replace(ILLEGAL_CHARS_RE, '')
+  // Trim leading/trailing dots and spaces
+  safe = safe.replace(/^[. ]+/, '').replace(/[. ]+$/, '')
+  if (safe.length === 0) return 'artifact'
+  return safe
+}
+
+// ── Resolve export format ──
+
+export function resolveExportFormat(
+  doc: ArtifactDocumentType,
+  binary: boolean,
+): ExportFormat {
+  switch (doc.content.format) {
+    case 'document':
+      // md 文档 → 导出 .md（用户要求：md 文件导出即 md 格式）
+      return { ext: 'md', binary: false }
+    case 'word':
+      // Word 文档 → 导出 .docx（所见即所得编辑，内容内部存 markdown）
+      return { ext: 'docx', binary: true }
+    case 'spreadsheet':
+      return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
+    case 'slides':
+      return binary ? { ext: 'pptx', binary: true } : { ext: 'txt', binary: false }
+    case 'html':
+      return { ext: 'html', binary: false }
+    default:
+      throw new Error(`Unsupported artifact format: ${(doc.content as { format: string }).format}`)
+  }
+}
+
+// ── v1 Markdown → docx paragraphs ──
+// Simple line-based parser: headers, bullets, fenced code blocks, plain text.
+// No full Markdown engine — kept intentionally small for v1.
+
+function markdownToDocxChildren(
+  markdown: string,
+): Paragraph[] {
+  const lines = markdown.split('\n')
+  const children: Paragraph[] = []
+  let inCodeBlock = false
+  const codeLines: string[] = []
+
+  function flushCodeBlock(): void {
+    if (codeLines.length === 0) return
+    for (const cl of codeLines) {
+      children.push(
+        new Paragraph({
+          spacing: { before: 0, after: 0 },
+          children: [new TextRun({ text: cl || ' ', font: 'Courier New', size: 20 })],
+        }),
+      )
+    }
+    codeLines.length = 0
+  }
+
+  for (const raw of lines) {
+    const line = raw.trimEnd()
+
+    // Fenced code block toggle
+    if (line.startsWith('```')) {
+      if (inCodeBlock) {
+        flushCodeBlock()
+        inCodeBlock = false
+      } else {
+        flushCodeBlock() // flush preceding paragraphs-in-progress isn't needed —
+        // just close any open non-code context
+        inCodeBlock = true
+      }
+      continue
+    }
+
+    if (inCodeBlock) {
+      codeLines.push(line)
+      continue
+    }
+
+    // Empty line → blank paragraph
+    if (line.trim() === '') {
+      children.push(new Paragraph({ spacing: { before: 0, after: 0 }, children: [] }))
+      continue
+    }
+
+    // Heading 1
+    const h1 = /^# (.+)$/.exec(line)
+    if (h1) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_1,
+          spacing: { before: 240, after: 120 },
+          children: [new TextRun({ text: h1[1], bold: true, size: 32 })],
+        }),
+      )
+      continue
+    }
+
+    // Heading 2
+    const h2 = /^## (.+)$/.exec(line)
+    if (h2) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_2,
+          spacing: { before: 200, after: 100 },
+          children: [new TextRun({ text: h2[1], bold: true, size: 28 })],
+        }),
+      )
+      continue
+    }
+
+    // Heading 3
+    const h3 = /^### (.+)$/.exec(line)
+    if (h3) {
+      children.push(
+        new Paragraph({
+          heading: HeadingLevel.HEADING_3,
+          spacing: { before: 160, after: 80 },
+          children: [new TextRun({ text: h3[1], bold: true, size: 24 })],
+        }),
+      )
+      continue
+    }
+
+    // Bullet: "- " or "* "
+    const bullet = /^[-*] (.+)$/.exec(line)
+    if (bullet) {
+      children.push(
+        new Paragraph({
+          spacing: { before: 0, after: 0 },
+          children: [new TextRun({ text: `• ${bullet[1]}`, size: 22 })],
+          indent: { left: 360 },
+        }),
+      )
+      continue
+    }
+
+    // Plain paragraph
+    children.push(
+      new Paragraph({
+        spacing: { before: 0, after: 60 },
+        children: [new TextRun({ text: line, size: 22 })],
+      }),
+    )
+  }
+
+  // Close any dangling code block
+  flushCodeBlock()
+
+  return children
+}
+
+// ── CSV quoting (RFC4180-ish) ──
+
+function csvQuote(value: string): string {
+  // Mitigate CSV injection: prefix with single quote when first char is a formula trigger
+  // Ref: OWASP CSV Injection
+  const dangerous = value.length > 0 && /^[=+\-@\t]/.test(value)
+  let safe = dangerous ? `'${value}` : value
+  if (!safe.includes(',') && !safe.includes('"') && !safe.includes('\n') && !safe.includes('\r')) {
+    return safe
+  }
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
+// ── Main export ──
+
+export async function exportArtifactFile(
+  doc: ArtifactDocumentType,
+  opts?: { binary?: boolean },
+): Promise<ExportResult> {
+  const binary = opts?.binary ?? false
+  const format = resolveExportFormat(doc, binary)
+  const safeName = sanitizeFilename(doc.title)
+
+  switch (format.ext) {
+    // ── DOCX ──
+    case 'docx': {
+      if (doc.content.format !== 'word' && doc.content.format !== 'document') {
+        throw new Error('Content format mismatch for docx export')
+      }
+      const docxDoc = new Document({
+        sections: [
+          {
+            properties: {},
+            children: markdownToDocxChildren(doc.content.markdown),
+          },
+        ],
+      })
+      const buf = await Packer.toBuffer(docxDoc)
+      return { filename: `${safeName}.docx`, ext: 'docx', buffer: Buffer.from(buf) }
+    }
+
+    // ── XLSX ──
+    case 'xlsx': {
+      if (doc.content.format !== 'spreadsheet') {
+        throw new Error('Content format mismatch for xlsx export')
+      }
+      const wb = new ExcelJS.Workbook()
+      const ws = wb.addWorksheet('Sheet1')
+      // Header row
+      ws.addRow(doc.content.columns)
+      // Data rows
+      for (const row of doc.content.rows) {
+        ws.addRow(row)
+      }
+      const buf = await wb.xlsx.writeBuffer()
+      return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: Buffer.from(buf) }
+    }
+
+    // ── PPTX ──
+    case 'pptx': {
+      if (doc.content.format !== 'slides') {
+        throw new Error('Content format mismatch for pptx export')
+      }
+      const pptx = new PptxGenJS()
+      pptx.defineLayout({ name: 'F16x9', width: 10, height: 5.625 })
+      pptx.layout = 'F16x9'
+      for (const s of doc.content.slides) {
+        const slide = pptx.addSlide()
+        slide.addText(s.title, {
+          x: 0.5,
+          y: 0.4,
+          w: '90%',
+          fontSize: 28,
+          bold: true,
+        })
+        if (s.bullets.length > 0) {
+          const bulletItems = s.bullets.map((b) => ({ text: b, options: { bullet: true } }))
+          slide.addText(bulletItems, {
+            x: 0.7,
+            y: 1.2,
+            w: '85%',
+            fontSize: 18,
+          })
+        }
+      }
+      const buf = (await pptx.write({ outputType: 'nodebuffer' })) as Buffer
+      return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: buf }
+    }
+
+    // ── MD (plain markdown, non-binary) ──
+    case 'md': {
+      if (doc.content.format !== 'document') {
+        throw new Error('Content format mismatch for md export')
+      }
+      const buf = Buffer.from(doc.content.markdown, 'utf-8')
+      return { filename: `${safeName}.md`, ext: 'md', buffer: buf }
+    }
+
+    // ── CSV ──
+    case 'csv': {
+      if (doc.content.format !== 'spreadsheet') {
+        throw new Error('Content format mismatch for csv export')
+      }
+      const lines: string[] = []
+      // Header
+      lines.push(doc.content.columns.map(csvQuote).join(','))
+      // Rows
+      for (const row of doc.content.rows) {
+        lines.push(row.map(csvQuote).join(','))
+      }
+      const buf = Buffer.from(lines.join('\r\n') + '\r\n', 'utf-8')
+      return { filename: `${safeName}.csv`, ext: 'csv', buffer: buf }
+    }
+
+    // ── TXT (slides) ──
+    case 'txt': {
+      if (doc.content.format !== 'slides') {
+        throw new Error('Content format mismatch for txt export')
+      }
+      const parts: string[] = []
+      doc.content.slides.forEach((s, i) => {
+        parts.push(`Slide ${i + 1}`)
+        parts.push(s.title)
+        for (const b of s.bullets) {
+          parts.push(`- ${b}`)
+        }
+        parts.push('') // blank line between slides
+      })
+      const buf = Buffer.from(parts.join('\n'), 'utf-8')
+      return { filename: `${safeName}.txt`, ext: 'txt', buffer: buf }
+    }
+
+    // ── HTML (non-binary) ──
+    case 'html': {
+      if (doc.content.format !== 'html') {
+        throw new Error('Content format mismatch for html export')
+      }
+      const buf = Buffer.from(doc.content.html, 'utf-8')
+      return { filename: `${safeName}.html`, ext: 'html', buffer: buf }
+    }
+
+  }
+}

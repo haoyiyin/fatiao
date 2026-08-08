@@ -40,6 +40,7 @@ function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {
       ...s,
       messages: s.messages.length > MAX_MESSAGES ? s.messages.slice(-MAX_MESSAGES) : s.messages,
       artifacts: s.artifacts.length > MAX_ARTIFACTS ? s.artifacts.slice(-MAX_ARTIFACTS) : s.artifacts
+      // NOTE: content lives main-side; index trimming never deletes main files
     }))
   }
 }
@@ -49,8 +50,10 @@ function stripRunning(store: SessionsStore): SessionsStore {
     ...store,
     sessions: store.sessions.map((s) => {
       // Drop ephemeral runtime fields; also strip legacy agentStatus if present.
-      const { agentStatus: _drop, ...rest } = s as typeof s & { agentStatus?: unknown }
-      return s.running || 'agentStatus' in s ? { ...rest, running: false } : rest
+      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, ...rest } = s as typeof s & { agentStatus?: unknown }
+      return s.running || 'agentStatus' in s || s.activeArtifactId != null || s.openedArtifactIds != null
+        ? { ...rest, running: false }
+        : rest
     })
   }
 }
@@ -118,6 +121,10 @@ export function loadSettings(): AppSettings {
         modelId: parsed.lastChatModel.modelId,
       }
     }
+    let lastPermissionMode: AppSettings['lastPermissionMode'] = null
+    if (parsed.lastPermissionMode === 'default' || parsed.lastPermissionMode === 'full') {
+      lastPermissionMode = parsed.lastPermissionMode
+    }
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : defaultSettings.theme,
@@ -126,6 +133,7 @@ export function loadSettings(): AppSettings {
       agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : true,
       workflowRunMode: parsed.workflowRunMode === 'dry' || parsed.workflowRunMode === 'real' ? parsed.workflowRunMode : 'dry',
       lastChatModel,
+      lastPermissionMode,
     }
   } catch {
     return { ...defaultSettings }

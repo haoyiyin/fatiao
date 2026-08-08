@@ -12,6 +12,8 @@ export const FatiaoErrorCode = {
   FETCH_BAD_URL: 'E_FETCH_BAD_URL',
   SEARCH_PROVIDER: 'E_SEARCH_PROVIDER',
   SEARCH_RATE_LIMIT: 'E_SEARCH_RATE_LIMIT',
+  ARTIFACT_NOT_FOUND: 'E_ARTIFACT_NOT_FOUND',
+  ARTIFACT_EXPORT_FAILED: 'E_ARTIFACT_EXPORT_FAILED',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -30,4 +32,6 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_FETCH_BAD_URL: 'URL 格式错误或不允许。',
   E_SEARCH_PROVIDER: '搜索服务暂时不可用。',
   E_SEARCH_RATE_LIMIT: '搜索请求过于频繁，请稍后再试。',
+  E_ARTIFACT_NOT_FOUND: '产物不存在或已被删除。',
+  E_ARTIFACT_EXPORT_FAILED: '导出失败。',
 }

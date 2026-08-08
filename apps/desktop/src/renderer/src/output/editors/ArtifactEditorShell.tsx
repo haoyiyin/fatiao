@@ -1,0 +1,231 @@
+import { Typography, Button } from 'antd'
+import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
+import { useState } from 'react'
+import { useSettings } from '../../state/SettingsContext'
+import { t } from '../../i18n/i18n'
+import { formatOf } from '../formats'
+import ArtifactView from '../ArtifactView'
+import { getFormatIcon } from '../FormatGlyph'
+import { useArtifactDraft } from './useArtifactDraft'
+import MarkdownEditor from './MarkdownEditor'
+import WordEditor from './WordEditor'
+import HtmlEditor from './HtmlEditor'
+import SpreadsheetEditor from './SpreadsheetEditor'
+import SlidesEditor from './SlidesEditor'
+import type { ArtifactFormat } from '../../types/session'
+import type { ArtifactContent } from './useArtifactDraft'
+
+const { Text } = Typography
+
+interface ArtifactEditorShellProps {
+  artifactId: string
+  editable: boolean
+}
+
+export default function ArtifactEditorShell({
+  artifactId,
+  editable,
+}: ArtifactEditorShellProps): JSX.Element {
+  const { settings } = useSettings()
+  const { locale } = settings
+
+  if (!editable) {
+    // Read-only path — reuse ArtifactView as-is
+    return (
+      <ArtifactView
+        artifactId={artifactId}
+        sessionId=""
+        /* sessionId not needed for render-only path */ />
+    )
+  }
+
+  return (
+    <EditableEditor artifactId={artifactId} locale={locale} />
+  )
+}
+
+function EditableEditor({
+  artifactId,
+  locale,
+}: {
+  artifactId: string
+  locale: 'zh' | 'en'
+}): JSX.Element {
+  const { draft, title, format, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
+    useArtifactDraft(artifactId)
+
+  const [exportState, setExportState] = useState<
+    'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
+  >('idle')
+
+  const downloadable = format !== 'app' && format !== 'image'
+
+  const handleExport = async () => {
+    if (exportState === 'exporting') return
+    try {
+      setExportState('exporting')
+      const result: any = await window.api.artifactExport({ id: artifactId })
+      if (!result.ok) {
+        setExportState({ error: result.message || t(locale, 'chat.unknownError') })
+        return
+      }
+      if (result.value?.canceled) {
+        setExportState('idle')
+        return
+      }
+      setExportState({ done: true, ext: result.value?.ext })
+    } catch (err: any) {
+      setExportState({ error: err?.message || t(locale, 'chat.unknownError') })
+    }
+  }
+
+  return (
+    <div className="ft-artifact-editor">
+      <div className="ft-artifact-editor-header">
+        <span className="ft-artifact-editor-glyph">{getFormatIcon(format)}</span>
+        <span className="ft-artifact-editor-title">{title || artifactId}</span>
+        <span className="ft-artifact-editor-status">
+          {saving && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {t(locale, 'output.saving')}
+            </Text>
+          )}
+          {!saving && dirty && (
+            <span className="ft-artifact-editor-dirty">
+              <span className="ft-artifact-editor-dirty-dot">●</span>
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {t(locale, 'output.dirty')}
+              </Text>
+            </span>
+          )}
+          {!saving && !dirty && draft && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {t(locale, 'output.saved')}
+            </Text>
+          )}
+          {saveError && (
+            <Text type="danger" style={{ fontSize: 11, marginLeft: 8 }}>
+              {saveError}
+            </Text>
+          )}
+        </span>
+        <span className="ft-artifact-editor-actions">
+          <Button
+            size="small"
+            type="text"
+            icon={<ArrowLeftOutlined />}
+            disabled={!canUndo}
+            onClick={undo}
+            title={t(locale, 'output.undo')}
+            aria-label={t(locale, 'output.undo')}
+          />
+          <Button
+            size="small"
+            type="text"
+            icon={<ArrowRightOutlined />}
+            disabled={!canRedo}
+            onClick={redo}
+            title={t(locale, 'output.redo')}
+            aria-label={t(locale, 'output.redo')}
+          />
+          {downloadable && (
+          <span className="ft-artifact-editor-export">
+            {exportState === 'exporting' && (
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {t(locale, 'output.exporting')}
+              </Text>
+            )}
+            {typeof exportState === 'object' && 'done' in exportState && (
+              <Text type="success" style={{ fontSize: 11 }}>
+                {exportState.ext
+                  ? `${t(locale, 'output.exportDone')} (.${exportState.ext})`
+                  : t(locale, 'output.exportDone')}
+              </Text>
+            )}
+            {typeof exportState === 'object' && 'error' in exportState && (
+              <Text type="danger" style={{ fontSize: 11 }}>
+                {exportState.error}
+              </Text>
+            )}
+            <Button
+              size="small"
+              type="text"
+              icon={<DownloadOutlined />}
+              loading={exportState === 'exporting'}
+              onClick={handleExport}
+              title={t(locale, 'output.download')}
+              aria-label={t(locale, 'output.download')}
+            />
+          </span>
+          )}
+        </span>
+      </div>
+      <div className="ft-artifact-editor-body">
+        <EditorBody
+          artifactId={artifactId}
+          format={format}
+          locale={locale}
+          draft={draft}
+          setDraft={setDraft}
+        />
+      </div>
+    </div>
+  )
+}
+
+function EditorBody({
+  artifactId,
+  format,
+  locale,
+  draft,
+  setDraft,
+}: {
+  artifactId: string
+  format: ArtifactFormat
+  locale: 'zh' | 'en'
+  draft: ArtifactContent | null
+  setDraft: (next: ArtifactContent) => void
+}): JSX.Element {
+  switch (format) {
+    case 'document':
+      return (
+        <MarkdownEditor draft={draft} setDraft={setDraft} locale={locale} />
+      )
+    case 'word':
+      return (
+        <WordEditor draft={draft} setDraft={setDraft} locale={locale} />
+      )
+    case 'html':
+      return (
+        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} />
+      )
+    case 'spreadsheet':
+      return (
+        <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      )
+    case 'slides':
+      return (
+        <SlidesEditor draft={draft} setDraft={setDraft} locale={locale} />
+      )
+    case 'app':
+      // App format stays read-only
+      return (
+        <ArtifactView
+          artifactId={artifactId}
+          sessionId=""
+        />
+      )
+    case 'image':
+      // Image stays read-only (chat + output preview only, no edit)
+      return (
+        <ArtifactView
+          artifactId={artifactId}
+          sessionId=""
+        />
+      )
+    default:
+      return <></>
+  }
+}
+
+

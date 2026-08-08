@@ -66,6 +66,10 @@ export const STAGE1_FREE_TOOLS = [
   'web.search',
   'file.search',
   'file.grep',
+  'artifact.create',
+  'artifact.update',
+  'artifact.get',
+  'artifact.list',
 ] as const
 
 /** Stage-2: mutators — need user approval. */
@@ -131,6 +135,8 @@ riskMap['app.openPath'] = 'network'
 riskMap['app.start'] = 'network'
 riskMap['web.fetch'] = 'network'
 riskMap['web.search'] = 'network'
+riskMap['artifact.create'] = 'mutate'
+riskMap['artifact.update'] = 'mutate'
 
 export function isDeniedTool(name: string): boolean {
   return denySet.has(name)

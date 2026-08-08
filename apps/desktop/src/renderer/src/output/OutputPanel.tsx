@@ -15,7 +15,11 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { NodeRunStatus, WorkflowEvent, WorkflowLogEntry } from '../types/workflow'
+import type { Artifact } from '../types/session'
 import FlowEditor from './FlowEditor'
+import ArtifactView from './ArtifactView'
+import ArtifactEditorShell from './editors/ArtifactEditorShell'
+import { getFormatIcon } from './FormatGlyph'
 
 const { Text } = Typography
 
@@ -144,6 +148,23 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, over
   const ownerWorkflowIdRef = useRef<string | null>(null)
   const logIdCounterRef = useRef(0)
   const startTsRef = useRef<Map<string, number>>(new Map())
+
+  // Tab state: driven from session ephemeral state (lifted to reducer)
+  const activeArtifactId: string | null = libraryMode ? null : (session?.activeArtifactId ?? null)
+  const setActiveArtifactId = (id: string | null) => {
+    if (libraryMode || !store.activeSessionId) return
+    if (id) {
+      dispatch({ type: 'ui/selectArtifact', sessionId: store.activeSessionId, artifactId: id })
+    } else {
+      dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
+    }
+  }
+
+  // Artifacts with format = new-format entries only
+  const artifactList: Artifact[] = useMemo(() => {
+    if (libraryMode || !session) return []
+    return session.artifacts.filter((a) => a.format != null)
+  }, [libraryMode, session])
 
   // Load doc runMode from backend when workflow/session changes
   const loadDocRunMode = useCallback(async () => {
@@ -413,31 +434,41 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, over
 
   const canRun = libraryMode ? !!overrideWorkflowId : !!(workflowId || store.activeSessionId)
 
+  const showWorkflowTab = !libraryMode && (!!workflowId || !!store.activeSessionId)
+  const activeTab = activeArtifactId ?? 'workflow'
+  // tab 栏 = 已打开（openedArtifactIds）的产物；关闭即消失
+  const openedTabs = artifactList.filter((a) => (session?.openedArtifactIds ?? []).includes(a.id))
+  const showTabs = !libraryMode && (showWorkflowTab || openedTabs.length > 0)
+
   return (
     <div className="ft-output">
       <div className="ft-output-header">
         <div className="ft-output-header-left">
-          <Button
-            type="text"
-            size="small"
-            disabled={!canRun}
-            icon={workflowRunning ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-            onClick={handleRun}
-            title={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
-            aria-label={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
-          />
-          {workflowId || (!libraryMode && store.activeSessionId) ? (
-            <Segmented
-              size="small"
-              value={docRunMode}
-              onChange={(val) => handleRunModeChange(val as 'sandbox' | 'real')}
-              disabled={workflowRunning}
-              options={[
-                { label: <Tooltip title={t(locale, 'output.runModeSandboxTip')}><span>{t(locale, 'output.runModeSandbox')}</span></Tooltip>, value: 'sandbox' },
-                { label: <Tooltip title={t(locale, 'output.runModeSystemTip')}><span>{t(locale, 'output.runModeSystem')}</span></Tooltip>, value: 'real' }
-              ]}
-            />
-          ) : null}
+          {activeTab === 'workflow' && (
+            <>
+              <Button
+                type="text"
+                size="small"
+                disabled={!canRun}
+                icon={workflowRunning ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
+                onClick={handleRun}
+                title={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
+                aria-label={t(locale, workflowRunning ? 'output.workflowStop' : 'output.workflowRun')}
+              />
+              {workflowId || (!libraryMode && store.activeSessionId) ? (
+                <Segmented
+                  size="small"
+                  value={docRunMode}
+                  onChange={(val) => handleRunModeChange(val as 'sandbox' | 'real')}
+                  disabled={workflowRunning}
+                  options={[
+                    { label: <Tooltip title={t(locale, 'output.runModeSandboxTip')}><span>{t(locale, 'output.runModeSandbox')}</span></Tooltip>, value: 'sandbox' },
+                    { label: <Tooltip title={t(locale, 'output.runModeSystemTip')}><span>{t(locale, 'output.runModeSystem')}</span></Tooltip>, value: 'real' }
+                  ]}
+                />
+              ) : null}
+            </>
+          )}
         </div>
         <div className="ft-output-header-right">
           <Button
@@ -458,60 +489,103 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, over
           />
         </div>
       </div>
+      {showTabs && (
+        <div className="ft-output-tab-bar">
+          <button
+            className={`ft-output-tab${activeTab === 'workflow' ? ' ft-output-tab-active' : ''}`}
+            onClick={() => setActiveArtifactId(null)}
+          >
+            <span className="ft-output-tab-label">{t(locale, 'output.tabWorkflow')}</span>
+          </button>
+          {openedTabs.map((a) => (
+            <button
+              key={a.id}
+              className={`ft-output-tab${activeTab === a.id ? ' ft-output-tab-active' : ''}`}
+              onClick={() => setActiveArtifactId(a.id)}
+            >
+              <span className="ft-output-tab-icon">{getFormatIcon(a.format)}</span>
+              <span className="ft-output-tab-label">{a.title}</span>
+              <span
+                className="ft-output-tab-close"
+                role="button"
+                title={t(locale, 'output.tabArtifactClose')}
+                aria-label={t(locale, 'output.tabArtifactClose')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  dispatch({
+                    type: 'ui/closeArtifact',
+                    sessionId: store.activeSessionId as string,
+                    artifactId: a.id,
+                  })
+                }}
+              >
+                ×
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="ft-output-body">
-        {workflowId || (!libraryMode && store.activeSessionId) ? (
-          <>
-            <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-              <FlowEditor
-                workflowId={workflowId}
-                sessionId={sessionIdForIpc}
-                onWorkflowId={handleWorkflowId}
-                nodeStatus={runNodeStatus}
-                running={workflowRunning}
-                nodeResults={nodeResults}
-              />
-            </div>
-            <Collapse
-              size="small"
-              ghost
-              style={{ flexShrink: 0, maxHeight: '30%', overflow: 'auto' }}
-              items={[
-                {
-                  key: 'runlog',
-                  label: (
-                    <span>
-                      {t(locale, 'output.workflowLog')}
-                      {workflowRunning && (
-                        <Tag color="processing" style={{ marginLeft: 8, fontSize: 10 }}>
-                          {t(locale, 'chat.running')}
-                        </Tag>
-                      )}
-                      {workflowLog.length > 0 && (
-                        <Text type="secondary" style={{ marginLeft: 8, fontSize: 11 }}>
-                          {workflowLog.length}
-                        </Text>
-                      )}
-                    </span>
-                  ),
-                  children:
-                    workflowLog.length === 0 ? (
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {t(locale, 'output.logEmpty')}
-                      </Text>
-                    ) : (
-                      workflowLog.map((entry) => (
-                        <LogEntryItem key={entry.id} entry={entry} locale={locale} />
-                      ))
+        {activeTab === 'workflow' ? (
+          showWorkflowTab ? (
+            <>
+              <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+                <FlowEditor
+                  workflowId={workflowId}
+                  sessionId={sessionIdForIpc}
+                  onWorkflowId={handleWorkflowId}
+                  nodeStatus={runNodeStatus}
+                  running={workflowRunning}
+                  nodeResults={nodeResults}
+                />
+              </div>
+              <Collapse
+                size="small"
+                ghost
+                style={{ flexShrink: 0, maxHeight: '30%', overflow: 'auto' }}
+                items={[
+                  {
+                    key: 'runlog',
+                    label: (
+                      <span>
+                        {t(locale, 'output.workflowLog')}
+                        {workflowRunning && (
+                          <Tag color="processing" style={{ marginLeft: 8, fontSize: 10 }}>
+                            {t(locale, 'chat.running')}
+                          </Tag>
+                        )}
+                        {workflowLog.length > 0 && (
+                          <Text type="secondary" style={{ marginLeft: 8, fontSize: 11 }}>
+                            {workflowLog.length}
+                          </Text>
+                        )}
+                      </span>
                     ),
-                },
-              ]}
+                    children:
+                      workflowLog.length === 0 ? (
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          {t(locale, 'output.logEmpty')}
+                        </Text>
+                      ) : (
+                        workflowLog.map((entry) => (
+                          <LogEntryItem key={entry.id} entry={entry} locale={locale} />
+                        ))
+                      ),
+                  },
+                ]}
+              />
+            </>
+          ) : (
+            <Empty
+              description={t(locale, 'output.empty')}
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              style={{ marginTop: 32 }}
             />
-          </>
+          )
         ) : (
-          <Empty
-            description={t(locale, 'output.empty')}
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            style={{ marginTop: 32 }}
+          <ArtifactEditorShell
+            artifactId={activeArtifactId!}
+            editable={artifactList.find((a) => a.id === activeArtifactId)?.editable !== false}
           />
         )}
       </div>
