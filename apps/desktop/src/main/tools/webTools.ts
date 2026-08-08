@@ -3,6 +3,7 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import { WEB_SEARCH_TOOL, pickRandomUA } from './webSearch'
 import { assertSafeUrl, assertResolvedIp } from './urlGuard'
 import { fetchWithBrowser } from './browserFetch'
+import { buildHeaders, webCookieJar } from './webSession'
 import type { Observation, ToolDef } from './types'
 
 // ── Constants ──
@@ -62,14 +63,20 @@ interface FetchResult {
   contentType: string
 }
 
+type FetchError = { message: string; fatiaoCode: string }
+
 async function fetchWithRedirects(
   initialUrl: URL,
   maxBytes: number,
   timeoutMs: number,
   signal: AbortSignal,
+  ua: string,
 ): Promise<FetchResult> {
   let currentUrl = initialUrl
   let redirects = 0
+
+  // Base headers for the whole redirect chain
+  const baseHeaders = buildHeaders(ua)
 
   while (true) {
     const controller = new AbortController()
@@ -79,13 +86,15 @@ async function fetchWithRedirects(
 
     let resp: Response
     try {
+      // Merge base headers + any stored cookies for this hop
+      const headers: Record<string, string> = { ...baseHeaders }
+      const cookieStr = webCookieJar.cookieHeader(currentUrl)
+      if (cookieStr) headers['Cookie'] = cookieStr
+
       resp = await fetch(currentUrl.href, {
         signal: linkedSignal,
         redirect: 'manual', // we handle redirects ourselves
-        headers: {
-          'User-Agent': pickRandomUA(),
-          'Accept': 'text/html,application/xhtml+xml,text/plain',
-        },
+        headers,
       })
     } catch (err: unknown) {
       clearTimeout(timeout)
@@ -94,9 +103,12 @@ async function fetchWithRedirects(
         linkedSignal.aborted && !signal.aborted
           ? FatiaoErrorCode.FETCH_TIMEOUT
           : FatiaoErrorCode.FETCH_NETWORK
-      throw { message: msg, fatiaoCode: code }
+      throw { message: msg, fatiaoCode: code } satisfies FetchError
     }
     clearTimeout(timeout)
+
+    // Store cookies from this response (every hop, including redirects)
+    webCookieJar.store(resp.headers, currentUrl)
 
     // Handle redirects
     const location = resp.headers.get('location')
@@ -107,7 +119,7 @@ async function fetchWithRedirects(
     ) {
       redirects++
       if (redirects > MAX_REDIRECTS) {
-        throw { message: 'Too many redirects', fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
+        throw { message: 'Too many redirects', fatiaoCode: FatiaoErrorCode.FETCH_NETWORK } satisfies FetchError
       }
 
       // Resolve redirect URL
@@ -115,7 +127,7 @@ async function fetchWithRedirects(
       try {
         nextUrl = new URL(location, currentUrl)
       } catch {
-        throw { message: `Invalid redirect location: ${location}`, fatiaoCode: FatiaoErrorCode.FETCH_BAD_URL }
+        throw { message: `Invalid redirect location: ${location}`, fatiaoCode: FatiaoErrorCode.FETCH_BAD_URL } satisfies FetchError
       }
 
       // Re-validate SSRF for redirect target
@@ -155,7 +167,7 @@ async function fetchWithRedirects(
         total += value.length
         if (total > maxBytes) {
           reader.cancel()
-          throw { message: `Response body exceeds ${maxBytes} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE }
+          throw { message: `Response body exceeds ${maxBytes} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE } satisfies FetchError
         }
         chunks.push(Buffer.from(value))
       }
@@ -171,6 +183,87 @@ async function fetchWithRedirects(
       contentType,
     }
   }
+}
+
+// ── Tiered retry wrapper ──
+
+const MAX_ATTEMPTS = 3
+
+/**
+ * Retry fetchWithRedirects up to MAX_ATTEMPTS times with exponential backoff.
+ * Retries on: network/timeout errors AND 403/429/5xx results.
+ * Each attempt uses a fresh random UA.
+ */
+async function fetchWithRetry(
+  url: URL,
+  maxBytes: number,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<FetchResult> {
+  let lastErr: FetchError | null = null
+  let lastResult: FetchResult | null = null
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (signal.aborted) {
+      throw { message: 'Aborted', fatiaoCode: FatiaoErrorCode.FETCH_NETWORK } satisfies FetchError
+    }
+
+    const ua = pickRandomUA()
+
+    try {
+      const result = await fetchWithRedirects(url, maxBytes, timeoutMs, signal, ua)
+
+      // Success status — return immediately
+      if (result.ok) return result
+
+      // Non-success: retry on 403/429/5xx; pass through 4xx client errors (except 429)
+      if (
+        result.status === 403 ||
+        result.status === 429 ||
+        result.status >= 500
+      ) {
+        lastResult = result
+        if (attempt < MAX_ATTEMPTS - 1) {
+          await sleep(backoffMs(attempt))
+        }
+        continue
+      }
+
+      // Other 4xx — do not retry, return as-is
+      return result
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && 'fatiaoCode' in err) {
+        const fe = err as FetchError
+        // Only retry on network/timeout errors
+        if (
+          fe.fatiaoCode === FatiaoErrorCode.FETCH_NETWORK ||
+          fe.fatiaoCode === FatiaoErrorCode.FETCH_TIMEOUT
+        ) {
+          lastErr = fe
+          if (attempt < MAX_ATTEMPTS - 1) {
+            await sleep(backoffMs(attempt))
+          }
+          continue
+        }
+        throw fe
+      }
+      throw err
+    }
+  }
+
+  // All attempts exhausted — a final blocked/4xx result (403/429/5xx) is more useful
+  // than an earlier network error: let fn decide browser-fallback vs error.
+  if (lastResult) return lastResult
+  if (lastErr) throw lastErr
+  throw { message: 'Fetch failed', fatiaoCode: FatiaoErrorCode.FETCH_NETWORK } satisfies FetchError
+}
+
+function backoffMs(attempt: number): number {
+  return Math.min(300 * 2 ** attempt, 1500) + Math.random() * 200
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 // ── Anti-bot detection (triggers the browser fallback) ──
@@ -214,11 +307,11 @@ export const WEB_FETCH_TOOL: ToolDef = {
     const dnsOk = await assertResolvedIp(safe.url.hostname)
     if (!dnsOk.ok) return dnsOk
 
-    // 3. Fetch with redirect following (re-validates SSRF per redirect)
+    // 3. Fetch with redirect following + tiered retry (re-validates SSRF per redirect)
     const controller = new AbortController()
 
     try {
-      const result = await fetchWithRedirects(
+      const result = await fetchWithRetry(
         safe.url,
         a.maxBytes,
         a.timeoutMs,

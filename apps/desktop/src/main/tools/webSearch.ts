@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
+import { buildHeaders, webCookieJar } from './webSession'
 import type { Observation, ToolDef } from './types'
 
 // ── Browser-like UA pool (rotated on 403/429/block; engines reject bare Node fetch) ──
@@ -68,15 +69,16 @@ function isBlocked(html: string, status: number): boolean {
 }
 
 async function fetchHtml(url: string, ua: string): Promise<{ html: string; status: number }> {
+  const u = new URL(url)
+  const headers = buildHeaders(ua)
+  const cookie = webCookieJar.cookieHeader(u)
+  if (cookie) headers.Cookie = cookie
+
   let resp: Response
   try {
     resp = await fetch(url, {
       signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-      headers: {
-        'User-Agent': ua,
-        'Accept': 'text/html,application/xhtml+xml',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
+      headers,
     })
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)
@@ -85,6 +87,7 @@ async function fetchHtml(url: string, ua: string): Promise<{ html: string; statu
       : FatiaoErrorCode.FETCH_NETWORK
     throw { message: msg, fatiaoCode: code } satisfies FetchError
   }
+  webCookieJar.store(resp.headers, u)
   const html = await readCapped(resp)
   return { html, status: resp.status }
 }
@@ -252,7 +255,14 @@ export const WEB_SEARCH_TOOL: ToolDef = {
       { name: 'mojeek', fn: searchMojeek },
     ]
 
-    const settled = await Promise.allSettled(engines.map((e) => runEngine(e.name, e.fn, a.query, numResults)))
+    const settled = await Promise.allSettled(
+      engines.map(async (e, i) => {
+        // Stagger engine starts (150–300ms jittered per index) to avoid same-IP bursts
+        const delay = i * (150 + Math.random() * 150)
+        if (delay > 0) await new Promise((r) => setTimeout(r, delay))
+        return runEngine(e.name, e.fn, a.query, numResults)
+      }),
+    )
     const good: Array<{ results: RawResult[] }> = []
     const errors: FetchError[] = []
     for (const s of settled) {
