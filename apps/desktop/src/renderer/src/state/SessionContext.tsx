@@ -52,7 +52,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId
-            ? { ...s, updatedAt: now, messages: [...s.messages, action.message] }
+            ? { ...s, updatedAt: action.silent ? s.updatedAt : now, messages: [...s.messages, action.message] }
             : s
         )
       }
@@ -72,7 +72,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId
             ? {
                 ...s,
-                updatedAt: now,
+                updatedAt: action.silent ? s.updatedAt : now,
                 messages: s.messages.map((m) =>
                   m.id === action.messageId ? { ...m, ...patch } : m
                 )
@@ -107,7 +107,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           }
           return {
             ...s,
-            updatedAt: now,
+            updatedAt: action.silent ? s.updatedAt : now,
             artifacts: [...s.artifacts, a],
             messages: nextMessages,
           }
@@ -122,7 +122,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId
             ? {
                 ...s,
-                updatedAt: now,
+                updatedAt: action.silent ? s.updatedAt : now,
                 artifacts: s.artifacts.map((a) =>
                   a.id === action.artifactId
                     ? {

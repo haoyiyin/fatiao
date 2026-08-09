@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+/** code 节点沙箱执行超时（毫秒）。systemPrompt 同源引用，勿手写数字。 */
+export const CODE_NODE_TIMEOUT_MS = 30_000
+
 // ── ValueRef ──
 
 export const ValueRefSchema = z.discriminatedUnion('src', [

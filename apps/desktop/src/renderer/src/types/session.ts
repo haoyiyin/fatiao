@@ -82,10 +82,10 @@ export type SessionAction =
   | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null }
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
-  | { type: 'message/append'; sessionId: string; message: Message }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string }
-  | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string }
-  | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean }
+  | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; silent?: boolean }
+  | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
+  | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }

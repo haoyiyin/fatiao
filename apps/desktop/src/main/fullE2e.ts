@@ -53,6 +53,7 @@ import {
   assertSafeArtifactId,
 } from './artifact/store'
 import { exportArtifactFile, resolveExportFormat } from './artifact/export'
+import { importWriteArtifactAsDocument } from './artifact/tools'
 import type { ArtifactDocumentType } from './artifact/schema'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import { registerCoreTools, registerFileSearchTools, listTools, invokeTool } from './tools'
@@ -1295,6 +1296,31 @@ async function main(): Promise<number> {
       appThrew = true
     }
     check('artifact.resolveExport.appThrows', appThrew, 'app format → throws')
+
+    // write 产物兜底导入（importWriteArtifactAsDocument）：session 夹 .md → document artifact
+    try {
+      const fsNode = await import('node:fs')
+      const dir = join(dataRoot, 'sessions', '20260810', 'e2e-write-import')
+      fsNode.mkdirSync(dir, { recursive: true })
+      const mdPath = join(dir, 'AI要闻.md')
+      fsNode.writeFileSync(mdPath, '# 标题\n正文内容', 'utf8')
+      const meta = await importWriteArtifactAsDocument({
+        absPath: mdPath,
+        title: 'AI要闻',
+        sessionId: 'e2e-write-import',
+      })
+      check('artifact.writeImport.ok', !!meta && meta.format === 'document', meta ? JSON.stringify(meta).slice(0, 120) : 'null')
+      if (meta) {
+        const doc = await loadArtifact(meta.id)
+        check(
+          'artifact.writeImport.content',
+          !!doc && doc.content && doc.content.format === 'document' && doc.content.markdown.includes('正文'),
+          doc ? JSON.stringify(doc.content).slice(0, 120) : 'null'
+        )
+      }
+    } catch (e) {
+      check('artifact.writeImport.throws', false, String(e))
+    }
   }
 
   // ── file.search / file.grep (fff local search) ─────────────────────

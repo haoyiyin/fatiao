@@ -9,6 +9,11 @@ import { createFatiaoExtensionUIContext } from './askUserUi'
 
 export const ASK_USER_QUESTION_TOOL_NAME = 'ask_user_question'
 
+/** HITL 问卷上限（systemPrompt 同源引用，勿手写数字）。 */
+export const ASK_MAX_QUESTIONS = 4
+export const ASK_OPTIONS_MIN = 2
+export const ASK_OPTIONS_MAX = 4
+
 const RESERVED = new Set(['Other', 'Type something.', 'Next'])
 
 const OptionSchema = Type.Object({
@@ -20,12 +25,12 @@ const OptionSchema = Type.Object({
 const QuestionSchema = Type.Object({
   question: Type.String({ minLength: 1 }),
   header: Type.String({ minLength: 1, maxLength: 16 }),
-  options: Type.Array(OptionSchema, { minItems: 2, maxItems: 4 }),
+  options: Type.Array(OptionSchema, { minItems: ASK_OPTIONS_MIN, maxItems: ASK_OPTIONS_MAX }),
   multiSelect: Type.Optional(Type.Boolean()),
 })
 
 const ParamsSchema = Type.Object({
-  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 4 }),
+  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: ASK_MAX_QUESTIONS }),
 })
 
 type Option = { label: string; description: string; preview?: string }
@@ -57,12 +62,12 @@ function parseIndex(token: string, count: number): number | null {
 
 function validate(params: Params): string | null {
   if (!params.questions?.length) return 'no_questions'
-  if (params.questions.length > 4) return 'too_many_questions'
+  if (params.questions.length > ASK_MAX_QUESTIONS) return 'too_many_questions'
   const qSeen = new Set<string>()
   for (const q of params.questions) {
     if (qSeen.has(q.question)) return 'duplicate_question'
     qSeen.add(q.question)
-    if (!q.options || q.options.length < 2 || q.options.length > 4) return 'empty_options'
+    if (!q.options || q.options.length < ASK_OPTIONS_MIN || q.options.length > ASK_OPTIONS_MAX) return 'empty_options'
     const labels = new Set<string>()
     for (const o of q.options) {
       if (RESERVED.has(o.label)) return 'reserved_label'

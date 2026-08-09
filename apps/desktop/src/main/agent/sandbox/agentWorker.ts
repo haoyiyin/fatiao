@@ -10,10 +10,8 @@ import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
-import { getMainSettings } from '../../settings/store'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
-import { resolvePromptTier } from '../promptTier'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
@@ -181,13 +179,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const p = provider || llm.provider
-      const customMeta = getMainSettings().customModels?.find((m) => m.id === p)
-      const tier =
-        resolvePromptTier({ provider: p, promptTier: customMeta?.promptTier }) === 'small'
-          ? 'small'
-          : 'full'
-      return buildSystemPrompt(tier, shellRuntime)
+      return buildSystemPrompt(shellRuntime)
     },
   })
   await resourceLoader.reload()

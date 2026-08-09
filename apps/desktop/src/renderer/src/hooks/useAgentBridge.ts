@@ -43,11 +43,12 @@ function applyAgentEvent(
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
   locale: AppLocale,
-  opts?: { skipIfReplay?: boolean },
+  opts?: { skipIfReplay?: boolean; silent?: boolean },
 ): void {
   const sid = event.sessionId
   if (!sid) return
 
+  const silent = !!opts?.silent
   if (event.kind === 'assistant_thinking' && event.text) {
     const key = `${sid}:${event.runId}`
     const prev = streamMsg.get(key)
@@ -58,6 +59,7 @@ function applyAgentEvent(
       dispatch({
         type: 'message/append',
         sessionId: sid,
+        silent,
         message: {
           id: messageId,
           role: 'assistant',
@@ -75,6 +77,7 @@ function applyAgentEvent(
         type: 'message/update',
         sessionId: sid,
         messageId: prev.messageId,
+        silent,
         thinking: nextThinking
       })
     }
@@ -91,6 +94,7 @@ function applyAgentEvent(
       dispatch({
         type: 'message/append',
         sessionId: sid,
+        silent,
         message: {
           id: messageId,
           role: 'assistant',
@@ -106,6 +110,7 @@ function applyAgentEvent(
         type: 'message/update',
         sessionId: sid,
         messageId: prev.messageId,
+        silent,
         content: next
       })
     }
@@ -140,6 +145,7 @@ function applyAgentEvent(
           type: 'artifact/append',
           runId,
           messageId,
+          silent,
           artifact: {
             id: result.id,
             sessionId: sid,
@@ -161,6 +167,7 @@ function applyAgentEvent(
             type: 'artifact/update',
             sessionId: sid,
             artifactId: result.id,
+            silent,
             status: result.status as Artifact['status'],
             ...(result.title ? { title: result.title } : {}),
           })
@@ -216,6 +223,7 @@ function applyAgentEvent(
         event.call.name.includes('Generate'))
     dispatch({
       type: 'artifact/append',
+      silent,
       artifact: {
         id: uuid(),
         sessionId: sid,
@@ -248,6 +256,7 @@ function applyAgentEvent(
         type: 'message/update',
         sessionId: sid,
         messageId: entry.messageId,
+        silent,
         ...patch
       } as SessionAction)
     }
@@ -266,6 +275,7 @@ function applyAgentEvent(
         type: 'message/update',
         sessionId: sid,
         messageId: entry.messageId,
+        silent,
         thinkingCollapsed: true,
         thinking: entry.thinking
       })
@@ -640,7 +650,8 @@ export function useAgentBridge() {
 
         for (const ev of events) {
           applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, {
-            skipIfReplay: ev.kind === 'done' || ev.kind === 'error' || ev.kind === 'cancelled'
+            skipIfReplay: true,
+            silent: true,
           })
         }
         if (isTerminal && runId) sealedRunRef.current.add(`${sid}:${runId}`)

@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
 import { Button, Empty, Typography, Popconfirm, App, Tag } from 'antd'
-import { DeleteOutlined, DownloadOutlined, UploadOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { DeleteOutlined, DownloadOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
@@ -77,15 +77,6 @@ async function exportTemplate(id: string): Promise<{ ok: boolean; message?: stri
   return res
 }
 
-async function importTemplate(): Promise<{
-  ok: boolean
-  message?: string
-  value?: { workflowId: string; title: string }
-}> {
-  const res = (await api().workflowImportTemplate()) as any
-  return res
-}
-
 // ── Component ──
 
 export default function WorkflowLibraryPanel({
@@ -101,7 +92,6 @@ export default function WorkflowLibraryPanel({
   const [loading, setLoading] = useState(false)
   const [deleteCounts, setDeleteCounts] = useState<Record<string, number>>({})
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [importing, setImporting] = useState(false)
   const [hooks, setHooks] = useState<HookBrief[]>([])
 
   // Live task ids only — deleted chats must not show 关联任务
@@ -170,23 +160,6 @@ export default function WorkflowLibraryPanel({
     [locale],
   )
 
-  const handleImport = useCallback(async () => {
-    setImporting(true)
-    try {
-      const res = await importTemplate()
-      if (res.ok) {
-        msg.success(
-          t(locale, 'workflows.importSuccess', { title: res.value?.title ?? '' }),
-        )
-        await refresh()
-      } else {
-        msg.error(t(locale, 'workflows.importFailed', { msg: res.message ?? '' }))
-      }
-    } finally {
-      setImporting(false)
-    }
-  }, [locale, refresh])
-
   const openBoundSession = useCallback(
     (sessionId: string, workflowId: string) => {
       let target = store.sessions.find((s) => s.id === sessionId) ?? null
@@ -213,15 +186,6 @@ export default function WorkflowLibraryPanel({
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'workflows.tabWorkflows')}
         </Text>
-        <Button
-          size="small"
-          icon={<UploadOutlined />}
-          title={t(locale, 'workflows.import')}
-          loading={importing}
-          onClick={handleImport}
-        >
-          {t(locale, 'workflows.import')}
-        </Button>
       </div>
 
       {items.length === 0 && !loading ? (

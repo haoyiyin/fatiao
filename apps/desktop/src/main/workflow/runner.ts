@@ -1,4 +1,5 @@
 import { getWorkflow } from './store'
+import { CODE_NODE_TIMEOUT_MS } from './schema'
 import type { Observation } from '../tools/types'
 import { isDeniedToolName } from '../tools/denyList'
 import type { WorkflowDocument, WorkflowNode } from './schema'
@@ -408,7 +409,7 @@ export async function runWorkflow(opts: {
             return
           }
           const resolvedParams = params ? resolveArgsRefs(params, ctx) : {}
-          const timeoutMs = 30_000
+          const timeoutMs = CODE_NODE_TIMEOUT_MS
           const codeSignal = AbortSignal.any?.([signal, AbortSignal.timeout(timeoutMs)]) ?? signal
           const result = await execCodeNode(code, resolvedParams, codeSignal)
           if (!result.ok) {
@@ -645,7 +646,7 @@ export async function runWorkflow(opts: {
                   return
                 }
                 const resolvedParams = params ? resolveArgsRefs(params, ctx) : {}
-                const timeoutMs = 30_000
+                const timeoutMs = CODE_NODE_TIMEOUT_MS
                 const childCodeSignal = AbortSignal.any?.([signal, AbortSignal.timeout(timeoutMs)]) ?? signal
                 const codeResult = await execCodeNode(code, resolvedParams, childCodeSignal)
                 if (!codeResult.ok) {
