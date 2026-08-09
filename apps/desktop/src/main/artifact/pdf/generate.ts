@@ -1,0 +1,447 @@
+import { BrowserWindow, app } from 'electron'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { dirname, join } from 'path'
+import { tmpdir } from 'os'
+import { assertSafeArtifactId, pdfPath } from '../store'
+
+// ── HTML escape ──
+
+function htmlEscape(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+// ── Inline markdown parser ──
+// Operates on HTML-escaped text so user input never appears as raw HTML.
+
+function parseInline(escaped: string): string {
+  let result = escaped
+  // code spans — highest precedence, no further parsing inside
+  result = result.replace(/`([^`]+)`/g, '<code>$1</code>')
+  // bold
+  result = result.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+  // links [text](url) — only http / https / mailto hrefs; rest → plain text
+  result = result.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text, url) => {
+    if (/^(https?:|mailto:)/i.test(url)) {
+      return `<a href="${url.replace(/"/g, '&quot;')}">${text}</a>`
+    }
+    return text
+  })
+  return result
+}
+
+// ── Markdown subset → full HTML document ──
+
+export function mdToHtml(markdown: string): string {
+  const lines = markdown.split('\n')
+  const body: string[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // Fenced code block ```
+    if (line.startsWith('```')) {
+      i++ // skip opening ```
+      const codeLines: string[] = []
+      while (i < lines.length && !lines[i].startsWith('```')) {
+        codeLines.push(htmlEscape(lines[i]))
+        i++
+      }
+      i++ // skip closing ```
+      body.push(`<pre><code>${codeLines.join('\n')}</code></pre>`)
+      continue
+    }
+
+    // Empty line — skip
+    if (line.trim() === '') {
+      i++
+      continue
+    }
+
+    // Heading 3
+    const h3 = /^### (.+)$/.exec(line)
+    if (h3) {
+      body.push(`<h3>${parseInline(htmlEscape(h3[1]))}</h3>`)
+      i++
+      continue
+    }
+
+    // Heading 2
+    const h2 = /^## (.+)$/.exec(line)
+    if (h2) {
+      body.push(`<h2>${parseInline(htmlEscape(h2[1]))}</h2>`)
+      i++
+      continue
+    }
+
+    // Heading 1
+    const h1 = /^# (.+)$/.exec(line)
+    if (h1) {
+      body.push(`<h1>${parseInline(htmlEscape(h1[1]))}</h1>`)
+      i++
+      continue
+    }
+
+    // Horizontal rule ---
+    if (/^-{3,}$/.test(line.trim())) {
+      body.push('<hr>')
+      i++
+      continue
+    }
+
+    // Blockquote > (consecutive lines grouped)
+    if (line.startsWith('> ')) {
+      const bqLines: string[] = []
+      while (i < lines.length && lines[i].startsWith('> ')) {
+        bqLines.push(parseInline(htmlEscape(lines[i].slice(2))))
+        i++
+      }
+      body.push(`<blockquote>${bqLines.map((l) => `<p>${l}</p>`).join('')}</blockquote>`)
+      continue
+    }
+
+    // Unordered list - or * (consecutive items grouped)
+    if (/^[-*] .+$/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*] .+$/.test(lines[i])) {
+        items.push(`<li>${parseInline(htmlEscape(lines[i].slice(2)))}</li>`)
+        i++
+      }
+      body.push(`<ul>${items.join('')}</ul>`)
+      continue
+    }
+
+    // Ordered list 1. (consecutive items grouped)
+    if (/^\d+\. .+$/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\d+\. .+$/.test(lines[i])) {
+        const content = lines[i].replace(/^\d+\. /, '')
+        items.push(`<li>${parseInline(htmlEscape(content))}</li>`)
+        i++
+      }
+      body.push(`<ol>${items.join('')}</ol>`)
+      continue
+    }
+
+    // Paragraph (default): collect consecutive non-special non-blank lines
+    const paraLines: string[] = []
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !lines[i].startsWith('```') &&
+      !/^#{1,3} /.test(lines[i]) &&
+      !/^-{3,}$/.test(lines[i].trim()) &&
+      !lines[i].startsWith('> ') &&
+      !/^[-*] .+$/.test(lines[i]) &&
+      !/^\d+\. .+$/.test(lines[i])
+    ) {
+      paraLines.push(parseInline(htmlEscape(lines[i])))
+      i++
+    }
+    if (paraLines.length > 0) {
+      body.push(`<p>${paraLines.join('<br>')}</p>`)
+    }
+  }
+
+  const bodyHtml = body.length > 0 ? body.join('\n') : ''
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+@page {
+  margin: 2cm 1.5cm;
+}
+
+/* PDF paper white background.
+   In the browser viewport Chrome may render a default white sheet, but for
+   printToPDF we set html background explicitly so the PDF canvas has a
+   guaranteed white paper appearance on every platform. */
+html {
+  background: #fff;
+}
+
+body {
+  font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC',
+    'Noto Sans SC', sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  color: #1a1a1a;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+h1, h2, h3 {
+  margin-top: 1.2em;
+  margin-bottom: 0.6em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+h1 { font-size: 1.8em; }
+h2 { font-size: 1.4em; }
+h3 { font-size: 1.15em; }
+
+ul, ol {
+  padding-left: 1.8em;
+  margin: 0.5em 0;
+}
+li { margin: 0.2em 0; }
+
+pre {
+  background: #f5f5f5;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  padding: 0.8em 1em;
+  overflow-x: auto;
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.9em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0.6em 0;
+}
+pre code {
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+code {
+  background: #f0f0f0;
+  padding: 0.15em 0.35em;
+  border-radius: 3px;
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.9em;
+}
+
+blockquote {
+  margin: 0.8em 0;
+  padding: 0.4em 1em;
+  border-left: 3px solid #ccc;
+  color: #555;
+  background: #fafafa;
+}
+blockquote p {
+  margin: 0.3em 0;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #ddd;
+  margin: 1.5em 0;
+}
+
+a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+strong {
+  font-weight: 600;
+}
+
+/* table placeholder — tables v1 not implemented */
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.8em 0;
+}
+th, td {
+  border: 1px solid #ddd;
+  padding: 0.4em 0.6em;
+  text-align: left;
+}
+</style>
+</head>
+<body>
+${bodyHtml}
+</body>
+</html>`
+}
+
+// ── Hash ──
+
+function hashMarkdown(md: string): string {
+  return createHash('sha256').update(md).digest('hex')
+}
+
+// ── Serialized queue ──
+// All PDF generation goes through this queue — one BrowserWindow can only
+// handle one load/print cycle at a time.  This prevents races where two
+// concurrent calls would both call loadURL on the same window.
+
+let _queue: Promise<void> = Promise.resolve()
+
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const p = _queue.then(() => fn())
+  _queue = p.then(
+    () => {},
+    () => {},
+  )
+  return p
+}
+
+// ── Hidden BrowserWindow singleton for printToPDF ──
+
+let _pdfWindow: BrowserWindow | null = null
+let _pdfWindowReady: Promise<BrowserWindow> | null = null
+
+// Destroy the hidden window on app quit (safe to register before app.whenReady).
+app.on('will-quit', () => {
+  if (_pdfWindow && !_pdfWindow.isDestroyed()) {
+    _pdfWindow.destroy()
+    _pdfWindow = null
+  }
+})
+
+function getPdfWindow(): Promise<BrowserWindow> {
+  if (_pdfWindow && !_pdfWindow.isDestroyed()) {
+    return Promise.resolve(_pdfWindow)
+  }
+  if (_pdfWindowReady) return _pdfWindowReady
+
+  _pdfWindowReady = (async () => {
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        backgroundThrottling: false,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    })
+    _pdfWindow = win
+    return win
+  })()
+
+  return _pdfWindowReady
+}
+
+// ── PDF generation ──
+
+// Load HTML into the hidden window via a temp file.
+// Chromium caps top-level `data:` URL navigation at ~2MB (encodeURIComponent
+// triples CJK bytes), which would silently kill large Chinese markdown docs —
+// loadFile avoids the limit entirely.
+async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<void> {
+  const wc = win.webContents
+  const tmp = join(tmpdir(), `fatiao-pdf-${randomBytes(6).toString('hex')}.html`)
+  writeFileSync(tmp, html, 'utf-8')
+  try {
+    const loaded = new Promise<void>((resolve, reject) => {
+      const done = (): void => {
+        wc.removeListener('did-finish-load', done)
+        wc.removeListener('did-fail-load', fail)
+        resolve()
+      }
+      const fail = (_e: unknown, code: number, desc: string): void => {
+        wc.removeListener('did-finish-load', done)
+        wc.removeListener('did-fail-load', fail)
+        // ERR_ABORTED is normal when navigating away quickly
+        if (code === -3) {
+          resolve()
+          return
+        }
+        reject(new Error(`PDF page load failed: ${desc} (${code})`))
+      }
+      wc.once('did-finish-load', done)
+      wc.once('did-fail-load', fail)
+    })
+    await win.loadFile(tmp)
+    await loaded
+  } finally {
+    try {
+      unlinkSync(tmp)
+    } catch {
+      // temp file already gone — noop
+    }
+  }
+}
+
+function generatePdf(html: string, pdfFileAbs: string): Promise<void> {
+  return serialized(async () => {
+    const win = await getPdfWindow()
+
+    await loadHtmlIntoWindow(win, html)
+
+    // Print to PDF
+    const buf = await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      displayHeaderFooter: true,
+      headerTemplate: '<span></span>',
+      footerTemplate: `<div style="width:100%;text-align:center;font-size:10px;color:#888;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+    })
+
+    // Write via tmp + rename for crash safety
+    const dir = dirname(pdfFileAbs)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    const tmp = `${pdfFileAbs}.tmp`
+    writeFileSync(tmp, buf)
+    renameSync(tmp, pdfFileAbs)
+  })
+}
+
+// ── Public API ──
+
+/**
+ * Generate (or reuse) a PDF file for a PDF-format artifact.
+ *
+ * Idempotent: if a PDF for `doc.id` already exists and its markdown hash
+ * matches `doc.markdown`, the cached file is returned immediately.
+ * Otherwise the markdown is converted to HTML and rendered via a hidden
+ * BrowserWindow + printToPDF.
+ *
+ * All generation is serialized through a module-level queue so concurrent
+ * calls do not race on the single hidden BrowserWindow.
+ *
+ * @returns `{ pdfFile }` where pdfFile is the path relative to dataRoot
+ *          (e.g. `artifacts/art_xxx.pdf`), matching the convention used by
+ *          image artifact `path` fields.
+ */
+export async function ensurePdfGenerated(
+  doc: { id: string; markdown: string; pdfFile?: string | null },
+  _opts?: Record<string, unknown>,
+): Promise<{ pdfFile: string }> {
+  assertSafeArtifactId(doc.id)
+
+  const newHash = hashMarkdown(doc.markdown)
+
+  // Idempotency: check if cached PDF exists and hash matches
+  const pdfFileAbs = pdfPath(doc.id)
+  if (existsSync(pdfFileAbs)) {
+    // Check hash cache file alongside the PDF
+    const hashFile = `${pdfFileAbs}.mdhash`
+    try {
+      const oldHash = readFileSync(hashFile, 'utf-8').trim()
+      if (oldHash === newHash) {
+        // pdfFile path relative to dataRoot — same convention as image artifact
+        // `path` field. pdfPath returns `<dataRoot>/artifacts/<id>.pdf`, so
+        // relative path is `artifacts/<id>.pdf`.
+        return { pdfFile: `artifacts/${doc.id}.pdf` }
+      }
+    } catch {
+      // hash file missing or unreadable — regenerate
+    }
+  }
+
+  // Convert markdown to HTML
+  const html = mdToHtml(doc.markdown)
+
+  // Generate PDF (serialized)
+  await generatePdf(html, pdfFileAbs)
+
+  // Write hash cache
+  const hashFile = `${pdfFileAbs}.mdhash`
+  writeFileSync(hashFile, newHash, 'utf-8')
+
+  return { pdfFile: `artifacts/${doc.id}.pdf` }
+}

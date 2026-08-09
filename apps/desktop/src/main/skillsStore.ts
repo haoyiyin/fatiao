@@ -78,6 +78,9 @@ export function parseFrontmatter(content: string): {
 
 // ── List ──
 
+/** Built-in system skills — always loaded for the agent but not user-manageable. */
+const SYSTEM_SKILL_SLUGS = new Set(['write-a-skill', 'workflow-composition', 'action-library'])
+
 export function listSkills(dataRoot: string): SkillRow[] {
   const root = skillsRoot(dataRoot)
   if (!existsSync(root)) return []
@@ -86,6 +89,7 @@ export function listSkills(dataRoot: string): SkillRow[] {
 
   for (const slug of readdirSync(root, { withFileTypes: true })) {
     if (!slug.isDirectory() || !isSafeSlug(slug.name)) continue
+    if (SYSTEM_SKILL_SLUGS.has(slug.name)) continue
     let skillDir: string
     try {
       skillDir = resolveUnder(root, slug.name)
@@ -124,6 +128,10 @@ export function removeSkill(
     slug = skillId
   } else {
     return { removed: false, message: 'Invalid skill id' }
+  }
+
+  if (SYSTEM_SKILL_SLUGS.has(slug)) {
+    return { removed: false, message: 'System skill cannot be removed' }
   }
 
   let dirPath: string
@@ -201,13 +209,6 @@ function findSeedSource(): string | null {
   }
   return null
 }
-
-/** Copy a single file, creating parent directories. */
-function copyFile(src: string, dest: string): void {
-  mkdirSync(join(dest, '..'), { recursive: true })
-  copyFileSync(src, dest)
-}
-
 // ── Import from directory ──
 
 const MAX_IMPORT_FILES = 200
@@ -337,11 +338,24 @@ export function seedDefaultSkills(dataRoot: string): void {
     return
   }
 
-  const slugs = ['write-a-skill']
+  // Factory default skills (bundled via electron-builder extraResources). Keep in
+  // sync with scripts/install-factory-skills.mjs; re-run that script to refresh.
+  const slugs = [
+    'write-a-skill',
+    'docx',
+    'pdf',
+    'pptx',
+    'xlsx',
+    'frontend-design',
+    'agent-browser',
+    'easy-subtitle',
+    'qwen3-tts-voice-clone',
+    'instant-site',
+  ]
 
   for (const slug of slugs) {
-    const destSkillMd = join(root, slug, 'SKILL.md')
-    if (existsSync(destSkillMd)) continue // never overwrite
+    const destDir = join(root, slug)
+    if (existsSync(destDir)) continue // never overwrite
 
     const srcSkillMd = join(source, slug, 'SKILL.md')
     if (!existsSync(srcSkillMd)) {
@@ -349,6 +363,6 @@ export function seedDefaultSkills(dataRoot: string): void {
       continue
     }
 
-    copyFile(srcSkillMd, destSkillMd)
+    copySkillTree(join(source, slug), destDir)
   }
 }

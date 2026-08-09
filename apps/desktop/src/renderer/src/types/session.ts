@@ -25,7 +25,7 @@ export interface Message {
   artifactIds?: string[]
 }
 
-export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'slides' | 'app' | 'image' | 'html'
+export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'slides' | 'app' | 'image' | 'html' | 'pdf'
 
 export interface Artifact {
   id: string

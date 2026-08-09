@@ -11,7 +11,6 @@ import { resolveLlmConfig } from './llmConfig'
 import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
-import { resolvePromptTier } from './promptTier'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { getMainSettings } from '../settings/store'
@@ -36,11 +35,50 @@ import {
   runWithTodoContext,
 } from './todo/todoTool'
 import { mkdirSync } from 'fs'
-import { join } from 'path'
+import { join, resolve, sep, basename, extname } from 'path'
 import { homedir } from 'os'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
+import { importWriteArtifactAsDocument, importWriteArtifactAsPdf } from '../artifact/tools'
+
+// write 产物兜底：agent 用 builtin write 写 .md 到会话目录 → 导入 artifact + 伪 tool_end，
+// 让 renderer 聊天卡必现（不依赖模型自觉调 artifact.create）。沙箱 worker 路径未兜底（worker 无 artifact store）。
+async function maybeImportWriteArtifact(opts: {
+  sessionId: string
+  runId: string
+  sessionCwd: string
+  args: { path?: string } | undefined
+  emit: (e: AgentEvent) => void
+}): Promise<void> {
+  const p = opts.args?.path
+  if (typeof p !== 'string') return
+  const isMd = /^\.mdx?$/i.test(extname(p))
+  const isPdf = /^\.pdf$/i.test(extname(p))
+  if (!isMd && !isPdf) return
+  try {
+    const abs = resolve(opts.sessionCwd, p)
+    // path jail：仅限会话目录
+    if (abs !== opts.sessionCwd && !abs.startsWith(opts.sessionCwd + sep)) return
+    const title = basename(p).replace(/\.(mdx?|pdf)$/i, '')
+    const meta = isPdf
+      ? await importWriteArtifactAsPdf({ absPath: abs, title, sessionId: opts.sessionId })
+      : await importWriteArtifactAsDocument({ absPath: abs, title, sessionId: opts.sessionId })
+    if (!meta) return
+    // 伪 tool_end（artifact.create）→ bridge artifact/append → 聊天卡
+    opts.emit({
+      sessionId: opts.sessionId,
+      runId: opts.runId,
+      kind: 'tool_end',
+      ts: Date.now(),
+      call: { name: 'artifact.create', args: {} },
+      ok: true,
+      result: { id: meta.id, format: meta.format, title: meta.title, status: meta.status },
+    })
+  } catch {
+    // 导入失败不阻断 agent
+  }
+}
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -194,12 +232,7 @@ export async function runPiGoal(
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const customMeta = getMainSettings().customModels?.find((m) => m.id === llm.provider)
-      const tier =
-        resolvePromptTier({ provider: llm.provider, promptTier: customMeta?.promptTier }) === 'small'
-          ? 'small'
-          : 'full'
-      return buildSystemPrompt(tier, shellRuntime)
+      return buildSystemPrompt(shellRuntime)
     },
   })
   await resourceLoader.reload()
@@ -276,6 +309,8 @@ export async function runPiGoal(
   const eventTypeCounts: Record<string, number> = {}
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
+  // write 工具 args 缓存（tool_execution_end 无 args）
+  const writeArgsByCallId = new Map<string, { path?: string }>()
 
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
@@ -313,6 +348,7 @@ export async function runPiGoal(
     if (event.type === 'tool_execution_start') {
       toolStartCount++
       const name = fromApiToolName(event.toolName)
+      if (name === 'write') writeArgsByCallId.set(event.toolCallId, event.args)
       if (name === TODO_TOOL_NAME) return
       emit({
         sessionId,
@@ -325,6 +361,17 @@ export async function runPiGoal(
     }
     if (event.type === 'tool_execution_end') {
       const name = fromApiToolName(event.toolName)
+      // write 产物兜底：写 .md 到会话目录 → 自动导入 artifact + 伪 tool_end，强制聊天卡预览
+      if (name === 'write' && !event.isError) {
+        void maybeImportWriteArtifact({
+          sessionId,
+          runId,
+          sessionCwd,
+          args: writeArgsByCallId.get(event.toolCallId),
+          emit,
+        })
+      }
+      writeArgsByCallId.delete(event.toolCallId)
       if (name === TODO_TOOL_NAME) return
       if (
         event.isError &&

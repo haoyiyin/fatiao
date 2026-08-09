@@ -657,6 +657,14 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         // not set in runtime memory
       }
 
+      // If the removed provider was the configured default model, reset the
+      // pointer — otherwise settings.json keeps referencing a deleted provider
+      // (breaks model resolution and misleads the agent reading settings.json).
+      const current = getMainSettings()
+      if (current.llmProvider === id) {
+        setMainSettings({ llmProvider: undefined, llmModel: undefined })
+      }
+
       broadcastCustomModelsChanged(getMainWindow)
       return success({ id })
     } catch (err) {

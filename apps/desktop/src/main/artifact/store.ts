@@ -58,6 +58,28 @@ export function resolveArtifactPath(userPath: string): string {
   return norm
 }
 
+/** Unlink a file if it exists; swallow ENOENT. */
+function tryUnlinkSync(fp: string): void {
+  try {
+    if (existsSync(fp)) unlinkSync(fp)
+  } catch {
+    // swallow — file may not exist or may already be gone
+  }
+}
+
+/** Unlink a PDF artifact's data + hash cache files together. */
+function tryUnlinkPdfFiles(id: string): void {
+  const pdf = pdfPath(id)
+  tryUnlinkSync(pdf)
+  tryUnlinkSync(`${pdf}.mdhash`)
+}
+
+/** Absolute filesystem path for a PDF artifact file. */
+export function pdfPath(id: string): string {
+  const safe = assertSafeArtifactId(id)
+  return join(artifactsDir(), `${safe}.pdf`)
+}
+
 /** Reject path traversal / separators in artifact ids. */
 export function assertSafeArtifactId(id: unknown): string {
   if (typeof id !== 'string' || !id || id.length > 128) {
@@ -198,6 +220,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
   const fp = docPath(id)
   try {
     if (existsSync(fp)) unlinkSync(fp)
+    tryUnlinkPdfFiles(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
   } catch {
@@ -212,6 +235,7 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
     try {
       const fp = docPath(m.id)
       if (existsSync(fp)) unlinkSync(fp)
+      tryUnlinkPdfFiles(m.id)
       removeIndexEntry(m.id)
       count++
     } catch {

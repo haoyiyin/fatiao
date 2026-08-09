@@ -323,7 +323,7 @@ const api = {
     ipcRenderer.invoke('artifact:update', params),
   artifactCreate: (params: {
     sessionId: string
-    format: 'document' | 'spreadsheet' | 'slides' | 'app'
+    format: 'document' | 'spreadsheet' | 'slides' | 'app' | 'pdf'
     title: string
     content: unknown
     status?: 'draft' | 'final'
@@ -335,6 +335,8 @@ const api = {
     ipcRenderer.invoke('artifact:export', params),
   artifactGetImage: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getImage', params),
+  artifactGetPdf: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:getPdf', params),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('artifact:changed', handler)

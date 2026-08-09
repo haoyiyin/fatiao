@@ -2,6 +2,7 @@ import { ipcMain, BrowserWindow, dialog } from 'electron'
 import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import {
+  ArtifactContentSchema,
   ArtifactDocument,
   type ArtifactDocumentType,
   type ArtifactMetaType,
@@ -16,6 +17,7 @@ import {
   resolveArtifactPath,
 } from './store'
 import { exportArtifactFile, resolveExportFormat } from './export'
+import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync } from 'fs'
 import { extname } from 'path'
 
@@ -167,6 +169,39 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         )
       }
 
+      // If this is a PDF artifact and the content includes a new markdown
+      // (different from the existing one), regenerate the PDF beforehand.
+      let resolvedContent: unknown = content !== undefined ? content : existing.content
+      if (
+        content !== undefined &&
+        typeof content === 'object' &&
+        content !== null &&
+        'format' in content &&
+        (content as { format: string }).format === 'pdf' &&
+        existing.content.format === 'pdf' &&
+        'markdown' in (content as Record<string, unknown>) &&
+        typeof (content as Record<string, unknown>).markdown === 'string' &&
+        (content as Record<string, unknown>).markdown !== existing.content.markdown
+      ) {
+        // Pre-validate before spending a hidden-window printToPDF round trip.
+        const contentCheck = ArtifactContentSchema.safeParse(content)
+        if (!contentCheck.success) {
+          return failure(
+            contentCheck.error.issues[0]?.message ?? '无效的产物内容。',
+            FatiaoErrorCode.ARTIFACT_INVALID_CONTENT,
+          )
+        }
+        const { pdfFile } = await ensurePdfGenerated({
+          id: existing.id,
+          markdown: (content as Record<string, unknown>).markdown as string,
+          pdfFile: existing.content.pdfFile,
+        })
+        // Extracted text is tied to the old markdown — drop it so the next
+        // preview re-extracts from the freshly generated PDF.
+        const { text: _staleText, ...contentWithoutText } = content as Record<string, unknown> & { text?: unknown }
+        resolvedContent = { ...contentWithoutText, pdfFile }
+      }
+
       const updated: ArtifactDocumentType = {
         id: existing.id,
         sessionId: existing.sessionId,
@@ -176,7 +211,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         sourceTool: existing.sourceTool,
         title: title ?? existing.title,
         status: status ?? existing.status,
-        content: content !== undefined ? content : existing.content,
+        content: resolvedContent,
         updatedAt: Date.now(),
       } as ArtifactDocumentType
 
@@ -200,7 +235,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   // ── artifact:create ──
   const CreateParams = z.object({
     sessionId: z.string().min(1),
-    format: z.enum(['document', 'spreadsheet', 'slides', 'app']),
+    format: z.enum(['document', 'spreadsheet', 'slides', 'app', 'pdf']),
     title: z.string().min(1).max(200),
     content: z.unknown(),
     status: z.enum(['draft', 'final']).optional(),
@@ -332,6 +367,62 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const ext = extname(abs).toLowerCase().replace('.', '')
       const mime = ext === 'jpg' ? 'jpeg' : ext
       const dataUrl = `data:image/${mime};base64,${readFileSync(abs).toString('base64')}`
+      return success({ dataUrl })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // ── artifact:getPdf ──
+  const GetPdfParams = z.object({
+    id: z.string().min(1),
+  })
+
+  // Renderer previews PDF artifacts via a data URL (renderer cannot read fs).
+  ipcMain.handle('artifact:getPdf', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = GetPdfParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { id } = parsed.data
+      assertSafeArtifactId(id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      if (doc.content.format !== 'pdf') {
+        return failure('Not a PDF artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+
+      // Resolve pdfFile: if stored and exists on disk, use it; otherwise regenerate.
+      let pdfFileRel = doc.content.pdfFile ?? null
+      if (pdfFileRel) {
+        const abs = resolveArtifactPath(pdfFileRel)
+        if (!existsSync(abs)) pdfFileRel = null
+      }
+      if (!pdfFileRel) {
+        const result = await ensurePdfGenerated({
+          id: doc.id,
+          markdown: doc.content.markdown,
+          pdfFile: doc.content.pdfFile,
+        })
+        pdfFileRel = result.pdfFile
+        // Persist updated pdfFile so later reads hit the cache.
+        doc.content.pdfFile = pdfFileRel
+        await saveArtifact(doc)
+      }
+
+      const abs = resolveArtifactPath(pdfFileRel)
+      if (!existsSync(abs)) {
+        return failure('PDF 文件生成失败。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      }
+
+      const MAX_PDF = 24 * 1024 * 1024
+      const size = statSync(abs).size
+      if (size > MAX_PDF) {
+        return failure('PDF 文件过大，无法预览。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      }
+
+      const buf = readFileSync(abs)
+      const dataUrl = `data:application/pdf;base64,${buf.toString('base64')}`
       return success({ dataUrl })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

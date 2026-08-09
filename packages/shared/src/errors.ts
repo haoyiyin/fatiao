@@ -14,6 +14,7 @@ export const FatiaoErrorCode = {
   SEARCH_RATE_LIMIT: 'E_SEARCH_RATE_LIMIT',
   ARTIFACT_NOT_FOUND: 'E_ARTIFACT_NOT_FOUND',
   ARTIFACT_EXPORT_FAILED: 'E_ARTIFACT_EXPORT_FAILED',
+  ARTIFACT_INVALID_CONTENT: 'E_ARTIFACT_INVALID_CONTENT',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -34,4 +35,5 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_SEARCH_RATE_LIMIT: '搜索请求过于频繁，请稍后再试。',
   E_ARTIFACT_NOT_FOUND: '产物不存在或已被删除。',
   E_ARTIFACT_EXPORT_FAILED: '导出失败。',
+  E_ARTIFACT_INVALID_CONTENT: '产物内容无效。',
 }

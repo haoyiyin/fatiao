@@ -1,12 +1,9 @@
 import { ArrowRightOutlined } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
-import { useSession } from '../state/SessionContext'
-import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
-import { FORMAT_META } from '../output/formats'
 import FormatGlyph from '../output/FormatGlyph'
 import { toEditorContent } from '../output/artifactContent'
+import { PdfThumb } from '../output/pdf/PdfViewer'
 
 interface ArtifactChatCardProps {
   artifact: Artifact
@@ -56,34 +53,27 @@ function previewSnippet(content: unknown): string | null {
         .trim()
       return text.length > 110 ? text.slice(0, 110) + '…' : text
     }
+    case 'pdf': {
+      const text = c.markdown
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/[#>*`\-_[\]()!~|]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+      return text.length > 110 ? text.slice(0, 110) + '…' : text
+    }
   }
 }
 
 export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardProps): JSX.Element {
-  const { store } = useSession()
-  const { settings } = useSettings()
-  const { locale } = settings
-
-  const session = store.sessions.find((s) => s.id === store.activeSessionId)
-  const openedIds = session?.openedArtifactIds ?? []
-  const isOpened = openedIds.includes(artifact.id)
-
-  const meta = artifact.format ? FORMAT_META[artifact.format] : undefined
-  const noun =
-    locale === 'zh'
-      ? (meta?.nounZh ?? artifact.format ?? 'artifact')
-      : (meta?.nounEn ?? artifact.format ?? 'artifact')
-
-  const subtitleKey = isOpened ? 'artifact.card.open' : 'artifact.card.preview'
-  const subtitle = t(locale, subtitleKey, { noun })
-
   const [preview, setPreview] = useState<string | null>(null)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
+  const [pdfSrc, setPdfSrc] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
     setPreview(null)
     setImageSrc(null)
+    setPdfSrc(null)
     if (artifact.format === 'image') {
       void (async () => {
         const res = (await window.api.artifactGetImage({ id: artifact.id })) as {
@@ -97,6 +87,17 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       return () => {
         cancelled = true
       }
+    }
+    if (artifact.format === 'pdf') {
+      void (async () => {
+        const res = (await window.api.artifactGetPdf({ id: artifact.id })) as {
+          ok?: boolean
+          value?: { dataUrl?: string }
+        }
+        if (!cancelled && res?.ok && res.value?.dataUrl) {
+          setPdfSrc(res.value.dataUrl)
+        }
+      })()
     }
     void (async () => {
       const res = (await window.api.artifactGet({ id: artifact.id })) as {
@@ -120,7 +121,11 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       aria-label={artifact.title}
       title={artifact.title}
     >
-      {imageSrc ? (
+      {pdfSrc ? (
+        <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
+          <PdfThumb dataUrl={pdfSrc} title={artifact.title} />
+        </span>
+      ) : imageSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
           <img src={imageSrc} alt={artifact.title} />
         </span>
@@ -131,12 +136,6 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
       )}
       <span className="ft-artifact-card-body">
         <span className="ft-artifact-card-title">{artifact.title}</span>
-        <span className="ft-artifact-card-meta">
-          {artifact.status === 'draft' && (
-            <span className="ft-artifact-card-badge">{t(locale, 'artifact.draft')}</span>
-          )}
-          <span className="ft-artifact-card-sub">{subtitle}</span>
-        </span>
         {preview && <span className="ft-artifact-card-preview">{preview}</span>}
       </span>
       <span className="ft-artifact-card-arrow">

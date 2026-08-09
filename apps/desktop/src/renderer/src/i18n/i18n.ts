@@ -44,6 +44,11 @@ export type MessageKey =
   | 'output.runModeSystem'
   | 'output.runModeSandboxTip'
   | 'output.runModeSystemTip'
+  | 'output.pdfPrevPage'
+  | 'output.pdfNextPage'
+  | 'output.pdfZoomOut'
+  | 'output.pdfZoomIn'
+  | 'output.pdfPageOf'
 
   | 'output.logEmpty'
   | 'output.logNodeStart'
@@ -152,6 +157,8 @@ export type MessageKey =
   | 'chat.permissionMode'
   | 'chat.permissionDefault'
   | 'chat.permissionFull'
+  | 'chat.permissionDefaultShort'
+  | 'chat.permissionFullShort'
   | 'chat.permissionFullConfirmTitle'
   | 'chat.permissionFullConfirmDesc'
   | 'chat.permissionFullConfirmOk'
@@ -329,8 +336,6 @@ export type MessageKey =
   | 'artifact.format.slides'
   | 'artifact.format.app'
   | 'artifact.draft'
-  | 'artifact.card.preview'
-  | 'artifact.card.open'
   | 'artifact.err.notFound'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
@@ -360,10 +365,10 @@ const zh: Record<MessageKey, string> = {
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
-  'hero.chips.1': '打开记事本',
-  'hero.chips.2': '截取当前屏幕',
-  'hero.chips.3': '整理桌面文件',
-  'hero.chips.4': '查看可用工具',
+  'hero.chips.1': '生成一份 Word 文档',
+  'hero.chips.2': '搜索金价走向并整理成表格',
+  'hero.chips.3': '把这段内容做成演示文稿',
+  'hero.chips.4': '整理剪贴板内容成文档',
   'hero.emptyTask.sub': '描述目标，发条会调用工具完成',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
@@ -379,6 +384,11 @@ const zh: Record<MessageKey, string> = {
   'output.runModeSystem': '系统',
   'output.runModeSandboxTip': '隔离沙箱环境中跑工作流。',
   'output.runModeSystemTip': '真实系统环境中跑工作流。',
+  'output.pdfPrevPage': '上一页',
+  'output.pdfNextPage': '下一页',
+  'output.pdfZoomOut': '缩小',
+  'output.pdfZoomIn': '放大',
+  'output.pdfPageOf': '第 {cur} / {total} 页',
 
   'output.logEmpty': '等待运行…',
   'output.logNodeStart': '开始',
@@ -487,6 +497,8 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionMode': '运行权限',
   'chat.permissionDefault': '默认权限',
   'chat.permissionFull': '完全授权',
+  'chat.permissionDefaultShort': '默认',
+  'chat.permissionFullShort': '完全',
   'chat.permissionFullConfirmTitle': '开启完全授权？',
   'chat.permissionFullConfirmDesc':
     '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
@@ -665,8 +677,6 @@ const zh: Record<MessageKey, string> = {
   'artifact.format.slides': '演示',
   'artifact.format.app': '应用',
   'artifact.draft': '草稿',
-  'artifact.card.preview': '新建 {noun} · 点击预览',
-  'artifact.card.open': '{noun} · 点击打开',
   'artifact.err.notFound': '产物不存在',
 }
 
@@ -695,10 +705,10 @@ const en: Record<MessageKey, string> = {
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
-  'hero.chips.1': 'Open Notepad',
-  'hero.chips.2': 'Capture screen',
-  'hero.chips.3': 'Organize desktop',
-  'hero.chips.4': 'List available tools',
+  'hero.chips.1': 'Create a Word document',
+  'hero.chips.2': 'Search gold price trends into a table',
+  'hero.chips.3': 'Turn this content into slides',
+  'hero.chips.4': 'Turn clipboard content into a document',
   'hero.emptyTask.sub': 'Describe your goal, Fatiao will use tools to complete it',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',
@@ -714,6 +724,11 @@ const en: Record<MessageKey, string> = {
   'output.runModeSystem': 'System',
   'output.runModeSandboxTip': 'Run the workflow in an isolated sandbox environment.',
   'output.runModeSystemTip': 'Run the workflow in the real system environment.',
+  'output.pdfPrevPage': 'Prev page',
+  'output.pdfNextPage': 'Next page',
+  'output.pdfZoomOut': 'Zoom out',
+  'output.pdfZoomIn': 'Zoom in',
+  'output.pdfPageOf': 'Page {cur} / {total}',
 
   'output.logEmpty': 'Waiting for run…',
   'output.logNodeStart': 'START',
@@ -822,6 +837,8 @@ const en: Record<MessageKey, string> = {
   'chat.permissionMode': 'Permission',
   'chat.permissionDefault': 'Default',
   'chat.permissionFull': 'Full access',
+  'chat.permissionDefaultShort': 'Default',
+  'chat.permissionFullShort': 'Full',
   'chat.permissionFullConfirmTitle': 'Enable full access?',
   'chat.permissionFullConfirmDesc':
     'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
@@ -1000,8 +1017,6 @@ const en: Record<MessageKey, string> = {
   'artifact.format.slides': 'Slides',
   'artifact.format.app': 'App',
   'artifact.draft': 'Draft',
-  'artifact.card.preview': 'New {noun} · Click to preview',
-  'artifact.card.open': '{noun} · Click to open',
   'artifact.err.notFound': 'Artifact not found',
 }
 

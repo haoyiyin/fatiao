@@ -5,6 +5,7 @@ import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
+import { PdfViewer } from './pdf/PdfViewer'
 
 const { Text } = Typography
 
@@ -199,6 +200,9 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
             <iframe className="ft-html-preview" sandbox="" srcDoc={c.html} title={data.title} />
           </div>
         )
+      }
+      case 'pdf': {
+        return <PdfViewer artifactId={artifactId} />
       }
       case 'app': {
         return (

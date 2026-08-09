@@ -215,6 +215,14 @@ function EditorBody({
           sessionId=""
         />
       )
+    case 'pdf':
+      // PDF stays read-only
+      return (
+        <ArtifactView
+          artifactId={artifactId}
+          sessionId=""
+        />
+      )
     case 'image':
       // Image stays read-only (chat + output preview only, no edit)
       return (

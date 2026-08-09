@@ -1,7 +1,7 @@
 import type { ArtifactFormat } from '../types/session'
 
 /** Closed icon vocabulary for artifact format rendering (renderer-local). */
-export const OUTPUT_ICONS = ['fileText', 'table', 'presentation', 'appWindow', 'image'] as const
+export const OUTPUT_ICONS = ['fileText', 'table', 'presentation', 'appWindow', 'image', 'pdf'] as const
 export type OutputIcon = (typeof OUTPUT_ICONS)[number]
 
 export type WireframeKind = 'page' | 'grid' | 'slide' | 'window'
@@ -22,6 +22,7 @@ export const FORMAT_META: Record<ArtifactFormat, FormatMeta> = {
   app: { icon: 'appWindow', wireframe: 'window', nounZh: '应用', nounEn: 'App' },
   image: { icon: 'image', wireframe: 'window', nounZh: '图片', nounEn: 'Image' },
   html: { icon: 'fileText', wireframe: 'page', nounZh: '网页', nounEn: 'HTML' },
+  pdf: { icon: 'pdf', wireframe: 'page', nounZh: 'PDF 文档', nounEn: 'PDF' },
 }
 
 /** Resolve to FORMAT_META entry, falling back to `app` when missing or unknown. */
@@ -43,5 +44,7 @@ export function wireframeOf(icon: OutputIcon): WireframeKind {
       return 'window'
     case 'image':
       return 'window'
+    case 'pdf':
+      return 'page'
   }
 }

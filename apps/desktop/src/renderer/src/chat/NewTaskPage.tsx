@@ -141,9 +141,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                 }
               }}
               options={[
-                { value: 'default', label: t(locale, 'chat.permissionDefault') },
-                { value: 'full', label: t(locale, 'chat.permissionFull') },
+                { value: 'default', label: t(locale, 'chat.permissionDefaultShort') },
+                { value: 'full', label: t(locale, 'chat.permissionFullShort') },
               ]}
+              optionRender={(option) =>
+                option.value === 'full'
+                  ? t(locale, 'chat.permissionFull')
+                  : t(locale, 'chat.permissionDefault')
+              }
               title={t(locale, 'chat.permissionMode')}
               aria-label={t(locale, 'chat.permissionMode')}
             />
@@ -190,7 +195,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             popupClassName="ft-composer-model-dropdown"
           />
           <Button
-            type="primary"
+            type="text"
+            className="ft-composer-send"
             icon={<SendOutlined />}
             disabled={sendDisabled}
             onClick={send}

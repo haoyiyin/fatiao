@@ -2,6 +2,9 @@ import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 import ExcelJS from 'exceljs'
 import PptxGenJS from 'pptxgenjs'
 import type { ArtifactDocumentType } from './schema'
+import { resolveArtifactPath } from './store'
+import { ensurePdfGenerated } from './pdf/generate'
+import { existsSync, readFileSync } from 'fs'
 
 // ── Types ──
 
@@ -12,7 +15,7 @@ export interface ExportResult {
 }
 
 export interface ExportFormat {
-  ext: 'docx' | 'xlsx' | 'pptx' | 'md' | 'csv' | 'txt' | 'html'
+  ext: 'docx' | 'xlsx' | 'pptx' | 'md' | 'csv' | 'txt' | 'html' | 'pdf'
   binary: boolean
 }
 
@@ -47,6 +50,8 @@ export function resolveExportFormat(
       return binary ? { ext: 'pptx', binary: true } : { ext: 'txt', binary: false }
     case 'html':
       return { ext: 'html', binary: false }
+    case 'pdf':
+      return { ext: 'pdf', binary: true }
     default:
       throw new Error(`Unsupported artifact format: ${(doc.content as { format: string }).format}`)
   }
@@ -310,6 +315,32 @@ export async function exportArtifactFile(
       }
       const buf = Buffer.from(doc.content.html, 'utf-8')
       return { filename: `${safeName}.html`, ext: 'html', buffer: buf }
+    }
+
+    // ── PDF ──
+    case 'pdf': {
+      if (doc.content.format !== 'pdf') {
+        throw new Error('Content format mismatch for pdf export')
+      }
+      // Resolve the PDF file path: use stored pdfFile if available and exists;
+      // otherwise regenerate from markdown.
+      let pdfFileRel = doc.content.pdfFile ?? null
+      if (pdfFileRel) {
+        const abs = resolveArtifactPath(pdfFileRel)
+        if (!existsSync(abs)) pdfFileRel = null
+      }
+      if (!pdfFileRel) {
+        // Regenerate PDF from markdown
+        const result = await ensurePdfGenerated({
+          id: doc.id,
+          markdown: doc.content.markdown,
+          pdfFile: doc.content.pdfFile,
+        })
+        pdfFileRel = result.pdfFile
+      }
+      const abs = resolveArtifactPath(pdfFileRel)
+      const buffer = readFileSync(abs)
+      return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
     }
 
   }

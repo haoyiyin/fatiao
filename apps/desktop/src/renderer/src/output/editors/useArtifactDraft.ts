@@ -3,7 +3,7 @@ import type { ArtifactFormat } from '../../types/session'
 import { toEditorContent, toDiskContent, type EditorContent, type DocContent, type SheetContent, type SlidesContent, type AppContent, type SlideItem } from '../artifactContent'
 
 // ── Renderer-local content type mirror (re-exported for editor compatibility) ──
-export type { EditorContent as ArtifactContent, DocContent, WordContent, SheetContent, SlidesContent, AppContent, ImageContent, HtmlContent, SlideItem } from '../artifactContent'
+export type { EditorContent as ArtifactContent, DocContent, WordContent, SheetContent, SlidesContent, AppContent, ImageContent, HtmlContent, PdfContent, SlideItem } from '../artifactContent'
 
 export interface ArtifactData {
   id: string

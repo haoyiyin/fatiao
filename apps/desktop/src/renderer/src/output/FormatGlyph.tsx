@@ -1,4 +1,4 @@
-import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined } from '@ant-design/icons'
+import { FileTextOutlined, TableOutlined, FundProjectionScreenOutlined, AppstoreOutlined, PictureOutlined, FilePdfOutlined } from '@ant-design/icons'
 import type { ArtifactFormat } from '../types/session'
 import { formatOf, type WireframeKind } from './formats'
 
@@ -13,6 +13,8 @@ export function getFormatIcon(format?: ArtifactFormat): JSX.Element {
       return <AppstoreOutlined />
     case 'image':
       return <PictureOutlined />
+    case 'pdf':
+      return <FilePdfOutlined />
     case 'fileText':
     default:
       return <FileTextOutlined />
@@ -34,6 +36,7 @@ const ICON_EL: Record<string, JSX.Element> = {
   presentation: <FundProjectionScreenOutlined />,
   appWindow: <AppstoreOutlined />,
   image: <PictureOutlined />,
+  pdf: <FilePdfOutlined />,
 }
 
 interface FormatGlyphProps {

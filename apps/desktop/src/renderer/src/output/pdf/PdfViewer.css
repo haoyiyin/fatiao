@@ -1,0 +1,108 @@
+/* ── PdfViewer + PdfThumb ── */
+/* All colors via CSS variables — no hardcoded white backgrounds on containers/toolbar */
+
+.ft-pdf-viewer {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: var(--ft-bg-canvas);
+  color: var(--ft-text);
+}
+
+.ft-pdf-viewer .ft-pdf-loading,
+.ft-pdf-viewer .ft-pdf-error {
+  padding: 24px;
+  color: var(--ft-text-secondary);
+  font-size: 13px;
+}
+
+/* ── Toolbar ── */
+
+.ft-pdf-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  width: 100%;
+  border-bottom: var(--ft-border);
+  background: var(--ft-bg-surface);
+  flex-shrink: 0;
+}
+
+.ft-pdf-toolbar-spacer {
+  flex: 1;
+}
+
+.ft-pdf-page-label {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  white-space: nowrap;
+  padding: 0 4px;
+  user-select: none;
+}
+
+/* ── Page wrap ── */
+
+.ft-pdf-page-wrap {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  width: 100%;
+  background: var(--ft-bg-canvas);
+}
+
+/* ── Canvas + text layer container ── */
+
+.ft-pdf-canvas-wrap {
+  position: relative;
+  box-shadow: var(--ft-shadow-md);
+  border-radius: var(--ft-radius-sm);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ft-pdf-canvas {
+  display: block;
+  background: #ffffff; /* PDF page background — paper is inherently white */
+}
+
+/* Override pdf_viewer.css textLayer variables for theming */
+.ft-pdf-text-layer {
+  --text-primary-color: var(--ft-text);
+  --text-secondary-color: var(--ft-text-secondary);
+}
+
+/* Text layer scale — the pdf_viewer.css uses `--scale-factor` for positioning.
+   We set it via JS style property on the textLayer container.
+   The pdf_viewer.css expects `--total-scale-factor` on a parent; we override
+   with our own variable simplified approach. */
+
+/* Compatibility: pdf_viewer.css .textLayer uses `--total-scale-factor` internally.
+   We set our `--scale-factor` on the textLayer div and override via specificity. */
+.ft-pdf-text-layer {
+  /* Override the default `--total-scale-factor` mechanism with our simpler one */
+  --total-scale-factor: var(--scale-factor, 1);
+}
+
+/* ── Thumbnail ── */
+
+.ft-pdf-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-surface);
+}
+
+.ft-pdf-thumb-canvas {
+  display: block;
+  background: #ffffff; /* PDF page background — paper is inherently white */
+}
