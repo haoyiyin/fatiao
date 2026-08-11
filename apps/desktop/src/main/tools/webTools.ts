@@ -294,7 +294,7 @@ export function looksBlocked(html: string, status: number): boolean {
 
 const FetchSchema = z.object({
   url: z.string().min(1).describe('HTTPS URL to fetch'),
-  maxBytes: z.number().int().min(1).max(DEFAULT_MAX_BYTES).optional().default(DEFAULT_MAX_BYTES).describe('Max body size in bytes (default 2MB)'),
+  // maxBytes fixed at DEFAULT_MAX_BYTES (2MB) — not agent-tunable; models abused small caps → hard fail + circuit open
   timeoutMs: z.number().int().min(1000).max(30000).optional().default(DEFAULT_TIMEOUT_MS).describe('Request timeout in ms (1-30s, default 30s)'),
 })
 
@@ -321,7 +321,7 @@ export const WEB_FETCH_TOOL: ToolDef = {
     try {
       const result = await fetchWithRetry(
         safe.url,
-        a.maxBytes,
+        DEFAULT_MAX_BYTES,
         a.timeoutMs,
         controller.signal,
       )
@@ -330,8 +330,8 @@ export const WEB_FETCH_TOOL: ToolDef = {
       const rawHtml = result.body.toString('utf-8')
       if (looksBlocked(rawHtml, result.status)) {
         const b = await fetchWithBrowser(safe.url.href, a.timeoutMs)
-        if (b.html.length > a.maxBytes) {
-          return { ok: false, message: `Response body exceeds ${a.maxBytes} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE }
+        if (b.html.length > DEFAULT_MAX_BYTES) {
+          return { ok: false, message: `Response body exceeds ${DEFAULT_MAX_BYTES} bytes`, fatiaoCode: FatiaoErrorCode.FETCH_TOO_LARGE }
         }
         const { markdown, title } = await htmlToMarkdown(b.html, b.finalUrl)
         return {

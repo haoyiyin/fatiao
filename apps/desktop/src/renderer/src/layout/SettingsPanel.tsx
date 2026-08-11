@@ -3,6 +3,7 @@ import {
   SettingOutlined,
   CloudOutlined,
   DatabaseOutlined,
+  InfoCircleOutlined,
   BgColorsOutlined,
   GlobalOutlined,
   SafetyCertificateOutlined
@@ -13,6 +14,7 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import ModelAuthSection from './ModelAuthSection'
 import MemorySection from './MemorySection'
+import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
 
 interface SettingsPanelProps {
@@ -33,7 +35,8 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
           options={[
             { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
             { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
-            { label: t(locale, 'settings.tabMemory'), value: 'memory', icon: <DatabaseOutlined /> }
+            { label: t(locale, 'settings.tabMemory'), value: 'memory', icon: <DatabaseOutlined /> },
+            { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> }
           ]}
         />
       </div>
@@ -91,8 +94,10 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
           </>
         ) : tab === 'model' ? (
           <ModelAuthSection locale={locale} />
-        ) : (
+        ) : tab === 'memory' ? (
           <MemorySection />
+        ) : (
+          <AboutSection />
         )}
       </div>
     </div>

@@ -8,15 +8,28 @@ import { SettingsProvider, useSettings } from './state/SettingsContext'
 import './App.css'
 
 const darkTokens: Record<string, string | number> = {
-  colorPrimary: '#5eeab4',
-  colorInfo: '#5eeab4',
+  colorPrimary: '#e5e5e5',
+  colorInfo: '#60a5fa',
   colorBgBase: '#0d0d0d',
-  colorBgContainer: '#141414',
+  colorBgContainer: '#171717',
   colorBgElevated: '#1a1a1a',
   colorBorder: 'rgba(255,255,255,0.08)',
   colorBorderSecondary: 'rgba(255,255,255,0.06)',
   colorText: 'rgba(255,255,255,0.92)',
   colorTextSecondary: 'rgba(255,255,255,0.55)',
+  boxShadow: 'none',
+  boxShadowSecondary: 'none',
+  boxShadowTertiary: 'none',
+  boxShadowCard: 'none',
+  boxShadowPopoverArrow: 'none',
+  boxShadowDrawerUp: 'none',
+  boxShadowDrawerDown: 'none',
+  boxShadowDrawerLeft: 'none',
+  boxShadowDrawerRight: 'none',
+  boxShadowTabsOverflowLeft: 'none',
+  boxShadowTabsOverflowRight: 'none',
+  boxShadowTabsOverflowTop: 'none',
+  boxShadowTabsOverflowBottom: 'none',
   borderRadius: 10,
   borderRadiusLG: 16,
   controlHeight: 36,
@@ -24,26 +37,32 @@ const darkTokens: Record<string, string | number> = {
 }
 
 const lightTokens: Record<string, string | number> = {
-  colorPrimary: '#10b981',
-  colorInfo: '#10b981',
-  colorBgBase: '#f5f5f5',
+  colorPrimary: '#171717',
+  colorInfo: '#3b82f6',
+  colorBgBase: '#fafafa',
   colorBgContainer: '#ffffff',
   colorBgElevated: '#ffffff',
   colorBorder: 'rgba(0,0,0,0.08)',
   colorBorderSecondary: 'rgba(0,0,0,0.06)',
   colorText: 'rgba(0,0,0,0.88)',
   colorTextSecondary: 'rgba(0,0,0,0.55)',
+  boxShadow: 'none',
+  boxShadowSecondary: 'none',
+  boxShadowTertiary: 'none',
+  boxShadowCard: 'none',
+  boxShadowPopoverArrow: 'none',
+  boxShadowDrawerUp: 'none',
+  boxShadowDrawerDown: 'none',
+  boxShadowDrawerLeft: 'none',
+  boxShadowDrawerRight: 'none',
+  boxShadowTabsOverflowLeft: 'none',
+  boxShadowTabsOverflowRight: 'none',
+  boxShadowTabsOverflowTop: 'none',
+  boxShadowTabsOverflowBottom: 'none',
   borderRadius: 10,
   borderRadiusLG: 16,
   controlHeight: 36,
   fontFamily: `system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`
-}
-
-const baseComponents = {
-  Button: {
-    primaryColor: '#0a1f17',
-    algorithm: true as const
-  }
 }
 
 function ThemedApp() {
@@ -54,29 +73,64 @@ function ThemedApp() {
   const token = settings.theme === 'dark' ? darkTokens : lightTokens
 
   const components = {
-    ...baseComponents,
+    Button: settings.theme === 'dark'
+      ? {
+          primaryColor: '#0a0a0a',
+          algorithm: true as const
+        }
+      : {
+          primaryColor: '#fafafa',
+          algorithm: true as const
+        },
     Layout: settings.theme === 'dark'
       ? {
           bodyBg: '#0d0d0d',
-          siderBg: '#141414',
-          headerBg: '#141414'
+          siderBg: '#171717',
+          headerBg: '#171717'
         }
       : {
-          bodyBg: '#f4f5f7',
+          bodyBg: '#fafafa',
           siderBg: '#ffffff',
           headerBg: '#ffffff'
         },
     Input: settings.theme === 'dark'
       ? {
           colorBgContainer: '#1a1a1a',
-          activeBorderColor: '#5eeab4',
-          hoverBorderColor: 'rgba(94,234,180,0.45)'
+          activeBorderColor: '#60a5fa',
+          hoverBorderColor: 'rgba(255,255,255,0.18)'
         }
       : {
-          colorBgContainer: '#f5f5f5',
-          activeBorderColor: '#10b981',
-          hoverBorderColor: 'rgba(16,185,129,0.45)'
-        }
+          colorBgContainer: '#ffffff',
+          activeBorderColor: '#3b82f6',
+          hoverBorderColor: 'rgba(0,0,0,0.18)'
+        },
+    Modal: {
+      boxShadow: 'none',
+      contentBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff',
+      headerBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff',
+      footerBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Drawer: {
+      colorBgElevated: settings.theme === 'dark' ? '#171717' : '#ffffff'
+    },
+    Dropdown: {
+      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Select: {
+      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Popover: {
+      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Tooltip: {
+      colorBgSpotlight: settings.theme === 'dark' ? '#262626' : '#171717'
+    },
+    Message: {
+      contentBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    },
+    Notification: {
+      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+    }
   }
 
   return (

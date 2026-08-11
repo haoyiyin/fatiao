@@ -60,7 +60,7 @@
 
 .ft-pdf-canvas-wrap {
   position: relative;
-  box-shadow: var(--ft-shadow-md);
+  box-shadow: none;
   border-radius: var(--ft-radius-sm);
   overflow: hidden;
   flex-shrink: 0;
