@@ -1,0 +1,36 @@
+{
+  "sites": [
+    {
+      "siteId": "acme-tools",
+      "path": "./sites/acme-tools",
+      "deploymentProvider": "cloudflare_pages",
+      "cloudflareProject": "acme-tools",
+      "domain": "acme-tools.pages.dev",
+      "customDomain": "www.acmetools.com",
+      "fallbackDomain": "acme-tools.surge.sh",
+      "language": "en",
+      "status": "active",
+      "contentCadence": "weekly",
+      "seoAuditCadence": "weekly",
+      "publishMode": "review_required"
+    },
+    {
+      "siteId": "homeware-export",
+      "path": "./sites/homeware-export",
+      "deploymentProvider": "cloudflare_pages",
+      "cloudflareProject": "homeware-export",
+      "domain": "homeware-export.pages.dev",
+      "customDomain": null,
+      "fallbackDomain": "homeware-export.surge.sh",
+      "language": "en",
+      "status": "active",
+      "contentCadence": "biweekly",
+      "seoAuditCadence": "monthly",
+      "publishMode": "hybrid"
+    }
+  ],
+  "operationLimits": {
+    "maxSitesPerRun": 3,
+    "defaultAction": "draft_or_report_first"
+  }
+}
