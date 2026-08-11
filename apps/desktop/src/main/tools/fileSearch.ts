@@ -6,7 +6,7 @@ import type { FileFinder } from '@ff-labs/fff-node'
 /**
  * Fast local file search for the agent via fff (@ff-labs/fff-node): persistent
  * background watcher + in-memory index over the Fatiao data root. Searches the
- * app's own data domain (sessions/workflows/actions/skills/workspace/素材库);
+ * app's own data domain (sessions/actions/skills/workspace/素材库);
  * anything outside goes through the agent's bash (now timeout-guarded).
  *
  * Native load: fff_c.dll via ffi-rs (N-API) — keep both external in the bundle
@@ -98,7 +98,7 @@ export const FILE_SEARCH_TOOLS: ToolDef[] = [
   {
     name: 'file.search',
     description:
-      '在发条数据目录中按文件名/路径模糊搜索本地文件（sessions/workflows/actions/skills/workspace/素材库）。查文件在不在、路径是什么时用这个，比 find / 快。',
+      '在发条数据目录中按文件名/路径模糊搜索本地文件（sessions/actions/skills/workspace/素材库）。查文件在不在、路径是什么时用这个，比 find / 快。',
     schema: searchSchema,
     fn: (args) => fileSearch(args as z.infer<typeof searchSchema>),
   },

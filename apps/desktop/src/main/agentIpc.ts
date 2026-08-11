@@ -13,6 +13,7 @@ import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 import { resolveApproval, resolveAllForRun, setApprovalWindowGetter } from './agent/approvalQueue'
+import { setAgentGoalRunner } from './agent/runAgentGoal'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -284,15 +285,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   }
 
-  ipcMain.handle('agent:run', async (_e, params: unknown) => {
-    const parsed = RunSchema.safeParse(params)
-    if (!parsed.success) {
-      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
-    }
-
-    const { sessionId, goal, steps, modelOverride, permissionMode } = parsed.data
-    const goalStr = goal ?? ''
-
+  async function submitGoal(
+    sessionId: string,
+    goalStr: string,
+    steps: unknown[] | undefined,
+    modelOverride: { providerId: string; modelId: string } | undefined,
+    permissionMode: 'default' | 'full',
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
@@ -330,6 +329,20 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     await tryDrainQueue(sessionId)
     return result
+  }
+
+  setAgentGoalRunner(async ({ sessionId, goal, permissionMode, modelOverride }) => {
+    return submitGoal(sessionId, goal, undefined, modelOverride, permissionMode ?? 'default')
+  })
+
+  ipcMain.handle('agent:run', async (_e, params: unknown) => {
+    const parsed = RunSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+
+    const { sessionId, goal, steps, modelOverride, permissionMode } = parsed.data
+    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode)
   })
 
   // ── Approval ──

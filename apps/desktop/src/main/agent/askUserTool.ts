@@ -193,7 +193,7 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
       name: ASK_USER_QUESTION_TOOL_NAME,
       label: 'Ask user',
       description:
-        'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear (reusable workflow vs one-shot, missing path/params). Prefer this over guessing. User can pick an option or type a custom answer; cancel = decline.',
+        'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear (missing path/params, ambiguous goal). Prefer this over guessing. User can pick an option or type a custom answer; cancel = decline.',
       parameters: ParamsSchema,
       async execute(_toolCallId, params) {
         const typed = params as Params

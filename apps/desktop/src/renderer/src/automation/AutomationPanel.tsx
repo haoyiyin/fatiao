@@ -10,8 +10,6 @@ import type { Automation, AutomationSchedule } from '../types/automation'
 
 const { Text } = Typography
 
-// ── IPC helpers (typed-weak via window.api) ──
-
 const api = (): Window['api'] => (window as unknown as Window).api
 
 async function loadAutomations(): Promise<Automation[]> {
@@ -23,7 +21,7 @@ async function loadAutomations(): Promise<Automation[]> {
 async function saveAutomation(
   data: Partial<Automation> & { id?: string },
 ): Promise<Automation | null> {
-  const res = await api().automationsUpsert(data) as { ok: boolean; value?: Automation }
+  const res = await api().automationsUpsert(data) as { ok: boolean; value?: Automation; message?: string }
   if (res?.ok && res.value) return res.value
   return null
 }
@@ -38,32 +36,33 @@ async function setEnabled(id: string, enabled: boolean): Promise<boolean> {
   return res?.ok === true
 }
 
-async function loadWorkflows(): Promise<{ id: string; title: string }[]> {
-  const res = await api().workflowList() as { ok: boolean; value?: { id: string; title: string; updatedAt?: number }[] }
-  if (res?.ok && Array.isArray(res.value)) {
-    return [...res.value].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+async function loadSkills(): Promise<{ slug: string; name: string }[]> {
+  const res = await api().skillsList() as {
+    ok: boolean
+    value?: { slug: string; name: string }[]
   }
+  if (res?.ok && Array.isArray(res.value)) return res.value
   return []
 }
 
-// ── Form types ──
-
 interface FormData {
   name: string
-  workflowId: string
+  goal: string
+  skillSlug: string
   scheduleKind: 'interval' | 'daily' | 'once' | 'weekly'
   intervalMinutes: number
-  dailyAt: string // HH:mm for daily/weekly
-  onceAt: string // datetime-local value
-  weekDays: number[] // 0=Sun..6=Sat
-  timeZone: string // '' = system default
+  dailyAt: string
+  onceAt: string
+  weekDays: number[]
+  timeZone: string
   maxRuns: string
   notes: string
 }
 
 const emptyForm: FormData = {
   name: '',
-  workflowId: '',
+  goal: '',
+  skillSlug: '',
   scheduleKind: 'interval',
   intervalMinutes: 5,
   dailyAt: '09:00',
@@ -74,9 +73,7 @@ const emptyForm: FormData = {
   notes: '',
 }
 
-const MIN_INTERVAL_MINUTES = 0.5 // 30 seconds
-
-// ── Component ──
+const MIN_INTERVAL_MINUTES = 0.5
 
 export default function AutomationPanel(): JSX.Element {
   const { message: msg } = App.useApp()
@@ -86,33 +83,40 @@ export default function AutomationPanel(): JSX.Element {
   const [modalOpen, setModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<FormData>(emptyForm)
-  const [workflows, setWorkflows] = useState<{ id: string; title: string }[]>([])
+  const [skills, setSkills] = useState<{ slug: string; name: string }[]>([])
   const [loading, setLoading] = useState(false)
 
-  // Load automations from main on mount
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    const [autos, wfs] = await Promise.all([loadAutomations(), loadWorkflows()])
-    setItems(autos)
-    setWorkflows(wfs)
-    setLoading(false)
+  const refresh = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true)
+    try {
+      const [autos, sk] = await Promise.all([loadAutomations(), loadSkills()])
+      setItems(autos)
+      setSkills(sk)
+    } finally {
+      if (!opts?.silent) setLoading(false)
+    }
   }, [])
 
   useEffect(() => {
     void refresh()
+    // Poll so once-fire disable / lastStatus show without manual reopen
+    const t = window.setInterval(() => {
+      void refresh({ silent: true })
+    }, 10_000)
+    return () => window.clearInterval(t)
   }, [refresh])
 
   const openCreate = useCallback(async () => {
-    const wfs = await loadWorkflows()
-    setWorkflows(wfs)
+    const sk = await loadSkills()
+    setSkills(sk)
     setEditingId(null)
     setForm(emptyForm)
     setModalOpen(true)
   }, [])
 
   const openEdit = useCallback(async (item: Automation) => {
-    const wfs = await loadWorkflows()
-    setWorkflows(wfs)
+    const sk = await loadSkills()
+    setSkills(sk)
     setEditingId(item.id)
     const s = item.schedule
     const mins =
@@ -121,7 +125,8 @@ export default function AutomationPanel(): JSX.Element {
         : 5
     setForm({
       name: item.name,
-      workflowId: item.workflowId,
+      goal: item.goal ?? '',
+      skillSlug: item.skillSlug ?? '',
       scheduleKind: s.kind,
       intervalMinutes: Number(mins.toFixed(1)),
       dailyAt:
@@ -147,13 +152,14 @@ export default function AutomationPanel(): JSX.Element {
         msg.success(t(locale, 'automation.deleteSuccess'))
       }
     },
-    [locale],
+    [locale, msg],
   )
 
   const handleSave = useCallback(async () => {
     const name = form.name.trim()
-    const workflowId = form.workflowId
-    if (!name || !workflowId) return
+    const goal = form.goal.trim()
+    const skillSlug = form.skillSlug.trim() || null
+    if (!name || (!goal && !skillSlug)) return
 
     const tz = form.timeZone.trim() || undefined
     let schedule: AutomationSchedule
@@ -182,7 +188,8 @@ export default function AutomationPanel(): JSX.Element {
     const result = await saveAutomation({
       id: editingId ?? undefined,
       name,
-      workflowId,
+      goal,
+      skillSlug,
       schedule,
       maxRuns,
       notes: form.notes.trim() || undefined,
@@ -198,14 +205,15 @@ export default function AutomationPanel(): JSX.Element {
         }
         return [...prev, result]
       })
+      setModalOpen(false)
+    } else {
+      msg.error(t(locale, 'automation.saveFail'))
     }
-    setModalOpen(false)
-  }, [form, editingId])
+  }, [form, editingId, locale, msg])
 
   const handleEnableChange = useCallback(
-    async (id: string, enabled: boolean, workflowId?: string) => {
+    async (id: string, enabled: boolean) => {
       if (enabled) {
-        // Always confirm for sandbox/real/unknown — both may invoke real desktop tools
         if (!window.confirm(t(locale, 'automation.confirmEnable'))) return
       }
       const ok = await setEnabled(id, enabled)
@@ -213,9 +221,11 @@ export default function AutomationPanel(): JSX.Element {
         setItems((prev) =>
           prev.map((it) => (it.id === id ? { ...it, enabled, updatedAt: Date.now() } : it)),
         )
+      } else if (enabled) {
+        msg.error(t(locale, 'automation.enableFail'))
       }
     },
-    [locale],
+    [locale, msg],
   )
 
   const formatLastRun = (item: Automation): string => {
@@ -260,13 +270,19 @@ export default function AutomationPanel(): JSX.Element {
     }
   }
 
+  const canSave =
+    !!form.name.trim() &&
+    (!!form.goal.trim() || !!form.skillSlug.trim()) &&
+    !(form.scheduleKind === 'once' && !form.onceAt.trim()) &&
+    !(form.scheduleKind === 'weekly' && form.weekDays.length === 0)
+
   return (
     <div className="ft-auto-panel">
       <div className="ft-auto-header">
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'automation.title')}
         </Text>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} disabled={workflows.length === 0}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
           {t(locale, 'automation.new')}
         </Button>
       </div>
@@ -284,6 +300,7 @@ export default function AutomationPanel(): JSX.Element {
                 <div className="ft-auto-item-name">{item.name}</div>
                 <div className="ft-auto-item-meta">
                   <Tag>{scheduleLabel(item.schedule)}</Tag>
+                  {item.skillSlug && <Tag color="blue">{item.skillSlug}</Tag>}
                   {item.lastRunAt && item.lastStatus && (
                     <Tag color={item.lastStatus === 'ok' ? 'green' : item.lastStatus === 'fail' ? 'red' : 'orange'}>
                       {item.lastStatus === 'ok'
@@ -302,10 +319,15 @@ export default function AutomationPanel(): JSX.Element {
                     {formatLastRun(item)}
                   </span>
                 </div>
+                {item.goal && (
+                  <div style={{ fontSize: 12, color: 'var(--ft-text-muted)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.goal}
+                  </div>
+                )}
               </div>
               <Switch
                 checked={item.enabled}
-                onChange={(v) => handleEnableChange(item.id, v, item.workflowId)}
+                onChange={(v) => handleEnableChange(item.id, v)}
               />
               <Space size={4}>
                 <Button
@@ -334,13 +356,7 @@ export default function AutomationPanel(): JSX.Element {
         onCancel={() => setModalOpen(false)}
         okText={t(locale, 'common.save')}
         cancelText={t(locale, 'common.cancel')}
-        okButtonProps={{
-          disabled:
-            !form.name.trim() ||
-            !form.workflowId ||
-            (form.scheduleKind === 'once' && !form.onceAt.trim()) ||
-            (form.scheduleKind === 'weekly' && form.weekDays.length === 0),
-        }}
+        okButtonProps={{ disabled: !canSave }}
         destroyOnClose
         width={480}
       >
@@ -358,14 +374,27 @@ export default function AutomationPanel(): JSX.Element {
 
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              {t(locale, 'automation.workflow')}
+              {t(locale, 'automation.goal')}
+            </Text>
+            <Input.TextArea
+              value={form.goal}
+              onChange={(e) => setForm((f) => ({ ...f, goal: e.target.value }))}
+              placeholder={t(locale, 'automation.goalPlaceholder')}
+              rows={3}
+            />
+          </div>
+
+          <div>
+            <Text strong style={{ display: 'block', marginBottom: 4 }}>
+              {t(locale, 'automation.skill')}
             </Text>
             <Select
-              value={form.workflowId || undefined}
-              onChange={(v) => setForm((f) => ({ ...f, workflowId: v }))}
-              placeholder={t(locale, 'automation.workflowPlaceholder')}
+              value={form.skillSlug || undefined}
+              onChange={(v) => setForm((f) => ({ ...f, skillSlug: v ?? '' }))}
+              placeholder={t(locale, 'automation.skillPlaceholder')}
               style={{ width: '100%' }}
-              options={workflows.map((w) => ({ label: w.title, value: w.id }))}
+              allowClear
+              options={skills.map((s) => ({ label: `${s.name} (${s.slug})`, value: s.slug }))}
               showSearch
               filterOption={(input, option) =>
                 (option?.label as string)?.toLowerCase().includes(input.toLowerCase())

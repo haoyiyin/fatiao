@@ -1,5 +1,5 @@
 /**
- * P0.2: same-failure circuit breaker for workflow tools.
+ * P0.2: same-failure circuit breaker for tools.
  *
  * Key = sessionId|runId|toolName|fingerprint(errorMessage)
  * On 3 identical failures → circuit opens for that fingerprint.

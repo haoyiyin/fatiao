@@ -20,24 +20,22 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
   const [sandboxAvailable, setSandboxAvailable] = useState(false)
 
-  // Hydrate agentSandbox + workflowRunMode + sandboxAvailable from main on mount
-  // workflowRunMode hydrate kept for storage compat; UI now uses per-doc runMode via OutputPanel
+  // Hydrate agentSandbox + sandboxAvailable from main on mount
   useEffect(() => {
     const hydrate = async () => {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
-              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
             }
             saveSettings(next)
             return next
@@ -96,17 +94,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
-              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
             }
             saveSettings(next)
             return next
@@ -142,17 +139,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; workflowRunMode?: 'dry' | 'real'; sandboxAvailable?: boolean }
+          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail, workflowRunMode: wrm } = result.value
+          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
-              workflowRunMode: wrm === 'dry' || wrm === 'real' ? wrm : prev.workflowRunMode ?? 'dry'
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
             }
             saveSettings(next)
             return next

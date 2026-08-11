@@ -4,11 +4,11 @@ import {
   PlusOutlined,
   MessageOutlined,
   DeleteOutlined,
-  ApartmentOutlined,
   SettingOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  BookOutlined
+  BookOutlined,
+  ClockCircleOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -20,8 +20,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'workflows' | 'skills' | 'settings'
-  onMainViewChange: (v: 'chat' | 'workflows' | 'skills' | 'settings') => void
+  mainView: 'chat' | 'skills' | 'automation' | 'settings'
+  onMainViewChange: (v: 'chat' | 'skills' | 'automation' | 'settings') => void
   onToggleCollapse: () => void
 }
 
@@ -120,23 +120,23 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
-              icon={<ApartmentOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('workflows')}
-              style={mainView === 'workflows' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.workflows')}
-              aria-label={t(locale, 'nav.workflows')}
-            />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
               icon={<BookOutlined />}
               onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('skills')}
               style={mainView === 'skills' ? { color: 'var(--ft-accent)' } : undefined}
               title={t(locale, 'nav.skills')}
               aria-label={t(locale, 'nav.skills')}
+            />
+          </div>
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<ClockCircleOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('automation')}
+              style={mainView === 'automation' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.automation')}
+              aria-label={t(locale, 'nav.automation')}
             />
           </div>
         </div>
@@ -183,20 +183,20 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Text>{t(locale, 'nav.newTask')}</Text>
           </div>
           <div
-            className={`ft-nav-item${mainView === 'workflows' ? ' active' : ''}`}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('workflows')}
-          >
-            <ApartmentOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.workflows')}</Text>
-          </div>
-          <div
             className={`ft-nav-item${mainView === 'skills' ? ' active' : ''}`}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('skills')}
           >
             <BookOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'automation' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('automation')}
+          >
+            <ClockCircleOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.automation')}</Text>
           </div>
         </div>
         <div className="ft-sidebar-list">

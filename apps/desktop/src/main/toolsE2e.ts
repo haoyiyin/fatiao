@@ -9,9 +9,7 @@ import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import { setDataRoot } from './automation/backend'
-import { setWorkflowDataRoot } from './workflow/store'
 import { setSessionsDataRoot } from './session/store'
-import { setAutomationsDataRoot } from './workflow/automationsStore'
 import { setArtifactDataRoot } from './artifact/store'
 import { registerCoreTools, listTools, invokeTool } from './tools'
 import { setCurrentAgentSessionId } from './agent/runContext'
@@ -140,12 +138,9 @@ async function main(): Promise<number> {
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-tools-e2e-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot
   setDataRoot(dataRoot)
-  setWorkflowDataRoot(dataRoot)
   setSessionsDataRoot(dataRoot)
-  setAutomationsDataRoot(dataRoot)
   setArtifactDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })
-  mkdirSync(join(dataRoot, 'workflows'), { recursive: true })
   mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
 
   registerCoreTools(() => null)
@@ -168,7 +163,6 @@ async function main(): Promise<number> {
     'web.fetch', 'web.search',
     'system.beep', 'process.kill', 'mail.send',
     'clipboard.get', 'clipboard.set',
-    'workflow.get', 'workflow.apply', 'workflow.run',
     'artifact.create', 'artifact.update', 'artifact.get', 'artifact.list',
   ].sort()
 
@@ -510,82 +504,6 @@ async function main(): Promise<number> {
     )
     if (searchObs?.ok === true) break
     if (attempt === 0) await sleep(2000) // backoff before retry
-  }
-
-  // workflow.*
-  const sessionId = `e2e-session-${Date.now()}`
-  await runCase(
-    'workflow.get',
-    { sessionId },
-    (o) => o.ok === true && !!(o.value as { empty?: boolean })?.empty,
-    'empty session workflow',
-  )
-
-  const applyObs = await runCase(
-    'workflow.apply',
-    {
-      sessionId,
-      mode: 'replace',
-      workflow: {
-        title: 'e2e-wf',
-        runMode: 'sandbox',
-        entryNodeId: 's',
-        nodes: [
-          { id: 's', type: 'start', position: { x: 0, y: 0 }, data: { kind: 'start' } },
-          {
-            id: 'w',
-            type: 'wait',
-            position: { x: 0, y: 80 },
-            data: { kind: 'wait', ms: 50 },
-          },
-          {
-            id: 't',
-            type: 'tool',
-            position: { x: 0, y: 160 },
-            data: { kind: 'tool', toolId: 'system.beep', args: { times: 1 }, label: 'beep' },
-          },
-          { id: 'e', type: 'end', position: { x: 0, y: 240 }, data: { kind: 'end' } },
-        ],
-        edges: [
-          { id: 'e1', source: 's', target: 'w' },
-          { id: 'e2', source: 'w', target: 't' },
-          { id: 'e3', source: 't', target: 'e' },
-        ],
-      },
-    },
-    (o) => o.ok === true && !!(o.value as { id?: string })?.id,
-    'apply replace linear wait+beep',
-  )
-
-  const wfId =
-    applyObs.ok && applyObs.value && typeof applyObs.value === 'object'
-      ? String((applyObs.value as { id: string }).id)
-      : ''
-
-  if (wfId) {
-    await runCase(
-      'workflow.get',
-      { workflowId: wfId },
-      (o) => o.ok === true && (o.value as { id?: string })?.id === wfId,
-      'get by workflowId',
-    )
-    await runCase(
-      'workflow.run',
-      { workflowId: wfId, sessionId, mode: 'sandbox' },
-      okTrue,
-      'run sandbox wait+beep',
-    )
-  } else {
-    for (const n of ['workflow.get', 'workflow.run']) {
-      results.push({
-        name: n,
-        pass: false,
-        expect: 'needs apply success',
-        observation: { ok: false, message: 'no workflowId' },
-        ms: 0,
-      })
-      console.log(`FAIL ${n} no workflowId`)
-    }
   }
 
   // ── artifact.* tools ──

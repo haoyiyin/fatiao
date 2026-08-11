@@ -100,7 +100,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   let result: { ok: boolean; message: string }
   try {
     // Mirror agentIpc: the agent bridge binds tools to the current session via
-    // withAgentSessionId — without it artifact.* / workflow.* see no active session.
+    // withAgentSessionId — without it artifact.* see no active session.
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
       if (mode === 'inproc') {

@@ -13,7 +13,6 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   title: t(loadSettings().locale, 'task.defaultTitle'),
   createdAt: Date.now(),
   updatedAt: Date.now(),
-  workflowId: null,
   modelOverride: modelOverride ?? null,
   permissionMode: 'default',
   messages: [],
@@ -201,13 +200,6 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, title: action.title } : s
-        )
-      }
-    case 'session/setWorkflowId':
-      return {
-        ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, workflowId: action.workflowId } : s
         )
       }
     case 'session/setModelOverride':

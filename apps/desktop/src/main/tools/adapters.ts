@@ -6,7 +6,6 @@ import { register } from './registry'
 import * as b from '../automation/backend'
 import { messageBeep } from '../automation/native/win32'
 import { openPath, startApp, openUrl } from './appOpen'
-import { registerWorkflowTools } from './workflowTools'
 import { registerActionTools } from './actionTools'
 import { registerArtifactTools } from '../artifact/tools'
 import { mailSendTool } from './mailSend'
@@ -542,7 +541,6 @@ export function registerCoreTools(
   for (const def of CORE_TOOLS) {
     register(def)
   }
-  registerWorkflowTools(getMainWindow)
   registerArtifactTools()
   registerActionTools()
 }

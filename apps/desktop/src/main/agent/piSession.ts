@@ -263,7 +263,7 @@ export async function runPiGoal(
   beginApprovalRunContext(sessionId, runId, emit, opts.permissionMode)
   beginTodoRunContext(sessionId, runId, emit)
 
-  // Agent-first: pi coding tools + workflow + ask_user_question
+  // Agent-first: pi coding tools + ask_user_question
   session.setActiveToolsByName([
     'read',
     'bash',

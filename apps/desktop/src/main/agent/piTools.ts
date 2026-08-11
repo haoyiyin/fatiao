@@ -85,7 +85,7 @@ function bridgeTool(def: { name: string; description: string }) {
         observation.value !== undefined
           ? JSON.stringify(observation.value)
           : "ok";
-      // details surfaces as tool_end.result for renderer (workflow bind needs .id)
+      // details surfaces as tool_end.result for renderer (actions/artifacts need .id)
       return {
         content: [{ type: "text" as const, text }],
         details: observation.value,
@@ -106,7 +106,7 @@ export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames()
  * Stage-1: free; Stage-2/3: gated by approval queue.
  * process.kill is denied — never bridged.
  *
- * Must be called after {@link registerCoreTools} + {@link registerWorkflowTools}.
+ * Must be called after {@link registerCoreTools} + {@link registerActionTools}.
  */
 export function fatiaoToolsExtension(pi: ExtensionAPI): void {
   for (const def of listToolDefs()) {

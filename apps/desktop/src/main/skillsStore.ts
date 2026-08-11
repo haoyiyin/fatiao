@@ -79,7 +79,7 @@ export function parseFrontmatter(content: string): {
 // ── List ──
 
 /** Built-in system skills — always loaded for the agent but not user-manageable. */
-const SYSTEM_SKILL_SLUGS = new Set(['write-a-skill', 'workflow-composition', 'action-library'])
+const SYSTEM_SKILL_SLUGS = new Set(['write-a-skill', 'action-library'])
 
 export function listSkills(dataRoot: string): SkillRow[] {
   const root = skillsRoot(dataRoot)

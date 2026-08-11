@@ -1,15 +1,9 @@
 import type { SessionsStore, LayoutState } from '../types/session'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
-import type { AutomationsStore } from '../types/automation'
-import { defaultAutomationsStore } from '../types/automation'
-
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
-const AUTOMATIONS_KEY = 'fatiao.automations.v1'
-export const MAX_AUTOMATIONS = 50
-
 const MAX_SESSIONS = 50
 const MAX_MESSAGES = 200
 const MAX_ARTIFACTS = 100
@@ -131,7 +125,6 @@ export function loadSettings(): AppSettings {
       locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale,
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false,
       agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : true,
-      workflowRunMode: parsed.workflowRunMode === 'dry' || parsed.workflowRunMode === 'real' ? parsed.workflowRunMode : 'dry',
       lastChatModel,
       lastPermissionMode,
     }
@@ -145,34 +138,6 @@ export function saveSettings(s: AppSettings): void {
     localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(s))
   } catch (err) {
     console.warn('Failed to save settings to localStorage', err)
-  }
-}
-
-export function loadAutomations(): AutomationsStore {
-  try {
-    const raw = localStorage.getItem(AUTOMATIONS_KEY)
-    if (!raw) return { ...defaultAutomationsStore }
-    const parsed = JSON.parse(raw) as AutomationsStore
-    if (parsed?.version !== 1 || !Array.isArray(parsed?.items)) return { ...defaultAutomationsStore }
-    return {
-      version: 1,
-      items: parsed.items.slice(0, MAX_AUTOMATIONS)
-    }
-  } catch (err) {
-    console.warn('Failed to load automations from localStorage', err)
-    return { ...defaultAutomationsStore }
-  }
-}
-
-export function saveAutomations(store: AutomationsStore): void {
-  try {
-    const capped: AutomationsStore = {
-      ...store,
-      items: store.items.slice(-MAX_AUTOMATIONS)
-    }
-    localStorage.setItem(AUTOMATIONS_KEY, JSON.stringify(capped))
-  } catch (err) {
-    console.warn('Failed to save automations to localStorage', err)
   }
 }
 

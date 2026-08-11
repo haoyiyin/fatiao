@@ -127,7 +127,6 @@ function applyAgentEvent(
   }
 
   if (event.kind === 'tool_end' && event.call) {
-    // Bind session → workflow after agent authors graph (right panel needs workflowId).
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
     // Detect artifact tools BEFORE legacy path — emit new-format index entry, no chat bubble.
@@ -178,38 +177,11 @@ function applyAgentEvent(
         return
       }
     }
-    if (event.ok && (toolName === 'workflow.apply' || toolName === 'workflow.get')) {
-      let doc: { id?: string } | null = null
-      if (event.result && typeof event.result === 'object') {
-        doc = event.result as { id?: string }
-      } else if (typeof event.result === 'string') {
-        try {
-          const parsed = JSON.parse(event.result) as { id?: string }
-          if (parsed && typeof parsed === 'object') doc = parsed
-        } catch {
-          /* not json */
-        }
-      }
-      if (doc && typeof doc.id === 'string' && doc.id.length > 0) {
-        dispatch({ type: 'session/setWorkflowId', sessionId: sid, workflowId: doc.id })
-      }
-    }
 
-    // workflow.run: prefer status/ok/message for readable artifact summary
-    let runSummary: string | null = null
-    if (toolName === 'workflow.run' && event.result && typeof event.result === 'object') {
-      const r = event.result as Record<string, unknown>
-      const status = typeof r.status === 'string' ? r.status : ''
-      const runOk = typeof r.ok === 'boolean' ? r.ok : !!event.ok
-      const msg = typeof r.message === 'string' ? r.message : ''
-      runSummary = status
-        ? (runOk ? `run ${status}` : `run ${status}: ${msg || 'error'}`)
-        : (runOk ? 'run done' : `run error: ${msg || 'unknown'}`)
-    }
 
     // No tool-result chat bubble — right panel only.
     // Prefer message on failure so artifact summary is human-readable.
-    const valStr = runSummary ?? (
+    const valStr = (
       event.ok === false && event.message
         ? event.message
         : event.result != null
@@ -374,22 +346,6 @@ export function useAgentBridge() {
   const [todoTick, setTodoTick] = useState(0)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
-
-  // workflow:changed from main apply/get — bind session without waiting for tool_end parse
-  useEffect(() => {
-    const unsub = window.api.onWorkflowChanged((payload) => {
-      const p = payload as { workflowId?: string; sessionId?: string | null }
-      if (!p.workflowId || !p.sessionId) return
-      dispatch({
-        type: 'session/setWorkflowId',
-        sessionId: p.sessionId,
-        workflowId: p.workflowId,
-      })
-    })
-    return () => {
-      unsub()
-    }
-  }, [dispatch])
 
   // GC todo snapshot map when sessions are deleted
   useEffect(() => {

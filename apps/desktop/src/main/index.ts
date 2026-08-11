@@ -9,26 +9,20 @@ import { registerCoreTools, registerFileSearchTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
-import { setWorkflowDataRoot } from './workflow/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
-import { registerWorkflowIpc } from './workflow/ipc'
 import { registerArtifactIpc } from './artifact/ipc'
-import { setAutomationsDataRoot } from './workflow/automationsStore'
 import { setSessionsDataRoot } from './session/store'
-import { registerAutomationsIpc } from './automationsIpc'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerMemoryIpc } from './memoryIpc'
-import { startScheduler, stopScheduler } from './workflow/scheduler'
-import { setHooksDataRoot } from './hooks/hooksStore'
 import { setActionsDataRoot } from './actions/actionsStore'
-import { startHooksEngine, stopHooksEngine } from './hooks/hooksEngine'
-import { registerHooksIpc } from './hooks/hooksIpc'
-import { setImapDataRoot } from './hooks/imapConfig'
-import { setImapPollerDataRoot } from './hooks/imapPoller'
+import { registerActionsIpc } from './actionsIpc'
+import { setAutomationsDataRoot } from './automations/automationsStore'
+import { registerAutomationsIpc } from './automationsIpc'
+import { startScheduler, stopScheduler } from './automations/scheduler'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // ── Global error capture ──────────────────────────────────────────────────────
@@ -160,15 +154,11 @@ if (gotLock) {
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
-    setWorkflowDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
-    setAutomationsDataRoot(dataRoot)
     setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
-    setHooksDataRoot(dataRoot)
-    setImapDataRoot(dataRoot)
-    setImapPollerDataRoot(dataRoot)
     setActionsDataRoot(dataRoot)
+    setAutomationsDataRoot(dataRoot)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
@@ -177,17 +167,13 @@ if (gotLock) {
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
-    registerWorkflowIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
-    registerAutomationsIpc()
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     registerMemoryIpc(dataRoot)
-    registerHooksIpc()
+    registerActionsIpc()
+    registerAutomationsIpc()
     startScheduler()
-    startHooksEngine((event) => {
-      console.log('[hooks] emit:', event.hookId, event.workflowId, event.source.kind)
-    })
 
     createWindow()
 
@@ -200,7 +186,6 @@ if (gotLock) {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     stopScheduler()
-    stopHooksEngine()
     app.quit()
   }
 })

@@ -18,7 +18,6 @@ function failure(message: string): Err {
 interface SettingsValue {
   agentSandbox: boolean
   agentMemory: boolean
-  workflowRunMode: 'dry' | 'real'
   sandboxNetwork: 'locked' | 'open'
   sandboxHardening: boolean
   platform: NodeJS.Platform
@@ -30,7 +29,6 @@ function buildSettingsValue(): SettingsValue {
   return {
     agentSandbox: s.agentSandbox,
     agentMemory: s.agentMemory,
-    workflowRunMode: s.workflowRunMode,
     sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,

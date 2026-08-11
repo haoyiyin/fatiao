@@ -1,4 +1,4 @@
-/** Current agent run session — tools (e.g. workflow.*) may bind without model passing sessionId. */
+/** Current agent run session — tools may bind without model passing sessionId. */
 let currentSessionId: string | null = null
 let currentRunId: string | null = null
 

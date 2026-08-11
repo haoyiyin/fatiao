@@ -2,8 +2,8 @@ import { useRef, useState, useCallback, useEffect } from 'react'
 import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
-import WorkflowsPanel from '../workflows/WorkflowsPanel'
 import SkillsPanel from '../skills/SkillsPanel'
+import AutomationPanel from '../automation/AutomationPanel'
 import SettingsPanel from './SettingsPanel'
 import { OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
@@ -15,7 +15,7 @@ import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
-type MainView = 'chat' | 'workflows' | 'skills' | 'settings'
+type MainView = 'chat' | 'skills' | 'automation' | 'settings'
 
 const { Sider } = Layout
 
@@ -124,22 +124,6 @@ export default function AppShell(): JSX.Element {
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
 
-  /** Library 关联任务 → shell leaves workflows view and shows chat. */
-  const handleNavigateToChat = useCallback(() => {
-    setMainView('chat')
-    setRightExpanded(false)
-  }, [])
-
-  // Global hop from library 关联任务 (works even if prop chain missed)
-  useEffect(() => {
-    const onNav = () => {
-      setMainView('chat')
-      setRightExpanded(false)
-    }
-    window.addEventListener('fatiao:navigate-chat', onNav)
-    return () => window.removeEventListener('fatiao:navigate-chat', onNav)
-  }, [])
-
   // Composer "add custom model" → Settings Model tab (tab state owned here, not pending consume)
   useEffect(() => {
     const onOpenModel = () => {
@@ -180,10 +164,10 @@ export default function AppShell(): JSX.Element {
         />
       </Sider>
       <Layout className="ft-main">
-        {mainView === 'workflows' ? (
-          <WorkflowsPanel onNavigateToChat={handleNavigateToChat} />
-        ) : mainView === 'skills' ? (
+        {mainView === 'skills' ? (
           <SkillsPanel />
+        ) : mainView === 'automation' ? (
+          <AutomationPanel />
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : outputVisible ? (

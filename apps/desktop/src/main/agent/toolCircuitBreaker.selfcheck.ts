@@ -24,7 +24,7 @@ _resetAll();
 
 const sid = 'session-1';
 const rid = 'run-1';
-const tool = 'workflow.apply';
+const tool = 'action.apply';
 
 // ── 1. fingerprint: identical messages produce same fingerprint
 const fp1 = fingerprint('tool failed: E12345-abcde');
@@ -44,11 +44,11 @@ assert(fpA !== fpB, 'different errors → different fingerprints');
 // ── 4. Three identical failures OPEN circuit, 4th call BLOCKED
 _resetAll();
 assert(checkCircuit(sid, rid, tool).allowed, '1st check: allowed');
-recordResult(sid, rid, tool, false, 'workflow.apply: node not found');
+recordResult(sid, rid, tool, false, 'action.apply: node not found');
 assert(checkCircuit(sid, rid, tool).allowed, '1st fail: still allowed');
 
-recordResult(sid, rid, tool, false, 'workflow.apply: node not found');
-recordResult(sid, rid, tool, false, 'workflow.apply: node not found');
+recordResult(sid, rid, tool, false, 'action.apply: node not found');
+recordResult(sid, rid, tool, false, 'action.apply: node not found');
 const check4 = checkCircuit(sid, rid, tool);
 assert(!check4.allowed, '3rd fail: circuit OPEN');
 assert(check4.message!.startsWith('CIRCUIT_OPEN:'), 'circuit message has CIRCUIT_OPEN prefix');

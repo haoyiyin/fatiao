@@ -1,7 +1,8 @@
 export interface Automation {
   id: string
   name: string
-  workflowId: string
+  goal: string
+  skillSlug?: string | null
   enabled: boolean
   schedule: AutomationSchedule
   maxRuns?: number | null
@@ -11,19 +12,11 @@ export interface Automation {
   notes?: string
   createdAt: number
   updatedAt: number
-  workflowSnapshotPath?: string | null
-  sourceSessionId?: string | null
+  sessionId?: string | null
 }
 
 export type AutomationSchedule =
   | { kind: 'interval'; intervalMs: number }
-  | { kind: 'daily'; dailyAt: string; timeZone?: string } // HH:mm, optional IANA
-  | { kind: 'once'; at: string; timeZone?: string } // ISO-8601 instant or YYYY-MM-DDTHH:mm wall clock
-  | { kind: 'weekly'; days: number[]; at: string; timeZone?: string } // days: 0=Sun..6=Sat, HH:mm
-
-export interface AutomationsStore {
-  version: 1
-  items: Automation[]
-}
-
-export const defaultAutomationsStore: AutomationsStore = { version: 1, items: [] }
+  | { kind: 'daily'; dailyAt: string; timeZone?: string }
+  | { kind: 'once'; at: string; timeZone?: string }
+  | { kind: 'weekly'; days: number[]; at: string; timeZone?: string }

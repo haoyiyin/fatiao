@@ -5,8 +5,9 @@ import {
   upsertAutomation,
   removeAutomation,
   setAutomationEnabled,
-  snapshotWorkflowForAutomation,
-} from './workflow/automationsStore'
+  getAutomation,
+} from './automations/automationsStore'
+import { isSafeSlug } from './skillsStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -25,8 +26,6 @@ function formatZodError(err: z.ZodError): string {
     .map((e) => `${e.path.join('.')}: ${e.message}`)
     .join('; ')
 }
-
-// ── Schemas ──
 
 const MIN_INTERVAL_MS = 30_000
 
@@ -53,15 +52,37 @@ const ScheduleSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+/** Present in payload only when client sent the key. null = clear; omit = leave unchanged. */
+const SkillSlugSchema = z
+  .union([z.string().max(128), z.null()])
+  .optional()
+  .superRefine((v, ctx) => {
+    if (v === undefined || v === null) return
+    const t = v.trim()
+    if (!t) return // treat blank as clear at apply layer
+    if (!isSafeSlug(t)) {
+      ctx.addIssue({ code: 'custom', message: 'skillSlug must be a safe slug (a-z0-9-)' })
+    }
+  })
+
 const UpsertSchema = z.object({
   id: z.string().optional(),
   name: z.string().optional(),
-  workflowId: z.string().optional(),
+  goal: z.string().max(8000).optional(),
+  skillSlug: SkillSlugSchema,
   enabled: z.boolean().optional(),
   schedule: ScheduleSchema.optional(),
   maxRuns: z.number().int().positive().nullable().optional(),
   notes: z.string().optional(),
 })
+
+function hasTarget(goal?: string | null, skillSlug?: string | null): boolean {
+  if (typeof goal === 'string' && goal.trim().length > 0) return true
+  if (typeof skillSlug === 'string' && skillSlug.trim().length > 0 && isSafeSlug(skillSlug.trim())) {
+    return true
+  }
+  return false
+}
 
 const RemoveSchema = z.object({ id: z.string() })
 
@@ -69,8 +90,6 @@ const SetEnabledSchema = z.object({
   id: z.string(),
   enabled: z.boolean(),
 })
-
-// ── Registration ──
 
 export function registerAutomationsIpc(): void {
   ipcMain.handle('automations:list', async (): Promise<Result<unknown>> => {
@@ -85,11 +104,51 @@ export function registerAutomationsIpc(): void {
     try {
       const parsed = UpsertSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      const result = upsertAutomation(parsed.data as any)
-      // Snapshot if workflowId present and enabled (or becoming enabled)
-      if (result.workflowId && result.enabled) {
-        snapshotWorkflowForAutomation(result.id, result.workflowId)
+      const data = parsed.data
+      // Zod optional may still materialize keys; gate on raw payload for true omit
+      const raw =
+        params && typeof params === 'object' && !Array.isArray(params)
+          ? (params as Record<string, unknown>)
+          : {}
+      const skillInPayload = Object.prototype.hasOwnProperty.call(raw, 'skillSlug')
+
+      let skillForPatch: string | null | undefined = undefined
+      if (skillInPayload) {
+        if (data.skillSlug == null) {
+          skillForPatch = null
+        } else {
+          const t = String(data.skillSlug).trim()
+          skillForPatch = t.length > 0 ? t : null
+        }
       }
+
+      if (!data.id) {
+        // create: require name + target
+        if (!data.name?.trim() || !hasTarget(data.goal, skillForPatch ?? null)) {
+          return failure('name and goal or skillSlug required')
+        }
+      } else {
+        // update: resolved target must remain non-empty
+        const existing = getAutomation(data.id)
+        if (!existing) return failure('Automation not found')
+        const nextGoal = data.goal !== undefined ? data.goal : existing.goal
+        const nextSkill =
+          skillForPatch !== undefined ? skillForPatch : existing.skillSlug
+        if (!hasTarget(nextGoal, nextSkill)) {
+          return failure('goal or skillSlug required')
+        }
+      }
+
+      // Only pass fields present in payload — omit skillSlug to leave unchanged
+      const patch: Parameters<typeof upsertAutomation>[0] = { id: data.id }
+      if (data.name !== undefined) patch.name = data.name
+      if (data.goal !== undefined) patch.goal = data.goal.trim()
+      if (skillForPatch !== undefined) patch.skillSlug = skillForPatch
+      if (data.enabled !== undefined) patch.enabled = data.enabled
+      if (data.schedule !== undefined) patch.schedule = data.schedule
+      if (data.maxRuns !== undefined) patch.maxRuns = data.maxRuns
+      if (data.notes !== undefined) patch.notes = data.notes
+      const result = upsertAutomation(patch)
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -111,12 +170,15 @@ export function registerAutomationsIpc(): void {
     try {
       const parsed = SetEnabledSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
+      if (parsed.data.enabled) {
+        const existing = getAutomation(parsed.data.id)
+        if (!existing) return failure('Automation not found')
+        if (!hasTarget(existing.goal, existing.skillSlug)) {
+          return failure('goal or skillSlug required to enable')
+        }
+      }
       const result = setAutomationEnabled(parsed.data.id, parsed.data.enabled)
       if (!result) return failure('Automation not found')
-      // Refresh snapshot when enabling
-      if (result.enabled && result.workflowId) {
-        snapshotWorkflowForAutomation(result.id, result.workflowId)
-      }
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

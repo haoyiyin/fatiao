@@ -41,10 +41,7 @@ export default defineConfig({
         input: {
           index: resolve('src/main/index.ts'),
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
-          workflowWorker: resolve('src/main/workflow/workflowWorker.ts'),
-          codeNodeWorker: resolve('src/main/workflow/codeNode/codeNodeWorker.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
-          fullE2e: resolve('src/main/fullE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),

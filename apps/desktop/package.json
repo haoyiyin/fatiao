@@ -25,7 +25,6 @@
     "@ff-labs/fff-node": "^0.10.3",
     "@juicesharp/rpiv-ask-user-question": "^2.2.0",
     "@mozilla/readability": "^0.6.0",
-    "@xyflow/react": "^12.11.2",
     "antd": "^5.29.0",
     "better-sqlite3": "12.11.1",
     "docx": "^9.7.1",

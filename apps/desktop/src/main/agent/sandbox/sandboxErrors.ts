@@ -3,11 +3,11 @@
  * Raw technical detail stays in logs/diag — users see actionable Chinese.
  */
 
-/** Matches both agentWorker and workflowWorker exit lines. */
+/** Matches agentWorker exit lines. */
 const EXIT_CODE_RE = /Worker exited with code (-?\d+)/
 
 export function mapSandboxError(raw: string): string {
-  // 1. Worker binary missing (agentWorker / workflowWorker / generic)
+  // 1. Worker binary missing (agentWorker / generic)
   if (raw.includes('Worker not found')) {
     return '沙箱子进程文件缺失，请重装应用或重新构建。'
   }
@@ -37,7 +37,7 @@ export function mapSandboxError(raw: string): string {
   if (m) {
     return `沙箱规划进程异常退出（代码 ${m[1]}）。`
   }
-  // Catch both "exited without done" (agentWorker) and "without terminal event" (workflowWorker)
+  // Catch "exited without done" (agentWorker)
   if (raw.includes('Worker exited without done') || raw.includes('without terminal event')) {
     return '沙箱规划进程异常退出。'
   }

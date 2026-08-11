@@ -42,9 +42,6 @@ export const AGENT_BRIDGE_DENY = DENIED_TOOL_NAMES
 /** Stage-1: free tools (read-only / safe desktop open). */
 export const STAGE1_FREE_TOOLS = [
   'action.get',
-  'workflow.get',
-  'workflow.apply',
-  'workflow.run',
   'app.openPath',
   'app.start',
   'app.openUrl',

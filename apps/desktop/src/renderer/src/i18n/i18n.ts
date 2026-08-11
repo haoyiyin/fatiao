@@ -3,12 +3,11 @@ export type AppLocale = 'zh' | 'en'
 export type MessageKey =
   | 'nav.newTask'
   | 'nav.emptyTasks'
-  | 'nav.automation'
   | 'nav.skills'
+  | 'nav.automation'
   | 'nav.settings'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
-  | 'nav.workflows'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -35,31 +34,12 @@ export type MessageKey =
   | 'output.collapse'
   | 'output.restore'
   | 'output.showResults'
-  | 'output.workflowEmpty'
-  | 'output.workflowLog'
-  | 'output.panelTitle'
-  | 'output.workflowRun'
-  | 'output.workflowStop'
-  | 'output.runModeSandbox'
-  | 'output.runModeSystem'
-  | 'output.runModeSandboxTip'
-  | 'output.runModeSystemTip'
   | 'output.pdfPrevPage'
   | 'output.pdfNextPage'
   | 'output.pdfZoomOut'
   | 'output.pdfZoomIn'
   | 'output.pdfPageOf'
 
-  | 'output.logEmpty'
-  | 'output.logNodeStart'
-  | 'output.logNodeOk'
-  | 'output.logNodeFail'
-  | 'output.logNodeDry'
-  | 'output.logWorkflowDone'
-  | 'output.logWorkflowError'
-  | 'output.logWorkflowCancelled'
-  | 'output.logNoResult'
-  | 'output.tabWorkflow'
   | 'output.tabArtifactClose'
   | 'output.artifactEmpty'
   | 'output.artifactLoading'
@@ -86,54 +66,6 @@ export type MessageKey =
   | 'settings.language'
   | 'settings.langZh'
   | 'settings.langEn'
-  | 'automation.title'
-  | 'automation.new'
-  | 'automation.comingSoon'
-  | 'automation.empty'
-  | 'automation.name'
-  | 'automation.goal'
-  | 'automation.schedule'
-  | 'automation.enabled'
-  | 'automation.lastRun'
-  | 'automation.never'
-  | 'automation.maxReached'
-  | 'automation.confirmReal'
-  | 'automation.confirmUnknown'
-  | 'automation.confirmEnable'
-  | 'automation.edit'
-  | 'automation.workflow'
-  | 'automation.workflowPlaceholder'
-  | 'automation.scheduleInterval'
-  | 'automation.scheduleIntervalSec'
-  | 'automation.scheduleDaily'
-  | 'automation.scheduleDailyShort'
-  | 'automation.scheduleKindInterval'
-  | 'automation.scheduleKindDaily'
-  | 'automation.scheduleKindOnce'
-  | 'automation.scheduleKindWeekly'
-  | 'automation.scheduleOnce'
-  | 'automation.scheduleWeekly'
-  | 'automation.onceAt'
-  | 'automation.weekDays'
-  | 'automation.timeZone'
-  | 'automation.timeZoneSystem'
-  | 'automation.day0'
-  | 'automation.day1'
-  | 'automation.day2'
-  | 'automation.day3'
-  | 'automation.day4'
-  | 'automation.day5'
-  | 'automation.day6'
-  | 'automation.every'
-  | 'automation.minutes'
-  | 'automation.maxRuns'
-  | 'automation.unlimited'
-  | 'automation.notes'
-  | 'automation.notesPlaceholder'
-  | 'automation.deleteSuccess'
-  | 'automation.statusOk'
-  | 'automation.statusFail'
-  | 'automation.statusCancelled'
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
@@ -173,6 +105,51 @@ export type MessageKey =
   | 'common.cancel'
   | 'common.save'
   | 'common.delete'
+  | 'automation.title'
+  | 'automation.new'
+  | 'automation.empty'
+  | 'automation.name'
+  | 'automation.goal'
+  | 'automation.goalPlaceholder'
+  | 'automation.skill'
+  | 'automation.skillPlaceholder'
+  | 'automation.schedule'
+  | 'automation.confirmEnable'
+  | 'automation.edit'
+  | 'automation.scheduleInterval'
+  | 'automation.scheduleIntervalSec'
+  | 'automation.scheduleDaily'
+  | 'automation.scheduleDailyShort'
+  | 'automation.scheduleKindInterval'
+  | 'automation.scheduleKindDaily'
+  | 'automation.scheduleKindOnce'
+  | 'automation.scheduleKindWeekly'
+  | 'automation.scheduleOnce'
+  | 'automation.scheduleWeekly'
+  | 'automation.onceAt'
+  | 'automation.weekDays'
+  | 'automation.timeZone'
+  | 'automation.timeZoneSystem'
+  | 'automation.day0'
+  | 'automation.day1'
+  | 'automation.day2'
+  | 'automation.day3'
+  | 'automation.day4'
+  | 'automation.day5'
+  | 'automation.day6'
+  | 'automation.every'
+  | 'automation.minutes'
+  | 'automation.maxRuns'
+  | 'automation.unlimited'
+  | 'automation.notes'
+  | 'automation.notesPlaceholder'
+  | 'automation.deleteSuccess'
+  | 'automation.statusOk'
+  | 'automation.statusFail'
+  | 'automation.statusCancelled'
+  | 'automation.never'
+  | 'automation.saveFail'
+  | 'automation.enableFail'
   | 'skills.title'
   | 'skills.empty'
   | 'skills.uninstall'
@@ -282,19 +259,6 @@ export type MessageKey =
   | 'node.kind.skill'
   | 'node.kind.code'
   | 'node.kind.action'
-  | 'output.drawer.title'
-  | 'output.drawer.id'
-  | 'output.drawer.type'
-  | 'output.drawer.kind'
-  | 'output.drawer.toolId'
-  | 'output.drawer.args'
-  | 'output.drawer.lastStatus'
-  | 'output.drawer.lastMessage'
-  | 'output.drawer.lastResult'
-  | 'output.drawer.dry'
-  | 'output.drawer.noRun'
-  | 'output.drawer.comment'
-  | 'output.drawer.waitMs'
   | 'askUser.title'
   | 'askUser.ok'
   | 'askUser.cancel'
@@ -312,29 +276,6 @@ export type MessageKey =
   | 'todo.collapse'
   | 'todo.expand'
   | 'todo.more'
-  | 'workflows.tabWorkflows'
-  | 'workflows.tabAutomation'
-  | 'workflows.empty'
-  | 'workflows.deleteConfirm'
-  | 'workflows.deleteSuccess'
-  | 'workflows.boundSession'
-  | 'workflows.boundSessionMissing'
-  | 'workflows.updatedAt'
-  | 'workflows.id'
-  | 'workflows.nodes'
-  | 'workflows.delete'
-  | 'workflows.previewEmpty'
-  | 'workflows.export'
-  | 'workflows.import'
-  | 'workflows.exportSuccess'
-  | 'workflows.exportFailed'
-  | 'workflows.importSuccess'
-  | 'workflows.importFailed'
-  | 'workflow.codeNodeConfirm.title'
-  | 'workflow.codeNodeConfirm.ok'
-  | 'workflow.codeNodeConfirm.cancel'
-  | 'workflow.codeNodeConfirm.desc'
-  | 'workflow.codeNodeNotApproved'
   | 'hooks.trigger.fileWatch'
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
@@ -350,12 +291,11 @@ export const DEFAULT_LOCALE: AppLocale = 'zh'
 const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
   'nav.emptyTasks': '暂无任务',
-  'nav.automation': '自动化',
   'nav.skills': '技能',
+  'nav.automation': '自动化',
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
-  'nav.workflows': '工作流',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '描述你想完成的任务…',
   'composer.needTask': '请先新建或选择任务',
@@ -373,7 +313,7 @@ const zh: Record<MessageKey, string> = {
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
   'hero.chips.1': '帮我打开应用并自动完成操作',
-  'hero.chips.2': '把刚才的步骤保存为工作流',
+  'hero.chips.2': '用技能帮我批量处理文件',
   'hero.chips.3': '帮我写一份汇报文档',
   'hero.chips.4': '解释这段代码是什么意思',
   'hero.emptyTask.sub': '描述目标，发条会调用工具完成',
@@ -381,32 +321,13 @@ const zh: Record<MessageKey, string> = {
   'output.expand': '展开',
   'output.collapse': '收起',
   'output.restore': '还原',
-  'output.showResults': '工作流',
-  'output.workflowEmpty': '暂无工作流 — 在对话中让 fatiao 生成',
-  'output.workflowLog': '工作流日志',
-  'output.panelTitle': '工作流区域',
-  'output.workflowRun': '运行',
-  'output.workflowStop': '停止',
-  'output.runModeSandbox': '沙箱',
-  'output.runModeSystem': '系统',
-  'output.runModeSandboxTip': '隔离沙箱环境中跑工作流。',
-  'output.runModeSystemTip': '真实系统环境中跑工作流。',
+  'output.showResults': '工作区',
   'output.pdfPrevPage': '上一页',
   'output.pdfNextPage': '下一页',
   'output.pdfZoomOut': '缩小',
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
 
-  'output.logEmpty': '等待运行…',
-  'output.logNodeStart': '开始',
-  'output.logNodeOk': '成功',
-  'output.logNodeFail': '失败',
-  'output.logNodeDry': '试运行',
-  'output.logWorkflowDone': '完成',
-  'output.logWorkflowError': '错误',
-  'output.logWorkflowCancelled': '已取消',
-  'output.logNoResult': '无详情',
-  'output.tabWorkflow': '工作流',
   'output.tabArtifactClose': '关闭工件',
   'output.artifactEmpty': '工件内容为空',
   'output.artifactLoading': '加载中…',
@@ -433,54 +354,6 @@ const zh: Record<MessageKey, string> = {
   'settings.language': '语言',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
-  'automation.title': '自动化',
-  'automation.new': '新建自动化',
-  'automation.comingSoon': '定时执行即将支持',
-  'automation.empty': '暂无自动化，创建后可固定任务',
-  'automation.name': '名称',
-  'automation.goal': '任务目标',
-  'automation.schedule': '计划',
-  'automation.enabled': '启用',
-  'automation.lastRun': '上次运行',
-  'automation.never': '从未',
-  'automation.maxReached': '已达上限（50个），请先删除旧的自动化',
-  'automation.confirmReal': '该工作流为「真实系统」模式，启用后将按设定执行真实桌面操作。确定？',
-  'automation.confirmUnknown': '无法确认该工作流运行模式，启用可能执行真实操作。确定？',
-  'automation.confirmEnable': '自动化运行可能调用真实桌面工具，确定启用？',
-  'automation.edit': '编辑自动化',
-  'automation.workflow': '工作流',
-  'automation.workflowPlaceholder': '选择工作流…',
-  'automation.scheduleInterval': '每 {n} 分钟',
-  'automation.scheduleIntervalSec': '每 {n} 秒',
-  'automation.scheduleDaily': '每天 {time}',
-  'automation.scheduleDailyShort': '时间',
-  'automation.scheduleKindInterval': '间隔',
-  'automation.scheduleKindDaily': '每日',
-  'automation.scheduleKindOnce': '一次',
-  'automation.scheduleKindWeekly': '每周',
-  'automation.scheduleOnce': '{time} 执行一次',
-  'automation.scheduleWeekly': '每周 {days} {time}',
-  'automation.onceAt': '执行时间',
-  'automation.weekDays': '星期',
-  'automation.timeZone': '时区',
-  'automation.timeZoneSystem': '系统默认',
-  'automation.day0': '日',
-  'automation.day1': '一',
-  'automation.day2': '二',
-  'automation.day3': '三',
-  'automation.day4': '四',
-  'automation.day5': '五',
-  'automation.day6': '六',
-  'automation.every': '每',
-  'automation.minutes': '分钟',
-  'automation.maxRuns': '最大运行次数（选填）',
-  'automation.unlimited': '不限制',
-  'automation.notes': '备注（选填）',
-  'automation.notesPlaceholder': '备忘',
-  'automation.deleteSuccess': '已删除',
-  'automation.statusOk': '成功',
-  'automation.statusFail': '失败',
-  'automation.statusCancelled': '已取消',
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
@@ -521,6 +394,51 @@ const zh: Record<MessageKey, string> = {
   'common.cancel': '取消',
   'common.save': '保存',
   'common.delete': '删除',
+  'automation.title': '自动化',
+  'automation.new': '新建自动化',
+  'automation.empty': '暂无自动化。创建后可定时跑任务。',
+  'automation.name': '名称',
+  'automation.goal': '任务目标',
+  'automation.goalPlaceholder': '用自然语言描述要执行的任务…',
+  'automation.skill': '技能（可选）',
+  'automation.skillPlaceholder': '选择技能…',
+  'automation.schedule': '计划',
+  'automation.confirmEnable': '自动化可能调用真实桌面工具，确认启用？',
+  'automation.edit': '编辑自动化',
+  'automation.scheduleInterval': '每 {n} 分钟',
+  'automation.scheduleIntervalSec': '每 {n} 秒',
+  'automation.scheduleDaily': '每天 {time}',
+  'automation.scheduleDailyShort': '时间',
+  'automation.scheduleKindInterval': '间隔',
+  'automation.scheduleKindDaily': '每天',
+  'automation.scheduleKindOnce': '一次',
+  'automation.scheduleKindWeekly': '每周',
+  'automation.scheduleOnce': '{time} 执行一次',
+  'automation.scheduleWeekly': '每周 {days} {time}',
+  'automation.onceAt': '执行时间',
+  'automation.weekDays': '星期',
+  'automation.timeZone': '时区',
+  'automation.timeZoneSystem': '系统默认',
+  'automation.day0': '日',
+  'automation.day1': '一',
+  'automation.day2': '二',
+  'automation.day3': '三',
+  'automation.day4': '四',
+  'automation.day5': '五',
+  'automation.day6': '六',
+  'automation.every': '每',
+  'automation.minutes': '分钟',
+  'automation.maxRuns': '最大运行次数（可选）',
+  'automation.unlimited': '不限制',
+  'automation.notes': '备注（可选）',
+  'automation.notesPlaceholder': '备注',
+  'automation.deleteSuccess': '已删除',
+  'automation.statusOk': '成功',
+  'automation.statusFail': '失败',
+  'automation.statusCancelled': '已取消',
+  'automation.never': '从未',
+  'automation.saveFail': '保存失败',
+  'automation.enableFail': '启用失败（需目标或技能）',
   'skills.title': '技能',
   'skills.empty': '暂无已安装技能',
   'skills.uninstall': '卸载',
@@ -630,19 +548,6 @@ const zh: Record<MessageKey, string> = {
   'node.kind.skill': '技能',
   'node.kind.code': '代码',
   'node.kind.action': '动作',
-  'output.drawer.title': '节点详情',
-  'output.drawer.id': 'ID',
-  'output.drawer.type': '类型',
-  'output.drawer.kind': '种类',
-  'output.drawer.toolId': '工具 ID',
-  'output.drawer.args': '参数',
-  'output.drawer.lastStatus': '最后状态',
-  'output.drawer.lastMessage': '消息',
-  'output.drawer.lastResult': '结果',
-  'output.drawer.dry': '试运行',
-  'output.drawer.noRun': '尚未运行',
-  'output.drawer.comment': '注释',
-  'output.drawer.waitMs': '等待时长',
   'askUser.title': '需要你的选择',
   'askUser.ok': '确定',
   'askUser.cancel': '取消',
@@ -660,29 +565,6 @@ const zh: Record<MessageKey, string> = {
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
   'todo.more': '另有 {n} 项',
-  'workflows.tabWorkflows': '工作流',
-  'workflows.tabAutomation': '自动化',
-  'workflows.empty': '暂无工作流，在任务中生成后自动出现在此',
-  'workflows.deleteConfirm': '删除后不可恢复，并将移除 {n} 个关联自动化。确定？',
-  'workflows.deleteSuccess': '已删除工作流',
-  'workflows.boundSession': '关联任务',
-  'workflows.boundSessionMissing': '关联任务已不存在',
-  'workflows.updatedAt': '更新于 {time}',
-  'workflows.id': 'ID',
-  'workflows.nodes': '{n} 个节点',
-  'workflows.delete': '删除',
-  'workflows.previewEmpty': '选择左侧工作流以在工作区查看节点',
-  'workflows.export': '导出工作流',
-  'workflows.import': '导入模板',
-  'workflows.exportSuccess': '已导出：{path}',
-  'workflows.exportFailed': '导出失败：{msg}',
-  'workflows.importSuccess': '已导入：{title}',
-  'workflows.importFailed': '导入失败：{msg}',
-  'workflow.codeNodeConfirm.title': '代码节点确认',
-  'workflow.codeNodeConfirm.ok': '确认运行',
-  'workflow.codeNodeConfirm.cancel': '取消',
-  'workflow.codeNodeConfirm.desc': '该工作流包含代码节点（脚本）。确认运行前请知悉代码将在受限沙箱中执行。',
-  'workflow.codeNodeNotApproved': '工作流包含代码节点，需先在「工作流」界面确认后运行。',
   'hooks.trigger.fileWatch': '文件监听',
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
@@ -697,12 +579,11 @@ const zh: Record<MessageKey, string> = {
 const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
   'nav.emptyTasks': 'No tasks',
-  'nav.automation': 'Automation',
   'nav.skills': 'Skills',
+  'nav.automation': 'Automation',
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
-  'nav.workflows': 'Workflows',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe your task…',
   'composer.needTask': 'Create or select a task first',
@@ -720,7 +601,7 @@ const en: Record<MessageKey, string> = {
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
   'hero.chips.1': 'Open an app and automate tasks for me',
-  'hero.chips.2': 'Save these steps as a reusable workflow',
+  'hero.chips.2': 'Use a skill to batch process files',
   'hero.chips.3': 'Draft a report document for me',
   'hero.chips.4': 'Explain what this code does',
   'hero.emptyTask.sub': 'Describe your goal, Fatiao will use tools to complete it',
@@ -728,32 +609,13 @@ const en: Record<MessageKey, string> = {
   'output.expand': 'Expand',
   'output.collapse': 'Collapse',
   'output.restore': 'Restore',
-  'output.showResults': 'Workflow',
-  'output.workflowEmpty': 'No workflow — ask fatiao in chat to create one',
-  'output.workflowLog': 'Workflow log',
-  'output.panelTitle': 'Workflow',
-  'output.workflowRun': 'Run',
-  'output.workflowStop': 'Stop',
-  'output.runModeSandbox': 'Sandbox',
-  'output.runModeSystem': 'System',
-  'output.runModeSandboxTip': 'Run the workflow in an isolated sandbox environment.',
-  'output.runModeSystemTip': 'Run the workflow in the real system environment.',
+  'output.showResults': 'Workspace',
   'output.pdfPrevPage': 'Prev page',
   'output.pdfNextPage': 'Next page',
   'output.pdfZoomOut': 'Zoom out',
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
 
-  'output.logEmpty': 'Waiting for run…',
-  'output.logNodeStart': 'START',
-  'output.logNodeOk': 'OK',
-  'output.logNodeFail': 'FAIL',
-  'output.logNodeDry': 'DRY',
-  'output.logWorkflowDone': 'DONE',
-  'output.logWorkflowError': 'ERROR',
-  'output.logWorkflowCancelled': 'CANCELLED',
-  'output.logNoResult': 'No details',
-  'output.tabWorkflow': 'Workflow',
   'output.tabArtifactClose': 'Close artifact',
   'output.artifactEmpty': 'Artifact is empty',
   'output.artifactLoading': 'Loading…',
@@ -780,54 +642,6 @@ const en: Record<MessageKey, string> = {
   'settings.language': 'Language',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
-  'automation.title': 'Automation',
-  'automation.new': 'New Automation',
-  'automation.comingSoon': 'Scheduled execution coming soon',
-  'automation.empty': 'No automation yet. Create one to pin tasks.',
-  'automation.name': 'Name',
-  'automation.goal': 'Goal',
-  'automation.schedule': 'Schedule',
-  'automation.enabled': 'Enabled',
-  'automation.lastRun': 'Last Run',
-  'automation.never': 'Never',
-  'automation.maxReached': 'Maximum reached (50). Please delete old automations first.',
-  'automation.confirmReal': 'This workflow runs in "Real system" mode. Enabling will execute real desktop operations as configured. Proceed?',
-  'automation.confirmUnknown': 'Cannot determine this workflow\'s run mode. Enabling may execute real desktop operations. Proceed?',
-  'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
-  'automation.edit': 'Edit Automation',
-  'automation.workflow': 'Workflow',
-  'automation.workflowPlaceholder': 'Select workflow…',
-  'automation.scheduleInterval': 'Every {n} min',
-  'automation.scheduleIntervalSec': 'Every {n} s',
-  'automation.scheduleDaily': 'Daily at {time}',
-  'automation.scheduleDailyShort': 'Time',
-  'automation.scheduleKindInterval': 'Interval',
-  'automation.scheduleKindDaily': 'Daily',
-  'automation.scheduleKindOnce': 'Once',
-  'automation.scheduleKindWeekly': 'Weekly',
-  'automation.scheduleOnce': 'Once at {time}',
-  'automation.scheduleWeekly': '{days} {time}',
-  'automation.onceAt': 'Run at',
-  'automation.weekDays': 'Weekdays',
-  'automation.timeZone': 'Time zone',
-  'automation.timeZoneSystem': 'System default',
-  'automation.day0': 'Sun',
-  'automation.day1': 'Mon',
-  'automation.day2': 'Tue',
-  'automation.day3': 'Wed',
-  'automation.day4': 'Thu',
-  'automation.day5': 'Fri',
-  'automation.day6': 'Sat',
-  'automation.every': 'Every',
-  'automation.minutes': 'min',
-  'automation.maxRuns': 'Max runs (optional)',
-  'automation.unlimited': 'Unlimited',
-  'automation.notes': 'Notes (optional)',
-  'automation.notesPlaceholder': 'Note',
-  'automation.deleteSuccess': 'Deleted',
-  'automation.statusOk': 'OK',
-  'automation.statusFail': 'Failed',
-  'automation.statusCancelled': 'Cancelled',
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
@@ -868,6 +682,51 @@ const en: Record<MessageKey, string> = {
   'common.cancel': 'Cancel',
   'common.save': 'Save',
   'common.delete': 'Delete',
+  'automation.title': 'Automation',
+  'automation.new': 'New Automation',
+  'automation.empty': 'No automation yet. Create one to schedule tasks.',
+  'automation.name': 'Name',
+  'automation.goal': 'Goal',
+  'automation.goalPlaceholder': 'Describe the task in natural language…',
+  'automation.skill': 'Skill (optional)',
+  'automation.skillPlaceholder': 'Select skill…',
+  'automation.schedule': 'Schedule',
+  'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
+  'automation.edit': 'Edit Automation',
+  'automation.scheduleInterval': 'Every {n} min',
+  'automation.scheduleIntervalSec': 'Every {n} s',
+  'automation.scheduleDaily': 'Daily at {time}',
+  'automation.scheduleDailyShort': 'Time',
+  'automation.scheduleKindInterval': 'Interval',
+  'automation.scheduleKindDaily': 'Daily',
+  'automation.scheduleKindOnce': 'Once',
+  'automation.scheduleKindWeekly': 'Weekly',
+  'automation.scheduleOnce': 'Once at {time}',
+  'automation.scheduleWeekly': '{days} {time}',
+  'automation.onceAt': 'Run at',
+  'automation.weekDays': 'Weekdays',
+  'automation.timeZone': 'Time zone',
+  'automation.timeZoneSystem': 'System default',
+  'automation.day0': 'Sun',
+  'automation.day1': 'Mon',
+  'automation.day2': 'Tue',
+  'automation.day3': 'Wed',
+  'automation.day4': 'Thu',
+  'automation.day5': 'Fri',
+  'automation.day6': 'Sat',
+  'automation.every': 'Every',
+  'automation.minutes': 'min',
+  'automation.maxRuns': 'Max runs (optional)',
+  'automation.unlimited': 'Unlimited',
+  'automation.notes': 'Notes (optional)',
+  'automation.notesPlaceholder': 'Note',
+  'automation.deleteSuccess': 'Deleted',
+  'automation.statusOk': 'OK',
+  'automation.statusFail': 'Failed',
+  'automation.statusCancelled': 'Cancelled',
+  'automation.never': 'Never',
+  'automation.saveFail': 'Save failed',
+  'automation.enableFail': 'Enable failed (need goal or skill)',
   'skills.title': 'Skills',
   'skills.empty': 'No installed skills',
   'skills.uninstall': 'Uninstall',
@@ -977,19 +836,6 @@ const en: Record<MessageKey, string> = {
   'node.kind.skill': 'Skill',
   'node.kind.code': 'Code',
   'node.kind.action': 'Action',
-  'output.drawer.title': 'Node Details',
-  'output.drawer.id': 'ID',
-  'output.drawer.type': 'Type',
-  'output.drawer.kind': 'Kind',
-  'output.drawer.toolId': 'Tool ID',
-  'output.drawer.args': 'Arguments',
-  'output.drawer.lastStatus': 'Last Status',
-  'output.drawer.lastMessage': 'Message',
-  'output.drawer.lastResult': 'Result',
-  'output.drawer.dry': 'Dry Run',
-  'output.drawer.noRun': 'Not run yet',
-  'output.drawer.comment': 'Comment',
-  'output.drawer.waitMs': 'Wait duration',
   'askUser.title': 'Your choice needed',
   'askUser.ok': 'OK',
   'askUser.cancel': 'Cancel',
@@ -1007,29 +853,6 @@ const en: Record<MessageKey, string> = {
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',
   'todo.more': '+{n} more',
-  'workflows.tabWorkflows': 'Workflows',
-  'workflows.tabAutomation': 'Automation',
-  'workflows.empty': 'No workflows yet. Agent-generated graphs appear here.',
-  'workflows.deleteConfirm': 'Permanently delete and remove {n} linked automation(s)?',
-  'workflows.deleteSuccess': 'Workflow deleted',
-  'workflows.boundSession': 'Linked task',
-  'workflows.boundSessionMissing': 'Linked task no longer exists',
-  'workflows.updatedAt': 'Updated {time}',
-  'workflows.id': 'ID',
-  'workflows.nodes': '{n} nodes',
-  'workflows.delete': 'Delete',
-  'workflows.previewEmpty': 'Select a workflow to view its nodes',
-  'workflows.export': 'Export workflow',
-  'workflows.import': 'Import',
-  'workflows.exportSuccess': 'Exported: {path}',
-  'workflows.exportFailed': 'Export failed: {msg}',
-  'workflows.importSuccess': 'Imported: {title}',
-  'workflows.importFailed': 'Import failed: {msg}',
-  'workflow.codeNodeConfirm.title': 'Code Node Confirmation',
-  'workflow.codeNodeConfirm.ok': 'Run',
-  'workflow.codeNodeConfirm.cancel': 'Cancel',
-  'workflow.codeNodeConfirm.desc': 'This workflow contains code nodes (scripts). Please be aware that code will execute in a restricted sandbox.',
-  'workflow.codeNodeNotApproved': 'Workflow contains code nodes. Please confirm in the Workflow panel before running.',
   'hooks.trigger.fileWatch': 'File Watch',
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',

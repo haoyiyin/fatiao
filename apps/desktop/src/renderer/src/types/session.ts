@@ -54,7 +54,6 @@ export interface Session {
   updatedAt: number
   pinned?: boolean
   running?: boolean
-  workflowId?: string | null
   sessionDir?: string | null
   createdDate?: string | null
   folderName?: string | null
@@ -90,7 +89,6 @@ export type SessionAction =
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }
-  | { type: 'session/setWorkflowId'; sessionId: string; workflowId: string | null }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: 'default' | 'full' }

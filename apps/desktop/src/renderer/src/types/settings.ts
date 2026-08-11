@@ -13,7 +13,6 @@ export interface AppSettings {
   locale: AppLocale
   agentSandbox?: boolean
   agentMemory?: boolean
-  workflowRunMode?: 'dry' | 'real'
   /** Last model used in chat (per-task override memory for NewTask default). */
   lastChatModel?: LastChatModel | null
   /** Last permission mode selected; used as default for new sessions. */
@@ -26,7 +25,6 @@ export const defaultSettings: AppSettings = {
   locale: 'zh',
   agentSandbox: false,
   agentMemory: true,
-  workflowRunMode: 'dry',
   lastChatModel: null,
   lastPermissionMode: null,
 }

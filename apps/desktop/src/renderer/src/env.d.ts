@@ -93,84 +93,6 @@ automationPing: () => Promise<unknown>
     modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
-    // Workflow
-    workflowList: () => Promise<unknown>
-    workflowGet: (params: { workflowId?: string; sessionId?: string }) => Promise<unknown>
-    workflowApply: (params: {
-      sessionId?: string
-      workflowId?: string
-      mode: 'replace' | 'patch'
-      workflow?: unknown
-      ops?: unknown[]
-    }) => Promise<unknown>
-    workflowRun: (params: {
-      workflowId?: string
-      sessionId?: string
-      mode?: 'sandbox' | 'real'
-    }) => Promise<unknown>
-    workflowCancel: (params: {
-      workflowId?: string
-      sessionId?: string
-      runId?: string
-    }) => Promise<unknown>
-    workflowSubscribe: (params: {
-      workflowId?: string
-      sessionId?: string
-    }) => Promise<unknown>
-    workflowDelete: (params: { id: string }) => Promise<unknown>
-    workflowApproveCodeNodes: (params: { workflowId?: string; sessionId?: string }) => Promise<unknown>
-    workflowExportTemplate: (params: { workflowId: string }) => Promise<unknown>
-    workflowImportTemplate: () => Promise<unknown>
-    onWorkflowChanged: (cb: (payload: unknown) => void) => (() => void)
-    onWorkflowLog: (cb: (payload: unknown) => void) => (() => void)
-    // Automations
-    automationsList: () => Promise<unknown>
-    automationsUpsert: (params: {
-      id?: string
-      name?: string
-      workflowId?: string
-      enabled?: boolean
-      schedule?:
-        | { kind: 'interval'; intervalMs: number }
-        | { kind: 'daily'; dailyAt: string; timeZone?: string }
-        | { kind: 'once'; at: string; timeZone?: string }
-        | { kind: 'weekly'; days: number[]; at: string; timeZone?: string }
-      maxRuns?: number | null
-      notes?: string
-    }) => Promise<unknown>
-    automationsRemove: (params: { id: string }) => Promise<unknown>
-    automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
-    // Hooks
-    hooksList: () => Promise<unknown>
-    hooksUpsert: (params: {
-      id?: string
-      workflowId?: string
-      enabled?: boolean
-      source?: {
-        kind: 'fileWatch'
-        paths: string[]
-        debounceMs: number
-      } | {
-        kind: 'hotkey'
-        accelerator: string
-      } | {
-        kind: 'imap'
-        config?: unknown
-      } | {
-        kind: 'webhook'
-        token?: string
-        port?: number
-      }
-    }) => Promise<unknown>
-    hooksRemove: (params: { id: string }) => Promise<unknown>
-    hooksToggle: (params: { id: string; enabled: boolean }) => Promise<unknown>
-    hooksSetImapConfig: (params: {
-      host: string
-      port: number
-      user: string
-      password: string
-    }) => Promise<unknown>
-    hooksGetImapConfig: () => Promise<unknown>
     // Session
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
@@ -213,5 +135,10 @@ automationPing: () => Promise<unknown>
     actionsList: () => Promise<unknown>
     actionsGet: (params: { actionId: string }) => Promise<unknown>
     actionsRemove: (params: { actionId: string }) => Promise<unknown>
+    // Automations
+    automationsList: () => Promise<unknown>
+    automationsUpsert: (params: unknown) => Promise<unknown>
+    automationsRemove: (params: { id: string }) => Promise<unknown>
+    automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
   }
 }

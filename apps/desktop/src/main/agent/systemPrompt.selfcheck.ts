@@ -1,0 +1,72 @@
+import { SYSTEM_PROMPT, buildSystemPrompt } from './systemPrompt'
+import { detectShellRuntime, type ShellRuntime } from './shellDetect'
+import {
+  STAGE1_FREE_TOOLS,
+  STAGE2_GATED_TOOLS,
+  STAGE3_GATED_TOOLS,
+  AGENT_BRIDGE_DENY,
+} from './bridgePolicy'
+
+function assert(cond: boolean, label: string): void {
+  if (!cond) {
+    console.error(`FAIL: ${label}`)
+    process.exit(1)
+  }
+  console.log(`PASS: ${label}`)
+}
+
+// 1. Content checks — post workflow-removal product (chat + tools + artifacts)
+assert(/fatiao/i.test(SYSTEM_PROMPT), 'identity fatiao')
+assert(/ask_user_question|ask_user/.test(SYSTEM_PROMPT), 'contains ask_user path')
+assert(/artifact/i.test(SYSTEM_PROMPT), 'contains artifact delivery')
+assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT), 'contains Stage-1 desktop tool')
+assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'contains web.fetch')
+assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
+
+// Removed product: no workflow save / graph / code node / hooks guidance
+assert(!/workflow_apply|workflow\.apply|mode:\s*"patch"/.test(SYSTEM_PROMPT), 'no workflow apply/patch')
+assert(!/可复用工作流|保存为可复用工作流|编图主循环/.test(SYSTEM_PROMPT), 'no save-workflow reuse ask')
+assert(!/code 节点|codeApproval|沙箱 JS 纯计算/.test(SYSTEM_PROMPT), 'no code node guidance')
+assert(!/\bhooks\b/.test(SYSTEM_PROMPT), 'no hooks product guidance')
+assert(!/脚本编辑器/.test(SYSTEM_PROMPT), 'does NOT contain 脚本编辑器 as capability')
+assert(!/不直接操控/.test(SYSTEM_PROMPT), 'does NOT contain 不直接操控')
+
+// 2. Generated tool lists stay in sync with bridge policy
+const bridgedAll = [
+  ...STAGE1_FREE_TOOLS,
+  ...STAGE2_GATED_TOOLS,
+  ...STAGE3_GATED_TOOLS,
+  ...AGENT_BRIDGE_DENY,
+]
+const missingTools = bridgedAll.filter((t) => {
+  const under = t.replace('.', '_')
+  return !SYSTEM_PROMPT.includes(t) && !SYSTEM_PROMPT.includes(under)
+})
+assert(
+  missingTools.length === 0,
+  `lists cover all bridged tools (missing: ${missingTools.join(', ') || 'none'})`,
+)
+assert(!STAGE1_FREE_TOOLS.some((t) => t.startsWith('workflow.')), 'no workflow.* in STAGE1')
+
+// 3. Built prompt: runtime + shell probe
+const fixture: ShellRuntime = {
+  platform: 'win32',
+  arch: 'x64',
+  shellPath: 'C:\\\\Program Files\\\\Git\\\\bin\\\\bash.exe',
+  shellSource: 'git-bash',
+  note: 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe inside bash',
+}
+const built = buildSystemPrompt(fixture)
+console.log(`  base=${SYSTEM_PROMPT.length} chars, built=${built.length} chars`)
+assert(/platform: win32/.test(built), 'built has platform: win32')
+assert(/Runtime env/.test(built), 'built has Runtime env')
+assert(/powershell\.exe/i.test(built), 'built mentions powershell.exe')
+
+// 4. detectShellRuntime smoke
+const live = detectShellRuntime()
+assert(live.platform === process.platform, 'detect platform matches process.platform')
+assert(typeof live.note === 'string' && live.note.length > 0, 'detect note non-empty')
+assert(live.shellSource === 'none' || typeof live.shellPath === 'string', 'detect shellPath or none')
+console.log(`  live shell=${live.shellPath ?? 'null'} source=${live.shellSource}`)
+
+console.log('\nAll checks PASS')
