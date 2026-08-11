@@ -7,6 +7,62 @@ import {
   type ArtifactMetaType,
 } from './schema'
 
+// ── Slides → document migration (存量数据自动迁移) ──
+
+/** Inline slide-to-markdown converter (no dependency on removed slideToMarkdown). */
+function slideItemToMarkdown(
+  s: { markdown: string } | { title: string; bullets: string[] },
+): string {
+  if ('markdown' in s) return s.markdown
+  return ['# ' + s.title, '', ...s.bullets.map((b) => '- ' + b)].join('\n').trim()
+}
+
+/**
+ * If `json` is a slides-format artifact, migrate in-memory to document format.
+ * Does NOT mutate the original object; returns a new object when migration fires.
+ * Otherwise returns json unchanged.
+ */
+export function migrateSlidesDoc(json: unknown): unknown {
+  if (
+    json !== null &&
+    typeof json === 'object' &&
+    'content' in (json as Record<string, unknown>) &&
+    (json as Record<string, unknown>).content !== null &&
+    typeof (json as Record<string, unknown>).content === 'object' &&
+    ('format' in ((json as Record<string, unknown>).content as Record<string, unknown>) &&
+      ((json as Record<string, unknown>).content as Record<string, unknown>).format === 'slides') &&
+    Array.isArray(
+      ((json as Record<string, unknown>).content as Record<string, unknown>).slides,
+    )
+  ) {
+    const obj = json as Record<string, unknown>
+    const content = obj.content as Record<string, unknown>
+    const slidesArr = content.slides as Array<{ markdown?: string; title?: string; bullets?: string[] }>
+    const parts: string[] = []
+    for (const s of slidesArr) {
+      // Narrow to union shape used by the legacy converter
+      if ('markdown' in s && typeof s.markdown === 'string') {
+        parts.push(slideItemToMarkdown(s as { markdown: string }))
+      } else if ('title' in s && typeof s.title === 'string') {
+        parts.push(
+          slideItemToMarkdown(s as unknown as { title: string; bullets: string[] }),
+        )
+      } else {
+        // Malformed slide item — skip rather than crash
+        console.warn('[artifact] migrateSlidesDoc: skipping malformed slide item', s)
+        continue
+      }
+    }
+    const markdown = parts.join('\n\n---\n\n')
+    return {
+      ...obj,
+      format: 'document',
+      content: { format: 'document', markdown },
+    }
+  }
+  return json
+}
+
 // ── ID helpers ──
 
 let counter = 0
@@ -72,6 +128,7 @@ function tryUnlinkPdfFiles(id: string): void {
   const pdf = pdfPath(id)
   tryUnlinkSync(pdf)
   tryUnlinkSync(`${pdf}.mdhash`)
+  tryUnlinkSync(`${pdf}.htmlhash`)
 }
 
 /** Absolute filesystem path for a PDF artifact file. */
@@ -156,7 +213,24 @@ function loadDoc(id: string): ArtifactDocumentType | null {
   try {
     if (!existsSync(fp)) return null
     const raw = readFileSync(fp, 'utf-8')
-    return ArtifactDocument.parse(JSON.parse(raw))
+    const rawJson = JSON.parse(raw)
+    const migrated = migrateSlidesDoc(rawJson)
+    if (migrated !== rawJson) {
+      // Slides artifact detected → validate migration result, then persist
+      const doc = ArtifactDocument.parse(migrated)
+      saveDoc(doc)
+      upsertIndexEntry({
+        id: doc.id,
+        sessionId: doc.sessionId,
+        format: doc.format,
+        title: doc.title,
+        status: doc.status,
+        updatedAt: doc.updatedAt,
+        sizeHint: JSON.stringify(doc.content).length,
+      })
+      return doc
+    }
+    return ArtifactDocument.parse(rawJson)
   } catch {
     // Quarantine corrupt file
     try {

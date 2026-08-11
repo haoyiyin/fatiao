@@ -162,28 +162,6 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
           </div>
         )
       }
-      case 'slides': {
-        const { slides } = c
-        return (
-          <div className="ft-artifact-slides">
-            {slides.map((slide, i) => (
-              <div key={i} className="ft-slide-page">
-                <div className="ft-slide-page-title">
-                  {slide.title || `Slide ${i + 1}`}
-                </div>
-                {slide.bullets && slide.bullets.length > 0 && (
-                  <ul className="ft-slide-page-bullets">
-                    {slide.bullets.map((b, j) => (
-                      <li key={j}>{b}</li>
-                    ))}
-                  </ul>
-                )}
-                <div className="ft-slide-page-num">{i + 1}</div>
-              </div>
-            ))}
-          </div>
-        )
-      }
       case 'image': {
         return imageSrc ? (
           <div className="ft-artifact-image-wrap">

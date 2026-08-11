@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactFormat } from '../../types/session'
-import { toEditorContent, toDiskContent, type EditorContent, type DocContent, type SheetContent, type SlidesContent, type AppContent, type SlideItem } from '../artifactContent'
+import { toEditorContent, toDiskContent, type EditorContent, type DocContent, type SheetContent, type AppContent } from '../artifactContent'
 
 // ── Renderer-local content type mirror (re-exported for editor compatibility) ──
-export type { EditorContent as ArtifactContent, DocContent, WordContent, SheetContent, SlidesContent, AppContent, ImageContent, HtmlContent, PdfContent, SlideItem } from '../artifactContent'
+export type { EditorContent as ArtifactContent, DocContent, WordContent, SheetContent, AppContent, ImageContent, HtmlContent, PdfContent } from '../artifactContent'
 
 export interface ArtifactData {
   id: string

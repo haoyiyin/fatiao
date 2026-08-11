@@ -1,5 +1,14 @@
 import { BrowserWindow, app } from 'electron'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from 'fs'
+
+/** Unlink a file, ignoring ENOENT (hash cache cleanup). */
+function tryUnlinkSync(fp: string): void {
+  try {
+    unlinkSync(fp)
+  } catch {
+    // already gone — noop
+  }
+}
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
@@ -316,7 +325,26 @@ function getPdfWindow(): Promise<BrowserWindow> {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
+        // 安全：禁 JS + 内存 partition 隔离，防产物 HTML 内 script 执行/读写主会话 storage
+        // （预览 iframe sandbox="" 同样禁脚本，两者一致）
+        javascript: false,
+        partition: 'fatiao-pdf:memory',
       },
+    })
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (e) => e.preventDefault())
+    // 窗口崩溃/销毁后清零，下次调用重建（否则恒返已毁窗口，PDF 生成卡死）
+    win.webContents.on('destroyed', () => {
+      _pdfWindow = null
+      _pdfWindowReady = null
+    })
+    win.on('closed', () => {
+      _pdfWindow = null
+      _pdfWindowReady = null
+    })
+    win.webContents.on('render-process-gone', () => {
+      _pdfWindow = null
+      _pdfWindowReady = null
     })
     _pdfWindow = win
     return win
@@ -337,6 +365,8 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
   writeFileSync(tmp, html, 'utf-8')
   try {
     const loaded = new Promise<void>((resolve, reject) => {
+      // 加载中途窗口销毁 → reject，防 serialized 队列永久毒化
+      wc.once('destroyed', () => reject(new Error('pdf window destroyed during load')))
       const done = (): void => {
         wc.removeListener('did-finish-load', done)
         wc.removeListener('did-fail-load', fail)
@@ -442,6 +472,52 @@ export async function ensurePdfGenerated(
   // Write hash cache
   const hashFile = `${pdfFileAbs}.mdhash`
   writeFileSync(hashFile, newHash, 'utf-8')
+  // Invalidate the other generator's hash (html renders a different PDF)
+  tryUnlinkSync(`${pdfFileAbs}.htmlhash`)
+
+  return { pdfFile: `artifacts/${doc.id}.pdf` }
+}
+
+/**
+ * Generate (or reuse) a PDF file from a design-oriented HTML artifact.
+ *
+ * Same idempotency model as `ensurePdfGenerated`: if a PDF for `id` already
+ * exists with matching HTML hash it is returned immediately.  The HTML string
+ * is passed directly into the hidden BrowserWindow + printToPDF pipeline —
+ * **no mdToHtml conversion**.
+ *
+ * All generation is serialized through the same module-level queue.
+ */
+export async function ensureHtmlPdfGenerated(
+  doc: { id: string; html: string; pdfFile?: string | null },
+): Promise<{ pdfFile: string }> {
+  assertSafeArtifactId(doc.id)
+
+  const newHash = createHash('sha256').update(doc.html).digest('hex')
+
+  const pdfFileAbs = pdfPath(doc.id)
+  if (existsSync(pdfFileAbs)) {
+    // Separate hash file from markdown generator (.mdhash) to avoid cross-format
+    // cache hits when the same artifact id flips between pdf/html formats
+    const hashFile = `${pdfFileAbs}.htmlhash`
+    try {
+      const oldHash = readFileSync(hashFile, 'utf-8').trim()
+      if (oldHash === newHash) {
+        return { pdfFile: `artifacts/${doc.id}.pdf` }
+      }
+    } catch {
+      // hash file missing or unreadable — regenerate
+    }
+  }
+
+  // Generate PDF directly from HTML (no mdToHtml)
+  await generatePdf(doc.html, pdfFileAbs)
+
+  // Write hash cache
+  const hashFile = `${pdfFileAbs}.htmlhash`
+  writeFileSync(hashFile, newHash, 'utf-8')
+  // Invalidate the other generator's hash (html renders a different PDF)
+  tryUnlinkSync(`${pdfFileAbs}.mdhash`)
 
   return { pdfFile: `artifacts/${doc.id}.pdf` }
 }

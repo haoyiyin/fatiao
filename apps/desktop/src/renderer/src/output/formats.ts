@@ -18,7 +18,6 @@ export const FORMAT_META: Record<ArtifactFormat, FormatMeta> = {
   document: { icon: 'fileText', wireframe: 'page', nounZh: '文档', nounEn: 'Doc' },
   word: { icon: 'fileText', wireframe: 'page', nounZh: 'Word 文档', nounEn: 'Word Doc' },
   spreadsheet: { icon: 'table', wireframe: 'grid', nounZh: '表格', nounEn: 'Sheet' },
-  slides: { icon: 'presentation', wireframe: 'slide', nounZh: '演示', nounEn: 'Slides' },
   app: { icon: 'appWindow', wireframe: 'window', nounZh: '应用', nounEn: 'App' },
   image: { icon: 'image', wireframe: 'window', nounZh: '图片', nounEn: 'Image' },
   html: { icon: 'fileText', wireframe: 'page', nounZh: '网页', nounEn: 'HTML' },

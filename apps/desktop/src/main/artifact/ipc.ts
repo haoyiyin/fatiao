@@ -235,7 +235,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   // ── artifact:create ──
   const CreateParams = z.object({
     sessionId: z.string().min(1),
-    format: z.enum(['document', 'spreadsheet', 'slides', 'app', 'pdf']),
+    format: z.enum(['document', 'spreadsheet', 'app', 'pdf']),
     title: z.string().min(1).max(200),
     content: z.unknown(),
     status: z.enum(['draft', 'final']).optional(),
@@ -433,6 +433,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   const ExportParams = z.object({
     id: z.string().min(1),
     binary: z.boolean().optional(),
+    ext: z.enum(['pdf', 'pptx']).optional(),
   })
 
   ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {
@@ -440,7 +441,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const parsed = ExportParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { id, binary: binaryParam } = parsed.data
+      const { id, binary: binaryParam, ext } = parsed.data
       assertSafeArtifactId(id)
 
       // S4.4: binary export default ON — S4.1 spike confirmed docx/xlsx/pptx bundles are valid.
@@ -455,7 +456,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         )
       }
 
-      const format = resolveExportFormat(doc, binary)
+      const format = resolveExportFormat(doc, binary, ext)
       const filterExt = format.ext.toUpperCase()
       const win = getMainWindow?.()
       if (!win) {
@@ -472,7 +473,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         return success({ canceled: true })
       }
 
-      const result = await exportArtifactFile(doc, { binary })
+      const result = await exportArtifactFile(doc, { binary, ext })
       writeFileSync(filePath, result.buffer)
 
       return success({ path: filePath, ext: format.ext })

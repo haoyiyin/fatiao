@@ -69,6 +69,9 @@ export type MessageKey =
   | 'output.download'
   | 'output.exporting'
   | 'output.exportDone'
+  | 'output.exportHtml'
+  | 'output.exportPdf'
+  | 'output.exportPptx'
   | 'output.editingDisabled'
   | 'output.undo'
   | 'output.redo'
@@ -76,10 +79,6 @@ export type MessageKey =
   | 'output.sheet.addCol'
   | 'output.sheet.delRow'
   | 'output.sheet.delCol'
-  | 'output.slides.add'
-  | 'output.slides.moveUp'
-  | 'output.slides.moveDown'
-  | 'output.slides.delete'
   | 'settings.title'
   | 'settings.theme'
   | 'settings.themeDark'
@@ -333,7 +332,6 @@ export type MessageKey =
   | 'hooks.trigger.webhook'
   | 'artifact.format.doc'
   | 'artifact.format.sheet'
-  | 'artifact.format.slides'
   | 'artifact.format.app'
   | 'artifact.draft'
   | 'artifact.err.notFound'
@@ -409,6 +407,9 @@ const zh: Record<MessageKey, string> = {
   'output.download': '导出',
   'output.exporting': '导出中…',
   'output.exportDone': '已导出',
+  'output.exportHtml': '导出 HTML',
+  'output.exportPdf': '导出 PDF',
+  'output.exportPptx': '导出 PPTX',
   'output.editingDisabled': '只读',
   'output.undo': '撤销',
   'output.redo': '重做',
@@ -416,10 +417,6 @@ const zh: Record<MessageKey, string> = {
   'output.sheet.addCol': '加列',
   'output.sheet.delRow': '删行',
   'output.sheet.delCol': '删列',
-  'output.slides.add': '添加幻灯片',
-  'output.slides.moveUp': '上移',
-  'output.slides.moveDown': '下移',
-  'output.slides.delete': '删除',
   'settings.title': '设置',
   'settings.theme': '外观',
   'settings.themeDark': '深色',
@@ -674,7 +671,6 @@ const zh: Record<MessageKey, string> = {
   'hooks.trigger.webhook': 'Webhook',
   'artifact.format.doc': '文档',
   'artifact.format.sheet': '表格',
-  'artifact.format.slides': '演示',
   'artifact.format.app': '应用',
   'artifact.draft': '草稿',
   'artifact.err.notFound': '产物不存在',
@@ -749,6 +745,9 @@ const en: Record<MessageKey, string> = {
   'output.download': 'Export',
   'output.exporting': 'Exporting…',
   'output.exportDone': 'Exported',
+  'output.exportHtml': 'Export HTML',
+  'output.exportPdf': 'Export PDF',
+  'output.exportPptx': 'Export PPTX',
   'output.editingDisabled': 'Read-only',
   'output.undo': 'Undo',
   'output.redo': 'Redo',
@@ -756,10 +755,6 @@ const en: Record<MessageKey, string> = {
   'output.sheet.addCol': 'Add column',
   'output.sheet.delRow': 'Delete row',
   'output.sheet.delCol': 'Delete column',
-  'output.slides.add': 'Add slide',
-  'output.slides.moveUp': 'Move up',
-  'output.slides.moveDown': 'Move down',
-  'output.slides.delete': 'Delete',
   'settings.title': 'Settings',
   'settings.theme': 'Appearance',
   'settings.themeDark': 'Dark',
@@ -1014,7 +1009,6 @@ const en: Record<MessageKey, string> = {
   'hooks.trigger.webhook': 'Webhook',
   'artifact.format.doc': 'Doc',
   'artifact.format.sheet': 'Sheet',
-  'artifact.format.slides': 'Slides',
   'artifact.format.app': 'App',
   'artifact.draft': 'Draft',
   'artifact.err.notFound': 'Artifact not found',

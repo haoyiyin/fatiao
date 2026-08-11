@@ -1,4 +1,4 @@
-import { Typography, Button } from 'antd'
+import { Typography, Button, Dropdown } from 'antd'
 import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { useState } from 'react'
 import { useSettings } from '../../state/SettingsContext'
@@ -11,7 +11,6 @@ import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
-import SlidesEditor from './SlidesEditor'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent } from './useArtifactDraft'
 
@@ -60,11 +59,11 @@ function EditableEditor({
 
   const downloadable = format !== 'app' && format !== 'image'
 
-  const handleExport = async () => {
+  const handleExport = async (ext?: 'pdf' | 'pptx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
-      const result: any = await window.api.artifactExport({ id: artifactId })
+      const result: any = await window.api.artifactExport({ id: artifactId, ext })
       if (!result.ok) {
         setExportState({ error: result.message || t(locale, 'chat.unknownError') })
         return
@@ -147,15 +146,49 @@ function EditableEditor({
                 {exportState.error}
               </Text>
             )}
-            <Button
-              size="small"
-              type="text"
-              icon={<DownloadOutlined />}
-              loading={exportState === 'exporting'}
-              onClick={handleExport}
-              title={t(locale, 'output.download')}
-              aria-label={t(locale, 'output.download')}
-            />
+            {format === 'html' ? (
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'html',
+                      label: t(locale, 'output.exportHtml'),
+                      onClick: () => handleExport(undefined),
+                    },
+                    {
+                      key: 'pdf',
+                      label: t(locale, 'output.exportPdf'),
+                      onClick: () => handleExport('pdf'),
+                    },
+                    {
+                      key: 'pptx',
+                      label: t(locale, 'output.exportPptx'),
+                      onClick: () => handleExport('pptx'),
+                    },
+                  ],
+                }}
+                trigger={['click']}
+              >
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<DownloadOutlined />}
+                  loading={exportState === 'exporting'}
+                  title={t(locale, 'output.download')}
+                  aria-label={t(locale, 'output.download')}
+                />
+              </Dropdown>
+            ) : (
+              <Button
+                size="small"
+                type="text"
+                icon={<DownloadOutlined />}
+                loading={exportState === 'exporting'}
+                onClick={() => handleExport(undefined)}
+                title={t(locale, 'output.download')}
+                aria-label={t(locale, 'output.download')}
+              />
+            )}
           </span>
           )}
         </span>
@@ -202,10 +235,6 @@ function EditorBody({
     case 'spreadsheet':
       return (
         <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
-      )
-    case 'slides':
-      return (
-        <SlidesEditor draft={draft} setDraft={setDraft} locale={locale} />
       )
     case 'app':
       // App format stays read-only

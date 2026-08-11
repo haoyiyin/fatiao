@@ -1,6 +1,8 @@
 import { useCallback } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import { useSplitPane } from './useSplitPane'
+import { isHtmlDeck } from './deckHtml'
+import PresentationEditor from './PresentationEditor'
 
 interface HtmlEditorProps {
   draft: ArtifactContent | null
@@ -22,6 +24,11 @@ export default function HtmlEditor({ draft, setDraft, locale }: HtmlEditorProps)
     },
     [draft, setDraft],
   )
+
+  // Deck (section.slide) → filmstrip + stage, no source pane
+  if (isHtmlContent(draft) && isHtmlDeck(draft.html)) {
+    return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
+  }
 
   if (!isHtmlContent(draft)) {
     return (

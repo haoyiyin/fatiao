@@ -1222,23 +1222,7 @@ async function main(): Promise<number> {
     const csvStr = csvResult.buffer.toString('utf-8')
     check('artifact.export.csv.quotes', csvStr.includes('"Likes, commas"'), `csv content: ${csvStr.slice(0, 80)}`)
 
-    // slides → txt contains slide titles (binary=false)
-    const slidesDoc: ArtifactDocumentType = {
-      id: genArtifactId(),
-      sessionId: 'e2e-export',
-      format: 'slides',
-      title: 'slides test',
-      status: 'final',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      content: { format: 'slides', slides: [{ title: 'Slide One', bullets: ['Point A'] }, { title: 'Slide Two', bullets: [] }] },
-    }
-    const txtResult = await exportArtifactFile(slidesDoc, { binary: false })
-    check('artifact.export.txt.ext', txtResult.ext === 'txt', `ext=${txtResult.ext}`)
-    const txtStr = txtResult.buffer.toString('utf-8')
-    check('artifact.export.txt.hasTitle', txtStr.includes('Slide One') && txtStr.includes('Slide Two'), `txt: ${txtStr.slice(0, 100)}`)
-
-    // binary=true → docx/xlsx/pptx buffers pass zip magic (PK\x03\x04)
+    // binary=true → docx/xlsx buffers pass zip magic (PK\x03\x04)
     const wordDoc: ArtifactDocumentType = {
       id: genArtifactId(),
       sessionId: 'e2e-export',
@@ -1255,10 +1239,46 @@ async function main(): Promise<number> {
     const xlsxResult = await exportArtifactFile(csvDoc, { binary: true })
     check('artifact.export.xlsx.magic', xlsxResult.buffer[0] === 0x50 && xlsxResult.buffer[1] === 0x4b, 'PK header')
 
-    const pptxResult = await exportArtifactFile(slidesDoc, { binary: true })
+    // html → pptx (capturePage pipeline, spike-verified on Windows)
+    const htmlDoc: ArtifactDocumentType = {
+      id: genArtifactId(),
+      sessionId: 'e2e-export',
+      format: 'html',
+      title: 'pptx test',
+      status: 'final',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      content: {
+        format: 'html',
+        html: '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;font-family:sans-serif;background:#fff}section.slide{width:1280px;height:720px;display:flex;align-items:center;justify-content:center;font-size:48px;color:#333}</style></head><body><section class="slide"><div>Slide 1</div></section><section class="slide"><div>Slide 2</div></section></body></html>',
+      },
+    }
+    const pptxResult = await exportArtifactFile(htmlDoc, { binary: true, ext: 'pptx' })
     check('artifact.export.pptx.magic', pptxResult.buffer[0] === 0x50 && pptxResult.buffer[1] === 0x4b, 'PK header')
+    check('artifact.export.pptx.size', pptxResult.buffer.length > 1024, `pptx size=${pptxResult.buffer.length}`)
+    // Every slide must be a real image inside the pptx zip (fold-line capture bug guard).
+    // Zip stores each media filename twice (local header + central dir), so count
+    // unique filenames via the imageN.png pattern instead of raw occurrences.
+    const mediaNames = new Set<string>()
+    const mediaRe = /ppt\/media\/image\d+\.png/g
+    let m
+    const bufStr = pptxResult.buffer.toString('latin1')
+    while ((m = mediaRe.exec(bufStr)) !== null) {
+      mediaNames.add(m[0])
+    }
+    check('artifact.export.pptx.mediaCount', mediaNames.size >= 2, `unique media=${mediaNames.size} (expected ≥2)`)
 
-    // resolveExportFormat: binary=false → md/csv/txt; binary=true → docx/xlsx/pptx
+    // html→pptx non-html doc → throws
+    let pptxMismatchThrew = false
+    try {
+      await exportArtifactFile(expDoc, { binary: true, ext: 'pptx' })
+    } catch {
+      pptxMismatchThrew = true
+    }
+    check('artifact.export.pptx.mismatch', pptxMismatchThrew, 'non-html doc pptx → throws')
+
+    // resolveExportFormat: binary=false → md/csv; binary=true → docx/xlsx
+    check('artifact.resolveExport.htmlPptx', resolveExportFormat(htmlDoc, true, 'pptx').ext === 'pptx', 'html pptx→pptx')
     check('artifact.resolveExport.md', resolveExportFormat(expDoc, false).ext === 'md', 'document false→md')
     // document 恒导 md（用户要求：md 文件导出即 md 格式）；word 导 docx
     check('artifact.resolveExport.docxIsMd', resolveExportFormat(expDoc, true).ext === 'md', 'document true→md')
@@ -1275,8 +1295,6 @@ async function main(): Promise<number> {
     check('artifact.resolveExport.wordDocx', resolveExportFormat(wdDoc, true).ext === 'docx', 'word true→docx')
     check('artifact.resolveExport.csv', resolveExportFormat(csvDoc, false).ext === 'csv', 'spreadsheet false→csv')
     check('artifact.resolveExport.xlsx', resolveExportFormat(csvDoc, true).ext === 'xlsx', 'spreadsheet true→xlsx')
-    check('artifact.resolveExport.txt', resolveExportFormat(slidesDoc, false).ext === 'txt', 'slides false→txt')
-    check('artifact.resolveExport.pptx', resolveExportFormat(slidesDoc, true).ext === 'pptx', 'slides true→pptx')
 
     // 'app' format → throws
     const appDoc: ArtifactDocumentType = {

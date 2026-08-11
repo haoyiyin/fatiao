@@ -34,10 +34,6 @@ function previewSnippet(content: unknown): string | null {
       const count = `${c.rows.length} × ${c.columns.length}`
       return first ? `${count} · ${first}` : count
     }
-    case 'slides': {
-      const first = c.slides[0]?.title
-      return first ? `${c.slides.length} 页 · ${first}` : `${c.slides.length} 页`
-    }
     case 'app': {
       const s = typeof c.payload === 'string' ? c.payload : JSON.stringify(c.payload)
       return s ? (s.length > 110 ? s.slice(0, 110) + '…' : s) : null

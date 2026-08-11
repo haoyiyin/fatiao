@@ -112,9 +112,9 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 
 用户要求输出**文档、表格（含对比表）、演示/幻灯片、报告、图片、网页**等产物时：
 
-- **交付产物一律用 artifact.create（format: document / word / spreadsheet / slides / image / html）产出结构，再用 artifact.update 细化**
-- **格式路由：** md 文档/普通文档 → format document（导出 .md）；**word 文档 → format word**（所见即所得编辑，导出 .docx）；excel → spreadsheet；ppt → slides；网页 → html；图片 → image
-- **禁止**用 write/bash 生成产物文件当作交付；**禁止**用 python/pandoc 或手写 zip 脚本生成 docx/xlsx/pptx；**禁止**用 app.openPath / app.start 打开产物文件给用户看（用户点聊天卡片即可在应用内查看/编辑，导出按钮自动出文件）
+- **交付产物一律用 artifact.create（format: document / word / spreadsheet / image / html）产出结构，再用 artifact.update 细化**
+- **格式路由：** md 文档/普通文档 → format document（导出 .md）；**word 文档 → format word**（所见即所得编辑，导出 .docx）；excel → spreadsheet；**演示/PPT → format html**（先 read frontend-design skill 获取设计指导，产出内联 CSS 设计感演示页，导出 .html/.pdf/.pptx；**每页一个 \`<section class="slide">\`**、16:9、每页一屏 —— .pptx 导出按 section.slide 逐页截屏成图）；网页 → html；图片 → image
+- **禁止**用 write/bash 生成产物文件当作交付；**禁止**用 app.openPath / app.start 打开产物文件给用户看（用户点聊天卡片即可在应用内查看/编辑，导出按钮自动出文件）；可 read pptx/docx/xlsx/frontend-design/pdf 等出厂 skill 自由发挥设计与结构；真实 docx/xlsx/pptx 由导出按钮自动生成，不要手写二进制文件作为交付；临时辅助文件可生成（同图片产物先例）
 - **回复中禁止提及任何磁盘路径**（dataRoot、sessions、绝对路径都不行）——创建成功后只说「已生成 XX 卡片，可点击查看」，让用户点卡片
 - 图片产物：先用工具（bash/python 等）生成图片文件（路径在会话目录下），再 artifact.create format:"image"，content 传 { format:"image", path:"<文件路径>" }
 - 网页产物：artifact.create format:"html"，content 传 { format:"html", html:"<完整 html>" }（可含内联样式，禁止含脚本）

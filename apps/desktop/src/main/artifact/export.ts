@@ -1,9 +1,9 @@
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 import ExcelJS from 'exceljs'
-import PptxGenJS from 'pptxgenjs'
 import type { ArtifactDocumentType } from './schema'
 import { resolveArtifactPath } from './store'
-import { ensurePdfGenerated } from './pdf/generate'
+import { ensurePdfGenerated, ensureHtmlPdfGenerated } from './pdf/generate'
+import { htmlToPptxBuffer } from './htmlToPptx'
 import { existsSync, readFileSync } from 'fs'
 
 // ── Types ──
@@ -15,7 +15,7 @@ export interface ExportResult {
 }
 
 export interface ExportFormat {
-  ext: 'docx' | 'xlsx' | 'pptx' | 'md' | 'csv' | 'txt' | 'html' | 'pdf'
+  ext: 'docx' | 'xlsx' | 'md' | 'csv' | 'html' | 'pdf' | 'pptx'
   binary: boolean
 }
 
@@ -36,6 +36,7 @@ function sanitizeFilename(title: string): string {
 export function resolveExportFormat(
   doc: ArtifactDocumentType,
   binary: boolean,
+  ext?: string,
 ): ExportFormat {
   switch (doc.content.format) {
     case 'document':
@@ -46,9 +47,10 @@ export function resolveExportFormat(
       return { ext: 'docx', binary: true }
     case 'spreadsheet':
       return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
-    case 'slides':
-      return binary ? { ext: 'pptx', binary: true } : { ext: 'txt', binary: false }
     case 'html':
+      // HTML artifacts can export as .html, .pdf, or .pptx
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
+      if (ext === 'pptx') return { ext: 'pptx', binary: true }
       return { ext: 'html', binary: false }
     case 'pdf':
       return { ext: 'pdf', binary: true }
@@ -193,10 +195,11 @@ function csvQuote(value: string): string {
 
 export async function exportArtifactFile(
   doc: ArtifactDocumentType,
-  opts?: { binary?: boolean },
+  opts?: { binary?: boolean; ext?: string },
 ): Promise<ExportResult> {
   const binary = opts?.binary ?? false
-  const format = resolveExportFormat(doc, binary)
+  const ext = opts?.ext
+  const format = resolveExportFormat(doc, binary, ext)
   const safeName = sanitizeFilename(doc.title)
 
   switch (format.ext) {
@@ -234,37 +237,6 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: Buffer.from(buf) }
     }
 
-    // ── PPTX ──
-    case 'pptx': {
-      if (doc.content.format !== 'slides') {
-        throw new Error('Content format mismatch for pptx export')
-      }
-      const pptx = new PptxGenJS()
-      pptx.defineLayout({ name: 'F16x9', width: 10, height: 5.625 })
-      pptx.layout = 'F16x9'
-      for (const s of doc.content.slides) {
-        const slide = pptx.addSlide()
-        slide.addText(s.title, {
-          x: 0.5,
-          y: 0.4,
-          w: '90%',
-          fontSize: 28,
-          bold: true,
-        })
-        if (s.bullets.length > 0) {
-          const bulletItems = s.bullets.map((b) => ({ text: b, options: { bullet: true } }))
-          slide.addText(bulletItems, {
-            x: 0.7,
-            y: 1.2,
-            w: '85%',
-            fontSize: 18,
-          })
-        }
-      }
-      const buf = (await pptx.write({ outputType: 'nodebuffer' })) as Buffer
-      return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: buf }
-    }
-
     // ── MD (plain markdown, non-binary) ──
     case 'md': {
       if (doc.content.format !== 'document') {
@@ -290,24 +262,6 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.csv`, ext: 'csv', buffer: buf }
     }
 
-    // ── TXT (slides) ──
-    case 'txt': {
-      if (doc.content.format !== 'slides') {
-        throw new Error('Content format mismatch for txt export')
-      }
-      const parts: string[] = []
-      doc.content.slides.forEach((s, i) => {
-        parts.push(`Slide ${i + 1}`)
-        parts.push(s.title)
-        for (const b of s.bullets) {
-          parts.push(`- ${b}`)
-        }
-        parts.push('') // blank line between slides
-      })
-      const buf = Buffer.from(parts.join('\n'), 'utf-8')
-      return { filename: `${safeName}.txt`, ext: 'txt', buffer: buf }
-    }
-
     // ── HTML (non-binary) ──
     case 'html': {
       if (doc.content.format !== 'html') {
@@ -317,8 +271,27 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.html`, ext: 'html', buffer: buf }
     }
 
+    // ── PPTX (HTML artifact → screenshot-based) ──
+    case 'pptx': {
+      if (doc.content.format !== 'html') {
+        throw new Error('Content format mismatch for pptx export')
+      }
+      const pptxBuf = await htmlToPptxBuffer(doc.content.html)
+      return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
+    }
+
     // ── PDF ──
     case 'pdf': {
+      if (doc.content.format === 'html') {
+        // HTML artifact → PDF via hidden BrowserWindow printToPDF
+        const result = await ensureHtmlPdfGenerated({
+          id: doc.id,
+          html: doc.content.html,
+        })
+        const abs = resolveArtifactPath(result.pdfFile)
+        const buffer = readFileSync(abs)
+        return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
+      }
       if (doc.content.format !== 'pdf') {
         throw new Error('Content format mismatch for pdf export')
       }

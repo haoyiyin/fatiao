@@ -199,13 +199,13 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     artifactCreate: (params: {
       sessionId: string
-      format: 'document' | 'spreadsheet' | 'slides' | 'app' | 'pdf'
+      format: 'document' | 'spreadsheet' | 'app' | 'pdf'
       title: string
       content: unknown
       status?: 'draft' | 'final'
     }) => Promise<unknown>
     artifactDelete: (params: { id: string }) => Promise<unknown>
-    artifactExport: (params: { id: string; binary?: boolean }) => Promise<unknown>
+    artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' }) => Promise<unknown>
     artifactGetImage: (params: { id: string }) => Promise<unknown>
     artifactGetPdf: (params: { id: string }) => Promise<unknown>
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)

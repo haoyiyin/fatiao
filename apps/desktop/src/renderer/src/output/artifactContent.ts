@@ -12,7 +12,6 @@ export type EditorContent =
   | { type: 'document'; markdown: string }
   | { type: 'word'; markdown: string }
   | { type: 'spreadsheet'; columns: string[]; rows: string[][] }
-  | { type: 'slides'; slides: SlideItem[] }
   | { type: 'app'; payload: unknown }
   | { type: 'image'; path?: string; dataUrl?: string; alt?: string }
   | { type: 'html'; html: string }
@@ -33,16 +32,6 @@ export interface SheetContent {
   type: 'spreadsheet'
   columns: string[]
   rows: string[][]
-}
-
-export interface SlideItem {
-  title: string
-  bullets: string[]
-}
-
-export interface SlidesContent {
-  type: 'slides'
-  slides: SlideItem[]
 }
 
 export interface AppContent {
@@ -98,14 +87,6 @@ export function toEditorContent(content: unknown): EditorContent {
     }
   }
 
-  if (format === 'slides' && Array.isArray(content['slides'])) {
-    const slides = (content['slides'] as unknown[]).filter(
-      (s): s is { title: string; bullets: string[] } =>
-        isRecord(s) && typeof s['title'] === 'string' && Array.isArray(s['bullets']),
-    )
-    return { type: 'slides', slides }
-  }
-
   if (format === 'app') {
     return { type: 'app', payload: content['payload'] }
   }
@@ -146,8 +127,6 @@ export function toDiskContent(editor: EditorContent): unknown {
       return { format: 'word', markdown: editor.markdown }
     case 'spreadsheet':
       return { format: 'spreadsheet', columns: editor.columns, rows: editor.rows }
-    case 'slides':
-      return { format: 'slides', slides: editor.slides }
     case 'app':
       return { format: 'app', payload: editor.payload }
     case 'image':
