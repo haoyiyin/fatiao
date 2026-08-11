@@ -23,6 +23,7 @@ export interface Message {
   toolValue?: unknown
   durationMs?: number
   artifactIds?: string[]
+  followUps?: string[]
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf'
@@ -83,7 +84,7 @@ export type SessionAction =
   | { type: 'session/select'; sessionId: string }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; silent?: boolean }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; silent?: boolean }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }

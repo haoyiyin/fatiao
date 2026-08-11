@@ -4,12 +4,20 @@ import type { RefObject } from 'react'
 /** Fired when shell wants chat composer caret (new task / delete last / view hop). */
 export const FOCUS_COMPOSER_EVENT = 'fatiao:focus-composer'
 
+/** Fired to fill the composer text and focus (static suggestion chip click). */
+export const FILL_COMPOSER_EVENT = 'fatiao:fill-composer'
+
 export function requestComposerFocus(): void {
   // Sync dispatch first (listener already mounted), then again after paint.
   window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
   window.requestAnimationFrame(() => {
     window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT))
   })
+}
+
+export function requestComposerFill(text: string): void {
+  window.dispatchEvent(new CustomEvent(FILL_COMPOSER_EVENT, { detail: { text } }))
+  requestComposerFocus()
 }
 
 function nativeEl(ref: RefObject<TextAreaRef | null>): HTMLTextAreaElement | null {

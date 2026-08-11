@@ -161,6 +161,7 @@ export type MessageKey =
   | 'chat.permissionFullConfirmTitle'
   | 'chat.permissionFullConfirmDesc'
   | 'chat.permissionFullConfirmOk'
+  | 'chat.followUps.label'
   | 'queue.label'
   | 'queue.edit'
   | 'queue.save'
@@ -260,6 +261,14 @@ export type MessageKey =
   | 'settings.tabGeneral'
   | 'settings.tabModel'
   | 'settings.tabMemory'
+  | 'settings.tabAbout'
+  | 'settings.about.title'
+  | 'settings.about.copyright'
+  | 'settings.about.version'
+  | 'settings.about.ossTitle'
+  | 'settings.about.ossIntro'
+  | 'settings.about.apacheNote'
+  | 'settings.about.ossMore'
   | 'node.kind.start'
   | 'node.kind.end'
   | 'node.kind.wait'
@@ -363,10 +372,10 @@ const zh: Record<MessageKey, string> = {
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
-  'hero.chips.1': '生成一份 Word 文档',
-  'hero.chips.2': '搜索金价走向并整理成表格',
-  'hero.chips.3': '把这段内容做成演示文稿',
-  'hero.chips.4': '整理剪贴板内容成文档',
+  'hero.chips.1': '帮我打开应用并自动完成操作',
+  'hero.chips.2': '把刚才的步骤保存为工作流',
+  'hero.chips.3': '帮我写一份汇报文档',
+  'hero.chips.4': '解释这段代码是什么意思',
   'hero.emptyTask.sub': '描述目标，发条会调用工具完成',
   'output.empty': '暂无结果，执行任务后显示工具输出',
   'output.expand': '展开',
@@ -500,6 +509,7 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
+  'chat.followUps.label': '追问建议',
   'queue.label': '消息队列',
   'queue.edit': '编辑',
   'queue.save': '保存',
@@ -599,6 +609,14 @@ const zh: Record<MessageKey, string> = {
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabMemory': '记忆',
+  'settings.tabAbout': '关于',
+  'settings.about.title': '关于发条',
+  'settings.about.copyright': '© {year} fatiao. 保留所有权利。',
+  'settings.about.version': '版本 {version}',
+  'settings.about.ossTitle': '开源软件声明',
+  'settings.about.ossIntro': '本产品使用了下列开源软件。相关版权归其各自作者所有。',
+  'settings.about.apacheNote': 'Apache-2.0 组件须保留其版权与 NOTICE；完整许可文本见各项目主页。',
+  'settings.about.ossMore': '此外还包含其他开源组件及其依赖，均按其各自开源许可使用。',
   'node.kind.start': '开始',
   'node.kind.end': '结束',
   'node.kind.wait': '等待',
@@ -701,10 +719,10 @@ const en: Record<MessageKey, string> = {
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
-  'hero.chips.1': 'Create a Word document',
-  'hero.chips.2': 'Search gold price trends into a table',
-  'hero.chips.3': 'Turn this content into slides',
-  'hero.chips.4': 'Turn clipboard content into a document',
+  'hero.chips.1': 'Open an app and automate tasks for me',
+  'hero.chips.2': 'Save these steps as a reusable workflow',
+  'hero.chips.3': 'Draft a report document for me',
+  'hero.chips.4': 'Explain what this code does',
   'hero.emptyTask.sub': 'Describe your goal, Fatiao will use tools to complete it',
   'output.empty': 'No output yet. Run a task to see tool results.',
   'output.expand': 'Expand',
@@ -838,6 +856,7 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
+  'chat.followUps.label': 'Follow-ups',
   'queue.label': 'Message Queue',
   'queue.edit': 'Edit',
   'queue.save': 'Save',
@@ -937,6 +956,14 @@ const en: Record<MessageKey, string> = {
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabMemory': 'Memory',
+  'settings.tabAbout': 'About',
+  'settings.about.title': 'About fatiao',
+  'settings.about.copyright': '© {year} fatiao. All rights reserved.',
+  'settings.about.version': 'Version {version}',
+  'settings.about.ossTitle': 'Open-source notices',
+  'settings.about.ossIntro': 'This product uses the following open-source software. Copyright remains with the respective authors.',
+  'settings.about.apacheNote': 'Apache-2.0 components require retention of copyright and NOTICE files; full license text is on each project homepage.',
+  'settings.about.ossMore': 'Other open-source components and transitive dependencies are used under their respective licenses.',
   'node.kind.start': 'Start',
   'node.kind.end': 'End',
   'node.kind.wait': 'Wait',

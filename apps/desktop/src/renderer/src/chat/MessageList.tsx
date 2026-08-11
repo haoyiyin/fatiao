@@ -1,19 +1,23 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import React from 'react'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, type MessageKey } from '../i18n/i18n'
+import { requestComposerFill } from './composerFocus'
+import { shuffleSuggestionKeys } from './suggestionChips'
 import MessageBubble from './MessageBubble'
 import ArtifactChatCard from './ArtifactChatCard'
 import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
 
-export default function MessageList(): JSX.Element {
+export default function MessageList({ onSend }: { onSend?: (text: string) => void }): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   const listRef = useRef<HTMLDivElement>(null)
+  // open-webui: shuffle suggestion order each empty-state mount
+  const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
 
   const visible = active
     ? active.messages.filter(
@@ -43,6 +47,14 @@ export default function MessageList(): JSX.Element {
   // Thinking-only stream never bumps content length — pin must track thinking growth too.
   const lastThinkingLen = lastMsg?.thinking?.length ?? 0
 
+  // Index of last assistant message (for follow-up chip placement)
+  const lastAssistantIdx = (() => {
+    for (let i = visible.length - 1; i >= 0; i--) {
+      if (visible[i].role === 'assistant') return i
+    }
+    return -1
+  })()
+
   // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
     const el = listRef.current
@@ -67,6 +79,16 @@ export default function MessageList(): JSX.Element {
         <div className="ft-hero">
           <h2 className="ft-hero-title">{t(locale, 'hero.emptyTask.title')}</h2>
           <p className="ft-hero-sub">{t(locale, 'hero.emptyTask.sub')}</p>
+          <div className="ft-hero-chips">
+            {chipKeys.map((key) => {
+              const label = t(locale, key as MessageKey)
+              return (
+                <button key={key} type="button" className="ft-chip" onClick={() => requestComposerFill(label)}>
+                  {label}
+                </button>
+              )
+            })}
+          </div>
         </div>
       </div>
     )
@@ -74,7 +96,7 @@ export default function MessageList(): JSX.Element {
 
   return (
     <div className="ft-chat-messages" ref={listRef}>
-      {visible.map((m) => (
+      {visible.map((m, i) => (
         <React.Fragment key={m.id}>
           <MessageBubble message={m} />
           {m.role === 'assistant' && m.artifactIds && m.artifactIds.length > 0 && (
@@ -94,6 +116,23 @@ export default function MessageList(): JSX.Element {
               })}
             </div>
           )}
+          {/* Follow-up chips: only on last finished assistant with followUps */}
+          {i === lastAssistantIdx &&
+            !active?.running &&
+            m.durationMs != null &&
+            m.followUps &&
+            m.followUps.length > 0 && (
+              <div className="ft-followups">
+                <div className="ft-followups-label">{t(locale, 'chat.followUps.label')}</div>
+                <div className="ft-followups-chips">
+                  {m.followUps.map((text, fi) => (
+                    <button key={fi} className="ft-chip" onClick={() => onSend?.(text)}>
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
         </React.Fragment>
       ))}
       {showPending && (

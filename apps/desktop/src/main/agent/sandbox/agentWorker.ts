@@ -311,6 +311,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
       return
     }
 
+    // Follow-ups: host agentIpc after done (worker kill on done would drop late gen).
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
     if (aborted) {

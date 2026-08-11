@@ -142,6 +142,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 ? 'done'
                 : 'error'
             runRegistry.finishRun(sessionId, kind, handle.runId)
+            if (result.ok && !handle.controller.signal.aborted) {
+              const { scheduleHostFollowUps } = await import('./agent/followUps')
+              scheduleHostFollowUps({
+                sessionId,
+                runId: handle.runId,
+                goal: goalStr,
+                events: runRegistry.getEvents(sessionId),
+                signal: handle.controller.signal,
+                modelOverride: effectiveOverride ?? undefined,
+                emit,
+              })
+            }
             return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
           }
           const { runPiGoal } = await import('./agent/piSession')
@@ -159,6 +171,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
               ? 'done'
               : 'error'
           runRegistry.finishRun(sessionId, kind, handle.runId)
+          if (result.ok && !handle.controller.signal.aborted) {
+            const { scheduleHostFollowUps } = await import('./agent/followUps')
+            scheduleHostFollowUps({
+              sessionId,
+              runId: handle.runId,
+              goal: goalStr,
+              events: runRegistry.getEvents(sessionId),
+              signal: handle.controller.signal,
+              modelOverride: effectiveOverride ?? undefined,
+              emit,
+            })
+          }
           return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
         }
 
@@ -228,23 +252,35 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   }
 
   // ── Drain queued goals for session after terminal ──
+  // drainingSessions: marks a session whose drain loop is between dequeue and
+  // the next run's beginRun (isRunning=false + queueLength=0 momentarily).
+  // subscribe.busy includes it so the renderer never sees a false idle and
+  // wrongly clears running (Stop button) while the next queued goal is about
+  // to start.
+  const drainingSessions = new Set<string>()
   async function tryDrainQueue(sessionId: string): Promise<void> {
-    while (!runRegistry.isRunning(sessionId)) {
-      const item = runRegistry.peekQueue(sessionId)
-      if (!item) return
-      try {
-        const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode)
-        // If beginRun failed (session still running), don't pop — retry next drain
-        if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
-          return
+    if (drainingSessions.has(sessionId)) return
+    drainingSessions.add(sessionId)
+    try {
+      while (!runRegistry.isRunning(sessionId)) {
+        const item = runRegistry.peekQueue(sessionId)
+        if (!item) return
+        try {
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode)
+          // If beginRun failed (session still running), don't pop — retry next drain
+          if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
+            return
+          }
+          runRegistry.dequeue(sessionId)
+          item.resolve(result)
+        } catch (err) {
+          runRegistry.dequeue(sessionId)
+          item.reject(err instanceof Error ? err : new Error(String(err)))
         }
-        runRegistry.dequeue(sessionId)
-        item.resolve(result)
-      } catch (err) {
-        runRegistry.dequeue(sessionId)
-        item.reject(err instanceof Error ? err : new Error(String(err)))
+        // Loop: if executeGoal left session idle (terminal) and queue has more, continue
       }
-      // Loop: if executeGoal left session idle (terminal) and queue has more, continue
+    } finally {
+      drainingSessions.delete(sessionId)
     }
   }
 
@@ -360,10 +396,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         runId: run?.runId,
         mode: run?.mode,
         events: runRegistry.getEvents(sessionId),
-        // busy = active run OR pending queue (renderer keeps Stop/running chrome)
+        // busy = active run OR pending queue OR mid-drain (renderer keeps Stop/running chrome)
         queueLength: runRegistry.queueLength(sessionId),
         busy:
-          runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0,
+          runRegistry.isRunning(sessionId) ||
+          runRegistry.queueLength(sessionId) > 0 ||
+          drainingSessions.has(sessionId),
       },
     }
   })

@@ -456,6 +456,27 @@ export function useAgentBridge() {
         })
         return
       }
+      if (event.kind === 'follow_ups') {
+        if (!event.options?.length) return
+        // Stale guard: only attach to the last assistant in this session
+        const msgs = storeRef.current.sessions.find((s) => s.id === event.sessionId)?.messages ?? []
+        const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant')
+        if (!lastAsst || lastAsst.runId !== event.runId) return
+        // Clean options: non-empty strings, max 3
+        const cleaned = event.options
+          .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+          .map((o) => o.trim())
+          .slice(0, 3)
+        if (cleaned.length === 0) return
+        dispatch({
+          type: 'message/update',
+          sessionId: event.sessionId,
+          messageId: lastAsst.id,
+          followUps: cleaned,
+          silent: true,
+        })
+        return
+      }
       if (
         event.kind === 'tool_start' ||
         event.kind === 'tool_end' ||
@@ -622,8 +643,10 @@ export function useAgentBridge() {
 
         // Extract last todo snapshot regardless of skip guard
         let lastTodo: AgentEvent | undefined
+        let lastFollowUps: AgentEvent | undefined
         for (const ev of events) {
           if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
+          if (ev.kind === 'follow_ups') lastFollowUps = ev
         }
         if (lastTodo) {
           todoBySessionRef.current.set(sid, {
@@ -632,6 +655,25 @@ export function useAgentBridge() {
             ts: lastTodo.ts,
           })
           setTodoTick((t) => t + 1)
+        }
+        if (lastFollowUps && lastFollowUps.options?.length && !shouldSkip) {
+          // Replay follow_ups onto the last assistant (same runId guard as live path)
+          const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant')
+          if (lastAsst && lastAsst.runId === lastFollowUps.runId) {
+            const cleaned = lastFollowUps.options
+              .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+              .map((o) => o.trim())
+              .slice(0, 3)
+            if (cleaned.length > 0) {
+              dispatch({
+                type: 'message/update',
+                sessionId: sid,
+                messageId: lastAsst.id,
+                followUps: cleaned,
+                silent: true,
+              })
+            }
+          }
         }
 
         if (shouldSkip) {
@@ -737,6 +779,20 @@ export function useAgentBridge() {
       sessionId: sid,
       message: { id: uuid(), role: 'user', content: text, createdAt: Date.now() },
     })
+
+    // Clear followUps on all assistant messages in this session (new turn started)
+    const curMsgs = storeRef.current.sessions.find((s) => s.id === sid)?.messages ?? []
+    for (const m of curMsgs) {
+      if (m.role === 'assistant' && m.followUps) {
+        dispatch({
+          type: 'message/update',
+          sessionId: sid,
+          messageId: m.id,
+          followUps: null,
+          silent: true,
+        })
+      }
+    }
 
     // New user send supersedes cancel intent — must show running immediately.
     cancelIntentRef.current.delete(sid)

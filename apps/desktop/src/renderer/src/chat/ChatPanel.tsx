@@ -55,7 +55,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
           )}
         </div>
       </div>
-      <MessageList />
+      <MessageList onSend={(text) => onSend(text)} />
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer
         onSend={onSend}

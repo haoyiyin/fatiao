@@ -1,14 +1,19 @@
-import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
+import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button, Select, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import { useChatModelOptions, modelValueFromOverride } from '../hooks/useChatModelOptions'
+import {
+  useChatModelOptions,
+  modelValueFromOverride,
+  parseModelValue,
+} from '../hooks/useChatModelOptions'
 import type { ModelOverride, QueuedMessage } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
+  FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
 import QueueStrip from './QueueStrip'
@@ -41,26 +46,29 @@ export default function ChatComposer({
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings, setLastPermissionMode } = useSettings()
-  const { locale } = settings
+  const { locale, lastChatModel } = settings
   const { message: msg } = App.useApp()
   const [text, setText] = useState('')
   const textAreaRef = useRef<TextAreaRef>(null)
-  const { options } = useChatModelOptions()
+  const { options, loading: modelsLoading } = useChatModelOptions()
   const confirmFullPermission = useConfirmFullPermission()
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
-  const selectModelOptions = useMemo(() => {
-    if (!modelValue || options.some((o) => o.value === modelValue)) return options
-    const idx = modelValue.indexOf('::')
-    const modelId = idx !== -1 ? modelValue.slice(idx + 2) : modelValue
-    return [
-      ...options,
-      { label: `${modelId}（${t(locale, 'composer.model.deleted')}）`, value: modelValue, providerId: '', modelId: '' },
-    ]
-  }, [modelValue, options, locale])
+  // Live display: never show deleted ghost; prefer last used / sole option.
+  let displayModelValue = modelValue
+  if (!(displayModelValue && options.some((o) => o.value === displayModelValue))) {
+    const preferred = modelValueFromOverride(lastChatModel ?? null)
+    if (preferred && options.some((o) => o.value === preferred)) {
+      displayModelValue = preferred
+    } else if (options.length === 1) {
+      displayModelValue = options[0].value
+    } else {
+      displayModelValue = undefined
+    }
+  }
 
   const handleModelChange = useCallback(
     (val: string | undefined) => {
@@ -100,34 +108,75 @@ export default function ChatComposer({
     if (!running) scheduleComposerFocus(textAreaRef, { attempts: 4, gapMs: 30 })
   }, [running])
 
-  const resolvedModel = modelOverride ?? (options.length === 1 ? options[0] : null)
-  const sendDisabled = text.trim().length === 0 || resolvedModel === null
-
-  // Preselect when only one model available and session has no override yet.
+  // Static suggestion chip → fill input only (no auto-send).
   useEffect(() => {
-    if (!modelOverride && options.length === 1 && store.activeSessionId) {
-      const o = options[0]
-      dispatch({
-        type: 'session/setModelOverride',
-        sessionId: store.activeSessionId,
-        modelOverride: { providerId: o.providerId, modelId: o.modelId },
-      })
+    const onFill = (e: Event) => {
+      const detail = (e as CustomEvent<{ text: string }>).detail
+      if (detail?.text) {
+        setText(detail.text)
+        scheduleComposerFocus(textAreaRef)
+      }
     }
-  }, [options, modelOverride, store.activeSessionId, dispatch])
+    window.addEventListener(FILL_COMPOSER_EVENT, onFill)
+    return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
+  }, [])
+
+  // Send needs a model still present in options (or sole fallback).
+  const overrideStillValid =
+    !!modelValue && options.some((o) => o.value === modelValue)
+  const canResolveModel =
+    overrideStillValid ||
+    (!!displayModelValue && options.some((o) => o.value === displayModelValue)) ||
+    options.length === 1
+  const sendDisabled = text.trim().length === 0 || !canResolveModel
+
+  // Drop deleted/stale session model; fall back to last used or sole option.
+  useEffect(() => {
+    if (!store.activeSessionId || modelsLoading) return
+    const curVal = modelValueFromOverride(modelOverride)
+    if (curVal && options.some((o) => o.value === curVal)) return
+
+    const preferred = modelValueFromOverride(lastChatModel ?? null)
+    let next: ModelOverride | null = null
+    if (preferred && options.some((o) => o.value === preferred)) {
+      next = parseModelValue(preferred)
+    } else if (options.length === 1) {
+      const o = options[0]
+      next = { providerId: o.providerId, modelId: o.modelId }
+    }
+    const nextVal = modelValueFromOverride(next)
+    if (curVal === nextVal) return
+    dispatch({
+      type: 'session/setModelOverride',
+      sessionId: store.activeSessionId,
+      modelOverride: next,
+    })
+  }, [options, modelsLoading, modelOverride, store.activeSessionId, dispatch, lastChatModel])
 
   const send = useCallback(() => {
     const trimmed = text.trim()
     if (!trimmed || !store.activeSessionId) return
     // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
     let mo: ModelOverride | null = modelOverride
-    if (!mo && options.length === 1) {
-      const o = options[0]
-      mo = { providerId: o.providerId, modelId: o.modelId }
-      dispatch({
-        type: 'session/setModelOverride',
-        sessionId: store.activeSessionId,
-        modelOverride: mo,
-      })
+    const moVal = modelValueFromOverride(mo)
+    if (mo && (!moVal || !options.some((o) => o.value === moVal))) {
+      mo = null
+    }
+    if (!mo) {
+      const preferred = modelValueFromOverride(lastChatModel ?? null)
+      if (preferred && options.some((o) => o.value === preferred)) {
+        mo = parseModelValue(preferred)
+      } else if (options.length === 1) {
+        const o = options[0]
+        mo = { providerId: o.providerId, modelId: o.modelId }
+      }
+      if (mo) {
+        dispatch({
+          type: 'session/setModelOverride',
+          sessionId: store.activeSessionId,
+          modelOverride: mo,
+        })
+      }
     }
     if (!mo) return
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
@@ -139,7 +188,7 @@ export default function ChatComposer({
         msg.warning(t(locale, 'queue.full'))
       }
     })
-  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch])
+  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -213,10 +262,10 @@ export default function ChatComposer({
         <Select
           className="ft-composer-model"
           size="small"
-          value={modelValue}
+          value={displayModelValue}
           onChange={handleModelChange}
           options={[
-            ...selectModelOptions.map((o) => ({ label: o.label, value: o.value })),
+            ...options.map((o) => ({ label: o.label, value: o.value })),
             {
               label: t(locale, 'composer.model.addCustom'),
               value: '__add_custom_model__',

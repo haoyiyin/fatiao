@@ -30,6 +30,7 @@ export type AgentEventKind =
   | 'ask_user'
   | 'approval'
   | 'todo'
+  | 'follow_ups'
 
 export type AgentEvent = {
   sessionId: string

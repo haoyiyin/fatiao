@@ -482,6 +482,7 @@ export async function runPiGoal(
     }
 
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
+    // Follow-ups scheduled by agentIpc (host) after return — keeps done instant + one code path.
     appendDiag(dataRoot, {
       phase: 'end',
       sessionId,

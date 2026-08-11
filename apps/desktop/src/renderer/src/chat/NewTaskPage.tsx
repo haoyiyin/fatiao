@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
 import { Input, Button, Select } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined } from '@ant-design/icons'
@@ -10,12 +10,11 @@ import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
+import { shuffleSuggestionKeys } from './suggestionChips'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { useConfirmFullPermission } from './permissionConfirm'
 
 const { TextArea } = Input
-
-const CHIP_KEYS = ['hero.chips.1', 'hero.chips.2', 'hero.chips.3', 'hero.chips.4']
 
 interface NewTaskPageProps {
   onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null; permissionMode?: 'default' | 'full' }) => void
@@ -103,16 +102,19 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const needModel = options.length !== 1 && !modelVal
   const sendDisabled = !trimmed || submitting || needModel || options.length === 0
 
+  // open-webui: shuffle suggestion order each mount
+  const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
+
   return (
     <div className="ft-new-task">
       <div className="ft-hero">
         <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
         <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
         <div className="ft-hero-chips">
-          {CHIP_KEYS.map((key) => {
+          {chipKeys.map((key) => {
             const label = t(locale, key as MessageKey)
             return (
-              <button key={key} className="ft-chip" onClick={() => setText(label)}>
+              <button key={key} type="button" className="ft-chip" onClick={() => setText(label)}>
                 {label}
               </button>
             )
