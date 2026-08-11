@@ -38,30 +38,27 @@ export default function MessageList(): JSX.Element {
     return !visible.slice(lastUserIdx + 1).some((m) => m.role === 'assistant')
   })()
 
-  const lastContentLen = visible[visible.length - 1]?.content?.length ?? 0
+  const lastMsg = visible[visible.length - 1]
+  const lastContentLen = lastMsg?.content?.length ?? 0
+  // Thinking-only stream never bumps content length — pin must track thinking growth too.
+  const lastThinkingLen = lastMsg?.thinking?.length ?? 0
 
-  // Pin bottom after send / status height change / stream. Use container scrollTop
-  // (not scrollIntoView) so layout shrink from composer status does not clip half a bubble.
+  // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
     const el = listRef.current
     if (!el) return
     let cancelled = false
-    const pin = () => {
+    const pin = (): void => {
       if (cancelled || !listRef.current) return
       listRef.current.scrollTop = listRef.current.scrollHeight
     }
     pin()
-    const id = window.requestAnimationFrame(() => {
-      pin()
-      window.requestAnimationFrame(pin)
-    })
-    const t = window.setTimeout(pin, 80)
+    const id = window.requestAnimationFrame(pin)
     return () => {
       cancelled = true
       window.cancelAnimationFrame(id)
-      window.clearTimeout(t)
     }
-  }, [active?.messages.length, active?.running, showPending, lastContentLen])
+  }, [active?.messages.length, active?.running, showPending, lastContentLen, lastThinkingLen])
 
   // No active session → hero.  No messages + not running → hero.
   if (!active || (active.messages.length === 0 && !active.running)) {

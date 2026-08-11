@@ -1,10 +1,150 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react'
-import type { Message } from '../types/session'
+import {
+  Component,
+  useEffect,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode
+} from 'react'
+import type { Message, Session } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
 import logo from '../assets/logo.png'
+
+/**
+ * 1 code point / frame while `enabled`.
+ * Target in ref — stream growth never cancels the loop.
+ * `enabled=false` → always full text (history / session switch / finished).
+ */
+function useTypewriter(text: string, enabled: boolean): { shown: string; caughtUp: boolean } {
+  const [shown, setShown] = useState(() => (enabled ? '' : text))
+  const cpRef = useRef(enabled ? 0 : [...text].length)
+  const targetRef = useRef(text)
+  const enabledRef = useRef(enabled)
+  targetRef.current = text
+  enabledRef.current = enabled
+
+  useEffect(() => {
+    if (enabled) return
+    cpRef.current = [...text].length
+    setShown(text)
+  }, [text, enabled])
+
+  useEffect(() => {
+    if (!enabled) return
+    cpRef.current = 0
+    setShown('')
+    let raf = 0
+    let cancelled = false
+
+    const tick = (): void => {
+      if (cancelled || !enabledRef.current) return
+      const target = targetRef.current
+      const cps = [...target]
+      let i = cpRef.current
+      const prefix = cps.slice(0, Math.min(i, cps.length)).join('')
+      if (i > cps.length || (i > 0 && !target.startsWith(prefix))) i = 0
+      if (i < cps.length) {
+        i += 1
+        cpRef.current = i
+        setShown(cps.slice(0, i).join(''))
+      } else {
+        cpRef.current = cps.length
+      }
+      raf = window.requestAnimationFrame(tick)
+    }
+
+    raf = window.requestAnimationFrame(tick)
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(raf)
+    }
+  }, [enabled])
+
+  if (!enabled) return { shown: text, caughtUp: true }
+  return { shown, caughtUp: text.length === 0 || shown === text }
+}
+
+/** Compact thinking pane: typewriter + stick bottom + edge fade. */
+function ThinkingScroll({
+  text,
+  animate,
+  onCaughtUp
+}: {
+  text: string
+  animate: boolean
+  onCaughtUp?: (ok: boolean) => void
+}): ReactNode {
+  const ref = useRef<HTMLDivElement>(null)
+  const stickRef = useRef(true)
+  const fadeRafRef = useRef(0)
+  const [fadeTop, setFadeTop] = useState(false)
+  const [fadeBottom, setFadeBottom] = useState(false)
+  const { shown, caughtUp } = useTypewriter(text, animate)
+
+  useEffect(() => {
+    onCaughtUp?.(caughtUp)
+  }, [caughtUp, onCaughtUp])
+
+  const applyFade = (): void => {
+    const el = ref.current
+    if (!el) return
+    const { scrollTop, scrollHeight, clientHeight } = el
+    const top = scrollTop > 1
+    const bottom = scrollTop + clientHeight < scrollHeight - 1
+    setFadeTop((p) => (p === top ? p : top))
+    setFadeBottom((p) => (p === bottom ? p : bottom))
+  }
+
+  const scheduleFade = (): void => {
+    if (fadeRafRef.current) return
+    fadeRafRef.current = window.requestAnimationFrame(() => {
+      fadeRafRef.current = 0
+      applyFade()
+    })
+  }
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onScroll = (): void => {
+      const { scrollTop, scrollHeight, clientHeight } = el
+      stickRef.current = scrollTop + clientHeight >= scrollHeight - 24
+      scheduleFade()
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleFade) : null
+    ro?.observe(el)
+    const body = el.firstElementChild
+    if (body) ro?.observe(body)
+    applyFade()
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro?.disconnect()
+      if (fadeRafRef.current) window.cancelAnimationFrame(fadeRafRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (stickRef.current) el.scrollTop = el.scrollHeight
+    scheduleFade()
+  }, [shown])
+
+  const cls =
+    'ft-assistant-thinking-scroll' +
+    (fadeTop ? ' ft-think-fade-top' : '') +
+    (fadeBottom ? ' ft-think-fade-bottom' : '')
+
+  return (
+    <div ref={ref} className={cls}>
+      <div className="ft-assistant-thinking-body">{shown}</div>
+    </div>
+  )
+}
 
 function formatDuration(ms: number): string {
   const s = ms / 1000
@@ -31,7 +171,6 @@ function roleClass(role: Message['role']): string {
   }
 }
 
-/** Keep chat usable if react-markdown throws on odd input. */
 class MdSafe extends Component<{ text: string }, { failed: boolean }> {
   state = { failed: false }
 
@@ -51,6 +190,28 @@ class MdSafe extends Component<{ text: string }, { failed: boolean }> {
   }
 }
 
+function AssistantAnswer({ text, animate }: { text: string; animate: boolean }): ReactNode {
+  const { shown, caughtUp } = useTypewriter(text, animate)
+  return (
+    <div className="ft-assistant-response">
+      {!animate || caughtUp ? (
+        <MdSafe text={text} />
+      ) : (
+        <div className="ft-md ft-md-plain">{shown}</div>
+      )}
+    </div>
+  )
+}
+
+function isNewestAssistant(active: Session | null | undefined, messageId: string): boolean {
+  if (!active) return false
+  for (let i = active.messages.length - 1; i >= 0; i--) {
+    const m = active.messages[i]
+    if (m.role === 'assistant') return m.id === messageId
+  }
+  return false
+}
+
 export default function MessageBubble({ message }: { message: Message }): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
@@ -58,12 +219,63 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
 
-  const thinking = message.thinking?.trim()
-  const thinkingCollapsed = message.thinkingCollapsed !== false
-  const hasContent = typeof message.content === 'string' && message.content.length > 0
+  const thinkingRaw = typeof message.thinking === 'string' ? message.thinking : ''
+  const hasThinking = thinkingRaw.length > 0
+  const body =
+    typeof message.content === 'string' ? message.content : String(message.content ?? '')
+  const hasContent = body.length > 0
+
+  const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
+  // Finished: terminal stamps durationMs / collapses thinking. No runId = not a stream bubble.
+  const finished =
+    message.durationMs != null || message.thinkingCollapsed === true || !message.runId
+  const candidate =
+    isAssistant && !finished && isNewestAssistant(active, message.id)
+
+  // Sticky live latch — busy sync can flicker running=false mid-stream and dump full text.
+  // Remount (session switch) starts latch false → history shows full immediately.
+  const liveLatchRef = useRef(false)
+  if (finished) liveLatchRef.current = false
+  else if (candidate && active?.running) liveLatchRef.current = true
+  const liveStream = candidate && (liveLatchRef.current || !!active?.running)
+
+  // Live: force expand so thinking body mounts and types.
+  const thinkingCollapsed = liveStream ? false : message.thinkingCollapsed === true
+
+  const [thinkingCaughtUp, setThinkingCaughtUp] = useState(() => !hasThinking)
+  // Reset catch-up when this bubble enters a new live session / thinking appears.
+  const liveId = liveStream ? message.id : ''
+  useEffect(() => {
+    if (!liveId) {
+      setThinkingCaughtUp(true)
+      return
+    }
+    setThinkingCaughtUp(!hasThinking)
+  }, [liveId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Once answer was allowed to show, never hide it again (text-first then late thinking).
+  const answerReleasedRef = useRef(false)
+  if (!liveStream) answerReleasedRef.current = false
+  else if (!hasThinking || thinkingCaughtUp) answerReleasedRef.current = true
+
+  // Hold answer until thinking finished typing — unless answer already released.
+  const holdAnswer =
+    liveStream && hasThinking && !thinkingCaughtUp && !answerReleasedRef.current
+
+  // Keep animate true entire live lifetime — toggling off/on restarts typewriter from empty.
+  const thinkingAnimate = liveStream && hasThinking
+  // After first thinking catch-up (or none / released): type answer while still live.
+  const answerAnimate = liveStream && !holdAnswer
+
+  const onThinkingCaughtUp = (ok: boolean): void => {
+    if (!liveStream) return
+    // If more thinking arrives later, caughtUp goes false again — re-type only that growth
+    // by keeping animate true while !caughtUp; answer stays if already released.
+    setThinkingCaughtUp(ok)
+  }
 
   const toggleThinking = (): void => {
-    if (!store.activeSessionId) return
+    if (!store.activeSessionId || liveStream) return
     dispatch({
       type: 'message/update',
       sessionId: store.activeSessionId,
@@ -76,34 +288,53 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
     const name = isUser
       ? t(locale, 'chat.name.user')
       : t(locale, 'chat.name.assistant')
-    const body = typeof message.content === 'string' ? message.content : String(message.content ?? '')
-    const bodyBlock = hasContent ? (
-      isUser ? (
-        <div className={roleClass(message.role)}>
-          <MdSafe text={body} />
-        </div>
-      ) : (
-        <div className="ft-assistant-response">
-          <MdSafe text={body} />
-        </div>
-      )
-    ) : null
+
+    const bodyBlock =
+      hasContent && !holdAnswer ? (
+        isUser ? (
+          <div className={roleClass(message.role)}>
+            <MdSafe text={body} />
+          </div>
+        ) : (
+          <AssistantAnswer text={body} animate={answerAnimate} />
+        )
+      ) : null
+
     const thinkingBlock =
-      isAssistant && thinking ? (
-        <div className={`ft-assistant-thinking${thinkingCollapsed ? ' ft-assistant-thinking-collapsed' : ''}`}>
+      isAssistant && hasThinking ? (
+        <div
+          className={`ft-assistant-thinking${thinkingCollapsed ? ' ft-assistant-thinking-collapsed' : ''}`}
+        >
           <button
             className="ft-assistant-thinking-toggle"
             onClick={toggleThinking}
             aria-expanded={!thinkingCollapsed}
-            aria-label={thinkingCollapsed ? t(locale, 'chat.thinking.expand') : t(locale, 'chat.thinking.collapse')}
-            title={thinkingCollapsed ? t(locale, 'chat.thinking.expand') : t(locale, 'chat.thinking.collapse')}
+            aria-label={
+              thinkingCollapsed
+                ? t(locale, 'chat.thinking.expand')
+                : t(locale, 'chat.thinking.collapse')
+            }
+            title={
+              thinkingCollapsed
+                ? t(locale, 'chat.thinking.expand')
+                : t(locale, 'chat.thinking.collapse')
+            }
           >
-            <span className="ft-assistant-thinking-chevron">{thinkingCollapsed ? '▸' : '▾'}</span>
+            <span className="ft-assistant-thinking-chevron">
+              {thinkingCollapsed ? '▸' : '▾'}
+            </span>
             <span>{t(locale, 'chat.thinking.label')}</span>
           </button>
-          {!thinkingCollapsed && <div className="ft-assistant-thinking-body">{thinking}</div>}
+          {!thinkingCollapsed && (
+            <ThinkingScroll
+              text={thinkingRaw}
+              animate={thinkingAnimate}
+              onCaughtUp={onThinkingCaughtUp}
+            />
+          )}
         </div>
       ) : null
+
     const metaBlock =
       isAssistant && message.durationMs != null ? (
         <div className="ft-bubble-meta">{formatDuration(message.durationMs)}</div>

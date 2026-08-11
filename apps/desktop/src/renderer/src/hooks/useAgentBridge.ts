@@ -73,12 +73,15 @@ function applyAgentEvent(
     } else {
       const nextThinking = prev.thinking + event.text
       streamMsg.set(key, { ...prev, thinking: nextThinking })
+      // Keep expanded while streaming — text-first append leaves thinkingCollapsed unset
+      // and old `!== false` UI treated undefined as collapsed (thinking invisible until done).
       dispatch({
         type: 'message/update',
         sessionId: sid,
         messageId: prev.messageId,
         silent,
-        thinking: nextThinking
+        thinking: nextThinking,
+        thinkingCollapsed: false
       })
     }
     return
@@ -270,14 +273,19 @@ function applyAgentEvent(
   if (event.kind === 'error' || event.kind === 'cancelled') {
     const key = `${sid}:${event.runId}`
     const entry = streamMsg.get(key)
-    if (entry && entry.thinking.length > 0) {
+    if (entry) {
+      const nowTs = event.ts || Date.now()
+      // Always stamp durationMs so UI never re-typewriters this bubble on session switch.
       dispatch({
         type: 'message/update',
         sessionId: sid,
         messageId: entry.messageId,
         silent,
-        thinkingCollapsed: true,
-        thinking: entry.thinking
+        content: entry.text,
+        durationMs: Math.max(0, nowTs - entry.firstTextTs),
+        ...(entry.thinking.length > 0
+          ? { thinkingCollapsed: true, thinking: entry.thinking }
+          : {})
       })
     }
     streamMsg.delete(key)

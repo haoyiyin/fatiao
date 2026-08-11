@@ -249,8 +249,10 @@ const SessionContext = createContext<SessionContextValue | null>(null)
 export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
   const [store, dispatch] = useReducer(reducer, null, createInitialState)
 
+  // Debounce persist — stream tokens would otherwise JSON.stringify+localStorage every delta (jank).
   useEffect(() => {
-    saveSessions(store)
+    const id = window.setTimeout(() => saveSessions(store), 400)
+    return () => window.clearTimeout(id)
   }, [store])
 
   return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
