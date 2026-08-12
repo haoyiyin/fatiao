@@ -284,6 +284,12 @@ export type MessageKey =
   | 'todo.collapse'
   | 'todo.expand'
   | 'todo.more'
+  | 'subagent.heading'
+  | 'subagent.collapse'
+  | 'subagent.expand'
+  | 'subagent.err.stopped'
+  | 'subagent.err.sessionDeleted'
+  | 'subagent.err.superseded'
   | 'hooks.trigger.fileWatch'
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
@@ -581,6 +587,12 @@ const zh: Record<MessageKey, string> = {
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
   'todo.more': '另有 {n} 项',
+  'subagent.heading': '小助理',
+  'subagent.collapse': '折叠小助理',
+  'subagent.expand': '展开小助理',
+  'subagent.err.stopped': '已停止',
+  'subagent.err.sessionDeleted': '会话已删除',
+  'subagent.err.superseded': '已被新任务取代',
   'hooks.trigger.fileWatch': '文件监听',
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
@@ -877,6 +889,12 @@ const en: Record<MessageKey, string> = {
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',
   'todo.more': '+{n} more',
+  'subagent.heading': 'Assistants',
+  'subagent.collapse': 'Collapse assistants',
+  'subagent.expand': 'Expand assistants',
+  'subagent.err.stopped': 'Stopped',
+  'subagent.err.sessionDeleted': 'Session deleted',
+  'subagent.err.superseded': 'Replaced by a newer run',
   'hooks.trigger.fileWatch': 'File Watch',
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',

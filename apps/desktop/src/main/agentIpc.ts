@@ -11,6 +11,7 @@ import { resolveLlmDataRoot } from './agent/llmConfig'
 import { withAgentSessionId } from './agent/runContext'
 import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
+import { cancelAllSubagents } from './agent/subagent/subagentStore'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 import { resolveApproval, resolveAllForRun, setApprovalWindowGetter } from './agent/approvalQueue'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
@@ -383,6 +384,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     const { sessionId } = parsed.data
     const aborted = runRegistry.abortRun(sessionId)
+    // Belt-and-suspenders: cancel children even if parent signal listener is late/missing
+    // (sandbox race, end-context order). Per-session manager only.
+    cancelAllSubagents(sessionId, 'parent_abort')
     const cleared = runRegistry.clearQueue(sessionId)
     for (const item of cleared) {
       item.resolve({ ok: false, message: '队列已清空', fatiaoCode: 'E_QUEUE_CLEARED' })

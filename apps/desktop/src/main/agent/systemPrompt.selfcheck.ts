@@ -22,6 +22,11 @@ assert(/artifact/i.test(SYSTEM_PROMPT), 'contains artifact delivery')
 assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT), 'contains Stage-1 desktop tool')
 assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'contains web.fetch')
 assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
+assert(/\bAgent\b/.test(SYSTEM_PROMPT) && /get_subagent_result/.test(SYSTEM_PROMPT), 'contains subagent tools')
+assert(/Delegating to sub-agents/.test(SYSTEM_PROMPT), 'contains prime-style subagent section')
+assert(/context-heavy research|independent implementation/.test(SYSTEM_PROMPT), 'contains when/why delegate rule')
+assert(/single known lookup/.test(SYSTEM_PROMPT), 'contains inline-not-spawn rule')
+assert(/子任务性质|subtask/.test(SYSTEM_PROMPT), 'names follow subtask nature')
 
 // Removed product: no workflow save / graph / code node / hooks guidance
 assert(!/workflow_apply|workflow\.apply|mode:\s*"patch"/.test(SYSTEM_PROMPT), 'no workflow apply/patch')

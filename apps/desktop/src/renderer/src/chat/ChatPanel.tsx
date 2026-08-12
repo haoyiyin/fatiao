@@ -4,11 +4,13 @@ import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
 import TodoPanel from './TodoPanel'
+import SubagentPanel from './SubagentPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage } from '../types/session'
 import type { TodoSnapshot } from './TodoPanel'
+import type { SubagentSnapshot } from './SubagentPanel'
 
 interface ChatPanelProps {
   onSend: (
@@ -20,13 +22,14 @@ interface ChatPanelProps {
   showResults?: boolean
   onShowResults?: () => void
   todoSnapshot?: TodoSnapshot | null
+  subagentSnapshot?: SubagentSnapshot | null
   /** Active-session queue (renderer-side). Phase C QueueStrip consumes these. */
   messageQueue?: QueuedMessage[]
   updateQueuedMessage?: (id: string, text: string) => boolean
   cancelQueuedMessage?: (id: string) => void
 }
 
-export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage }: ChatPanelProps): JSX.Element {
+export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -57,6 +60,7 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
       </div>
       <MessageList onSend={(text) => onSend(text)} />
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
+      <SubagentPanel snapshot={subagentSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer
         onSend={onSend}
         onStop={onStop}

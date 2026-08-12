@@ -9,6 +9,8 @@ import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
 import { gcTodoCollapseMap } from '../chat/TodoPanel'
+import type { SubagentSnapshot } from '../chat/SubagentPanel'
+import { gcSubagentCollapseMap } from '../chat/SubagentPanel'
 
 const ERR_KEYS = new Set([
   'E_NO_CREDENTIALS',
@@ -344,6 +346,8 @@ export function useAgentBridge() {
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
+  const subagentBySessionRef = useRef(new Map<string, SubagentSnapshot>())
+  const [subagentTick, setSubagentTick] = useState(0)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
 
@@ -357,6 +361,13 @@ export function useAgentBridge() {
         changed = true
       }
     }
+    let subChanged = false
+    for (const k of subagentBySessionRef.current.keys()) {
+      if (!ids.has(k)) {
+        subagentBySessionRef.current.delete(k)
+        subChanged = true
+      }
+    }
     // GC queue map
     for (const k of queueRef.current.keys()) {
       if (!ids.has(k)) {
@@ -365,7 +376,9 @@ export function useAgentBridge() {
       }
     }
     gcTodoCollapseMap(ids)
+    gcSubagentCollapseMap(ids)
     if (changed) setTodoTick((t) => t + 1)
+    if (subChanged) setSubagentTick((t) => t + 1)
   }, [store.sessions])
 
   // Sole onAgentLog subscriber (AGENTS.md)
@@ -383,6 +396,16 @@ export function useAgentBridge() {
           ts: event.ts,
         })
         setTodoTick((t) => t + 1)
+        return
+      }
+      if (event.kind === 'subagent' && Array.isArray(event.agents)) {
+        // Drop superseded-run snapshots (same guard as terminal assistant events).
+        if (live && event.runId !== live) return
+        subagentBySessionRef.current.set(event.sessionId, {
+          agents: event.agents,
+          ts: event.ts,
+        })
+        setSubagentTick((t) => t + 1)
         return
       }
       if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
@@ -597,11 +620,13 @@ export function useAgentBridge() {
           terminalHasContent ||
           events.length === 0
 
-        // Extract last todo snapshot regardless of skip guard
+        // Extract last todo/subagent snapshot regardless of skip guard
         let lastTodo: AgentEvent | undefined
+        let lastSubagent: AgentEvent | undefined
         let lastFollowUps: AgentEvent | undefined
         for (const ev of events) {
           if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
+          if (ev.kind === 'subagent' && Array.isArray(ev.agents)) lastSubagent = ev
           if (ev.kind === 'follow_ups') lastFollowUps = ev
         }
         if (lastTodo) {
@@ -611,6 +636,13 @@ export function useAgentBridge() {
             ts: lastTodo.ts,
           })
           setTodoTick((t) => t + 1)
+        }
+        if (lastSubagent) {
+          subagentBySessionRef.current.set(sid, {
+            agents: lastSubagent.agents!,
+            ts: lastSubagent.ts,
+          })
+          setSubagentTick((t) => t + 1)
         }
         if (lastFollowUps && lastFollowUps.options?.length && !shouldSkip) {
           // Replay follow_ups onto the last assistant (same runId guard as live path)
@@ -1089,8 +1121,10 @@ export function useAgentBridge() {
 
   const activeId = store.activeSessionId
   void todoTick
+  void subagentTick
   void queueTick
   const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
+  const subagentSnapshot = activeId ? (subagentBySessionRef.current.get(activeId) ?? null) : null
 
   const messageQueue: QueuedMessage[] = activeId ? (queueRef.current.get(activeId) ?? []) : []
 
@@ -1101,6 +1135,7 @@ export function useAgentBridge() {
     askUserPrompt,
     onAskUserAnswer,
     todoSnapshot,
+    subagentSnapshot,
     messageQueue,
     updateQueuedMessage,
     cancelQueuedMessage,

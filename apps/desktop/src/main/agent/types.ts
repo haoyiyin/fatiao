@@ -31,6 +31,21 @@ export type AgentEventKind =
   | 'approval'
   | 'todo'
   | 'follow_ups'
+  | 'subagent'
+
+export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+
+export type SubagentAgentView = {
+  id: string
+  name: string
+  description: string
+  status: SubagentStatus
+  text: string
+  activeTool?: string
+  error?: string
+  startedAt?: number
+  endedAt?: number
+}
 
 export type AgentEvent = {
   sessionId: string
@@ -59,4 +74,6 @@ export type AgentEvent = {
     blockedBy?: number[]
   }>
   nextId?: number
+  /** subagent panel snapshot (parent sessionId+runId) */
+  agents?: SubagentAgentView[]
 }

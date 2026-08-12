@@ -34,6 +34,18 @@ import {
   endTodoRunContext,
   runWithTodoContext,
 } from './todo/todoTool'
+import {
+  subagentExtension,
+  AGENT_TOOL_NAME,
+  GET_SUBAGENT_RESULT_TOOL_NAME,
+  STEER_SUBAGENT_TOOL_NAME,
+  isSubagentToolName,
+  beginSubagentRunContext,
+  endSubagentRunContext,
+  runWithSubagentContext,
+  cancelAllSubagents,
+  cancelAndDrainSubagents,
+} from './subagent/subagentTool'
 import { mkdirSync } from 'fs'
 import { join, resolve, sep, basename, extname } from 'path'
 import { homedir } from 'os'
@@ -142,6 +154,9 @@ export async function runPiGoal(
   const enabledSkillPaths = resolveEnabledSkillPaths(dataRoot)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
+  // Shell before factories (bash guard needs path)
+  const shellRuntime = detectShellRuntime()
+
   // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
   const factories: any[] = [
@@ -149,6 +164,7 @@ export async function runPiGoal(
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
     askUserQuestionExtension,
     todoExtension,
+    subagentExtension,
   ]
   let hermesOn = false
   if (agentMemoryWanted) {
@@ -216,7 +232,6 @@ export async function runPiGoal(
   }
 
   // Auto-compact when context near window; silent — no AgentEvent kind for UI.
-  const shellRuntime = detectShellRuntime()
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
@@ -265,8 +280,16 @@ export async function runPiGoal(
   beginAskUserRunContext(sessionId, runId, emit)
   beginApprovalRunContext(sessionId, runId, emit, opts.permissionMode)
   beginTodoRunContext(sessionId, runId, emit)
+  beginSubagentRunContext(sessionId, runId, emit, signal, {
+    sessionCwd,
+    dataRoot,
+    model,
+    modelRuntime,
+    permissionMode: opts.permissionMode ?? 'default',
+    shellPath: shellRuntime.shellPath ?? undefined,
+  })
 
-  // Agent-first: pi coding tools + ask_user_question
+  // Agent-first: pi coding tools + ask_user_question + subagents
   session.setActiveToolsByName([
     'read',
     'bash',
@@ -275,6 +298,9 @@ export async function runPiGoal(
     ...listBridgedToolNames(),
     ASK_USER_QUESTION_TOOL_NAME,
     TODO_TOOL_NAME,
+    AGENT_TOOL_NAME,
+    GET_SUBAGENT_RESULT_TOOL_NAME,
+    STEER_SUBAGENT_TOOL_NAME,
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
 
@@ -292,6 +318,9 @@ export async function runPiGoal(
         ...listBridgedToolNames(),
         ASK_USER_QUESTION_TOOL_NAME,
         TODO_TOOL_NAME,
+        AGENT_TOOL_NAME,
+        GET_SUBAGENT_RESULT_TOOL_NAME,
+        STEER_SUBAGENT_TOOL_NAME,
       ])
     } catch {
       /* session may be settling */
@@ -352,7 +381,7 @@ export async function runPiGoal(
       toolStartCount++
       const name = fromApiToolName(event.toolName)
       if (name === 'write') writeArgsByCallId.set(event.toolCallId, event.args)
-      if (name === TODO_TOOL_NAME) return
+      if (name === TODO_TOOL_NAME || isSubagentToolName(event.toolName) || isSubagentToolName(name)) return
       emit({
         sessionId,
         runId,
@@ -375,7 +404,7 @@ export async function runPiGoal(
         })
       }
       writeArgsByCallId.delete(event.toolCallId)
-      if (name === TODO_TOOL_NAME) return
+      if (name === TODO_TOOL_NAME || isSubagentToolName(event.toolName) || isSubagentToolName(name)) return
       if (
         event.isError &&
         isHermesToolName(name) &&
@@ -402,13 +431,16 @@ export async function runPiGoal(
 
   const onAbort = () => {
     // Best-effort abort; session may already be settling.
+    cancelAllSubagents(sessionId, 'parent_abort')
     void session.abort().catch(() => {})
   }
 
   if (signal.aborted) {
     unsubscribe()
+    await cancelAndDrainSubagents(sessionId, 'parent_abort')
     void session.abort().catch(() => {})
     session.dispose()
+    endSubagentRunContext(sessionId)
     endAskUserRunContext()
     endApprovalRunContext()
     endTodoRunContext(sessionId)
@@ -419,7 +451,9 @@ export async function runPiGoal(
   signal.addEventListener('abort', onAbort, { once: true })
 
   try {
-    await runWithTodoContext(sessionId, () => session.prompt(goal))
+    await runWithTodoContext(sessionId, () =>
+      runWithSubagentContext(sessionId, () => session.prompt(goal)),
+    )
     done = true
     const durationMs = Date.now() - startTs
 
@@ -543,6 +577,9 @@ export async function runPiGoal(
   } finally {
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
+    // Drain children WHILE approval context still live (gated child tools on abort path).
+    await cancelAndDrainSubagents(sessionId, 'parent_end')
+    endSubagentRunContext(sessionId)
     endAskUserRunContext()
     endApprovalRunContext()
     endTodoRunContext(sessionId)

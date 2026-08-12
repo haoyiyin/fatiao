@@ -34,7 +34,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve } = useAgentBridge()
+  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
@@ -193,6 +193,7 @@ export default function AppShell(): JSX.Element {
                 running={running}
                 showResults={false}
                 todoSnapshot={todoSnapshot}
+                subagentSnapshot={subagentSnapshot}
                 messageQueue={messageQueue}
                 updateQueuedMessage={updateQueuedMessage}
                 cancelQueuedMessage={cancelQueuedMessage}
@@ -216,6 +217,7 @@ export default function AppShell(): JSX.Element {
             showResults={Boolean(store.activeSessionId)}
             onShowResults={handleShowOutput}
             todoSnapshot={todoSnapshot}
+            subagentSnapshot={subagentSnapshot}
             messageQueue={messageQueue}
             updateQueuedMessage={updateQueuedMessage}
             cancelQueuedMessage={cancelQueuedMessage}

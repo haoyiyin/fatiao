@@ -33,6 +33,17 @@ import {
   runWithTodoContext,
 } from '../todo/todoTool'
 import { getTodoState, setTodoState, emitTodoSnapshot } from '../todo/todoStore'
+import {
+  subagentExtension,
+  AGENT_TOOL_NAME,
+  GET_SUBAGENT_RESULT_TOOL_NAME,
+  STEER_SUBAGENT_TOOL_NAME,
+  beginSubagentRunContext,
+  endSubagentRunContext,
+  runWithSubagentContext,
+  cancelAllSubagents,
+  cancelAndDrainSubagents,
+} from '../subagent/subagentTool'
 import { openPiSessionManager } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
@@ -69,6 +80,8 @@ function send(msg: WorkerToHost): void {
 let bridge: PendingToolBridge | null = null
 let currentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | null = null
 let aborted = false
+let activeSessionId: string | null = null
+let activeParentAbort: AbortController | null = null
 
 // ─── run pi goal ──────────────────────────────────────────────────────────────
 
@@ -153,10 +166,16 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   bridge = new PendingToolBridge()
   bridge.setSender(send)
 
-  const factories: Array<(pi: any) => void> = [
+  const childFactories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd)),
+  ]
+  const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]
+
+  const factories: Array<(pi: any) => void> = [
+    ...childFactories,
     todoExtension,
+    subagentExtension,
   ]
   let hermesOn = false
   if (agentMemoryWanted) {
@@ -204,6 +223,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     'write',
     ...toolNames,
     TODO_TOOL_NAME,
+    AGENT_TOOL_NAME,
+    GET_SUBAGENT_RESULT_TOOL_NAME,
+    STEER_SUBAGENT_TOOL_NAME,
     ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
   ])
   currentSession = session
@@ -214,7 +236,17 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     hermesDead = true
     hermesOn = false
     try {
-      session.setActiveToolsByName(['read', 'bash', 'edit', 'write', ...toolNames, TODO_TOOL_NAME])
+      session.setActiveToolsByName([
+        'read',
+        'bash',
+        'edit',
+        'write',
+        ...toolNames,
+        TODO_TOOL_NAME,
+        AGENT_TOOL_NAME,
+        GET_SUBAGENT_RESULT_TOOL_NAME,
+        STEER_SUBAGENT_TOOL_NAME,
+      ])
     } catch {
       /* settling */
     }
@@ -234,6 +266,21 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   }
 
   beginTodoRunContext(sessionId, runId, emit)
+
+  // Abort signal for parent run (worker receives abort message → abort session)
+  const parentAbort = new AbortController()
+  activeSessionId = sessionId
+  activeParentAbort = parentAbort
+  beginSubagentRunContext(sessionId, runId, emit, parentAbort.signal, {
+    sessionCwd,
+    dataRoot,
+    model,
+    modelRuntime,
+    permissionMode: 'full', // worker tools already gated on host approval queue
+    shellPath: shellRuntime.shellPath ?? undefined,
+    childExtensionFactories: childFactories,
+    childActiveToolNames: childActiveTools,
+  })
 
   // Re-emit snapshot so UI panel syncs on worker restart (ring replay may miss)
   if (
@@ -295,7 +342,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   })
 
   try {
-    await runWithTodoContext(sessionId, () => session.prompt(goal))
+    await runWithTodoContext(sessionId, () =>
+      runWithSubagentContext(sessionId, () => session.prompt(goal)),
+    )
 
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
     // Must emit cancelled — never E_MODEL_ERROR.
@@ -325,11 +374,17 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()
+    // Drain children first (host approval still owns gated tools via IPC bridge).
+    await cancelAndDrainSubagents(sessionId, 'parent_end')
+    parentAbort.abort()
     session.dispose()
     bridge?.rejectAll('session ended')
     bridge = null
     currentSession = null
+    activeSessionId = null
+    activeParentAbort = null
     endTodoRunContext(sessionId)
+    endSubagentRunContext(sessionId)
   }
 }
 
@@ -381,6 +436,8 @@ function main(): void {
 
     if (msg.type === 'abort') {
       aborted = true
+      if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
+      activeParentAbort?.abort()
       void currentSession?.abort().catch(() => {})
       return
     }
