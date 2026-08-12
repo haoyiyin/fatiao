@@ -1,6 +1,7 @@
 import { join, resolve, relative, isAbsolute } from 'path'
 import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'fs'
 import { deleteMemory } from './agent/memory/memoryIndex'
+import { memoryDir } from './agent/agentPaths'
 
 // ── Types ──
 
@@ -27,9 +28,7 @@ export type MemoryListResult = {
 
 // ── Paths ──
 
-export function memoryDir(dataRoot: string): string {
-  return resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
-}
+export { memoryDir }
 
 // ── Path jail ──
 
@@ -64,7 +63,7 @@ export function parseEntries(raw: string): string[] {
 // ── Add ──
 
 /**
- * Append a new memory entry to the target file under dataRoot/pi/pi-hermes-memory.
+ * Append a new memory entry to the target file under dataRoot/agent/memory.
  * Creates directory + file if missing. Appends ENTRY_DELIMITER.
  * Optional metadata comment: <!-- created=ISO --> at end of entry body.
  */
@@ -75,7 +74,7 @@ export function addMemoryEntry(
   opts?: { metadata?: { created: string } },
 ): { added: true; entry: string } {
   const body = content.trim()
-  const dir = resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
+  const dir = memoryDir(dataRoot)
   mkdirSync(dir, { recursive: true })
   const file = resolveTargetFile(dataRoot, target)
 
@@ -187,7 +186,7 @@ function tryReconcileSqlite(
 ): boolean {
   try {
     // Use memoryIndex.deleteMemory — soft-fail if db unavailable
-    // dataRoot is two levels up from memDir (memDir = dataRoot/pi/pi-hermes-memory)
+    // dataRoot is two levels up from memDir (memDir = dataRoot/agent/memory)
     const dataRoot = resolve(memDir, '..', '..')
     const result = deleteMemory(dataRoot, { target, content })
     return result.ok ? result.deleted : false

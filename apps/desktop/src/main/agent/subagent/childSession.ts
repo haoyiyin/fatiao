@@ -75,8 +75,8 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
     activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames()]
   }
 
-  // agentDir: reuse parent dataRoot/pi via PI_CODING_AGENT_DIR already set by parent run
-  const agentDir = process.env['PI_CODING_AGENT_DIR'] || join(opts.sessionCwd, '..', '..', 'pi')
+  // agentDir: reuse parent dataRoot/agent via PI_CODING_AGENT_DIR already set by parent run
+  const agentDir = process.env['PI_CODING_AGENT_DIR'] || join(opts.sessionCwd, '..', '..', 'agent')
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: workCwd,

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { agentDir, authPath, modelsPath } from './agentPaths'
 import type { CredentialInfo } from '@earendil-works/pi-ai'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
 import { getMainSettings, setMainSettings, type CustomModelMeta } from '../settings/store'
@@ -132,10 +133,8 @@ let runtimePromise: Promise<ModelRuntime> | null = null
 export function getModelAuthRuntime(): Promise<ModelRuntime> {
   if (runtimePromise) return runtimePromise
   const root = getModelAuthDataRoot()
-  const authPath = join(root, 'pi', 'auth.json')
-  const modelsPath = join(root, 'pi', 'models.json')
-  mkdirSync(join(root, 'pi'), { recursive: true })
-  runtimePromise = ModelRuntime.create({ authPath, modelsPath }).then(async (rt) => {
+  mkdirSync(agentDir(root), { recursive: true })
+  runtimePromise = ModelRuntime.create({ authPath: authPath(root), modelsPath: modelsPath(root) }).then(async (rt) => {
     await ensureCustomProvidersRegistered(rt)
     return rt
   })
@@ -147,23 +146,23 @@ export function invalidateModelAuthRuntime(): void { runtimePromise = null }
 /** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
 export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
   const root = getModelAuthDataRoot()
-  const authPath = join(root, 'pi', 'auth.json')
+  const authFile = authPath(root)
 
-  if (!existsSync(authPath)) {
-    mkdirSync(join(root, 'pi'), { recursive: true })
+  if (!existsSync(authFile)) {
+    mkdirSync(agentDir(root), { recursive: true })
   }
 
   let data: Record<string, unknown> = {}
-  if (existsSync(authPath)) {
+  if (existsSync(authFile)) {
     try {
-      data = JSON.parse(readFileSync(authPath, 'utf-8'))
+      data = JSON.parse(readFileSync(authFile, 'utf-8'))
     } catch {
       // corrupt file, start fresh
     }
   }
 
   data[providerId] = { type: 'api_key', key: apiKey }
-  writeFileSync(authPath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
+  writeFileSync(authFile, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
 }
 
 // ─── URL guard ────────────────────────────────────────────────────────────────

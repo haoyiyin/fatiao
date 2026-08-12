@@ -13,7 +13,7 @@ const ENTRY_DELIMITER = '\n§\n'
 const TARGET_FILE = { user: 'USER.md', memory: 'MEMORY.md', failure: 'failures.md' }
 
 function memoryDir(dataRoot) {
-  return resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
+  return resolve(join(dataRoot, 'agent', 'memory'))
 }
 
 function assertInside(absPath, root) {
@@ -35,7 +35,7 @@ function resolveTargetFile(dataRoot, target) {
 import fs from 'node:fs'
 
 function _memoryDir(dataRoot) {
-  return resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
+  return resolve(join(dataRoot, 'agent', 'memory'))
 }
 function _resolveTargetFile(dataRoot, target) {
   const dir = _memoryDir(dataRoot)

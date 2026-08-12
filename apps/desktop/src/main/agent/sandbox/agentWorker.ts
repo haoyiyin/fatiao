@@ -55,6 +55,7 @@ import { openPiSessionManager } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
+import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
@@ -123,7 +124,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     installFsJail([dataRoot, sessionCwd])
     log('[fsJail] installed for roots:', dataRoot, sessionCwd)
   }
-  const agentDir = join(dataRoot, 'pi')
+  const agentDir = resolveAgentDir(dataRoot)
   mkdirSync(agentDir, { recursive: true })
   const skillsPath = join(dataRoot, 'agent', 'skills')
   mkdirSync(skillsPath, { recursive: true })
@@ -134,8 +135,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const agentMemoryWanted = start.agentMemory !== false
 
   const modelRuntime = await ModelRuntime.create({
-    authPath: join(dataRoot, 'pi', 'auth.json'),
-    modelsPath: join(dataRoot, 'pi', 'models.json'),
+    authPath: authPath(dataRoot),
+    modelsPath: modelsPath(dataRoot),
   })
 
   // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox

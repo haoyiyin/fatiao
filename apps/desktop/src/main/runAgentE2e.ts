@@ -151,7 +151,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
 async function main(): Promise<number> {
   const dr = realDataRoot()
   console.log(`real dataRoot: ${dr}`)
-  if (!existsSync(join(dr, 'pi', 'auth.json')) && !process.env['FATIAO_LLM_API_KEY']) {
+  if (!existsSync(join(dr, 'agent', 'auth.json')) && !process.env['FATIAO_LLM_API_KEY']) {
     console.error('no credentials — cannot run real agent e2e')
     return 1
   }

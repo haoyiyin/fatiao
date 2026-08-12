@@ -106,7 +106,7 @@ if (!probe.ok) {
 
   try {
     // Replicate memoryDb setup
-    const memDir = join(tmp, 'pi', 'pi-hermes-memory')
+    const memDir = join(tmp, 'agent', 'memory')
     mkdirSync(memDir, { recursive: true })
     const dbPath = join(memDir, 'sessions.db')
 

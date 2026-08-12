@@ -163,7 +163,7 @@ const { addMemoryEntry, listMemoryEntries, removeMemoryEntry, replaceMemoryEntry
 import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const memDir = resolve(tmp, 'pi', 'pi-hermes-memory')
+const memDir = resolve(tmp, 'agent', 'memory')
 mkdirSync(memDir, { recursive: true })
 
 const DELIM = '\\n§\\n'

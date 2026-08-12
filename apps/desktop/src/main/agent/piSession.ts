@@ -51,6 +51,7 @@ import {
 import { mkdirSync } from 'fs'
 import { join, resolve, sep, basename, extname } from 'path'
 import { homedir } from 'os'
+import { agentDir as resolveAgentDir, authPath, modelsPath } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
@@ -149,7 +150,7 @@ export async function runPiGoal(
 
   // ── session cwd & agent dir (use session-indexed folder, fallback to shared workspace) ──
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
-  const agentDir = join(dataRoot, 'pi')
+  const agentDir = resolveAgentDir(dataRoot)
   mkdirSync(agentDir, { recursive: true })
   const skillsPath = join(dataRoot, 'agent', 'skills')
   mkdirSync(skillsPath, { recursive: true })
@@ -203,8 +204,8 @@ export async function runPiGoal(
     modelRuntime = await getModelAuthRuntime()
   } catch {
     modelRuntime = await ModelRuntime.create({
-      authPath: join(dataRoot, 'pi', 'auth.json'),
-      modelsPath: join(dataRoot, 'pi', 'models.json'),
+      authPath: authPath(dataRoot),
+      modelsPath: modelsPath(dataRoot),
     })
     await ensureCustomProvidersRegistered(modelRuntime)
   }

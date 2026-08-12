@@ -46,7 +46,7 @@ async function main(): Promise<number> {
   process.env['FATIAO_DATA_ROOT'] = dataRoot
   setDataRoot(dataRoot)
   setActionsDataRoot(dataRoot)
-  const agentDir = join(dataRoot, 'pi')
+  const agentDir = join(dataRoot, 'agent')
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 

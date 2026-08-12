@@ -27,7 +27,7 @@ app.whenReady().then(async () => {
     setModelAuthDataRoot(DR)
     setSettingsDataRoot(DR)
     setSessionsDataRoot(DR)
-    process.env['PI_CODING_AGENT_DIR'] = join(DR, 'pi')
+    process.env['PI_CODING_AGENT_DIR'] = join(DR, 'agent')
     mkdirSync(join(DR, 'workspace'), { recursive: true })
 
     const llmHosts = ['192.0.2.1:20128']

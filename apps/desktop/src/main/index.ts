@@ -11,6 +11,7 @@ import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
+import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
@@ -152,6 +153,7 @@ if (gotLock) {
 
     const dataRoot = join(app.getPath('appData'), 'Fatiao')
     process.env['FATIAO_DATA_ROOT'] = dataRoot
+    migrateAgentLayoutIfNeeded(dataRoot)
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)

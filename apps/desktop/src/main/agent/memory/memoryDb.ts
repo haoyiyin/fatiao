@@ -1,15 +1,16 @@
 /**
  * SQLite FTS database for native fatiao memory & session search.
  *
- * Opens a DB at dataRoot/pi/pi-hermes-memory/sessions.db using better-sqlite3
+ * Opens a DB at dataRoot/agent/memory/sessions.db using better-sqlite3
  * (probed before open).  Schema is fatiao-owned: minimal, CREATE IF NOT EXISTS.
  *
- * No pi-hermes-memory import; no pi session wiring; no background-review.
+ * No pi-hermes-memory path; no pi session wiring; no background-review.
  */
 import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve, relative, isAbsolute } from 'node:path'
 import { createRequire } from 'node:module'
 import { probeBetterSqlite3 } from '../hermesTools'
+import { memoryDir } from '../agentPaths'
 
 // ── Re-export the probe so callers can guard ───────────────────────
 export { probeBetterSqlite3 }
@@ -29,9 +30,7 @@ export interface MemoryDatabase {
 
 // ── Path helpers ───────────────────────────────────────────────────
 
-export function memoryDir(dataRoot: string): string {
-  return resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
-}
+export { memoryDir }
 
 function assertInside(absPath: string, root: string): string {
   const abs = resolve(absPath)

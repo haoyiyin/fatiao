@@ -85,7 +85,7 @@ AppData root (after first launch): `%AppData%\Fatiao`
 - [ ] **8.5** 选默认模型 → `%AppData%\Fatiao\settings.json` `llmProvider`/`llmModel` 持久化
 - [ ] **8.6** env `FATIAO_LLM_API_KEY`：模型区显示只读/不可 logout
 - [ ] **8.7** OAuth（optional Windows）：浏览器打开；完成后刷新见 configured
-- [ ] **8.8** `%AppData%\Fatiao\pi\auth.json` 存在且非空 after login（stored）
+- [ ] **8.8** `%AppData%\Fatiao\agent\auth.json` + `models.json` 存在且非空 after login（stored）
 - [ ] **8.9** 无 env 仅 stored：NL `agentRun` 走 pi（optional；需真 key）
 
 ---
@@ -132,10 +132,10 @@ AppData root (after first launch): `%AppData%\Fatiao`
 | 8.5 默认模型 settings.json 持久化 | | | |
 | 8.6 env key 只读/不可 logout | | | |
 | 8.7 OAuth 浏览器打开 + 刷新 | | | |
-| 8.8 pi/auth.json 存在非空 | | | |
+| 8.8 agent/auth.json + models.json 存在非空 | | | |
 | 8.9 stored only → pi NL（optional） | | | |
 
-**LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL`；stored 凭据 `%AppData%\Fatiao\pi\auth.json`（`ModelRuntime` SoR）；旧 `llm.json` 兼容；Settings UI「模型」区可管理。
+**LLM config (main only):** env `FATIAO_LLM_API_KEY` / `FATIAO_LLM_PROVIDER` / `FATIAO_LLM_MODEL`；stored 凭据 `%AppData%\Fatiao\agent\auth.json` + `models.json`（`ModelRuntime` SoR）；旧 `llm.json` 兼容；Settings UI「模型」区可管理。
 
 ## 9. Workflow 枢轴（n8n-like 图 / runner / 自动化）
 
