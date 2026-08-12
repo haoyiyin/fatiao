@@ -2,8 +2,11 @@
  * Electron host UI for ask_user_question HITL.
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
  * Runtime: native askUserTool (no external ask-user package / pi-tui).
+ *
+ * Multi-session by Map<sessionId, RunCtx> + AsyncLocalStorage (mirrors todoStore pattern).
  */
 import { randomUUID } from 'crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent } from './types'
 
@@ -21,11 +24,13 @@ export type PendingAsk = {
   resolve: (value: string | boolean | undefined) => void
 }
 
+type RunCtx = { sessionId: string; runId: string; emit: (e: AgentEvent) => void }
+
 const pending = new Map<string, PendingAsk>()
+const contexts = new Map<string, RunCtx>() // key = sessionId
+const als = new AsyncLocalStorage<RunCtx>()
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
-let currentSession: { sessionId: string; runId: string } | null = null
-let emitFn: ((e: AgentEvent) => void) | null = null
 
 export function setAskUserWindowGetter(fn: () => BrowserWindow | null): void {
   getMainWindow = fn
@@ -36,20 +41,35 @@ export function beginAskUserRunContext(
   runId: string,
   emit: (e: AgentEvent) => void,
 ): void {
-  currentSession = { sessionId, runId }
-  emitFn = emit
+  contexts.set(sessionId, { sessionId, runId, emit })
 }
 
-export function endAskUserRunContext(): void {
-  // Reject any leftover prompts for this run
+export function endAskUserRunContext(sessionId: string): void {
+  // Reject any leftover prompts for this session
   for (const [id, p] of pending) {
-    if (currentSession && p.runId === currentSession.runId) {
+    if (p.sessionId === sessionId) {
       p.resolve(undefined)
       pending.delete(id)
     }
   }
-  currentSession = null
-  emitFn = null
+  contexts.delete(sessionId)
+}
+
+/** Run fn under ALS so concurrent host sessions don't clobber getCurrentAskUserSessionId. */
+export function runWithAskUserContext<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const ctx = contexts.get(sessionId)
+  if (!ctx) return fn()
+  return als.run(ctx, fn)
+}
+
+export function getCurrentAskUserSessionId(): string | undefined {
+  const fromAls = als.getStore()?.sessionId
+  if (fromAls) return fromAls
+  // single-context fallback (worker / non-wrapped paths)
+  if (contexts.size === 1) {
+    return contexts.keys().next().value
+  }
+  return undefined
 }
 
 export function answerAskUser(
@@ -69,6 +89,7 @@ export function answerAskUser(
 }
 
 function emitPrompt(p: PendingAsk): void {
+  const ctx = contexts.get(p.sessionId)
   const event: AgentEvent = {
     sessionId: p.sessionId,
     runId: p.runId,
@@ -81,21 +102,22 @@ function emitPrompt(p: PendingAsk): void {
     placeholder: p.placeholder,
     message: p.message,
   }
-  if (emitFn) {
-    emitFn(event)
+  if (ctx) {
+    ctx.emit(event)
     return
   }
-  // fallback if mid-run context missing
+  // fallback if mid-run context missing for this session
   getMainWindow?.()?.webContents.send('agent:log', event)
 }
 
 function waitPrompt<T extends string | boolean | undefined>(
+  sessionId: string,
   kind: AskUserPromptKind,
   title: string,
   extra: { options?: string[]; placeholder?: string; message?: string } = {},
 ): Promise<T> {
-  const ctx = currentSession
-  if (!ctx || !emitFn) {
+  const ctx = contexts.get(sessionId)
+  if (!ctx) {
     return Promise.resolve(undefined as T)
   }
   const requestId = randomUUID()
@@ -119,8 +141,11 @@ function waitPrompt<T extends string | boolean | undefined>(
 /**
  * Minimal ExtensionUIContext: real select/input/confirm; stubs for the rest.
  * Pair with mode: 'rpc' so ask_user_question uses dialog walker (no TUI).
+ * sessionId closes over the context so concurrent sessions don't cross-wire.
  */
-export function createFatiaoExtensionUIContext(): {
+export function createFatiaoExtensionUIContext(
+  sessionId: string,
+): {
   select: (title: string, options: string[]) => Promise<string | undefined>
   confirm: (title: string, message: string) => Promise<boolean>
   input: (title: string, placeholder?: string) => Promise<string | undefined>
@@ -141,17 +166,17 @@ export function createFatiaoExtensionUIContext(): {
   custom: () => Promise<undefined>
 } {
   return {
-    select: (title, options) => waitPrompt<string | undefined>('select', title, { options }),
+    select: (title, options) => waitPrompt<string | undefined>(sessionId, 'select', title, { options }),
     confirm: async (title, message) => {
-      const v = await waitPrompt<boolean | undefined>('confirm', title, { message })
+      const v = await waitPrompt<boolean | undefined>(sessionId, 'confirm', title, { message })
       return v === true
     },
     input: (title, placeholder) =>
-      waitPrompt<string | undefined>('input', title, { placeholder: placeholder ?? '' }),
+      waitPrompt<string | undefined>(sessionId, 'input', title, { placeholder: placeholder ?? '' }),
     notify: (message, type) => {
-      const ctx = currentSession
-      if (!ctx || !emitFn) return
-      emitFn({
+      const ctx = contexts.get(sessionId)
+      if (!ctx) return
+      ctx.emit({
         sessionId: ctx.sessionId,
         runId: ctx.runId,
         kind: 'assistant_text',
@@ -174,4 +199,3 @@ export function createFatiaoExtensionUIContext(): {
     custom: async () => undefined,
   }
 }
-

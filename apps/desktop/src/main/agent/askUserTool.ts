@@ -5,7 +5,7 @@
  */
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { createFatiaoExtensionUIContext } from './askUserUi'
+import { createFatiaoExtensionUIContext, getCurrentAskUserSessionId } from './askUserUi'
 
 export const ASK_USER_QUESTION_TOOL_NAME = 'ask_user_question'
 
@@ -41,6 +41,15 @@ type Question = {
   multiSelect?: boolean
 }
 type Params = { questions: Question[] }
+
+export type AskUserResult = {
+  content: [{ type: 'text'; text: string }]
+  details: {
+    answers: Answer[]
+    cancelled: boolean
+    error?: string
+  }
+}
 
 type Answer = {
   questionIndex: number
@@ -78,12 +87,12 @@ function validate(params: Params): string | null {
   return null
 }
 
-async function runQuestionnaire(params: Params): Promise<{
+async function runQuestionnaire(params: Params, sessionId: string): Promise<{
   answers: Answer[]
   cancelled: boolean
   error?: string
 }> {
-  const ui = createFatiaoExtensionUIContext()
+  const ui = createFatiaoExtensionUIContext(sessionId)
   const answers: Answer[] = []
 
   for (let qi = 0; qi < params.questions.length; qi++) {
@@ -187,6 +196,31 @@ function formatForModel(result: {
   return `User answers:\n${lines.join('\n')}`
 }
 
+/**
+ * Execute the ask_user_question tool with an explicit sessionId.
+ * Exported for host bridge (sandbox inline call path).
+ */
+export async function executeAskUserQuestion(
+  params: unknown,
+  sessionId: string,
+): Promise<AskUserResult> {
+  const typed = params as Params
+  const err = validate(typed)
+  if (err) {
+    const text = `Error: invalid questionnaire (${err})`
+    return {
+      content: [{ type: 'text' as const, text }],
+      details: { answers: [], cancelled: true, error: err },
+    }
+  }
+  const result = await runQuestionnaire(typed, sessionId)
+  const text = formatForModel(result)
+  return {
+    content: [{ type: 'text' as const, text }],
+    details: result,
+  }
+}
+
 export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
   pi.registerTool(
     defineTool({
@@ -196,21 +230,15 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
         'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear (missing path/params, ambiguous goal). Prefer this over guessing. User can pick an option or type a custom answer; cancel = decline.',
       parameters: ParamsSchema,
       async execute(_toolCallId, params) {
-        const typed = params as Params
-        const err = validate(typed)
-        if (err) {
-          const text = `Error: invalid questionnaire (${err})`
+        const sessionId = getCurrentAskUserSessionId()
+        if (!sessionId) {
+          const text = 'Error: ask_user_question requires an active session context. The tool cannot be used outside of an agent run.'
           return {
             content: [{ type: 'text' as const, text }],
-            details: { answers: [], cancelled: true, error: err },
+            details: { answers: [], cancelled: true, error: 'no_session_context' },
           }
         }
-        const result = await runQuestionnaire(typed)
-        const text = formatForModel(result)
-        return {
-          content: [{ type: 'text' as const, text }],
-          details: result,
-        }
+        return executeAskUserQuestion(params, sessionId)
       },
     }),
   )

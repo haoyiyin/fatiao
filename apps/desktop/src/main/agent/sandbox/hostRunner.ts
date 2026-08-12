@@ -9,6 +9,8 @@ import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { requiresApproval, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
 import { beginApprovalRunContext, endApprovalRunContext, requestApproval, PermissionMode } from '../approvalQueue'
+import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from '../askUserUi'
+import { ASK_USER_QUESTION_TOOL_NAME, executeAskUserQuestion } from '../askUserTool'
 import { parametersForRegistry } from '../toolTypebox'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
@@ -197,6 +199,9 @@ export async function runPiGoalSandboxed(
   // ── Approval context: wire emit so gated tools can park for approval ──
   beginApprovalRunContext(sessionId, runId, onEvent, opts.permissionMode)
 
+  // ── Ask-user context: wire emit so HITL questionnaire can IPC to renderer ──
+  beginAskUserRunContext(sessionId, runId, onEvent)
+
   return new Promise<{ ok: boolean; message: string }>((resolve) => {
     let settled = false
     let started = false
@@ -232,6 +237,7 @@ export async function runPiGoalSandboxed(
       signal.removeEventListener('abort', onAbort)
       cleanup()
       endApprovalRunContext()
+      endAskUserRunContext(sessionId)
       clearRun(sessionId, runId);
       resolve({ ok, message })
     }
@@ -397,6 +403,30 @@ export async function runPiGoalSandboxed(
 
       if (msg.type === 'tool_call') {
         const { callId, name, args } = msg
+
+        // ── ask_user_question: host-only HITL, not in bridged list ──
+        if (name === ASK_USER_QUESTION_TOOL_NAME) {
+          void (async () => {
+            try {
+              const result = await runWithAskUserContext(sessionId, () =>
+                executeAskUserQuestion(args, sessionId),
+              )
+              const text = result.content?.[0]?.text ?? JSON.stringify(result)
+              if (settled) return
+              child.stdin.write(
+                encode({ type: 'tool_result', callId, ok: true, value: text }),
+              )
+            } catch (err) {
+              if (settled) return
+              const errMsg = err instanceof Error ? err.message : String(err)
+              child.stdin.write(
+                encode({ type: 'tool_result', callId, ok: false, message: errMsg }),
+              )
+            }
+          })()
+          return
+        }
+
         // Worker sends API-safe names (mouse_moveTo); registry uses dotted ids.
         const registryName = fromApiToolName(name)
 

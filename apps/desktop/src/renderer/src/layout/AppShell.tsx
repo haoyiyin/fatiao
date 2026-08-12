@@ -10,7 +10,6 @@ import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { useAgentBridge } from '../hooks/useAgentBridge'
-import AskUserModal from '../chat/AskUserModal'
 import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
@@ -197,6 +196,8 @@ export default function AppShell(): JSX.Element {
                 messageQueue={messageQueue}
                 updateQueuedMessage={updateQueuedMessage}
                 cancelQueuedMessage={cancelQueuedMessage}
+                askUserPrompt={askUserPrompt}
+                onAskUserAnswer={onAskUserAnswer}
               />
             </Splitter.Panel>
             <Splitter.Panel
@@ -221,14 +222,11 @@ export default function AppShell(): JSX.Element {
             messageQueue={messageQueue}
             updateQueuedMessage={updateQueuedMessage}
             cancelQueuedMessage={cancelQueuedMessage}
+            askUserPrompt={askUserPrompt}
+            onAskUserAnswer={onAskUserAnswer}
           />
         )}
       </Layout>
-      <AskUserModal
-        prompt={askUserPrompt}
-        locale={settings.locale}
-        onAnswer={onAskUserAnswer}
-      />
       <ApprovalModal
         prompt={approvalPrompt}
         locale={settings.locale}

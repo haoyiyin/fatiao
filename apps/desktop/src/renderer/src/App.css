@@ -2405,6 +2405,98 @@ body,
   border-radius: 4px;
 }
 
+/* ── Ask user (inline card) ── */
+.ft-ask-user-card {
+  margin: 0 12px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border-radius: var(--ft-radius-sm, 6px);
+  background: var(--ft-bg-elevated, var(--ft-bg, #fff));
+}
+.ft-ask-user-title {
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ft-text);
+  margin-bottom: 8px;
+}
+.ft-ask-user-message {
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+  margin-bottom: 8px;
+  white-space: pre-wrap;
+}
+.ft-ask-user-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.ft-ask-user-chip {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border-radius: var(--ft-radius-sm, 6px);
+  background: var(--ft-bg-muted, rgba(0, 0, 0, 0.03));
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: pointer;
+}
+.ft-ask-user-chip:hover {
+  border-color: var(--ft-primary, #1677ff);
+  background: var(--ft-bg-hover, rgba(22, 119, 255, 0.06));
+}
+.ft-ask-user-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ft-ask-user-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 52px;
+  padding: 8px 10px;
+  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  border-radius: var(--ft-radius-sm, 6px);
+  background: transparent;
+  color: var(--ft-text);
+  font-size: 12px;
+  line-height: 1.4;
+  font-family: inherit;
+}
+.ft-ask-user-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.ft-ask-user-btn {
+  padding: 4px 12px;
+  border-radius: var(--ft-radius-sm, 6px);
+  border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
+  background: var(--ft-bg-muted, rgba(0, 0, 0, 0.03));
+  color: var(--ft-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ft-ask-user-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ft-ask-user-btn-ok {
+  border-color: var(--ft-primary, #1677ff);
+  color: var(--ft-primary, #1677ff);
+}
+.ft-ask-user-btn-cancel {
+  color: var(--ft-text-secondary);
+}
+
 /* ── FormatGlyph ── */
 .ft-format-glyph {
   display: inline-flex;

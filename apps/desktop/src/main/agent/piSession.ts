@@ -26,7 +26,7 @@ import {
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
-import { beginAskUserRunContext, endAskUserRunContext } from './askUserUi'
+import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from './askUserUi'
 import { beginApprovalRunContext, endApprovalRunContext, PermissionMode } from './approvalQueue'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import {
@@ -427,7 +427,7 @@ export async function runPiGoal(
     void session.abort().catch(() => {})
     session.dispose()
     endSubagentRunContext(sessionId)
-    endAskUserRunContext()
+    endAskUserRunContext(sessionId)
     endApprovalRunContext()
     endTodoRunContext(sessionId)
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
@@ -443,8 +443,10 @@ export async function runPiGoal(
   }
 
   try {
-    await runWithTodoContext(sessionId, () =>
-      runWithSubagentContext(sessionId, () => session.prompt(goal)),
+    await runWithAskUserContext(sessionId, () =>
+      runWithTodoContext(sessionId, () =>
+        runWithSubagentContext(sessionId, () => session.prompt(goal)),
+      ),
     )
     done = true
     const durationMs = Date.now() - startTs
@@ -572,7 +574,7 @@ export async function runPiGoal(
     // Drain children WHILE approval context still live (gated child tools on abort path).
     await cancelAndDrainSubagents(sessionId, 'parent_end')
     endSubagentRunContext(sessionId)
-    endAskUserRunContext()
+    endAskUserRunContext(sessionId)
     endApprovalRunContext()
     endTodoRunContext(sessionId)
     // Memory learn: await flush before dispose so dispose doesn't kill mid-flush.

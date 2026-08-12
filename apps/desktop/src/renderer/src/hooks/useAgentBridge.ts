@@ -342,7 +342,8 @@ export function useAgentBridge() {
   const drainLockRef = useRef(new Set<string>())
   const [queueTick, setQueueTick] = useState(0)
   const bumpQueue = () => setQueueTick((t) => t + 1)
-  const [askUserPrompt, setAskUserPrompt] = useState<AskUserPrompt | null>(null)
+  const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
+  const [askUserTick, setAskUserTick] = useState(0)
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
@@ -368,6 +369,13 @@ export function useAgentBridge() {
         subChanged = true
       }
     }
+    let askChanged = false
+    for (const k of askUserBySessionRef.current.keys()) {
+      if (!ids.has(k)) {
+        askUserBySessionRef.current.delete(k)
+        askChanged = true
+      }
+    }
     // GC queue map
     for (const k of queueRef.current.keys()) {
       if (!ids.has(k)) {
@@ -379,6 +387,7 @@ export function useAgentBridge() {
     gcSubagentCollapseMap(ids)
     if (changed) setTodoTick((t) => t + 1)
     if (subChanged) setSubagentTick((t) => t + 1)
+    if (askChanged) setAskUserTick((t) => t + 1)
   }, [store.sessions])
 
   // Sole onAgentLog subscriber (AGENTS.md)
@@ -410,7 +419,7 @@ export function useAgentBridge() {
       }
       if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
         liveRunRef.current.set(event.sessionId, event.runId)
-        setAskUserPrompt({
+        askUserBySessionRef.current.set(event.sessionId, {
           requestId: event.requestId,
           sessionId: event.sessionId,
           runId: event.runId,
@@ -420,6 +429,7 @@ export function useAgentBridge() {
           placeholder: event.placeholder,
           message: event.message,
         })
+        setAskUserTick((t) => t + 1)
         return
       }
       if (event.kind === 'approval' && event.requestId && event.call?.name) {
@@ -492,9 +502,11 @@ export function useAgentBridge() {
           terminalSyncRef.current.delete(event.sessionId)
           cancelIntentRef.current.delete(event.sessionId)
           terminalLiveRef.current.add(event.sessionId)
-          setAskUserPrompt((cur) =>
-            cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
-          )
+          const ap1 = askUserBySessionRef.current.get(event.sessionId)
+          if (ap1 && ap1.runId === event.runId) {
+            askUserBySessionRef.current.delete(event.sessionId)
+            setAskUserTick((t) => t + 1)
+          }
           setApprovalPrompt((cur) =>
             cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
           )
@@ -516,9 +528,11 @@ export function useAgentBridge() {
         if (liveRunRef.current.get(event.sessionId) === event.runId) {
           liveRunRef.current.delete(event.sessionId)
         }
-        setAskUserPrompt((cur) =>
-          cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
-        )
+        const ap2 = askUserBySessionRef.current.get(mapped.sessionId)
+        if (ap2 && ap2.runId === mapped.runId) {
+          askUserBySessionRef.current.delete(mapped.sessionId)
+          setAskUserTick((t) => t + 1)
+        }
         setApprovalPrompt((cur) =>
           cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
         )
@@ -1060,7 +1074,14 @@ export function useAgentBridge() {
 
   const onAskUserAnswer = useCallback(
     (requestId: string, value: string | boolean | null) => {
-      setAskUserPrompt((cur) => (cur?.requestId === requestId ? null : cur))
+      // Clear from map by matching requestId
+      for (const [sid, p] of askUserBySessionRef.current) {
+        if (p.requestId === requestId) {
+          askUserBySessionRef.current.delete(sid)
+          setAskUserTick((t) => t + 1)
+          break
+        }
+      }
       void window.api.agentAnswer({ requestId, value })
     },
     [],
@@ -1123,8 +1144,10 @@ export function useAgentBridge() {
   void todoTick
   void subagentTick
   void queueTick
+  void askUserTick
   const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
   const subagentSnapshot = activeId ? (subagentBySessionRef.current.get(activeId) ?? null) : null
+  const askUserPrompt = activeId ? (askUserBySessionRef.current.get(activeId) ?? null) : null
 
   const messageQueue: QueuedMessage[] = activeId ? (queueRef.current.get(activeId) ?? []) : []
 

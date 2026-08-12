@@ -56,6 +56,10 @@ import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 
+import { defineTool } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import { randomUUID } from 'crypto'
+import { ASK_USER_QUESTION_TOOL_NAME } from '../askUserTool'
 import { installNetworkLock } from './networkLock'
 import { installFsJail } from './fsJail'
 
@@ -173,14 +177,53 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   bridge = new PendingToolBridge()
   bridge.setSender(send)
 
+  // ── ask_user_question parent-only stub (bridged to host HITL) ──
+  const askUserStubFactory = (pi: any) => {
+    pi.registerTool(
+      defineTool({
+        name: ASK_USER_QUESTION_TOOL_NAME,
+        label: 'Ask user',
+        description:
+          'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear. Prefer this over guessing.',
+        parameters: Type.Object({ questions: Type.Array(Type.Any()) }),
+        async execute(_toolCallId: string, params: unknown, signal: AbortSignal) {
+          const callId = _toolCallId || randomUUID()
+          const result = await bridge!.requestTool(
+            ASK_USER_QUESTION_TOOL_NAME,
+            params,
+            callId,
+            signal,
+            600_000,
+          )
+          if (!result.ok) {
+            throw new Error(result.message || 'ask_user_question failed')
+          }
+          // Host returns value = text string from content[0].text
+          const text =
+            typeof result.value === 'string'
+              ? result.value
+              : result.value && typeof result.value === 'object' && 'text' in (result.value as any)
+                ? (result.value as any).text
+                : JSON.stringify(result.value ?? 'ok')
+          return {
+            content: [{ type: 'text' as const, text }],
+            details: result.value,
+          }
+        },
+      }),
+    )
+  }
+
   const childFactories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd)),
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]
 
+  // ask_user_question is parent-only — NOT in childFactories / childActiveTools
   const factories: Array<(pi: any) => void> = [
     ...childFactories,
+    askUserStubFactory,
     todoExtension,
     subagentExtension,
   ]
@@ -224,6 +267,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     'edit',
     'write',
     ...toolNames,
+    ASK_USER_QUESTION_TOOL_NAME,
     TODO_TOOL_NAME,
     AGENT_TOOL_NAME,
     GET_SUBAGENT_RESULT_TOOL_NAME,

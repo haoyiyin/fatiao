@@ -11,6 +11,7 @@ import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage } from '../types/session'
 import type { TodoSnapshot } from './TodoPanel'
 import type { SubagentSnapshot } from './SubagentPanel'
+import AskUserCard, { type AskUserPrompt } from './AskUserModal'
 
 interface ChatPanelProps {
   onSend: (
@@ -27,9 +28,24 @@ interface ChatPanelProps {
   messageQueue?: QueuedMessage[]
   updateQueuedMessage?: (id: string, text: string) => boolean
   cancelQueuedMessage?: (id: string) => void
+  askUserPrompt?: AskUserPrompt | null
+  onAskUserAnswer?: (requestId: string, value: string | boolean | null) => void
 }
 
-export default function ChatPanel({ onSend, onStop, running, showResults, onShowResults, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage }: ChatPanelProps): JSX.Element {
+export default function ChatPanel({
+  onSend,
+  onStop,
+  running,
+  showResults,
+  onShowResults,
+  todoSnapshot,
+  subagentSnapshot,
+  messageQueue,
+  updateQueuedMessage,
+  cancelQueuedMessage,
+  askUserPrompt,
+  onAskUserAnswer,
+}: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -59,6 +75,9 @@ export default function ChatPanel({ onSend, onStop, running, showResults, onShow
         </div>
       </div>
       <MessageList onSend={(text) => onSend(text)} />
+      {askUserPrompt && onAskUserAnswer ? (
+        <AskUserCard prompt={askUserPrompt} locale={locale} onAnswer={onAskUserAnswer} />
+      ) : null}
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
       <SubagentPanel snapshot={subagentSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer
