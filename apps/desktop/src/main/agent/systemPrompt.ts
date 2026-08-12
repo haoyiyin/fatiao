@@ -91,6 +91,15 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 → **优先 ask_user_question**${ASK_LIMIT_TEXT}，**禁止瞎猜**
 → 用户取消问卷 → 用自然语言收束
 
+### D. 复用存疑 → 问是否保存技能
+复杂多步桌面操作成功完成后（非纯问答/单步/琐碎任务），任务收束时**最多一次**用 ask_user_question 询问：
+- 问题：「是否保存成技能以便下次复用？」
+- 选项：「保存成技能」（推荐）/「不需要」
+- **英文用户**同样跟语言：question "Save as a skill for next time?" / options "Save as a skill"（推荐）/ "Not now"
+- 用户选「保存成技能」→ 先 read 出厂技能 default/write-a-skill 的 SKILL.md，按其模板在 custom/<slug>/ 下创建 SKILL.md
+- **禁止**问是否保存工作流 / workflow / 工作流图 / FlowEditor
+- **禁止**纯问答后问、琐碎单步后问、每条消息后问
+
 ## Artifact / 文档优先输出（硬规则）
 
 用户要求输出**文档、表格（含对比表）、演示/幻灯片、报告、图片、网页**等产物时：

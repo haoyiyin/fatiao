@@ -24,7 +24,8 @@ import { createBashWithHardTimeout } from './agent/bashGuard'
 import { fatiaoToolsExtension, toApiToolName } from './agent/piTools'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './agent/askUserTool'
 import { todoExtension, TODO_TOOL_NAME } from './agent/todo/todoTool'
-import { ensureHermesConfig, loadHermesFactory, HERMES_TOOL_NAMES } from './agent/hermesTools'
+import { memoryExtension, MEMORY_TOOL_NAMES } from './agent/memory/memoryTools'
+import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setDataRoot } from './automation/backend'
 import { setActionsDataRoot } from './actions/actionsStore'
 
@@ -129,15 +130,20 @@ async function main(): Promise<number> {
   const skillNames = (skillsInfo?.skills ?? []).map((s: any) => s.name ?? s.slug ?? '')
   check('skills.loaded', skillNames.includes('face-e2e-skill'), `loaded: ${skillNames.join(', ')}`)
 
-  // ── 6. hermes memory factory (same load path as both modes) ──
-  ensureHermesConfig(agentDir)
-  const hermesFactory = await loadHermesFactory()
-  check('hermes.factory', !!hermesFactory, hermesFactory ? 'loaded' : 'factory null')
-  check('hermes.tools', HERMES_TOOL_NAMES.length > 0 && !HERMES_TOOL_NAMES.includes('skill_manage' as any), HERMES_TOOL_NAMES.join(', '))
+  // ── 6. native memory extension (same factory as both modes) ──
+  const mockPi: any = { registerTool: () => {} }
+  try {
+    memoryExtension(mockPi)
+    check('memory.extension', true, 'memoryExtension registered without throw')
+  } catch (e) {
+    check('memory.extension', false, e instanceof Error ? e.message : String(e))
+  }
+  check('memory.tools', MEMORY_TOOL_NAMES.length === 3 && !MEMORY_TOOL_NAMES.includes('skill_manage' as any), MEMORY_TOOL_NAMES.join(', '))
+  const probe = probeBetterSqlite3()
+  check('memory.probeBetterSqlite3', typeof probe === 'object' && (probe.ok || typeof probe.message === 'string'), probe.ok ? 'ok' : `soft: ${probe.message.slice(0, 50)}`)
 
   // ── 7. extension factories register without throwing (mock pi) ──
   let extErr: string[] = []
-  const mockPi: any = { registerTool: () => {} }
   for (const [label, factory] of [
     ['fatiaoTools', fatiaoToolsExtension],
     ['askUser', askUserQuestionExtension],

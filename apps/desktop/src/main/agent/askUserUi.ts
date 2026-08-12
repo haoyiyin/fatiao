@@ -1,8 +1,7 @@
 /**
  * Electron host UI for ask_user_question HITL.
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
- * Package @juicesharp/rpiv-ask-user-question kept as dep/schema reference;
- * runtime uses native askUserTool (package TLA+pi-tui not loadable in Electron CJS).
+ * Runtime: native askUserTool (no external ask-user package / pi-tui).
  */
 import { randomUUID } from 'crypto'
 import type { BrowserWindow } from 'electron'

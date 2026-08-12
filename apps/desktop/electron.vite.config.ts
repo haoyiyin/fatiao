@@ -13,7 +13,6 @@ const piPackages = [
   '@earendil-works/pi-tui'
 ]
 
-// pi-hermes-memory ships only TS (main: src/index.ts). Must bundle+transpile into CJS main/worker.
 // better-sqlite3 stays external (native .node + asarUnpack).
 // @ff-labs/fff-node stays EXTERNAL (not bundled): its loader locates the native DLL
 // relative to its own node_modules path (pkg.name probe + platform bin package), which
@@ -24,11 +23,12 @@ const piPackages = [
 // web.search/web.fetch in dev. External → runtime Node ESM import → linkedom's own
 // require('canvas') try/catch falls back to its canvas-shim. webTools/webSearch load it via
 // await import() so external is fine.
-const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'pi-hermes-memory', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
+const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
 
 export default defineConfig({
   main: {
-    // Bundle ESM-only pi packages + hermes TS into CJS main; require() of package exports fails (import-only).
+    // Bundle ESM-only pi packages into CJS main; require() of package exports fails (import-only).
+  // pi-hermes-memory removed — native memory tools under agent/memory/*.
     plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain })],
     build: {
       outDir: resolve(outDir, 'main'),

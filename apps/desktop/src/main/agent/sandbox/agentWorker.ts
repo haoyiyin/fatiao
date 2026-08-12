@@ -19,12 +19,19 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
-  HERMES_TOOL_NAMES,
-  ensureHermesConfig,
-  isHermesNativeAbiError,
-  isHermesToolName,
-  loadHermesFactory,
-} from '../hermesTools'
+  memoryExtension,
+  MEMORY_TOOL_NAMES,
+  isMemoryToolName,
+} from '../memory/memoryTools'
+import { buildMemoryPolicyAppendix } from '../memory/memoryPolicy'
+import {
+  onUserMessage,
+  onAssistantTurnEnd,
+  runEndLearn,
+  resetMemoryLearn,
+  type MemoryLearnDeps,
+} from '../memory/memoryLearn'
+import { assistantMessageText } from '../followUps'
 import {
   todoExtension,
   TODO_TOOL_NAME,
@@ -177,16 +184,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     todoExtension,
     subagentExtension,
   ]
-  let hermesOn = false
+  let memoryOn = false
   if (agentMemoryWanted) {
-    ensureHermesConfig(agentDir)
-    const hermesFactory = await loadHermesFactory()
-    if (hermesFactory) {
-      factories.push(hermesFactory)
-      hermesOn = true
-    } else {
-      console.warn('[fatiao] hermes unavailable in worker; continuing without memory')
-    }
+    factories.push(memoryExtension)
+    memoryOn = true
   }
 
   const resourceLoader = new DefaultResourceLoader({
@@ -201,7 +202,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      return buildSystemPrompt(shellRuntime)
+      const base = buildSystemPrompt(shellRuntime)
+      return memoryOn ? base + buildMemoryPolicyAppendix() : base
     },
   })
   await resourceLoader.reload()
@@ -226,32 +228,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     AGENT_TOOL_NAME,
     GET_SUBAGENT_RESULT_TOOL_NAME,
     STEER_SUBAGENT_TOOL_NAME,
-    ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
+    ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
   ])
   currentSession = session
-
-  let hermesDead = false
-  const dropHermesTools = (): void => {
-    if (!hermesOn || hermesDead) return
-    hermesDead = true
-    hermesOn = false
-    try {
-      session.setActiveToolsByName([
-        'read',
-        'bash',
-        'edit',
-        'write',
-        ...toolNames,
-        TODO_TOOL_NAME,
-        AGENT_TOOL_NAME,
-        GET_SUBAGENT_RESULT_TOOL_NAME,
-        STEER_SUBAGENT_TOOL_NAME,
-      ])
-    } catch {
-      /* settling */
-    }
-    console.warn('[fatiao] hermes ABI fail in worker; dropped memory tools for this run')
-  }
 
   // Rehydrate TaskState from host snapshot so todo tool sees prior run state
   if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
@@ -295,14 +274,35 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   // NOT emit tool_execution_* events — that would double-emit.
   let toolStartCount = 0
   let assistantTextChars = 0
+  let assistantTextAccum = ''
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
+
+  const memoryDeps: MemoryLearnDeps | null = memoryOn
+    ? {
+        dataRoot,
+        completeSimple: async (prompt: string) => {
+          try {
+            const msg = await modelRuntime.completeSimple(
+              model,
+              { messages: [{ role: 'user' as const, content: prompt, timestamp: Date.now() }] },
+              { signal: parentAbort.signal, maxTokens: 1024, temperature: 0.2 },
+            )
+            return assistantMessageText(msg)
+          } catch {
+            return ''
+          }
+        },
+        signal: parentAbort.signal,
+      }
+    : null
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     if (e.type === 'message_update') {
       const ame = e.assistantMessageEvent
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
+        assistantTextAccum += ame.delta
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
       if (ame.type === 'thinking_delta') {
@@ -315,6 +315,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
         const am = msg as import('@earendil-works/pi-ai').AssistantMessage
         if (am.stopReason) lastStopReason = am.stopReason
         if (am.errorMessage) lastErrorMessage = am.errorMessage
+        // Mirror host: trigger background review on each assistant turn end
+        if (memoryOn && assistantTextAccum) {
+          onAssistantTurnEnd(memoryDeps!, assistantTextAccum)
+        }
       }
     }
     if (e.type === 'auto_retry_end') {
@@ -328,23 +332,33 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     if (e.type === 'tool_execution_start') {
       toolStartCount++
     }
-    // tool_execution_end: host emits tool_end; still watch hermes ABI thrash.
-    if (e.type === 'tool_execution_end') {
-      const name = e.toolName
-      if (
-        e.isError &&
-        isHermesToolName(name) &&
-        isHermesNativeAbiError(e.result ?? e)
-      ) {
-        dropHermesTools()
-      }
-    }
   })
 
+  // ── Memory learn: learning completion guard (hoisted so finally can skip double) ──
+  let learnDone = false
+
   try {
+    // Memory learn: reset + record user goal
+    if (memoryOn) {
+      resetMemoryLearn()
+      onUserMessage(goal)
+    }
+
     await runWithTodoContext(sessionId, () =>
       runWithSubagentContext(sessionId, () => session.prompt(goal)),
     )
+
+    // ── End-of-run learn BEFORE any terminal emit ──
+    // Host must not see done until learn is complete, otherwise host may kill
+    // the worker before flushMemories/consolidate finish.
+    if (memoryDeps) {
+      try {
+        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
+      } catch {
+        // soft-fail — don't block done
+      }
+      learnDone = true
+    }
 
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
     // Must emit cancelled — never E_MODEL_ERROR.
@@ -363,9 +377,18 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
       return
     }
 
-    // Follow-ups: host agentIpc after done (worker kill on done would drop late gen).
+    // Done emit AFTER learn is complete.
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
+    // ── End-of-run learn BEFORE any terminal emit ──
+    if (memoryDeps && !learnDone) {
+      try {
+        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
+      } catch {
+        // soft-fail
+      }
+      learnDone = true
+    }
     if (aborted) {
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       return
@@ -376,6 +399,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     unsubscribe()
     // Drain children first (host approval still owns gated tools via IPC bridge).
     await cancelAndDrainSubagents(sessionId, 'parent_end')
+    // Memory learn: if not yet done (error/throw path above), run best-effort.
+    // Must complete BEFORE parentAbort.abort() so the completeSimple signal is still live.
+    if (memoryDeps && !learnDone) {
+      try {
+        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
+      } catch {
+        // soft-fail
+      }
+    }
     parentAbort.abort()
     session.dispose()
     bridge?.rejectAll('session ended')

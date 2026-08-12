@@ -1,7 +1,6 @@
 import { join, resolve, relative, isAbsolute } from 'path'
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'fs'
-import { createRequire } from 'module'
-import { probeBetterSqlite3 } from './agent/hermesTools'
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'fs'
+import { deleteMemory } from './agent/memory/memoryIndex'
 
 // ── Types ──
 
@@ -62,6 +61,84 @@ export function parseEntries(raw: string): string[] {
     .filter(Boolean)
 }
 
+// ── Add ──
+
+/**
+ * Append a new memory entry to the target file under dataRoot/pi/pi-hermes-memory.
+ * Creates directory + file if missing. Appends ENTRY_DELIMITER.
+ * Optional metadata comment: <!-- created=ISO --> at end of entry body.
+ */
+export function addMemoryEntry(
+  dataRoot: string,
+  target: MemoryTarget,
+  content: string,
+  opts?: { metadata?: { created: string } },
+): { added: true; entry: string } {
+  const body = content.trim()
+  const dir = resolve(join(dataRoot, 'pi', 'pi-hermes-memory'))
+  mkdirSync(dir, { recursive: true })
+  const file = resolveTargetFile(dataRoot, target)
+
+  // Build entry body
+  let entry = body
+  if (opts?.metadata?.created) {
+    entry = `${body} <!-- created=${opts.metadata.created} -->`
+  }
+
+  const existing = existsSync(file) ? readFileSync(file, 'utf8').trimEnd() : ''
+  const newRaw = existing
+    ? `${existing}${ENTRY_DELIMITER}${entry}`
+    : entry
+
+  // Write atomic
+  atomicWriteTarget(file, target, newRaw)
+
+  return { added: true, entry }
+}
+
+// ── Find helpers (for tool remove/replace with substring/exact matching) ──
+
+/**
+ * Find a single entry in a target file by exact match on content.
+ * Returns the full raw entry (including metadata comment) if found.
+ */
+export function findExactEntry(
+  dataRoot: string,
+  target: MemoryTarget,
+  content: string,
+): { found: true; raw: string } | { found: false } {
+  const file = resolveTargetFile(dataRoot, target)
+  if (!existsSync(file)) return { found: false }
+  const raw = readFileSync(file, 'utf8')
+  const entries = parseEntries(raw)
+  const idx = entries.indexOf(content)
+  if (idx === -1) return { found: false }
+  return { found: true, raw: entries[idx] }
+}
+
+/**
+ * Find entries whose stripped content contains `old_text` as a substring.
+ * For tool remove/replace: match by substring, return all matches with target + raw.
+ */
+export function findEntriesBySubstring(
+  dataRoot: string,
+  target: MemoryTarget,
+  oldText: string,
+): { target: MemoryTarget; raw: string; stripped: string }[] {
+  const file = resolveTargetFile(dataRoot, target)
+  if (!existsSync(file)) return []
+  const raw = readFileSync(file, 'utf8')
+  const entries = parseEntries(raw)
+  const results: { target: MemoryTarget; raw: string; stripped: string }[] = []
+  for (const e of entries) {
+    const s = stripMetadata(e)
+    if (s.includes(oldText)) {
+      results.push({ target, raw: e, stripped: s })
+    }
+  }
+  return results
+}
+
 /** Mirror hermes stripMetadata: drop trailing ` <!-- created=... -->` HTML comment metadata */
 export function stripMetadata(text: string): string {
   return text.replace(/\s*<!--\s*created=[\s\S]*?-->\s*$/u, '').trimEnd()
@@ -109,39 +186,11 @@ function tryReconcileSqlite(
   content: string,
 ): boolean {
   try {
-    const probe = probeBetterSqlite3()
-    if (!probe.ok) return false
-    const dbPath = resolve(memDir, 'sessions.db')
-    assertInside(dbPath, memDir)
-    if (!existsSync(dbPath)) return false
-    const require = createRequire(__filename)
-    const Database = require('better-sqlite3') as new (f: string) => {
-      prepare(sql: string): { run(...args: unknown[]): { changes: number } }
-      close(): void
-    }
-    const db = new Database(dbPath)
-    try {
-      const stripped = stripMetadata(content)
-      // Try exact content match first
-      let info = db
-        .prepare(`DELETE FROM memories WHERE target = ? AND content = ?`)
-        .run(target, stripped)
-      if (info.changes === 0 && stripped) {
-        // LIKE fallback like hermes (escape % and _)
-        const esc = stripped
-          .replace(/\\/g, '\\\\')
-          .replace(/%/g, '\\%')
-          .replace(/_/g, '\\_')
-        info = db
-          .prepare(
-            `DELETE FROM memories WHERE target = ? AND content LIKE ? ESCAPE '\\'`,
-          )
-          .run(target, `%${esc}%`)
-      }
-      return info.changes > 0
-    } finally {
-      db.close()
-    }
+    // Use memoryIndex.deleteMemory — soft-fail if db unavailable
+    // dataRoot is two levels up from memDir (memDir = dataRoot/pi/pi-hermes-memory)
+    const dataRoot = resolve(memDir, '..', '..')
+    const result = deleteMemory(dataRoot, { target, content })
+    return result.ok ? result.deleted : false
   } catch {
     return false
   }
@@ -198,7 +247,7 @@ export function removeMemoryEntry(
 
 // ── Replace (edit) ──
 
-function atomicWriteTarget(file: string, target: MemoryTarget, contentOut: string): void {
+export function atomicWriteTarget(file: string, target: MemoryTarget, contentOut: string): void {
   const tmp = join(
     resolve(file, '..'),
     `.${TARGET_FILE[target]}.tmp-${Math.random().toString(36).slice(2)}`,
@@ -222,6 +271,29 @@ function atomicWriteTarget(file: string, target: MemoryTarget, contentOut: strin
       /* ok */
     }
   }
+}
+
+/**
+ * Atomically rewrite a memory target file with a new set of entries.
+ * Builds full target content → temp → rename swap (crash-safe: never leaves partial).
+ * Returns the number of entries written.
+ */
+export function rewriteMemoryTarget(
+  dataRoot: string,
+  target: MemoryTarget,
+  entries: string[],
+): number {
+  if (entries.length === 0) {
+    // Write empty file (no entries)
+    const file = resolveTargetFile(dataRoot, target)
+    atomicWriteTarget(file, target, '')
+    return 0
+  }
+
+  const contentOut = entries.join(ENTRY_DELIMITER)
+  const file = resolveTargetFile(dataRoot, target)
+  atomicWriteTarget(file, target, contentOut)
+  return entries.length
 }
 
 /**

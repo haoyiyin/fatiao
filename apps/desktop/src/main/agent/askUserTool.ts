@@ -1,7 +1,7 @@
 /**
  * Native ask_user_question tool (Electron HITL).
- * Schema aligned with @juicesharp/rpiv-ask-user-question v2.2 —
- * package ships TLA .ts and needs pi-tui; fatiao hosts select/input via IPC Modal.
+ * Schema: up to 4 questions × 2–4 options; reserved labels Other / Type something. / Next.
+ * Hosts select/input via IPC Modal (no pi-tui).
  */
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'

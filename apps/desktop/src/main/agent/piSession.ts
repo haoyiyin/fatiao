@@ -14,13 +14,15 @@ import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { getMainSettings } from '../settings/store'
+import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
+import { buildMemoryPolicyAppendix } from './memory/memoryPolicy'
 import {
-  HERMES_TOOL_NAMES,
-  ensureHermesConfig,
-  isHermesNativeAbiError,
-  isHermesToolName,
-  loadHermesFactory,
-} from './hermesTools'
+  onUserMessage,
+  onAssistantTurnEnd,
+  runEndLearn,
+  resetMemoryLearn,
+  type MemoryLearnDeps,
+} from './memory/memoryLearn'
 import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
@@ -53,6 +55,7 @@ import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
 import { importWriteArtifactAsDocument, importWriteArtifactAsPdf } from '../artifact/tools'
+import { assistantMessageText } from './followUps'
 
 // write 产物兜底：agent 用 builtin write 写 .md 到会话目录 → 导入 artifact + 伪 tool_end，
 // 让 renderer 聊天卡必现（不依赖模型自觉调 artifact.create）。沙箱 worker 路径未兜底（worker 无 artifact store）。
@@ -157,7 +160,7 @@ export async function runPiGoal(
   // Shell before factories (bash guard needs path)
   const shellRuntime = detectShellRuntime()
 
-  // ── gate: pi-hermes-memory (tools only if factory actually loads) ──
+  // ── gate: native memory (tools + policy appendix + learn hooks) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
   const factories: any[] = [
     fatiaoToolsExtension,
@@ -166,16 +169,10 @@ export async function runPiGoal(
     todoExtension,
     subagentExtension,
   ]
-  let hermesOn = false
+  let memoryOn = false
   if (agentMemoryWanted) {
-    ensureHermesConfig(agentDir)
-    const hermesFactory = await loadHermesFactory()
-    if (hermesFactory) {
-      factories.push(hermesFactory)
-      hermesOn = true
-    } else {
-      console.warn('[fatiao] hermes unavailable; continuing without memory')
-    }
+    factories.push(memoryExtension)
+    memoryOn = true
   }
 
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
@@ -195,7 +192,7 @@ export async function runPiGoal(
     bridgedToolCount: bridgedToolNames.length,
     bridgedToolNames,
     agentMemory: agentMemoryWanted,
-    hermesOn,
+    memoryOn,
     hasConfiguredAuth: hasConfiguredAuthVal,
     modelResolve: modelResolveMsg,
   })
@@ -250,7 +247,8 @@ export async function runPiGoal(
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      return buildSystemPrompt(shellRuntime)
+      const base = buildSystemPrompt(shellRuntime)
+      return memoryOn ? base + buildMemoryPolicyAppendix() : base
     },
   })
   await resourceLoader.reload()
@@ -301,39 +299,29 @@ export async function runPiGoal(
     AGENT_TOOL_NAME,
     GET_SUBAGENT_RESULT_TOOL_NAME,
     STEER_SUBAGENT_TOOL_NAME,
-    ...(hermesOn ? [...HERMES_TOOL_NAMES] : []),
+    ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
   ])
 
-  let hermesDead = false
-  const dropHermesTools = (): void => {
-    if (!hermesOn || hermesDead) return
-    hermesDead = true
-    hermesOn = false
-    try {
-      session.setActiveToolsByName([
-        'read',
-        'bash',
-        'edit',
-        'write',
-        ...listBridgedToolNames(),
-        ASK_USER_QUESTION_TOOL_NAME,
-        TODO_TOOL_NAME,
-        AGENT_TOOL_NAME,
-        GET_SUBAGENT_RESULT_TOOL_NAME,
-        STEER_SUBAGENT_TOOL_NAME,
-      ])
-    } catch {
-      /* session may be settling */
-    }
-    console.warn('[fatiao] hermes ABI fail; dropped memory tools for this run')
-    appendDiag(dataRoot, {
-      phase: 'hermesDead',
-      sessionId,
-      runId,
-      hermesOn: false,
-      hermesDeadReason: 'native_abi',
-    })
-  }
+  // ── memory learn deps (built once model + runtime are ready) ──
+  const memoryDeps: MemoryLearnDeps | null = memoryOn
+    ? {
+        dataRoot,
+        completeSimple: async (prompt: string) => {
+          try {
+            const msg = await modelRuntime.completeSimple(
+              model,
+              { messages: [{ role: 'user' as const, content: prompt, timestamp: Date.now() }] },
+              { signal, maxTokens: 1024, temperature: 0.2 },
+            )
+            return assistantMessageText(msg)
+          } catch {
+            return ''
+          }
+        },
+        signal,
+      }
+    : null
+  let assistantTextAccum = ''
 
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0
@@ -355,6 +343,10 @@ export async function runPiGoal(
         const am = msg as import('@earendil-works/pi-ai').AssistantMessage
         if (am.stopReason) lastStopReason = am.stopReason
         if (am.errorMessage) lastErrorMessage = am.errorMessage
+        // Memory learn: review assistant turn content
+        if (memoryDeps && assistantTextAccum) {
+          onAssistantTurnEnd(memoryDeps, assistantTextAccum)
+        }
       }
     }
 
@@ -370,6 +362,7 @@ export async function runPiGoal(
       const ame = event.assistantMessageEvent
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
+        assistantTextAccum += ame.delta
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
       }
       if (ame.type === 'thinking_delta') {
@@ -405,13 +398,6 @@ export async function runPiGoal(
       }
       writeArgsByCallId.delete(event.toolCallId)
       if (name === TODO_TOOL_NAME || isSubagentToolName(event.toolName) || isSubagentToolName(name)) return
-      if (
-        event.isError &&
-        isHermesToolName(name) &&
-        isHermesNativeAbiError(event.result ?? event)
-      ) {
-        dropHermesTools()
-      }
       emit({
         sessionId,
         runId,
@@ -449,6 +435,12 @@ export async function runPiGoal(
   }
 
   signal.addEventListener('abort', onAbort, { once: true })
+
+  // Memory learn: reset + record user goal
+  if (memoryOn) {
+    resetMemoryLearn()
+    onUserMessage(goal)
+  }
 
   try {
     await runWithTodoContext(sessionId, () =>
@@ -583,7 +575,16 @@ export async function runPiGoal(
     endAskUserRunContext()
     endApprovalRunContext()
     endTodoRunContext(sessionId)
-    session.dispose()
-    clearRun(sessionId, runId);
+    // Memory learn: await flush before dispose so dispose doesn't kill mid-flush.
+    try {
+      if (memoryDeps) {
+        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
+      }
+    } catch {
+      // soft-fail
+    } finally {
+      session.dispose()
+      clearRun(sessionId, runId)
+    }
   }
 }

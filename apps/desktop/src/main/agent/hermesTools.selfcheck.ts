@@ -1,4 +1,4 @@
-import { isHermesNativeAbiError, isHermesToolName, probeBetterSqlite3 } from './hermesTools'
+import { isHermesNativeAbiError, probeBetterSqlite3 } from './hermesTools'
 
 let failed = 0
 function assert(cond: boolean, msg: string): void {
@@ -28,10 +28,6 @@ assert(
   ),
   'detects arch dlopen fail',
 )
-assert(isHermesToolName('memory_search'), 'memory_search is hermes')
-assert(isHermesToolName('memory'), 'memory is hermes')
-assert(isHermesToolName('session_search'), 'session_search is hermes')
-assert(!isHermesToolName('workflow_apply'), 'workflow not hermes')
 assert(typeof probeBetterSqlite3 === 'function', 'probeBetterSqlite3 exported')
 const probe = probeBetterSqlite3()
 assert(

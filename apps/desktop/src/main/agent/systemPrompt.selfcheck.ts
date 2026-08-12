@@ -30,11 +30,15 @@ assert(/子任务性质|subtask/.test(SYSTEM_PROMPT), 'names follow subtask natu
 
 // Removed product: no workflow save / graph / code node / hooks guidance
 assert(!/workflow_apply|workflow\.apply|mode:\s*"patch"/.test(SYSTEM_PROMPT), 'no workflow apply/patch')
-assert(!/可复用工作流|保存为可复用工作流|编图主循环/.test(SYSTEM_PROMPT), 'no save-workflow reuse ask')
+assert(!/可复用工作流|保存为可复用工作流|工作流图|FlowEditor/.test(SYSTEM_PROMPT), 'no save-workflow reuse ask (skill save OK)')
 assert(!/code 节点|codeApproval|沙箱 JS 纯计算/.test(SYSTEM_PROMPT), 'no code node guidance')
 assert(!/\bhooks\b/.test(SYSTEM_PROMPT), 'no hooks product guidance')
 assert(!/脚本编辑器/.test(SYSTEM_PROMPT), 'does NOT contain 脚本编辑器 as capability')
 assert(!/不直接操控/.test(SYSTEM_PROMPT), 'does NOT contain 不直接操控')
+
+// Skill save ask guidance exists (not workflow)
+assert(/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'contains skill-save ask guidance')
+assert(/write-a-skill/.test(SYSTEM_PROMPT), 'references write-a-skill factory skill')
 
 // 2. Generated tool lists stay in sync with bridge policy
 const bridgedAll = [
