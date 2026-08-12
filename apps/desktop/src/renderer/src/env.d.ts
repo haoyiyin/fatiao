@@ -97,6 +97,7 @@ automationPing: () => Promise<unknown>
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
+    sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
@@ -139,6 +140,7 @@ automationPing: () => Promise<unknown>
     automationsList: () => Promise<unknown>
     automationsUpsert: (params: unknown) => Promise<unknown>
     automationsRemove: (params: { id: string }) => Promise<unknown>
+    automationsRemoveRun: (params: { autoId: string; sessionId: string }) => Promise<unknown>
     automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
   }
 }

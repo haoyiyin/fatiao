@@ -31,7 +31,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { settings } = useSettings()
   const { locale } = settings
 
-  const sessions = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+  // Automation history sessions live under 自动化→历史, not task list
+  const sessions = store.sessions
+    .filter((s) => !s.id.startsWith('auto_sess_'))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
 
   const handleNewTask = () => {
     // Nav click leaves activeElement on the sidebar control. Blur + explicit
@@ -58,9 +61,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   }
 
   const handleDeleteSession = (sessionId: string) => {
+    const userSessions = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
     const goesToHero =
-      store.sessions.length <= 1 ||
-      (store.activeSessionId === sessionId && store.sessions.length === 1)
+      userSessions.length <= 1 ||
+      (store.activeSessionId === sessionId && userSessions.length === 1)
     modal.confirm({
       title: t(locale, 'common.deleteConfirm'),
       okText: t(locale, 'common.delete'),

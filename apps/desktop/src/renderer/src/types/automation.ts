@@ -1,3 +1,9 @@
+export interface AutomationRun {
+  sessionId: string
+  at: number
+  status: 'ok' | 'fail' | 'cancelled' | 'running'
+}
+
 export interface Automation {
   id: string
   name: string
@@ -13,6 +19,8 @@ export interface Automation {
   createdAt: number
   updatedAt: number
   sessionId?: string | null
+  /** Per-fire sessions; newest at end */
+  runs?: AutomationRun[]
 }
 
 export type AutomationSchedule =

@@ -9,12 +9,22 @@ import MessageBubble from './MessageBubble'
 import ArtifactChatCard from './ArtifactChatCard'
 import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
+import type { Session } from '../types/session'
 
-export default function MessageList({ onSend }: { onSend?: (text: string) => void }): JSX.Element {
+export default function MessageList({
+  onSend,
+  session,
+}: {
+  onSend?: (text: string) => void
+  /** When set, render this session instead of store.activeSessionId (history preview). */
+  session?: Session | null
+}): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
+  const active =
+    session ?? store.sessions.find((s) => s.id === store.activeSessionId) ?? null
+  const isPreview = session != null
   const listRef = useRef<HTMLDivElement>(null)
   // open-webui: shuffle suggestion order each empty-state mount
   const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
@@ -73,7 +83,17 @@ export default function MessageList({ onSend }: { onSend?: (text: string) => voi
   }, [active?.messages.length, active?.running, showPending, lastContentLen, lastThinkingLen])
 
   // No active session → hero.  No messages + not running → hero.
+  // Preview (history): empty transcript shows plain empty, not new-task chips.
   if (!active || (active.messages.length === 0 && !active.running)) {
+    if (isPreview) {
+      return (
+        <div className="ft-chat-messages" ref={listRef}>
+          <div className="ft-hero">
+            <p className="ft-hero-sub">{t(locale, 'automation.historyEmpty')}</p>
+          </div>
+        </div>
+      )
+    }
     return (
       <div className="ft-chat-messages" ref={listRef}>
         <div className="ft-hero">

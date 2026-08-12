@@ -1191,13 +1191,59 @@ body,
   flex-direction: column;
   background: var(--ft-bg-canvas);
   padding: 16px 20px;
-  overflow: auto;
+  overflow: hidden;
+  min-height: 0;
 }
 .ft-auto-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   margin-bottom: 12px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  flex: 0 0 32px;
+  overflow: hidden;
+}
+.ft-auto-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.ft-auto-history-detail {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ft-auto-history-detail-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+.ft-auto-history-detail-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-md);
+  background: var(--ft-bg-surface);
+}
+.ft-auto-history-detail-body .ft-splitter,
+.ft-auto-history-detail-body .ft-chat,
+.ft-auto-history-detail-body .ft-output {
+  height: 100%;
+}
+.ft-auto-panel > .ft-auto-list,
+.ft-auto-panel > .ant-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 /* Skill list description: clamp to 2 lines, full text on hover */
 .ft-skill-desc {

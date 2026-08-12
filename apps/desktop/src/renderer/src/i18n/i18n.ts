@@ -104,6 +104,7 @@ export type MessageKey =
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
+  | 'common.confirm'
   | 'common.delete'
   | 'automation.title'
   | 'automation.new'
@@ -111,8 +112,7 @@ export type MessageKey =
   | 'automation.name'
   | 'automation.goal'
   | 'automation.goalPlaceholder'
-  | 'automation.skill'
-  | 'automation.skillPlaceholder'
+
   | 'automation.schedule'
   | 'automation.confirmEnable'
   | 'automation.edit'
@@ -143,10 +143,17 @@ export type MessageKey =
   | 'automation.unlimited'
   | 'automation.notes'
   | 'automation.notesPlaceholder'
+  | 'automation.history'
+  | 'automation.historyEmpty'
+  | 'automation.historyBack'
+  | 'automation.runCount'
+  | 'automation.openFail'
+  | 'automation.deleteFail'
   | 'automation.deleteSuccess'
   | 'automation.statusOk'
   | 'automation.statusFail'
   | 'automation.statusCancelled'
+  | 'automation.statusRunning'
   | 'automation.never'
   | 'automation.saveFail'
   | 'automation.enableFail'
@@ -393,6 +400,7 @@ const zh: Record<MessageKey, string> = {
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
+  'common.confirm': '确认',
   'common.delete': '删除',
   'automation.title': '自动化',
   'automation.new': '新建自动化',
@@ -400,8 +408,7 @@ const zh: Record<MessageKey, string> = {
   'automation.name': '名称',
   'automation.goal': '任务目标',
   'automation.goalPlaceholder': '用自然语言描述要执行的任务…',
-  'automation.skill': '技能（可选）',
-  'automation.skillPlaceholder': '选择技能…',
+
   'automation.schedule': '计划',
   'automation.confirmEnable': '自动化可能调用真实桌面工具，确认启用？',
   'automation.edit': '编辑自动化',
@@ -432,13 +439,20 @@ const zh: Record<MessageKey, string> = {
   'automation.unlimited': '不限制',
   'automation.notes': '备注（可选）',
   'automation.notesPlaceholder': '备注',
+  'automation.history': '历史',
+  'automation.historyEmpty': '暂无运行历史',
+  'automation.historyBack': '返回列表',
+  'automation.runCount': '{n} 次',
+  'automation.openFail': '打开会话失败',
+  'automation.deleteFail': '删除失败',
   'automation.deleteSuccess': '已删除',
   'automation.statusOk': '成功',
   'automation.statusFail': '失败',
   'automation.statusCancelled': '已取消',
+  'automation.statusRunning': '运行中',
   'automation.never': '从未',
   'automation.saveFail': '保存失败',
-  'automation.enableFail': '启用失败（需目标或技能）',
+  'automation.enableFail': '启用失败（需任务目标）',
   'skills.title': '技能',
   'skills.empty': '暂无已安装技能',
   'skills.uninstall': '卸载',
@@ -681,6 +695,7 @@ const en: Record<MessageKey, string> = {
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
+  'common.confirm': 'Confirm',
   'common.delete': 'Delete',
   'automation.title': 'Automation',
   'automation.new': 'New Automation',
@@ -688,8 +703,7 @@ const en: Record<MessageKey, string> = {
   'automation.name': 'Name',
   'automation.goal': 'Goal',
   'automation.goalPlaceholder': 'Describe the task in natural language…',
-  'automation.skill': 'Skill (optional)',
-  'automation.skillPlaceholder': 'Select skill…',
+
   'automation.schedule': 'Schedule',
   'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
   'automation.edit': 'Edit Automation',
@@ -720,13 +734,20 @@ const en: Record<MessageKey, string> = {
   'automation.unlimited': 'Unlimited',
   'automation.notes': 'Notes (optional)',
   'automation.notesPlaceholder': 'Note',
+  'automation.history': 'History',
+  'automation.historyEmpty': 'No run history yet',
+  'automation.historyBack': 'Back to list',
+  'automation.runCount': '{n} runs',
+  'automation.openFail': 'Failed to open session',
+  'automation.deleteFail': 'Delete failed',
   'automation.deleteSuccess': 'Deleted',
   'automation.statusOk': 'OK',
   'automation.statusFail': 'Failed',
   'automation.statusCancelled': 'Cancelled',
+  'automation.statusRunning': 'Running',
   'automation.never': 'Never',
   'automation.saveFail': 'Save failed',
-  'automation.enableFail': 'Enable failed (need goal or skill)',
+  'automation.enableFail': 'Enable failed (goal required)',
   'skills.title': 'Skills',
   'skills.empty': 'No installed skills',
   'skills.uninstall': 'Uninstall',

@@ -2,7 +2,9 @@ import {
   listAutomations,
   getAutomation,
   patchAutomation,
+  capRuns,
   type Automation,
+  type AutomationRun,
 } from './automationsStore'
 import { isAutomationDue } from './scheduleDue'
 import { ensureSessionDir } from '../session/store'
@@ -13,8 +15,30 @@ let timer: ReturnType<typeof setInterval> | null = null
 /** Skip re-fire while a run for this autoId is in flight. */
 const inFlight = new Set<string>()
 
+function healStaleRunning(): void {
+  // Crash/restart leaves claim rows status=running forever — flip to fail.
+  for (const auto of listAutomations()) {
+    const runs = auto.runs
+    if (!runs?.some((r) => r.status === 'running')) continue
+    const next = runs.map((r) =>
+      r.status === 'running' ? { ...r, status: 'fail' as const } : r,
+    )
+    const patch: Partial<Automation> = { runs: next }
+    if (auto.sessionId) {
+      const lastForSession = [...next].reverse().find((r) => r.sessionId === auto.sessionId)
+      if (lastForSession?.status === 'fail') patch.lastStatus = 'fail'
+    }
+    patchAutomation(auto.id, patch)
+  }
+}
+
 export function startScheduler(): void {
   if (timer) return
+  try {
+    healStaleRunning()
+  } catch {
+    // ignore heal errors
+  }
   tick()
   timer = setInterval(tick, 15_000)
 }
@@ -78,14 +102,23 @@ async function fireAutomation(autoId: string): Promise<void> {
     }
 
     // Claim stamp BEFORE await so interval isDue cannot re-fire every 15s
-    const claim: Partial<Automation> = { lastRunAt: Date.now() }
+    // Each fire = new session (history opens one session per run)
+    const at = Date.now()
+    // Keep under assertSafeSessionId 128-char limit (autoId itself may be long)
+    const ts = at.toString(36)
+    const prefix = 'auto_sess_'
+    const maxIdLen = Math.max(8, 128 - prefix.length - 1 - ts.length)
+    const shortAutoId = auto.id.length > maxIdLen ? auto.id.slice(0, maxIdLen) : auto.id
+    const sessionId = `${prefix}${shortAutoId}_${ts}`
+    const runEntry: AutomationRun = { sessionId, at, status: 'running' }
+    const prevRuns = Array.isArray(auto.runs) ? auto.runs : []
+    const claim: Partial<Automation> = {
+      lastRunAt: at,
+      sessionId,
+      runs: capRuns([...prevRuns, runEntry]),
+    }
     if (auto.schedule.kind === 'once') {
       claim.enabled = false
-    }
-    let sessionId = auto.sessionId
-    if (!sessionId) {
-      sessionId = `auto_sess_${auto.id}`
-      claim.sessionId = sessionId
     }
     patchAutomation(autoId, claim)
     ensureSessionDir(sessionId)
@@ -101,22 +134,46 @@ async function fireAutomation(autoId: string): Promise<void> {
     const latest = getAutomation(autoId)
     if (!latest) return
 
+    const status: AutomationRun['status'] = result.ok
+      ? 'ok'
+      : result.fatiaoCode === 'E_CANCELLED' || /cancel/i.test(result.message ?? '')
+        ? 'cancelled'
+        : 'fail'
+    const runs = capRuns(
+      (latest.runs ?? []).map((r) =>
+        r.sessionId === sessionId ? { ...r, status } : r,
+      ),
+    )
     if (result.ok) {
       patchAutomation(autoId, {
         runCount: latest.runCount + 1,
         lastStatus: 'ok',
+        runs,
       })
-    } else if (result.fatiaoCode === 'E_CANCELLED' || /cancel/i.test(result.message ?? '')) {
-      patchAutomation(autoId, { lastStatus: 'cancelled' })
     } else {
-      patchAutomation(autoId, { lastStatus: 'fail' })
+      patchAutomation(autoId, { lastStatus: status, runs })
     }
   } catch {
     const latest = getAutomation(autoId)
     if (latest) {
+      // Only fail the most recent running claim for this auto (avoid mass-fail)
+      const runsList = latest.runs ?? []
+      let targetSid = latest.sessionId
+      if (!targetSid) {
+        const run = [...runsList].reverse().find((r) => r.status === 'running')
+        targetSid = run?.sessionId
+      }
+      const runs = capRuns(
+        runsList.map((r) =>
+          targetSid && r.sessionId === targetSid && r.status === 'running'
+            ? { ...r, status: 'fail' as const }
+            : r,
+        ),
+      )
       patchAutomation(autoId, {
         lastStatus: 'fail',
         lastRunAt: latest.lastRunAt ?? Date.now(),
+        runs,
       })
     }
   } finally {

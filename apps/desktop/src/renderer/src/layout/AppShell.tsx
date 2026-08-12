@@ -167,7 +167,15 @@ export default function AppShell(): JSX.Element {
         {mainView === 'skills' ? (
           <SkillsPanel />
         ) : mainView === 'automation' ? (
-          <AutomationPanel />
+          <AutomationPanel
+            onSend={onSend}
+            onStop={onStop}
+            running={running}
+            todoSnapshot={todoSnapshot}
+            messageQueue={messageQueue}
+            updateQueuedMessage={updateQueuedMessage}
+            cancelQueuedMessage={cancelQueuedMessage}
+          />
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : outputVisible ? (

@@ -7,6 +7,8 @@ import {
   resolveSessionAbsolutePath,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
+import { resolvePiSessionDir } from './agent/piSessionStore'
+import { SessionManager, buildSessionContext } from '@earendil-works/pi-coding-agent'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -18,6 +20,61 @@ function success<T>(value: T): Ok<T> {
 }
 function failure(message: string): Err {
   return { ok: false, message }
+}
+
+// ── Transcript message shape (main-side, never imports renderer types) ──
+interface TranscriptMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  createdAt: number
+  thinking?: string
+  thinkingCollapsed?: boolean
+}
+
+function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
+  const out: TranscriptMessage[] = []
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i] as Record<string, unknown>
+    const role = m.role as string | undefined
+    if (role !== 'user' && role !== 'assistant') continue
+
+    const ts = typeof m.timestamp === 'number' ? m.timestamp : Date.now()
+    const id =
+      typeof m.id === 'string'
+        ? m.id
+        : `hist-${i}-${ts}`
+
+    // Flatten content: if string use it; if array join text blocks
+    let content = ''
+    if (typeof m.content === 'string') {
+      content = m.content
+    } else if (Array.isArray(m.content)) {
+      content = m.content
+        .filter((b: Record<string, unknown>) => b.type === 'text')
+        .map((b: Record<string, unknown>) => (typeof b.text === 'string' ? b.text : ''))
+        .join('')
+    }
+
+    // Assistant thinking — join thinking blocks
+    let thinking: string | undefined
+    if (role === 'assistant' && Array.isArray(m.content)) {
+      const parts = m.content
+        .filter((b: Record<string, unknown>) => b.type === 'thinking')
+        .map((b: Record<string, unknown>) => (typeof b.thinking === 'string' ? b.thinking : ''))
+      if (parts.length > 0) thinking = parts.join('')
+    }
+
+    out.push({
+      id,
+      role: role as 'user' | 'assistant',
+      content,
+      createdAt: ts,
+      ...(thinking !== undefined ? { thinking } : {}),
+      thinkingCollapsed: thinking !== undefined ? true : undefined,
+    })
+  }
+  return out
 }
 
 function formatZodError(err: z.ZodError): string {
@@ -99,6 +156,30 @@ export function registerSessionIpc(): void {
       })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('session:loadTranscript', async (_e, params: unknown): Promise<Result<{ messages: TranscriptMessage[] }>> => {
+    try {
+      const parsed = SessionIdSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId } = parsed.data
+      const abs = resolveSessionAbsolutePath(sessionId)
+      if (!abs) return success({ messages: [] })
+
+      const piDir = resolvePiSessionDir(abs)
+      const infos = await SessionManager.list(abs, piDir)
+      if (!infos.length) return success({ messages: [] })
+
+      infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
+      const sm = SessionManager.open(infos[0].path, piDir, abs)
+      const ctx = buildSessionContext(sm.getEntries())
+      const messages = mapAgentMessages(ctx.messages)
+      return success({ messages })
+    } catch (err) {
+      console.warn('[session:loadTranscript] failed:', err)
+      return success({ messages: [] })
     }
   })
 }

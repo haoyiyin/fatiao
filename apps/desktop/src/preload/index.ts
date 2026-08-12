@@ -172,6 +172,8 @@ const api = {
     ipcRenderer.invoke('session:deleteDir', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:getDir', payload),
+  sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:loadTranscript', payload),
 
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
@@ -239,6 +241,8 @@ const api = {
     ipcRenderer.invoke('automations:upsert', params),
   automationsRemove: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('automations:remove', params),
+  automationsRemoveRun: (params: { autoId: string; sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('automations:removeRun', params),
   automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('automations:setEnabled', params),
 }

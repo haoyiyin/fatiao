@@ -10,6 +10,20 @@ function assertSafeAutoId(id: string): string {
 
 // ── Types ──
 
+/** One fire attempt — each run gets its own agent session. */
+export interface AutomationRun {
+  sessionId: string
+  at: number
+  status: 'ok' | 'fail' | 'cancelled' | 'running'
+}
+
+const MAX_RUNS_HISTORY = 50
+
+export function capRuns(runs: AutomationRun[]): AutomationRun[] {
+  if (runs.length <= MAX_RUNS_HISTORY) return runs
+  return runs.slice(runs.length - MAX_RUNS_HISTORY)
+}
+
 export interface Automation {
   id: string
   name: string
@@ -26,8 +40,10 @@ export interface Automation {
   notes?: string
   createdAt: number
   updatedAt: number
-  /** Sticky agent session for this automation (multi-fire context) */
+  /** Last fire session (not sticky reuse — each fire creates a new session) */
   sessionId?: string | null
+  /** Per-fire history; newest at end; capped */
+  runs?: AutomationRun[]
 }
 
 export type AutomationSchedule =
@@ -99,6 +115,38 @@ function loadStore(): AutomationsStore {
         dropped++
         continue
       }
+      const runCount = typeof it.runCount === 'number' ? it.runCount : 0
+      const lastRunAt = (it.lastRunAt as number | null | undefined) ?? null
+      const lastStatus = (it.lastStatus as Automation['lastStatus']) ?? null
+      const sessionId = typeof it.sessionId === 'string' ? it.sessionId : null
+      let runs: AutomationRun[] | undefined
+      if (Array.isArray(it.runs)) {
+        const parsed: AutomationRun[] = []
+        for (const raw of it.runs) {
+          if (!raw || typeof raw !== 'object') continue
+          const r = raw as Record<string, unknown>
+          const sid = typeof r.sessionId === 'string' ? r.sessionId : ''
+          const at = typeof r.at === 'number' ? r.at : 0
+          if (!sid || at <= 0) continue
+          const status: AutomationRun['status'] =
+            r.status === 'ok' || r.status === 'fail' || r.status === 'cancelled' || r.status === 'running'
+              ? r.status
+              : 'fail'
+          parsed.push({ sessionId: sid, at, status })
+        }
+        runs = capRuns(parsed)
+      } else if (runCount > 0 || lastRunAt) {
+        // Backfill sticky-era single run so history still opens old session
+        const sid = sessionId || `auto_sess_${id}`
+        runs = [
+          {
+            sessionId: sid,
+            at: lastRunAt ?? Date.now(),
+            status: lastStatus === 'ok' || lastStatus === 'fail' || lastStatus === 'cancelled' ? lastStatus : 'ok',
+          },
+        ]
+        dropped++ // force write-through so runs persist
+      }
       items.push({
         id,
         name: typeof it.name === 'string' ? it.name : 'Untitled',
@@ -107,17 +155,18 @@ function loadStore(): AutomationsStore {
         enabled: Boolean(it.enabled),
         schedule: (it.schedule as AutomationSchedule) ?? { kind: 'interval', intervalMs: 300_000 },
         maxRuns: (it.maxRuns as number | null | undefined) ?? null,
-        runCount: typeof it.runCount === 'number' ? it.runCount : 0,
-        lastRunAt: (it.lastRunAt as number | null | undefined) ?? null,
-        lastStatus: (it.lastStatus as Automation['lastStatus']) ?? null,
+        runCount,
+        lastRunAt,
+        lastStatus,
         notes: typeof it.notes === 'string' ? it.notes : undefined,
         createdAt: typeof it.createdAt === 'number' ? it.createdAt : Date.now(),
         updatedAt: typeof it.updatedAt === 'number' ? it.updatedAt : Date.now(),
-        sessionId: typeof it.sessionId === 'string' ? it.sessionId : null,
+        sessionId,
+        runs,
       })
     }
     const store: AutomationsStore = { version: 2, items }
-    // Write-through migrate when version bump or rows dropped
+    // Write-through migrate when version bump, rows dropped, or runs backfilled
     if (json.version !== 2 || dropped > 0) {
       saveStore(store)
     }
@@ -172,6 +221,8 @@ function applyUserFields(prev: Automation, partial: Partial<Automation>, now: nu
   if (partial.runCount !== undefined) merged.runCount = partial.runCount
   if (partial.lastStatus !== undefined) merged.lastStatus = partial.lastStatus
   if (partial.sessionId !== undefined) merged.sessionId = partial.sessionId
+  // runs is scheduler-owned; UI upsert must not clobber — only apply if explicitly provided
+  if (partial.runs !== undefined) merged.runs = capRuns(partial.runs)
 
   // once isDue hard-stops when lastRunAt set — clear claim when becoming once or once.at changes
   if (partial.schedule !== undefined && merged.schedule.kind === 'once') {
@@ -233,6 +284,7 @@ export function upsertAutomation(
     createdAt: partial.createdAt ?? now,
     updatedAt: now,
     sessionId: partial.sessionId ?? null,
+    runs: partial.runs ? capRuns(partial.runs) : [],
   }
   store.items.push(item)
   saveStore(store)
@@ -270,6 +322,28 @@ export function setAutomationEnabled(id: string, enabled: boolean): Automation |
 }
 
 /** Merge patch into current disk row (reload-by-id). Avoids clobbering concurrent UI upsert. */
+
+/** Drop one fire session from runs history (disk + meta). Does not touch runCount (maxRuns gate). */
+export function removeAutomationRun(autoId: string, sessionId: string): Automation | null {
+  const safe = assertSafeAutoId(autoId)
+  const auto = getAutomation(safe)
+  if (!auto) return null
+  const before = auto.runs ?? []
+  if (!before.some((r) => r.sessionId === sessionId)) return null
+  const runs = before.filter((r) => r.sessionId !== sessionId)
+  const patch: Partial<Automation> = { runs: capRuns(runs) }
+  if (auto.sessionId === sessionId) {
+    const last = runs.length > 0 ? runs[runs.length - 1] : null
+    patch.sessionId = last?.sessionId ?? null
+    patch.lastRunAt = last?.at ?? null
+    patch.lastStatus =
+      last && last.status !== 'running'
+        ? last.status
+        : null
+  }
+  return patchAutomation(safe, patch)
+}
+
 export function patchAutomation(
   id: string,
   patch: Partial<Automation>,
@@ -278,6 +352,10 @@ export function patchAutomation(
   const idx = store.items.findIndex((a) => a.id === id)
   if (idx < 0) return null
   const now = Date.now()
+  const nextRuns =
+    patch.runs !== undefined
+      ? capRuns(patch.runs)
+      : store.items[idx].runs
   store.items[idx] = {
     ...store.items[idx],
     ...patch,
@@ -285,6 +363,7 @@ export function patchAutomation(
       patch.skillSlug !== undefined
         ? normalizeSkillSlug(patch.skillSlug)
         : store.items[idx].skillSlug,
+    runs: nextRuns,
     updatedAt: now,
   }
   saveStore(store)

@@ -4,10 +4,12 @@ import {
   listAutomations,
   upsertAutomation,
   removeAutomation,
+  removeAutomationRun,
   setAutomationEnabled,
   getAutomation,
 } from './automations/automationsStore'
 import { isSafeSlug } from './skillsStore'
+import { assertSafeSessionId } from './session/paths'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -161,6 +163,28 @@ export function registerAutomationsIpc(): void {
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const removed = removeAutomation(parsed.data.id)
       return success({ removed })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('automations:removeRun', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = z
+        .object({
+          autoId: z.string().min(1).max(128),
+          sessionId: z.string().min(1).max(128),
+        })
+        .safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      try {
+        assertSafeSessionId(parsed.data.sessionId)
+      } catch (e) {
+        return failure(e instanceof Error ? e.message : 'Invalid session id')
+      }
+      const result = removeAutomationRun(parsed.data.autoId, parsed.data.sessionId)
+      if (!result) return failure('Automation or run not found')
+      return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

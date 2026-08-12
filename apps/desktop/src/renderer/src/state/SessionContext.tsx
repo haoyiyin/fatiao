@@ -37,11 +37,44 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     }
     case 'session/select':
       return { ...state, activeSessionId: action.sessionId }
+    case 'session/open': {
+      const now = Date.now()
+      const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
+      if (idx >= 0) {
+        return {
+          ...state,
+          activeSessionId: action.sessionId,
+          sessions: state.sessions.map((s) =>
+            s.id === action.sessionId
+              ? {
+                  ...s,
+                  updatedAt: now,
+                  ...(action.title !== undefined ? { title: action.title } : {}),
+                  ...(action.messages !== undefined ? { messages: action.messages } : {}),
+                  ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
+                }
+              : s,
+          ),
+        }
+      }
+      const created = makeSession(action.sessionId)
+      if (action.title !== undefined) created.title = action.title
+      if (action.messages !== undefined) created.messages = action.messages
+      if (action.artifacts !== undefined) created.artifacts = action.artifacts
+      created.updatedAt = now
+      return {
+        ...state,
+        activeSessionId: created.id,
+        sessions: [created, ...state.sessions],
+      }
+    }
     case 'session/delete': {
       const filtered = state.sessions.filter((s) => s.id !== action.sessionId)
       let nextActive = state.activeSessionId
       if (state.activeSessionId === action.sessionId) {
-        nextActive = filtered.length > 0 ? filtered[0].id : null
+        // Prefer normal tasks; never auto-activate automation history sessions
+        nextActive =
+          filtered.find((s) => !s.id.startsWith('auto_sess_'))?.id ?? null
       }
       return { ...state, activeSessionId: nextActive, sessions: filtered }
     }

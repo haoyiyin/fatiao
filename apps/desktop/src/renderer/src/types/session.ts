@@ -81,6 +81,13 @@ export interface SessionsStore {
 export type SessionAction =
   | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null }
   | { type: 'session/select'; sessionId: string }
+  | {
+      type: 'session/open'
+      sessionId: string
+      title?: string
+      messages?: Message[]
+      artifacts?: Artifact[]
+    }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
   | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; silent?: boolean }

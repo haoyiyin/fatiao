@@ -9,12 +9,16 @@ const MAX_MESSAGES = 200
 const MAX_ARTIFACTS = 100
 
 function capSessions(store: SessionsStore): SessionsStore {
-  if (store.sessions.length <= MAX_SESSIONS) return store
-  const sorted = [...store.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
-  const kept = sorted.slice(0, MAX_SESSIONS)
-  const keptIds = new Set(kept.map((s) => s.id))
+  // Automation history sessions must not compete with user tasks for the cap
+  // (and must not cause sessionDeleteDir of real chats).
+  const autos = store.sessions.filter((s) => s.id.startsWith('auto_sess_'))
+  const normals = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
+  if (normals.length <= MAX_SESSIONS) return store
+  const sorted = [...normals].sort((a, b) => b.updatedAt - a.updatedAt)
+  const keptNormals = sorted.slice(0, MAX_SESSIONS)
+  const keptIds = new Set([...keptNormals, ...autos].map((s) => s.id))
   const dropped = sorted.slice(MAX_SESSIONS)
-  // Fire-and-forget delete session dirs for capped sessions
+  // Fire-and-forget delete session dirs for capped user sessions only
   for (const s of dropped) {
     if (s.sessionDir) {
       void window.api.sessionDeleteDir({ sessionId: s.id }).catch(() => {})
@@ -22,8 +26,11 @@ function capSessions(store: SessionsStore): SessionsStore {
   }
   return {
     ...store,
-    sessions: kept,
-    activeSessionId: store.activeSessionId && keptIds.has(store.activeSessionId) ? store.activeSessionId : kept[0]?.id ?? null
+    sessions: [...keptNormals, ...autos],
+    activeSessionId:
+      store.activeSessionId && keptIds.has(store.activeSessionId)
+        ? store.activeSessionId
+        : keptNormals[0]?.id ?? null,
   }
 }
 
