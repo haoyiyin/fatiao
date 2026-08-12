@@ -4,7 +4,7 @@
  */
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type, type Static } from 'typebox'
-import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, type MemoryTarget, stripMetadata } from '../../memoryStore'
+import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, type MemoryTarget, stripMetadata, type AddMemoryResult } from '../../memoryStore'
 import { scanMemoryContent } from './contentScanner'
 import { upsertMemory, deleteMemory, searchMemories } from './memoryIndex'
 import { searchSessions } from './sessionIndex'
@@ -148,6 +148,19 @@ async function executeMemory(params: MemoryParams): Promise<ReturnType<typeof te
       const result = addMemoryEntry(dataRoot, target, finalContent, {
         metadata: { created: new Date().toISOString() },
       })
+
+      if (!result.ok) {
+        const msg = result.message ?? `Failed to add memory entry: ${result.reason}`
+        if (result.needsConsolidate) {
+          return textErr(`${msg} Memory is full — consolidation needed.`)
+        }
+        return textErr(msg)
+      }
+
+      if (!result.added) {
+        // Duplicate — honest message
+        return textOk(result.message)
+      }
 
       // Best-effort FTS index
       upsertMemory(dataRoot, {
@@ -341,13 +354,10 @@ export function registerMemoryTools(pi: ExtensionAPI): void {
       label: 'Memory',
       description:
         'Save durable information to persistent memory that survives across sessions. Memory is searchable in future turns, so keep it compact and focused on facts that will still matter later.\n\n' +
-        'WHEN TO SAVE (do this proactively, don\'t wait to be asked):\n' +
-        '- User corrects you or says \'remember this\' / \'don\'t do that again\'\n' +
-        '- User shares a preference, habit, or personal detail (name, role, timezone, coding style)\n' +
-        '- You discover something about the environment (OS, installed tools, project structure)\n' +
-        '- You learn a convention, API quirk, or workflow specific to this user\'s setup\n' +
-        '- You identify a stable fact that will be useful again in future sessions\n\n' +
-        'PRIORITY: User preferences and corrections > environment facts > procedural knowledge.\n\n' +
+        'WHEN TO SAVE:\n' +
+        '- Search first: use memory_search when current work may depend on durable context from previous sessions (user preferences, conventions, prior decisions, known failures, corrections, insights, tool quirks).\n' +
+        '- Save only durable facts worth keeping across sessions, not task progress or session outcomes.\n' +
+        '- If a new fact contradicts an existing entry, use replace with old_text instead of adding a duplicate.\n\n' +
         'Do NOT save task progress, session outcomes, completed-work logs, or temporary TODO state.\n\n' +
         'MEMORY TARGETS:\n' +
         '- \'user\': who the user is -- name, role, preferences, communication style, pet peeves\n' +

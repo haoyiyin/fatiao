@@ -9,6 +9,18 @@ export type MemoryTarget = 'user' | 'memory' | 'failure'
 
 export const ENTRY_DELIMITER = '\n§\n'
 
+// ── Constants (aligned with hermes) ──
+
+export const DEFAULT_MEMORY_CHAR_LIMIT = 5000
+export const DEFAULT_USER_CHAR_LIMIT = 5000
+
+export type MemoryOverflowStrategy = 'auto-consolidate' | 'reject' | 'fifo-evict'
+
+export type AddMemoryResult =
+  | { ok: true; added: true; entry: string }
+  | { ok: true; added: false; reason: 'duplicate'; message: string }
+  | { ok: false; reason: 'empty' | 'over_limit' | 'scan_reject'; message: string; needsConsolidate?: boolean }
+
 const TARGET_FILE: Record<MemoryTarget, string> = {
   user: 'USER.md',
   memory: 'MEMORY.md',
@@ -62,37 +74,109 @@ export function parseEntries(raw: string): string[] {
 
 // ── Add ──
 
+/** Return the character budget for a target (hermes-aligned). */
+export function charLimitFor(target: MemoryTarget): number {
+  if (target === 'failure') return DEFAULT_MEMORY_CHAR_LIMIT * 2
+  if (target === 'user') return DEFAULT_USER_CHAR_LIMIT
+  return DEFAULT_MEMORY_CHAR_LIMIT
+}
+
+/** Compute total chars across encoded entries for a target (reads from disk). */
+export function totalCharsForTarget(dataRoot: string, target: MemoryTarget): number {
+  const file = resolveTargetFile(dataRoot, target)
+  if (!existsSync(file)) return 0
+  const raw = readFileSync(file, 'utf8')
+  const entries = parseEntries(raw)
+  return entries.length ? entries.join(ENTRY_DELIMITER).length : 0
+}
+
 /**
  * Append a new memory entry to the target file under dataRoot/agent/memory.
- * Creates directory + file if missing. Appends ENTRY_DELIMITER.
- * Optional metadata comment: <!-- created=ISO --> at end of entry body.
+ * Aligned with hermes _add:
+ *  1. trim → empty reject
+ *  2. caller scans content (tools/learn already do) — store skips re-scan
+ *  3. exact-text dedup via stripMetadata on existing entries
+ *  4. encode with Fatiao meta `<!-- created=ISO -->`
+ *  5. char budget; overflow strategy (reject | fifo-evict; auto-consolidate → needsConsolidate)
+ *
+ * Returns AddMemoryResult — never throws.
  */
 export function addMemoryEntry(
   dataRoot: string,
   target: MemoryTarget,
   content: string,
-  opts?: { metadata?: { created: string } },
-): { added: true; entry: string } {
+  opts?: { metadata?: { created: string }; overflow?: MemoryOverflowStrategy },
+): AddMemoryResult {
+  // 1. trim → empty reject
   const body = content.trim()
+  if (!body) return { ok: false, reason: 'empty', message: 'Content cannot be empty.' }
+
   const dir = memoryDir(dataRoot)
   mkdirSync(dir, { recursive: true })
   const file = resolveTargetFile(dataRoot, target)
 
-  // Build entry body
+  // Encode entry (Fatiao meta)
   let entry = body
   if (opts?.metadata?.created) {
     entry = `${body} <!-- created=${opts.metadata.created} -->`
   }
 
+  // 3. exact-text dedup: compare stripMetadata of existing entries against body
   const existing = existsSync(file) ? readFileSync(file, 'utf8').trimEnd() : ''
+  const existingEntries = parseEntries(existing)
+  const existingStripped = new Set(existingEntries.map((e) => stripMetadata(e)))
+  if (existingStripped.has(body)) {
+    return {
+      ok: true,
+      added: false,
+      reason: 'duplicate',
+      message: 'Entry already exists (no duplicate added).',
+    }
+  }
+
+  // 4. check char budget
+  const limit = charLimitFor(target)
+  const newTotal = [...existingEntries, entry].join(ENTRY_DELIMITER).length
+
+  if (newTotal > limit) {
+    const strategy = opts?.overflow ?? 'auto-consolidate'
+
+    if (strategy === 'fifo-evict') {
+      // Drop oldest entries until the new entry fits
+      if (entry.length > limit) {
+        return {
+          ok: false,
+          reason: 'over_limit',
+          message: `Entry alone (${entry.length} chars) exceeds ${target} limit (${limit} chars).`,
+          needsConsolidate: true,
+        }
+      }
+      const remaining = [...existingEntries]
+      while ([...remaining, entry].join(ENTRY_DELIMITER).length > limit && remaining.length > 0) {
+        remaining.shift()
+      }
+      remaining.push(entry)
+      const contentOut = remaining.join(ENTRY_DELIMITER)
+      atomicWriteTarget(file, target, contentOut)
+      return { ok: true, added: true, entry }
+    }
+
+    // auto-consolidate (default) or reject: return over_limit
+    return {
+      ok: false,
+      reason: 'over_limit',
+      message: `Memory at ${totalCharsForTarget(dataRoot, target)}/${limit} chars. Adding this entry (${body.length} chars) would exceed the limit.`,
+      needsConsolidate: strategy === 'auto-consolidate' ? true : undefined,
+    }
+  }
+
+  // Build and write
   const newRaw = existing
     ? `${existing}${ENTRY_DELIMITER}${entry}`
     : entry
-
-  // Write atomic
   atomicWriteTarget(file, target, newRaw)
 
-  return { added: true, entry }
+  return { ok: true, added: true, entry }
 }
 
 // ── Find helpers (for tool remove/replace with substring/exact matching) ──
@@ -298,6 +382,7 @@ export function rewriteMemoryTarget(
 /**
  * Replace one exact raw entry with new body text.
  * Keeps trailing hermes metadata comment from the old entry when present.
+ * Guards against char-limit overflow (same as hermes replace).
  */
 export function replaceMemoryEntry(
   dataRoot: string,
@@ -333,8 +418,16 @@ export function replaceMemoryEntry(
     throw new Error('Entry content must be 1–64000 characters')
   }
 
+  // Build test result to check char limit
   const remaining = entries.slice()
   remaining[idx] = next
+  const newTotal = remaining.join(ENTRY_DELIMITER).length
+  if (newTotal > charLimitFor(target)) {
+    throw new Error(
+      `Replacement would put memory at ${newTotal}/${charLimitFor(target)} chars. Shorten or remove other entries first.`,
+    )
+  }
+
   const contentOut = remaining.join(ENTRY_DELIMITER)
   atomicWriteTarget(file, target, contentOut)
 

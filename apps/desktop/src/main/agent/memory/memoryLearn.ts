@@ -2,7 +2,7 @@
  * Memory auto-learn loop: correction detect, background review, flush, consolidate.
  *
  * Hooks (called by piSession):
- *   onUserMessage(text)           → detectCorrection, collect pending
+ *   onUserMessage(sessionId, text) → detectCorrection, collect pending
  *   onAssistantTurnEnd(deps, snippet) → increment turn, drain corrections, maybe review
  *   onRunEnd(deps, snippets)      → flushMemories + maybeConsolidate + ensureSessionIndex
  *
@@ -18,14 +18,15 @@
 
 import { scanMemoryContent } from './contentScanner'
 import { detectCorrection, type CorrectionMatch } from './correctionDetect'
-import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, rewriteMemoryTarget, type MemoryTarget } from '../../memoryStore'
+import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, rewriteMemoryTarget, charLimitFor, totalCharsForTarget, type MemoryTarget } from '../../memoryStore'
 import { upsertMemory, deleteMemory } from './memoryIndex'
 import { ensureSessionIndex } from './sessionIndex'
 
 // ── Constants ──────────────────────────────────────────────────────
 
 export const DEFAULT_REVIEW_INTERVAL = 10
-export const DEFAULT_CONSOLIDATE_CAP = 80
+export const DEFAULT_FLUSH_MIN_TURNS = 6
+export const DEFAULT_CONSOLIDATE_ENTRY_CAP = 80
 
 // ── Deps type ──────────────────────────────────────────────────────
 
@@ -42,10 +43,40 @@ export const DEFAULT_CONSOLIDATE_CAP = 80
  * `signal` — optional AbortSignal for cancellation.
  */
 export interface MemoryLearnDeps {
+  sessionId: string
   completeSimple: (prompt: string) => Promise<string>
   dataRoot: string
   model?: string
   signal?: AbortSignal
+}
+
+// ── Per-session state (never process-global) ─────────────────────
+
+type LearnSessionState = {
+  pendingCorrections: CorrectionMatch[]
+  assistantTurns: number
+  lastCorrectionSaveTurn: number | null
+  needsConsolidate: boolean
+}
+
+const learnSessions = new Map<string, LearnSessionState>()
+
+function emptyLearnState(): LearnSessionState {
+  return {
+    pendingCorrections: [],
+    assistantTurns: 0,
+    lastCorrectionSaveTurn: null,
+    needsConsolidate: false,
+  }
+}
+
+function getLearnState(sessionId: string): LearnSessionState {
+  let s = learnSessions.get(sessionId)
+  if (!s) {
+    s = emptyLearnState()
+    learnSessions.set(sessionId, s)
+  }
+  return s
 }
 
 // ── Ops types ──────────────────────────────────────────────────────
@@ -62,18 +93,22 @@ export interface MemoryOp {
 // ── Parse memory ops from LLM output ───────────────────────────────
 
 /**
- * Extract memory ops from LLM JSON output.
- * Supports:
- *   - Fenced JSON array: ```json [...] ```
- *   - Bare JSON array: [ {...}, {...} ]
- *   - One JSON object per line (jsonl style)
+ * Extract memory ops from LLM JSON output. Fail-soft: empty array on failure.
  *
- * Returns parsed ops array (empty on failure — fail soft).
+ * Accepted shapes:
+ *   - Fenced JSON: ```json [...] ```
+ *   - Bare JSON array: [ {...}, {...} ]
+ *   - Hermes envelope: { "operations": [ {...} ] }
+ *   - One JSON object per line (jsonl style)
+ *   - Empty input or "Nothing to save." → []
  */
 export function parseMemoryOps(text: string): MemoryOp[] {
   if (!text || !text.trim()) return []
 
   let body = text.trim()
+
+  // Sentinels the direct prompts use for "nothing worth saving"
+  if (/^(nothing to save\.?|nothing worth saving\.?|no ops?\.?|none\.?)$/i.test(body)) return []
 
   // Strip fenced code blocks
   const fenceMatch = body.match(/```(?:json)?\s*([\s\S]*?)```/i)
@@ -81,7 +116,20 @@ export function parseMemoryOps(text: string): MemoryOp[] {
     body = fenceMatch[1].trim()
   }
 
-  // Try JSON array first
+  // Whole-body parse first: handles bare arrays and the hermes envelope
+  // { "operations": [...] } in one shot.
+  try {
+    const parsed = JSON.parse(body)
+    if (Array.isArray(parsed)) return parsed.filter(isValidOp)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const envelopeOps = (parsed as Record<string, unknown>).operations
+      if (Array.isArray(envelopeOps)) return envelopeOps.filter(isValidOp)
+    }
+  } catch {
+    // Fall through to substring extraction
+  }
+
+  // Try JSON array embedded in prose
   const arrayStart = body.indexOf('[')
   const arrayEnd = body.lastIndexOf(']')
   if (arrayStart >= 0 && arrayEnd > arrayStart) {
@@ -93,6 +141,21 @@ export function parseMemoryOps(text: string): MemoryOp[] {
       }
     } catch {
       // Fall through to line-by-line
+    }
+  }
+
+  // Try envelope embedded in prose: ... {"operations": [...]} ...
+  const opsKey = body.indexOf('"operations"')
+  if (opsKey >= 0) {
+    const afterKey = body.slice(opsKey)
+    const match = afterKey.match(/"operations"\s*:\s*(\[[\s\S]*?\]|\{[\s\S]*?\})/)
+    if (match) {
+      try {
+        const arr = JSON.parse(match[1])
+        if (Array.isArray(arr)) return arr.filter(isValidOp)
+      } catch {
+        // Fall through
+      }
     }
   }
 
@@ -143,6 +206,7 @@ export interface ApplyResult {
   applied: number
   skipped: number
   errors: string[]
+  needsConsolidate: boolean
 }
 
 /**
@@ -154,7 +218,7 @@ export function applyMemoryOps(
   dataRoot: string,
   ops: MemoryOp[],
 ): ApplyResult {
-  const result: ApplyResult = { applied: 0, skipped: 0, errors: [] }
+  const result: ApplyResult = { applied: 0, skipped: 0, errors: [], needsConsolidate: false }
 
   for (const op of ops) {
     try {
@@ -167,14 +231,29 @@ export function applyMemoryOps(
           continue
         }
 
-        const entry = addMemoryEntry(dataRoot, op.target, content, {
+        const entryResult = addMemoryEntry(dataRoot, op.target, content, {
           metadata: { created: new Date().toISOString() },
         })
+
+        if (entryResult.ok === false) {
+          result.skipped++
+          result.errors.push(`add failed: ${entryResult.message}`)
+          if (entryResult.needsConsolidate) {
+            result.needsConsolidate = true
+          }
+          continue
+        }
+
+        if (!entryResult.added) {
+          // duplicate — treat as already-applied success
+          result.applied++
+          continue
+        }
 
         // Sync FTS index
         upsertMemory(dataRoot, {
           target: op.target,
-          content: entry.entry,
+          content: entryResult.entry,
           category: op.category,
         })
         result.applied++
@@ -236,28 +315,37 @@ export function applyMemoryOps(
 
 // ── Prompts ────────────────────────────────────────────────────────
 
+const DIRECT_MEMORY_OPERATIONS_SCHEMA = [
+  'Respond with JSON only (no markdown fences):',
+  '{',
+  '  "operations": [',
+  '    { "action": "add", "target": "memory", "content": "entry text" }',
+  '  ]',
+  '}',
+  '',
+  'Operation fields:',
+  '- action: "add" | "replace" | "remove"',
+  '- target: "memory" | "user" | "failure"',
+  '- content: required for add/replace',
+  '- old_text: required for replace/remove (substring match)',
+  '- category: for failure target — failure | correction | insight | convention | tool-quirk | preference',
+  '- failure_reason: optional context for failure entries',
+  '',
+  'If nothing is worth saving, return {"operations":[]}.',
+].join('\n')
+
 function reviewPrompt(snippet: string): string {
   return [
-    '### Task:',
-    'Review this conversation excerpt and decide if any durable information should be saved to persistent memory.',
+    'You review coding conversations and extract durable memories worth saving across sessions.',
     '',
-    '### Guidelines:',
-    '- Save user corrections, preferences, habits, facts about their environment, tool quirks, and conventions.',
-    '- Do NOT save task progress, TODOs, or transient session state.',
-    '- Use target `user` for identity/preferences, `memory` for facts/lessons, `failure` for corrections/mistakes.',
-    '- Keep entries compact: one fact per entry.',
-    '- If nothing is worth saving, return an empty array.',
+    'Review these aspects:',
+    '- **Memory**: User persona, preferences, expectations about how the agent should behave, work style.',
+    '- **Failures & Corrections**: What failed, user corrections, insights, conventions, tool quirks.',
     '',
-    '### Output:',
-    'A JSON array of memory operations. Each op has:',
-    '  action: "add" | "replace" | "remove"',
-    '  target: "user" | "memory" | "failure"',
-    '  content: string (for add/replace)',
-    '  old_text: string (for replace/remove — substring to match)',
-    '  category: string (optional, for failure entries)',
-    '  failure_reason: string (optional, why a failure occurred)',
+    'Do NOT save procedural skill dumps, task progress, session outcomes, or temporary state.',
+    'Only act if genuinely worth saving. If nothing stands out, return an empty operations list.',
     '',
-    'Return ONLY the JSON array, no other text.',
+    DIRECT_MEMORY_OPERATIONS_SCHEMA,
     '',
     '### Conversation:',
     '<conversation>',
@@ -268,25 +356,39 @@ function reviewPrompt(snippet: string): string {
 
 function flushPrompt(snippet: string): string {
   return [
-    '### Task:',
-    'Review the final conversation and save any durable information to persistent memory.',
-    'This is the end of the session — capture everything worth remembering.',
+    'The session is being compressed and about to lose context. Save anything worth remembering from the conversation — prioritize user preferences, corrections, and recurring patterns over task-specific details.',
     '',
-    '### Guidelines:',
-    '- Save user corrections, preferences, habits, facts about their environment, tool quirks, and conventions.',
-    '- Do NOT save task progress, TODOs, or transient session state.',
-    '- Use target `user` for identity/preferences, `memory` for facts/lessons, `failure` for corrections/mistakes.',
-    '- Keep entries compact: one fact per entry.',
-    '- If nothing is worth saving, return an empty array.',
-    '',
-    '### Output:',
-    'A JSON array of memory operations (see schema below). Return ONLY the JSON array, no other text.',
-    'Schema: [{ "action": "add"|"replace"|"remove", "target": "user"|"memory"|"failure", "content": "...", "old_text": "...?" }]',
+    DIRECT_MEMORY_OPERATIONS_SCHEMA,
     '',
     '### Conversation:',
     '<conversation>',
     snippet.slice(0, 8000),
     '</conversation>',
+  ].join('\n')
+}
+
+/**
+ * Correction-save prompt builder (called by Step D correction LLM path).
+ * Priority: preference > wrong assumption > environment fact.
+ * If a correction contradicts an existing entry, use replace — never add.
+ */
+export function correctionPrompt(snippet: string): string {
+  return [
+    'The user just corrected the agent. Review what went wrong and decide what durable memory to save.',
+    '',
+    'Priority:',
+    '1. User preference ("don\'t do X", "always use Y instead")',
+    '2. Wrong assumption the agent made',
+    '3. Environment fact the agent got wrong',
+    '',
+    'If this contradicts an existing entry, use a "replace" operation to update it instead of "add".',
+    '',
+    DIRECT_MEMORY_OPERATIONS_SCHEMA,
+    '',
+    '### Context:',
+    '<context>',
+    snippet.slice(0, 4000),
+    '</context>',
   ].join('\n')
 }
 
@@ -359,6 +461,9 @@ export interface FlushOpts {
 /**
  * End-of-run flush: LLM review → memory ops.
  * Fire-and-forget. Fail-soft.
+ *
+ * Gate: skipped when fewer than DEFAULT_FLUSH_MIN_TURNS assistant turns
+ * elapsed — short runs are not worth an extra LLM call.
  */
 export function flushMemories(
   deps: MemoryLearnDeps,
@@ -370,12 +475,17 @@ export function flushMemories(
 /**
  * Awaitable end-of-run flush. Callers that need to wait before tearing down
  * a parent abort signal should use this directly.
+ *
+ * Gate: skipped when fewer than DEFAULT_FLUSH_MIN_TURNS assistant turns
+ * elapsed. Corrections/consolidation/indexing still happen in runEndLearn.
  */
 export async function flushMemoriesAsync(
   deps: MemoryLearnDeps,
   opts: FlushOpts,
 ): Promise<void> {
   const { messagesSnippet } = opts
+  const state = getLearnState(deps.sessionId)
+  if (state.assistantTurns < DEFAULT_FLUSH_MIN_TURNS) return
   if (!messagesSnippet || !messagesSnippet.trim()) return
   if (deps.signal?.aborted) return
 
@@ -384,7 +494,10 @@ export async function flushMemoriesAsync(
     const raw = await deps.completeSimple(prompt)
     const ops = parseMemoryOps(raw)
     if (ops.length > 0) {
-      applyMemoryOps(deps.dataRoot, ops)
+      const result = applyMemoryOps(deps.dataRoot, ops)
+      if (result.needsConsolidate) {
+        state.needsConsolidate = true
+      }
     }
   } catch (err) {
     console.warn('[memoryLearn] flush failed:', err instanceof Error ? err.message : String(err))
@@ -421,7 +534,12 @@ export async function maybeConsolidate(
     const { entries, counts } = listMemoryEntries(deps.dataRoot)
     const total = counts.user + counts.memory + counts.failure
 
-    if (total <= DEFAULT_CONSOLIDATE_CAP) {
+    // Gate: entry-count cap (secondary trigger) OR char-limit overage OR flag
+    const charOver = (['user', 'memory', 'failure'] as MemoryTarget[]).some(
+      target => totalCharsForTarget(deps.dataRoot, target) > charLimitFor(target),
+    )
+    const state = getLearnState(deps.sessionId)
+    if (total <= DEFAULT_CONSOLIDATE_ENTRY_CAP && !charOver && !state.needsConsolidate) {
       return { consolidated: false, entriesBefore: total, entriesAfter: total }
     }
 
@@ -534,6 +652,9 @@ export async function maybeConsolidate(
       entriesAfter: 0,
       error: msg,
     }
+  } finally {
+    // One consolidation attempt per trigger; flag cleared after evaluation.
+    getLearnState(deps.sessionId).needsConsolidate = false
   }
 }
 
@@ -579,58 +700,116 @@ function parseConsolidated(text: string): ConsolidatedEntry[] {
 
 // ── Hooks ──────────────────────────────────────────────────────────
 
-let _pendingCorrections: CorrectionMatch[] = []
-let _assistantTurns = 0
-
 /**
  * Called on every user message.
  * Runs correctionDetect; collects matches for later drain.
  */
-export function onUserMessage(text: string): CorrectionMatch | null {
+export function onUserMessage(sessionId: string, text: string): CorrectionMatch | null {
   const match = detectCorrection(text)
   if (match) {
-    _pendingCorrections.push(match)
+    getLearnState(sessionId).pendingCorrections.push(match)
   }
   return match
 }
 
 /**
+ * Correction path — kill raw dump.
+ *
+ * Pending corrections are drained (assistant turn end / run end) and turned
+ * into an LLM save at most once every 3 assistant turns:
+ *   1. Build prompt via correctionPrompt(snippet) + optional short memory snapshot
+ *   2. completeSimple(prompt)
+ *   3. parseMemoryOps → applyMemoryOps
+ *   4. If the LLM returned no ops, fall back to ONE compact failure entry:
+ *      `Correction: <≤120 chars snippet>` — never a raw-dump prefixed entry.
+ *
+ * Fail-soft: any error leaves the store untouched.
+ */
+async function drainCorrections(deps: MemoryLearnDeps, force = false): Promise<void> {
+  const state = getLearnState(deps.sessionId)
+  if (state.pendingCorrections.length === 0) return
+
+  const turn = state.assistantTurns
+  const canSave = force || state.lastCorrectionSaveTurn === null || turn - state.lastCorrectionSaveTurn >= 3
+  // Rate-limited: leave pending corrections queued for the next eligible drain
+  // instead of draining and dropping them.
+  if (!canSave) return
+
+  const corrections = drainPendingCorrections(deps.sessionId)
+  if (corrections.length === 0) return
+
+  try {
+    const snippet = corrections.map(c => c.snippet).join('\n').slice(0, 4000)
+
+    // Optional short memory snapshot for replace-instead-of-add decisions
+    let snapshot = ''
+    try {
+      const { entries } = listMemoryEntries(deps.dataRoot)
+      const previews = entries.map(e => `[${e.target}] ${e.preview}`).slice(0, 20)
+      if (previews.length > 0) {
+        snapshot = '\n\n### Existing memory snapshot:\n' + previews.join('\n')
+      }
+    } catch {
+      // snapshot is best-effort only
+    }
+
+    const prompt = correctionPrompt(snippet) + snapshot
+    const raw = await deps.completeSimple(prompt)
+    const ops = parseMemoryOps(raw)
+    if (ops.length > 0) {
+      const result = applyMemoryOps(deps.dataRoot, ops)
+      if (result.needsConsolidate) {
+        state.needsConsolidate = true
+      }
+      state.lastCorrectionSaveTurn = turn
+      return
+    }
+
+    // Empty ops: ONE compact failure entry, not a full-dump prefix.
+    const compact = `Correction: ${snippet.slice(0, 120)}`
+    const scan = scanMemoryContent(compact)
+    if (scan.ok) {
+      const entryResult = addMemoryEntry(deps.dataRoot, 'failure', compact, {
+        metadata: { created: new Date().toISOString() },
+      })
+      if (entryResult.ok && entryResult.added) {
+        upsertMemory(deps.dataRoot, { target: 'failure', content: entryResult.entry, category: 'correction' })
+      }
+      if (!entryResult.ok && entryResult.needsConsolidate) {
+        state.needsConsolidate = true
+      }
+    }
+    state.lastCorrectionSaveTurn = turn
+  } catch (err) {
+    console.warn('[memoryLearn] correction drain failed:', err instanceof Error ? err.message : String(err))
+  }
+}
+
+/**
  * Called after assistant turn completes.
  * 1. Increments assistant-turn counter.
- * 2. Drains pending corrections → immediate failure-memory write.
+ * 2. Drains pending corrections via LLM (rate-limited, fail-soft).
  * 3. Fires background review every N assistant turns.
  */
 export function onAssistantTurnEnd(
   deps: MemoryLearnDeps,
   messagesSnippet: string,
 ): void {
-  _assistantTurns++
+  const state = getLearnState(deps.sessionId)
+  state.assistantTurns++
 
-  // ── Drain pending corrections ──
-  if (_pendingCorrections.length > 0) {
-    const corrections = drainPendingCorrections()
-    const ops: MemoryOp[] = corrections.map(c => ({
-      action: 'add' as const,
-      target: 'failure' as const,
-      content: `User correction: ${c.snippet}`,
-      category: 'correction',
-    }))
-    try {
-      applyMemoryOps(deps.dataRoot, ops)
-    } catch (err) {
-      console.warn('[memoryLearn] correction apply failed:', err instanceof Error ? err.message : String(err))
-    }
-  }
+  // ── Drain pending corrections (LLM path; never raw-dumps) ──
+  void drainCorrections(deps)
 
   // ── Background review every N assistant turns ──
-  maybeBackgroundReview(deps, { turn: _assistantTurns, messagesSnippet })
+  maybeBackgroundReview(deps, { turn: state.assistantTurns, messagesSnippet })
 }
 
 /**
  * Called at end of run.
- * 1. Drains pending corrections → failure-memory write (same as assistant turn end).
- * 2. Flushes memories.
- * 3. Maybe consolidates.
+ * 1. Drains pending corrections via LLM (forced at run end, fail-soft).
+ * 2. Flushes memories (gated by DEFAULT_FLUSH_MIN_TURNS).
+ * 3. Maybe consolidates (char overage, flag, or entry-count cap).
  * 4. Ensures session index is built.
  *
  * @param snippets - messagesSnippet for the full conversation context
@@ -655,23 +834,10 @@ export async function runEndLearn(
   deps: MemoryLearnDeps,
   snippets: string,
 ): Promise<void> {
-  // 1. Drain pending corrections (best-effort, may have been drained in onAssistantTurnEnd)
-  if (_pendingCorrections.length > 0) {
-    const corrections = drainPendingCorrections()
-    const ops: MemoryOp[] = corrections.map(c => ({
-      action: 'add' as const,
-      target: 'failure' as const,
-      content: `User correction: ${c.snippet}`,
-      category: 'correction',
-    }))
-    try {
-      applyMemoryOps(deps.dataRoot, ops)
-    } catch (err) {
-      console.warn('[memoryLearn] correction apply in runEndLearn failed:', err instanceof Error ? err.message : String(err))
-    }
-  }
+  // 1. Drain pending corrections (LLM path, forced at run end, best-effort)
+  await drainCorrections(deps, true)
 
-  // 2. Flush memories (awaited — completes before we move on)
+  // 2. Flush memories (awaited — skipped when run is too short)
   await flushMemoriesAsync(deps, { messagesSnippet: snippets })
 
   // 3. Consolidate (awaited)
@@ -687,28 +853,29 @@ export async function runEndLearn(
   } catch {
     // best-effort
   }
+  learnSessions.delete(deps.sessionId)
 }
 
 /**
- * Reset internal state (for testing / new session).
+ * Reset learn state for one session (start of run / tests).
  */
-export function resetMemoryLearn(): void {
-  _pendingCorrections = []
-  _assistantTurns = 0
+export function resetMemoryLearn(sessionId: string): void {
+  learnSessions.set(sessionId, emptyLearnState())
 }
 
 /**
- * Get current assistant turn count.
+ * Get current assistant turn count for a session.
  */
-export function getTurnCount(): number {
-  return _assistantTurns
+export function getTurnCount(sessionId: string): number {
+  return getLearnState(sessionId).assistantTurns
 }
 
 /**
- * Get pending corrections since last drain.
+ * Get pending corrections since last drain for a session.
  */
-export function drainPendingCorrections(): CorrectionMatch[] {
-  const drained = _pendingCorrections.slice()
-  _pendingCorrections = []
+export function drainPendingCorrections(sessionId: string): CorrectionMatch[] {
+  const state = getLearnState(sessionId)
+  const drained = state.pendingCorrections.slice()
+  state.pendingCorrections = []
   return drained
 }

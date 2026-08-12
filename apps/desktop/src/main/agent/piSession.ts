@@ -306,6 +306,7 @@ export async function runPiGoal(
   // ── memory learn deps (built once model + runtime are ready) ──
   const memoryDeps: MemoryLearnDeps | null = memoryOn
     ? {
+        sessionId,
         dataRoot,
         completeSimple: async (prompt: string) => {
           try {
@@ -439,8 +440,8 @@ export async function runPiGoal(
 
   // Memory learn: reset + record user goal
   if (memoryOn) {
-    resetMemoryLearn()
-    onUserMessage(goal)
+    resetMemoryLearn(sessionId)
+    onUserMessage(sessionId, goal)
   }
 
   try {

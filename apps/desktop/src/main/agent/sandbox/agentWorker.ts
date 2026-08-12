@@ -325,6 +325,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const memoryDeps: MemoryLearnDeps | null = memoryOn
     ? {
+        sessionId,
         dataRoot,
         completeSimple: async (prompt: string) => {
           try {
@@ -385,8 +386,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   try {
     // Memory learn: reset + record user goal
     if (memoryOn) {
-      resetMemoryLearn()
-      onUserMessage(goal)
+      resetMemoryLearn(sessionId)
+      onUserMessage(sessionId, goal)
     }
 
     await runWithTodoContext(sessionId, () =>
