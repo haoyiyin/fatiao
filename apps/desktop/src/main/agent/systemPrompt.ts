@@ -31,7 +31,7 @@ const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
 )
 const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['file', 'artifact', 'action'].some((p) => id.startsWith(`${p}.`)),
+  ['file', 'artifact', 'action', 'skill'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_DESKTOP = apiList(DESKTOP_FREE)
@@ -69,7 +69,10 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 
 可用 web.fetch 获取网页内容，web.search 搜索 Web（免费多引擎：DuckDuckGo / Bing / Mojeek，无需 API key）。
 
-技能（skills）根目录：Fatiao 数据目录下的 agent/skills；用 read 查看。
+技能（skills）：出厂在 agent/skills/{work,creative,research,default}/；用户安装在 custom/。
+- 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。
+- 列出/查启用状态 → skill_list；禁用出厂技能 → skill_setEnabled（出厂不可卸，只能禁）。
+- 用 read 读某技能的 SKILL.md；勿写 ~/.pi。
 
 ## 意图分流
 

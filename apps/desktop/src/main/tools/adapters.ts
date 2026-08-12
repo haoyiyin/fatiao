@@ -8,6 +8,7 @@ import { messageBeep } from '../automation/native/win32'
 import { openPath, startApp, openUrl } from './appOpen'
 import { registerActionTools } from './actionTools'
 import { registerArtifactTools } from '../artifact/tools'
+import { registerSkillTools } from './skillTools'
 import { mailSendTool } from './mailSend'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
@@ -543,4 +544,5 @@ export function registerCoreTools(
   }
   registerArtifactTools()
   registerActionTools()
+  registerSkillTools()
 }

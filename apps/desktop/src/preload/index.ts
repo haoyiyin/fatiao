@@ -179,6 +179,9 @@ const api = {
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
   skillsRemove: (args: { skillId: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:remove', args),
+  skillsSetEnabled: (args: { skillId: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('skills:setEnabled', args),
+  // debug / agent path; product SkillsPanel has no import UI
   skillsImportDir: (): Promise<unknown> =>
     ipcRenderer.invoke('skills:importDir'),
   skillsInstallGithub: (args: { url: string }): Promise<unknown> =>

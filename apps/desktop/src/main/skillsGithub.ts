@@ -317,6 +317,17 @@ export async function installGithub(dataRoot: string, url: string): Promise<Skil
 
   const files = await fetchTree(owner, repo, skillPath, ref)
 
+  // Prefer leaf of skill path, else repo name — tmp folder name is never a safe slug.
+  const pathLeaf = skillPath
+    ? skillPath.split('/').filter(Boolean).pop() || ''
+    : ''
+  const preferredSlug =
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pathLeaf)
+      ? pathLeaf
+      : /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(repo)
+        ? repo
+        : undefined
+
   const tmpDir = join(tmpdir(), `fatiao-skill-install-${randomUUID()}`)
   mkdirSync(tmpDir, { recursive: true })
   try {
@@ -326,7 +337,7 @@ export async function installGithub(dataRoot: string, url: string): Promise<Skil
       writeFileSync(dest, file.buf)
     }
 
-    return importSkillDir(dataRoot, tmpDir)
+    return importSkillDir(dataRoot, tmpDir, preferredSlug ? { preferredSlug } : undefined)
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }

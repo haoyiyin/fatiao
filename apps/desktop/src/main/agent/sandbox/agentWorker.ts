@@ -103,6 +103,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   mkdirSync(agentDir, { recursive: true })
   const skillsPath = join(dataRoot, 'agent', 'skills')
   mkdirSync(skillsPath, { recursive: true })
+  const { resolveEnabledSkillPaths } = await import('../../skillsStore')
+  const enabledSkillPaths = resolveEnabledSkillPaths(dataRoot)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   const agentMemoryWanted = start.agentMemory !== false
@@ -174,7 +176,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     extensionFactories: factories,
     noExtensions: true,
     noSkills: true,
-    additionalSkillPaths: [skillsPath],
+    // Never fall back to skills root — empty means load none (disable must stick).
+    additionalSkillPaths: enabledSkillPaths,
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,

@@ -1245,6 +1245,22 @@ body,
   min-height: 0;
   overflow: auto;
 }
+/* Skills panel: header + scrollable list (ant List is not .ft-auto-list) */
+.ft-skills-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  flex: 0 0 auto;
+  min-height: 32px;
+}
+.ft-skills-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
 /* Skill list description: clamp to 2 lines, full text on hover */
 .ft-skill-desc {
   display: -webkit-box;

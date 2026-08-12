@@ -164,15 +164,16 @@ export type MessageKey =
   | 'skills.loadError'
   | 'skills.uninstallSuccess'
   | 'skills.uninstallError'
-  | 'skills.importFolder'
-  | 'skills.installGithub'
-  | 'skills.githubModalTitle'
-  | 'skills.githubUrlPlaceholder'
-  | 'skills.importSuccess'
-  | 'skills.importError'
-  | 'skills.installSuccess'
-  | 'skills.installError'
-  | 'skills.githubUrlRequired'
+  | 'skills.cat.work'
+  | 'skills.cat.creative'
+  | 'skills.cat.research'
+  | 'skills.cat.custom'
+  | 'skills.emptyCategory'
+  | 'skills.toggle'
+  | 'skills.toggleError'
+  | 'skills.enabled'
+  | 'skills.disabled'
+  | 'skills.factory'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
@@ -460,15 +461,16 @@ const zh: Record<MessageKey, string> = {
   'skills.loadError': '加载失败',
   'skills.uninstallSuccess': '已卸载',
   'skills.uninstallError': '卸载失败',
-  'skills.importFolder': '从文件夹导入',
-  'skills.installGithub': '从 GitHub 安装',
-  'skills.githubModalTitle': '安装 GitHub 技能',
-  'skills.githubUrlPlaceholder': 'https://github.com/owner/repo/tree/...',
-  'skills.importSuccess': '已导入',
-  'skills.importError': '导入失败',
-  'skills.installSuccess': '已安装',
-  'skills.installError': '安装失败',
-  'skills.githubUrlRequired': '请输入 GitHub 链接',
+  'skills.cat.work': '工作',
+  'skills.cat.creative': '创作',
+  'skills.cat.research': '研究',
+  'skills.cat.custom': '自定义',
+  'skills.emptyCategory': '该分类暂无技能',
+  'skills.toggle': '启用/禁用',
+  'skills.toggleError': '切换失败',
+  'skills.enabled': '已启用',
+  'skills.disabled': '已禁用',
+  'skills.factory': '出厂',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -755,15 +757,16 @@ const en: Record<MessageKey, string> = {
   'skills.loadError': 'Failed to load',
   'skills.uninstallSuccess': 'Uninstalled',
   'skills.uninstallError': 'Uninstall failed',
-  'skills.importFolder': 'Import folder',
-  'skills.installGithub': 'Install from GitHub',
-  'skills.githubModalTitle': 'Install GitHub skill',
-  'skills.githubUrlPlaceholder': 'https://github.com/owner/repo/tree/...',
-  'skills.importSuccess': 'Imported',
-  'skills.importError': 'Import failed',
-  'skills.installSuccess': 'Installed',
-  'skills.installError': 'Install failed',
-  'skills.githubUrlRequired': 'Enter a GitHub URL',
+  'skills.cat.work': 'Work',
+  'skills.cat.creative': 'Creative',
+  'skills.cat.research': 'Research',
+  'skills.cat.custom': 'Custom',
+  'skills.emptyCategory': 'No skills in this category',
+  'skills.toggle': 'Enable/disable',
+  'skills.toggleError': 'Failed to toggle',
+  'skills.enabled': 'Enabled',
+  'skills.disabled': 'Disabled',
+  'skills.factory': 'Built-in',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
