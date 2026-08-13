@@ -58,6 +58,8 @@ const EN_STRONG_PATTERNS: RegExp[] = [
   /we already discussed/i,
   /^please don'?t/i,
   /^that'?s not what I/i,
+  /that'?s wrong/i,
+  /you'?re wrong/i,
 ]
 
 const EN_WEAK_PATTERNS: RegExp[] = [
@@ -72,7 +74,6 @@ const EN_DIRECTIVE_WORDS: string[] = [
   "run", "install", "add", "remove", "delete",
   "change", "fix", "put", "set", "write",
   "go", "stop", "start",
-  "the", "that", "this", "it",
 ]
 
 // ── ZH patterns (hermes-equivalent spirit — high confidence only) ──
@@ -96,7 +97,7 @@ const ZH_NEGATIVE_PATTERNS: RegExp[] = [
  *          请记住, 记住这个, bare 应该是, 以后都/别, 下次不要, 其实不是, 实际上不是
  */
 const ZH_STRONG_PATTERNS: RegExp[] = [
-  /^不对[，,。\s!]/,             // 不对，应该是... (start-anchored with punctuation context)
+  /不对[，,。\s!]/,               // 不对，应该用 pnpm / 这个不对，应该用 pnpm (mid-sentence + punctuation)
   /别[这這]样[做说]?/,           // 别这样/别这样做/别这样说
   /不是[这這]样/,                // 不是这样/不是這樣的
   /你说错了/,                    // you said wrong

@@ -12,7 +12,9 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { mkdirSync } from 'fs'
+import { homedir } from 'os'
 import { join } from 'path'
+import { agentDir as resolveAgentDir } from '../agentPaths'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { withAgentSessionId } from '../runContext'
 
@@ -47,6 +49,14 @@ Do not ask the user questions. Do not spawn further subagents.
 When done, state a concise final answer and stop calling tools.
 Match the language of the task brief for user-visible text.`
 
+function resolveDataRoot(): string {
+  if (process.env['FATIAO_DATA_ROOT']) return process.env['FATIAO_DATA_ROOT']
+  if (process.platform === 'win32') {
+    return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
+  }
+  return join(homedir(), '.fatiao')
+}
+
 export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSessionHandle> {
   // Isolate child workdir so parallel edit/write/bash do not stomp parent tree.
   // Parent sessionCwd is still reachable via relative paths if brief says so.
@@ -76,11 +86,12 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   }
 
   // agentDir: reuse parent dataRoot/agent via PI_CODING_AGENT_DIR already set by parent run
-  const agentDir = process.env['PI_CODING_AGENT_DIR'] || join(opts.sessionCwd, '..', '..', 'agent')
+  const resolvedAgentDir =
+    process.env['PI_CODING_AGENT_DIR'] || resolveAgentDir(resolveDataRoot())
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: workCwd,
-    agentDir,
+    agentDir: resolvedAgentDir,
     extensionFactories: factories,
     noExtensions: true,
     noSkills: true,

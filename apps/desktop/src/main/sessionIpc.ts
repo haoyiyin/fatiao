@@ -8,6 +8,8 @@ import {
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
+import { runRegistry } from './agent/runRegistry'
+import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
 import { SessionManager, buildSessionContext } from '@earendil-works/pi-coding-agent'
 
@@ -131,6 +133,8 @@ export function registerSessionIpc(): void {
       const { sessionId } = parsed.data
       clearTodoSession(sessionId)
       clearSubagentSession(sessionId)
+      runRegistry.abortRun(sessionId)          // no-op if not running
+      endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       const result = deleteSessionDir(sessionId)
       return success(result)
     } catch (err) {

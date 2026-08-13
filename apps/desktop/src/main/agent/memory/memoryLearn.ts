@@ -638,6 +638,10 @@ export async function maybeConsolidate(
       totalWritten += safe.length
     }
 
+    // Clear the flag only on a successful consolidation. Aborted attempts
+    // (empty LLM, 0.3 guard, thrown error) leave it set so a later run
+    // re-enters the consolidate gate.
+    getLearnState(deps.sessionId).needsConsolidate = false
     return {
       consolidated: true,
       entriesBefore: total,
@@ -652,9 +656,6 @@ export async function maybeConsolidate(
       entriesAfter: 0,
       error: msg,
     }
-  } finally {
-    // One consolidation attempt per trigger; flag cleared after evaluation.
-    getLearnState(deps.sessionId).needsConsolidate = false
   }
 }
 
@@ -781,6 +782,9 @@ async function drainCorrections(deps: MemoryLearnDeps, force = false): Promise<v
     }
     state.lastCorrectionSaveTurn = turn
   } catch (err) {
+    // Restore the drained corrections so a failed LLM call does not drop
+    // the queue; the next eligible drain will retry them.
+    state.pendingCorrections = corrections.concat(state.pendingCorrections)
     console.warn('[memoryLearn] correction drain failed:', err instanceof Error ? err.message : String(err))
   }
 }

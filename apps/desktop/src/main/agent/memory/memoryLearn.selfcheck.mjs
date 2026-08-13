@@ -45,14 +45,14 @@ const SUPPRESS_PATTERNS = [
 const EN_NEGATIVE = [/^no worries/i, /^no problem/i, /^no thanks/i, /^no need/i,
   /^actually.{0,10}(looks? great|perfect|good|correct|right)/i, /^stop.{0,5}(there|here|for now)/i]
 const EN_STRONG  = [/don'?t do that/i, /not like that/i, /^I said\b/i, /^I told you\b/i,
-  /we already discussed/i, /^please don'?t/i, /^that'?s not what I/i]
+  /we already discussed/i, /^please don'?t/i, /^that'?s not what I/i, /that'?s wrong/i, /you'?re wrong/i]
 const EN_WEAK    = [/^no[,\.\s!]/i, /^wrong[,\.\s!]/i, /^actually[,\.\s]/i, /^stop[,\.\s!]/i]
 const EN_DIR     = ["use","don't","dont","do","try","make","run","install","add","remove",
-  "delete","change","fix","put","set","write","go","stop","start","the","that","this","it"]
+  "delete","change","fix","put","set","write","go","stop","start"]
 
 // ── ZH patterns (hermes-equivalent spirit — high confidence only) ──
 const ZH_NEGATIVE = [/没关系/, /没事[儿啦吧嘛]?[，,。\s!]/, /不用了/, /其实(?:挺?好|可以|不错)/, /先停|停一下/]
-const ZH_STRONG   = [/^不对[，,。\s!]/, /别[这這]样[做说]?/, /不是[这這]样/, /你说错了/, /搞错了/,
+const ZH_STRONG   = [/不对[，,。\s!]/, /别[这這]样[做说]?/, /不是[这這]样/, /你说错了/, /搞错了/,
   /弄错了/, /记错了/, /我说过/, /我告诉过你/, /请不要[用做试装运行]|请不要这样/, /^错了[，,。！!\s]/, /别[瞎乱胡][说講弄]|别胡扯/]
 const ZH_WEAK     = [/^不[，,。\s!]/, /^错[，,。\s!]/, /^其实[，,\s]/, /^停[，,。\s!]/]
 const ZH_DIR     = ["用","别","不要","改","删","写成","换成","改成","装","运行",
@@ -115,7 +115,10 @@ check(detectCorrection("That's not what I asked for") !== null, "en-strong: that
 // ── EN weak + directive ──
 check(detectCorrection("No, use pnpm") !== null, 'en-weak+directive: no use')
 check(detectCorrection("Wrong, change that to Rust") !== null, 'en-weak+directive: wrong change')
-check(detectCorrection("Actually, the config uses toml") !== null, 'en-weak+directive: actually the')
+check(detectCorrection("Actually, the config uses toml") === null, 'en-weak+directive: actually the (articles not directives)')
+check(detectCorrection("That's wrong, use pnpm") !== null, "en-strong: that's wrong")
+check(detectCorrection("You're wrong, use pnpm") !== null, "en-strong: you're wrong")
+check(detectCorrection("No, the weather is nice") === null, 'en-weak: No, the weather is nice (no directive)')
 
 // ── EN weak alone → no ──
 check(detectCorrection("No.") === null, 'en-weak-alone: No.')
@@ -140,6 +143,7 @@ check(detectCorrection("From now on, use the new API") === null, 'en-spam: from 
 
 // ── ZH strong ──
 check(detectCorrection('不对，应该是用 tabs 不是 spaces') !== null, 'zh-strong: 不对')
+check(detectCorrection('这个不对，应该用 pnpm') !== null, 'zh-strong: 不对 mid-sentence')
 check(detectCorrection('别这样写') !== null, 'zh-strong: 别这样')
 check(detectCorrection('别这样做') !== null, 'zh-strong: 别这样做')
 check(detectCorrection('不是这样的') !== null, 'zh-strong: 不是这样')
@@ -689,6 +693,58 @@ function readMemoryLearn() {
   check(/resetMemoryLearn\(sessionId/.test(src), 'memoryLearn.ts: resetMemoryLearn is per-session')
   check(/onUserMessage\(sessionId/.test(src), 'memoryLearn.ts: onUserMessage is per-session')
 }
+
+// ── 7b. Control-flow bug pins (4a/4b replicas + source assertions) ─
+
+console.log('\n── control-flow pins (4a/4b) ──')
+
+function applyConsolidateFlag(flag, result) {
+  if (result.consolidated) return false
+  return flag
+}
+check(applyConsolidateFlag(true, { consolidated: false }) === true, 'consolidate: abort keeps needsConsolidate')
+check(applyConsolidateFlag(true, { consolidated: true }) === false, 'consolidate: success clears needsConsolidate')
+
+function drainWithFail(pending, shouldThrow) {
+  const drained = pending.slice(); pending.length = 0
+  try {
+    if (shouldThrow) throw new Error('llm')
+    return { pending, drained }
+  } catch {
+    pending.unshift(...drained)
+    return { pending, drained }
+  }
+}
+check(drainWithFail(['a'], true).pending[0] === 'a', 'drain: restore on throw')
+
+{
+  const src = readMemoryLearn()
+  // maybeConsolidate finally must NOT clear the flag anymore.
+  const maybeIdx = src.indexOf('export async function maybeConsolidate')
+  const nextFn = src.indexOf('export async function runEndLearn')
+  const body = maybeIdx >= 0 && nextFn > maybeIdx ? src.slice(maybeIdx, nextFn) : ''
+  const finallyIdx = body.indexOf('finally')
+  if (finallyIdx >= 0) {
+    // If a finally block exists, it must not contain the flag clear.
+    check(!/finally[\s\S]*needsConsolidate\s*=\s*false/.test(body.slice(finallyIdx)),
+      'memoryLearn.ts: maybeConsolidate finally does NOT clear needsConsolidate')
+  } else {
+    check(true, 'memoryLearn.ts: maybeConsolidate has no finally block (flag clear removed)')
+  }
+
+  // drainCorrections catch must restore the drained queue.
+  const drainIdx = src.indexOf('async function drainCorrections')
+  const drainBody = drainIdx >= 0 && nextFn > drainIdx ? src.slice(drainIdx, nextFn) : ''
+  check(/catch\s*\(err\)[\s\S]*pendingCorrections\s*=\s*corrections\.concat\(state\.pendingCorrections\)/.test(drainBody),
+    'memoryLearn.ts: drainCorrections catch restores pendingCorrections (concat)')
+
+  // The !canSave early return must still precede the drain call.
+  const canSaveIdx = drainBody.indexOf('if (!canSave) return')
+  const drainCallIdx = drainBody.indexOf('drainPendingCorrections')
+  check(canSaveIdx >= 0 && drainCallIdx > canSaveIdx,
+    'memoryLearn.ts: !canSave return stays before drainPendingCorrections')
+}
+
 
 // ── 8. Correction LLM drain (mock completeSimple, inline replica) ─
 

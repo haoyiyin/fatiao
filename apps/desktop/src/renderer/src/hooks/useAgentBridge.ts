@@ -638,10 +638,12 @@ export function useAgentBridge() {
         let lastTodo: AgentEvent | undefined
         let lastSubagent: AgentEvent | undefined
         let lastFollowUps: AgentEvent | undefined
+        let lastAskUser: AgentEvent | undefined
         for (const ev of events) {
           if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
           if (ev.kind === 'subagent' && Array.isArray(ev.agents)) lastSubagent = ev
           if (ev.kind === 'follow_ups') lastFollowUps = ev
+          if (ev.kind === 'ask_user' && ev.requestId && ev.askKind && ev.title) lastAskUser = ev
         }
         if (lastTodo) {
           todoBySessionRef.current.set(sid, {
@@ -657,6 +659,19 @@ export function useAgentBridge() {
             ts: lastSubagent.ts,
           })
           setSubagentTick((t) => t + 1)
+        }
+        if (lastAskUser && !isTerminal) {
+          askUserBySessionRef.current.set(sid, {
+            requestId: lastAskUser.requestId!,
+            sessionId: sid,
+            runId: lastAskUser.runId,
+            askKind: lastAskUser.askKind!,
+            title: lastAskUser.title!,
+            options: lastAskUser.options,
+            placeholder: lastAskUser.placeholder,
+            message: lastAskUser.message,
+          })
+          setAskUserTick((t) => t + 1)
         }
         if (lastFollowUps && lastFollowUps.options?.length && !shouldSkip) {
           // Replay follow_ups onto the last assistant (same runId guard as live path)

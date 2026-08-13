@@ -304,6 +304,7 @@ export async function runPiGoal(
   ])
 
   // ── memory learn deps (built once model + runtime are ready) ──
+  const learnAbort = new AbortController()
   const memoryDeps: MemoryLearnDeps | null = memoryOn
     ? {
         sessionId,
@@ -313,17 +314,29 @@ export async function runPiGoal(
             const msg = await modelRuntime.completeSimple(
               model,
               { messages: [{ role: 'user' as const, content: prompt, timestamp: Date.now() }] },
-              { signal, maxTokens: 1024, temperature: 0.2 },
+              { signal: learnAbort.signal, maxTokens: 1024, temperature: 0.2 },
             )
             return assistantMessageText(msg)
           } catch {
             return ''
           }
         },
-        signal,
+        signal: learnAbort.signal,
       }
     : null
   let assistantTextAccum = ''
+  let learnDone = false
+
+  async function finishLearn(): Promise<void> {
+    if (!memoryDeps || learnDone) return
+    try {
+      await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
+    } catch {
+      // soft-fail
+    } finally {
+      learnDone = true
+    }
+  }
 
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0
@@ -376,7 +389,12 @@ export async function runPiGoal(
       toolStartCount++
       const name = fromApiToolName(event.toolName)
       if (name === 'write') writeArgsByCallId.set(event.toolCallId, event.args)
-      if (name === TODO_TOOL_NAME || isSubagentToolName(event.toolName) || isSubagentToolName(name)) return
+      if (
+        name === TODO_TOOL_NAME ||
+        name === ASK_USER_QUESTION_TOOL_NAME ||
+        isSubagentToolName(event.toolName) ||
+        isSubagentToolName(name)
+      ) return
       emit({
         sessionId,
         runId,
@@ -399,7 +417,12 @@ export async function runPiGoal(
         })
       }
       writeArgsByCallId.delete(event.toolCallId)
-      if (name === TODO_TOOL_NAME || isSubagentToolName(event.toolName) || isSubagentToolName(name)) return
+      if (
+        name === TODO_TOOL_NAME ||
+        name === ASK_USER_QUESTION_TOOL_NAME ||
+        isSubagentToolName(event.toolName) ||
+        isSubagentToolName(name)
+      ) return
       emit({
         sessionId,
         runId,
@@ -427,11 +450,16 @@ export async function runPiGoal(
     unsubscribe()
     await cancelAndDrainSubagents(sessionId, 'parent_abort')
     void session.abort().catch(() => {})
-    session.dispose()
     endSubagentRunContext(sessionId)
     endAskUserRunContext(sessionId)
     endApprovalRunContext()
     endTodoRunContext(sessionId)
+    try {
+      await finishLearn()
+    } finally {
+      learnAbort.abort()
+      session.dispose()
+    }
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
@@ -456,6 +484,7 @@ export async function runPiGoal(
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
     // Must emit cancelled — never E_MODEL_ERROR ("模型调用失败").
     if (signal.aborted || lastStopReason === 'aborted') {
+      await finishLearn()
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
@@ -476,6 +505,7 @@ export async function runPiGoal(
     // Real model failure stopReason → error.
     if (lastStopReason === 'error') {
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
+      await finishLearn()
       emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
@@ -496,6 +526,7 @@ export async function runPiGoal(
 
     if (toolStartCount === 0 && assistantTextChars === 0) {
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
+      await finishLearn()
       emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
@@ -514,6 +545,7 @@ export async function runPiGoal(
       return { ok: false, message: c.message, fatiaoCode: c.code }
     }
 
+    await finishLearn()
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
     // Follow-ups scheduled by agentIpc (host) after return — keeps done instant + one code path.
     appendDiag(dataRoot, {
@@ -534,6 +566,7 @@ export async function runPiGoal(
     // User stop always wins — even if prompt threw a model-looking error.
     if (signal.aborted) {
       const durationMs = Date.now() - startTs
+      await finishLearn()
       emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
@@ -553,6 +586,7 @@ export async function runPiGoal(
     const raw = err instanceof Error ? err.message : String(err)
     const c = classifyAgentError(raw)
     const durationMs = Date.now() - startTs
+    await finishLearn()
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     appendDiag(dataRoot, {
       phase: 'end',
@@ -579,14 +613,10 @@ export async function runPiGoal(
     endAskUserRunContext(sessionId)
     endApprovalRunContext()
     endTodoRunContext(sessionId)
-    // Memory learn: await flush before dispose so dispose doesn't kill mid-flush.
     try {
-      if (memoryDeps) {
-        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
-      }
-    } catch {
-      // soft-fail
+      await finishLearn()          // no-op if already done
     } finally {
+      learnAbort.abort()           // AFTER learn
       session.dispose()
       clearRun(sessionId, runId)
     }
