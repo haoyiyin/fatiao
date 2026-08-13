@@ -3,6 +3,7 @@ import {
   createLocalBashOperations,
   type BashOperations,
 } from '@earendil-works/pi-coding-agent'
+import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
 
 /**
  * Hard ceiling for any agent shell command — pi's bash tool has NO default
@@ -14,13 +15,26 @@ export const BASH_HARD_TIMEOUT_SECONDS = 120
 
 export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
   const base = createLocalBashOperations(shellPath ? { shellPath } : undefined)
+  const gate = createBashFailGate()
   const operations: BashOperations = {
     exec(command, c, opts) {
       const t =
         opts.timeout === undefined
           ? BASH_HARD_TIMEOUT_SECONDS
           : Math.min(opts.timeout, BASH_HARD_TIMEOUT_SECONDS)
-      return base.exec(command, c, { ...opts, timeout: t })
+      if (!gate.allow(command)) {
+        opts.onData(
+          Buffer.from(
+            `命令已连续失败 ${BASH_MAX_FAILURES} 次，系统强制停止。请换方案或向用户报告，勿重试同一命令。\n`,
+            'utf-8',
+          ),
+        )
+        return Promise.resolve({ exitCode: 1 })
+      }
+      return base.exec(command, c, { ...opts, timeout: t }).then((r) => {
+        gate.record(command, r.exitCode)
+        return r
+      })
     },
   }
   return createBashTool(cwd, { operations })

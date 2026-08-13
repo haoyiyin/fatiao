@@ -161,7 +161,7 @@ function formatRuntimeEnv(runtime: ShellRuntime): string {
 const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
 - bash 在工具列表中；一次性命令优先 bash。
 - **先探测再断言：** 路径/命令不明 → 先小 read/bash，看 stderr/exit 再改。**禁止**在未失败的 tool 调用前声称「机器没有 shell/bash/PowerShell/命令行」。
-- **试错：** tool 报错 → 按错误改命令（拼写/路径/flag）；同一失败命令 ≤8 次后停止并报告。
+- **试错：** tool 报错 → 按错误改命令（拼写/路径/flag）。同一命令连续失败 8 次会被系统硬性停止（此时必须换方案或报告，勿重试）。
 - **Windows (platform=win32)：** 外层是 bash（Git Bash/MSYS）。要 PowerShell/cmd 原生能力时在 bash 内显式调用，例如：
   powershell.exe -NoProfile -Command "..."
   cmd.exe /c "..."
