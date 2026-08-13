@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Empty, Spin, Tag, Typography } from 'antd'
+import { Button, Empty, Spin, Tag, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
@@ -190,6 +190,34 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                 ? c.payload
                 : JSON.stringify(c.payload, null, 2)}
             </pre>
+          </div>
+        )
+      }
+      case 'file': {
+        const name = c.name || c.path.split(/[/\\]/).pop() || data.title
+        const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
+          .filter(Boolean)
+          .join(' · ')
+        return (
+          <div className="ft-artifact-file">
+            <Text>{meta}</Text>
+            <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+              <Button
+                type="primary"
+                onClick={() => {
+                  void window.api.artifactOpenFile({ id: artifactId })
+                }}
+              >
+                {locale === 'zh' ? '打开' : 'Open'}
+              </Button>
+              <Button
+                onClick={() => {
+                  void window.api.artifactSaveFile({ id: artifactId })
+                }}
+              >
+                {locale === 'zh' ? '另存' : 'Save'}
+              </Button>
+            </div>
           </div>
         )
       }

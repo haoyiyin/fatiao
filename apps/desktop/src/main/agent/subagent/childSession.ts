@@ -7,16 +7,19 @@ import {
   DefaultResourceLoader,
   SettingsManager,
   SessionManager,
-  type ModelRuntime,
+  ModelRuntime,
   type AgentSessionEvent,
 } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { mkdirSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
-import { agentDir as resolveAgentDir } from '../agentPaths'
+import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { withAgentSessionId } from '../runContext'
+import { ensureCustomProvidersRegistered } from '../modelAuth'
+import { resolveLlmConfig } from '../llmConfig'
+import { resolveModel } from '../resolveModel'
 
 export type ChildSessionHandle = {
   abort: () => Promise<void>
@@ -55,6 +58,30 @@ function resolveDataRoot(): string {
     return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
   }
   return join(homedir(), '.fatiao')
+}
+
+async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): Promise<{
+  runtime: ModelRuntime
+  model: Model<any>
+}> {
+  const dataRoot = resolveDataRoot()
+  const rt = await ModelRuntime.create({
+    authPath: authPath(dataRoot),
+    modelsPath: modelsPath(dataRoot),
+  })
+  await ensureCustomProvidersRegistered(rt)
+
+  const provider = opts.model.provider
+  const modelId = opts.model.id
+  const llm = resolveLlmConfig({ dataRoot })
+  if (llm.apiKey) {
+    await rt.setRuntimeApiKey(provider, llm.apiKey)
+  } else if (!rt.hasConfiguredAuth(provider)) {
+    throw new Error(`No credentials for ${provider}. Configure in Settings → Model.`)
+  }
+
+  const childModel = resolveModel(rt, provider, modelId)
+  return { runtime: rt, model: childModel }
 }
 
 export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSessionHandle> {
@@ -108,10 +135,14 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
 
   const sessionManager = SessionManager.inMemory(workCwd)
 
+  const created = await createChildModelRuntime(opts)
+  let childRuntime: ModelRuntime | null = created.runtime
+  const childModel = created.model
+
   const { session } = await createAgentSession({
     cwd: workCwd,
-    model: opts.model,
-    modelRuntime: opts.modelRuntime,
+    model: childModel,
+    modelRuntime: childRuntime,
     resourceLoader,
     sessionManager,
     settingsManager,
@@ -204,6 +235,7 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
       } catch {
         /* ignore */
       }
+      childRuntime = null
     },
     steer: async (message: string) => {
       // Only real mid-run steer — never second prompt (races first session.prompt).

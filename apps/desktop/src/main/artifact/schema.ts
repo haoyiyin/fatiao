@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 // ── Artifact format enum ──
 
-export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf'])
+export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf', 'file'])
 
 export type ArtifactFormatType = z.infer<typeof ArtifactFormat>
 
@@ -46,6 +46,14 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     text: z.string().max(2097152).optional(),
     pageCount: z.number().int().positive().optional(),
   }),
+  z.object({
+    format: z.literal('file'),
+    /** Session-cwd-relative path; jailed on create/open/save. */
+    path: z.string().max(2048),
+    name: z.string().max(255).optional(),
+    mime: z.string().max(200).optional(),
+    size: z.number().int().nonnegative().optional(),
+  }),
 ])
 
 export type ArtifactContent = z.infer<typeof ArtifactContentSchema>
@@ -63,6 +71,7 @@ export const ArtifactDocument = z.object({
   updatedAt: z.number(),
   content: ArtifactContentSchema,
   sourceTool: z.string().optional(),
+  sourcePath: z.string().max(2048).optional(),
 })
 
 export type ArtifactDocumentType = z.infer<typeof ArtifactDocument>

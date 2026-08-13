@@ -225,6 +225,10 @@ const api = {
     ipcRenderer.invoke('artifact:getImage', params),
   artifactGetPdf: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getPdf', params),
+  artifactOpenFile: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:openFile', params),
+  artifactSaveFile: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:saveFile', params),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('artifact:changed', handler)

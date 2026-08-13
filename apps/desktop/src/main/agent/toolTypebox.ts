@@ -12,11 +12,6 @@ import { getTool } from '../tools/registry'
 
 const cache = new Map<string, TSchema>()
 
-// Models frequently serialize nested `content` objects as JSON strings, which
-// pi's TypeBox validator rejects before our zod preprocess can parse them.
-// Accept a string here; the zod side (z.preprocess in tools.ts) coerces it.
-const CONTENT_ACCEPT_STRING = new Set(['artifact.create', 'artifact.update'])
-
 function zodToPiParameters(schema: z.ZodType<unknown>): TSchema {
   const json = z.toJSONSchema(schema) as Record<string, unknown>
   // pi-ai / OpenAI-ish validators ignore $schema; drop noise
@@ -33,15 +28,6 @@ export function parametersForRegistry(name: string): TSchema {
     throw new Error(`No tool registered for schema: ${name}`)
   }
   const params = zodToPiParameters(def.schema)
-  if (CONTENT_ACCEPT_STRING.has(name)) {
-    const props = (params as { properties?: Record<string, unknown> }).properties
-    const content = props?.['content']
-    if (content && typeof content === 'object') {
-      ;(props as Record<string, unknown>)['content'] = {
-        anyOf: [content, { type: 'string' }],
-      }
-    }
-  }
   cache.set(name, params)
   return params
 }

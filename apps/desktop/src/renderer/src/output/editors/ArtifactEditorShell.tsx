@@ -260,6 +260,13 @@ function EditorBody({
           sessionId=""
         />
       )
+    case 'file':
+      return (
+        <ArtifactView
+          artifactId={artifactId}
+          sessionId=""
+        />
+      )
     default:
       return <></>
   }

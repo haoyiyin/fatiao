@@ -6,15 +6,18 @@
 import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { createFatiaoExtensionUIContext, getCurrentAskUserSessionId } from './askUserUi'
+import {
+  ASK_HEADER_MAX,
+  ASK_MAX_QUESTIONS,
+  ASK_OPTIONS_MAX,
+  ASK_OPTIONS_MIN,
+  normalizeAskUserParams,
+} from './askUserNormalize'
 
 export const ASK_USER_QUESTION_TOOL_NAME = 'ask_user_question'
 
 /** HITL 问卷上限（systemPrompt 同源引用，勿手写数字）。 */
-export const ASK_MAX_QUESTIONS = 4
-export const ASK_OPTIONS_MIN = 2
-export const ASK_OPTIONS_MAX = 4
-
-const RESERVED = new Set(['Other', 'Type something.', 'Next'])
+export { ASK_MAX_QUESTIONS, ASK_OPTIONS_MIN, ASK_OPTIONS_MAX }
 
 const OptionSchema = Type.Object({
   label: Type.String({ minLength: 1, maxLength: 60 }),
@@ -24,7 +27,7 @@ const OptionSchema = Type.Object({
 
 const QuestionSchema = Type.Object({
   question: Type.String({ minLength: 1 }),
-  header: Type.String({ minLength: 1, maxLength: 16 }),
+  header: Type.String({ minLength: 1, maxLength: ASK_HEADER_MAX }),
   options: Type.Array(OptionSchema, { minItems: ASK_OPTIONS_MIN, maxItems: ASK_OPTIONS_MAX }),
   multiSelect: Type.Optional(Type.Boolean()),
 })
@@ -69,23 +72,7 @@ function parseIndex(token: string, count: number): number | null {
   return i >= 0 && i < count ? i : null
 }
 
-function validate(params: Params): string | null {
-  if (!params.questions?.length) return 'no_questions'
-  if (params.questions.length > ASK_MAX_QUESTIONS) return 'too_many_questions'
-  const qSeen = new Set<string>()
-  for (const q of params.questions) {
-    if (qSeen.has(q.question)) return 'duplicate_question'
-    qSeen.add(q.question)
-    if (!q.options || q.options.length < ASK_OPTIONS_MIN || q.options.length > ASK_OPTIONS_MAX) return 'empty_options'
-    const labels = new Set<string>()
-    for (const o of q.options) {
-      if (RESERVED.has(o.label)) return 'reserved_label'
-      if (labels.has(o.label)) return 'duplicate_option_label'
-      labels.add(o.label)
-    }
-  }
-  return null
-}
+
 
 async function runQuestionnaire(params: Params, sessionId: string): Promise<{
   answers: Answer[]
@@ -204,16 +191,15 @@ export async function executeAskUserQuestion(
   params: unknown,
   sessionId: string,
 ): Promise<AskUserResult> {
-  const typed = params as Params
-  const err = validate(typed)
-  if (err) {
-    const text = `Error: invalid questionnaire (${err})`
+  const norm = normalizeAskUserParams(params)
+  if (!norm.ok) {
+    const text = `Error: invalid questionnaire (${norm.error})`
     return {
       content: [{ type: 'text' as const, text }],
-      details: { answers: [], cancelled: true, error: err },
+      details: { answers: [], cancelled: true, error: norm.error },
     }
   }
-  const result = await runQuestionnaire(typed, sessionId)
+  const result = await runQuestionnaire(norm.value, sessionId)
   const text = formatForModel(result)
   return {
     content: [{ type: 'text' as const, text }],

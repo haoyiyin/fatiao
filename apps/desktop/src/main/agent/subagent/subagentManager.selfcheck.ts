@@ -22,6 +22,8 @@ function assert(cond: boolean, label: string): void {
 }
 
 // ── pure helpers ──
+// Isolation lives in runChildSession (fresh ModelRuntime per child), verified by
+// childRuntime.selfcheck.mjs. This file keeps the runChild fake — do not call ModelRuntime.create here.
 assert(MAX_CONCURRENT === 10, 'MAX_CONCURRENT is 10 per session')
 assert(appendCapped('ab', 'cdef', 5) === 'bcdef', 'appendCapped trims head')
 assert(friendlySubagentError('parent_abort') === '已停止', 'parent_abort → 已停止 (zh default)')

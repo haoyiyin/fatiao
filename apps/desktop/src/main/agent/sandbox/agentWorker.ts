@@ -469,6 +469,23 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 // ─── main: readline loop ──────────────────────────────────────────────────────
 
 function main(): void {
+  let fatalSent = false
+  function sendFatalAndExit(kind: string, err: unknown): void {
+    if (fatalSent) return
+    fatalSent = true
+    try {
+      const raw = err instanceof Error ? (err.stack || err.message) : String(err)
+      log('FATAL', kind + ':', raw)
+      const c = classifyAgentError(err instanceof Error ? err.message : String(err))
+      send({ type: 'fatal', message: c.message, fatiaoCode: c.code })
+    } catch {
+      /* stdout closed */
+    }
+    process.exit(1)
+  }
+  process.on('unhandledRejection', (e) => sendFatalAndExit('unhandledRejection', e))
+  process.on('uncaughtException', (e) => sendFatalAndExit('uncaughtException', e))
+
   send({ type: 'ready' })
 
   const rl = readline.createInterface({

@@ -56,7 +56,9 @@ export default function AskUserCard({ prompt, locale, onAnswer }: Props): JSX.El
 
   return (
     <div className="ft-ask-user-card">
-      <div className="ft-ask-user-title">{prompt.title}</div>
+      {prompt.title && prompt.title !== 'undefined' ? (
+        <div className="ft-ask-user-title">{prompt.title}</div>
+      ) : null}
 
       {prompt.askKind === 'confirm' && (
         <>

@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, dialog } from 'electron'
+import { ipcMain, BrowserWindow, dialog, shell } from 'electron'
 import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import {
@@ -18,8 +18,9 @@ import {
 } from './store'
 import { exportArtifactFile, resolveExportFormat } from './export'
 import { ensurePdfGenerated } from './pdf/generate'
-import { readFileSync, statSync, existsSync, writeFileSync } from 'fs'
-import { extname } from 'path'
+import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
+import { extname, basename, sep } from 'path'
+import { resolveSessionCwd } from '../session/store'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -482,6 +483,69 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         err instanceof Error ? err.message : String(err),
         FatiaoErrorCode.ARTIFACT_EXPORT_FAILED,
       )
+    }
+  })
+
+  const FileIdParams = z.object({ id: z.string().min(1) })
+
+  function resolveFileArtifactAbs(doc: ArtifactDocumentType): string {
+    if (doc.content.format !== 'file') {
+      throw new Error('Not a file artifact')
+    }
+    const raw = doc.content.path
+    if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) {
+      throw new Error('Invalid file path')
+    }
+    const dataRoot = process.env['FATIAO_DATA_ROOT']
+    if (!dataRoot) throw new Error('data root not initialized')
+    const jailed = resolveArtifactPath(raw)
+    const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+    if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) {
+      throw new Error('Path escapes session directory')
+    }
+    if (!existsSync(jailed) || !statSync(jailed).isFile()) {
+      throw new Error('File not found')
+    }
+    return jailed
+  }
+
+  ipcMain.handle('artifact:openFile', async (_e, params: unknown): Promise<Result<{ opened: true }>> => {
+    try {
+      const parsed = FileIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const id = assertSafeArtifactId(parsed.data.id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const abs = resolveFileArtifactAbs(doc)
+      const errStr = await shell.openPath(abs)
+      if (errStr) return failure(errStr)
+      return success({ opened: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('artifact:saveFile', async (_e, params: unknown): Promise<Result<{ canceled: true } | { saved: true }>> => {
+    try {
+      const parsed = FileIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const id = assertSafeArtifactId(parsed.data.id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const abs = resolveFileArtifactAbs(doc)
+      const win = getMainWindow?.()
+      if (!win) return failure('No main window available for save dialog')
+      const defaultName =
+        (doc.content.format === 'file' && doc.content.name) || basename(abs)
+      const { canceled, filePath } = await dialog.showSaveDialog(win, {
+        title: '另存文件',
+        defaultPath: defaultName,
+      })
+      if (canceled || !filePath) return success({ canceled: true })
+      copyFileSync(abs, filePath)
+      return success({ saved: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
     }
   })
 }

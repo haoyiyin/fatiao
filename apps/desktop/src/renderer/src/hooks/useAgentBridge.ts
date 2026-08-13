@@ -160,7 +160,7 @@ function applyAgentEvent(
             summary: '',
             format: fmt,
             status: (result.status as Artifact['status']) ?? 'draft',
-            editable: true,
+            editable: fmt !== 'file',
             downloadable: true,
             runId,
             messageId,
@@ -286,6 +286,7 @@ function applyAgentEvent(
 async function syncSessionBusy(
   sid: string,
   dispatch: (a: SessionAction) => void,
+  localBusy = false,
 ): Promise<void> {
   try {
     const res = (await window.api.agentSubscribe({ sessionId: sid })) as {
@@ -295,9 +296,10 @@ async function syncSessionBusy(
     if (!res?.ok || !res.value) return
     const { status, queueLength = 0, busy } = res.value
     const isBusy =
-      typeof busy === 'boolean'
+      localBusy ||
+      (typeof busy === 'boolean'
         ? busy
-        : status === 'running' || queueLength > 0
+        : status === 'running' || queueLength > 0)
     dispatch({ type: 'agent/setRunning', running: isBusy, sessionId: sid })
   } catch {
     // ignore
@@ -340,6 +342,11 @@ export function useAgentBridge() {
   const queueRef = useRef(new Map<string, QueuedMessage[]>())
   /** Per-session drain lock — sync claim before await runOne. */
   const drainLockRef = useRef(new Set<string>())
+  /** Renderer-local busy: in-flight kickoff, drain lock, or pending queue. */
+  const localBusy = (s: string): boolean =>
+    kickoffRef.current.has(s) ||
+    drainLockRef.current.has(s) ||
+    (queueRef.current.get(s)?.length ?? 0) > 0
   const [queueTick, setQueueTick] = useState(0)
   const bumpQueue = () => setQueueTick((t) => t + 1)
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
@@ -510,7 +517,7 @@ export function useAgentBridge() {
           setApprovalPrompt((cur) =>
             cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
           )
-          void syncSessionBusy(event.sessionId, dispatch)
+          void syncSessionBusy(event.sessionId, dispatch, localBusy(event.sessionId))
           return
         }
       }
@@ -536,7 +543,7 @@ export function useAgentBridge() {
         setApprovalPrompt((cur) =>
           cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
         )
-        void syncSessionBusy(mapped.sessionId, dispatch)
+        void syncSessionBusy(mapped.sessionId, dispatch, localBusy(mapped.sessionId))
       }
     })
     return () => {
@@ -572,9 +579,12 @@ export function useAgentBridge() {
         } = res.value
         // idle must NOT clear local running during kickoff. Busy = run OR queue.
         const isBusy =
-          typeof busy === 'boolean'
+          kickoffRef.current.has(sid) ||
+          drainLockRef.current.has(sid) ||
+          (queueRef.current.get(sid)?.length ?? 0) > 0 ||
+          (typeof busy === 'boolean'
             ? busy
-            : status === 'running' || queueLength > 0
+            : status === 'running' || queueLength > 0)
         if (isBusy) {
           const ci = cancelIntentRef.current.get(sid)
           if (ci === undefined || Date.now() - ci >= 2000) {
@@ -972,7 +982,7 @@ export function useAgentBridge() {
       if (runGenRef.current.get(sid) === runGen) {
         kickoffRef.current.delete(sid)
         liveRunRef.current.delete(sid)
-        void syncSessionBusy(sid, dispatch)
+        void syncSessionBusy(sid, dispatch, localBusy(sid))
         // Drain queue after terminal (unless cancelled or gen bumped)
         if (!cancelIntentRef.current.has(sid)) {
           void tryDrainQueue(sid)
@@ -1072,7 +1082,7 @@ export function useAgentBridge() {
     kickoffRef.current.delete(sid)
     void window.api.agentCancel({ sessionId: sid }).finally(() => {
       if (runGenRef.current.get(sid) !== stopGen) return
-      void syncSessionBusy(sid, dispatch)
+      void syncSessionBusy(sid, dispatch, localBusy(sid))
     })
     // Replace prior safety timer (double-stop).
     const prev = stopTimerRef.current.get(sid)
@@ -1082,7 +1092,7 @@ export function useAgentBridge() {
       stopTimerRef.current.delete(sid)
       if (runGenRef.current.get(sid) !== stopGen) return
       if (!cancelIntentRef.current.has(sid)) return
-      void syncSessionBusy(sid, dispatch)
+      void syncSessionBusy(sid, dispatch, localBusy(sid))
     }, 1500)
     stopTimerRef.current.set(sid, timer)
   }, [dispatch])

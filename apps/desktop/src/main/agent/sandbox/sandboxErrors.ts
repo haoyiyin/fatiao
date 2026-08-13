@@ -35,6 +35,11 @@ export function mapSandboxError(raw: string): string {
   // 4. Worker unexpected exit — extract exit code if present
   const m = raw.match(EXIT_CODE_RE)
   if (m) {
+    const tail = raw.slice((m.index ?? 0) + m[0].length).trim()
+    if (tail) {
+      const clean = tail.replace(/\r?\n/g, ' ').trim().slice(0, 160).trim()
+      return `沙箱规划进程异常退出（代码 ${m[1]}）：${clean}`
+    }
     return `沙箱规划进程异常退出（代码 ${m[1]}）。`
   }
   // Catch "exited without done" (agentWorker)

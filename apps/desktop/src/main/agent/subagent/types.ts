@@ -8,6 +8,7 @@ export type SubagentRunDeps = {
   sessionCwd: string
   dataRoot: string
   model: Model<any>
+  /** Parent runtime reference; children create their own in runChildSession. */
   modelRuntime: ModelRuntime
   permissionMode: PermissionMode
   shellPath?: string

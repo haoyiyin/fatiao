@@ -5,6 +5,7 @@ import { resolveArtifactPath } from './store'
 import { ensurePdfGenerated, ensureHtmlPdfGenerated } from './pdf/generate'
 import { htmlToPptxBuffer } from './htmlToPptx'
 import { existsSync, readFileSync } from 'fs'
+import { extname } from 'path'
 
 // ── Types ──
 
@@ -15,7 +16,7 @@ export interface ExportResult {
 }
 
 export interface ExportFormat {
-  ext: 'docx' | 'xlsx' | 'md' | 'csv' | 'html' | 'pdf' | 'pptx'
+  ext: string
   binary: boolean
 }
 
@@ -54,6 +55,10 @@ export function resolveExportFormat(
       return { ext: 'html', binary: false }
     case 'pdf':
       return { ext: 'pdf', binary: true }
+    case 'file': {
+      const e = extname(doc.content.path).replace(/^\./, '').toLowerCase() || 'bin'
+      return { ext: e, binary: true }
+    }
     default:
       throw new Error(`Unsupported artifact format: ${(doc.content as { format: string }).format}`)
   }
@@ -202,6 +207,14 @@ export async function exportArtifactFile(
   const format = resolveExportFormat(doc, binary, ext)
   const safeName = sanitizeFilename(doc.title)
 
+  if (doc.content.format === 'file') {
+    const abs = resolveArtifactPath(doc.content.path)
+    if (!existsSync(abs)) throw new Error('File not found')
+    const buffer = readFileSync(abs)
+    const e = extname(abs).replace(/^\./, '') || 'bin'
+    return { filename: `${safeName}.${e}`, ext: e, buffer }
+  }
+
   switch (format.ext) {
     // ── DOCX ──
     case 'docx': {
@@ -316,5 +329,7 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
     }
 
+    default:
+      throw new Error(`Unsupported export ext: ${format.ext}`)
   }
 }

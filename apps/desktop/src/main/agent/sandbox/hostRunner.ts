@@ -1,5 +1,6 @@
 import { join } from 'path'
 import { homedir } from 'os'
+import { existsSync, mkdirSync, statSync, readdirSync } from 'fs'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
@@ -19,11 +20,37 @@ import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedWorker'
-import { startEgressProxy, stopEgressProxy } from './egressProxy'
+import { startEgressProxy } from './egressProxy'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getTodoState, setTodoState } from '../todo/todoStore'
+import { importSessionCwdFile } from '../../artifact/tools'
+
+const WATCH_SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+
+// 交付物 = 会话目录顶层文件；子目录 = 中间产物，不出卡。
+// 2s 轮询 diff（fs.watch 在此项目类型解析异常；轮询无递归/编码问题）。
+function snapshotTopLevel(sessionCwd: string): Map<string, { mtimeMs: number; size: number }> {
+  const out = new Map<string, { mtimeMs: number; size: number }>()
+  let ents
+  try {
+    ents = readdirSync(sessionCwd, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const e of ents) {
+    if (e.name.startsWith('.') || WATCH_SKIP.has(e.name)) continue
+    if (!e.isFile()) continue
+    try {
+      const st = statSync(join(sessionCwd, e.name))
+      out.set(e.name, { mtimeMs: st.mtimeMs, size: st.size })
+    } catch {
+      /* skip */
+    }
+  }
+  return out
+}
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -176,13 +203,26 @@ export async function runPiGoalSandboxed(
   }
 
   // stderr passthrough — swallow EBADF/EPIPE when worker dies before dispose
+  // Ring buffer of raw stderr lines (no [agentWorker] prefix) for crash tail.
+  const lastStderr: string[] = []
+  let lastStderrBytes = 0
+  const pushStderr = (chunk: Buffer): void => {
+    const text = chunk.toString('utf8')
+    process.stderr.write(`[agentWorker] ${text}`)
+    for (const line of text.split('\n')) {
+      lastStderr.push(line)
+      lastStderrBytes += line.length
+      while (lastStderr.length > 20 || lastStderrBytes > 4096) {
+        const dropped = lastStderr.shift()
+        if (dropped !== undefined) lastStderrBytes -= dropped.length
+      }
+    }
+  }
   if (child.stderr) {
     child.stderr.on('error', () => {
       /* pipe already closed */
     })
-    child.stderr.on('data', (chunk: Buffer) => {
-      process.stderr.write(`[agentWorker] ${chunk.toString('utf8')}`)
-    })
+    child.stderr.on('data', pushStderr)
   }
   child.stdout.on('error', () => {
     /* pipe already closed */
@@ -206,8 +246,13 @@ export async function runPiGoalSandboxed(
     let settled = false
     let started = false
     let abortTimer: ReturnType<typeof setTimeout> | null = null
+    let cwdPoller: ReturnType<typeof setInterval> | null = null
 
     const cleanup = (): void => {
+      if (cwdPoller) {
+        clearInterval(cwdPoller)
+        cwdPoller = null
+      }
       if (abortTimer) {
         clearTimeout(abortTimer)
         abortTimer = null
@@ -216,10 +261,6 @@ export async function runPiGoalSandboxed(
         const h = egressHandle
         egressHandle = undefined
         h.close().catch(() => {
-          /* ignore */
-        })
-      } else {
-        stopEgressProxy().catch(() => {
           /* ignore */
         })
       }
@@ -288,18 +329,21 @@ export async function runPiGoalSandboxed(
         signal: sig ?? null,
         settled,
         aborted: signal.aborted,
+        stderrTail: lastStderr.slice(),
       })
       if (settled) return
       if (signal.aborted) {
         onEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
         finalize(false, 'cancelled')
       } else if (code !== 0) {
-        const raw = `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}`
+        const stderrTail = lastStderr.length ? '\n' + lastStderr.slice(-3).join('\n') : ''
+        const raw = `agentWorker exited with code ${code}${sig ? ` (${sig})` : ''}${stderrTail}`
         const zh = mapSandboxError(raw)
         onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
         finalize(false, zh)
       } else {
-        const raw = 'agentWorker exited without done event'
+        const stderrTail = lastStderr.length ? '\n' + lastStderr.slice(-3).join('\n') : ''
+        const raw = `agentWorker exited without done event${stderrTail}`
         const zh = mapSandboxError(raw)
         onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
         finalize(false, zh)
@@ -322,6 +366,35 @@ export async function runPiGoalSandboxed(
         try {
           const sessionCwd = resolveSessionCwd(sessionId, dr)
           const piSessionDir = resolvePiSessionDir(sessionCwd)
+          if (!existsSync(sessionCwd)) mkdirSync(sessionCwd, { recursive: true })
+          // 顶层文件轮询 diff：新/变文件 → importSessionCwdFile 出卡
+          let seenTop = snapshotTopLevel(sessionCwd)
+          cwdPoller = setInterval(() => {
+            if (settled) return
+            const now = snapshotTopLevel(sessionCwd)
+            for (const [rel, st] of now) {
+              const prev = seenTop.get(rel)
+              if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue
+              seenTop.set(rel, st)
+              void (async () => {
+                const meta = await importSessionCwdFile({
+                  absPath: join(sessionCwd, rel),
+                  sessionCwd,
+                  sessionId,
+                })
+                if (!meta) return
+                onEvent({
+                  sessionId,
+                  runId,
+                  kind: 'tool_end',
+                  ts: Date.now(),
+                  call: { name: 'artifact.create', args: {} },
+                  ok: true,
+                  result: { id: meta.id, format: meta.format, title: meta.title, status: meta.status },
+                })
+              })()
+            }
+          }, 2000)
 
           const toolNames = listBridgedToolNames()
           const toolParameters: Record<string, unknown> = {}

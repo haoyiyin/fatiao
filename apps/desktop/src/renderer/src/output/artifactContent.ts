@@ -16,6 +16,7 @@ export type EditorContent =
   | { type: 'image'; path?: string; dataUrl?: string; alt?: string }
   | { type: 'html'; html: string }
   | { type: 'pdf'; markdown: string; pdfFile?: string; text?: string; pageCount?: number }
+  | { type: 'file'; path: string; name?: string; mime?: string; size?: number }
 
 // ── Named sub-types (re-exported via useArtifactDraft for editor compatibility) ──
 export interface DocContent {
@@ -57,6 +58,14 @@ export interface PdfContent {
   pdfFile?: string
   text?: string
   pageCount?: number
+}
+
+export interface FileContent {
+  type: 'file'
+  path: string
+  name?: string
+  mime?: string
+  size?: number
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -114,6 +123,16 @@ export function toEditorContent(content: unknown): EditorContent {
     }
   }
 
+  if (format === 'file' && typeof content['path'] === 'string') {
+    return {
+      type: 'file',
+      path: content['path'] as string,
+      name: typeof content['name'] === 'string' ? (content['name'] as string) : undefined,
+      mime: typeof content['mime'] === 'string' ? (content['mime'] as string) : undefined,
+      size: typeof content['size'] === 'number' ? (content['size'] as number) : undefined,
+    }
+  }
+
   // Fallback: unknown shape → treat entire value as app payload
   return { type: 'app', payload: content }
 }
@@ -145,6 +164,14 @@ export function toDiskContent(editor: EditorContent): unknown {
         ...(editor.pdfFile ? { pdfFile: editor.pdfFile } : {}),
         ...(editor.text ? { text: editor.text } : {}),
         ...(editor.pageCount != null ? { pageCount: editor.pageCount } : {}),
+      }
+    case 'file':
+      return {
+        format: 'file',
+        path: editor.path,
+        ...(editor.name ? { name: editor.name } : {}),
+        ...(editor.mime ? { mime: editor.mime } : {}),
+        ...(editor.size != null ? { size: editor.size } : {}),
       }
   }
 }

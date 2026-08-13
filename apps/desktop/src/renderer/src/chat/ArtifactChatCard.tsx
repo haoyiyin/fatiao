@@ -57,6 +57,13 @@ function previewSnippet(content: unknown): string | null {
         .trim()
       return text.length > 110 ? text.slice(0, 110) + '…' : text
     }
+    case 'file': {
+      const name = c.name || c.path.split(/[/\\]/).pop() || ''
+      const bits = [name]
+      if (c.mime) bits.push(c.mime)
+      if (typeof c.size === 'number') bits.push(`${c.size} B`)
+      return bits.filter(Boolean).join(' · ') || null
+    }
   }
 }
 

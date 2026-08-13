@@ -48,51 +48,89 @@ import {
   cancelAllSubagents,
   cancelAndDrainSubagents,
 } from './subagent/subagentTool'
-import { mkdirSync } from 'fs'
-import { join, resolve, sep, basename, extname } from 'path'
+import { mkdirSync, readdirSync, statSync } from 'fs'
+import { join, resolve, sep, relative, extname } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
-import { importWriteArtifactAsDocument, importWriteArtifactAsPdf } from '../artifact/tools'
+import { AUTO_CARD_EXT, importSessionCwdFile } from '../artifact/tools'
 import { assistantMessageText } from './followUps'
 
-// write 产物兜底：agent 用 builtin write 写 .md 到会话目录 → 导入 artifact + 伪 tool_end，
-// 让 renderer 聊天卡必现（不依赖模型自觉调 artifact.create）。沙箱 worker 路径未兜底（worker 无 artifact store）。
+const SNAP_SKIP_DIRS = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+
+// 交付物 = 会话目录**顶层**文件；子目录 = 中间产物，不出卡。
+function isTopLevelFile(sessionCwd: string, abs: string): boolean {
+  const rel = relative(sessionCwd, abs).replace(/\\/g, '/')
+  return rel.length > 0 && !rel.includes('/')
+}
+
+function emitFakeCreateCard(
+  emit: (e: AgentEvent) => void,
+  sessionId: string,
+  runId: string,
+  meta: { id: string; format: string; title: string; status: string },
+): void {
+  emit({
+    sessionId,
+    runId,
+    kind: 'tool_end',
+    ts: Date.now(),
+    call: { name: 'artifact.create', args: {} },
+    ok: true,
+    result: { id: meta.id, format: meta.format, title: meta.title, status: meta.status },
+  })
+}
+
+function snapshotSessionCwd(sessionCwd: string): Map<string, { mtimeMs: number; size: number }> {
+  const out = new Map<string, { mtimeMs: number; size: number }>()
+  let ents
+  try {
+    ents = readdirSync(sessionCwd, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const e of ents) {
+    if (e.name.startsWith('.') || SNAP_SKIP_DIRS.has(e.name)) continue
+    if (!e.isFile()) continue
+    const ext = extname(e.name).toLowerCase()
+    if (!AUTO_CARD_EXT.has(ext)) continue
+    try {
+      const st = statSync(join(sessionCwd, e.name))
+      out.set(e.name, { mtimeMs: st.mtimeMs, size: st.size })
+    } catch {
+      /* skip */
+    }
+  }
+  return out
+}
+
+// write / bash 产物：会话目录内用户向文件 → 导入 artifact + 伪 tool_end。
+// 沙箱 worker 路径由 hostRunner fs.watch 兜底。
 async function maybeImportWriteArtifact(opts: {
   sessionId: string
   runId: string
   sessionCwd: string
   args: { path?: string } | undefined
   emit: (e: AgentEvent) => void
-}): Promise<void> {
+}): Promise<boolean> {
   const p = opts.args?.path
-  if (typeof p !== 'string') return
-  const isMd = /^\.mdx?$/i.test(extname(p))
-  const isPdf = /^\.pdf$/i.test(extname(p))
-  if (!isMd && !isPdf) return
+  if (typeof p !== 'string') return false
   try {
     const abs = resolve(opts.sessionCwd, p)
-    // path jail：仅限会话目录
-    if (abs !== opts.sessionCwd && !abs.startsWith(opts.sessionCwd + sep)) return
-    const title = basename(p).replace(/\.(mdx?|pdf)$/i, '')
-    const meta = isPdf
-      ? await importWriteArtifactAsPdf({ absPath: abs, title, sessionId: opts.sessionId })
-      : await importWriteArtifactAsDocument({ absPath: abs, title, sessionId: opts.sessionId })
-    if (!meta) return
-    // 伪 tool_end（artifact.create）→ bridge artifact/append → 聊天卡
-    opts.emit({
+    if (abs !== opts.sessionCwd && !abs.startsWith(opts.sessionCwd + sep)) return false
+    if (!isTopLevelFile(opts.sessionCwd, abs)) return false
+    const meta = await importSessionCwdFile({
+      absPath: abs,
+      sessionCwd: opts.sessionCwd,
       sessionId: opts.sessionId,
-      runId: opts.runId,
-      kind: 'tool_end',
-      ts: Date.now(),
-      call: { name: 'artifact.create', args: {} },
-      ok: true,
-      result: { id: meta.id, format: meta.format, title: meta.title, status: meta.status },
     })
+    if (!meta) return false
+    emitFakeCreateCard(opts.emit, opts.sessionId, opts.runId, meta)
+    return true
   } catch {
-    // 导入失败不阻断 agent
+    return false
   }
 }
 
@@ -346,6 +384,7 @@ export async function runPiGoal(
   let lastErrorMessage: string | undefined
   // write 工具 args 缓存（tool_execution_end 无 args）
   const writeArgsByCallId = new Map<string, { path?: string }>()
+  const bashSnapByCallId = new Map<string, Map<string, { mtimeMs: number; size: number }>>()
 
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
@@ -388,7 +427,8 @@ export async function runPiGoal(
     if (event.type === 'tool_execution_start') {
       toolStartCount++
       const name = fromApiToolName(event.toolName)
-      if (name === 'write') writeArgsByCallId.set(event.toolCallId, event.args)
+      if (name === 'write') writeArgsByCallId.set(event.toolCallId, event.args as { path?: string })
+      if (name === 'bash') bashSnapByCallId.set(event.toolCallId, snapshotSessionCwd(sessionCwd))
       if (
         name === TODO_TOOL_NAME ||
         name === ASK_USER_QUESTION_TOOL_NAME ||
@@ -416,7 +456,26 @@ export async function runPiGoal(
           emit,
         })
       }
+      if (name === 'bash' && !event.isError) {
+        const before = bashSnapByCallId.get(event.toolCallId)
+        if (before) {
+          const after = snapshotSessionCwd(sessionCwd)
+          void (async () => {
+            for (const rel of after.keys()) {
+              if (before.has(rel)) continue
+              const meta = await importSessionCwdFile({
+                absPath: resolve(sessionCwd, rel),
+                sessionCwd,
+                sessionId,
+              })
+              if (!meta) continue
+              emitFakeCreateCard(emit, sessionId, runId, meta)
+            }
+          })()
+        }
+      }
       writeArgsByCallId.delete(event.toolCallId)
+      bashSnapByCallId.delete(event.toolCallId)
       if (
         name === TODO_TOOL_NAME ||
         name === ASK_USER_QUESTION_TOOL_NAME ||

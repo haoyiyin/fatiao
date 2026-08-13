@@ -11,6 +11,7 @@ import { createServer } from 'node:net'
 import { setDataRoot } from './automation/backend'
 import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
+import { importSessionCwdFile } from './artifact/tools'
 import { registerCoreTools, listTools, invokeTool } from './tools'
 import { setCurrentAgentSessionId } from './agent/runContext'
 import type { Observation } from './tools'
@@ -163,7 +164,6 @@ async function main(): Promise<number> {
     'web.fetch', 'web.search',
     'system.beep', 'process.kill', 'mail.send',
     'clipboard.get', 'clipboard.set',
-    'artifact.create', 'artifact.update', 'artifact.get', 'artifact.list',
   ].sort()
 
   const missing = EXPECTED.filter((n) => !listed.includes(n))
@@ -506,145 +506,47 @@ async function main(): Promise<number> {
     if (attempt === 0) await sleep(2000) // backoff before retry
   }
 
-  // ── artifact.* tools ──
+  // ── artifact auto-card (model tools removed; import is code-only) ──
   const artifactSessionId = `e2e-artifact-${Date.now()}`
   setCurrentAgentSessionId(artifactSessionId)
+  const seedCwd = join(dataRoot, 'sessions', 'e2e-seed')
+  mkdirSync(seedCwd, { recursive: true })
+  const seedMd = join(seedCwd, 'e2e-doc.md')
+  writeFileSync(seedMd, '# Hello', 'utf8')
+  const seeded = await importSessionCwdFile({
+    absPath: seedMd,
+    sessionCwd: seedCwd,
+    sessionId: artifactSessionId,
+  })
+  const artifactId = seeded?.id ?? ''
+  results.push({
+    name: 'artifact.seedDocument',
+    pass: !!artifactId && seeded?.format === 'document',
+    expect: 'importSessionCwdFile .md → document card',
+    observation: artifactId
+      ? { ok: true, value: { id: artifactId, format: seeded?.format } }
+      : { ok: false, message: 'seed failed' },
+    ms: 0,
+  })
 
-  // artifact.create with valid document content
-  const createObs = await runCase(
-    'artifact.create',
-    {
-      title: 'e2e-doc',
-      format: 'document',
-      content: { format: 'document', markdown: '# Hello' },
-    },
-    (o) =>
-      o.ok === true &&
-      typeof (o.value as { id?: string })?.id === 'string' &&
-      (o.value as { format?: string })?.format === 'document' &&
-      (o.value as { title?: string })?.title === 'e2e-doc' &&
-      (o.value as { status?: string })?.status === 'draft',
-    'create document → ok, id/format/title/status',
-  )
-  const artifactId =
-    createObs.ok && createObs.value && typeof createObs.value === 'object'
-      ? String((createObs.value as { id: string }).id)
-      : ''
-
-  // artifact.create with invalid format (pdf not in enum)
-  await runCase(
-    'artifact.create',
-    {
-      title: 'bad-format',
-      format: 'pdf' as string,
-      content: { format: 'document', markdown: '# Hi' },
-    },
-    okFalse,
-    'create invalid format → ok:false',
-  )
-
-  // artifact.create with invalid content for format (spreadsheet missing required columns)
-  await runCase(
-    'artifact.create',
-    {
-      title: 'bad-content',
-      format: 'spreadsheet' as string,
-      content: { format: 'spreadsheet' as string },
-    },
-    okFalse,
-    'create invalid content → ok:false (missing columns/rows)',
-  )
-
-  // artifact.update (change markdown)
+  // same path re-import = same card id (dedupe)
   if (artifactId) {
-    await runCase(
-      'artifact.update',
-      {
-        id: artifactId,
-        content: { format: 'document', markdown: '# Updated' },
-      },
-      (o) =>
-        o.ok === true &&
-        (o.value as { id?: string })?.id === artifactId &&
-        (o.value as { title?: string })?.title === 'e2e-doc',
-      'update markdown → ok',
-    )
-  }
-
-  // artifact.update on nonexistent id
-  await runCase(
-    'artifact.update',
-    { id: 'art_nonexist_00000000_00000000_999', content: { format: 'document', markdown: '# Nope' } },
-    (o) => !o.ok && (o.fatiaoCode === 'NOT_FOUND' || /not found/i.test(o.message ?? '')),
-    'update nonexistent → NOT_FOUND',
-  )
-
-  // artifact.get roundtrip + content matches
-  if (artifactId) {
-    const getObs = await runCase(
-      'artifact.get',
-      { id: artifactId },
-      (o) =>
-        o.ok === true &&
-        (o.value as { id?: string })?.id === artifactId &&
-        ((o.value as { content?: { markdown?: string } })?.content as { markdown?: string })
-          ?.markdown === '# Updated',
-      'get roundtrip content matches',
-    )
-    void getObs
-  }
-
-  // artifact.list for session
-  const listObs = await runCase(
-    'artifact.list',
-    {},
-    (o) => o.ok === true && Array.isArray(o.value),
-    'list returns array',
-  )
-  if (listObs.ok && Array.isArray(listObs.value) && artifactId) {
-    const found = listObs.value.some((m: unknown) => (m as { id?: string })?.id === artifactId)
+    writeFileSync(seedMd, '# Hello v2', 'utf8')
+    const reseeded = await importSessionCwdFile({
+      absPath: seedMd,
+      sessionCwd: seedCwd,
+      sessionId: artifactSessionId,
+    })
     results.push({
-      name: 'artifact.list.includesCreated',
-      pass: found,
-      expect: 'list includes created id',
-      observation: { ok: found, value: { found, count: listObs.value.length } },
+      name: 'artifact.seedDedupe',
+      pass: reseeded?.id === artifactId,
+      expect: 're-import same path → same id',
+      observation: reseeded
+        ? { ok: true, value: { id: reseeded.id } }
+        : { ok: false, message: 'reseed failed' },
       ms: 0,
     })
-    console.log(found ? `PASS artifact.list.includesCreated` : `FAIL artifact.list.includesCreated`)
-  } else if (artifactId) {
-    results.push({
-      name: 'artifact.list.includesCreated',
-      pass: false,
-      expect: 'list includes created id',
-      observation: { ok: false, message: 'list not ok or missing id' },
-      ms: 0,
-    })
-    console.log('FAIL artifact.list.includesCreated — list not ok or missing id')
   }
-
-  // traversal attempt: artifact.get with '../evil' id
-  await runCase(
-    'artifact.get',
-    { id: '../evil' },
-    okFalse,
-    'get ../evil → ok:false (assertSafeArtifactId)',
-  )
-
-  // artifact.get on nonexistent id
-  await runCase(
-    'artifact.get',
-    { id: 'art_nonexist_00000000_00000001_998' },
-    (o) => !o.ok && (o.fatiaoCode === 'NOT_FOUND' || /not found/i.test(o.message ?? '')),
-    'get nonexistent → NOT_FOUND',
-  )
-
-  // artifact.list for specific session
-  await runCase(
-    'artifact.list',
-    { sessionId: artifactSessionId },
-    (o) => o.ok === true && Array.isArray(o.value),
-    'list by sessionId',
-  )
 
   setCurrentAgentSessionId(null)
 

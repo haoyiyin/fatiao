@@ -28,7 +28,15 @@ async function invokeToolInner(name: string, args: unknown): Promise<Observation
 
   const parsed = def.schema.safeParse(args)
   if (!parsed.success) {
-    return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    const issues = parsed.error.issues.map((i) => {
+      const path = i.path.length > 0 ? i.path.join('.') : '(root)'
+      const message = `${path}: ${i.message}`
+      if (i.message.startsWith('ARTIFACT_VALIDATION:')) {
+        return i.message
+      }
+      return message
+    })
+    return { ok: false, message: issues.join('; ') }
   }
 
   try {

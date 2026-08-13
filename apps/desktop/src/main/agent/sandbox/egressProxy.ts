@@ -15,6 +15,9 @@ import { appendDiag } from '../agentDiag'
 
 let server: http.Server | null = null
 let activeDataRoot: string | null = null
+let refCount = 0
+let allowed: Set<string> = new Set()
+let boundPort = 0
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -42,18 +45,22 @@ export async function startEgressProxy(
   allowlist: string[],
   dataRoot: string,
 ): Promise<EgressProxyHandle> {
+  const norm = allowlist.map((h) => {
+    const e = h.toLowerCase()
+    // entries may be 'host' (⇒ host:443) or 'host:port'
+    return e.includes(':') ? e : `${e}:443`
+  })
+
   if (server) {
-    throw new Error('egressProxy already running')
+    // Already bound — merge allowlist into shared set, bump ref, release on close.
+    for (const h of norm) allowed.add(h)
+    refCount += 1
+    return { port: boundPort, close: () => releaseEgressProxy() }
   }
 
   activeDataRoot = dataRoot
-  const allowed = new Set(
-    allowlist.map((h) => {
-      const e = h.toLowerCase()
-      // entries may be 'host' (⇒ host:443) or 'host:port'
-      return e.includes(':') ? e : `${e}:443`
-    }),
-  )
+  allowed = new Set(norm)
+  refCount = 1
 
   server = http.createServer((_req, res) => {
     res.writeHead(405, { 'Content-Type': 'text/plain' })
@@ -115,37 +122,50 @@ export async function startEgressProxy(
         return
       }
       const port = addr.port
+      boundPort = port
       logDiag({ phase: 'egress.started', port })
       resolve({
         port,
-        close: () => stopEgressProxy(),
+        close: () => releaseEgressProxy(),
       })
     })
   })
 }
 
 /**
- * Stop the egress proxy. Safe to call multiple times.
+ * Release one reference; hard-stops the shared proxy only when the last ref drops.
+ */
+function releaseEgressProxy(): Promise<void> {
+  refCount = Math.max(0, refCount - 1)
+  if (refCount > 0) return Promise.resolve()
+  return stopEgressProxy()
+}
+
+/**
+ * Stop the egress proxy. Safe to call multiple times. Hard stop (back-compat).
  */
 export function stopEgressProxy(): Promise<void> {
   return new Promise<void>((resolve) => {
-    if (!server) {
+    const s = server
+    if (s) logDiag({ phase: 'egress.stopped' })
+    // 同步让位：新 start 立即重新绑定，不等旧 server 关闭完成。
+    // （串行队列场景：上一 run 刚 release，下一 run 就 start；
+    //   若等 close 回调再置 null，新 run 会复用正在关闭的 server。）
+    server = null
+    activeDataRoot = null
+    refCount = 0
+    allowed.clear()
+    boundPort = 0
+    if (!s) {
       resolve()
       return
     }
-    logDiag({ phase: 'egress.stopped' })
-    server.close(() => {
-      server = null
-      activeDataRoot = null
+    s.close(() => {
       resolve()
     })
-    // Force-close after timeout
+    // Force-close after timeout — 只关旧实例 s，不碰新绑定的 server
     setTimeout(() => {
-      if (server) {
-        try { server.closeAllConnections?.() } catch { /* ignore */ }
-        server = null
-        activeDataRoot = null
-      }
+      try { s.closeAllConnections?.() } catch { /* ignore */ }
       resolve()
     }, 2000)
   })
