@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 // ── Artifact format enum ──
 
-export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf', 'file'])
+export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf', 'file', 'office'])
 
 export type ArtifactFormatType = z.infer<typeof ArtifactFormat>
 
@@ -53,6 +53,15 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     name: z.string().max(255).optional(),
     mime: z.string().max(200).optional(),
     size: z.number().int().nonnegative().optional(),
+  }),
+  z.object({
+    format: z.literal('office'),
+    /** Session-cwd-relative path. */
+    path: z.string().max(2048),
+    name: z.string().max(255).optional(),
+    mime: z.string().max(200).optional(),
+    size: z.number().int().nonnegative().optional(),
+    sub: z.enum(['docx', 'xlsx', 'pptx']),
   }),
 ])
 

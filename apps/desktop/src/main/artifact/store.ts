@@ -1,11 +1,12 @@
 import { join, resolve, basename, normalize, isAbsolute, sep } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync, statSync } from 'fs'
 import {
   ArtifactDocument,
   ArtifactMeta,
   type ArtifactDocumentType,
   type ArtifactMetaType,
 } from './schema'
+import { resolveSessionCwd } from '../session/store'
 
 // ── Slides → document migration (存量数据自动迁移) ──
 
@@ -114,6 +115,31 @@ export function resolveArtifactPath(userPath: string): string {
   return norm
 }
 
+/**
+ * Jail-resolve a file artifact's content.path under its session cwd.
+ * Shared jail logic (mirrors ipc.ts); kept here for future office preview resolution.
+ */
+export function resolveFileArtifactAbs(doc: ArtifactDocumentType): string {
+  if (doc.content.format !== 'file') {
+    throw new Error('Not a file artifact')
+  }
+  const raw = doc.content.path
+  if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) {
+    throw new Error('Invalid file path')
+  }
+  const dataRoot = process.env['FATIAO_DATA_ROOT']
+  if (!dataRoot) throw new Error('data root not initialized')
+  const jailed = resolveArtifactPath(raw)
+  const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+  if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) {
+    throw new Error('Path escapes session directory')
+  }
+  if (!existsSync(jailed) || !statSync(jailed).isFile()) {
+    throw new Error('File not found')
+  }
+  return jailed
+}
+
 /** Unlink a file if it exists; swallow ENOENT. */
 function tryUnlinkSync(fp: string): void {
   try {
@@ -129,6 +155,22 @@ function tryUnlinkPdfFiles(id: string): void {
   tryUnlinkSync(pdf)
   tryUnlinkSync(`${pdf}.mdhash`)
   tryUnlinkSync(`${pdf}.htmlhash`)
+}
+
+/** Absolute filesystem paths for an office artifact's preview cache files. */
+export function officePreviewPaths(id: string): { html: string; srchash: string } {
+  const safe = assertSafeArtifactId(id)
+  return {
+    html: join(artifactsDir(), `${safe}.html`),
+    srchash: join(artifactsDir(), `${safe}.html.srchash`),
+  }
+}
+
+/** Unlink an office artifact's preview cache files together. */
+function tryUnlinkOfficeFiles(id: string): void {
+  const { html, srchash } = officePreviewPaths(id)
+  tryUnlinkSync(html)
+  tryUnlinkSync(srchash)
 }
 
 /** Absolute filesystem path for a PDF artifact file. */
@@ -295,6 +337,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
   try {
     if (existsSync(fp)) unlinkSync(fp)
     tryUnlinkPdfFiles(id)
+    tryUnlinkOfficeFiles(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
   } catch {
@@ -310,6 +353,7 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
       const fp = docPath(m.id)
       if (existsSync(fp)) unlinkSync(fp)
       tryUnlinkPdfFiles(m.id)
+      tryUnlinkOfficeFiles(m.id)
       removeIndexEntry(m.id)
       count++
     } catch {

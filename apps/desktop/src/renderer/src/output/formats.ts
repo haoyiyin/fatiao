@@ -23,6 +23,7 @@ export const FORMAT_META: Record<ArtifactFormat, FormatMeta> = {
   html: { icon: 'fileText', wireframe: 'page', nounZh: '网页', nounEn: 'HTML' },
   pdf: { icon: 'pdf', wireframe: 'page', nounZh: 'PDF 文档', nounEn: 'PDF' },
   file: { icon: 'fileText', wireframe: 'page', nounZh: '文件', nounEn: 'File' },
+  office: { icon: 'fileText', wireframe: 'page', nounZh: 'Office 文档', nounEn: 'Office' },
 }
 
 /** Resolve to FORMAT_META entry, falling back to `app` when missing or unknown. */

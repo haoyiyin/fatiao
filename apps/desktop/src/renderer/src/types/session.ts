@@ -26,7 +26,7 @@ export interface Message {
   followUps?: string[]
 }
 
-export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file'
+export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'
 
 export interface Artifact {
   id: string

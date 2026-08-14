@@ -15,6 +15,9 @@ export const FatiaoErrorCode = {
   ARTIFACT_NOT_FOUND: 'E_ARTIFACT_NOT_FOUND',
   ARTIFACT_EXPORT_FAILED: 'E_ARTIFACT_EXPORT_FAILED',
   ARTIFACT_INVALID_CONTENT: 'E_ARTIFACT_INVALID_CONTENT',
+  OFFICE_ENGINE: 'E_OFFICE_ENGINE',
+  OFFICE_BINARY_MISSING: 'E_OFFICE_BINARY_MISSING',
+  OFFICE_UNSUPPORTED: 'E_OFFICE_UNSUPPORTED',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -36,4 +39,7 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_ARTIFACT_NOT_FOUND: '产物不存在或已被删除。',
   E_ARTIFACT_EXPORT_FAILED: '导出失败。',
   E_ARTIFACT_INVALID_CONTENT: '产物内容无效。',
+  E_OFFICE_ENGINE: 'Office 引擎执行失败。',
+  E_OFFICE_BINARY_MISSING: 'Office 引擎未安装。',
+  E_OFFICE_UNSUPPORTED: '不支持的 Office 文件。',
 }
