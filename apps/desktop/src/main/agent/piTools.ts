@@ -6,12 +6,13 @@ import { getCurrentAgentSessionId, getCurrentAgentRunId } from "./runContext";
 import {
   isDeniedTool,
   isAgentBridgedTool,
-  requiresApproval,
+  evaluateTool,
   riskForTool,
   allBridgedRegistryNames,
   resolveSessionCaptureFile,
 } from "./bridgePolicy";
-import { requestApproval } from "./approvalQueue";
+import { requestApproval, getRunSandboxMode } from "./approvalQueue";
+import { FatiaoErrorMessageZh } from "@fatiao/shared";
 
 /**
  * OpenAI/compatible function.name must match ^[a-zA-Z0-9_-]+$.
@@ -45,8 +46,12 @@ function bridgeTool(def: { name: string; description: string }) {
         }
       }
 
-      // Phase 2: gate mutators & injectors behind user approval.
-      if (requiresApproval(def.name)) {
+      // Phase 2: mode-aware gate — denyList already filtered at registration.
+      const gate = evaluateTool(def.name, getRunSandboxMode(rid ?? "") ?? "workspace-write");
+      if (gate === "deny") {
+        throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
+      }
+      if (gate === "ask") {
         const decision = rid
           ? await requestApproval(rid, {
               toolName: def.name,

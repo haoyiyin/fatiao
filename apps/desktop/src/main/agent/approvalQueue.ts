@@ -8,7 +8,7 @@
 import { randomUUID } from 'crypto'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent, ToolRisk } from './types'
-import type { PermissionConfig } from '@fatiao/shared'
+import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
 
 // Shim: legacy string type kept so subagent/types.ts compiles during rollback.
 export type PermissionMode = 'default' | 'full'
@@ -137,6 +137,11 @@ export function requestApproval(
       getMainWindow?.()?.webContents.send('agent:log', event)
     }
   })
+}
+
+export function getRunSandboxMode(runId: string): SandboxMode | undefined {
+  if (useLegacyContext()) return undefined
+  return contexts.get(runId)?.permissionConfig.sandbox
 }
 
 export function resolveApproval(

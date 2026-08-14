@@ -10,6 +10,7 @@
 import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
 import type { ToolRisk } from './types'
+import type { SandboxMode } from '@fatiao/shared'
 
 export type { ToolRisk }
 
@@ -116,6 +117,17 @@ const stage3Set = new Set<string>(STAGE3_GATED_TOOLS)
 
 const allBridged = new Set<string>([...stage1Set, ...stage2Set, ...stage3Set])
 
+/**
+ * Stage-1 tools that mutate state (disk / desktop) — denied under read-only
+ * even though they are free under workspace-write+ (P2.2, user decision:
+ * read-only rejects desktop mutators outright).
+ */
+const READ_ONLY_EXTRA_DENY = new Set(['skill.installGithub', 'clipboard.set', 'vision.capture'])
+
+export function isReadOnlyExtraDenied(name: string): boolean {
+  return READ_ONLY_EXTRA_DENY.has(name)
+}
+
 /** Risk map: highest-significance risk per tool. */
 const riskMap: Record<string, ToolRisk> = {}
 
@@ -142,6 +154,22 @@ export function isAgentBridgedTool(name: string): boolean {
 
 export function requiresApproval(name: string): boolean {
   return stage2Set.has(name) || stage3Set.has(name)
+}
+
+/**
+ * Mode-aware gate decision. denyList is intentionally NOT consulted here —
+ * callers must check isDeniedTool first (process.kill never reaches this).
+ */
+export type ToolGateDecision = 'allow' | 'ask' | 'deny'
+
+export function evaluateTool(name: string, sandboxMode: SandboxMode): ToolGateDecision {
+  const gated = stage2Set.has(name) || stage3Set.has(name)
+  if (!gated) {
+    // Free tools stay free except write-ish Stage-1 tools under read-only.
+    return sandboxMode === 'read-only' && READ_ONLY_EXTRA_DENY.has(name) ? 'deny' : 'allow'
+  }
+  if (sandboxMode === 'read-only') return 'deny'
+  return 'ask'
 }
 
 export function riskForTool(name: string): ToolRisk {

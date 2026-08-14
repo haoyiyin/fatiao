@@ -8,9 +8,10 @@ import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAu
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
-import { requiresApproval, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval } from '../approvalQueue'
+import { evaluateTool, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval, getRunSandboxMode } from '../approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
+import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from '../askUserUi'
 import { ASK_USER_QUESTION_TOOL_NAME, executeAskUserQuestion } from '../askUserTool'
 import { parametersForRegistry } from '../toolTypebox'
@@ -568,8 +569,26 @@ export async function runPiGoalSandboxed(
 
         void (async () => {
           try {
-            // Phase 2: gate mutators & injectors behind user approval
-            if (requiresApproval(registryName)) {
+            // Phase 2: mode-aware gate — denyList already excluded from allowlist.
+            const gate = evaluateTool(registryName, getRunSandboxMode(runId) ?? 'workspace-write')
+            if (gate === 'deny') {
+              if (settled) return
+              const denyMsg = FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO
+              onEvent({
+                sessionId,
+                runId,
+                kind: 'tool_end',
+                ts: Date.now(),
+                call: { name: registryName },
+                ok: false,
+                message: denyMsg,
+              })
+              child.stdin.write(
+                encode({ type: 'tool_result', callId, ok: false, message: denyMsg }),
+              )
+              return
+            }
+            if (gate === 'ask') {
               const decision = await requestApproval(runId, {
                 toolName: registryName,
                 args,
