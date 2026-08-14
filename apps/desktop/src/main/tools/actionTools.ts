@@ -1,9 +1,11 @@
 import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
-import { register, invokeTool as invokeToolFn } from './registry'
+import { register, invokeTool as invokeToolFn, type InvokeContext } from './registry'
 import { isDeniedToolName } from './denyList'
 import { listActions, getAction, upsertAction, assertSafeActionId } from '../actions/actionsStore'
 import type { Action } from '../actions/actionsStore'
+import { requiresApproval, riskForTool } from '../agent/bridgePolicy'
+import { requestApproval } from '../agent/approvalQueue'
 
 // ── Shared schemas ──
 
@@ -88,11 +90,12 @@ export const ACTION_TOOLS: ToolDef[] = [
       actionId: z.string().min(1).max(128),
       params: z.record(z.string(), z.unknown()).optional().default({}),
     }),
-    fn: async (args): Promise<Observation> => {
+    fn: async (args, ctx?: InvokeContext): Promise<Observation> => {
       const { actionId, params } = args as {
         actionId: string
         params?: Record<string, unknown>
       }
+      const runId = ctx?.runId
 
       let actionDef: Action | undefined
       try {
@@ -130,12 +133,9 @@ export const ACTION_TOOLS: ToolDef[] = [
       for (let i = 0; i < actionDef.steps.length; i++) {
         const step = actionDef.steps[i]
 
-        // Deny-list gate: reject forbidden tools before execution
+        // Deny-list gate: hard reject forbidden tools (mirrors host.ts gate).
         if (isDeniedToolName(step.toolId)) {
-          return {
-            ok: false as const,
-            message: `该工具不允许在工作流中使用："${step.toolId}"`,
-          } as Observation
+          throw new Error(`Denied tool: ${step.toolId}`)
         }
 
         // C2-2: code steps are not wired yet
@@ -153,17 +153,42 @@ export const ACTION_TOOLS: ToolDef[] = [
           } as Observation
         }
 
-        try {
-          // Merge params into step args (params override step defaults)
-          // Simple shallow merge: params keys override same-named args keys
-          const mergedArgs: Record<string, unknown> = { ...step.args }
-          if (params) {
-            for (const [k, v] of Object.entries(params)) {
-              mergedArgs[k] = v
-            }
+        // Merge params into step args (params override step defaults)
+        // Simple shallow merge: params keys override same-named args keys
+        const mergedArgs: Record<string, unknown> = { ...step.args }
+        if (params) {
+          for (const [k, v] of Object.entries(params)) {
+            mergedArgs[k] = v
           }
+        }
 
-          const obs = await invokeToolFn(step.toolId, mergedArgs)
+        // P0.3: every nested step passes the same gate as the top-level call.
+        // Fail closed: no runId context → rejected.
+        if (requiresApproval(step.toolId)) {
+          const decision = runId
+            ? await requestApproval(runId, {
+                toolName: step.toolId,
+                args: mergedArgs,
+                risk: riskForTool(step.toolId),
+              })
+            : ('rejected' as const)
+          if (decision !== 'approved') {
+            results.push({
+              stepIndex: i,
+              toolId: step.toolId,
+              ok: false,
+              message: `tool approval rejected: ${step.toolId}`,
+            })
+            return {
+              ok: false as const,
+              message: `tool approval rejected: ${step.toolId}`,
+              value: results,
+            } as Observation
+          }
+        }
+
+        try {
+          const obs = await invokeToolFn(step.toolId, mergedArgs, ctx)
           results.push({
             stepIndex: i,
             toolId: step.toolId,

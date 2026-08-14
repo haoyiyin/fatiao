@@ -278,7 +278,7 @@ export async function runPiGoalSandboxed(
       settled = true
       signal.removeEventListener('abort', onAbort)
       cleanup()
-      endApprovalRunContext()
+      endApprovalRunContext(runId)
       endAskUserRunContext(sessionId)
       clearRun(sessionId, runId);
       resolve({ ok, message })
@@ -558,7 +558,7 @@ export async function runPiGoalSandboxed(
           try {
             // Phase 2: gate mutators & injectors behind user approval
             if (requiresApproval(registryName)) {
-              const decision = await requestApproval({
+              const decision = await requestApproval(runId, {
                 toolName: registryName,
                 args,
                 risk: riskForTool(registryName),
@@ -581,7 +581,7 @@ export async function runPiGoalSandboxed(
               }
             }
 
-            const result = await invokeTool(registryName, args)
+            const result = await invokeTool(registryName, args, { runId })
             // vision.capture writes under dataRoot; rewrite relative file to the
             // session cwd (same contract as the in-process bridge in piTools.ts).
             if (registryName === 'vision.capture' && args && typeof (args as { file?: unknown }).file === 'string') {

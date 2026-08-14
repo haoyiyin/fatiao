@@ -47,11 +47,13 @@ function bridgeTool(def: { name: string; description: string }) {
 
       // Phase 2: gate mutators & injectors behind user approval.
       if (requiresApproval(def.name)) {
-        const decision = await requestApproval({
-          toolName: def.name,
-          args: params,
-          risk: riskForTool(def.name),
-        });
+        const decision = rid
+          ? await requestApproval(rid, {
+              toolName: def.name,
+              args: params,
+              risk: riskForTool(def.name),
+            })
+          : 'rejected'
         if (decision !== 'approved') {
           throw new Error(`tool approval rejected: ${def.name}`);
         }
@@ -71,7 +73,7 @@ function bridgeTool(def: { name: string; description: string }) {
         }
       }
 
-      const observation = await invokeTool(def.name, params);
+      const observation = await invokeTool(def.name, params, rid ? { runId: rid } : undefined);
 
       // Record result for circuit breaker.
       if (sid && rid) {

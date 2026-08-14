@@ -522,7 +522,7 @@ export async function runPiGoal(
     void session.abort().catch(() => {})
     endSubagentRunContext(sessionId)
     endAskUserRunContext(sessionId)
-    endApprovalRunContext()
+    endApprovalRunContext(runId)
     endTodoRunContext(sessionId)
     try {
       await finishLearn()
@@ -681,7 +681,7 @@ export async function runPiGoal(
     await cancelAndDrainSubagents(sessionId, 'parent_end')
     endSubagentRunContext(sessionId)
     endAskUserRunContext(sessionId)
-    endApprovalRunContext()
+    endApprovalRunContext(runId)
     endTodoRunContext(sessionId)
     try {
       await finishLearn()          // no-op if already done

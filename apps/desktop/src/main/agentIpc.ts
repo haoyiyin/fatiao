@@ -13,7 +13,13 @@ import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
-import { resolveApproval, resolveAllForRun, setApprovalWindowGetter } from './agent/approvalQueue'
+import {
+  beginApprovalRunContext,
+  endApprovalRunContext,
+  resolveApproval,
+  resolveAllForRun,
+  setApprovalWindowGetter,
+} from './agent/approvalQueue'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
@@ -38,6 +44,46 @@ const RunSchema = z.object({
   permissionMode: z.enum(['default', 'full']).default('default'),
   editLastUser: z.boolean().optional(),
 })
+
+/**
+ * Pure sender check (exported for plain-node selfcheck).
+ * Accepts a WebContents (event.sender) or a WebFrameMain (event.senderFrame).
+ * - WebContents: trusted iff its id equals the main window's webContents id.
+ * - WebFrameMain: trusted iff its top frame is the main window's main frame
+ *   (same frameTreeNodeId, falling back to processId+routingId).
+ */
+export function isTrustedSender(sender: unknown, mainWebContents: unknown): boolean {
+  if (!sender || !mainWebContents) return false
+  const s = sender as { id?: unknown; top?: unknown }
+  const main = mainWebContents as { id?: unknown; mainFrame?: unknown }
+
+  const mainId = main.id
+  if (typeof s.id === 'number' && typeof mainId === 'number') {
+    return s.id === mainId
+  }
+
+  const top = s.top
+  const mainFrame = main.mainFrame
+  if (top && mainFrame) return frameIdsEqual(top, mainFrame)
+  return false
+}
+
+function frameIdsEqual(a: unknown, b: unknown): boolean {
+  const fa = a as { frameTreeNodeId?: unknown; processId?: unknown; routingId?: unknown }
+  const fb = b as { frameTreeNodeId?: unknown; processId?: unknown; routingId?: unknown }
+  if (typeof fa.frameTreeNodeId === 'number' && typeof fb.frameTreeNodeId === 'number') {
+    return fa.frameTreeNodeId === fb.frameTreeNodeId
+  }
+  if (
+    typeof fa.processId === 'number' &&
+    typeof fa.routingId === 'number' &&
+    typeof fb.processId === 'number' &&
+    typeof fb.routingId === 'number'
+  ) {
+    return fa.processId === fb.processId && fa.routingId === fb.routingId
+  }
+  return false
+}
 
 async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
   if (steps && steps.length > 0) return 'steps'
@@ -212,27 +258,32 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           })
         }
 
-        const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal })
-        const kind: AgentEventKind = handle.controller.signal.aborted
-          ? 'cancelled'
-          : result.ok
-            ? 'done'
-            : 'error'
-        emit({
-          sessionId,
-          runId: handle.runId,
-          kind,
-          ts: Date.now(),
-          ok: result.ok,
-          message: result.message,
-        })
-        runRegistry.finishRun(sessionId, kind, handle.runId)
-        if (handle.controller.signal.aborted) {
-          return { ok: false, message: result.message || 'cancelled' }
+        beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
+        try {
+          const result = await run(goalStr, { steps, runId: handle.runId, onLog, signal: handle.controller.signal })
+          const kind: AgentEventKind = handle.controller.signal.aborted
+            ? 'cancelled'
+            : result.ok
+              ? 'done'
+              : 'error'
+          emit({
+            sessionId,
+            runId: handle.runId,
+            kind,
+            ts: Date.now(),
+            ok: result.ok,
+            message: result.message,
+          })
+          runRegistry.finishRun(sessionId, kind, handle.runId)
+          if (handle.controller.signal.aborted) {
+            return { ok: false, message: result.message || 'cancelled' }
+          }
+          return result.ok
+            ? { ok: true, value: result }
+            : { ok: false, message: result.message || 'failed', value: result }
+        } finally {
+          endApprovalRunContext(handle.runId)
         }
-        return result.ok
-          ? { ok: true, value: result }
-          : { ok: false, message: result.message || 'failed', value: result }
       })
     } catch (err) {
       const kind: AgentEventKind = handle.controller.signal.aborted ? 'cancelled' : 'error'
@@ -340,7 +391,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     return submitGoal(sessionId, goal, undefined, modelOverride, permissionMode ?? 'default')
   })
 
-  ipcMain.handle('agent:run', async (_e, params: unknown) => {
+  ipcMain.handle('agent:run', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: 'E_IPC_SENDER' }
+    }
     const parsed = RunSchema.safeParse(params)
     if (!parsed.success) {
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
@@ -351,7 +405,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   // ── Approval ──
-  ipcMain.handle('agent:approve', async (_e, params: unknown) => {
+  ipcMain.handle('agent:approve', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: 'E_IPC_SENDER' }
+    }
     const SingleSchema = z.object({
       requestId: z.string().min(1),
       approved: z.boolean(),

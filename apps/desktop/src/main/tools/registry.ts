@@ -3,6 +3,13 @@ import { isInputTool, withInputMutex } from '../agent/inputMutex'
 
 const registry = new Map<string, ToolDef>()
 
+/** Per-invocation context threaded down to executors (e.g. action.run nested steps). */
+export interface InvokeContext {
+  runId?: string
+}
+
+type ToolFnWithCtx = (args: unknown, ctx?: InvokeContext) => unknown
+
 export function register(def: ToolDef): void {
   if (registry.has(def.name)) {
     throw new Error(`Tool already registered: ${def.name}`)
@@ -22,7 +29,7 @@ export function getTool(name: string): ToolDef | undefined {
   return registry.get(name)
 }
 
-async function invokeToolInner(name: string, args: unknown): Promise<Observation> {
+async function invokeToolInner(name: string, args: unknown, ctx?: InvokeContext): Promise<Observation> {
   const def = registry.get(name)
   if (!def) return { ok: false, message: `Unknown tool: ${name}` }
 
@@ -40,7 +47,10 @@ async function invokeToolInner(name: string, args: unknown): Promise<Observation
   }
 
   try {
-    const result = def.fn(parsed.data)
+    // ponytail: ToolDef.fn is typed (args) => unknown; ctx is threaded via this
+    // local cast so types.ts stays untouched. Widen fn signature there if more
+    // executors need the context.
+    const result = (def.fn as ToolFnWithCtx)(parsed.data, ctx)
     return (result instanceof Promise ? await result : result) as Observation
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
@@ -48,9 +58,9 @@ async function invokeToolInner(name: string, args: unknown): Promise<Observation
 }
 
 /** Zod SoR. mouse/key serialized via input mutex (multi-session safe). */
-export async function invokeTool(name: string, args: unknown): Promise<Observation> {
+export async function invokeTool(name: string, args: unknown, ctx?: InvokeContext): Promise<Observation> {
   if (isInputTool(name)) {
-    return withInputMutex(() => invokeToolInner(name, args))
+    return withInputMutex(() => invokeToolInner(name, args, ctx))
   }
-  return invokeToolInner(name, args)
+  return invokeToolInner(name, args, ctx)
 }

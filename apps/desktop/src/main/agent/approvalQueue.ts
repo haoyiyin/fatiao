@@ -25,8 +25,22 @@ type ApprovalItem = {
 const pending = new Map<string, ApprovalItem>()
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
-let currentContext: { sessionId: string; runId: string; permissionMode?: PermissionMode } | null = null
-let emitFn: ((e: AgentEvent) => void) | null = null
+
+type ApprovalRunContext = {
+  sessionId: string
+  runId: string
+  permissionMode?: PermissionMode
+  emitFn: ((e: AgentEvent) => void) | null
+}
+
+const contexts = new Map<string, ApprovalRunContext>()
+
+// Legacy singleton rollback (FATIAO_LEGACY_PERMISSIONS=1): restores the
+// pre-P0.1 module-global context. One branch only, no duplicated logic.
+let legacyContext: ApprovalRunContext | null = null
+
+const useLegacyContext = (): boolean =>
+  process.env.FATIAO_LEGACY_PERMISSIONS === '1'
 
 export function setApprovalWindowGetter(fn: () => BrowserWindow | null): void {
   getMainWindow = fn
@@ -38,29 +52,49 @@ export function beginApprovalRunContext(
   emit: (e: AgentEvent) => void,
   permissionMode: PermissionMode = 'default',
 ): void {
-  currentContext = { sessionId, runId, permissionMode }
-  emitFn = emit
+  const ctx: ApprovalRunContext = { sessionId, runId, permissionMode, emitFn: emit }
+  if (useLegacyContext()) {
+    legacyContext = ctx
+    return
+  }
+  contexts.set(runId, ctx)
 }
 
-export function endApprovalRunContext(): void {
+export function endApprovalRunContext(runId: string): void {
+  if (useLegacyContext()) {
+    // Reject any pending approvals for the legacy singleton run
+    if (legacyContext) {
+      for (const [id, item] of pending) {
+        if (item.runId === legacyContext.runId) {
+          item.resolve('rejected')
+          pending.delete(id)
+        }
+      }
+      legacyContext = null
+    }
+    return
+  }
+
   // Reject any pending approvals for this run
   for (const [id, item] of pending) {
-    if (currentContext && item.runId === currentContext.runId) {
+    if (item.runId === runId) {
       item.resolve('rejected')
       pending.delete(id)
     }
   }
-  currentContext = null
-  emitFn = null
+  contexts.delete(runId)
 }
 
-export function requestApproval(opts: {
-  toolName: string
-  args: unknown
-  risk: ToolRisk
-}): Promise<'approved' | 'rejected'> {
-  const ctx = currentContext
-  if (!ctx || !emitFn) {
+export function requestApproval(
+  runId: string,
+  opts: {
+    toolName: string
+    args: unknown
+    risk: ToolRisk
+  },
+): Promise<'approved' | 'rejected'> {
+  const ctx = useLegacyContext() ? legacyContext : contexts.get(runId)
+  if (!ctx || !ctx.emitFn) {
     // Fail closed: no context means no-one can approve
     return Promise.resolve('rejected' as const)
   }
@@ -94,8 +128,8 @@ export function requestApproval(opts: {
       title: '批准工具调用',
     }
 
-    if (emitFn) {
-      emitFn(event)
+    if (ctx.emitFn) {
+      ctx.emitFn(event)
     } else {
       getMainWindow?.()?.webContents.send('agent:log', event)
     }

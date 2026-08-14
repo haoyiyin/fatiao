@@ -2,10 +2,13 @@ import { invokeTool } from '../tools/registry'
 import type { ToolCall, AgentStepResult, AgentResult } from './types'
 import type { Planner } from './planner'
 import { MockPlanner } from './planner'
+import { isDeniedTool, requiresApproval, riskForTool } from './bridgePolicy'
+import { requestApproval } from './approvalQueue'
 
 export interface RunOpts {
   planner?: Planner
   steps?: ToolCall[]
+  runId?: string
   onLog?: (step: AgentStepResult) => void
   signal?: AbortSignal
 }
@@ -19,7 +22,43 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
       return { ok: false, goal, steps: results, message: 'cancelled' }
     }
 
-    const obs = await invokeTool(call.name, call.args ?? {})
+    // P0.2: denyList — never invoke, hard reject.
+    if (isDeniedTool(call.name)) {
+      throw new Error(`Denied tool: ${call.name}`)
+    }
+
+    // P0.2: Stage-2/3 gate — same approval queue as registry tools.
+    // Fail closed: no runId context → rejected.
+    if (requiresApproval(call.name)) {
+      const decision = opts?.runId
+        ? await requestApproval(opts.runId, {
+            toolName: call.name,
+            args: call.args ?? {},
+            risk: riskForTool(call.name),
+          })
+        : ('rejected' as const)
+      if (decision !== 'approved') {
+        const step: AgentStepResult = {
+          call,
+          ok: false,
+          message: `Tool '${call.name}' approval rejected`,
+        }
+        results.push(step)
+        opts?.onLog?.(step)
+        return {
+          ok: false,
+          goal,
+          steps: results,
+          message: `Tool '${call.name}' approval rejected`,
+        }
+      }
+    }
+
+    const obs = await invokeTool(
+      call.name,
+      call.args ?? {},
+      opts?.runId ? { runId: opts.runId } : undefined,
+    )
     const step: AgentStepResult = {
       call,
       ok: obs.ok,
