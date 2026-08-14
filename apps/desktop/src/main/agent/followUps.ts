@@ -243,7 +243,7 @@ export function scheduleHostFollowUps(opts: {
       const modelRuntime = await createRunModelRuntime(resolveLlmDataRoot())
       if (llm.apiKey) {
         await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
-      } else {
+      } else if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
         const legacyKey = resolveLegacyRunOverride(dataRoot, llm.provider)
         if (legacyKey) await modelRuntime.setRuntimeApiKey(llm.provider, legacyKey)
       }

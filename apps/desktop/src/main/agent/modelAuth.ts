@@ -145,6 +145,7 @@ export function invalidateModelAuthRuntime(): void { runtimePromise = null }
 
 /** Per-run isolated runtime: fresh credentials/models from disk; no shared mutation. */
 export async function createRunModelRuntime(root: string): Promise<ModelRuntime> {
+  mkdirSync(agentDir(root), { recursive: true })
   const rt = await ModelRuntime.create({
     authPath: authPath(root),
     modelsPath: modelsPath(root),
@@ -153,10 +154,18 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
   return rt
 }
 
-/** Legacy llm.json apiKey for a run, gated identically to resolveLlmConfig. */
+/** Legacy llm.json apiKey for a run, mirroring old migrateLegacyLlmJsonIfNeeded binding:
+ *  key bound to file-locked provider; unbound key → env-locked provider or base provider. custom_* never. */
 export function resolveLegacyRunOverride(root: string, provider: string): string | undefined {
-  const cfg = resolveLlmConfig({ dataRoot: root, override: { providerId: provider, modelId: '' } })
-  return cfg.provider === provider && cfg.apiKey ? cfg.apiKey : undefined
+  if (!provider || provider.startsWith('custom_')) return undefined
+  const legacy = readLegacyFileApiKey(root)
+  if (!legacy.key) return undefined
+  if (legacy.provider) return legacy.provider === provider ? legacy.key : undefined
+  const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
+  const envIdsLocked = !!(envProvider && process.env['FATIAO_LLM_MODEL']?.trim())
+  if (envIdsLocked && provider === envProvider) return legacy.key
+  const base = getMainSettings().llmProvider?.trim()
+  return base && provider === base ? legacy.key : undefined
 }
 
 /** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
@@ -356,8 +365,7 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
     }
   }
 
-  const legacy = readLegacyFileApiKey(root)
-  if (legacy.key && (!legacy.provider || legacy.provider === providerId)) return true
+  if (resolveLegacyRunOverride(root, providerId)) return true
 
   return false
 }
