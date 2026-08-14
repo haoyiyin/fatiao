@@ -26,6 +26,7 @@ export function beginSubagentRunContext(
 ): SubagentManager {
   // Cancel leftover manager from crashed prior run on same session
   const prev = contexts.get(sessionId)
+  const prevHadAgents = prev ? prev.manager.snapshot().length > 0 : false
   if (prev) {
     prev.manager.cancelAll('superseded')
   }
@@ -40,8 +41,11 @@ export function beginSubagentRunContext(
 
   const ctx: RunCtx = { sessionId, runId, emit, signal, deps, manager }
   contexts.set(sessionId, ctx)
-  // Fresh empty snapshot so UI clears previous run agents
-  emit({ sessionId, runId, kind: 'subagent', ts: Date.now(), agents: [] })
+  // Wipe previous run's snapshot only if it actually had agents, so a cancelled
+  // run's records survive until the new run spawns its own.
+  if (prevHadAgents) {
+    emit({ sessionId, runId, kind: 'subagent', ts: Date.now(), agents: [] })
+  }
   return manager
 }
 

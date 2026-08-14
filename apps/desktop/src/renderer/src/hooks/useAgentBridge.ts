@@ -351,7 +351,8 @@ export function useAgentBridge() {
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
-  const subagentBySessionRef = useRef(new Map<string, SubagentSnapshot>())
+  type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
+  const subagentBySessionRef = useRef(new Map<string, SubagentSnapshotWithRun>())
   const [subagentTick, setSubagentTick] = useState(0)
 
   const running = store.sessions.find((s) => s.id === store.activeSessionId)?.running ?? false
@@ -403,6 +404,8 @@ export function useAgentBridge() {
       const runKey = `${event.sessionId}:${event.runId}`
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'todo' && Array.isArray(event.tasks)) {
+        // Drop superseded-run snapshots (same guard as subagent events).
+        if (live && event.runId !== live) return
         todoBySessionRef.current.set(event.sessionId, {
           tasks: event.tasks,
           nextId: event.nextId ?? 0,
@@ -414,9 +417,21 @@ export function useAgentBridge() {
       if (event.kind === 'subagent' && Array.isArray(event.agents)) {
         // Drop superseded-run snapshots (same guard as terminal assistant events).
         if (live && event.runId !== live) return
+        const stored = subagentBySessionRef.current.get(event.sessionId)
+        // Keep a cancelled run's records until the new run actually spawns its
+        // own — a fresh-run empty wipe must not clobber a non-empty snapshot.
+        if (
+          event.agents.length === 0 &&
+          stored &&
+          stored.agents.length > 0 &&
+          stored.runId !== event.runId
+        ) {
+          return
+        }
         subagentBySessionRef.current.set(event.sessionId, {
           agents: event.agents,
           ts: event.ts,
+          runId: event.runId,
         })
         setSubagentTick((t) => t + 1)
         return
