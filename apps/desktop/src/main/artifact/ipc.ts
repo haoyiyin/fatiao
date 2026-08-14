@@ -21,6 +21,8 @@ import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
 import { extname, basename, sep } from 'path'
 import { resolveSessionCwd } from '../session/store'
+import { runOfficecli } from '../office/officecli'
+import { officeSourceAbs } from '../office/preview'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -38,6 +40,15 @@ function formatZodError(err: z.ZodError): string {
   return (err.issues as { path: PropertyKey[]; message: string }[])
     .map((e) => `${e.path.join('.')}: ${e.message}`)
     .join('; ')
+}
+
+/** Best-effort flush an office resident so pending edits hit the source bytes. */
+async function flushOfficeResident(abs: string): Promise<void> {
+  try {
+    await runOfficecli(['close', abs], { timeoutMs: 5000 })
+  } catch {
+    // close is best-effort: resident may not be up, or the file may already be closed.
+  }
 }
 
 // ── Notify / broadcast ──
@@ -457,6 +468,32 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         )
       }
 
+      if (doc.content.format === 'office') {
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) {
+          return failure('data root not initialized', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+        }
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        const abs = officeSourceAbs(doc, sessionCwd)
+        await flushOfficeResident(abs)
+
+        const sub = doc.content.sub
+        const win = getMainWindow?.()
+        if (!win) {
+          return failure('No main window available for save dialog', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+        }
+        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+          title: '导出产物',
+          defaultPath: `${doc.title || 'artifact'}.${sub}`,
+          filters: [{ name: sub.toUpperCase(), extensions: [sub] }],
+        })
+        if (canceled || !filePath) {
+          return success({ canceled: true })
+        }
+        writeFileSync(filePath, readFileSync(abs))
+        return success({ path: filePath, ext: sub })
+      }
+
       const format = resolveExportFormat(doc, binary, ext)
       const filterExt = format.ext.toUpperCase()
       const win = getMainWindow?.()
@@ -516,7 +553,16 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const id = assertSafeArtifactId(parsed.data.id)
       const doc = await loadArtifact(id)
       if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
-      const abs = resolveFileArtifactAbs(doc)
+      let abs: string
+      if (doc.content.format === 'office') {
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized')
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        abs = officeSourceAbs(doc, sessionCwd)
+        await flushOfficeResident(abs)
+      } else {
+        abs = resolveFileArtifactAbs(doc)
+      }
       const errStr = await shell.openPath(abs)
       if (errStr) return failure(errStr)
       return success({ opened: true })

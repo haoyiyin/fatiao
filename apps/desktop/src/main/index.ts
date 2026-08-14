@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools, registerFileSearchTools } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerOfficeTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -169,6 +169,7 @@ if (gotLock) {
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
     registerFileSearchTools()
+    registerOfficeTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
