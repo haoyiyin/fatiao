@@ -8,7 +8,7 @@
 import type { Model } from '@earendil-works/pi-ai/compat'
 import type { AssistantMessage, Context } from '@earendil-works/pi-ai'
 import type { AgentEvent } from './types'
-import { getModelAuthRuntime, ensureCustomProvidersRegistered } from './modelAuth'
+import { createRunModelRuntime, resolveLegacyRunOverride } from './modelAuth'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
 import { appendDiag } from './agentDiag'
@@ -240,15 +240,14 @@ export function scheduleHostFollowUps(opts: {
       const llm = resolveLlmConfig({
         override: { providerId: override.providerId, modelId: override.modelId },
       })
-      const modelRuntime = await getModelAuthRuntime()
-      try {
-        await ensureCustomProvidersRegistered(modelRuntime)
-      } catch {
-        /* custom optional */
-      }
+      const modelRuntime = await createRunModelRuntime(resolveLlmDataRoot())
       if (llm.apiKey) {
         await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
-      } else if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
+      } else {
+        const legacyKey = resolveLegacyRunOverride(dataRoot, llm.provider)
+        if (legacyKey) await modelRuntime.setRuntimeApiKey(llm.provider, legacyKey)
+      }
+      if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
         appendDiag(dataRoot, {
           phase: 'follow_ups',
           sessionId,

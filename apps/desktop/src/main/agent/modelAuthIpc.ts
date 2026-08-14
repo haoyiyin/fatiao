@@ -5,7 +5,6 @@ import type { AuthInteraction, AuthPrompt, AuthEvent } from '@earendil-works/pi-
 import {
   getModelAuthRuntime,
   buildModelAuthStatus,
-  migrateLegacyLlmJsonIfNeeded,
   assertOpenExternalUrl,
   listCustomModelMetas,
   saveCustomModelMetas,
@@ -305,24 +304,13 @@ function createAuthInteraction(
   }
 }
 
-// ── Status override ──
-
-async function buildStatusWithSettingsOverride(
-  _getMainWindow: () => BrowserWindow | null,
-): Promise<ModelAuthStatus> {
-  await migrateLegacyLlmJsonIfNeeded()
-  // Product default model UI removed: do not rehydrate settings llmProvider/llmModel
-  // into status.default*. Chat pick + env lock only.
-  return buildModelAuthStatus()
-}
-
 // ── Register ──
 
 export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null): void {
   // ── status ──
   ipcMain.handle('modelAuth:status', async (): Promise<Result<ModelAuthStatus>> => {
     try {
-      return success(await buildStatusWithSettingsOverride(getMainWindow))
+      return success(await buildModelAuthStatus())
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

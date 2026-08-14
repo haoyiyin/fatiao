@@ -2,13 +2,12 @@ import {
   createAgentSession,
   DefaultResourceLoader,
   SettingsManager,
-  ModelRuntime,
 } from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
-import { getModelAuthRuntime, migrateLegacyLlmJsonIfNeeded, ensureCustomProvidersRegistered } from './modelAuth'
+import { createRunModelRuntime, resolveLegacyRunOverride } from './modelAuth'
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
@@ -54,7 +53,7 @@ import {
 import { mkdirSync, readdirSync, statSync } from 'fs'
 import { join, resolve, sep, relative, extname } from 'path'
 import { homedir } from 'os'
-import { agentDir as resolveAgentDir, authPath, modelsPath } from './agentPaths'
+import { agentDir as resolveAgentDir } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
@@ -167,16 +166,13 @@ export async function runPiGoal(
   const dataRoot = resolveDataRoot(opts.dataRoot)
   const bridgedToolNames = listBridgedToolNames()
 
+  const modelRuntime = await createRunModelRuntime(dataRoot)
+
   // ── diag: compute pre-flight fields ───────────────────────────
-  let hasConfiguredAuthVal = false
+  const hasConfiguredAuthVal = modelRuntime.hasConfiguredAuth(llm.provider)
   let modelResolveMsg = ''
   try {
-    const tempRt = await getModelAuthRuntime()
-    hasConfiguredAuthVal = tempRt.hasConfiguredAuth(llm.provider)
-  } catch { /* modelAuth not ready */ }
-  try {
-    const diagRt = await getModelAuthRuntime()
-    resolveModel(diagRt, llm.provider, llm.model)
+    resolveModel(modelRuntime, llm.provider, llm.model)
     modelResolveMsg = 'ok'
   } catch (e) {
     modelResolveMsg = `fail: ${e instanceof Error ? e.message : String(e)}`
@@ -186,8 +182,6 @@ export async function runPiGoal(
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
-
-  await migrateLegacyLlmJsonIfNeeded().catch(() => {})
 
   // ── session cwd & agent dir (use session-indexed folder, fallback to shared workspace) ──
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
@@ -248,21 +242,13 @@ export async function runPiGoal(
     modelResolve: modelResolveMsg,
   })
 
-  // Prefer shared runtime when modelAuth root set; else create with resolveDataRoot paths
-  let modelRuntime: ModelRuntime
-  try {
-    modelRuntime = await getModelAuthRuntime()
-  } catch {
-    modelRuntime = await ModelRuntime.create({
-      authPath: authPath(dataRoot),
-      modelsPath: modelsPath(dataRoot),
-    })
-    await ensureCustomProvidersRegistered(modelRuntime)
-  }
-
   if (llm.apiKey) {
     await modelRuntime.setRuntimeApiKey(llm.provider, llm.apiKey)
-  } else if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
+  } else {
+    const legacyKey = resolveLegacyRunOverride(dataRoot, llm.provider)
+    if (legacyKey) await modelRuntime.setRuntimeApiKey(llm.provider, legacyKey)
+  }
+  if (!modelRuntime.hasConfiguredAuth(llm.provider)) {
     const raw = `No credentials for ${llm.provider}. Configure in Settings → Model or set ${llm.apiKeyEnv}.`
     const c = classifyAgentError(raw)
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
