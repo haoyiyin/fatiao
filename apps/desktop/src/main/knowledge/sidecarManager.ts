@@ -80,6 +80,7 @@ async function discoverPython(): Promise<Python | null> {
   const envPy = process.env.FATIAO_KB_PYTHON
   if (envPy && existsSync(envPy)) {
     discovered = { exe: envPy, launcherArgs: [] }
+    pythonError = null
     return discovered
   }
 
@@ -88,6 +89,7 @@ async function discoverPython(): Promise<Python | null> {
     const probe = await runFile('py', ['-3.12-64', '-c', 'import sys'])
     if (probe.code === 0) {
       discovered = { exe: 'py', launcherArgs: ['-3.12-64'] }
+      pythonError = null
       return discovered
     }
     pythonError = probe.stderr || 'py -3.12-64 probe failed'
@@ -99,12 +101,14 @@ async function discoverPython(): Promise<Python | null> {
   const x64 = join(local, 'Programs', 'Python', 'Python312', 'python.exe')
   if (existsSync(x64)) {
     discovered = { exe: x64, launcherArgs: [] }
+    pythonError = null
     return discovered
   }
 
   const arm64 = join(local, 'Programs', 'Python', 'Python312-arm64', 'python.exe')
   if (existsSync(arm64)) {
     discovered = { exe: arm64, launcherArgs: [] }
+    pythonError = null
     return discovered
   }
 
@@ -140,7 +144,10 @@ async function ensureVenv(): Promise<EnsureReadyResult> {
     stdio: ['ignore', logStream, logStream],
     windowsHide: true
   })
-  const pipCode = await new Promise<number>((resolve) => pip.once('exit', (c) => resolve(c ?? 0)))
+  const pipCode = await new Promise<number>((resolve) => {
+    pip.once('exit', (c) => resolve(c ?? 0))
+    pip.once('error', () => resolve(1))
+  })
   logStream.end()
   if (pipCode !== 0) {
     state = 'failed'
@@ -215,10 +222,12 @@ async function start(): Promise<EnsureReadyResult> {
     currentChild = child
 
     const exited = onceExit(child)
+    const errored = new Promise<null>((resolve) => child.once('error', () => resolve(null)))
     const healthy = waitHealthy(port, timeoutMs)
     const winner = await Promise.race([
       healthy.then((h) => ({ kind: 'healthy' as const, healthy: h })),
-      exited.then(() => ({ kind: 'exit' as const }))
+      exited.then(() => ({ kind: 'exit' as const })),
+      errored.then(() => ({ kind: 'error' as const }))
     ])
 
     if (winner.kind === 'healthy' && winner.healthy) {
@@ -235,6 +244,8 @@ async function start(): Promise<EnsureReadyResult> {
         // already dead
       }
       lastMessage = '知识库服务启动超时'
+    } else if (winner.kind === 'error') {
+      lastMessage = '知识库服务启动失败'
     } else {
       lastMessage = '知识库服务进程异常退出'
     }
@@ -285,7 +296,12 @@ export async function sidecarFetch(path: string, init?: RequestInit): Promise<Si
     const body = await res.json().catch(() => undefined)
     return { ok: res.ok, status: res.status, data: body }
   } catch {
-    if (state !== 'booting') state = 'idle'
+    // Fetch only runs while state === 'ready'; if the sidecar died mid-request,
+    // tear the stale child down (Windows: tree-kill) before clearing state so a
+    // later ensureReady() can respawn without leaving an orphan behind.
+    if (state === 'ready') {
+      stopSidecar()
+    }
     return { ok: false, fatiaoCode: 'E_KB_SIDECAR_UNREACHABLE', message: '知识库服务不可用' }
   }
 }

@@ -72,6 +72,24 @@ check(evaluateTool('vision.capture', 'read-only') === 'deny', 'read-only denies 
 check(evaluateTool('skill.installGithub', 'workspace-write') === 'allow', 'wsw allows skill.installGithub')
 check(evaluateTool('clipboard.set', 'workspace-write') === 'allow', 'wsw allows clipboard.set')
 
+// ── office.* tools bridged ──
+check(STAGE1_FREE_TOOLS.includes('office.get'), 'office.get is Stage-1 free')
+check(STAGE1_FREE_TOOLS.includes('office.view'), 'office.view is Stage-1 free')
+check(STAGE2_GATED_TOOLS.includes('office.create'), 'office.create is Stage-2 gated')
+check(STAGE2_GATED_TOOLS.includes('office.set'), 'office.set is Stage-2 gated')
+check(STAGE2_GATED_TOOLS.includes('office.add'), 'office.add is Stage-2 gated')
+check(STAGE2_GATED_TOOLS.includes('office.remove'), 'office.remove is Stage-2 gated')
+check(STAGE2_GATED_TOOLS.includes('office.batch'), 'office.batch is Stage-2 gated')
+check(evaluateTool('office.get', 'workspace-write') === 'allow', 'office.get wsw → allow')
+check(evaluateTool('office.view', 'read-only') === 'allow', 'office.view read-only → allow')
+check(evaluateTool('office.create', 'workspace-write') === 'ask', 'office.create wsw → ask')
+check(evaluateTool('office.set', 'read-only') === 'deny', 'office.set read-only → deny')
+
+// ── unlisted names fail closed ──
+check(evaluateTool('office.unknown', 'workspace-write') === 'deny', 'unlisted office.unknown wsw → deny')
+check(evaluateTool('totally.unknown.tool', 'danger-full-access') === 'deny', 'unlisted tool danger-full-access → deny')
+check(evaluateTool('process.kill', 'danger-full-access') === 'deny', 'process.kill fails closed at evaluateTool too')
+
 // ── getRunSandboxMode mirrors the approval run context ──
 const noop = () => {}
 beginApprovalRunContext('sRO', 'runRO', noop, { sandbox: 'read-only', approval: 'ask' })

@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import { isAbsolute, join, relative } from 'path'
+import { dirname, extname, join, relative, resolve, sep } from 'path'
 import { mkdirSync } from 'fs'
 import { tmpdir } from 'os'
+import { randomUUID } from 'crypto'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { assertSafeUrl, assertResolvedIp } from './urlGuard'
@@ -43,6 +44,18 @@ async function withDebugger<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // ── Session cwd (screenshot default) ──
+
+function jailPath(cwd: string, userPath: string): string {
+  if (userPath.split(/[\\/]/).some((seg) => /^\.{1,2}[ .]+$/.test(seg))) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  const abs = resolve(cwd, userPath)
+  const normCwd = resolve(cwd)
+  if (abs !== normCwd && !abs.startsWith(normCwd + sep)) {
+    throw new Error(`Path escapes session cwd: ${userPath}`)
+  }
+  return abs
+}
 
 function sessionCwd(): string {
   const sid = getCurrentAgentSessionId()
@@ -105,12 +118,12 @@ async function screenshot(args: unknown): Promise<Observation> {
   const { filePath } = args as { filePath?: string }
   const cwd = sessionCwd()
   const abs = filePath
-    ? isAbsolute(filePath)
-      ? filePath
-      : join(cwd, filePath)
-    : join(cwd, `browser-screenshot-${Date.now()}.png`)
-  await withDebugger(() => browserViewHost.cdpScreenshot(abs))
-  return { ok: true, value: { path: abs, relative: relative(cwd, abs) } }
+    ? jailPath(cwd, filePath)
+    : join(cwd, `browser-screenshot-${Date.now()}-${randomUUID()}.png`)
+  const png = extname(abs).toLowerCase() === '.png' ? abs : `${abs}.png`
+  mkdirSync(dirname(png), { recursive: true })
+  await withDebugger(() => browserViewHost.cdpScreenshot(png))
+  return { ok: true, value: { path: png, relative: relative(cwd, png) } }
 }
 
 async function click(args: unknown): Promise<Observation> {

@@ -4,8 +4,9 @@ import { register, invokeTool as invokeToolFn, type InvokeContext } from './regi
 import { isDeniedToolName } from './denyList'
 import { listActions, getAction, upsertAction, assertSafeActionId } from '../actions/actionsStore'
 import type { Action } from '../actions/actionsStore'
-import { requiresApproval, riskForTool } from '../agent/bridgePolicy'
-import { requestApproval } from '../agent/approvalQueue'
+import { isAgentBridgedTool, evaluateTool, riskForTool } from '../agent/bridgePolicy'
+import { requestApproval, getRunSandboxMode } from '../agent/approvalQueue'
+import { FatiaoErrorMessageZh } from '@fatiao/shared'
 
 // ── Shared schemas ──
 
@@ -162,9 +163,40 @@ export const ACTION_TOOLS: ToolDef[] = [
           }
         }
 
-        // P0.3: every nested step passes the same gate as the top-level call.
-        // Fail closed: no runId context → rejected.
-        if (requiresApproval(step.toolId)) {
+        // P0.3: nested steps follow the SAME gate as a top-level bridged tool
+        // (mirror hostRunner). Only agent-bridged tools may run inside a chain;
+        // the mode-aware policy decides allow/ask/deny. Absent run context falls
+        // back to read-only, hard-denying write-ish tools (fail closed).
+        if (!isAgentBridgedTool(step.toolId)) {
+          results.push({
+            stepIndex: i,
+            toolId: step.toolId,
+            ok: false,
+            message: `tool not allowed in action: ${step.toolId}`,
+          })
+          return {
+            ok: false as const,
+            message: `tool not allowed in action: ${step.toolId}`,
+            value: results,
+          } as Observation
+        }
+
+        const sandboxMode = runId ? getRunSandboxMode(runId) ?? 'read-only' : 'read-only'
+        const gate = evaluateTool(step.toolId, sandboxMode)
+        if (gate === 'deny') {
+          results.push({
+            stepIndex: i,
+            toolId: step.toolId,
+            ok: false,
+            message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
+          })
+          return {
+            ok: false as const,
+            message: FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
+            value: results,
+          } as Observation
+        }
+        if (gate === 'ask') {
           const decision = runId
             ? await requestApproval(runId, {
                 toolName: step.toolId,

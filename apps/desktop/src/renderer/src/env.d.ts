@@ -176,7 +176,13 @@ automationPing: () => Promise<unknown>
     officeRead: (params: { id: string; path: string; depth?: number }) => Promise<unknown>
     officeBatch: (params: {
       id: string
-      commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
+      commands: {
+        op: 'set' | 'add' | 'remove'
+        path?: string
+        parent?: string
+        type?: string
+        props?: Record<string, string>
+      }[]
     }) => Promise<unknown>
     officeWrite: (params: {
       id: string

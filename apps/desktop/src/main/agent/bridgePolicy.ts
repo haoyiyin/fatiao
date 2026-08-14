@@ -69,6 +69,8 @@ export const STAGE1_FREE_TOOLS = [
   'browser.getState',
   'file.search',
   'file.grep',
+  'office.get',
+  'office.view',
   'knowledge.search',
   'skill.installGithub',
   'skill.list',
@@ -94,6 +96,11 @@ export const STAGE2_GATED_TOOLS = [
   'browser.reload',
   'browser.click',
   'browser.type',
+  'office.create',
+  'office.set',
+  'office.add',
+  'office.remove',
+  'office.batch',
 ] as const
 
 /** Stage-3: input injectors — need user approval. */
@@ -183,6 +190,9 @@ export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
 export function evaluateTool(name: string, sandboxMode: SandboxMode): ToolGateDecision {
   const gated = stage2Set.has(name) || stage3Set.has(name)
+  const known = stage1Set.has(name) || gated
+  // Fail closed: unlisted tool names never bridge (approval-bypass guard).
+  if (!known) return 'deny'
   if (!gated) {
     // Free tools stay free except write-ish Stage-1 tools under read-only.
     return sandboxMode === 'read-only' && READ_ONLY_EXTRA_DENY.has(name) ? 'deny' : 'allow'

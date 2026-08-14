@@ -31,6 +31,7 @@ let currentUrl = ''
 let title = ''
 let loading = false
 let wired = false
+let approvedUrls = new Set<string>()
 let broadcastFn: ((state: BrowserState) => void) | null = null
 
 function getState(): BrowserState {
@@ -58,6 +59,23 @@ function wireEvents(): void {
   if (wired || !view) return
   wired = true
   const wc = view.webContents
+
+  // Security: the embedded view runs arbitrary remote pages. Deny every
+  // permission prompt, block window.open, and restrict main-frame navigation
+  // to http(s) plus the URL the user/agent explicitly approved (about:blank
+  // for the initial load and tab close). Downloads are denied outright.
+  wc.session.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false)
+  })
+  wc.setWindowOpenHandler(() => ({ action: 'deny' as const }))
+  wc.on('will-navigate', (e, url) => {
+    if (url === 'about:blank' || approvedUrls.has(url) || /^https?:\/\//i.test(url)) return
+    e.preventDefault()
+  })
+  wc.session.on('will-download', (e) => {
+    e.preventDefault()
+  })
+
   wc.on('did-navigate', (_e, url) => {
     currentUrl = url
     broadcast()
@@ -78,10 +96,11 @@ function wireEvents(): void {
     loading = false
     broadcast()
   })
-  wc.on('did-fail-load', (_e, _code, _desc, url, isMainFrame) => {
+  wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
     if (!isMainFrame) return
     loading = false
-    if (url) currentUrl = url
+    // ERR_ABORTED (-3) fires on every prevented navigation — don't show the denied URL
+    if (url && code !== -3) currentUrl = url
     broadcast()
   })
 }
@@ -91,7 +110,12 @@ function attachToWindow(w: BrowserWindow | null): BrowserState {
   if (!w) return getState()
   if (!view) {
     view = new WebContentsView({
-      webPreferences: { backgroundThrottling: false },
+      webPreferences: {
+        backgroundThrottling: false,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
     })
     wireEvents()
   }
@@ -104,7 +128,8 @@ function setBounds(rect: BrowserBounds): BrowserState {
   if (!v || !w || w.isDestroyed()) return getState()
 
   if (rect.width <= 0 || rect.height <= 0) {
-    // Page keeps running; only detach the view from the window.
+    // Tab closed/hidden: blank the page so it stops executing, then detach.
+    blank()
     if (attached) {
       try {
         w.contentView.removeChildView(v)
@@ -144,6 +169,11 @@ function navigate(rawUrl: string): NavigateResult {
   if (!v) return { ok: false, message: 'Browser not attached' }
   const s = sanitizeNavigateUrl(rawUrl)
   if (!s.ok) return { ok: false, message: s.message }
+  approvedUrls.add(s.url)
+  if (approvedUrls.size > 16) {
+    const first = approvedUrls.values().next().value
+    if (first !== undefined) approvedUrls.delete(first)
+  }
   currentUrl = s.url
   try {
     void v.webContents.loadURL(s.url).catch((err) => {
@@ -171,6 +201,13 @@ function reload(): void {
 
 function stop(): void {
   view?.webContents.stop()
+}
+
+function blank(): void {
+  const wc = view?.webContents
+  if (!wc || wc.isDestroyed()) return
+  approvedUrls = new Set(['about:blank'])
+  void wc.loadURL('about:blank').catch(() => undefined)
 }
 
 async function openLocalFile(): Promise<OpenLocalFileResult> {

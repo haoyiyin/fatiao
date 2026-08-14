@@ -33,7 +33,10 @@ const ALLOW_EXT = [
   'bmp', 'tiff', 'webp', 'mp3', 'wav', 'm4a', 'flac', 'ogg'
 ]
 
-const MAX_FILE_BYTES = 200 * 1024 * 1024
+// Cap raw file size before readFile so one huge upload can't buffer 200MB in
+// main memory and fan out into ~200k embedding chunks (self-DoS). 5MB keeps the
+// worst case ~5k chunks per file.
+const MAX_FILE_BYTES = 5 * 1024 * 1024
 
 function mimeFor(ext: string): string {
   switch (ext) {
@@ -86,7 +89,7 @@ export interface KnowledgeIpcDeps {
   sidecar: SidecarManager
 }
 
-const CreateSchema = z.object({ name: z.string() })
+const CreateSchema = z.object({ name: z.string().trim().min(1).max(40) })
 const RemoveSchema = z.object({ kbId: z.string() })
 const AddFilesSchema = z.object({ kbId: z.string() })
 
@@ -174,7 +177,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           continue
         }
         if (size > MAX_FILE_BYTES) {
-          push({ kbId, name, phase: 'error', error: '文件超过 200MB 上限', code: FatiaoErrorCode.KB_UNSUPPORTED_FORMAT })
+          push({ kbId, name, phase: 'error', error: '文件超过 5MB 上限', code: FatiaoErrorCode.KB_UNSUPPORTED_FORMAT })
           continue
         }
 
@@ -187,7 +190,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
         if (!ensure.ok) {
           kbStore.updateFile(kbId, fileId, { status: 'error', error: ensure.message })
           push({ kbId, fileId, name, phase: 'error', error: ensure.message, code: ensure.fatiaoCode })
-          break
+          continue
         }
 
         const buffer = await readFile(path)

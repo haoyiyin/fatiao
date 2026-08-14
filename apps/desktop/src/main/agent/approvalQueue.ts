@@ -321,7 +321,7 @@ export function resolveApproval(
   if (item.escalation && approved) {
     const live = liveGrants(item.runId)
     if (live.length >= MAX_ESCALATION_GRANTS_PER_RUN) {
-      const text = `the user rejected escalating this command to "${item.escalation.requestedMode}"`
+      const text = `escalation limit reached for this run; the command was not escalated to "${item.escalation.requestedMode}"`
       item.resolve('rejected')
       return { ok: false, message: text }
     }
@@ -350,7 +350,9 @@ export function resolveAllForRun(
 ): number {
   let count = 0
   for (const [id, item] of pending) {
-    if (item.sessionId === sessionId && item.runId === runId) {
+    // Escalation items need a one-shot grant + worker forwarder (resolveApproval).
+    // Bulk-approve must not fake-grant them; skip so they stay pending.
+    if (item.sessionId === sessionId && item.runId === runId && !item.escalation) {
       if (item.timer) clearTimeout(item.timer)
       item.resolve(approved ? 'approved' : 'rejected')
       pending.delete(id)

@@ -82,7 +82,7 @@ async function run_() {
     steps: [{ name: 'mouse.moveTo', args: {} }],
   })
   check(gated.ok === false, 'gated step without context fails closed')
-  check(/approval/.test(gated.message ?? ''), 'gated rejection message is clear')
+  check(gated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO, 'gated step without context denies E_SANDBOX_DENIED_RO')
 
   // ── read-only gated step → hard deny (no park, E_SANDBOX_DENIED_RO copy) ──
   const emittedRO = []
@@ -121,7 +121,7 @@ async function run_() {
 
   // ── begin context + gated step → parks; resolveApproval → proceeds ──
   const emitted = []
-  beginApprovalRunContext('g', 'ctx-run', (e) => emitted.push(e), 'default')
+  beginApprovalRunContext('g', 'ctx-run', (e) => emitted.push(e), { sandbox: 'workspace-write', approval: 'ask' })
   let parkedResolved = false
   const parked = run('g', {
     runId: 'ctx-run',
@@ -144,7 +144,7 @@ async function run_() {
   endApprovalRunContext('ctx-run')
 
   // ── end context rejects pending approval ──
-  beginApprovalRunContext('g', 'ctx-run-end', () => {}, 'default')
+  beginApprovalRunContext('g', 'ctx-run-end', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
   const rejected = run('g', {
     runId: 'ctx-run-end',
     steps: [{ name: 'mouse.moveTo', args: {} }],
@@ -156,7 +156,7 @@ async function run_() {
 
   // ── action.run step inside steps-mode: ctx threaded into nested chain ──
   const emitted2 = []
-  beginApprovalRunContext('g', 'ctx-run-nested', (e) => emitted2.push(e), 'default')
+  beginApprovalRunContext('g', 'ctx-run-nested', (e) => emitted2.push(e), { sandbox: 'workspace-write', approval: 'ask' })
   const nested = run('g', {
     runId: 'ctx-run-nested',
     steps: [{ name: 'action.run', args: { actionId: 'nested-gated', params: {} } }],

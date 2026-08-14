@@ -1,5 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
+import { readFileSync, writeFileSync } from 'fs'
+import { join } from 'path'
 import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
 import { run } from './agent/host'
@@ -10,10 +12,12 @@ import { hasConfiguredPiAuth, providerHasPiAuth, resolveAutoModelOverride } from
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
+import { resolveSessionCwd } from './session/store'
 import { withAgentSessionId } from './agent/runContext'
 import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
+import { SUBAGENT_STATE_FILE } from './agent/subagent/subagentPaths'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 import {
   beginApprovalRunContext,
@@ -27,6 +31,36 @@ import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { getNames } from './knowledge/kbStore'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
+
+const TODO_STATE_FILE = 'todo-state.json'
+
+function resolveSessionStateDir(sessionId: string): string | null {
+  try {
+    return resolveSessionCwd(sessionId, resolveLlmDataRoot())
+  } catch {
+    return null
+  }
+}
+
+function writeSessionState(sessionId: string, file: string, data: unknown): void {
+  const dir = resolveSessionStateDir(sessionId)
+  if (!dir) return
+  try {
+    writeFileSync(join(dir, file), JSON.stringify(data))
+  } catch {
+    // best-effort persistence — never crash a run over a snapshot write
+  }
+}
+
+function readSessionState<T>(sessionId: string, file: string): T | null {
+  const dir = resolveSessionStateDir(sessionId)
+  if (!dir) return null
+  try {
+    return JSON.parse(readFileSync(join(dir, file), 'utf8')) as T
+  } catch {
+    return null
+  }
+}
 
 export const RunSchema = z.object({
   sessionId: z.string().min(1),
@@ -153,7 +187,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   setAskUserWindowGetter(getMainWindow)
   setApprovalWindowGetter(getMainWindow)
 
-  ipcMain.handle('agent:answer', async (_e, params: unknown) => {
+  ipcMain.handle('agent:answer', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
     const Schema = z.object({
       requestId: z.string().min(1),
       // string | boolean | null (cancel)
@@ -228,6 +265,32 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Only buffer + push live events for this runId (stale async no-ops)
     const emit = (event: AgentEvent) => {
       if (!runRegistry.pushEvent(sessionId, event)) return
+      if (event.kind === 'todo' && Array.isArray(event.tasks)) {
+        writeSessionState(sessionId, TODO_STATE_FILE, {
+          tasks: event.tasks,
+          nextId: event.nextId ?? 0,
+          ts: event.ts,
+          runId: handle.runId,
+        })
+      } else if (
+        event.kind === 'subagent' &&
+        Array.isArray(event.agents) &&
+        event.agents.length === 0
+      ) {
+        writeSessionState(sessionId, SUBAGENT_STATE_FILE, {
+          agents: event.agents,
+          ts: event.ts,
+          runId: event.runId,
+        })
+      } else if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
+        // Terminal: wipe stale todo state so a restart never replays an old run's tasks
+        writeSessionState(sessionId, TODO_STATE_FILE, {
+          tasks: [],
+          nextId: 0,
+          ts: event.ts,
+          runId: handle.runId,
+        })
+      }
       win?.webContents.send('agent:log', event)
     }
 
@@ -558,7 +621,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   /** Cancel current run AND clear the per-session FIFO queue. */
-  ipcMain.handle('agent:cancel', async (_e, params: unknown) => {
+  ipcMain.handle('agent:cancel', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
     const CancelSchema = z.object({ sessionId: z.string().min(1) })
     const parsed = CancelSchema.safeParse(params)
     if (!parsed.success) {
@@ -580,7 +646,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   })
 
   /** Replay ring buffer + status for reattach after reload / session switch. */
-  ipcMain.handle('agent:subscribe', async (_e, params: unknown) => {
+  ipcMain.handle('agent:subscribe', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
     const Schema = z.object({ sessionId: z.string().min(1) })
     const parsed = Schema.safeParse(params)
     if (!parsed.success) {
@@ -588,6 +657,34 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     const { sessionId } = parsed.data
     const run = runRegistry.getRun(sessionId)
+    const rehydrated: AgentEvent[] = []
+    const subState = readSessionState<{ agents?: unknown; ts?: number; runId?: string }>(
+      sessionId,
+      SUBAGENT_STATE_FILE,
+    )
+    if (subState && Array.isArray(subState.agents)) {
+      rehydrated.push({
+        sessionId,
+        runId: subState.runId ?? run?.runId ?? '',
+        kind: 'subagent',
+        ts: subState.ts ?? 0,
+        agents: subState.agents as AgentEvent['agents'],
+      })
+    }
+    const todoState = readSessionState<{ tasks?: unknown; nextId?: number; ts?: number; runId?: string }>(
+      sessionId,
+      TODO_STATE_FILE,
+    )
+    if (todoState && Array.isArray(todoState.tasks)) {
+      rehydrated.push({
+        sessionId,
+        runId: todoState.runId ?? run?.runId ?? '',
+        kind: 'todo',
+        ts: todoState.ts ?? 0,
+        tasks: todoState.tasks as AgentEvent['tasks'],
+        nextId: todoState.nextId ?? 0,
+      })
+    }
     return {
       ok: true,
       value: {
@@ -595,7 +692,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         status: runRegistry.getStatus(sessionId),
         runId: run?.runId,
         mode: run?.mode,
-        events: runRegistry.getEvents(sessionId),
+        events: [...rehydrated, ...runRegistry.getEvents(sessionId)],
         // busy = active run OR pending queue OR mid-drain (renderer keeps Stop/running chrome)
         queueLength: runRegistry.queueLength(sessionId),
         busy:

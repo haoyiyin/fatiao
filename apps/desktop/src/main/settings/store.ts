@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'fs'
 import { z } from 'zod'
 import { PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -80,6 +80,12 @@ function loadFromDisk(): MainSettings {
     const migrated = legacy ? { ...(json ?? {}), version: 2 } : json
     return MainSettingsSchema.parse(migrated) as MainSettings
   } catch {
+    // Preserve the corrupt/unsupported file so a later setMainSettings save
+    // never silently overwrites user data with the default fallback.
+    try {
+      const fp = filePath()
+      if (existsSync(fp)) copyFileSync(fp, `${fp}.bak`)
+    } catch { /* best-effort backup */ }
     return DEFAULT_SETTINGS
   }
 }

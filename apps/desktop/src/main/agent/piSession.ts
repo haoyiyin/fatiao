@@ -356,6 +356,9 @@ export async function runPiGoal(
     dataRoot,
     model,
     modelRuntime,
+    // ponytail: SubagentRunDeps.permissionMode is a dead shim ('default'|'full')
+    // with no read-only value, so a read-only parent sandbox cannot be expressed
+    // here. Wire the parent's sandbox mode through when the shim is consumed.
     permissionMode: 'default',
     shellPath: shellRuntime.shellPath ?? undefined,
   })

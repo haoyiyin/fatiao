@@ -8,12 +8,14 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from uuid import uuid4
 
 import parsers
 from chunker import split_text
 from embed import get_model
+from ensure_models import ensure_embedding_models
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -43,6 +45,25 @@ class DeleteKbRequest(BaseModel):
 
 app = FastAPI()
 
+# Embedding model provisioning runs off the request path so /health stays
+# responsive while the ONNX graph downloads. Encodes still return a clear 503
+# (E_KB_EMBED_NOT_READY) until the download completes; on failure the sidecar
+# keeps serving non-embedding endpoints and /health reports models_ready:false.
+MODELS_READY = False
+PROVISION_ERROR = None
+
+
+def _provision_models() -> None:
+    global MODELS_READY, PROVISION_ERROR
+    try:
+        ensure_embedding_models(DATA_ROOT)
+        MODELS_READY = True
+    except Exception as exc:  # noqa: BLE001 - degrade, do not crash the sidecar
+        PROVISION_ERROR = str(exc)
+
+
+threading.Thread(target=_provision_models, name="kb-embed-provision", daemon=True).start()
+
 
 @app.middleware("http")
 async def token_middleware(request: Request, call_next):
@@ -55,7 +76,7 @@ async def token_middleware(request: Request, call_next):
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "models_ready": MODELS_READY, "models_error": PROVISION_ERROR}
 
 
 @app.post("/ingest")
@@ -75,6 +96,11 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
             shutil.copyfileobj(file.file, out)
         text = parsers._read_file(tmp_path)
         chunks = split_text(text)
+        if not chunks:
+            return JSONResponse(
+                {"ok": False, "code": "E_KB_PARSE_FAILED", "error": "文件内容为空"},
+                status_code=422,
+            )
     except parsers.UnsupportedFormat as exc:
         return JSONResponse(
             {"ok": False, "code": "E_KB_UNSUPPORTED_FORMAT", "error": str(exc)},
@@ -91,7 +117,7 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
             pass
 
     try:
-        vecs = get_model().encode(chunks, task="search result")
+        vecs = get_model().encode(chunks, task="search_document")
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"ok": False, "code": "E_KB_EMBED_NOT_READY", "error": str(exc)},
@@ -132,17 +158,24 @@ def search(body: SearchRequest):
     limit = min(20, max(1, body.limit))
 
     try:
-        vec = get_model().encode([body.query], task="search query")
+        vec = get_model().encode([body.query], task="search_query")
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"ok": False, "code": "E_KB_EMBED_NOT_READY", "error": str(exc)},
             status_code=503,
         )
 
+    from chromadb.errors import NotFoundError
+
     found = []
     for kb_id in body.kb_ids:
         try:
-            collection = _collection(kb_id)
+            collection = _get_collection(kb_id)
+        except NotFoundError:
+            return JSONResponse(
+                {"ok": False, "code": "E_KB_NOT_FOUND", "error": "知识库不存在"},
+                status_code=404,
+            )
         except Exception:  # noqa: BLE001
             continue
         res = collection.query(
@@ -207,6 +240,12 @@ def _collection(kb_id: str):
     return _client().get_or_create_collection(
         f"kb_{kb_id}", metadata={"hnsw:space": "cosine"}
     )
+
+def _get_collection(kb_id: str):
+    """Get an existing collection; never creates one (search must not ghost-create)."""
+    if not KB_ID_RE.fullmatch(kb_id):
+        raise ValueError(f"invalid kb_id: {kb_id!r}")
+    return _client().get_collection(f"kb_{kb_id}")
 
 
 if __name__ == "__main__":

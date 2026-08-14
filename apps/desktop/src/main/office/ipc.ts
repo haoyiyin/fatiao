@@ -12,6 +12,18 @@ import { resolveSessionCwd } from '../session/store'
 import { OfficecliBinaryMissingError, runOfficecli, withFileLock } from './officecli'
 import { ensureOfficeHtmlGenerated, officeSourceAbs, OfficePreviewError } from './preview'
 
+const PROPS_TOTAL_MAX = 4096
+const BATCH_MAX_COMMANDS = 200
+const BATCH_JSON_MAX = 24_000
+
+const PropsSchema = z
+  .record(z.string(), z.string())
+  .refine(
+    (props) =>
+      Object.entries(props).reduce((n, [k, v]) => n + k.length + v.length, 0) <= PROPS_TOTAL_MAX,
+    { message: `props 总大小超过 ${PROPS_TOTAL_MAX} 字符` },
+  )
+
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string; fatiaoCode?: string }
 type Result<T> = Ok<T> | Err
@@ -193,13 +205,21 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
 
   const OfficeCommandSchema = z.object({
     op: z.enum(['set', 'add', 'remove']),
-    path: z.string().min(1),
-    props: z.record(z.string(), z.string().max(10000)).optional(),
+    path: z.string().min(1).optional(),
+    parent: z.string().min(1).optional(),
+    type: z.string().min(1).optional(),
+    props: PropsSchema.optional(),
   })
 
   const BatchParams = z.object({
     id: z.string().min(1),
-    commands: z.array(OfficeCommandSchema).min(1).max(10000),
+    commands: z
+      .array(OfficeCommandSchema)
+      .min(1)
+      .max(BATCH_MAX_COMMANDS)
+      .refine((cmds) => JSON.stringify(cmds).length <= BATCH_JSON_MAX, {
+        message: `batch 命令总大小超过 ${BATCH_JSON_MAX} 字符`,
+      }),
   })
 
   ipcMain.handle(
@@ -219,7 +239,8 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
         }
 
         for (const cmd of parsed.data.commands) {
-          if (!cmd.path.startsWith('/')) {
+          const target = cmd.path ?? cmd.parent
+          if (!target || !target.startsWith('/')) {
             return failure('无效的节点路径。', FatiaoErrorCode.OFFICE_ENGINE)
           }
         }
@@ -233,6 +254,8 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
           parsed.data.commands.map((cmd) => ({
             command: cmd.op,
             path: cmd.path,
+            parent: cmd.parent,
+            type: cmd.type,
             ...(cmd.props ? { props: cmd.props } : {}),
           })),
         )
@@ -276,7 +299,7 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
     op: z.enum(['add', 'remove']),
     path: z.string().min(1),
     type: z.string().min(1).optional(),
-    props: z.record(z.string(), z.string()).optional(),
+    props: PropsSchema.optional(),
   })
 
   ipcMain.handle(

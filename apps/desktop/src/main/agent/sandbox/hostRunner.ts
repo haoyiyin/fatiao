@@ -687,7 +687,7 @@ export async function runPiGoalSandboxed(
         void (async () => {
           try {
             // Phase 2: mode-aware gate — denyList already excluded from allowlist.
-            const gate = evaluateTool(registryName, getRunSandboxMode(runId) ?? 'workspace-write')
+            const gate = evaluateTool(registryName, getRunSandboxMode(runId) ?? 'read-only')
             if (gate === 'deny') {
               if (settled) return
               const denyMsg = FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO

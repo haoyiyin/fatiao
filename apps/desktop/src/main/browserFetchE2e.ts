@@ -25,7 +25,7 @@ app.whenReady().then(async () => {
     check('browserFetch.render', b.html.length > 0 && b.html.toLowerCase().includes('example domain'), `len=${b.html.length}`)
 
     // 2. web.fetch main path (example.com never blocks → plain fetch)
-    const r = await WEB_FETCH_TOOL.fn({ url: 'https://example.com/', timeoutMs: 15_000 })
+    const r = (await WEB_FETCH_TOOL.fn({ url: 'https://example.com/', timeoutMs: 15_000 })) as { ok?: boolean; value?: { title?: string } }
     check('webFetch.mainPath', r.ok === true && (r.value as { title?: string })?.title === 'Example Domain', `ok=${r.ok}`)
 
     // 3. looksBlocked unit

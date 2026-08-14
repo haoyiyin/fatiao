@@ -120,6 +120,16 @@ async function run(dataRoot) {
     'readSnapshot tolerates missing memoryHashes → {}',
   )
 
+  // 4c. corrupt snapshot state → readSnapshot null (never rolls back garbage)
+  writeFileSync(
+    join(harnessDir, 'snapshots', 'refine_bad.json'),
+    JSON.stringify({ state: { schema: 2, entries: 'nope', refinements: [] }, memoryFiles: {} }),
+  )
+  assert(
+    (await readSnapshot(dataRoot, 'refine_bad')) === null,
+    'readSnapshot rejects invalid state → null',
+  )
+
   // 5. _syncFromDisk mtime sync
   await saveHarnessState(dataRoot, state)
   const c0 = await _syncFromDisk(dataRoot, null)

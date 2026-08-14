@@ -286,13 +286,18 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
     setDraft('')
   }
 
-  const confirmEdit = (): void => {
+  const confirmEdit = async (): Promise<void> => {
     const trimmed = draft.trim()
     if (!trimmed) {
       msg.error(t(locale, 'chat.editEmpty'))
       return
     }
-    onEditSave?.(message.id, trimmed)
+    try {
+      await onEditSave?.(message.id, trimmed)
+    } catch {
+      msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'))
+      return
+    }
     setEditing(false)
     setDraft('')
   }

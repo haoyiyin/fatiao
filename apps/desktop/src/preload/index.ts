@@ -263,7 +263,13 @@ const api = {
     ipcRenderer.invoke('office:read', params),
   officeBatch: (params: {
     id: string
-    commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
+    commands: {
+      op: 'set' | 'add' | 'remove'
+      path?: string
+      parent?: string
+      type?: string
+      props?: Record<string, string>
+    }[]
   }): Promise<unknown> =>
     ipcRenderer.invoke('office:batch', params),
   officeWrite: (params: {

@@ -1061,14 +1061,15 @@ export function useAgentBridge() {
     const trimmed = newContent.trim()
     if (!trimmed) return
 
-    // Running guard: never truncate while this session has an in-flight run — the
-    // caller stays in edit mode. Mirrors onSend's isBusy gate (runOne has no guard).
+    // Running guard: never truncate while this session has an in-flight run — throw
+    // so the caller keeps the edit open and shows feedback. Mirrors onSend's isBusy
+    // gate (runOne has no guard).
     const sess = storeRef.current.sessions.find((s) => s.id === sessionId)
     const isBusy =
       sess?.running ||
       kickoffRef.current.has(sessionId) ||
       drainLockRef.current.has(sessionId)
-    if (isBusy) return
+    if (isBusy) throw new Error('E_SESSION_RUNNING')
 
     // Drop pending queue entries — they reference context truncation will remove.
     clearSessionQueue(sessionId)

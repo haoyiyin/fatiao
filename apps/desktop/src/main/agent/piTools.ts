@@ -47,7 +47,7 @@ function bridgeTool(def: { name: string; description: string }) {
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunSandboxMode(rid ?? "") ?? "workspace-write");
+      const gate = evaluateTool(def.name, getRunSandboxMode(rid ?? "") ?? "read-only");
       if (gate === "deny") {
         throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
       }

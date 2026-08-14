@@ -67,6 +67,7 @@ setActionsDataRoot(dataRoot)
 upsertAction({ id: 'gated', title: 'g', steps: [{ toolId: 'mouse.moveTo', args: { x: 1 } }] })
 upsertAction({ id: 'free', title: 'f', steps: [{ toolId: 'clipboard.get', args: {} }] })
 upsertAction({ id: 'deny', title: 'd', steps: [{ toolId: 'process.kill', args: {} }] })
+upsertAction({ id: 'unbridged', title: 'u', steps: [{ toolId: 'not.bridged', args: {} }] })
 
 const actionRun = getTool('action.run').fn
 
@@ -83,7 +84,12 @@ async function run_() {
   // ── gated step without approval context → fails closed ──
   const noCtx = await actionRun({ actionId: 'gated', params: {} }, { runId: 'no-ctx' })
   check(noCtx.ok === false, 'gated step without context fails closed')
-  check(/tool approval rejected: mouse\.moveTo/.test(noCtx.message ?? ''), 'gated rejection message is clear')
+  check(/只读沙箱/.test(noCtx.message ?? ''), 'gated rejection message is E_SANDBOX_DENIED_RO copy')
+
+  // ── non-bridged step → whole chain rejected (approval-bypass guard) ──
+  const unbridged = await actionRun({ actionId: 'unbridged', params: {} }, { runId: 'x' })
+  check(unbridged.ok === false, 'non-bridged step rejected')
+  check(/tool not allowed in action: not\.bridged/.test(unbridged.message ?? ''), 'non-bridged rejection message clear')
 
   // ── free Stage-1 step → runs ──
   const free = await actionRun({ actionId: 'free', params: {} }, {})
@@ -92,7 +98,7 @@ async function run_() {
 
   // ── begin context + gated step → parks; resolveApproval → proceeds ──
   const emitted = []
-  beginApprovalRunContext('g', 'ctx-run', (e) => emitted.push(e), 'default')
+  beginApprovalRunContext('g', 'ctx-run', (e) => emitted.push(e), { sandbox: 'workspace-write', approval: 'ask' })
   let parkedResolved = false
   const parked = actionRun({ actionId: 'gated', params: {} }, { runId: 'ctx-run' }).then((r) => {
     parkedResolved = true
@@ -113,7 +119,7 @@ async function run_() {
 
   // ── denial → aborts chain ──
   let emittedDeny = null
-  beginApprovalRunContext('g', 'ctx-run-deny', (e) => { emittedDeny = e }, 'default')
+  beginApprovalRunContext('g', 'ctx-run-deny', (e) => { emittedDeny = e }, { sandbox: 'workspace-write', approval: 'ask' })
   const denyP = actionRun({ actionId: 'gated', params: {} }, { runId: 'ctx-run-deny' })
   await new Promise((r) => setTimeout(r, 20))
   check(emittedDeny?.kind === 'approval', 'approval emitted for denial test')
@@ -124,7 +130,7 @@ async function run_() {
   endApprovalRunContext('ctx-run-deny')
 
   // ── end context rejects pending approval ──
-  beginApprovalRunContext('g', 'ctx-run-end', () => {}, 'default')
+  beginApprovalRunContext('g', 'ctx-run-end', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
   const pendingEnd = actionRun({ actionId: 'gated', params: {} }, { runId: 'ctx-run-end' })
   endApprovalRunContext('ctx-run-end')
   const endedResult = await pendingEnd

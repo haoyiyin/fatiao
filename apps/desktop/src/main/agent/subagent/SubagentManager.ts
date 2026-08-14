@@ -1,5 +1,8 @@
 import { randomUUID } from 'crypto'
+import { mkdirSync, writeFileSync } from 'fs'
+import { join } from 'path'
 import type { AgentEvent } from '../types'
+import { SUBAGENT_STATE_FILE } from './subagentPaths'
 import { runChildSession } from './childSession'
 import {
   MAX_CONCURRENT,
@@ -10,6 +13,8 @@ import {
   type SubagentStatus,
   type SubagentRunDeps,
 } from './types'
+
+export { SUBAGENT_STATE_FILE }
 
 type ManagerOpts = {
   parentSessionId: string
@@ -81,6 +86,25 @@ export class SubagentManager {
       ts: now,
       agents: this.snapshot(),
     })
+    this.persistState(now)
+  }
+
+  private persistState(ts: number): void {
+    const { sessionCwd } = this.opts.deps
+    if (!sessionCwd) return
+    try {
+      mkdirSync(sessionCwd, { recursive: true })
+      writeFileSync(
+        join(sessionCwd, SUBAGENT_STATE_FILE),
+        JSON.stringify({
+          agents: this.snapshot(),
+          ts,
+          runId: this.opts.parentRunId,
+        }),
+      )
+    } catch {
+      // best-effort persistence — never crash a run over a snapshot write
+    }
   }
 
   spawnWithPrompt(params: {

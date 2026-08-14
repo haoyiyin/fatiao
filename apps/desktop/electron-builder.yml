@@ -13,6 +13,8 @@ extraResources:
     to: skills
   - from: resources/officecli
     to: officecli
+  - from: kb-service
+    to: kb-service
 asarUnpack:
   - "**/*.node"
   - "**/koffi/**"

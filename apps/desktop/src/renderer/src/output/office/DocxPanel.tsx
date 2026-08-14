@@ -28,11 +28,6 @@ interface OfficeBatchResult {
   message?: string
 }
 
-interface OfficeWriteResult {
-  ok?: boolean
-  message?: string
-}
-
 /** 本地段落：既有段落带 path，新增段落 isNew 且无 path。 */
 interface Para {
   key: string
@@ -141,24 +136,22 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
       )
       const adds = paras.filter((p) => p.isNew)
 
-      // phase 2: merge add/remove into officeBatch for atomic rollback.
-      // v1 runs three sequential segments (remove → set → add); any failure
-      // calls load(true) to rebuild paragraph list + baseline before returning.
+      // removes + sets + adds in one officeBatch (atomic rollback). Any failure
+      // calls load(true) to rebuild paragraph list + baseline.
 
-      for (const path of removed) {
-        const res = (await window.api.officeWrite({ id, op: 'remove', path })) as OfficeWriteResult
-        if (!res?.ok) {
-          await load(true)
-          message.error(res?.message || (locale === 'zh' ? '删除段落失败。' : 'Failed to remove paragraph.'))
-          return
-        }
-      }
+      const batchCommands = [
+        ...removed.map((path) => ({ op: 'remove' as const, path })),
+        ...modified.map((p) => ({ op: 'set' as const, path: p.path, props: { text: p.text } })),
+        ...adds.map((p) => ({
+          op: 'add' as const,
+          parent: '/body',
+          type: 'paragraph',
+          props: { text: p.text },
+        })),
+      ]
 
-      if (modified.length > 0) {
-        const res = (await window.api.officeBatch({
-          id,
-          commands: modified.map((p) => ({ op: 'set' as const, path: p.path, props: { text: p.text } })),
-        })) as OfficeBatchResult
+      if (batchCommands.length > 0) {
+        const res = (await window.api.officeBatch({ id, commands: batchCommands })) as OfficeBatchResult
         if (!res?.ok) {
           await load(true)
           if (res?.value?.summary?.atomicRolledBack) {
@@ -168,21 +161,6 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
           } else {
             message.error(res?.message || (locale === 'zh' ? '保存失败。' : 'Save failed.'))
           }
-          return
-        }
-      }
-
-      for (const p of adds) {
-        const res = (await window.api.officeWrite({
-          id,
-          op: 'add',
-          path: '/body',
-          type: 'paragraph',
-          props: { text: p.text },
-        })) as OfficeWriteResult
-        if (!res?.ok) {
-          await load(true)
-          message.error(res?.message || (locale === 'zh' ? '添加段落失败。' : 'Failed to add paragraph.'))
           return
         }
       }

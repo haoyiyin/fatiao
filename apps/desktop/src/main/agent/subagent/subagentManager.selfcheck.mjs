@@ -2,6 +2,9 @@
  * Pure selfcheck (no TS loader): helpers + concurrent queue semantics.
  * Run: node apps/desktop/src/main/agent/subagent/subagentManager.selfcheck.mjs
  */
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 function assert(cond, label) {
   if (!cond) {
@@ -130,5 +133,43 @@ for (let i = 0; i < MAX_CONCURRENT; i++) {
 }
 assert(s1.snapshot().filter((a) => a.status === 'running').length === 10, 'session1 10')
 assert(s2.snapshot().filter((a) => a.status === 'running').length === 10, 'session2 10 independent')
+
+// ── persistence shape: subagent + todo state files write → read → parse ──
+const SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
+const TODO_STATE_FILE = 'todo-state.json'
+
+function writeStateFile(dir, file, data) {
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, file), JSON.stringify(data))
+}
+function readStateFile(dir, file) {
+  return JSON.parse(readFileSync(join(dir, file), 'utf8'))
+}
+
+const stateDir = join(tmpdir(), `ft-subagent-persist-${process.pid}`)
+const sub = {
+  agents: [
+    { id: 'sub_x', name: 'n', description: 'd', status: 'cancelled', text: '', error: 'parent_abort', startedAt: 1, endedAt: 2 },
+  ],
+  ts: 123,
+  runId: 'r1',
+}
+writeStateFile(stateDir, SUBAGENT_STATE_FILE, sub)
+const subBack = readStateFile(stateDir, SUBAGENT_STATE_FILE)
+assert(subBack.agents.length === 1, 'subagent state roundtrip length')
+assert(subBack.agents[0].status === 'cancelled', 'subagent state roundtrip status')
+assert(subBack.runId === 'r1', 'subagent state roundtrip runId')
+
+const todo = {
+  tasks: [{ id: 1, subject: 's', status: 'in_progress', activeForm: 'writing' }],
+  nextId: 2,
+  ts: 456,
+  runId: 'r1',
+}
+writeStateFile(stateDir, TODO_STATE_FILE, todo)
+const todoBack = readStateFile(stateDir, TODO_STATE_FILE)
+assert(todoBack.tasks.length === 1, 'todo state roundtrip length')
+assert(todoBack.tasks[0].activeForm === 'writing', 'todo state roundtrip activeForm')
+assert(todoBack.nextId === 2, 'todo state roundtrip nextId')
 
 console.log('\nAll subagent pure checks PASS')

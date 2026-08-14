@@ -631,7 +631,7 @@ const zh: Record<MessageKey, string> = {
   'kb.uploadDone': '已索引',
   'kb.uploadFailed': '失败',
   'kb.uploadHint':
-    '支持 txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/图片/音频，单文件 ≤200MB',
+    '支持 txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/图片/音频，单文件 ≤5MB',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -1026,7 +1026,7 @@ const en: Record<MessageKey, string> = {
   'kb.uploadDone': 'indexed',
   'kb.uploadFailed': 'failed',
   'kb.uploadHint':
-    'Supports txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/images/audio, ≤200MB each',
+    'Supports txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/images/audio, ≤5MB each',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',

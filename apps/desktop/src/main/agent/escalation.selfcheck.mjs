@@ -120,8 +120,8 @@ async function run() {
   const r4 = resolveApproval(itemsC[3].id, true)
   check(r4.ok === false, '4th approval → ok:false (cap)')
   check(
-    r4.message === 'the user rejected escalating this command to "danger-full-access"',
-    'cap rejection text matches deepseek wording',
+    r4.message === 'escalation limit reached for this run; the command was not escalated to "danger-full-access"',
+    'cap rejection text states the escalation limit',
   )
   check(listEscalationGrants('runC').length === 3, 'cap holds at 3 grants')
   check((await decisions[3]) === 'rejected', '4th promise rejected')

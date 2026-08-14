@@ -1,6 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { browserViewHost, type BrowserState } from './browserViewHost'
+import { isTrustedSender } from '../agentIpc'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -22,6 +23,10 @@ function formatZodError(err: z.ZodError): string {
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
 
+function trusted(e: Electron.IpcMainInvokeEvent): boolean {
+  return isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)
+}
+
 export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
   getMainWindow = getWin
 
@@ -32,7 +37,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:attach', async (): Promise<Result<BrowserState>> => {
+  ipcMain.handle('browser:attach', async (e): Promise<Result<BrowserState>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       return success(browserViewHost.attachToWindow(getMainWindow?.() ?? null))
     } catch (err) {
@@ -47,7 +53,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     height: z.number(),
   })
 
-  ipcMain.handle('browser:setBounds', async (_e, params: unknown): Promise<Result<BrowserState>> => {
+  ipcMain.handle('browser:setBounds', async (e, params: unknown): Promise<Result<BrowserState>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       const parsed = BoundsParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -59,7 +66,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
 
   const NavigateParams = z.object({ url: z.string() })
 
-  ipcMain.handle('browser:navigate', async (_e, params: unknown): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:navigate', async (e, params: unknown): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       const parsed = NavigateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
@@ -71,7 +79,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:back', async (): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:back', async (e): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       browserViewHost.goBack()
       return success(undefined)
@@ -80,7 +89,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:forward', async (): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:forward', async (e): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       browserViewHost.goForward()
       return success(undefined)
@@ -89,7 +99,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:reload', async (): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:reload', async (e): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       browserViewHost.reload()
       return success(undefined)
@@ -98,7 +109,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:stop', async (): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:stop', async (e): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       browserViewHost.stop()
       return success(undefined)
@@ -109,7 +121,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
 
   ipcMain.handle(
     'browser:openLocalFile',
-    async (): Promise<Result<{ canceled: true } | { url: string; fileName: string }>> => {
+    async (e): Promise<Result<{ canceled: true } | { url: string; fileName: string }>> => {
+      if (!trusted(e)) return failure('Untrusted sender')
       try {
         return await browserViewHost.openLocalFile()
       } catch (err) {
@@ -118,7 +131,8 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   )
 
-  ipcMain.handle('browser:getState', async (): Promise<Result<BrowserState>> => {
+  ipcMain.handle('browser:getState', async (e): Promise<Result<BrowserState>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
     try {
       return success(browserViewHost.getState())
     } catch (err) {

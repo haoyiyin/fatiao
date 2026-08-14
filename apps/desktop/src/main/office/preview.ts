@@ -1,4 +1,12 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync } from 'fs'
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  statSync,
+  realpathSync,
+} from 'fs'
 import { dirname, sep } from 'path'
 import { assertSafeArtifactId, officePreviewPaths, resolveArtifactPath } from '../artifact/store'
 import type { ArtifactDocumentType } from '../artifact/schema'
@@ -37,10 +45,20 @@ export function officeSourceAbs(doc: ArtifactDocumentType, sessionCwd: string): 
   if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) {
     throw new OfficePreviewError('Path escapes session directory')
   }
-  if (!existsSync(jailed) || !statSync(jailed).isFile()) {
+  let real = jailed
+  try {
+    real = realpathSync(jailed)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    // ENOENT: file missing → keep pre-realpath; existence check below throws.
+  }
+  if (real !== sessionCwd && !real.startsWith(sessionCwd + sep)) {
+    throw new OfficePreviewError('Path escapes session directory')
+  }
+  if (!existsSync(real) || !statSync(real).isFile()) {
     throw new OfficePreviewError('源文件不存在。')
   }
-  return jailed
+  return real
 }
 
 function isHtmlLike(out: string): boolean {

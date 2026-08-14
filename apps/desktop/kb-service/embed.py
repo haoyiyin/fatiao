@@ -118,16 +118,21 @@ class EmbeddingModel:
         self._load()
         return self._dim
 
-    def encode(self, texts, task="search result"):
+    def encode(self, texts, task="search_document"):
         """Encode a list of texts -> np.ndarray (N, dim), L2-normalized.
 
-        EmbeddingGemma expects inputs formatted as ``task: <TASK> | <INPUT>``.
+        EmbeddingGemma trained prompt formats (HF embeddinggemma blog):
+        query -> ``task: search result | query: <text>``
+        document -> ``title: none | text: <text>``
         """
         self._load()
         if not texts:
             return np.zeros((0, self._dim), dtype=np.float32)
 
-        texts = [f"task: {task} | {t}" for t in texts]
+        if task == "search_query":
+            texts = [f"task: search result | query: {t}" for t in texts]
+        else:  # search_document (default)
+            texts = [f"title: none | text: {t}" for t in texts]
         encodings = self._tokenizer.encode_batch(list(texts))
         ids = np.array([e.ids for e in encodings], dtype=np.int64)
         mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)

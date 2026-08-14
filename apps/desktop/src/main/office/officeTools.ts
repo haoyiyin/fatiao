@@ -3,7 +3,7 @@ import type { Observation, ToolDef } from '../tools/types'
 import { register } from '../tools/registry'
 import { runOfficecli, withFileLock, trackOfficeFile } from './officecli'
 import { resolveSessionCwd } from '../session/store'
-import { existsSync, statSync } from 'fs'
+import { existsSync, realpathSync, statSync } from 'fs'
 import { resolve, relative, isAbsolute, sep, extname } from 'path'
 
 // Agent-facing office.* tools. English dotted ids, Zod-only args, registry.register,
@@ -32,11 +32,21 @@ function jailOfficePath(sessionId: string, filePath: string): { abs: string; ses
   if (abs !== sessionCwd && !abs.startsWith(sessionCwd + sep)) {
     throw new Error('filePath escapes session directory')
   }
-  const relToRoot = relative(dataRoot, abs)
+  let real = abs
+  try {
+    real = realpathSync(abs)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    // ENOENT: target may not exist yet (create) → keep pre-realpath abs.
+  }
+  if (real !== sessionCwd && !real.startsWith(sessionCwd + sep)) {
+    throw new Error('filePath escapes session directory')
+  }
+  const relToRoot = relative(dataRoot, real)
   if (!relToRoot || relToRoot.startsWith('..') || isAbsolute(relToRoot)) {
     throw new Error('filePath escapes data root')
   }
-  return { abs, sessionCwd }
+  return { abs: real, sessionCwd }
 }
 
 function officeExt(filePath: string): string {
@@ -96,7 +106,7 @@ function parseJsonEnvelope(stdout: string): { data: unknown } {
     throw new Error(`OfficeCLI 未返回有效 JSON：${excerpt(stdout)}`)
   }
   const env = json as { success?: boolean; data?: unknown; message?: string }
-  if (env.success === false) {
+  if (!env.success) {
     throw new Error(env.message || 'OfficeCLI 命令执行失败。')
   }
   return { data: env.data ?? env.message }
@@ -119,11 +129,23 @@ const getSchema = z.object({
   depth: z.number().int().min(0).max(20).optional(),
 })
 
+const PROPS_TOTAL_MAX = 4096
+const BATCH_MAX_COMMANDS = 200
+const BATCH_JSON_MAX = 24_000
+
+const propsSchema = z
+  .record(z.string(), z.string())
+  .refine(
+    (props) =>
+      Object.entries(props).reduce((n, [k, v]) => n + k.length + v.length, 0) <= PROPS_TOTAL_MAX,
+    { message: `props 总大小超过 ${PROPS_TOTAL_MAX} 字符` },
+  )
+
 const setSchema = z.object({
   sessionId: z.string().min(1),
   filePath: z.string().min(1),
   path: z.string().min(1),
-  props: z.record(z.string(), z.string()),
+  props: propsSchema,
 })
 
 const addSchema = z.object({
@@ -131,7 +153,7 @@ const addSchema = z.object({
   filePath: z.string().min(1),
   parent: z.string().min(1),
   type: z.string().min(1),
-  props: z.record(z.string(), z.string()).optional(),
+  props: propsSchema.optional(),
 })
 
 const removeSchema = z.object({
@@ -152,14 +174,20 @@ const batchCommandSchema = z
     path: z.string().optional(),
     parent: z.string().optional(),
     type: z.string().optional(),
-    props: z.record(z.string(), z.string()).optional(),
+    props: propsSchema.optional(),
   })
   .passthrough()
 
 const batchSchema = z.object({
   sessionId: z.string().min(1),
   filePath: z.string().min(1),
-  commands: z.array(batchCommandSchema).min(1),
+  commands: z
+    .array(batchCommandSchema)
+    .min(1)
+    .max(BATCH_MAX_COMMANDS)
+    .refine((cmds) => JSON.stringify(cmds).length <= BATCH_JSON_MAX, {
+      message: `batch 命令总大小超过 ${BATCH_JSON_MAX} 字符`,
+    }),
 })
 
 export const OFFICE_TOOLS: ToolDef[] = [
@@ -171,7 +199,10 @@ export const OFFICE_TOOLS: ToolDef[] = [
     fn: async (args): Promise<Observation> => {
       const a = args as z.infer<typeof createSchema>
       const { abs, sessionCwd, ext } = resolveCreate(a.sessionId, a.filePath, a.format)
-      await runOfficecli(['create', abs, '--type', ext, '--json'], { cwd: sessionCwd })
+      const { stdout } = await runOfficecli(['create', abs, '--type', ext, '--json'], {
+        cwd: sessionCwd,
+      })
+      parseJsonEnvelope(stdout)
       trackOfficeFile(abs)
       return { ok: true, value: { path: abs } }
     },

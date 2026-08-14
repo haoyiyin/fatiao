@@ -34,7 +34,7 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
     // reclassified Stage-1 mutators); else gated tools park for approval.
     const gate = evaluateTool(
       call.name,
-      opts?.runId ? getRunSandboxMode(opts.runId) ?? 'workspace-write' : 'workspace-write',
+      opts?.runId ? getRunSandboxMode(opts.runId) ?? 'read-only' : 'read-only',
     )
     if (gate === 'deny') {
       const step: AgentStepResult = {

@@ -174,6 +174,7 @@ export function SheetGrid({ id }: SheetGridProps): JSX.Element {
         message.success(locale === 'zh' ? '已保存' : 'Saved')
         await load(true)
       } else {
+        await load(true)
         const summary = res?.value?.summary
         if (summary?.atomicRolledBack) {
           message.error(
@@ -184,6 +185,7 @@ export function SheetGrid({ id }: SheetGridProps): JSX.Element {
         }
       }
     } catch (e) {
+      await load(true)
       message.error(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)

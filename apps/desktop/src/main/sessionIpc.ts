@@ -15,6 +15,10 @@ import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
 import { SessionManager, buildSessionContext } from '@earendil-works/pi-coding-agent'
 
+// Windows reserved device names — cannot be written to disk even with an extension.
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -196,6 +200,13 @@ export function registerSessionIpc(): void {
 
         const dot = name.lastIndexOf('.')
         const stem = dot > 0 ? name.slice(0, dot) : name
+        if (process.platform === 'win32' && WINDOWS_RESERVED_NAME.test(stem)) {
+          return failure(`文件上传失败：「${name}」是 Windows 保留名称`)
+        }
+        const size = statSync(p).size
+        if (size > MAX_UPLOAD_BYTES) {
+          return failure(`文件上传失败：「${name}」超过 50MB 大小限制`)
+        }
         const ext = dot > 0 ? name.slice(dot) : ''
         let finalName = name
         let n = 1
@@ -209,7 +220,7 @@ export function registerSessionIpc(): void {
         out.push({
           name: finalName,
           relPath: `uploads/${finalName}`,
-          size: statSync(dest).size,
+          size,
         })
       }
       return success(out)

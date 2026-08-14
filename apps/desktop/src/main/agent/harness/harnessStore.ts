@@ -259,9 +259,13 @@ export async function readSnapshot(
   try {
     const raw = await readFile(join(dir(dataRoot), 'snapshots', `${refineId}.json`), 'utf8')
     const parsed: unknown = JSON.parse(raw)
-    if (isRecord(parsed) && isRecord(parsed.state) && isRecord(parsed.memoryFiles)) {
+    if (
+      isRecord(parsed) &&
+      isHarnessState(parsed.state) &&
+      isRecord(parsed.memoryFiles)
+    ) {
       return {
-        state: parsed.state as unknown as HarnessState,
+        state: parsed.state,
         memoryFiles: parsed.memoryFiles as unknown as Record<string, string>,
         memoryHashes: isRecord(parsed.memoryHashes)
           ? (parsed.memoryHashes as unknown as Record<string, string>)

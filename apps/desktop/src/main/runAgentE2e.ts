@@ -74,7 +74,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   const timer = setTimeout(() => ac.abort(), 8 * 60 * 1000)
   const events: AgentEvent[] = []
   const toolCalls: Record<string, { start: number; ok?: boolean; err?: string }> = {}
-  let terminal: { kind: string; message?: string; fatiaoCode?: string } | null = null
+  let terminal: { kind: string; message?: string; fatiaoCode?: string } | null = null as { kind: string; message?: string; fatiaoCode?: string } | null
 
   const onEvent = (e: AgentEvent) => {
     events.push(e)
