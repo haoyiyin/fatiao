@@ -15,6 +15,7 @@ export type HostToWorker =
       provider: string
       model: string
       agentMemory: boolean
+      agentSelfImprove: boolean
       piSessionDir: string
       /** Egress proxy port on localhost (0 or absent = no proxy). */
       proxyPort?: number

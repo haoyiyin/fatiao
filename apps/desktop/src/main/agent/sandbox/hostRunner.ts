@@ -424,6 +424,7 @@ export async function runPiGoalSandboxed(
             provider: llm.provider,
             model: llm.model,
             agentMemory: getMainSettings().agentMemory !== false,
+            agentSelfImprove: getMainSettings().agentSelfImprove !== false,
             piSessionDir,
             sandboxHardening: getMainSettings().sandboxHardening !== false,
             ...(networkAllowlist ? { networkAllowlist } : {}),

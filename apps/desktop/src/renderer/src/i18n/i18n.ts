@@ -195,6 +195,21 @@ export type MessageKey =
   | 'settings.memory.saveSuccess'
   | 'settings.memory.saveError'
   | 'settings.memory.editEmpty'
+  | 'settings.evolution.desc'
+  | 'settings.evolution.selfImprove'
+  | 'settings.evolution.empty'
+  | 'settings.evolution.loadError'
+  | 'settings.evolution.statPrompt'
+  | 'settings.evolution.statSkill'
+  | 'settings.evolution.statSubagent'
+  | 'settings.evolution.statMemory'
+  | 'settings.evolution.statCustomSkills'
+  | 'settings.evolution.statTotalRefinements'
+  | 'settings.evolution.statLastRefinement'
+  | 'settings.evolution.rollback'
+  | 'settings.evolution.rollbackConfirm'
+  | 'settings.evolution.rollbackSuccess'
+  | 'settings.evolution.rollbackError'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
@@ -246,6 +261,7 @@ export type MessageKey =
   | 'settings.tabGeneral'
   | 'settings.tabModel'
   | 'settings.tabMemory'
+  | 'settings.tabEvolution'
   | 'settings.tabAbout'
   | 'settings.about.title'
   | 'settings.about.copyright'
@@ -498,6 +514,21 @@ const zh: Record<MessageKey, string> = {
   'settings.memory.saveSuccess': '已保存',
   'settings.memory.saveError': '保存失败',
   'settings.memory.editEmpty': '内容不能为空',
+  'settings.evolution.desc': '让 Fatiao 从每次执行结果中自我改进，自动沉淀提示词、技能与记忆。',
+  'settings.evolution.selfImprove': '自我改进',
+  'settings.evolution.empty': '暂无改进记录',
+  'settings.evolution.loadError': '加载改进记录失败',
+  'settings.evolution.statPrompt': '提示词',
+  'settings.evolution.statMemory': '记忆',
+  'settings.evolution.statSkill': '技能',
+  'settings.evolution.statSubagent': '小助理',
+  'settings.evolution.statCustomSkills': '自定义技能',
+  'settings.evolution.statTotalRefinements': '累计改进',
+  'settings.evolution.statLastRefinement': '最近改进',
+  'settings.evolution.rollback': '回滚',
+  'settings.evolution.rollbackConfirm': '确定回滚这条改进？',
+  'settings.evolution.rollbackSuccess': '已回滚',
+  'settings.evolution.rollbackError': '回滚失败',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
@@ -549,6 +580,7 @@ const zh: Record<MessageKey, string> = {
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
   'settings.tabMemory': '记忆',
+  'settings.tabEvolution': '进化',
   'settings.tabAbout': '关于',
   'settings.about.title': '关于发条',
   'settings.about.copyright': '© {year} fatiao. 保留所有权利。',
@@ -800,6 +832,21 @@ const en: Record<MessageKey, string> = {
   'settings.memory.saveSuccess': 'Saved',
   'settings.memory.saveError': 'Failed to save',
   'settings.memory.editEmpty': 'Content cannot be empty',
+  'settings.evolution.desc': 'Let Fatiao self-improve from each run by refining prompts, skills, and memory.',
+  'settings.evolution.selfImprove': 'Self-improve',
+  'settings.evolution.empty': 'No refinement records yet',
+  'settings.evolution.loadError': 'Failed to load refinements',
+  'settings.evolution.statPrompt': 'Prompts',
+  'settings.evolution.statMemory': 'Memories',
+  'settings.evolution.statSkill': 'Skills',
+  'settings.evolution.statSubagent': 'Assistants',
+  'settings.evolution.statCustomSkills': 'Custom skills',
+  'settings.evolution.statTotalRefinements': 'Total refinements',
+  'settings.evolution.statLastRefinement': 'Last refinement',
+  'settings.evolution.rollback': 'Rollback',
+  'settings.evolution.rollbackConfirm': 'Rollback this refinement?',
+  'settings.evolution.rollbackSuccess': 'Rolled back',
+  'settings.evolution.rollbackError': 'Rollback failed',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',
@@ -851,6 +898,7 @@ const en: Record<MessageKey, string> = {
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
   'settings.tabMemory': 'Memory',
+  'settings.tabEvolution': 'Evolution',
   'settings.tabAbout': 'About',
   'settings.about.title': 'About fatiao',
   'settings.about.copyright': '© {year} fatiao. All rights reserved.',

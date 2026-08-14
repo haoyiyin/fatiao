@@ -13,6 +13,7 @@ export interface AppSettings {
   locale: AppLocale
   agentSandbox?: boolean
   agentMemory?: boolean
+  agentSelfImprove?: boolean
   /** Last model used in chat (per-task override memory for NewTask default). */
   lastChatModel?: LastChatModel | null
   /** Last permission mode selected; used as default for new sessions. */
@@ -25,6 +26,7 @@ export const defaultSettings: AppSettings = {
   locale: 'zh',
   agentSandbox: false,
   agentMemory: true,
+  agentSelfImprove: true,
   lastChatModel: null,
   lastPermissionMode: null,
 }

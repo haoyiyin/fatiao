@@ -23,12 +23,15 @@ import {
   MEMORY_TOOL_NAMES,
   isMemoryToolName,
 } from '../memory/memoryTools'
+import { harnessExtension } from '../harness/harnessTools'
+import { loadHarnessState, formatPromptNotesForPrompt } from '../harness/harnessStore'
 import { buildMemoryPolicyAppendix } from '../memory/memoryPolicy'
 import {
   onUserMessage,
   onAssistantTurnEnd,
   runEndLearn,
   resetMemoryLearn,
+  createMemoryOpsExecutor,
   type MemoryLearnDeps,
 } from '../memory/memoryLearn'
 import { assistantMessageText } from '../followUps'
@@ -233,6 +236,13 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     factories.push(memoryExtension)
     memoryOn = true
   }
+  const selfImproveWanted = start.agentSelfImprove !== false
+  if (selfImproveWanted) {
+    factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
+  }
+  const harnessNotes = selfImproveWanted
+    ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
+    : ''
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
@@ -246,8 +256,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime)
-      return memoryOn ? base + buildMemoryPolicyAppendix() : base
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted)
+      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
     },
   })
   await resourceLoader.reload()
@@ -362,8 +372,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
         if (am.stopReason) lastStopReason = am.stopReason
         if (am.errorMessage) lastErrorMessage = am.errorMessage
         // Mirror host: trigger background review on each assistant turn end
-        if (memoryOn && assistantTextAccum) {
-          onAssistantTurnEnd(memoryDeps!, assistantTextAccum)
+        if (memoryDeps && assistantTextAccum) {
+          onAssistantTurnEnd(memoryDeps, assistantTextAccum)
         }
       }
     }

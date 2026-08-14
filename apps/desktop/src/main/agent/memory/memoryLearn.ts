@@ -18,9 +18,15 @@
 
 import { scanMemoryContent } from './contentScanner'
 import { detectCorrection, type CorrectionMatch } from './correctionDetect'
-import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, rewriteMemoryTarget, charLimitFor, totalCharsForTarget, type MemoryTarget } from '../../memoryStore'
+import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySubstring, listMemoryEntries, rewriteMemoryTarget, charLimitFor, totalCharsForTarget, memoryDir, atomicWriteTarget, parseEntries, type MemoryTarget } from '../../memoryStore'
 import { upsertMemory, deleteMemory } from './memoryIndex'
+import { openMemoryDb } from './memoryDb'
 import { ensureSessionIndex } from './sessionIndex'
+import { getMainSettings } from '../../settings/store'
+import { createHash } from 'node:crypto'
+import { readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import type { MemoryOpsExecutor } from '../harness/refineLoop'
 
 // ── Constants ──────────────────────────────────────────────────────
 
@@ -313,6 +319,99 @@ export function applyMemoryOps(
   return result
 }
 
+// ── MemoryOpsExecutor factory (Step 11b) ───────────────────────────
+
+const MEMORY_TARGET_FILE: Record<MemoryTarget, string> = {
+  user: 'USER.md',
+  memory: 'MEMORY.md',
+  failure: 'failures.md',
+}
+
+/** Absolute .md path for a memory target under dataRoot/agent/memory. */
+export function memoryFilePath(dataRoot: string, target: MemoryTarget): string {
+  return join(memoryDir(dataRoot), MEMORY_TARGET_FILE[target])
+}
+
+/** Atomic temp+rename restore of a single memory target .md. */
+export async function restoreMemoryTargetFile(
+  dataRoot: string,
+  target: MemoryTarget,
+  content: string,
+): Promise<void> {
+  mkdirSync(memoryDir(dataRoot), { recursive: true })
+  atomicWriteTarget(memoryFilePath(dataRoot, target), target, content)
+}
+
+/** Rebuild FTS rows for one target: delete all, re-upsert each markdown entry. */
+export async function rescanMemoryTarget(dataRoot: string, target: MemoryTarget): Promise<void> {
+  const db = openMemoryDb(dataRoot)
+  if (!db) return
+  try {
+    db.prepare('DELETE FROM memories WHERE target = ?').run(target)
+    db.prepare('DELETE FROM memory_fts WHERE target = ?').run(target)
+
+    const file = memoryFilePath(dataRoot, target)
+    if (!existsSync(file)) return
+    for (const entry of parseEntries(readFileSync(file, 'utf8'))) {
+      upsertMemory(dataRoot, { target, content: entry })
+    }
+  } catch {
+    // soft-fail — index rebuild is best-effort; markdown remains source of truth
+  }
+}
+
+function sha256HexLocal(content: string): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+/** Real MemoryOpsExecutor: markdown + FTS single SoR, with pre/post hashes and restore. */
+export function createMemoryOpsExecutor(dataRoot: string): MemoryOpsExecutor {
+  async function readTarget(target: string): Promise<string> {
+    const file = memoryFilePath(dataRoot, target as MemoryTarget)
+    if (!existsSync(file)) return ''
+    return readFileSync(file, 'utf8')
+  }
+
+  return {
+    async readTarget(target) {
+      return readTarget(target)
+    },
+    async execute(ops) {
+      const files: Record<string, { preContent: string; preHash: string; postHash: string }> = {}
+      const applied: string[] = []
+      const errors: string[] = []
+
+      const touched = [...new Set(ops.map((o) => o.target))]
+      for (const target of touched) {
+        const preContent = await readTarget(target)
+        files[target] = { preContent, preHash: sha256HexLocal(preContent), postHash: '' }
+      }
+
+      // all-or-nothing: stop at first failed op; caller restores on !ok
+      for (const op of ops) {
+        const res = applyMemoryOps(dataRoot, [op])
+        if (res.errors.length > 0) {
+          errors.push(...res.errors)
+          break
+        }
+        applied.push(`${op.action} ${op.target}`)
+      }
+
+      for (const target of touched) {
+        files[target].postHash = sha256HexLocal(await readTarget(target))
+      }
+
+      return { ok: errors.length === 0, applied, errors, files }
+    },
+    async restore(files) {
+      for (const [target, f] of Object.entries(files)) {
+        await restoreMemoryTargetFile(dataRoot, target as MemoryTarget, f.preContent)
+        await rescanMemoryTarget(dataRoot, target as MemoryTarget)
+      }
+    },
+  }
+}
+
 // ── Prompts ────────────────────────────────────────────────────────
 
 const DIRECT_MEMORY_OPERATIONS_SCHEMA = [
@@ -424,9 +523,30 @@ export interface ReviewOpts {
   messagesSnippet: string
 }
 
+/** Compact harness-state summary for the auto-refine gate (~10 ids per kind). */
+function summarizeHarnessState(state: {
+  entries: {
+    prompt: Record<string, { id: string; title: string }>
+    skill: Record<string, { id: string; title: string }>
+    subagent: Record<string, { id: string; title: string }>
+  }
+}): string {
+  const parts: string[] = []
+  for (const kind of ['prompt', 'skill', 'subagent'] as const) {
+    const entries = Object.values(state.entries[kind]).slice(0, 10)
+    parts.push(`${kind} (${entries.length}):`)
+    for (const e of entries) parts.push(`- ${e.id}: ${e.title}`)
+  }
+  return parts.join('\n') || 'empty'
+}
+
 /**
  * If turn % N === 0, fire-and-forget an LLM review that may add memory entries.
  * Fail-soft: never throws — logs to console.warn on error.
+ *
+ * Step 4b: a fail-open auto-refine review gate runs first. Gate off / gate
+ * failure / null → legacy review runs unchanged. Only shouldRefine === false
+ * skips the legacy review; shouldRefine === true runs it and records evidence.
  */
 export function maybeBackgroundReview(
   deps: MemoryLearnDeps,
@@ -438,12 +558,56 @@ export function maybeBackgroundReview(
   if (deps.signal?.aborted) return
 
   void (async () => {
+    // ── Step 4b: fail-open auto-refine review gate ──
+    let gate: { shouldRefine: boolean; rationale: string; instructions: string } | null = null
+    let harnessStoreMod: typeof import('../harness/harnessStore') | null = null
+    try {
+      const selfImproveOn = getMainSettings().agentSelfImprove !== false
+      if (selfImproveOn) {
+        const { reviewAutoRefine } = await import('../harness/refineLoop')
+        harnessStoreMod = await import('../harness/harnessStore')
+        const state = await harnessStoreMod.loadHarnessState(deps.dataRoot)
+        const stateSummary = summarizeHarnessState(state)
+        const refineDeps = {
+          completeSimple: async (systemPrompt: string, userMessages: unknown[]) => {
+            const body = userMessages
+              .map((m) => (typeof m === 'string' ? m : JSON.stringify(m)))
+              .join('\n')
+            const text = await deps.completeSimple(`${systemPrompt}\n\n${body}`)
+            // ponytail: stopReason unavailable in learn-loop deps; length-guard active on harness.refine tool path only
+            return { text }
+          },
+        }
+        gate = await reviewAutoRefine(
+          refineDeps,
+          messagesSnippet.slice(0, 6000),
+          stateSummary,
+        )
+      }
+    } catch (err) {
+      console.warn(
+        '[memoryLearn] auto-refine gate failed, running legacy review:',
+        err instanceof Error ? err.message : String(err),
+      )
+      gate = null
+    }
+
+    // Only an explicit shouldRefine === false skips the legacy review.
+    if (gate?.shouldRefine === false) return
+
     try {
       const prompt = reviewPrompt(messagesSnippet)
       const raw = await deps.completeSimple(prompt)
       const ops = parseMemoryOps(raw)
       if (ops.length > 0) {
         applyMemoryOps(deps.dataRoot, ops)
+      }
+
+      // Gate approved: log only — harness.refine applies changes later.
+      // No evidence row here: refinements.jsonl is never read on this path
+      // (harness:refinements reads state.refinements), so it would be dead data.
+      if (gate?.shouldRefine === true) {
+        console.info(`[memoryLearn] auto-refine gate approved: ${gate.rationale || '(no rationale)'}`)
       }
     } catch (err) {
       console.warn('[memoryLearn] background review failed:', err instanceof Error ? err.message : String(err))

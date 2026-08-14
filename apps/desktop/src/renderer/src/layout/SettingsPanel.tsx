@@ -6,7 +6,8 @@ import {
   InfoCircleOutlined,
   BgColorsOutlined,
   GlobalOutlined,
-  SafetyCertificateOutlined
+  SafetyCertificateOutlined,
+  ExperimentOutlined
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -14,6 +15,7 @@ import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import ModelAuthSection from './ModelAuthSection'
 import MemorySection from './MemorySection'
+import EvolutionSection from './EvolutionSection'
 import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
 
@@ -36,6 +38,7 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
             { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
             { label: t(locale, 'settings.tabMemory'), value: 'memory', icon: <DatabaseOutlined /> },
+            { label: t(locale, 'settings.tabEvolution'), value: 'evolution', icon: <ExperimentOutlined /> },
             { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> }
           ]}
         />
@@ -96,6 +99,8 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
           <ModelAuthSection locale={locale} />
         ) : tab === 'memory' ? (
           <MemorySection />
+        ) : tab === 'evolution' ? (
+          <EvolutionSection />
         ) : (
           <AboutSection />
         )}

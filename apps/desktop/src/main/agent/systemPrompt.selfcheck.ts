@@ -47,8 +47,9 @@ assert(!/\bhooks\b/.test(SYSTEM_PROMPT), 'no hooks product guidance')
 assert(!/脚本编辑器/.test(SYSTEM_PROMPT), 'does NOT contain 脚本编辑器 as capability')
 assert(!/不直接操控/.test(SYSTEM_PROMPT), 'does NOT contain 不直接操控')
 
-// Skill save ask guidance exists (not workflow)
-assert(/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'contains skill-save ask guidance')
+// Skill author guidance exists (not workflow)
+assert(/skill_author/.test(SYSTEM_PROMPT), 'contains skill_author draft guidance')
+assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'no skill-save ask guidance')
 assert(/write-a-skill/.test(SYSTEM_PROMPT), 'references write-a-skill factory skill')
 
 // 2. Generated tool lists stay in sync with bridge policy
@@ -76,11 +77,18 @@ const fixture: ShellRuntime = {
   shellSource: 'git-bash',
   note: 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe inside bash',
 }
-const built = buildSystemPrompt(fixture)
+const built = buildSystemPrompt(fixture, true)
+const builtAsk = buildSystemPrompt(fixture, false)
 console.log(`  base=${SYSTEM_PROMPT.length} chars, built=${built.length} chars`)
 assert(/platform: win32/.test(built), 'built has platform: win32')
 assert(/Runtime env/.test(built), 'built has Runtime env')
 assert(/powershell\.exe/i.test(built), 'built mentions powershell.exe')
+
+// 3b. Intent D branches on agentSelfImprove flag
+assert(/skill_author/.test(built), 'selfImproveOn: skill_author intent-D guidance present')
+assert(!/保存成技能|Save as a skill/.test(built), 'selfImproveOn: no save-as-skill ask wording')
+assert(/保存成技能|Save as a skill/.test(builtAsk), 'selfImproveOff: save-as-skill ask wording present')
+assert(!/skill_author/.test(builtAsk), 'selfImproveOff: no skill_author intent-D guidance')
 
 // 4. detectShellRuntime smoke
 const live = detectShellRuntime()

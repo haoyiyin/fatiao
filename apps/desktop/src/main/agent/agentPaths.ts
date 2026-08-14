@@ -17,6 +17,10 @@ export function memoryDir(dataRoot: string): string {
   return resolve(join(agentDir(dataRoot), 'memory'))
 }
 
+export function harnessDir(dataRoot: string): string {
+  return join(agentDir(dataRoot), 'harness')
+}
+
 // ── helpers ────────────────────────────────────────────────────────
 
 function tryRename(from: string, to: string, label: string): void {

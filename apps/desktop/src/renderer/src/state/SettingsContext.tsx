@@ -10,6 +10,7 @@ interface SettingsContextValue {
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
   setAgentMemory: (on: boolean) => void
+  setAgentSelfImprove: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
   setLastPermissionMode: (mode: 'default' | 'full') => void
 }
@@ -26,16 +27,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
+          value?: {
+            agentSandbox?: boolean
+            agentMemory?: boolean
+            agentSelfImprove?: boolean
+            sandboxAvailable?: boolean
+          }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
+          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail } =
+            result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
+              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true
             }
             saveSettings(next)
             return next
@@ -94,16 +102,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
+          value?: {
+            agentSandbox?: boolean
+            agentMemory?: boolean
+            agentSelfImprove?: boolean
+            sandboxAvailable?: boolean
+          }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
+          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail } =
+            result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
+              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true
             }
             saveSettings(next)
             return next
@@ -139,16 +154,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       try {
         const result = (await window.api.settingsGet()) as {
           ok: boolean
-          value?: { agentSandbox?: boolean; agentMemory?: boolean; sandboxAvailable?: boolean }
+          value?: {
+            agentSandbox?: boolean
+            agentMemory?: boolean
+            agentSelfImprove?: boolean
+            sandboxAvailable?: boolean
+          }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, sandboxAvailable: avail } = result.value
+          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail } =
+            result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
             const next = {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
+              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true
             }
             saveSettings(next)
             return next
@@ -156,6 +178,58 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         }
       } catch (e) {
         console.warn('Failed to rehydrate settings after setAgentMemory failure', e)
+      }
+    }
+  }, [])
+
+  const setAgentSelfImprove = useCallback(async (on: boolean) => {
+    // Optimistic update
+    setSettings((prev) => {
+      const next = { ...prev, agentSelfImprove: on }
+      saveSettings(next)
+      return next
+    })
+    try {
+      const result = (await window.api.settingsSet({ agentSelfImprove: on })) as {
+        ok: boolean
+        value?: { agentSelfImprove?: boolean }
+      }
+      if (!result?.ok) {
+        await rehydrate()
+      }
+    } catch (err) {
+      console.warn('Failed to persist agentSelfImprove to main', err)
+      await rehydrate()
+    }
+
+    async function rehydrate() {
+      try {
+        const result = (await window.api.settingsGet()) as {
+          ok: boolean
+          value?: {
+            agentSandbox?: boolean
+            agentMemory?: boolean
+            agentSelfImprove?: boolean
+            sandboxAvailable?: boolean
+          }
+        }
+        if (result?.ok && result.value) {
+          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail } =
+            result.value
+          if (typeof avail === 'boolean') setSandboxAvailable(avail)
+          setSettings((prev) => {
+            const next = {
+              ...prev,
+              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
+              agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
+              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true
+            }
+            saveSettings(next)
+            return next
+          })
+        }
+      } catch (e) {
+        console.warn('Failed to rehydrate settings after setAgentSelfImprove failure', e)
       }
     }
   }, [])
@@ -185,6 +259,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setLocale,
         setAgentSandbox,
         setAgentMemory,
+        setAgentSelfImprove,
         setLastChatModel,
         setLastPermissionMode,
       }}

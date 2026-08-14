@@ -23,6 +23,7 @@ const MainSettingsSchema = z.object({
   version: z.number().default(1),
   agentSandbox: z.boolean().default(false),
   agentMemory: z.boolean().default(true),
+  agentSelfImprove: z.boolean().default(true),
   /** Sandbox network egress: 'locked' = allowlist via main-side proxy; 'open' = unrestricted. */
   sandboxNetwork: z.enum(['locked', 'open']).default('locked'),
   /** Worker fs write-path jail: true = writes outside sandbox roots throw E_ACCESS_DENIED. */
@@ -36,7 +37,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, sandboxNetwork: 'locked', sandboxHardening: true, customModels: [] })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 1, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, customModels: [] })
 
 // ── Internal state ──
 

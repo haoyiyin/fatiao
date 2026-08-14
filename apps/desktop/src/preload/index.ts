@@ -118,7 +118,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
 
   // ── Model Auth ──
@@ -196,6 +196,13 @@ const api = {
     content: string
     newText: string
   }): Promise<unknown> => ipcRenderer.invoke('memory:replace', args),
+
+  // ── Harness (evolution tab) ──
+  harnessStats: (): Promise<unknown> => ipcRenderer.invoke('harness:stats'),
+  harnessRefinements: (limit?: number): Promise<unknown> =>
+    ipcRenderer.invoke('harness:refinements', { limit }),
+  harnessRollback: (refinementId: string): Promise<unknown> =>
+    ipcRenderer.invoke('harness:rollback', { refinementId }),
 
   // ── Artifacts ──
   artifactList: (params: { sessionId: string }): Promise<unknown> =>

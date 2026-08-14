@@ -9,6 +9,7 @@ import {
 import { isAutomationDue } from './scheduleDue'
 import { ensureSessionDir } from '../session/store'
 import { runAgentGoal } from '../agent/runAgentGoal'
+import { runGatedGoal } from '../agent/autonomousGate'
 import { isSafeSlug } from '../skillsStore'
 
 let timer: ReturnType<typeof setInterval> | null = null
@@ -121,30 +122,51 @@ async function fireAutomation(autoId: string): Promise<void> {
       claim.enabled = false
     }
     patchAutomation(autoId, claim)
-    ensureSessionDir(sessionId)
+    const sessDir = ensureSessionDir(sessionId)
 
     // Unattended: full permission — no approval modal hang on Stage-2/3
-    const result = await runAgentGoal({
-      sessionId,
-      goal: goalStr,
-      permissionMode: 'full',
-    })
+    let status: AutomationRun['status']
+    let gateOutput: string | undefined
+
+    if (auto.gate) {
+      const gated = await runGatedGoal({
+        sessionId,
+        goal: goalStr,
+        gate: auto.gate,
+        sessionCwd: sessDir.absolutePath,
+        runOnce: (sid, g) =>
+          runAgentGoal({ sessionId: sid, goal: g, permissionMode: 'full' }),
+      })
+      status = gated.status === 'ok' ? 'ok' : 'fail'
+      if (gated.status === 'gate_failed' && gated.gateOutput) {
+        gateOutput = gated.gateOutput
+      }
+    } else {
+      const result = await runAgentGoal({
+        sessionId,
+        goal: goalStr,
+        permissionMode: 'full',
+      })
+      status = result.ok
+        ? 'ok'
+        : result.fatiaoCode === 'E_CANCELLED' || /cancel/i.test(result.message ?? '')
+          ? 'cancelled'
+          : 'fail'
+    }
 
     // Reload-before-save so concurrent UI upsert is not clobbered
     const latest = getAutomation(autoId)
     if (!latest) return
 
-    const status: AutomationRun['status'] = result.ok
-      ? 'ok'
-      : result.fatiaoCode === 'E_CANCELLED' || /cancel/i.test(result.message ?? '')
-        ? 'cancelled'
-        : 'fail'
     const runs = capRuns(
-      (latest.runs ?? []).map((r) =>
-        r.sessionId === sessionId ? { ...r, status } : r,
-      ),
+      (latest.runs ?? []).map((r) => {
+        if (r.sessionId !== sessionId) return r
+        const next: AutomationRun = { ...r, status }
+        if (gateOutput !== undefined) next.gateOutput = gateOutput
+        return next
+      }),
     )
-    if (result.ok) {
+    if (status === 'ok') {
       patchAutomation(autoId, {
         runCount: latest.runCount + 1,
         lastStatus: 'ok',

@@ -1,0 +1,272 @@
+/**
+ * Harness CRUD tools (native pi extension): harness_list, harness_get,
+ * harness_upsert, harness_remove, skill_author.
+ * Thin pi wrapper over harnessOps.ts (node-safe pure core, injected deps).
+ */
+import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { Type } from 'typebox'
+import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore'
+import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot } from '../../skillsStore'
+import { REFINEMENT_MAX_OUTPUT_TOKENS } from './refineCore'
+import { getModelAuthRuntime } from '../modelAuth'
+import { resolveLlmConfig } from '../llmConfig'
+import { resolveModel } from '../resolveModel'
+import {
+  authorSkillOp,
+  getHarnessOp,
+  listHarnessOps,
+  removeHarnessOp,
+  upsertHarnessOp,
+  type HarnessKind,
+  type HarnessOpsDeps,
+} from './harnessOps'
+import {
+  refineHarnessOnce,
+  rollbackRefinement,
+  type RefineLlmDeps,
+  type MemoryOpsExecutor,
+} from './refineLoop'
+
+export const HARNESS_TOOL_NAMES = [
+  'harness_list',
+  'harness_get',
+  'harness_upsert',
+  'harness_remove',
+  'skill_author',
+  'harness_refine',
+  'harness_rollback',
+] as const
+
+function resolveDataRoot(): string {
+  const dr = process.env['FATIAO_DATA_ROOT']
+  if (!dr) throw new Error('FATIAO_DATA_ROOT is not set')
+  return dr
+}
+
+function makeDeps(dataRoot: string, memoryOps?: MemoryOpsExecutor): HarnessOpsDeps {
+  return {
+    dataRoot,
+    loadState: () => loadHarnessState(dataRoot),
+    syncFromDisk: (cache) => _syncFromDisk(dataRoot, cache),
+    saveState: (state) => saveHarnessState(dataRoot, state),
+    isFactorySlug,
+    isSafeSlug,
+    parseFrontmatter,
+    removeSkill,
+    skillsRoot,
+    memoryOps,
+  }
+}
+
+function textOk(text: string) {
+  return { content: [{ type: 'text' as const, text }], details: {} }
+}
+
+function assistantMessageText(msg: {
+  content?: Array<{ type?: string; text?: string }>
+}): string {
+  if (!msg?.content || !Array.isArray(msg.content)) return ''
+  return msg.content
+    .filter((c): c is { type: 'text'; text: string } => !!c && c.type === 'text' && typeof c.text === 'string')
+    .map((c) => c.text)
+    .join('')
+}
+
+/**
+ * Real LLM deps for harness.refine. Reuses the modelAuth singleton runtime the
+ * session already configured. ponytail: a per-task modelOverride (agent:run) is
+ * not visible here — falls back to default settings model.
+ */
+async function makeRefineDeps(dataRoot: string, memoryOps?: MemoryOpsExecutor): Promise<RefineLlmDeps> {
+  const llm = resolveLlmConfig({ dataRoot })
+  const rt = await getModelAuthRuntime()
+  const model = resolveModel(rt, llm.provider, llm.model)
+  return {
+    memoryOps,
+    completeSimple: async (systemPrompt, userMessages) => {
+      const msg = await rt.completeSimple(
+        model,
+        {
+          systemPrompt,
+          messages: userMessages.map((m) => ({
+            role: 'user' as const,
+            content: typeof m === 'string' ? m : JSON.stringify(m),
+            timestamp: Date.now(),
+          })),
+        },
+        { maxTokens: REFINEMENT_MAX_OUTPUT_TOKENS, temperature: 0.2 },
+      )
+      return { text: assistantMessageText(msg), stopReason: msg.stopReason }
+    },
+  }
+}
+
+const KindSchema = Type.Union([
+  Type.Literal('prompt'),
+  Type.Literal('skill'),
+  Type.Literal('subagent'),
+  Type.Literal('memory'),
+])
+
+const ListParamsSchema = Type.Object({
+  kind: Type.Optional(KindSchema),
+})
+
+const GetParamsSchema = Type.Object({
+  kind: KindSchema,
+  id: Type.String({ minLength: 1 }),
+})
+
+const UpsertParamsSchema = Type.Object({
+  kind: KindSchema,
+  title: Type.String(),
+  content: Type.String(),
+  id: Type.Optional(Type.String()),
+  target: Type.Optional(Type.String()),
+})
+
+const RemoveParamsSchema = Type.Object({
+  kind: KindSchema,
+  id: Type.String({ minLength: 1 }),
+  target: Type.Optional(Type.String()),
+})
+
+const AuthorParamsSchema = Type.Object({
+  slug: Type.String({ minLength: 1 }),
+  description: Type.String({ minLength: 1 }),
+  body: Type.String(),
+})
+
+const RefineParamsSchema = Type.Object({
+  instructions: Type.Optional(Type.String()),
+})
+
+const RollbackParamsSchema = Type.Object({
+  refinementId: Type.String({ minLength: 1 }),
+})
+
+export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExecutor): void {
+  pi.registerTool(
+    defineTool({
+      name: 'harness_list',
+      label: 'Harness List',
+      description:
+        'List harness entries (prompts, skills, subagents) and recent self-improvement refinements. Optional kind filter.',
+      parameters: ListParamsSchema,
+      async execute(_id, params) {
+        const { kind } = params as { kind?: HarnessKind }
+        const result = await listHarnessOps(makeDeps(resolveDataRoot(), memoryOps), kind)
+        return textOk(JSON.stringify(result))
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'harness_get',
+      label: 'Harness Get',
+      description: 'Get a single harness entry by kind and id.',
+      parameters: GetParamsSchema,
+      async execute(_id, params) {
+        const { kind, id } = params as { kind: HarnessKind; id: string }
+        const entry = await getHarnessOp(makeDeps(resolveDataRoot(), memoryOps), kind, id)
+        return textOk(entry ? JSON.stringify(entry) : 'not found')
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'harness_upsert',
+      label: 'Harness Upsert',
+      description:
+        'Create or update a harness entry. kind: prompt|skill|subagent|memory. For skill, content must include frontmatter whose name equals the slug (id or slugified title) and a non-empty description.',
+      parameters: UpsertParamsSchema,
+      async execute(_id, params) {
+        const entry = await upsertHarnessOp(makeDeps(resolveDataRoot(), memoryOps), params as {
+          kind: HarnessKind
+          title: string
+          content: string
+          id?: string
+          target?: string
+        })
+        return textOk(JSON.stringify(entry))
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'harness_remove',
+      label: 'Harness Remove',
+      description:
+        'Remove a harness entry by kind and id. For skill, also deletes the custom/<slug> directory.',
+      parameters: RemoveParamsSchema,
+      async execute(_id, params) {
+        const { kind, id, target } = params as { kind: HarnessKind; id: string; target?: string }
+        await removeHarnessOp(makeDeps(resolveDataRoot(), memoryOps), kind, id, target)
+        return textOk(`removed ${kind}:${id}`)
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'skill_author',
+      label: 'Skill Author',
+      description:
+        'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/custom/<slug>/SKILL.md.',
+      parameters: AuthorParamsSchema,
+      async execute(_id, params) {
+        const { slug, description, body } = params as {
+          slug: string
+          description: string
+          body: string
+        }
+        const entry = await authorSkillOp(makeDeps(resolveDataRoot()), { slug, description, body })
+        return textOk(JSON.stringify(entry))
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'harness_refine',
+      label: 'Harness Refine',
+      description:
+        'Run one /refine pass over the current trajectory: propose prompt/skill/subagent edits via the model, validate, snapshot, and apply them to the harness state.',
+      parameters: RefineParamsSchema,
+      async execute(_id, params) {
+        const dataRoot = resolveDataRoot()
+        const deps = await makeRefineDeps(dataRoot, memoryOps)
+        const res = await refineHarnessOnce(deps, dataRoot, {
+          instructions: (params as { instructions?: string }).instructions,
+          trigger: 'harness.refine',
+        })
+        if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
+        return textOk(JSON.stringify(res))
+      },
+    }),
+  )
+
+  pi.registerTool(
+    defineTool({
+      name: 'harness_rollback',
+      label: 'Harness Rollback',
+      description:
+        'Roll back a prior refinement to its pre-apply snapshot, restoring the harness state.',
+      parameters: RollbackParamsSchema,
+      async execute(_id, params) {
+        const { refinementId } = params as { refinementId: string }
+        const res = await rollbackRefinement(resolveDataRoot(), refinementId, memoryOps)
+        if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
+        return textOk(JSON.stringify(res))
+      },
+    }),
+  )
+}
+
+/** Extension factory — matches memoryExtension shape. */
+export function harnessExtension(pi: ExtensionAPI, memoryOps?: MemoryOpsExecutor): void {
+  registerHarnessTools(pi, memoryOps)
+}

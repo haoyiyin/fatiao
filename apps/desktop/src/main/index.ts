@@ -19,6 +19,7 @@ import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerMemoryIpc } from './memoryIpc'
+import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setActionsDataRoot } from './actions/actionsStore'
 import { registerActionsIpc } from './actionsIpc'
 import { setAutomationsDataRoot } from './automations/automationsStore'
@@ -173,6 +174,7 @@ if (gotLock) {
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     registerMemoryIpc(dataRoot)
+    registerHarnessIpc(dataRoot)
     registerActionsIpc()
     registerAutomationsIpc()
     startScheduler()

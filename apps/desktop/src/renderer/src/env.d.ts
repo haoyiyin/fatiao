@@ -1,5 +1,21 @@
 /// <reference types="vite/client" />
 
+interface HarnessStats {
+  counts: { prompt: number; skill: number; subagent: number; memory: number }
+  customSkills: number
+  totalRefinements: number
+  lastRefinementAt: string | null
+}
+
+interface RefinementResult {
+  id: string
+  trigger: string
+  changes: string[]
+  evidence: string
+  outcome: string
+  created_at: string
+}
+
 interface Window {
   api: {
 automationPing: () => Promise<unknown>
@@ -67,7 +83,7 @@ automationPing: () => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>
@@ -112,6 +128,10 @@ automationPing: () => Promise<unknown>
       content: string
       newText: string
     }) => Promise<unknown>
+    // Harness (evolution tab)
+    harnessStats: () => Promise<{ ok: boolean; value?: HarnessStats; message?: string }>
+    harnessRefinements: (limit?: number) => Promise<{ ok: boolean; value?: { refinements: RefinementResult[] }; message?: string; fatiaoCode?: string }>
+    harnessRollback: (refinementId: string) => Promise<{ ok: boolean; value?: { rolledBack: string[] }; message?: string; fatiaoCode?: string }>
     // Artifacts
     artifactList: (params: { sessionId: string }) => Promise<unknown>
     artifactGet: (params: { id: string }) => Promise<unknown>

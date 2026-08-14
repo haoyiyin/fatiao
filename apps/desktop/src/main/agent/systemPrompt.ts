@@ -41,6 +41,21 @@ const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
+const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写草稿：
+- slug：kebab-case，≤3 词
+- description：一行「何时用」
+- body：具体步骤 + 坑 + 验证（参照出厂 default/write-a-skill 的结构）
+写完后回复用户**一句话**：技能草稿已存为 <slug>。/ 英文 "Skill draft saved as <slug>."
+琐碎/一次性/单步任务：**禁止**写技能。`
+
+const INTENT_D_ASK = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**至多一次** ask_user_question 「是否保存成技能以便下次复用？」/ "Save as a skill for next time?"：
+- header：**保存技能** / "Save skill"（≤16 字符）
+- options：保存成技能（推荐）/ 不需要（英文 "Save as a skill (recommended)" / "No, thanks"）
+用户选保存 → 再写草稿；琐碎/一次性/单步任务：**禁止**问。`
+
+const INTENT_D_HEADING = '### D. 可复用技能 → 直接写草稿'
+const INTENT_D_HEADING_ASK = '### D. 可复用技能 → 询问用户'
+
 export const SYSTEM_PROMPT = `你是 fatiao（发条），桌面 AI 智能体。
 用户在任务 chat 里用自然语言指挥你。你有桌面工具（含 mouse/key，高危需批准弹窗）；直接用工具完成任务，产出 artifacts 交付。
 
@@ -91,11 +106,8 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 → **优先 ask_user_question**${ASK_LIMIT_TEXT}，**禁止瞎猜**
 → 用户取消问卷 → 用自然语言收束
 
-### D. 复用存疑 → 问是否保存技能
-复杂多步桌面操作成功完成后（非纯问答/单步/琐碎），收束时**最多一次** ask_user_question：
-question「是否保存成技能以便下次复用？」/ 英文 "Save as a skill for next time?"；header 短标签「保存技能」/ "Save skill"；选项「保存成技能」（推荐）/「不需要」。
-选保存 → read 出厂 default/write-a-skill 的 SKILL.md，按其模板写 custom/<slug>/SKILL.md。
-禁止问答后问、琐碎单步后问、每条消息后问。
+${INTENT_D_HEADING}
+${INTENT_D_SELF_IMPROVE}
 
 ## Artifact / 文档优先输出（硬规则）
 
@@ -170,7 +182,10 @@ const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
 - 命令勿写密钥。`
 
 /** Production system prompt: base + runtime env + shell probe rules. */
-export function buildSystemPrompt(runtime?: ShellRuntime): string {
-  if (!runtime) return SYSTEM_PROMPT
-  return `${SYSTEM_PROMPT}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n`
+export function buildSystemPrompt(runtime?: ShellRuntime, selfImproveOn: boolean = true): string {
+  const base = selfImproveOn
+    ? SYSTEM_PROMPT
+    : SYSTEM_PROMPT.replace(INTENT_D_SELF_IMPROVE, INTENT_D_ASK).replace(INTENT_D_HEADING, INTENT_D_HEADING_ASK)
+  if (!runtime) return base
+  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n`
 }

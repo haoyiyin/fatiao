@@ -15,12 +15,15 @@ import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './p
 import { createBashWithHardTimeout } from './bashGuard'
 import { getMainSettings } from '../settings/store'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
+import { harnessExtension } from './harness/harnessTools'
+import { loadHarnessState, formatPromptNotesForPrompt } from './harness/harnessStore'
 import { buildMemoryPolicyAppendix } from './memory/memoryPolicy'
 import {
   onUserMessage,
   onAssistantTurnEnd,
   runEndLearn,
   resetMemoryLearn,
+  createMemoryOpsExecutor,
   type MemoryLearnDeps,
 } from './memory/memoryLearn'
 import { appendDiag } from './agentDiag'
@@ -213,6 +216,13 @@ export async function runPiGoal(
     factories.push(memoryExtension)
     memoryOn = true
   }
+  const selfImproveWanted = getMainSettings().agentSelfImprove !== false
+  if (selfImproveWanted) {
+    factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
+  }
+  const harnessNotes = selfImproveWanted
+    ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
+    : ''
 
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
@@ -232,6 +242,8 @@ export async function runPiGoal(
     bridgedToolNames,
     agentMemory: agentMemoryWanted,
     memoryOn,
+    agentSelfImprove: selfImproveWanted,
+    selfImproveOn: selfImproveWanted,
     hasConfiguredAuth: hasConfiguredAuthVal,
     modelResolve: modelResolveMsg,
   })
@@ -286,8 +298,8 @@ export async function runPiGoal(
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime)
-      return memoryOn ? base + buildMemoryPolicyAppendix() : base
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted)
+      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
     },
   })
   await resourceLoader.reload()

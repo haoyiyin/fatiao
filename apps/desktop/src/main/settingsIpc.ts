@@ -18,6 +18,7 @@ function failure(message: string): Err {
 interface SettingsValue {
   agentSandbox: boolean
   agentMemory: boolean
+  agentSelfImprove: boolean
   sandboxNetwork: 'locked' | 'open'
   sandboxHardening: boolean
   platform: NodeJS.Platform
@@ -29,6 +30,7 @@ function buildSettingsValue(): SettingsValue {
   return {
     agentSandbox: s.agentSandbox,
     agentMemory: s.agentMemory,
+    agentSelfImprove: s.agentSelfImprove,
     sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,
@@ -40,6 +42,7 @@ function buildSettingsValue(): SettingsValue {
 const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
   agentMemory: z.boolean().optional(),
+  agentSelfImprove: z.boolean().optional(),
   sandboxNetwork: z.enum(['locked', 'open']).optional(),
   sandboxHardening: z.boolean().optional(),
 })
@@ -68,7 +71,7 @@ export function registerSettingsIpc(): void {
       }
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
-        setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
+        setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
       }
       return success(buildSettingsValue())
     } catch (err) {

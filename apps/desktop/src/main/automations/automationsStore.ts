@@ -1,5 +1,6 @@
 import { join, basename } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
+import type { GateConfig } from '../agent/autonomousGate'
 
 function assertSafeAutoId(id: string): string {
   if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Invalid automation id')
@@ -15,6 +16,8 @@ export interface AutomationRun {
   sessionId: string
   at: number
   status: 'ok' | 'fail' | 'cancelled' | 'running'
+  /** Truncated gate output when a gated run ended in gate_failed. */
+  gateOutput?: string
 }
 
 const MAX_RUNS_HISTORY = 50
@@ -44,6 +47,8 @@ export interface Automation {
   sessionId?: string | null
   /** Per-fire history; newest at end; capped */
   runs?: AutomationRun[]
+  /** Optional quality gate command run after each agent attempt. */
+  gate?: GateConfig | null
 }
 
 export type AutomationSchedule =
@@ -89,6 +94,25 @@ function normalizeSkillSlug(v: unknown): string | null {
   return s.length > 0 ? s : null
 }
 
+function clampInt(v: unknown, lo: number, hi: number): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined
+  return Math.max(lo, Math.min(hi, Math.trunc(v)))
+}
+
+/** command non-empty string else drop gate; retries/timeout clamped ints. */
+function normalizeGate(v: unknown): GateConfig | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const g = v as Record<string, unknown>
+  const command = typeof g.command === 'string' ? g.command.trim() : ''
+  if (!command) return null
+  const maxRetries = clampInt(g.maxRetries, 0, 10)
+  const timeoutMs = clampInt(g.timeoutMs, 1000, 3_600_000)
+  const gate: GateConfig = { command }
+  if (maxRetries !== undefined) gate.maxRetries = maxRetries
+  if (timeoutMs !== undefined) gate.timeoutMs = timeoutMs
+  return gate
+}
+
 function loadStore(): AutomationsStore {
   const fp = filePath()
   try {
@@ -132,7 +156,12 @@ function loadStore(): AutomationsStore {
             r.status === 'ok' || r.status === 'fail' || r.status === 'cancelled' || r.status === 'running'
               ? r.status
               : 'fail'
-          parsed.push({ sessionId: sid, at, status })
+          const gateOutput = typeof r.gateOutput === 'string' ? r.gateOutput : undefined
+          parsed.push(
+            gateOutput !== undefined
+              ? { sessionId: sid, at, status, gateOutput }
+              : { sessionId: sid, at, status },
+          )
         }
         runs = capRuns(parsed)
       } else if (runCount > 0 || lastRunAt) {
@@ -163,6 +192,7 @@ function loadStore(): AutomationsStore {
         updatedAt: typeof it.updatedAt === 'number' ? it.updatedAt : Date.now(),
         sessionId,
         runs,
+        gate: normalizeGate(it.gate),
       })
     }
     const store: AutomationsStore = { version: 2, items }
@@ -214,6 +244,7 @@ function applyUserFields(prev: Automation, partial: Partial<Automation>, now: nu
   if (partial.schedule !== undefined) merged.schedule = partial.schedule
   if (partial.maxRuns !== undefined) merged.maxRuns = partial.maxRuns
   if (partial.notes !== undefined) merged.notes = partial.notes
+  if (partial.gate !== undefined) merged.gate = normalizeGate(partial.gate)
   if (partial.enabled !== undefined) merged.enabled = partial.enabled
   if (partial.createdAt !== undefined) merged.createdAt = partial.createdAt
   // Runtime / scheduler-owned — only if explicitly provided
@@ -285,6 +316,7 @@ export function upsertAutomation(
     updatedAt: now,
     sessionId: partial.sessionId ?? null,
     runs: partial.runs ? capRuns(partial.runs) : [],
+    gate: normalizeGate(partial.gate),
   }
   store.items.push(item)
   saveStore(store)

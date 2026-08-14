@@ -10,6 +10,7 @@ import {
 } from './automations/automationsStore'
 import { isSafeSlug } from './skillsStore'
 import { assertSafeSessionId } from './session/paths'
+import { gateConfigSchema } from './agent/autonomousGate'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -76,6 +77,7 @@ const UpsertSchema = z.object({
   schedule: ScheduleSchema.optional(),
   maxRuns: z.number().int().positive().nullable().optional(),
   notes: z.string().optional(),
+  gate: gateConfigSchema.nullable().optional(),
 })
 
 function hasTarget(goal?: string | null, skillSlug?: string | null): boolean {
@@ -150,6 +152,7 @@ export function registerAutomationsIpc(): void {
       if (data.schedule !== undefined) patch.schedule = data.schedule
       if (data.maxRuns !== undefined) patch.maxRuns = data.maxRuns
       if (data.notes !== undefined) patch.notes = data.notes
+      if (data.gate !== undefined) patch.gate = data.gate
       const result = upsertAutomation(patch)
       return success(result)
     } catch (err) {
