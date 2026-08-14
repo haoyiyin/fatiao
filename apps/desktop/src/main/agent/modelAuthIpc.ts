@@ -576,12 +576,8 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           modelId,
           headers: sanitizedHeaders,
           updatedAt: now,
-          ...(contextWindow !== undefined ? { contextWindow } : {}),
-          ...(maxTokens !== undefined
-            ? { maxTokens }
-            : contextWindow !== undefined
-              ? { maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) }
-              : {}),
+          contextWindow,
+          maxTokens,
         }
         metas[idx] = entry as any
 
@@ -597,12 +593,8 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           headers: sanitizedHeaders,
           createdAt: now,
           updatedAt: now,
-          ...(contextWindow !== undefined ? { contextWindow } : {}),
-          ...(maxTokens !== undefined
-            ? { maxTokens }
-            : contextWindow !== undefined
-              ? { maxTokens: Math.min(8192, Math.max(1024, Math.floor(contextWindow / 4))) }
-              : {}),
+          contextWindow,
+          maxTokens,
         }
         metas.push(entry as any)
 
