@@ -223,6 +223,8 @@ export type MessageKey =
   | 'settings.model.add.mode.custom'
   | 'settings.model.custom.contextWindow'
   | 'settings.model.custom.maxTokens'
+  | 'settings.model.custom.modeDefault'
+  | 'settings.model.custom.modeCustom'
   | 'settings.model.configuredEmpty'
   | 'settings.model.search'
   | 'settings.model.login'
@@ -544,6 +546,8 @@ const zh: Record<MessageKey, string> = {
   'settings.model.add.mode.custom': '自定义',
   'settings.model.custom.contextWindow': '上下文长度',
   'settings.model.custom.maxTokens': '最大输出 Tokens',
+  'settings.model.custom.modeDefault': '默认',
+  'settings.model.custom.modeCustom': '自定义',
   'settings.model.configuredEmpty': '添加模型后，在对话中选择',
   'settings.model.search': '搜索提供商…',
   'settings.model.login': '登录',
@@ -864,6 +868,8 @@ const en: Record<MessageKey, string> = {
   'settings.model.add.mode.custom': 'Custom',
   'settings.model.custom.contextWindow': 'Context length',
   'settings.model.custom.maxTokens': 'Max output tokens',
+  'settings.model.custom.modeDefault': 'Default',
+  'settings.model.custom.modeCustom': 'Custom',
   'settings.model.configuredEmpty': 'Add a model, then pick it in chat',
   'settings.model.search': 'Search providers…',
   'settings.model.login': 'Login',

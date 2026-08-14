@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Button, Input, InputNumber, List, Modal, App, Popconfirm, Radio, Segmented, Select, Space, Tag
+  Button, Input, InputNumber, List, Modal, App, Popconfirm, Radio, Segmented, Select, Space, Tag, Tooltip
 } from 'antd'
+import { DeleteOutlined, EditOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -126,12 +127,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     baseUrl: string
     modelId: string
     apiKey: string
-    contextWindow: number
-    maxTokens: number
-  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768, maxTokens: 8192 })
-  // maxTokens slider untouched → follow contextWindow auto-derive (mirrors main: min(8192, max(1024, ctx/4)))
-  const [maxTokensTouched, setMaxTokensTouched] = useState(false)
-  const derivedMaxTokens = (ctx: number) => Math.min(8192, Math.max(1024, Math.floor(ctx / 4)))
+    contextWindow: number | undefined
+    maxTokens: number | undefined
+  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: undefined, maxTokens: undefined })
+  const [ctxMode, setCtxMode] = useState<'default' | 'custom'>('default')
+  const [maxMode, setMaxMode] = useState<'default' | 'custom'>('default')
 
   // add modal mode (builtin|custom), only used when !customEditingId
   const [addMode, setAddMode] = useState<'builtin' | 'custom'>('custom')
@@ -336,17 +336,18 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     setLoginProviderId(null)
     setApiKey('')
     setSearchQuery('')
-    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: 32768, maxTokens: 8192 })
-    setMaxTokensTouched(false)
+    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: undefined, maxTokens: undefined })
+    setCtxMode('default')
+    setMaxMode('default')
     setCustomModalOpen(true)
     void loadProviders()
   }
 
   function openCustomEdit(m: CustomModelRow) {
     setCustomEditingId(m.id)
-    const ctx = m.contextWindow ?? 32768
-    setMaxTokensTouched(m.maxTokens != null)
-    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: ctx, maxTokens: m.maxTokens ?? derivedMaxTokens(ctx) })
+    setCtxMode(m.contextWindow != null ? 'custom' : 'default')
+    setMaxMode(m.maxTokens != null ? 'custom' : 'default')
+    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: m.contextWindow, maxTokens: m.maxTokens })
     setCustomModalOpen(true)
   }
 
@@ -367,8 +368,8 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       name: name.trim(),
       baseUrl: baseUrl.trim(),
       modelId: modelId.trim(),
-      contextWindow: customForm.contextWindow,
-      maxTokens: customForm.maxTokens,
+      contextWindow: ctxMode === 'custom' ? customForm.contextWindow : undefined,
+      maxTokens: maxMode === 'custom' ? customForm.maxTokens : undefined,
     }
     if (customEditingId) input.id = customEditingId
     if (apiKey.trim()) input.apiKey = apiKey.trim()
@@ -471,9 +472,9 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
             renderItem={(m) => (
               <List.Item
                 actions={[
-                  <Button key="edit" size="small" type="link" onClick={() => openCustomEdit(m)}>
-                    {t(locale, 'settings.model.custom.edit')}
-                  </Button>,
+                  <Tooltip key="edit" title={t(locale, 'settings.model.custom.edit')}>
+                    <Button size="small" type="text" icon={<EditOutlined />} aria-label={t(locale, 'settings.model.custom.edit')} onClick={() => openCustomEdit(m)} />
+                  </Tooltip>,
                   <Popconfirm
                     key="remove"
                     title={t(locale, 'settings.model.custom.removeConfirm')}
@@ -481,9 +482,9 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                     okText={t(locale, 'common.delete')}
                     cancelText={t(locale, 'common.cancel')}
                   >
-                    <Button size="small" danger type="link">
-                      {t(locale, 'settings.model.custom.remove')}
-                    </Button>
+                    <Tooltip title={t(locale, 'settings.model.custom.remove')}>
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={t(locale, 'settings.model.custom.remove')} />
+                    </Tooltip>
                   </Popconfirm>
                 ]}
               >
@@ -497,9 +498,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                       <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
                         {m.baseUrl}
                       </span>
-                      {m.contextWindow ? (
+                      {m.contextWindow != null ? (
                         <Tag>{Math.round(m.contextWindow / 1024)}k</Tag>
-                      ) : null}
+                      ) : (
+                        <Tag>{t(locale, 'settings.model.custom.modeDefault')}</Tag>
+                      )}
                       <Tag color={m.hasKey ? 'green' : 'default'}>
                         {t(locale, m.hasKey ? 'settings.model.custom.hasKey' : 'settings.model.custom.noKey')}
                       </Tag>
@@ -709,29 +712,53 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
             </div>
             <div style={{ marginBottom: 12 }}>
               <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.contextWindow')}</div>
-              <InputNumber
-                min={4096}
-                max={1048576}
-                step={1024}
-                value={customForm.contextWindow}
-                onChange={(v) => setCustomForm(prev => ({ ...prev, contextWindow: v ?? prev.contextWindow, maxTokens: maxTokensTouched ? prev.maxTokens : derivedMaxTokens(v ?? prev.contextWindow) }))}
-                style={{ width: '100%' }}
+              <Segmented
+                size="small"
+                value={ctxMode}
+                onChange={(val) => setCtxMode(val as 'default' | 'custom')}
+                options={[
+                  { label: t(locale, 'settings.model.custom.modeDefault'), value: 'default' },
+                  { label: t(locale, 'settings.model.custom.modeCustom'), value: 'custom' },
+                ]}
               />
+              {ctxMode === 'custom' && (
+                <InputNumber
+                  min={4096}
+                  max={1048576}
+                  step={1024}
+                  value={customForm.contextWindow}
+                  onChange={(v) => {
+                    if (v == null) return
+                    setCustomForm(prev => ({ ...prev, contextWindow: v }))
+                  }}
+                  style={{ width: '100%', marginTop: 8 }}
+                />
+              )}
             </div>
             <div style={{ marginBottom: 12 }}>
               <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.maxTokens')}</div>
-              <InputNumber
-                min={512}
-                max={262144}
-                step={512}
-                value={customForm.maxTokens}
-                onChange={(v) => {
-                  if (v == null) return
-                  setMaxTokensTouched(true)
-                  setCustomForm(prev => ({ ...prev, maxTokens: v }))
-                }}
-                style={{ width: '100%' }}
+              <Segmented
+                size="small"
+                value={maxMode}
+                onChange={(val) => setMaxMode(val as 'default' | 'custom')}
+                options={[
+                  { label: t(locale, 'settings.model.custom.modeDefault'), value: 'default' },
+                  { label: t(locale, 'settings.model.custom.modeCustom'), value: 'custom' },
+                ]}
               />
+              {maxMode === 'custom' && (
+                <InputNumber
+                  min={512}
+                  max={262144}
+                  step={512}
+                  value={customForm.maxTokens}
+                  onChange={(v) => {
+                    if (v == null) return
+                    setCustomForm(prev => ({ ...prev, maxTokens: v }))
+                  }}
+                  style={{ width: '100%', marginTop: 8 }}
+                />
+              )}
             </div>
           </>
         )}

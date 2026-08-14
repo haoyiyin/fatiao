@@ -28,8 +28,8 @@ export interface CustomProviderConfig {
     reasoning: boolean
     input: ('text' | 'image')[]
     cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
-    contextWindow: number
-    maxTokens: number
+    contextWindow?: number
+    maxTokens?: number
     headers?: Record<string, string>
   }>
 }
@@ -50,8 +50,8 @@ export function toProviderConfig(entry: CustomModelMeta): CustomProviderConfig {
         reasoning: false,
         input: ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: entry.contextWindow ?? 32768,
-        maxTokens: entry.maxTokens ?? 2048,
+        contextWindow: entry.contextWindow,
+        maxTokens: entry.maxTokens,
       },
     ],
   }
