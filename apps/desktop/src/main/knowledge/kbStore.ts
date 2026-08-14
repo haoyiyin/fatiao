@@ -1,0 +1,155 @@
+import { join } from 'path'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
+import { randomUUID } from 'crypto'
+import { FatiaoErrorCode } from '@fatiao/shared'
+import type { FatiaoErrorCodeType } from '@fatiao/shared'
+
+export type KBFileStatus = 'pending' | 'done' | 'error'
+
+export interface KBFile {
+  id: string
+  name: string
+  ext: string
+  size: number
+  status: KBFileStatus
+  error?: string
+  chunks?: number
+  ingestedAt?: string
+}
+
+export interface KB {
+  id: string
+  name: string
+  createdAt: string
+  files: KBFile[]
+}
+
+interface KBIndex {
+  version: 1
+  kbs: KB[]
+}
+
+const INDEX_VERSION = 1
+
+let dataRoot: string | null = null
+
+type KBError = Error & { fatiaoCode?: FatiaoErrorCodeType }
+
+function kbErr(message: string, code: FatiaoErrorCodeType): KBError {
+  return Object.assign(new Error(message), { fatiaoCode: code })
+}
+
+function ensureDataRoot(): string {
+  if (!dataRoot) throw new Error('Knowledge base dataRoot not initialized')
+  return dataRoot
+}
+
+function kbDir(): string {
+  return join(ensureDataRoot(), 'knowledge')
+}
+
+function indexPath(): string {
+  return join(kbDir(), 'index.json')
+}
+
+function load(): KBIndex {
+  const fp = indexPath()
+  try {
+    if (!existsSync(fp)) return { version: INDEX_VERSION, kbs: [] }
+    const raw = readFileSync(fp, 'utf-8')
+    const json = JSON.parse(raw) as Partial<KBIndex>
+    if (!Array.isArray(json?.kbs)) throw new Error('invalid index')
+    return { version: INDEX_VERSION, kbs: json.kbs }
+  } catch {
+    // Corrupt index — quarantine and start fresh
+    try {
+      if (existsSync(fp)) renameSync(fp, `${fp}.bak`)
+    } catch {
+      // best-effort
+    }
+    return { version: INDEX_VERSION, kbs: [] }
+  }
+}
+
+function save(idx: KBIndex): void {
+  const dir = kbDir()
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  const fp = indexPath()
+  const tmp = `${fp}.tmp`
+  writeFileSync(tmp, JSON.stringify(idx, null, 2), 'utf-8')
+  renameSync(tmp, fp)
+}
+
+export function init(dataRootPath: string): void {
+  dataRoot = dataRootPath
+  const dir = kbDir()
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  load()
+}
+
+export function list(): KB[] {
+  return load().kbs
+}
+
+export function create(name: string): KB {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('知识库名称不能为空')
+  const idx = load()
+  if (idx.kbs.some((kb) => kb.name === trimmed)) {
+    throw kbErr('知识库名称已存在', FatiaoErrorCode.KB_DUPLICATE_NAME)
+  }
+  const kb: KB = {
+    id: randomUUID(),
+    name: trimmed,
+    createdAt: new Date().toISOString(),
+    files: [],
+  }
+  idx.kbs.push(kb)
+  save(idx)
+  return kb
+}
+
+export function remove(id: string): boolean {
+  const idx = load()
+  const before = idx.kbs.length
+  idx.kbs = idx.kbs.filter((kb) => kb.id !== id)
+  if (idx.kbs.length === before) return false
+  save(idx)
+  return true
+}
+
+export function addFile(
+  kbId: string,
+  meta: { id: string; name: string; ext: string; size: number },
+): KBFile | null {
+  const idx = load()
+  const kb = idx.kbs.find((k) => k.id === kbId)
+  if (!kb) return null
+  const file: KBFile = { status: 'pending', ...meta }
+  kb.files.push(file)
+  save(idx)
+  return file
+}
+
+export function updateFile(
+  kbId: string,
+  fileId: string,
+  patch: Partial<KBFile>,
+): KBFile | null {
+  const idx = load()
+  const file = idx.kbs.find((k) => k.id === kbId)?.files.find((f) => f.id === fileId)
+  if (!file) return null
+  Object.assign(file, patch)
+  save(idx)
+  return file
+}
+
+export function getNames(ids: string[]): Record<string, string> {
+  const idx = load()
+  const out: Record<string, string> = {}
+  for (const id of ids) {
+    const kb = idx.kbs.find((k) => k.id === id)
+    if (kb) out[id] = kb.name
+  }
+  return out
+}

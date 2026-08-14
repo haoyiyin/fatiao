@@ -76,6 +76,7 @@ export interface Session {
   folderName?: string | null
   modelOverride?: ModelOverride | null
   permissionMode?: LegacyPermissionMode
+  knowledgeBaseIds?: string[]
   messages: Message[]
   artifacts: Artifact[]
   // ephemeral — never persisted (stripped before storage)
@@ -117,6 +118,7 @@ export type SessionAction =
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: LegacyPermissionMode }
+  | { type: 'session/setKnowledgeBaseIds'; sessionId: string; knowledgeBaseIds: string[] }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'session/clearActive' }

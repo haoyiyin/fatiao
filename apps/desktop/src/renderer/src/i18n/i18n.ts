@@ -24,6 +24,9 @@ export type MessageKey =
   | 'composer.model.placeholder'
   | 'composer.model.addCustom'
   | 'composer.model.deleted'
+  | 'composer.kbPlaceholder'
+  | 'composer.kbEmpty'
+  | 'composer.kbLabel'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -195,6 +198,30 @@ export type MessageKey =
   | 'skills.enabled'
   | 'skills.disabled'
   | 'skills.factory'
+  | 'nav.knowledge'
+  | 'kb.title'
+  | 'kb.empty'
+  | 'kb.create'
+  | 'kb.createPlaceholder'
+  | 'kb.nameRequired'
+  | 'kb.deleteConfirmTitle'
+  | 'kb.deleteConfirmBody'
+  | 'kb.files'
+  | 'kb.noFiles'
+  | 'kb.statusPending'
+  | 'kb.statusDone'
+  | 'kb.statusError'
+  | 'kb.serviceStatus'
+  | 'kb.serviceIdle'
+  | 'kb.serviceBooting'
+  | 'kb.serviceReady'
+  | 'kb.serviceFailed'
+  | 'kb.upload'
+  | 'kb.uploading'
+  | 'kb.parsing'
+  | 'kb.uploadDone'
+  | 'kb.uploadFailed'
+  | 'kb.uploadHint'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
@@ -365,6 +392,9 @@ const zh: Record<MessageKey, string> = {
   'composer.model.placeholder': '选择模型',
   'composer.model.addCustom': '添加自定义模型…',
   'composer.model.deleted': '已删除',
+  'composer.kbPlaceholder': '知识库（可选）',
+  'composer.kbEmpty': '暂无知识库，可在侧栏创建',
+  'composer.kbLabel': '知识库',
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
@@ -537,6 +567,31 @@ const zh: Record<MessageKey, string> = {
   'skills.enabled': '已启用',
   'skills.disabled': '已禁用',
   'skills.factory': '出厂',
+  'nav.knowledge': '知识库',
+  'kb.title': '知识库',
+  'kb.empty': '暂无知识库，点击下方创建',
+  'kb.create': '新建知识库',
+  'kb.createPlaceholder': '知识库名称',
+  'kb.nameRequired': '名称不能为空',
+  'kb.deleteConfirmTitle': '删除知识库',
+  'kb.deleteConfirmBody': '删除后其中已索引的文件将不可检索，确定删除「{name}」？',
+  'kb.files': '文件',
+  'kb.noFiles': '暂无文件',
+  'kb.statusPending': '待处理',
+  'kb.statusDone': '已索引',
+  'kb.statusError': '失败',
+  'kb.serviceStatus': '服务状态',
+  'kb.serviceIdle': '未启动',
+  'kb.serviceBooting': '启动中',
+  'kb.serviceReady': '就绪',
+  'kb.serviceFailed': '失败',
+  'kb.upload': '上传文件',
+  'kb.uploading': '上传中',
+  'kb.parsing': '解析中',
+  'kb.uploadDone': '已索引',
+  'kb.uploadFailed': '失败',
+  'kb.uploadHint':
+    '支持 txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/图片/音频，单文件 ≤200MB',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -706,6 +761,9 @@ const en: Record<MessageKey, string> = {
   'composer.model.placeholder': 'Select model',
   'composer.model.addCustom': 'Add custom model…',
   'composer.model.deleted': 'deleted',
+  'composer.kbPlaceholder': 'Knowledge bases (optional)',
+  'composer.kbEmpty': 'No KBs yet — create one in the sidebar',
+  'composer.kbLabel': 'KB',
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
@@ -878,6 +936,31 @@ const en: Record<MessageKey, string> = {
   'skills.enabled': 'Enabled',
   'skills.disabled': 'Disabled',
   'skills.factory': 'Built-in',
+  'nav.knowledge': 'Knowledge',
+  'kb.title': 'Knowledge Bases',
+  'kb.empty': 'No knowledge bases yet — create one below',
+  'kb.create': 'New KB',
+  'kb.createPlaceholder': 'KB name',
+  'kb.nameRequired': 'Name required',
+  'kb.deleteConfirmTitle': 'Delete KB',
+  'kb.deleteConfirmBody': 'Delete KB 「{name}」? Indexed files become unsearchable.',
+  'kb.files': 'Files',
+  'kb.noFiles': 'No files',
+  'kb.statusPending': 'pending',
+  'kb.statusDone': 'indexed',
+  'kb.statusError': 'failed',
+  'kb.serviceStatus': 'Service',
+  'kb.serviceIdle': 'idle',
+  'kb.serviceBooting': 'starting',
+  'kb.serviceReady': 'ready',
+  'kb.serviceFailed': 'failed',
+  'kb.upload': 'Upload files',
+  'kb.uploading': 'uploading',
+  'kb.parsing': 'parsing',
+  'kb.uploadDone': 'indexed',
+  'kb.uploadFailed': 'failed',
+  'kb.uploadHint':
+    'Supports txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/images/audio, ≤200MB each',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',

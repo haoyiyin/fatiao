@@ -182,10 +182,20 @@ const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
 - 命令勿写密钥。`
 
 /** Production system prompt: base + runtime env + shell probe rules. */
-export function buildSystemPrompt(runtime?: ShellRuntime, selfImproveOn: boolean = true): string {
+export function buildSystemPrompt(
+  runtime?: ShellRuntime,
+  selfImproveOn: boolean = true,
+  kbs?: Array<{ id: string; name: string }>,
+): string {
   const base = selfImproveOn
     ? SYSTEM_PROMPT
     : SYSTEM_PROMPT.replace(INTENT_D_SELF_IMPROVE, INTENT_D_ASK).replace(INTENT_D_HEADING, INTENT_D_HEADING_ASK)
-  if (!runtime) return base
-  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n`
+  const kbSection =
+    kbs && kbs.length > 0
+      ? `\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n${kbs
+          .map((kb) => `- ${kb.name} (id: ${kb.id})`)
+          .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.search 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名。不要编造知识库内容。`
+      : ''
+  if (!runtime) return base + kbSection
+  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n${kbSection}`
 }

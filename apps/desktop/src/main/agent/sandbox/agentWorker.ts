@@ -256,7 +256,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted)
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs)
       return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
     },
   })

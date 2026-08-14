@@ -11,6 +11,7 @@ export interface RunOpts {
   runId?: string
   onLog?: (step: AgentStepResult) => void
   signal?: AbortSignal
+  kbs?: Array<{ id: string; name: string }>
 }
 
 export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {

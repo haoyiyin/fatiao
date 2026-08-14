@@ -4,6 +4,7 @@ import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import AutomationPanel from '../automation/AutomationPanel'
+import KnowledgePanel from '../knowledge/KnowledgePanel'
 import SettingsPanel from './SettingsPanel'
 import { OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
@@ -14,7 +15,7 @@ import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 
-type MainView = 'chat' | 'skills' | 'automation' | 'settings'
+type MainView = 'chat' | 'skills' | 'automation' | 'settings' | 'knowledge'
 
 const { Sider } = Layout
 
@@ -165,6 +166,8 @@ export default function AppShell(): JSX.Element {
       <Layout className="ft-main">
         {mainView === 'skills' ? (
           <SkillsPanel />
+        ) : mainView === 'knowledge' ? (
+          <KnowledgePanel />
         ) : mainView === 'automation' ? (
           <AutomationPanel
             onSend={onSend}

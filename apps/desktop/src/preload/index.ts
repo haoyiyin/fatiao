@@ -95,7 +95,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),
@@ -114,6 +114,21 @@ const api = {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)
     return () => { ipcRenderer.removeListener('agent:log', handler) }
+  },
+
+  // ── Knowledge Base ──
+  kbList: (): Promise<unknown> => ipcRenderer.invoke('knowledge:list'),
+  kbCreate: (name: string): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:create', { name }),
+  kbRemove: (kbId: string): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:remove', { kbId }),
+  kbAddFiles: (kbId: string): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:addFiles', { kbId }),
+  kbStatus: (): Promise<unknown> => ipcRenderer.invoke('knowledge:status'),
+  onKbProgress: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('knowledge:progress', handler)
+    return () => { ipcRenderer.removeListener('knowledge:progress', handler) }
   },
 
   // ── Settings ──
