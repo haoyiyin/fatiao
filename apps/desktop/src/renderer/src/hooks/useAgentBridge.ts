@@ -1014,9 +1014,32 @@ export function useAgentBridge() {
     const trimmed = newContent.trim()
     if (!trimmed) return
 
-    dispatch({ type: 'message/update', sessionId, messageId, content: newContent })
-    // truncateAfter keys off activeSessionId in the reducer; edit UI lives in active session.
-    dispatch({ type: 'message/truncateAfter', id: messageId })
+    // Running guard: never truncate while this session has an in-flight run — the
+    // caller stays in edit mode. Mirrors onSend's isBusy gate (runOne has no guard).
+    const sess = storeRef.current.sessions.find((s) => s.id === sessionId)
+    const isBusy =
+      sess?.running ||
+      kickoffRef.current.has(sessionId) ||
+      drainLockRef.current.has(sessionId)
+    if (isBusy) return
+
+    // Drop pending queue entries — they reference context truncation will remove.
+    clearSessionQueue(sessionId)
+
+    // Clear followUps on all assistant messages in this session (new turn started) —
+    // same parity as runOne so stale chips don't survive on earlier messages.
+    const curMsgs = sess?.messages ?? []
+    for (const m of curMsgs) {
+      if (m.role === 'assistant' && m.followUps) {
+        dispatch({
+          type: 'message/update',
+          sessionId,
+          messageId: m.id,
+          followUps: null,
+          silent: true,
+        })
+      }
+    }
 
     // New user send supersedes cancel intent — must show running immediately.
     cancelIntentRef.current.delete(sessionId)
@@ -1091,6 +1114,12 @@ export function useAgentBridge() {
         return
       }
     }
+
+    // Only now that ensureDir resolved (or the session already owns a dir) may we
+    // mutate + truncate — a failed ensureDir must not leave the renderer truncated
+    // with no run.
+    dispatch({ type: 'message/update', sessionId, messageId, content: newContent })
+    dispatch({ type: 'message/truncateAfter', sessionId, id: messageId })
 
     try {
       const cur3 = storeRef.current

@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type ErrorInfo,
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode
 } from 'react'
@@ -245,6 +246,23 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [hovered, setHovered] = useState(false)
+  const [focused, setFocused] = useState(false)
+  const actionsRef = useRef<HTMLDivElement>(null)
+
+  // Run started (canEdit flips false) → leave edit mode; stale textarea must not survive.
+  useEffect(() => {
+    if (!canEdit && editing) {
+      setEditing(false)
+      setDraft('')
+    }
+  }, [canEdit, editing])
+
+  const onActionFocus = (): void => setFocused(true)
+  const onActionBlur = (e: FocusEvent<HTMLButtonElement>): void => {
+    const next = e.relatedTarget as Node | null
+    if (next && actionsRef.current?.contains(next)) return
+    setFocused(false)
+  }
 
   const thinkingRaw = typeof message.thinking === 'string' ? message.thinking : ''
   const hasThinking = thinkingRaw.length > 0
@@ -457,10 +475,11 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
           <>
             {bodyBlock}
             <div
+              ref={actionsRef}
               className="ft-bubble-actions"
               style={{
-                opacity: hovered ? 1 : 0,
-                pointerEvents: hovered ? 'auto' : 'none',
+                opacity: hovered || focused ? 1 : 0,
+                pointerEvents: hovered || focused ? 'auto' : 'none',
                 transition: 'opacity 0.12s ease',
               }}
             >
@@ -468,6 +487,8 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
                 type="button"
                 className="ft-bubble-action"
                 onClick={() => void copyContent()}
+                onFocus={onActionFocus}
+                onBlur={onActionBlur}
                 title={t(locale, 'chat.copy')}
                 aria-label={t(locale, 'chat.copy')}
               >
@@ -478,6 +499,8 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
                   type="button"
                   className="ft-bubble-action"
                   onClick={startEdit}
+                  onFocus={onActionFocus}
+                  onBlur={onActionBlur}
                   title={t(locale, 'chat.edit')}
                   aria-label={t(locale, 'chat.edit')}
                 >

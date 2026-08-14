@@ -115,7 +115,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       }
     }
     case 'message/truncateAfter': {
-      const sid = state.activeSessionId
+      const sid = action.sessionId
       if (!sid) return state
       const now = Date.now()
       return {
