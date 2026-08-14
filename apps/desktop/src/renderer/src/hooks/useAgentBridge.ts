@@ -20,6 +20,7 @@ const ERR_KEYS = new Set([
   'E_MODEL_RATE',
   'E_MODEL_NETWORK',
   'E_MODEL_ERROR',
+  'E_SESSION_RUNNING',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {
