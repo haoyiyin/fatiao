@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 
 // Expose only typed allowlist — no unrestricted ipcRenderer.invoke surface.
 const api = {
@@ -255,6 +255,7 @@ const api = {
     ipcRenderer.invoke('office:write', params),
   officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }): Promise<unknown> =>
     ipcRenderer.invoke('office:importFile', params),
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('artifact:changed', handler)

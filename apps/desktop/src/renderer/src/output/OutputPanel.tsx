@@ -1,5 +1,6 @@
 import {
   useMemo,
+  type DragEvent,
 } from 'react'
 import { Button, Empty, Typography, App } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, FileAddOutlined } from '@ant-design/icons'
@@ -41,6 +42,36 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     }
   }
 
+  const OFFICE_DROP_EXTS = new Set(['.docx', '.xlsx', '.pptx'])
+
+  const handleDrop = async (e: DragEvent<HTMLDivElement>): Promise<void> => {
+    e.preventDefault()
+    if (!store.activeSessionId) return
+    const file = e.dataTransfer.files[0]
+    if (!file) return
+    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+    if (!OFFICE_DROP_EXTS.has(ext)) {
+      msg.error(t(locale, 'output.dropImportBad'))
+      return
+    }
+    const absPath = window.api.getPathForFile(file)
+    if (!absPath) {
+      msg.error(t(locale, 'output.importOfficeFail'))
+      return
+    }
+    try {
+      const res = (await window.api.officeImportFile({
+        sessionId: store.activeSessionId,
+        absPath,
+      })) as { ok?: boolean; message?: string }
+      if (!res?.ok) {
+        msg.error(res?.message || t(locale, 'output.importOfficeFail'))
+      }
+    } catch {
+      msg.error(t(locale, 'output.importOfficeFail'))
+    }
+  }
+
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
   const setActiveArtifactId = (id: string | null) => {
     if (!store.activeSessionId) return
@@ -61,7 +92,12 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const showTabs = openedTabs.length > 0
 
   return (
-    <div className="ft-output">
+    <div
+      className="ft-output"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+      title={t(locale, 'output.dropImportHint')}
+    >
       <div className="ft-output-header">
         <div className="ft-output-header-left">
           {/* artifact-only: no workflow controls */}

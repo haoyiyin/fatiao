@@ -168,6 +168,7 @@ automationPing: () => Promise<unknown>
       props?: Record<string, string>
     }) => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>
+    getPathForFile: (file: File) => string
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
     // Actions
     actionsList: () => Promise<unknown>

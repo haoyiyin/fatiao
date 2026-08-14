@@ -2,6 +2,7 @@ import { Typography } from 'antd'
 import { OfficePreview, type OfficeSub } from './OfficePreview'
 import { SheetGrid } from './SheetGrid'
 import { DocxPanel } from './DocxPanel'
+import { PptxPanel } from './PptxPanel'
 
 const { Text } = Typography
 
@@ -37,6 +38,8 @@ export function OfficeEditorShell({ artifactId, sub }: OfficeEditorShellProps): 
           <SheetGrid id={artifactId} />
         ) : sub === 'docx' ? (
           <DocxPanel id={artifactId} />
+        ) : sub === 'pptx' ? (
+          <PptxPanel id={artifactId} />
         ) : (
           <OfficePreview id={artifactId} sub={sub ?? 'docx'} />
         )}
