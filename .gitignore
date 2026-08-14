@@ -36,6 +36,9 @@ _git_debug.txt
 # JS / Electron (C# trees removed; electron-builder output = dist-electron)
 node_modules/
 apps/desktop/out/
+
+# OfficeCLI pinned binary — fetched by scripts/fetch-officecli.mjs, never committed
+apps/desktop/resources/officecli/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 out/
