@@ -36,6 +36,7 @@ const RunSchema = z.object({
     })
     .optional(),
   permissionMode: z.enum(['default', 'full']).default('default'),
+  editLastUser: z.boolean().optional(),
 })
 
 async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
@@ -87,6 +88,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: 'default' | 'full' = 'default',
+    editLastUser = false,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
     let effectiveOverride = modelOverride
@@ -166,6 +168,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             onEvent: emit,
             modelOverride: effectiveOverride ?? undefined,
             permissionMode,
+            editLastUser,
           })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
@@ -292,6 +295,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: 'default' | 'full',
+    editLastUser = false,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
@@ -324,7 +328,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -342,8 +346,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode } = parsed.data
-    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode)
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser } = parsed.data
+    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode, editLastUser ?? false)
   })
 
   // ── Approval ──

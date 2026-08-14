@@ -12,6 +12,27 @@ export function resolvePiSessionDir(sessionCwd: string): string {
  * Guard: if both sessionCwd and piSessionDir are provided, assert
  * piSessionDir is under sessionCwd (path.relative must not contain '..').
  */
+/**
+ * Find the last (nearest-leaf) role=user message on the current leaf path and
+ * return its parentId, so a caller can branch() there and append an edited
+ * turn as the original's sibling. Returns null when there is no prior user
+ * entry, or when that user entry is the root (nothing to branch from) — the
+ * caller should then fall back to a normal run.
+ */
+export function findLastUserEntryParentId(manager: SessionManager): string | null {
+  // getBranch() walks leaf→root then reverses, so path is root→leaf. Scan
+  // backward to find the user turn nearest the leaf (past compaction/branch
+  // summary/custom entries on the path are skipped by the type guard).
+  const path = manager.getBranch()
+  for (let i = path.length - 1; i >= 0; i--) {
+    const entry = path[i]
+    if (entry.type === 'message' && entry.message.role === 'user') {
+      return entry.parentId
+    }
+  }
+  return null
+}
+
 export function openPiSessionManager(sessionCwd: string, piSessionDir?: string): SessionManager {
   const dir = piSessionDir ?? resolvePiSessionDir(sessionCwd)
 
