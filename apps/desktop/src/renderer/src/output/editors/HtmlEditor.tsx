@@ -8,13 +8,14 @@ interface HtmlEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
+  showCode: boolean
 }
 
 function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
   return c != null && c.type === 'html' && typeof (c as HtmlContent).html === 'string'
 }
 
-export default function HtmlEditor({ draft, setDraft, locale }: HtmlEditorProps): JSX.Element {
+export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEditorProps): JSX.Element {
   const [ratio, onDrag] = useSplitPane()
 
   const handleChange = useCallback(
@@ -36,6 +37,14 @@ export default function HtmlEditor({ draft, setDraft, locale }: HtmlEditorProps)
         <span className="ft-editor-md-empty-text">
           {locale === 'zh' ? '无法加载 HTML 内容' : 'Cannot load HTML content'}
         </span>
+      </div>
+    )
+  }
+
+  if (!showCode) {
+    return (
+      <div className="ft-artifact-html">
+        <iframe className="ft-html-preview" sandbox="" srcDoc={draft.html} title="HTML preview" />
       </div>
     )
   }
