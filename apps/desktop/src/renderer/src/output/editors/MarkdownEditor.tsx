@@ -7,6 +7,7 @@ interface MarkdownEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
+  showCode: boolean
 }
 
 function isDocContent(c: ArtifactContent | null): c is DocContent {
@@ -17,6 +18,7 @@ export default function MarkdownEditor({
   draft,
   setDraft,
   locale,
+  showCode,
 }: MarkdownEditorProps): JSX.Element {
   const [ratio, onDrag] = useSplitPane()
 
@@ -34,6 +36,14 @@ export default function MarkdownEditor({
         <span className="ft-editor-md-empty-text">
           {locale === 'zh' ? '无法加载文档内容' : 'Cannot load document content'}
         </span>
+      </div>
+    )
+  }
+
+  if (!showCode) {
+    return (
+      <div className="ft-editor-md-preview">
+        <Markdown>{draft.markdown}</Markdown>
       </div>
     )
   }

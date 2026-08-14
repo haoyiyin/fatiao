@@ -55,6 +55,8 @@ export type MessageKey =
   | 'output.editingDisabled'
   | 'output.undo'
   | 'output.redo'
+  | 'output.showCode'
+  | 'output.showPreview'
   | 'output.sheet.addRow'
   | 'output.sheet.addCol'
   | 'output.sheet.delRow'
@@ -373,6 +375,8 @@ const zh: Record<MessageKey, string> = {
   'output.editingDisabled': '只读',
   'output.undo': '撤销',
   'output.redo': '重做',
+  'output.showCode': '查看代码',
+  'output.showPreview': '查看预览',
   'output.sheet.addRow': '加行',
   'output.sheet.addCol': '加列',
   'output.sheet.delRow': '删行',
@@ -691,6 +695,8 @@ const en: Record<MessageKey, string> = {
   'output.editingDisabled': 'Read-only',
   'output.undo': 'Undo',
   'output.redo': 'Redo',
+  'output.showCode': 'View code',
+  'output.showPreview': 'View preview',
   'output.sheet.addRow': 'Add row',
   'output.sheet.addCol': 'Add column',
   'output.sheet.delRow': 'Delete row',
