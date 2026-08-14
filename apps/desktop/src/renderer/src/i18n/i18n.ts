@@ -11,6 +11,9 @@ export type MessageKey =
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
+  | 'composer.upload'
+  | 'composer.removeAttachment'
+  | 'attachment.label'
   | 'composer.running'
   | 'composer.send'
   | 'composer.model'
@@ -338,6 +341,9 @@ const zh: Record<MessageKey, string> = {
   'task.defaultTitle': '新任务',
   'composer.placeholder': '描述你想完成的任务…',
   'composer.needTask': '请先新建或选择任务',
+  'composer.upload': '上传文件',
+  'composer.removeAttachment': '移除附件',
+  'attachment.label': '附件',
   'composer.running': '执行中…',
   'composer.send': '发送',
   'composer.model': '模型',
@@ -665,6 +671,9 @@ const en: Record<MessageKey, string> = {
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe your task…',
   'composer.needTask': 'Create or select a task first',
+  'composer.upload': 'Upload files',
+  'composer.removeAttachment': 'Remove attachment',
+  'attachment.label': 'Attachment',
   'composer.running': 'Running…',
   'composer.send': 'Send',
   'composer.model': 'Model',

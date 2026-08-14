@@ -1,5 +1,7 @@
-import { ipcMain } from 'electron'
+import { ipcMain, dialog } from 'electron'
 import { z } from 'zod'
+import { basename, join } from 'node:path'
+import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
 import {
   ensureSessionDir,
   deleteSessionDir,
@@ -94,6 +96,12 @@ const SessionIdSchema = z.object({
   sessionId: z.string().min(1),
 })
 
+const UploadFilesSchema = z.object({
+  sessionId: z.string().min(1),
+})
+
+type UploadValue = { name: string; relPath: string; size: number }
+
 // ── Shared result type ──
 interface EnsureDirValue {
   sessionId: string
@@ -162,6 +170,51 @@ export function registerSessionIpc(): void {
       })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('session:uploadFiles', async (_e, params: unknown): Promise<Result<UploadValue[]>> => {
+    try {
+      const parsed = UploadFilesSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId } = parsed.data
+      const { absolutePath: abs } = ensureSessionDir(sessionId)
+      const uploadsDir = join(abs, 'uploads')
+      mkdirSync(uploadsDir, { recursive: true })
+
+      const r = await dialog.showOpenDialog({
+        properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '所有文件', extensions: ['*'] }],
+      })
+      if (r.canceled || !r.filePaths.length) return success([])
+
+      const out: UploadValue[] = []
+      for (const p of r.filePaths) {
+        const name = basename(p).replace(/[\u0000-\u001f\u007f]/g, '')
+        if (!name || name === '.' || name === '..') continue
+
+        const dot = name.lastIndexOf('.')
+        const stem = dot > 0 ? name.slice(0, dot) : name
+        const ext = dot > 0 ? name.slice(dot) : ''
+        let finalName = name
+        let n = 1
+        while (existsSync(join(uploadsDir, finalName))) {
+          finalName = `${stem}_${n}${ext}`
+          n++
+        }
+
+        const dest = join(uploadsDir, finalName)
+        copyFileSync(p, dest)
+        out.push({
+          name: finalName,
+          relPath: `uploads/${finalName}`,
+          size: statSync(dest).size,
+        })
+      }
+      return success(out)
+    } catch (err) {
+      return failure(`文件上传失败：${err instanceof Error ? err.message : String(err)}`)
     }
   })
 

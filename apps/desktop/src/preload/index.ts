@@ -174,6 +174,8 @@ const api = {
     ipcRenderer.invoke('session:getDir', payload),
   sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:loadTranscript', payload),
+  uploadFiles: (payload: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:uploadFiles', payload),
 
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),

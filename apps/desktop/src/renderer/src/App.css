@@ -1037,6 +1037,28 @@ body,
   flex: 1 1 auto;
   min-width: 0;
 }
+.ft-composer-left-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ft-composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ft-composer-attachments > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--ft-radius-sm);
+  background: var(--ft-bg-hover);
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
 .ft-composer-card .ft-composer-input,
 .ft-composer-card .ft-composer-input.ant-input,
 .ft-composer-card textarea.ft-composer-input {
@@ -1600,6 +1622,40 @@ body,
   align-items: center;
 }
 
+
+/* ── Message Attachment Cards ── */
+.ft-attachment-card-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 440px;
+  margin-top: 4px;
+}
+.ft-attachment-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--ft-bg-surface);
+  border: var(--ft-border);
+  border-radius: var(--ft-radius-sm);
+  max-width: 440px;
+  box-sizing: border-box;
+}
+.ft-attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--ft-text);
+}
+.ft-attachment-size {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ft-text-secondary);
+}
 /* ── Artifact Tray (unlinked artifacts) ── */
 .ft-artifact-tray {
   display: flex;

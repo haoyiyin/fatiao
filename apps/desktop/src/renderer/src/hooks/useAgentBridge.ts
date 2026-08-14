@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction, QueuedMessage, Artifact } from '../types/session'
+import type { SessionAction, QueuedMessage, Artifact, Attachment } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
@@ -757,10 +757,15 @@ export function useAgentBridge() {
   // ---- Queue helpers ----
   const MAX_QUEUE = 8
 
-  const enqueueFollowUp = (sid: string, text: string): boolean => {
+  const enqueueFollowUp = (sid: string, text: string, attachments?: Attachment[]): boolean => {
     const q = queueRef.current.get(sid) ?? []
     if (q.length >= MAX_QUEUE) return false
-    const entry: QueuedMessage = { id: uuid(), text, createdAt: Date.now() }
+    const entry: QueuedMessage = {
+      id: uuid(),
+      text,
+      createdAt: Date.now(),
+      ...(attachments?.length ? { attachments } : {}),
+    }
     queueRef.current.set(sid, [...q, entry])
     bumpQueue()
     return true
@@ -795,7 +800,7 @@ export function useAgentBridge() {
     queueRef.current.set(sid, shifted)
     bumpQueue()
     try {
-      await runOne(sid, next.text)
+      await runOne(sid, next.text, undefined, next.attachments)
     } finally {
       drainLockRef.current.delete(sid)
       // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
@@ -812,11 +817,18 @@ export function useAgentBridge() {
     sid: string,
     text: string,
     opts?: { modelOverride?: import('../types/session').ModelOverride | null },
+    attachments?: Attachment[],
   ): Promise<void> => {
     dispatch({
       type: 'message/append',
       sessionId: sid,
-      message: { id: uuid(), role: 'user', content: text, createdAt: Date.now() },
+      message: {
+        id: uuid(),
+        role: 'user',
+        content: text,
+        createdAt: Date.now(),
+        ...(attachments?.length ? { attachments } : {}),
+      },
     })
 
     // Clear followUps on all assistant messages in this session (new turn started)
@@ -918,9 +930,14 @@ export function useAgentBridge() {
           modelId: mo.modelId,
         })
       }
+      const goal =
+        text +
+        (attachments?.length
+          ? attachments.map((a) => '\n\n[附件] ' + a.relPath).join('')
+          : '')
       const res = (await window.api.agentRun({
         sessionId: sid,
-        goal: text,
+        goal,
         modelOverride: mo,
         permissionMode,
       })) as {
@@ -1014,6 +1031,15 @@ export function useAgentBridge() {
     const trimmed = newContent.trim()
     if (!trimmed) return
 
+    const editedAtts = storeRef.current.sessions
+      .find((s) => s.id === sessionId)
+      ?.messages.find((m) => m.id === messageId)?.attachments
+    const goal =
+      trimmed +
+      (editedAtts?.length
+        ? editedAtts.map((a) => '\n\n[附件] ' + a.relPath).join('')
+        : '')
+
     dispatch({ type: 'message/update', sessionId, messageId, content: newContent })
     // truncateAfter keys off activeSessionId in the reducer; edit UI lives in active session.
     dispatch({ type: 'message/truncateAfter', id: messageId })
@@ -1105,7 +1131,7 @@ export function useAgentBridge() {
       }
       const res = (await window.api.agentRun({
         sessionId,
-        goal: trimmed,
+        goal,
         modelOverride: mo,
         permissionMode,
         editLastUser: true,
@@ -1194,9 +1220,10 @@ export function useAgentBridge() {
     async (
       text: string,
       opts?: { modelOverride?: import('../types/session').ModelOverride | null; permissionMode?: 'default' | 'full' },
+      attachments?: Attachment[],
     ): Promise<boolean> => {
       const trimmed = text.trim()
-      if (!trimmed) return false
+      if (!trimmed && !attachments?.length) return false
       if (sendLockRef.current) return false
       sendLockRef.current = true
 
@@ -1233,7 +1260,7 @@ export function useAgentBridge() {
 
       // New session → always runOne (no queue before session exists)
       if (justCreated) {
-        await runOne(sid, trimmed, opts)
+        await runOne(sid, trimmed, opts, attachments)
         return true
       }
 
@@ -1246,19 +1273,19 @@ export function useAgentBridge() {
         drainLockRef.current.has(sid)
 
       if (isBusy) {
-        return enqueueFollowUp(sid, trimmed)
+        return enqueueFollowUp(sid, trimmed, attachments)
       }
 
       // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
       const pending = queueRef.current.get(sid)
       if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed)
+        const ok = enqueueFollowUp(sid, trimmed, attachments)
         if (ok) void tryDrainQueue(sid)
         return ok
       }
 
       // Idle → runOne directly
-      await runOne(sid, trimmed, opts)
+      await runOne(sid, trimmed, opts, attachments)
       return true
     },
     [dispatch],

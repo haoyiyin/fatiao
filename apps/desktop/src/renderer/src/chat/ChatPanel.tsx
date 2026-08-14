@@ -8,7 +8,7 @@ import SubagentPanel from './SubagentPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { ModelOverride, QueuedMessage } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment } from '../types/session'
 import type { TodoSnapshot } from './TodoPanel'
 import type { SubagentSnapshot } from './SubagentPanel'
 import AskUserCard, { type AskUserPrompt } from './AskUserModal'
@@ -17,6 +17,7 @@ interface ChatPanelProps {
   onSend: (
     text: string,
     opts?: { modelOverride?: ModelOverride | null; permissionMode?: 'default' | 'full' },
+    attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void
   running: boolean

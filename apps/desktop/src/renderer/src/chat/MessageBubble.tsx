@@ -8,7 +8,7 @@ import {
   type ReactNode
 } from 'react'
 import { App, Button, Input } from 'antd'
-import { CopyOutlined, EditOutlined } from '@ant-design/icons'
+import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
 import type { Message, Session } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
@@ -171,6 +171,12 @@ function formatDuration(ms: number): string {
   const m = Math.floor(s / 60)
   const r = Math.round(s % 60)
   return `${m}m ${String(r).padStart(2, '0')}s`
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
 function roleClass(role: Message['role']): string {
@@ -452,10 +458,36 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
                 {t(locale, 'chat.editAndRerun')}
               </Button>
             </div>
+            {message.attachments?.length ? (
+              <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                {message.attachments.map((a) => (
+                  <div key={a.id} className="ft-attachment-card">
+                    <PaperClipOutlined />
+                    <span className="ft-attachment-name" title={a.name}>
+                      {a.name}
+                    </span>
+                    <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : (
           <>
             {bodyBlock}
+            {message.attachments?.length ? (
+              <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                {message.attachments.map((a) => (
+                  <div key={a.id} className="ft-attachment-card">
+                    <PaperClipOutlined />
+                    <span className="ft-attachment-name" title={a.name}>
+                      {a.name}
+                    </span>
+                    <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             <div
               className="ft-bubble-actions"
               style={{

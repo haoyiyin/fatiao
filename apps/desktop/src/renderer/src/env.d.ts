@@ -114,6 +114,7 @@ automationPing: () => Promise<unknown>
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
+    uploadFiles: (payload: { sessionId: string }) => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
