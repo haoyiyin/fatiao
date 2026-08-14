@@ -13,9 +13,17 @@ export type QueuedMessage = {
   id: string
   text: string
   createdAt: number
+  attachments?: Attachment[]
 }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
+
+export interface Attachment {
+  id: string
+  name: string
+  relPath: string
+  size: number
+}
 
 export interface Message {
   id: string
@@ -32,6 +40,7 @@ export interface Message {
   durationMs?: number
   artifactIds?: string[]
   followUps?: string[]
+  attachments?: Attachment[]
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'

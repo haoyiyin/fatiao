@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Input, Button, Select, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
-import { SendOutlined, BorderOutlined } from '@ant-design/icons'
+import { SendOutlined, BorderOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -10,7 +10,7 @@ import {
   modelValueFromOverride,
   parseModelValue,
 } from '../hooks/useChatModelOptions'
-import type { ModelOverride, QueuedMessage } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
   FILL_COMPOSER_EVENT,
@@ -27,6 +27,7 @@ interface ChatComposerProps {
   onSend: (
     text: string,
     opts?: { modelOverride?: ModelOverride | null },
+    attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
   onStop?: () => void
   /** Agent busy — show Stop only. Never locks the TextArea. */
@@ -49,6 +50,7 @@ export default function ChatComposer({
   const { locale, lastChatModel } = settings
   const { message: msg } = App.useApp()
   const [text, setText] = useState('')
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
   const confirmFullPermission = useConfirmFullPermission()
@@ -153,9 +155,32 @@ export default function ChatComposer({
     })
   }, [options, modelsLoading, modelOverride, store.activeSessionId, dispatch, lastChatModel])
 
+  const handleUpload = useCallback(async () => {
+    if (!store.activeSessionId) {
+      msg.warning(t(locale, 'composer.needTask'))
+      return
+    }
+    type UploadResult = {
+      ok: boolean
+      value?: { name: string; relPath: string; size: number }[]
+      message?: string
+    }
+    const r = (await window.api.uploadFiles({ sessionId: store.activeSessionId })) as UploadResult
+    if (!r.ok) {
+      msg.error(r.message ?? t(locale, 'chat.failed'))
+      return
+    }
+    if (!r.value?.length) return
+    setPendingAttachments((prev) => [
+      ...prev,
+      ...r.value!.map((f) => ({ id: crypto.randomUUID(), ...f })),
+    ])
+  }, [store.activeSessionId, locale, msg])
+
   const send = useCallback(() => {
     const trimmed = text.trim()
-    if (!trimmed || !store.activeSessionId) return
+    const atts = pendingAttachments
+    if ((!trimmed && atts.length === 0) || !store.activeSessionId) return
     // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
     let mo: ModelOverride | null = modelOverride
     const moVal = modelValueFromOverride(mo)
@@ -182,13 +207,15 @@ export default function ChatComposer({
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
     // Queue full returns false → restore draft + toast.
     setText('')
-    void Promise.resolve(onSend(trimmed, { modelOverride: mo })).then((ok) => {
+    void Promise.resolve(onSend(trimmed, { modelOverride: mo }, atts)).then((ok) => {
       if (ok === false) {
         setText(trimmed)
         msg.warning(t(locale, 'queue.full'))
+      } else {
+        setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
       }
     })
-  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg])
+  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -211,8 +238,55 @@ export default function ChatComposer({
           onCancel={onQueueCancel}
         />
       )}
+      {pendingAttachments.length > 0 && (
+        <div
+          className="ft-composer-attachments"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}
+        >
+          {pendingAttachments.map((a) => (
+            <span
+              key={a.id}
+              title={a.name}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '2px 8px',
+                borderRadius: 4,
+                background: 'rgba(0,0,0,0.04)',
+                fontSize: 12,
+              }}
+            >
+              {a.name}
+              <button
+                type="button"
+                aria-label={t(locale, 'composer.removeAttachment')}
+                onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  cursor: 'pointer',
+                  padding: 0,
+                  display: 'inline-flex',
+                }}
+              >
+                <CloseOutlined style={{ fontSize: 10 }} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <div className="ft-composer-card">
         <div className="ft-composer-input-wrap">
+          <div className="ft-composer-left-col">
+            <Button
+              type="text"
+              className="ft-composer-send"
+              icon={<PaperClipOutlined />}
+              onClick={handleUpload}
+              title={t(locale, 'composer.upload')}
+              aria-label={t(locale, 'composer.upload')}
+            />
           <Select
             className="ft-composer-permission"
             size="small"
@@ -248,6 +322,7 @@ export default function ChatComposer({
             title={t(locale, 'chat.permissionMode')}
             aria-label={t(locale, 'chat.permissionMode')}
           />
+          </div>
           <TextArea
             ref={textAreaRef}
             className="ft-composer-input"
