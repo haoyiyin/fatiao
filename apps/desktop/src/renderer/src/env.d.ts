@@ -160,6 +160,13 @@ automationPing: () => Promise<unknown>
       id: string
       commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
     }) => Promise<unknown>
+    officeWrite: (params: {
+      id: string
+      op: 'add' | 'remove'
+      path: string
+      type?: string
+      props?: Record<string, string>
+    }) => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
     // Actions

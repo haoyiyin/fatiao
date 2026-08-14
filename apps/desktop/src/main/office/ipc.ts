@@ -269,6 +269,88 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
     },
   )
 
+  const WriteParams = z.object({
+    id: z.string().min(1),
+    op: z.enum(['add', 'remove']),
+    path: z.string().min(1),
+    type: z.string().min(1).optional(),
+    props: z.record(z.string(), z.string()).optional(),
+  })
+
+  ipcMain.handle(
+    'office:write',
+    async (_e, params: unknown): Promise<Result<{ summary: unknown }>> => {
+      try {
+        const parsed = WriteParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+
+        const id = assertSafeArtifactId(parsed.data.id)
+        const doc = await loadArtifact(id)
+        if (!doc) {
+          return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+        if (doc.content.format !== 'office') {
+          return failure('Not an office artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+
+        const { op, path } = parsed.data
+        if (!path.startsWith('/')) {
+          return failure('无效的节点路径。', FatiaoErrorCode.OFFICE_ENGINE)
+        }
+
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized', FatiaoErrorCode.OFFICE_ENGINE)
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        const abs = officeSourceAbs(doc, sessionCwd)
+
+        const summary = await withFileLock(abs, async () => {
+          const args: string[] = []
+          if (op === 'add') {
+            const type = parsed.data.type?.trim()
+            if (!type) {
+              throw new OfficePreviewError('add 需要 type 参数。')
+            }
+            // add <abs> <parent> --type <type> [--prop k=v ...] --json
+            args.push('add', abs, path, '--type', type)
+            for (const [k, v] of Object.entries(parsed.data.props ?? {})) {
+              args.push('--prop', `${k}=${v}`)
+            }
+            args.push('--json')
+          } else {
+            // remove <abs> <path> --json
+            args.push('remove', abs, path, '--json')
+          }
+
+          const { stdout } = await runOfficecli(args, { cwd: sessionCwd })
+          let json: unknown
+          try {
+            json = JSON.parse(stdout)
+          } catch {
+            throw new OfficePreviewError(`OfficeCLI 未返回有效 JSON。${stdoutExcerpt(stdout)}`)
+          }
+          const env = json as { success?: boolean; data?: unknown; message?: string }
+          if (!env.success) {
+            throw new OfficePreviewError(env.message || 'OfficeCLI write 执行失败。')
+          }
+          return env.data ?? env.message
+        })
+
+        // 写回源文件后失效预览缓存并广播，与 office:batch 保持一致。
+        tryUnlinkOfficeFiles(id)
+        getArtifactChangeNotifier()?.({ artifactId: id, sessionId: doc.sessionId })
+
+        return success({ summary })
+      } catch (err) {
+        if (err instanceof OfficecliBinaryMissingError) {
+          return failure(err.message, FatiaoErrorCode.OFFICE_BINARY_MISSING)
+        }
+        const code =
+          err instanceof OfficePreviewError ? err.fatiaoCode : FatiaoErrorCode.OFFICE_ENGINE
+        return failure(err instanceof Error ? err.message : String(err), code)
+      }
+    },
+  )
+
   ipcMain.handle(
     'office:preview',
     async (_e, params: unknown): Promise<Result<{ html: string; sub: 'docx' | 'xlsx' | 'pptx' }>> => {

@@ -1,6 +1,7 @@
 import { Typography } from 'antd'
 import { OfficePreview, type OfficeSub } from './OfficePreview'
 import { SheetGrid } from './SheetGrid'
+import { DocxPanel } from './DocxPanel'
 
 const { Text } = Typography
 
@@ -23,7 +24,7 @@ function formatTitle(sub: OfficeSub | undefined): string {
 }
 
 /**
- * Office 产物编辑壳。xlsx 走可编辑网格；docx/pptx 暂回退只读预览（后续步骤替换）。
+ * Office 产物编辑壳。xlsx 走可编辑网格，docx 走段落面板，pptx 暂回退只读预览（后续步骤替换）。
  */
 export function OfficeEditorShell({ artifactId, sub }: OfficeEditorShellProps): JSX.Element {
   return (
@@ -34,6 +35,8 @@ export function OfficeEditorShell({ artifactId, sub }: OfficeEditorShellProps): 
       <div className="ft-office-editor-body">
         {sub === 'xlsx' ? (
           <SheetGrid id={artifactId} />
+        ) : sub === 'docx' ? (
+          <DocxPanel id={artifactId} />
         ) : (
           <OfficePreview id={artifactId} sub={sub ?? 'docx'} />
         )}

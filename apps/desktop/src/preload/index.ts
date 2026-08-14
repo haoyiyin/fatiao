@@ -245,6 +245,14 @@ const api = {
     commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
   }): Promise<unknown> =>
     ipcRenderer.invoke('office:batch', params),
+  officeWrite: (params: {
+    id: string
+    op: 'add' | 'remove'
+    path: string
+    type?: string
+    props?: Record<string, string>
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('office:write', params),
   officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }): Promise<unknown> =>
     ipcRenderer.invoke('office:importFile', params),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
