@@ -1,18 +1,19 @@
 import { Typography, Button, Dropdown } from 'antd'
-import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, CodeOutlined, EyeOutlined } from '@ant-design/icons'
+import { useEffect, useState } from 'react'
 import { useSettings } from '../../state/SettingsContext'
 import { t } from '../../i18n/i18n'
 import { formatOf } from '../formats'
 import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
 import { useArtifactDraft } from './useArtifactDraft'
+import { isHtmlDeck } from './deckHtml'
 import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
 import type { ArtifactFormat } from '../../types/session'
-import type { ArtifactContent } from './useArtifactDraft'
+import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 
 const { Text } = Typography
 
@@ -53,11 +54,20 @@ function EditableEditor({
   const { draft, title, format, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
     useArtifactDraft(artifactId)
 
+  const [showCode, setShowCode] = useState(false)
+  useEffect(() => {
+    setShowCode(false)
+  }, [artifactId])
+
   const [exportState, setExportState] = useState<
     'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
   >('idle')
 
   const downloadable = format !== 'app' && format !== 'image'
+
+  const showCodeToggle =
+    format === 'document' ||
+    (format === 'html' && !(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)))
 
   const handleExport = async (ext?: 'pdf' | 'pptx') => {
     if (exportState === 'exporting') return
@@ -109,6 +119,17 @@ function EditableEditor({
           )}
         </span>
         <span className="ft-artifact-editor-actions">
+          {showCodeToggle && (
+            <Button
+              size="small"
+              type="text"
+              icon={showCode ? <EyeOutlined /> : <CodeOutlined />}
+              onClick={() => setShowCode((v) => !v)}
+              title={t(locale, showCode ? 'output.showPreview' : 'output.showCode')}
+              aria-label={t(locale, showCode ? 'output.showPreview' : 'output.showCode')}
+              aria-pressed={showCode}
+            />
+          )}
           <Button
             size="small"
             type="text"
@@ -200,6 +221,7 @@ function EditableEditor({
           locale={locale}
           draft={draft}
           setDraft={setDraft}
+          showCode={showCode}
         />
       </div>
     </div>
@@ -212,17 +234,19 @@ function EditorBody({
   locale,
   draft,
   setDraft,
+  showCode,
 }: {
   artifactId: string
   format: ArtifactFormat
   locale: 'zh' | 'en'
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
+  showCode: boolean
 }): JSX.Element {
   switch (format) {
     case 'document':
       return (
-        <MarkdownEditor draft={draft} setDraft={setDraft} locale={locale} />
+        <MarkdownEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} />
       )
     case 'word':
       return (
@@ -230,7 +254,7 @@ function EditorBody({
       )
     case 'html':
       return (
-        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} />
+        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} />
       )
     case 'spreadsheet':
       return (
