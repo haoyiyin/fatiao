@@ -1003,6 +1003,192 @@ export function useAgentBridge() {
     }
   }
 
+  // ---- editAndRerun: edit a user message in place, truncate after it, restart run ----
+  // Replicates runOne tail (ensureDir + agentRun + bookkeeping) minus the user-message
+  // append; passes editLastUser:true so main re-parents the pi-sessions leaf.
+  const editAndRerun = async (
+    sessionId: string,
+    messageId: string,
+    newContent: string,
+  ): Promise<void> => {
+    const trimmed = newContent.trim()
+    if (!trimmed) return
+
+    dispatch({ type: 'message/update', sessionId, messageId, content: newContent })
+    // truncateAfter keys off activeSessionId in the reducer; edit UI lives in active session.
+    dispatch({ type: 'message/truncateAfter', id: messageId })
+
+    // New user send supersedes cancel intent — must show running immediately.
+    cancelIntentRef.current.delete(sessionId)
+    const prevStopTimer = stopTimerRef.current.get(sessionId)
+    if (prevStopTimer !== undefined) {
+      window.clearTimeout(prevStopTimer)
+      stopTimerRef.current.delete(sessionId)
+    }
+    const runGen = (runGenRef.current.get(sessionId) ?? 0) + 1
+    runGenRef.current.set(sessionId, runGen)
+    dispatch({ type: 'agent/setRunning', running: true, sessionId })
+    terminalSyncRef.current.delete(sessionId)
+    terminalLiveRef.current.delete(sessionId)
+    liveRunRef.current.delete(sessionId)
+    kickoffRef.current.add(sessionId)
+
+    // Ensure per-session disk folder before agent:run
+    try {
+      const dirRes = (await window.api.sessionEnsureDir({
+        sessionId,
+        firstMessage: trimmed,
+      })) as {
+        ok?: boolean
+        message?: string
+        value?: { relativeDir: string; createdDate: string; folderName: string }
+      }
+      if (dirRes?.ok && dirRes.value) {
+        dispatch({
+          type: 'session/setDir',
+          sessionId,
+          sessionDir: dirRes.value.relativeDir,
+          createdDate: dirRes.value.createdDate,
+          folderName: dirRes.value.folderName,
+        })
+      } else {
+        const cur2 = storeRef.current
+        const sess2 = cur2.sessions.find((s) => s.id === sessionId)
+        if (!sess2?.sessionDir) {
+          dispatch({
+            type: 'message/append',
+            sessionId,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: dirRes?.message ?? t(localeRef.current, 'chat.failed'),
+              createdAt: Date.now(),
+            },
+          })
+          kickoffRef.current.delete(sessionId)
+          dispatch({ type: 'agent/setRunning', running: false, sessionId })
+          if (!cancelIntentRef.current.has(sessionId)) void tryDrainQueue(sessionId)
+          return
+        }
+      }
+    } catch {
+      const cur2 = storeRef.current
+      const sess2 = cur2.sessions.find((s) => s.id === sessionId)
+      if (!sess2?.sessionDir) {
+        dispatch({
+          type: 'message/append',
+          sessionId,
+          message: {
+            id: uuid(),
+            role: 'system',
+            content: t(localeRef.current, 'chat.failed'),
+            createdAt: Date.now(),
+          },
+        })
+        kickoffRef.current.delete(sessionId)
+        dispatch({ type: 'agent/setRunning', running: false, sessionId })
+        if (!cancelIntentRef.current.has(sessionId)) void tryDrainQueue(sessionId)
+        return
+      }
+    }
+
+    try {
+      const cur3 = storeRef.current
+      const session = cur3.sessions.find((s) => s.id === sessionId)
+      const mo = session?.modelOverride ?? undefined
+      const permissionMode = session?.permissionMode ?? 'default'
+      if (mo?.providerId && mo?.modelId) {
+        setLastChatModelRef.current({
+          providerId: mo.providerId,
+          modelId: mo.modelId,
+        })
+      }
+      const res = (await window.api.agentRun({
+        sessionId,
+        goal: trimmed,
+        modelOverride: mo,
+        permissionMode,
+        editLastUser: true,
+      })) as {
+        ok?: boolean
+        message?: string
+        fatiaoCode?: string
+      }
+      if (runGenRef.current.get(sessionId) !== runGen) return
+      if (res && res.ok === false) {
+        if (cancelIntentRef.current.has(sessionId)) {
+          if (!terminalLiveRef.current.has(sessionId)) {
+            terminalSyncRef.current.add(sessionId)
+            dispatch({
+              type: 'message/append',
+              sessionId,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: t(localeRef.current, 'chat.cancelled'),
+                createdAt: Date.now(),
+              },
+            })
+          }
+        } else {
+          terminalSyncRef.current.add(sessionId)
+          if (!terminalLiveRef.current.has(sessionId)) {
+            dispatch({
+              type: 'message/append',
+              sessionId,
+              message: {
+                id: uuid(),
+                role: 'system',
+                content: friendlyAgentError(localeRef.current, res),
+                createdAt: Date.now(),
+              },
+            })
+          }
+        }
+      }
+    } catch (err) {
+      if (runGenRef.current.get(sessionId) !== runGen) return
+      if (cancelIntentRef.current.has(sessionId)) {
+        if (!terminalLiveRef.current.has(sessionId)) {
+          terminalSyncRef.current.add(sessionId)
+          dispatch({
+            type: 'message/append',
+            sessionId,
+            message: {
+              id: uuid(),
+              role: 'system',
+              content: t(localeRef.current, 'chat.cancelled'),
+              createdAt: Date.now(),
+            },
+          })
+        }
+      } else {
+        dispatch({
+          type: 'message/append',
+          sessionId,
+          message: {
+            id: uuid(),
+            role: 'system',
+            content: friendlyAgentError(localeRef.current, {
+              message: err instanceof Error ? err.message : undefined,
+            }),
+            createdAt: Date.now(),
+          },
+        })
+      }
+    } finally {
+      if (runGenRef.current.get(sessionId) === runGen) {
+        kickoffRef.current.delete(sessionId)
+        liveRunRef.current.delete(sessionId)
+        void syncSessionBusy(sessionId, dispatch, localBusy(sessionId))
+        // Drain queue after terminal (unless cancelled or gen bumped)
+        if (!cancelIntentRef.current.has(sessionId)) {
+          void tryDrainQueue(sessionId)
+        }
+      }
+    }
+  }
+
   // ---- onSend: route to enqueue or runOne. Returns false if queue full (composer keeps text). ----
   const onSend = useCallback(
     async (
@@ -1190,6 +1376,7 @@ export function useAgentBridge() {
 
   return {
     onSend,
+    editAndRerun,
     onStop,
     running,
     askUserPrompt,
