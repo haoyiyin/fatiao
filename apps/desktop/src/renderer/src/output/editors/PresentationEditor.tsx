@@ -293,7 +293,6 @@ export default function PresentationEditor({
                   border: 0,
                   pointerEvents: 'none',
                   display: 'block',
-                  // @ts-expect-error Chromium/Electron CSS zoom (not in TS CSSStyleDeclaration)
                   zoom: THUMB_SCALE,
                 }}
               />

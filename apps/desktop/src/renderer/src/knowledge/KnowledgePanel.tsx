@@ -66,12 +66,20 @@ export default function KnowledgePanel(): JSX.Element {
   const refresh = useCallback(async () => {
     setLoading(true)
     try {
-      const res = (await api().kbList()) as ApiResult<KB[]>
-      if (res?.ok && Array.isArray(res.value)) {
-        setKbs(res.value)
-      } else {
-        msg.error(res?.message || t(locale, 'skills.loadError'))
+      const res = (await api().kbList()) as ApiResult<KB[]> | undefined
+      if (!res) {
+        msg.error(t(locale, 'skills.loadError'))
+        return
       }
+      if (!res.ok) {
+        msg.error(res.message || t(locale, 'skills.loadError'))
+        return
+      }
+      if (!Array.isArray(res.value)) {
+        msg.error(t(locale, 'skills.loadError'))
+        return
+      }
+      setKbs(res.value)
     } catch {
       msg.error(t(locale, 'skills.loadError'))
     } finally {

@@ -57,7 +57,8 @@ function previewSnippet(content: unknown): string | null {
         .trim()
       return text.length > 110 ? text.slice(0, 110) + '…' : text
     }
-    case 'file': {
+    case 'file':
+    case 'office': {
       const name = c.name || c.path.split(/[/\\]/).pop() || ''
       const bits = [name]
       if (c.mime) bits.push(c.mime)

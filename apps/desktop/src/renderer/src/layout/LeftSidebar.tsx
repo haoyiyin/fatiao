@@ -9,6 +9,7 @@ import {
   MenuUnfoldOutlined,
   BookOutlined,
   ClockCircleOutlined,
+  ReadOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -20,8 +21,8 @@ const { Text } = Typography
 
 interface LeftSidebarProps {
   collapsed: boolean
-  mainView: 'chat' | 'skills' | 'automation' | 'settings'
-  onMainViewChange: (v: 'chat' | 'skills' | 'automation' | 'settings') => void
+  mainView: 'chat' | 'skills' | 'automation' | 'settings' | 'knowledge'
+  onMainViewChange: (v: 'chat' | 'skills' | 'automation' | 'settings' | 'knowledge') => void
   onToggleCollapse: () => void
 }
 
@@ -146,7 +147,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
-              icon={<DatabaseOutlined />}
+              icon={<ReadOutlined />}
               onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('knowledge')}
               style={mainView === 'knowledge' ? { color: 'var(--ft-accent)' } : undefined}
@@ -212,6 +213,14 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           >
             <ClockCircleOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.automation')}</Text>
+          </div>
+          <div
+            className={`ft-nav-item${mainView === 'knowledge' ? ' active' : ''}`}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('knowledge')}
+          >
+            <ReadOutlined className="ft-nav-icon" />
+            <Text>{t(locale, 'nav.knowledge')}</Text>
           </div>
         </div>
         <div className="ft-sidebar-list">
