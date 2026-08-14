@@ -19,10 +19,16 @@ import logo from '../assets/logo.png'
  * `enabled=false` → always full text (history / session switch / finished).
  */
 function useTypewriter(text: string, enabled: boolean): { shown: string; caughtUp: boolean } {
-  const [shown, setShown] = useState(() => (enabled ? '' : text))
-  const cpRef = useRef(enabled ? 0 : [...text].length)
+  // Mount with enabled + non-empty text = already streamed (view-switch remount):
+  // catch up instantly and only animate future growth beyond the initial length.
+  const [shown, setShown] = useState(() => (enabled && text.length === 0 ? '' : text))
+  const cpRef = useRef(enabled && text.length === 0 ? 0 : [...text].length)
   const targetRef = useRef(text)
   const enabledRef = useRef(enabled)
+  // True only when this hook first mounts live with text already present — skip the
+  // zero-reset so we never re-type the whole accumulated body. Later false→true flips
+  // (new segment release) still retype from 0.
+  const caughtUpAtMountRef = useRef(enabled && text.length > 0)
   targetRef.current = text
   enabledRef.current = enabled
 
@@ -34,8 +40,11 @@ function useTypewriter(text: string, enabled: boolean): { shown: string; caughtU
 
   useEffect(() => {
     if (!enabled) return
-    cpRef.current = 0
-    setShown('')
+    if (!caughtUpAtMountRef.current) {
+      cpRef.current = 0
+      setShown('')
+    }
+    caughtUpAtMountRef.current = false
     let raf = 0
     let cancelled = false
 
@@ -71,10 +80,12 @@ function useTypewriter(text: string, enabled: boolean): { shown: string; caughtU
 function ThinkingScroll({
   text,
   animate,
+  collapsed,
   onCaughtUp
 }: {
   text: string
   animate: boolean
+  collapsed?: boolean
   onCaughtUp?: (ok: boolean) => void
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null)
@@ -128,11 +139,12 @@ function ThinkingScroll({
   }, [])
 
   useEffect(() => {
+    if (collapsed) return
     const el = ref.current
     if (!el) return
     if (stickRef.current) el.scrollTop = el.scrollHeight
     scheduleFade()
-  }, [shown])
+  }, [shown, collapsed])
 
   const cls =
     'ft-assistant-thinking-scroll' +
@@ -140,7 +152,7 @@ function ThinkingScroll({
     (fadeBottom ? ' ft-think-fade-bottom' : '')
 
   return (
-    <div ref={ref} className={cls}>
+    <div ref={ref} className={cls} style={collapsed ? { display: 'none' } : undefined}>
       <div className="ft-assistant-thinking-body">{shown}</div>
     </div>
   )
@@ -226,9 +238,10 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
   const hasContent = body.length > 0
 
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
-  // Finished: terminal stamps durationMs / collapses thinking. No runId = not a stream bubble.
+  // Finished: terminal stamps durationMs. No runId = not a stream bubble.
+  // thinkingCollapsed must NOT count — collapsing mid-stream must keep the bubble live.
   const finished =
-    message.durationMs != null || message.thinkingCollapsed === true || !message.runId
+    message.durationMs != null || !message.runId
   const candidate =
     isAssistant && !finished && isNewestAssistant(active, message.id)
 
@@ -239,10 +252,13 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
   else if (candidate && active?.running) liveLatchRef.current = true
   const liveStream = candidate && (liveLatchRef.current || !!active?.running)
 
-  // Live: force expand so thinking body mounts and types.
-  const thinkingCollapsed = liveStream ? false : message.thinkingCollapsed === true
+  // Stored flag wins even while live — collapse must work mid-stream.
+  // New live message with thinkingCollapsed undefined stays open.
+  const thinkingCollapsed = message.thinkingCollapsed === true
 
   const [thinkingCaughtUp, setThinkingCaughtUp] = useState(() => !hasThinking)
+  // Answer-gating: thinking done when caught up OR user collapsed it mid-stream.
+  const thinkingDone = thinkingCollapsed || thinkingCaughtUp
   // Reset catch-up when this bubble enters a new live session / thinking appears.
   const liveId = liveStream ? message.id : ''
   useEffect(() => {
@@ -256,11 +272,11 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
   // Once answer was allowed to show, never hide it again (text-first then late thinking).
   const answerReleasedRef = useRef(false)
   if (!liveStream) answerReleasedRef.current = false
-  else if (!hasThinking || thinkingCaughtUp) answerReleasedRef.current = true
+  else if (!hasThinking || thinkingDone) answerReleasedRef.current = true
 
   // Hold answer until thinking finished typing — unless answer already released.
   const holdAnswer =
-    liveStream && hasThinking && !thinkingCaughtUp && !answerReleasedRef.current
+    liveStream && hasThinking && !thinkingDone && !answerReleasedRef.current
 
   // Keep animate true entire live lifetime — toggling off/on restarts typewriter from empty.
   const thinkingAnimate = liveStream && hasThinking
@@ -275,7 +291,7 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
   }
 
   const toggleThinking = (): void => {
-    if (!store.activeSessionId || liveStream) return
+    if (!store.activeSessionId) return
     dispatch({
       type: 'message/update',
       sessionId: store.activeSessionId,
@@ -325,13 +341,12 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
             </span>
             <span>{t(locale, 'chat.thinking.label')}</span>
           </button>
-          {!thinkingCollapsed && (
-            <ThinkingScroll
-              text={thinkingRaw}
-              animate={thinkingAnimate}
-              onCaughtUp={onThinkingCaughtUp}
-            />
-          )}
+          <ThinkingScroll
+            text={thinkingRaw}
+            animate={thinkingAnimate}
+            collapsed={thinkingCollapsed}
+            onCaughtUp={onThinkingCaughtUp}
+          />
         </div>
       ) : null
 

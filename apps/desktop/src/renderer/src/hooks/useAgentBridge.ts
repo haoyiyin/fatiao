@@ -67,7 +67,6 @@ function applyAgentEvent(
           role: 'assistant',
           content: '',
           thinking: event.text,
-          thinkingCollapsed: false,
           createdAt: nowTs,
           runId: event.runId
         }
@@ -75,15 +74,13 @@ function applyAgentEvent(
     } else {
       const nextThinking = prev.thinking + event.text
       streamMsg.set(key, { ...prev, thinking: nextThinking })
-      // Keep expanded while streaming — text-first append leaves thinkingCollapsed unset
-      // and old `!== false` UI treated undefined as collapsed (thinking invisible until done).
+      // Append thinking text; do NOT touch thinkingCollapsed — user collapse must win.
       dispatch({
         type: 'message/update',
         sessionId: sid,
         messageId: prev.messageId,
         silent,
-        thinking: nextThinking,
-        thinkingCollapsed: false
+        thinking: nextThinking
       })
     }
     return
