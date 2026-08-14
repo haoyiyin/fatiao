@@ -7,7 +7,6 @@ import { app, clipboard } from 'electron'
 import { join } from 'node:path'
 import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { createServer } from 'node:net'
 import { setDataRoot } from './automation/backend'
 import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
@@ -68,68 +67,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-/** Minimal SMTP AUTH LOGIN fake for mail.send success path */
-function startFakeSmtp(port: number): Promise<{ close: () => Promise<void> }> {
-  return new Promise((resolve, reject) => {
-    const server = createServer((sock) => {
-      // Client RST (mail.send destroys its socket) fires an 'error' here —
-      // without a listener it becomes an uncaughtException and Electron pops
-      // "A JavaScript error occurred in the main process" (see reproEconnE2e.ts).
-      sock.on('error', () => { /* expected: client reset */ })
-      let stage = 0
-      const write = (s: string) => sock.write(s)
-      write('220 fake.smtp ready\r\n')
-      let buf = ''
-      sock.on('data', (chunk) => {
-        buf += chunk.toString('utf8')
-        const lines = buf.split(/\r\n/)
-        buf = lines.pop() ?? ''
-        for (const line of lines) {
-          const u = line.toUpperCase()
-          if (u.startsWith('EHLO') || u.startsWith('HELO')) {
-            write('250-fake.smtp\r\n250 AUTH LOGIN\r\n')
-          } else if (u.startsWith('AUTH LOGIN')) {
-            write('334 VXNlcm5hbWU6\r\n')
-            stage = 1
-          } else if (stage === 1) {
-            write('334 UGFzc3dvcmQ6\r\n')
-            stage = 2
-          } else if (stage === 2) {
-            write('235 2.7.0 OK\r\n')
-            stage = 3
-          } else if (u.startsWith('MAIL FROM')) {
-            write('250 2.1.0 OK\r\n')
-          } else if (u.startsWith('RCPT TO')) {
-            write('250 2.1.5 OK\r\n')
-          } else if (u === 'DATA') {
-            write('354 End data with <CR><LF>.<CR><LF>\r\n')
-            stage = 10
-          } else if (stage === 10 && line === '.') {
-            write('250 2.0.0 Queued\r\n')
-            stage = 3
-          } else if (u === 'QUIT') {
-            write('221 bye\r\n')
-            sock.end()
-          } else if (stage === 10) {
-            // body lines
-          } else {
-            write('250 OK\r\n')
-          }
-        }
-      })
-    })
-    server.once('error', reject)
-    server.listen(port, '127.0.0.1', () => {
-      resolve({
-        close: () =>
-          new Promise((res) => {
-            server.close(() => res())
-          }),
-      })
-    })
-  })
-}
-
 async function main(): Promise<number> {
   if (process.platform !== 'win32') {
     console.error('tools e2e requires Windows (koffi)')
@@ -162,7 +99,7 @@ async function main(): Promise<number> {
     'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
     'app.openPath', 'app.start', 'app.openUrl',
     'web.fetch', 'web.search',
-    'system.beep', 'process.kill', 'mail.send',
+    'system.beep', 'process.kill',
     'clipboard.get', 'clipboard.set',
   ].sort()
 
@@ -191,20 +128,6 @@ async function main(): Promise<number> {
   await runCase('key.press', { vk: 'a' }, okFalse, 'vk not number → ok:false')
   await runCase('process.kill', { pid: process.pid }, (o) => !o.ok && o.fatiaoCode === 'E_ACCESS_DENIED', 'deny self')
   await runCase('process.kill', { pid: 999_999_991 }, (o) => !o.ok && (o.fatiaoCode === 'ESRCH' || /not found/i.test(o.message ?? '')), 'ESRCH fake pid')
-  await runCase(
-    'mail.send',
-    {
-      host: '127.0.0.1',
-      port: 25,
-      user: 'u',
-      password: 'p\r\nBAD',
-      to: 'a@b.com',
-      subject: 's',
-      body: 'b',
-    },
-    (o) => !o.ok && /illegal/i.test(o.message ?? ''),
-    'CRLF injection reject',
-  )
   await runCase('app.openUrl', { url: 'http://evil.example' }, okFalse, 'non-https reject')
   await runCase('app.openPath', { path: '\\\\server\\share' }, okFalse, 'UNC reject')
   await runCase('app.start', { target: 'cmd.exe' }, okFalse, 'deny cmd')
@@ -421,40 +344,6 @@ async function main(): Promise<number> {
     ms: 0,
   })
   console.log('PASS app.openUrl.success skipped real open (reject covered)')
-
-  // mail fake smtp success
-  const smtpPort = 2525 + Math.floor(Math.random() * 1000)
-  let smtp: { close: () => Promise<void> } | null = null
-  try {
-    smtp = await startFakeSmtp(smtpPort)
-    await runCase(
-      'mail.send',
-      {
-        host: '127.0.0.1',
-        port: smtpPort,
-        user: 'e2e',
-        password: 'e2e-pass',
-        to: 'to@example.com',
-        subject: 'fatiao e2e',
-        body: 'hello',
-        secure: false,
-        tlsInsecure: true,
-      },
-      okTrue,
-      'fake SMTP send',
-    )
-  } catch (e) {
-    results.push({
-      name: 'mail.send',
-      pass: false,
-      expect: 'fake SMTP send',
-      observation: { ok: false, message: e instanceof Error ? e.message : String(e) },
-      ms: 0,
-    })
-    console.log('FAIL mail.send fake server setup', e)
-  } finally {
-    if (smtp) await smtp.close()
-  }
 
   // ── web.fetch ──
   // Schema reject

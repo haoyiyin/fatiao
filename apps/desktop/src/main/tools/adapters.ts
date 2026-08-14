@@ -8,7 +8,6 @@ import { messageBeep } from '../automation/native/win32'
 import { openPath, startApp, openUrl } from './appOpen'
 import { registerActionTools } from './actionTools'
 import { registerSkillTools } from './skillTools'
-import { mailSendTool } from './mailSend'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
 // ── Result mapping helpers ──
@@ -479,24 +478,6 @@ export const CORE_TOOLS: ToolDef[] = [
         return { ok: false as const, message }
       }
     }
-  },
-
-  // ── Mail ──
-  {
-    name: 'mail.send',
-    description: '发送邮件（SMTP AUTH LOGIN, TLS默认验证证书；tlsInsecure仅自签/过期证书慎用）\n发送邮件 SMTP AUTH LOGIN, SSL(465)/STARTTLS(587). TLS certificate verified by default. Set tlsInsecure:true to skip verification (dangerous — use only for self-signed certs).',
-    schema: z.object({
-      host: z.string().min(1),
-      port: z.number().int().min(1).max(65535),
-      user: z.string().min(1),
-      password: z.string().min(1),
-      to: z.string().min(1),
-      subject: z.string(),
-      body: z.string(),
-      secure: z.boolean().optional(),
-      tlsInsecure: z.boolean().optional()
-    }),
-    fn: (args) => mailSendTool(args)
   },
 
   // ── Web ──

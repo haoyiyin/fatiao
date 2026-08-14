@@ -2,7 +2,7 @@
  * Agent bridge policy: tool allowlist stages, risk classification, and gating.
  *
  * Stage-1 (free):     read-only / safe desktop actions — no approval.
- * Stage-2 (mutators): window mutations, click helpers, mail.send — need approval.
+ * Stage-2 (mutators): window mutations, click helpers — need approval.
  * Stage-3 (injectors): mouse.* / key.* — need approval.
  * Deny:              process.kill must NEVER be bridged.
  */
@@ -94,7 +94,6 @@ export const STAGE2_GATED_TOOLS = [
   'browser.reload',
   'browser.click',
   'browser.type',
-  'mail.send',
 ] as const
 
 /** Stage-3: input injectors — need user approval. */
@@ -148,7 +147,6 @@ riskMap['action.run'] = 'network' // executes arbitrary tool chain
 for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
 
 // Override specific tools with more accurate risk
-riskMap['mail.send'] = 'network'
 riskMap['app.openUrl'] = 'network'
 riskMap['app.openPath'] = 'network'
 riskMap['app.start'] = 'network'

@@ -127,7 +127,6 @@ ${INTENT_D_SELF_IMPROVE}
 
 ## 缺失参数时必须提问
 构建 tool 参数时用户未提供的，必须 ask_user_question，禁止编造：
-- **mail.send**：host、port、user、password、to、subject、body
 - **window.\\***：hwnd 或窗口标题
 - **vision.findPic**：picName/路径
 - **app.openUrl / openPath / start**：url / path / target
