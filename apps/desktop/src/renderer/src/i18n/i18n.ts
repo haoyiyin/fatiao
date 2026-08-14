@@ -33,6 +33,8 @@ export type MessageKey =
   | 'output.expand'
   | 'output.collapse'
   | 'output.restore'
+  | 'output.importOffice'
+  | 'output.importOfficeFail'
   | 'output.showResults'
   | 'output.pdfPrevPage'
   | 'output.pdfNextPage'
@@ -360,6 +362,8 @@ const zh: Record<MessageKey, string> = {
   'output.expand': '展开',
   'output.collapse': '收起',
   'output.restore': '还原',
+  'output.importOffice': '导入 Office',
+  'output.importOfficeFail': '导入失败',
   'output.showResults': '工作区',
   'output.pdfPrevPage': '上一页',
   'output.pdfNextPage': '下一页',
@@ -687,6 +691,8 @@ const en: Record<MessageKey, string> = {
   'output.expand': 'Expand',
   'output.collapse': 'Collapse',
   'output.restore': 'Restore',
+  'output.importOffice': 'Import Office',
+  'output.importOfficeFail': 'Import failed',
   'output.showResults': 'Workspace',
   'output.pdfPrevPage': 'Prev page',
   'output.pdfNextPage': 'Next page',

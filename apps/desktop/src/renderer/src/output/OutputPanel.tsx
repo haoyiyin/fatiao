@@ -1,8 +1,8 @@
 import {
   useMemo,
 } from 'react'
-import { Button, Empty, Typography } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined } from '@ant-design/icons'
+import { Button, Empty, Typography, App } from 'antd'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, FileAddOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -22,8 +22,24 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  const { message: msg } = App.useApp()
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
+
+  const handleImportOffice = async (): Promise<void> => {
+    if (!store.activeSessionId) return
+    try {
+      const res = (await window.api.officeImportFile({ sessionId: store.activeSessionId })) as {
+        ok?: boolean
+        message?: string
+      }
+      if (!res?.ok) {
+        msg.error(res?.message || t(locale, 'output.importOfficeFail'))
+      }
+    } catch {
+      msg.error(t(locale, 'output.importOfficeFail'))
+    }
+  }
 
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
   const setActiveArtifactId = (id: string | null) => {
@@ -51,6 +67,14 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           {/* artifact-only: no workflow controls */}
         </div>
         <div className="ft-output-header-right">
+          <Button
+            type="text"
+            size="small"
+            icon={<FileAddOutlined />}
+            onClick={handleImportOffice}
+            title={t(locale, 'output.importOffice')}
+            aria-label={t(locale, 'output.importOffice')}
+          />
           <Button
             type="text"
             size="small"

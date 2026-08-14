@@ -83,7 +83,7 @@ export const AUTO_CARD_EXT = new Set([
 ])
 
 const IGNORED_DIR_SEGMENTS = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
-const FILE_IMPORT_MAX = 24 * 1024 * 1024
+export const FILE_IMPORT_MAX = 24 * 1024 * 1024
 const MD_MAX = 524288
 const HTML_MAX = 1048576
 const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
@@ -158,6 +158,25 @@ async function buildImportedContent(
       return null
     }
     return { content: { format: 'image', path: rel }, format: 'image' }
+  }
+  if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx') {
+    let stamped
+    try {
+      stamped = validateFileContent({ path: relFromCwd }, sessionId)
+    } catch {
+      return null
+    }
+    if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+    return {
+      content: {
+        format: 'office',
+        path: stamped.path,
+        ...(stamped.name !== undefined ? { name: stamped.name } : {}),
+        ...(stamped.size !== undefined ? { size: stamped.size } : {}),
+        sub: ext.slice(1) as 'docx' | 'xlsx' | 'pptx',
+      },
+      format: 'office',
+    }
   }
   let stamped
   try {

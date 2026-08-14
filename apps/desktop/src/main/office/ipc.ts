@@ -1,7 +1,12 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain, dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
+import { copyFileSync, existsSync, statSync } from 'fs'
+import { basename, extname, join } from 'path'
 import { assertSafeArtifactId, loadArtifact } from '../artifact/store'
+import { importSessionCwdFile, FILE_IMPORT_MAX } from '../artifact/tools'
+import type { ArtifactMetaType } from '../artifact/schema'
+import { assertSafeSessionId } from '../session/paths'
 import { resolveSessionCwd } from '../session/store'
 import { OfficecliBinaryMissingError } from './officecli'
 import { ensureOfficeHtmlGenerated, officeSourceAbs, OfficePreviewError } from './preview'
@@ -24,12 +29,99 @@ function formatZodError(err: z.ZodError): string {
 }
 
 export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
-  // getWin 保留：后续编辑/保存步骤需要窗口做 save dialog / broadcast。
-  void getWin
-
   const PreviewParams = z.object({
     id: z.string().min(1),
   })
+
+  const OFFICE_IMPORT_EXTS = new Set(['.docx', '.xlsx', '.pptx'])
+
+  function uniqueImportName(sessionCwd: string, name: string): string {
+    const ext = extname(name)
+    const stem = name.slice(0, name.length - ext.length)
+    let candidate = name
+    let n = 1
+    while (existsSync(join(sessionCwd, candidate))) {
+      candidate = `${stem} (${n})${ext}`
+      n += 1
+    }
+    return candidate
+  }
+
+  const ImportParams = z.object({
+    sessionId: z.string().min(1),
+    absPath: z.string().optional(),
+    fileName: z.string().optional(),
+  })
+
+  ipcMain.handle(
+    'office:importFile',
+    async (_e, params: unknown): Promise<Result<ArtifactMetaType | { canceled: true }>> => {
+      try {
+        const parsed = ImportParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+
+        const sessionId = assertSafeSessionId(parsed.data.sessionId)
+
+        let absPath = parsed.data.absPath?.trim()
+        if (!absPath) {
+          const win = getWin()
+          const opts = {
+            title: '导入 Office 文档',
+            filters: [{ name: 'Office 文档', extensions: ['docx', 'xlsx', 'pptx'] }],
+            properties: ['openFile' as const],
+          }
+          const result = win
+            ? await dialog.showOpenDialog(win, opts)
+            : await dialog.showOpenDialog(opts)
+          if (result.canceled || result.filePaths.length === 0) {
+            return success({ canceled: true })
+          }
+          absPath = result.filePaths[0]
+        }
+
+        const ext = extname(absPath).toLowerCase()
+        if (!OFFICE_IMPORT_EXTS.has(ext)) {
+          return failure('不支持的 Office 文件。', FatiaoErrorCode.OFFICE_UNSUPPORTED)
+        }
+
+        let st
+        try {
+          st = statSync(absPath)
+        } catch {
+          return failure('源文件不存在。')
+        }
+        if (!st.isFile()) return failure('源文件不是文件。')
+        if (st.size === 0 || st.size > FILE_IMPORT_MAX) {
+          return failure('Office 文件过大，无法导入。')
+        }
+
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized', FatiaoErrorCode.OFFICE_ENGINE)
+        const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
+
+        let fileName = (parsed.data.fileName?.trim() || basename(absPath))
+        fileName = basename(fileName)
+        if (!fileName || fileName.startsWith('.') || fileName.startsWith('~$')) {
+          fileName = basename(absPath)
+        }
+        const stem = basename(fileName, extname(fileName))
+        const target = uniqueImportName(sessionCwd, `${stem}${ext}`)
+        const targetAbs = join(sessionCwd, target)
+        copyFileSync(absPath, targetAbs)
+
+        const meta = await importSessionCwdFile({
+          absPath: targetAbs,
+          sessionCwd,
+          sessionId,
+        })
+        if (!meta) return failure('Office 文件导入失败。', FatiaoErrorCode.OFFICE_ENGINE)
+
+        return success(meta)
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
 
   ipcMain.handle(
     'office:preview',
