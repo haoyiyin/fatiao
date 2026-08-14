@@ -56,7 +56,7 @@ import { join, resolve, sep, relative, extname } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
-import { openPiSessionManager, resolvePiSessionDir } from './piSessionStore'
+import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir } from './piSessionStore'
 import { clearRun } from './toolCircuitBreaker'
 import { AUTO_CARD_EXT, importSessionCwdFile } from '../artifact/tools'
 import { assistantMessageText } from './followUps'
@@ -158,6 +158,7 @@ export async function runPiGoal(
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
     permissionMode?: PermissionMode
+    editLastUser?: boolean
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emit = (e: AgentEvent) => opts.onEvent(e)
@@ -305,6 +306,16 @@ export async function runPiGoal(
   await resourceLoader.reload()
 
   const sessionManager = openPiSessionManager(sessionCwd)
+
+  // edit-last-user: abandon the stale original user turn by moving the leaf to
+  // its parent, so the edited goal below becomes the original's sibling (the
+  // stale turn + its assistant reply are excluded from replay context).
+  if (opts.editLastUser) {
+    const parentId = findLastUserEntryParentId(sessionManager)
+    if (parentId !== null) {
+      sessionManager.branch(parentId)
+    }
+  }
 
   const { session } = await createAgentSession({
     cwd: sessionCwd,
