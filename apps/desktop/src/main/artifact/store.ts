@@ -167,7 +167,7 @@ export function officePreviewPaths(id: string): { html: string; srchash: string 
 }
 
 /** Unlink an office artifact's preview cache files together. */
-function tryUnlinkOfficeFiles(id: string): void {
+export function tryUnlinkOfficeFiles(id: string): void {
   const { html, srchash } = officePreviewPaths(id)
   tryUnlinkSync(html)
   tryUnlinkSync(srchash)

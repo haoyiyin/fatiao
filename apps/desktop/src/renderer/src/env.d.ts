@@ -155,6 +155,11 @@ automationPing: () => Promise<unknown>
     artifactOpenFile: (params: { id: string }) => Promise<unknown>
     artifactSaveFile: (params: { id: string }) => Promise<unknown>
     officePreview: (params: { id: string }) => Promise<unknown>
+    officeRead: (params: { id: string; path: string; depth?: number }) => Promise<unknown>
+    officeBatch: (params: {
+      id: string
+      commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
+    }) => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
     // Actions

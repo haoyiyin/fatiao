@@ -238,6 +238,13 @@ const api = {
     ipcRenderer.invoke('artifact:saveFile', params),
   officePreview: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('office:preview', params),
+  officeRead: (params: { id: string; path: string; depth?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('office:read', params),
+  officeBatch: (params: {
+    id: string
+    commands: { op: 'set' | 'add' | 'remove'; path: string; props?: Record<string, string> }[]
+  }): Promise<unknown> =>
+    ipcRenderer.invoke('office:batch', params),
   officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }): Promise<unknown> =>
     ipcRenderer.invoke('office:importFile', params),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {

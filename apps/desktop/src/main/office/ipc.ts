@@ -3,12 +3,13 @@ import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import { copyFileSync, existsSync, statSync } from 'fs'
 import { basename, extname, join } from 'path'
-import { assertSafeArtifactId, loadArtifact } from '../artifact/store'
+import { assertSafeArtifactId, loadArtifact, tryUnlinkOfficeFiles } from '../artifact/store'
+import { getArtifactChangeNotifier } from '../artifact/ipc'
 import { importSessionCwdFile, FILE_IMPORT_MAX } from '../artifact/tools'
 import type { ArtifactMetaType } from '../artifact/schema'
 import { assertSafeSessionId } from '../session/paths'
 import { resolveSessionCwd } from '../session/store'
-import { OfficecliBinaryMissingError } from './officecli'
+import { OfficecliBinaryMissingError, runOfficecli, withFileLock } from './officecli'
 import { ensureOfficeHtmlGenerated, officeSourceAbs, OfficePreviewError } from './preview'
 
 type Ok<T> = { ok: true; value: T }
@@ -26,6 +27,12 @@ function formatZodError(err: z.ZodError): string {
   return (err.issues as { path: PropertyKey[]; message: string }[])
     .map((e) => `${e.path.join('.')}: ${e.message}`)
     .join('; ')
+}
+
+function stdoutExcerpt(out: string): string {
+  const trimmed = out.trim()
+  if (!trimmed) return '(无输出)'
+  return trimmed.length > 500 ? `${trimmed.slice(0, 500)}...` : trimmed
 }
 
 export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
@@ -119,6 +126,145 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
         return success(meta)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  const ReadParams = z.object({
+    id: z.string().min(1),
+    path: z.string().min(1),
+    depth: z.number().int().min(0).max(20).optional(),
+  })
+
+  ipcMain.handle(
+    'office:read',
+    async (_e, params: unknown): Promise<Result<{ node: unknown }>> => {
+      try {
+        const parsed = ReadParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+
+        const id = assertSafeArtifactId(parsed.data.id)
+        const doc = await loadArtifact(id)
+        if (!doc) {
+          return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+        if (doc.content.format !== 'office') {
+          return failure('Not an office artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+
+        const path = parsed.data.path.trim()
+        if (!path.startsWith('/')) {
+          return failure('无效的节点路径。', FatiaoErrorCode.OFFICE_ENGINE)
+        }
+
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized', FatiaoErrorCode.OFFICE_ENGINE)
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        const abs = officeSourceAbs(doc, sessionCwd)
+
+        const { stdout } = await runOfficecli(
+          ['get', abs, path, '--depth', String(parsed.data.depth ?? 2), '--json'],
+          { cwd: sessionCwd },
+        )
+
+        let json: unknown
+        try {
+          json = JSON.parse(stdout)
+        } catch {
+          return failure(
+            `OfficeCLI 未返回有效 JSON。${stdoutExcerpt(stdout)}`,
+            FatiaoErrorCode.OFFICE_ENGINE,
+          )
+        }
+        const data = (json as { data?: unknown }).data
+        return success({ node: data })
+      } catch (err) {
+        if (err instanceof OfficecliBinaryMissingError) {
+          return failure(err.message, FatiaoErrorCode.OFFICE_BINARY_MISSING)
+        }
+        const code =
+          err instanceof OfficePreviewError ? err.fatiaoCode : FatiaoErrorCode.OFFICE_ENGINE
+        return failure(err instanceof Error ? err.message : String(err), code)
+      }
+    },
+  )
+
+  const OfficeCommandSchema = z.object({
+    op: z.enum(['set', 'add', 'remove']),
+    path: z.string().min(1),
+    props: z.record(z.string(), z.string()).optional(),
+  })
+
+  const BatchParams = z.object({
+    id: z.string().min(1),
+    commands: z.array(OfficeCommandSchema).min(1),
+  })
+
+  ipcMain.handle(
+    'office:batch',
+    async (_e, params: unknown): Promise<Result<{ summary: unknown }>> => {
+      try {
+        const parsed = BatchParams.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+
+        const id = assertSafeArtifactId(parsed.data.id)
+        const doc = await loadArtifact(id)
+        if (!doc) {
+          return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+        if (doc.content.format !== 'office') {
+          return failure('Not an office artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+        }
+
+        for (const cmd of parsed.data.commands) {
+          if (!cmd.path.startsWith('/')) {
+            return failure('无效的节点路径。', FatiaoErrorCode.OFFICE_ENGINE)
+          }
+        }
+
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized', FatiaoErrorCode.OFFICE_ENGINE)
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        const abs = officeSourceAbs(doc, sessionCwd)
+
+        const commandsJson = JSON.stringify(
+          parsed.data.commands.map((cmd) => ({
+            command: cmd.op,
+            path: cmd.path,
+            ...(cmd.props ? { props: cmd.props } : {}),
+          })),
+        )
+
+        const summary = await withFileLock(abs, async () => {
+          const { stdout } = await runOfficecli(
+            ['batch', abs, '--commands', commandsJson, '--json'],
+            { cwd: sessionCwd },
+          )
+          let json: unknown
+          try {
+            json = JSON.parse(stdout)
+          } catch {
+            throw new OfficePreviewError(`OfficeCLI 未返回有效 JSON。${stdoutExcerpt(stdout)}`)
+          }
+          const env = json as { success?: boolean; data?: { summary?: unknown }; message?: string }
+          if (!env.success) {
+            throw new OfficePreviewError(env.message || 'OfficeCLI batch 执行失败。')
+          }
+          return env.data?.summary
+        })
+
+        // 写回源文件后失效预览缓存并广播，让其它视图（预览/列表）重新读取。
+        tryUnlinkOfficeFiles(id)
+        getArtifactChangeNotifier()?.({ artifactId: id, sessionId: doc.sessionId })
+
+        return success({ summary })
+      } catch (err) {
+        if (err instanceof OfficecliBinaryMissingError) {
+          return failure(err.message, FatiaoErrorCode.OFFICE_BINARY_MISSING)
+        }
+        const code =
+          err instanceof OfficePreviewError ? err.fatiaoCode : FatiaoErrorCode.OFFICE_ENGINE
+        return failure(err instanceof Error ? err.message : String(err), code)
       }
     },
   )

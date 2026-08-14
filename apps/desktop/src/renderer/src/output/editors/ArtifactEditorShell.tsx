@@ -12,6 +12,7 @@ import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
+import OfficeEditorShell from '../office/OfficeEditorShell'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 
@@ -260,6 +261,10 @@ function EditorBody({
       return (
         <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
       )
+    case 'office': {
+      const sub = draft?.type === 'office' ? draft.sub : undefined
+      return <OfficeEditorShell artifactId={artifactId} sub={sub} />
+    }
     case 'app':
       // App format stays read-only
       return (
