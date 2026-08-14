@@ -6,6 +6,7 @@ import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
 import { PdfViewer } from './pdf/PdfViewer'
+import { OfficePreview } from './office/OfficePreview'
 
 const { Text } = Typography
 
@@ -181,6 +182,9 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
       }
       case 'pdf': {
         return <PdfViewer artifactId={artifactId} />
+      }
+      case 'office': {
+        return <OfficePreview id={artifactId} sub={c.sub} />
       }
       case 'app': {
         return (

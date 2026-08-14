@@ -17,6 +17,7 @@ export type EditorContent =
   | { type: 'html'; html: string }
   | { type: 'pdf'; markdown: string; pdfFile?: string; text?: string; pageCount?: number }
   | { type: 'file'; path: string; name?: string; mime?: string; size?: number }
+  | { type: 'office'; path: string; name?: string; mime?: string; size?: number; sub: 'docx' | 'xlsx' | 'pptx' }
 
 // ── Named sub-types (re-exported via useArtifactDraft for editor compatibility) ──
 export interface DocContent {
@@ -66,6 +67,15 @@ export interface FileContent {
   name?: string
   mime?: string
   size?: number
+}
+
+export interface OfficeContent {
+  type: 'office'
+  path: string
+  name?: string
+  mime?: string
+  size?: number
+  sub: 'docx' | 'xlsx' | 'pptx'
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -133,6 +143,21 @@ export function toEditorContent(content: unknown): EditorContent {
     }
   }
 
+  if (
+    format === 'office' &&
+    typeof content['path'] === 'string' &&
+    (content['sub'] === 'docx' || content['sub'] === 'xlsx' || content['sub'] === 'pptx')
+  ) {
+    return {
+      type: 'office',
+      path: content['path'] as string,
+      name: typeof content['name'] === 'string' ? (content['name'] as string) : undefined,
+      mime: typeof content['mime'] === 'string' ? (content['mime'] as string) : undefined,
+      size: typeof content['size'] === 'number' ? (content['size'] as number) : undefined,
+      sub: content['sub'],
+    }
+  }
+
   // Fallback: unknown shape → treat entire value as app payload
   return { type: 'app', payload: content }
 }
@@ -169,6 +194,15 @@ export function toDiskContent(editor: EditorContent): unknown {
       return {
         format: 'file',
         path: editor.path,
+        ...(editor.name ? { name: editor.name } : {}),
+        ...(editor.mime ? { mime: editor.mime } : {}),
+        ...(editor.size != null ? { size: editor.size } : {}),
+      }
+    case 'office':
+      return {
+        format: 'office',
+        path: editor.path,
+        sub: editor.sub,
         ...(editor.name ? { name: editor.name } : {}),
         ...(editor.mime ? { mime: editor.mime } : {}),
         ...(editor.size != null ? { size: editor.size } : {}),
