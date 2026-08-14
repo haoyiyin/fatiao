@@ -25,6 +25,8 @@ import { registerActionsIpc } from './actionsIpc'
 import { setAutomationsDataRoot } from './automations/automationsStore'
 import { registerAutomationsIpc } from './automationsIpc'
 import { startScheduler, stopScheduler } from './automations/scheduler'
+import { registerBrowserIpc } from './browser/ipc'
+import { browserViewHost } from './browser/browserViewHost'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // ── Global error capture ──────────────────────────────────────────────────────
@@ -96,6 +98,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('closed', () => {
+    browserViewHost.destroy()
     mainWindow = null
   })
 
@@ -177,6 +180,7 @@ if (gotLock) {
     registerHarnessIpc(dataRoot)
     registerActionsIpc()
     registerAutomationsIpc()
+    registerBrowserIpc(() => mainWindow)
     startScheduler()
 
     createWindow()

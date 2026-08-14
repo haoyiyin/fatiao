@@ -259,6 +259,26 @@ const api = {
     ipcRenderer.invoke('automations:removeRun', params),
   automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('automations:setEnabled', params),
+
+  // ── Browser ──
+  browser: {
+    attach: (): Promise<unknown> => ipcRenderer.invoke('browser:attach'),
+    setBounds: (r: { x: number; y: number; width: number; height: number }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:setBounds', r),
+    navigate: (url: string): Promise<unknown> =>
+      ipcRenderer.invoke('browser:navigate', { url }),
+    back: (): Promise<unknown> => ipcRenderer.invoke('browser:back'),
+    forward: (): Promise<unknown> => ipcRenderer.invoke('browser:forward'),
+    reload: (): Promise<unknown> => ipcRenderer.invoke('browser:reload'),
+    stop: (): Promise<unknown> => ipcRenderer.invoke('browser:stop'),
+    openLocalFile: (): Promise<unknown> => ipcRenderer.invoke('browser:openLocalFile'),
+    getState: (): Promise<unknown> => ipcRenderer.invoke('browser:getState'),
+    onState: (cb: (state: unknown) => void): (() => void) => {
+      const handler = (_e: unknown, state: unknown) => cb(state)
+      ipcRenderer.on('browser:state', handler)
+      return () => { ipcRenderer.removeListener('browser:state', handler) }
+    },
+  },
 }
 
 if (process.contextIsolated) {
