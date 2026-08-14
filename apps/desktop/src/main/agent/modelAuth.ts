@@ -164,7 +164,12 @@ export function resolveLegacyRunOverride(root: string, provider: string): string
   const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
   const envIdsLocked = !!(envProvider && process.env['FATIAO_LLM_MODEL']?.trim())
   if (envIdsLocked && provider === envProvider) return legacy.key
-  const base = getMainSettings().llmProvider?.trim()
+  let base: string | undefined
+  try {
+    base = getMainSettings().llmProvider?.trim()
+  } catch {
+    /* settings not initialized yet */
+  }
   return base && provider === base ? legacy.key : undefined
 }
 
