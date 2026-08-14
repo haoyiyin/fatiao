@@ -8,7 +8,9 @@
 import { randomUUID } from 'crypto'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent, ToolRisk } from './types'
+import type { PermissionConfig } from '@fatiao/shared'
 
+// Shim: legacy string type kept so subagent/types.ts compiles during rollback.
 export type PermissionMode = 'default' | 'full'
 
 type ApprovalItem = {
@@ -29,7 +31,7 @@ let getMainWindow: (() => BrowserWindow | null) | null = null
 type ApprovalRunContext = {
   sessionId: string
   runId: string
-  permissionMode?: PermissionMode
+  permissionConfig: PermissionConfig
   emitFn: ((e: AgentEvent) => void) | null
 }
 
@@ -50,9 +52,9 @@ export function beginApprovalRunContext(
   sessionId: string,
   runId: string,
   emit: (e: AgentEvent) => void,
-  permissionMode: PermissionMode = 'default',
+  permissionConfig: PermissionConfig,
 ): void {
-  const ctx: ApprovalRunContext = { sessionId, runId, permissionMode, emitFn: emit }
+  const ctx: ApprovalRunContext = { sessionId, runId, permissionConfig, emitFn: emit }
   if (useLegacyContext()) {
     legacyContext = ctx
     return
@@ -99,8 +101,9 @@ export function requestApproval(
     return Promise.resolve('rejected' as const)
   }
 
-  if (ctx.permissionMode === 'full') {
-    return Promise.resolve('approved' as const)
+  // approval 'never' → deterministic reject before any emit/listener
+  if (ctx.permissionConfig.approval === 'never') {
+    return Promise.resolve('rejected' as const)
   }
 
   const id = randomUUID()

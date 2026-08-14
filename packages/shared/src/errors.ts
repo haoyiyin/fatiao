@@ -18,6 +18,12 @@ export const FatiaoErrorCode = {
   OFFICE_ENGINE: 'E_OFFICE_ENGINE',
   OFFICE_BINARY_MISSING: 'E_OFFICE_BINARY_MISSING',
   OFFICE_UNSUPPORTED: 'E_OFFICE_UNSUPPORTED',
+  SANDBOX_DENIED: 'E_SANDBOX_DENIED',
+  SANDBOX_DENIED_RO: 'E_SANDBOX_DENIED_RO',
+  ESCALATION_INVALID: 'E_ESCALATION_INVALID',
+  ESCALATION_REJECTED: 'E_ESCALATION_REJECTED',
+  APPROVAL_EXPIRED: 'E_APPROVAL_EXPIRED',
+  IPC_SENDER: 'E_IPC_SENDER',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -42,4 +48,10 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_OFFICE_ENGINE: 'Office 引擎执行失败。',
   E_OFFICE_BINARY_MISSING: 'Office 引擎未安装。',
   E_OFFICE_UNSUPPORTED: '不支持的 Office 文件。',
+  E_SANDBOX_DENIED: '此操作超出当前沙箱权限，已拒绝。',
+  E_SANDBOX_DENIED_RO: '只读沙箱禁止写入操作。',
+  E_ESCALATION_INVALID: '权限升级请求无效。',
+  E_ESCALATION_REJECTED: '权限升级已被拒绝。',
+  E_APPROVAL_EXPIRED: '审批请求已超时。',
+  E_IPC_SENDER: '拒绝：IPC 发送方不是主窗口',
 }

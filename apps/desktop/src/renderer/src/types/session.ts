@@ -1,3 +1,11 @@
+import type { PermissionConfig } from '@fatiao/shared'
+
+/** Legacy string mode, kept for the rollback window; superseded by PermissionConfig. */
+export type LegacyPermissionMode = 'default' | 'full'
+
+/** Effective session permission: canonical object going forward, legacy string during rollback. */
+export type SessionPermissionMode = PermissionConfig | LegacyPermissionMode
+
 export type ModelOverride = { providerId: string; modelId: string }
 
 /** Renderer-owned follow-up queue item (in-memory only; not persisted). */
@@ -58,7 +66,7 @@ export interface Session {
   createdDate?: string | null
   folderName?: string | null
   modelOverride?: ModelOverride | null
-  permissionMode?: 'default' | 'full'
+  permissionMode?: LegacyPermissionMode
   messages: Message[]
   artifacts: Artifact[]
   // ephemeral — never persisted (stripped before storage)
@@ -99,7 +107,7 @@ export type SessionAction =
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
-  | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: 'default' | 'full' }
+  | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: LegacyPermissionMode }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'session/clearActive' }

@@ -29,7 +29,8 @@ import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from './askUserUi'
-import { beginApprovalRunContext, endApprovalRunContext, PermissionMode } from './approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext } from './approvalQueue'
+import type { PermissionConfig } from '@fatiao/shared'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import {
   todoExtension,
@@ -147,6 +148,17 @@ function resolveDataRoot(dataRoot?: string): string {
 
 
 
+function toPermissionConfig(
+  input: PermissionConfig | 'default' | 'full' | undefined,
+): PermissionConfig {
+  if (typeof input === 'string') {
+    return input === 'full'
+      ? { sandbox: 'danger-full-access', approval: 'ask' }
+      : { sandbox: 'workspace-write', approval: 'ask' }
+  }
+  return input ?? { sandbox: 'workspace-write', approval: 'ask' }
+}
+
 export async function runPiGoal(
   goal: string,
   opts: {
@@ -156,7 +168,7 @@ export async function runPiGoal(
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
-    permissionMode?: PermissionMode
+    permissionMode?: PermissionConfig | 'default' | 'full'
     editLastUser?: boolean
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
@@ -326,14 +338,14 @@ export async function runPiGoal(
 
   // HITL context for ask_user_question (Modal via agent:log / agent:answer)
   beginAskUserRunContext(sessionId, runId, emit)
-  beginApprovalRunContext(sessionId, runId, emit, opts.permissionMode)
+  beginApprovalRunContext(sessionId, runId, emit, toPermissionConfig(opts.permissionMode))
   beginTodoRunContext(sessionId, runId, emit)
   beginSubagentRunContext(sessionId, runId, emit, signal, {
     sessionCwd,
     dataRoot,
     model,
     modelRuntime,
-    permissionMode: opts.permissionMode ?? 'default',
+    permissionMode: 'default',
     shellPath: shellRuntime.shellPath ?? undefined,
   })
 

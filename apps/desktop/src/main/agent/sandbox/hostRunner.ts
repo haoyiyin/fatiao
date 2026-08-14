@@ -9,7 +9,8 @@ import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { requiresApproval, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval, PermissionMode } from '../approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval } from '../approvalQueue'
+import type { PermissionConfig } from '@fatiao/shared'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from '../askUserUi'
 import { ASK_USER_QUESTION_TOOL_NAME, executeAskUserQuestion } from '../askUserTool'
 import { parametersForRegistry } from '../toolTypebox'
@@ -61,6 +62,17 @@ function resolveDataRoot(dataRoot?: string): string {
   return join(homedir(), '.fatiao')
 }
 
+function toPermissionConfig(
+  input: PermissionConfig | 'default' | 'full' | undefined,
+): PermissionConfig {
+  if (typeof input === 'string') {
+    return input === 'full'
+      ? { sandbox: 'danger-full-access', approval: 'ask' }
+      : { sandbox: 'workspace-write', approval: 'ask' }
+  }
+  return input ?? { sandbox: 'workspace-write', approval: 'ask' }
+}
+
 export async function runPiGoalSandboxed(
   goal: string,
   opts: {
@@ -70,7 +82,7 @@ export async function runPiGoalSandboxed(
     onEvent: (e: AgentEvent) => void
     dataRoot?: string
     modelOverride?: { providerId: string; modelId: string }
-    permissionMode?: PermissionMode
+    permissionMode?: PermissionConfig | 'default' | 'full'
     editLastUser?: boolean
   },
 ): Promise<{ ok: boolean; message: string }> {
@@ -238,7 +250,7 @@ export async function runPiGoalSandboxed(
   })
 
   // ── Approval context: wire emit so gated tools can park for approval ──
-  beginApprovalRunContext(sessionId, runId, onEvent, opts.permissionMode)
+  beginApprovalRunContext(sessionId, runId, onEvent, toPermissionConfig(opts.permissionMode))
 
   // ── Ask-user context: wire emit so HITL questionnaire can IPC to renderer ──
   beginAskUserRunContext(sessionId, runId, onEvent)

@@ -1,12 +1,32 @@
-import type { SessionsStore, LayoutState } from '../types/session'
+import type { SessionsStore, LayoutState, LegacyPermissionMode } from '../types/session'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
+import type { PermissionConfig } from '@fatiao/shared'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
 const MAX_SESSIONS = 50
 const MAX_MESSAGES = 200
 const MAX_ARTIFACTS = 100
+
+/**
+ * Lazy read-time migration: legacy per-session permission strings ('default' | 'full')
+ * → canonical PermissionConfig. No disk rewrite (plan: lazy on read only).
+ * ponytail: not yet wired into loadSessions — Session.permissionMode is still typed
+ * LegacyPermissionMode and the run path (useAgentBridge → agentRun) still consumes the
+ * string. Wire here when the run path accepts PermissionConfig.
+ */
+export function migratePermissionMode(
+  pm: LegacyPermissionMode | PermissionConfig | undefined | null,
+): PermissionConfig | undefined {
+  if (pm == null) return undefined
+  if (typeof pm === 'string') {
+    return pm === 'full'
+      ? { sandbox: 'danger-full-access', approval: 'ask' }
+      : { sandbox: 'workspace-write', approval: 'ask' }
+  }
+  return pm
+}
 
 function capSessions(store: SessionsStore): SessionsStore {
   // Automation history sessions must not compete with user tasks for the cap
@@ -149,7 +169,7 @@ export function saveSettings(s: AppSettings): void {
 }
 
 // DEV self-check — never touches production storage keys
-if (import.meta.env.DEV) {
+if (import.meta.env?.DEV) {
   const test: SessionsStore = {
     version: 1,
     activeSessionId: 'test',

@@ -7,14 +7,53 @@ import {
   type AutomationRun,
 } from './automationsStore'
 import { isAutomationDue } from './scheduleDue'
+import type { PermissionConfig } from '@fatiao/shared'
 import { ensureSessionDir } from '../session/store'
-import { runAgentGoal } from '../agent/runAgentGoal'
+import { runAgentGoal, type RunAgentGoalOpts } from '../agent/runAgentGoal'
 import { runGatedGoal } from '../agent/autonomousGate'
 import { isSafeSlug } from '../skillsStore'
 
 let timer: ReturnType<typeof setInterval> | null = null
 /** Skip re-fire while a run for this autoId is in flight. */
 const inFlight = new Set<string>()
+
+// ── Unattended permission (P1.4) ──
+
+/** Legacy string form a stored automation row may carry (pre-PermissionConfig). */
+type LegacyPermissionMode = 'default' | 'full'
+
+/**
+ * Automation store type has no permissionConfig field yet (P9 adds it). Widen
+ * inline so the scheduler can read a hand-carried row without a 4th-file edit.
+ */
+type AutomationWithPermission = Automation & {
+  permissionConfig?: PermissionConfig | LegacyPermissionMode
+}
+
+/** Unattended safe default: workspace-write + never (no approval park). */
+const AUTOMATION_DEFAULT_PERMISSION: PermissionConfig = {
+  sandbox: 'workspace-write',
+  approval: 'never',
+}
+
+/**
+ * Runtime permission for an unattended automation run.
+ * - No field (legacy row) → workspace-write + never.
+ * - Legacy string → same mapping as normalizePermissionConfig:
+ *   'default' → workspace-write + ask; 'full' → danger-full-access + ask.
+ * - Object → pass through.
+ * Inlined here (not imported from agentIpc) so this module stays electron-free
+ * and the plain-node selfcheck can import it.
+ */
+export function resolveAutomationPermission(auto: Automation): PermissionConfig {
+  const raw = (auto as AutomationWithPermission).permissionConfig
+  if (raw == null) return AUTOMATION_DEFAULT_PERMISSION
+  if (typeof raw === 'string') {
+    if (raw === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }
+    return { sandbox: 'workspace-write', approval: 'ask' }
+  }
+  return raw
+}
 
 function healStaleRunning(): void {
   // Crash/restart leaves claim rows status=running forever — flip to fail.
@@ -124,7 +163,11 @@ async function fireAutomation(autoId: string): Promise<void> {
     patchAutomation(autoId, claim)
     const sessDir = ensureSessionDir(sessionId)
 
-    // Unattended: full permission — no approval modal hang on Stage-2/3
+    // Unattended: resolve record permission (legacy rows fall back to wsw+never)
+    // so gated tools never park on an approval modal.
+    // ponytail: runAgentGoal opts type is still narrow ('default'|'full'); the
+    // wired runner normalizes any object, so cast is an inline widen (4-file guard).
+    const permissionMode = resolveAutomationPermission(auto) as unknown as RunAgentGoalOpts['permissionMode']
     let status: AutomationRun['status']
     let gateOutput: string | undefined
 
@@ -135,7 +178,7 @@ async function fireAutomation(autoId: string): Promise<void> {
         gate: auto.gate,
         sessionCwd: sessDir.absolutePath,
         runOnce: (sid, g) =>
-          runAgentGoal({ sessionId: sid, goal: g, permissionMode: 'full' }),
+          runAgentGoal({ sessionId: sid, goal: g, permissionMode }),
       })
       status = gated.status === 'ok' ? 'ok' : 'fail'
       if (gated.status === 'gate_failed' && gated.gateOutput) {
@@ -145,7 +188,7 @@ async function fireAutomation(autoId: string): Promise<void> {
       const result = await runAgentGoal({
         sessionId,
         goal: goalStr,
-        permissionMode: 'full',
+        permissionMode,
       })
       status = result.ok
         ? 'ok'

@@ -31,17 +31,17 @@ const noop = () => {}
 
 async function run() {
   // ── Core concurrency fix ──
-  beginApprovalRunContext('sA', 'runA', noop, 'default')
+  beginApprovalRunContext('sA', 'runA', noop, { sandbox: 'workspace-write', approval: 'ask' })
   const pA1 = requestApproval('runA', { toolName: 'a', args: {}, risk: 'mutate' })
-  check(listPending().length === 1, 'A default parks first request')
+  check(listPending().length === 1, 'A ask parks first request')
 
-  beginApprovalRunContext('sB', 'runB', noop, 'full')
-  // Old bug: run B 'full' would auto-approve A's NEXT gated call.
+  beginApprovalRunContext('sB', 'runB', noop, { sandbox: 'danger-full-access', approval: 'never' })
+  // Old bug: a concurrent run's context would cross-approve A's NEXT gated call.
   const pA2 = requestApproval('runA', { toolName: 'a2', args: {}, risk: 'mutate' })
-  check(listPending().length === 2, 'A request after B full still parks (no cross-approve)')
+  check(listPending().length === 2, 'A request after B begin still parks (no cross-approve)')
 
   const bDecision = await requestApproval('runB', { toolName: 'b', args: {}, risk: 'mutate' })
-  check(bDecision === 'approved', "B 'full' auto-approves its own request")
+  check(bDecision === 'rejected', "B 'never' deterministically rejects its own request (no auto-approve)")
 
   endApprovalRunContext('runA')
   check((await pA1) === 'rejected', 'A1 rejected on end A')
@@ -56,7 +56,7 @@ async function run() {
   check(missing === 'rejected', 'missing context fails closed')
 
   // ── resolveApproval still per-run off the Map ──
-  beginApprovalRunContext('sC', 'runC', noop, 'default')
+  beginApprovalRunContext('sC', 'runC', noop, { sandbox: 'workspace-write', approval: 'ask' })
   const pC = requestApproval('runC', { toolName: 'c', args: {}, risk: 'mutate' })
   const itemC = listPending().find((i) => i.runId === 'runC')
   const resC = resolveApproval(itemC.id, true)
@@ -65,7 +65,7 @@ async function run() {
   endApprovalRunContext('runC')
 
   // ── resolveAllForRun still per-run ──
-  beginApprovalRunContext('sD', 'runD', noop, 'default')
+  beginApprovalRunContext('sD', 'runD', noop, { sandbox: 'workspace-write', approval: 'ask' })
   const pD1 = requestApproval('runD', { toolName: 'd1', args: {}, risk: 'mutate' })
   const pD2 = requestApproval('runD', { toolName: 'd2', args: {}, risk: 'mutate' })
   const nD = resolveAllForRun('sD', 'runD', false)

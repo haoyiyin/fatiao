@@ -1,4 +1,5 @@
 import type { AgentEvent } from './types'
+import type { PermissionConfig } from '@fatiao/shared'
 
 export type RunStatus = 'running' | 'done' | 'error' | 'cancelled'
 export type RunMode = 'steps' | 'mock' | 'pi'
@@ -23,7 +24,7 @@ export interface QueuedGoal {
   goal: string
   steps?: { name: string; args?: unknown }[]
   modelOverride?: { providerId: string; modelId: string }
-  permissionMode?: 'default' | 'full'
+  permissionMode?: PermissionConfig
   editLastUser?: boolean
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void

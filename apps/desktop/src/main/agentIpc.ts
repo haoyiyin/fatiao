@@ -1,5 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
+import { FatiaoErrorCode, PermissionConfigSchema } from '@fatiao/shared'
+import type { PermissionConfig } from '@fatiao/shared'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
@@ -24,7 +26,7 @@ import { setAgentGoalRunner } from './agent/runAgentGoal'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
-const RunSchema = z.object({
+export const RunSchema = z.object({
   sessionId: z.string().min(1),
   goal: z.string().optional(),
   steps: z
@@ -41,9 +43,25 @@ const RunSchema = z.object({
       modelId: z.string().min(1),
     })
     .optional(),
-  permissionMode: z.enum(['default', 'full']).default('default'),
+  permissionMode: z
+    .union([PermissionConfigSchema, z.enum(['default', 'full'])])
+    .default({ sandbox: 'workspace-write', approval: 'ask' }),
   editLastUser: z.boolean().optional(),
 })
+
+/**
+ * Rollback-window shim: accept legacy 'default'|'full' strings and the new
+ * PermissionConfig object, always returning PermissionConfig.
+ * 'default' → workspace-write + ask (parks gated tools like today).
+ * 'full'    → danger-full-access + ask (parks instead of auto-approve).
+ */
+export function normalizePermissionConfig(
+  input: PermissionConfig | 'default' | 'full',
+): PermissionConfig {
+  if (typeof input !== 'string') return input
+  if (input === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }
+  return { sandbox: 'workspace-write', approval: 'ask' }
+}
 
 /**
  * Pure sender check (exported for plain-node selfcheck).
@@ -131,7 +149,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
-    permissionMode: 'default' | 'full' = 'default',
+    permissionMode: PermissionConfig = { sandbox: 'workspace-write', approval: 'ask' },
     editLastUser = false,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
@@ -344,7 +362,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
-    permissionMode: 'default' | 'full',
+    permissionMode: PermissionConfig,
     editLastUser = false,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
@@ -388,12 +406,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   }
 
   setAgentGoalRunner(async ({ sessionId, goal, permissionMode, modelOverride }) => {
-    return submitGoal(sessionId, goal, undefined, modelOverride, permissionMode ?? 'default')
+    return submitGoal(
+      sessionId,
+      goal,
+      undefined,
+      modelOverride,
+      normalizePermissionConfig(permissionMode ?? 'default'),
+    )
   })
 
   ipcMain.handle('agent:run', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
-      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: 'E_IPC_SENDER' }
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
     }
     const parsed = RunSchema.safeParse(params)
     if (!parsed.success) {
@@ -401,13 +425,20 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser } = parsed.data
-    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode, editLastUser ?? false)
+    return submitGoal(
+      sessionId,
+      goal ?? '',
+      steps,
+      modelOverride,
+      normalizePermissionConfig(permissionMode),
+      editLastUser ?? false,
+    )
   })
 
   // ── Approval ──
   ipcMain.handle('agent:approve', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
-      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: 'E_IPC_SENDER' }
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
     }
     const SingleSchema = z.object({
       requestId: z.string().min(1),
