@@ -27,7 +27,6 @@ type OpenLocalFileResult =
 let view: WebContentsView | null = null
 let win: BrowserWindow | null = null
 let attached = false
-let bounds: BrowserBounds = { x: 0, y: 0, width: 0, height: 0 }
 let currentUrl = ''
 let title = ''
 let loading = false
@@ -79,7 +78,8 @@ function wireEvents(): void {
     loading = false
     broadcast()
   })
-  wc.on('did-fail-load', (_e, _code, _desc, url) => {
+  wc.on('did-fail-load', (_e, _code, _desc, url, isMainFrame) => {
+    if (!isMainFrame) return
     loading = false
     if (url) currentUrl = url
     broadcast()
@@ -99,7 +99,6 @@ function attachToWindow(w: BrowserWindow | null): BrowserState {
 }
 
 function setBounds(rect: BrowserBounds): BrowserState {
-  bounds = rect
   const v = view
   const w = win
   if (!v || !w || w.isDestroyed()) return getState()
@@ -188,6 +187,17 @@ async function openLocalFile(): Promise<OpenLocalFileResult> {
   }
   const filePath = filePaths[0]
   return { ok: true, value: { url: pathToFileURL(filePath).href, fileName: basename(filePath) } }
+}
+
+// ── CDP serialization ──
+// Single shared page + single debugger: serialize CDP sessions across
+// concurrent agent runs (attach→run→detach must not interleave).
+let cdpChain: Promise<unknown> = Promise.resolve()
+
+function withDebuggerLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = cdpChain.then(fn, fn)
+  cdpChain = run.catch(() => undefined)
+  return run
 }
 
 function ensureDebugger(): { ok: true } | { ok: false; message: string } {
@@ -304,4 +314,5 @@ export const browserViewHost = {
   cdpScreenshot,
   destroy,
   setBroadcast,
+  withDebuggerLock,
 }

@@ -222,7 +222,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, activeBrowserTab: true } : s
+          s.id === action.sessionId
+            ? { ...s, activeBrowserTab: true, activeArtifactId: null }
+            : s
         ),
       }
     case 'ui/closeBrowserTab':

@@ -27,7 +27,7 @@ function byPrefix(ids: readonly string[], p: string): string[] {
 }
 
 const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['app', 'clipboard', 'window', 'system', 'vision'].some((p) => id.startsWith(`${p}.`)),
+  ['app', 'clipboard', 'window', 'system', 'vision', 'browser'].some((p) => id.startsWith(`${p}.`)),
 )
 const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>

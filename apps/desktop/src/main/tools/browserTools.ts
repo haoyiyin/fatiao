@@ -31,13 +31,15 @@ async function guardUrl(raw: string): Promise<GuardResult> {
 // attaches → runs → detaches, keeping sequential calls idempotent.
 
 async function withDebugger<T>(fn: () => Promise<T>): Promise<T> {
-  const dbg = browserViewHost.ensureDebugger()
-  if (!dbg.ok) throw new Error(dbg.message)
-  try {
-    return await fn()
-  } finally {
-    browserViewHost.detachDebugger()
-  }
+  return browserViewHost.withDebuggerLock(async () => {
+    const dbg = browserViewHost.ensureDebugger()
+    if (!dbg.ok) throw new Error(dbg.message)
+    try {
+      return await fn()
+    } finally {
+      browserViewHost.detachDebugger()
+    }
+  })
 }
 
 // ── Session cwd (screenshot default) ──

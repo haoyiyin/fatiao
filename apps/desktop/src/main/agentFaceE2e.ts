@@ -15,7 +15,7 @@ import { join } from 'path'
 import {
   DefaultResourceLoader,
 } from '@earendil-works/pi-coding-agent'
-import { registerCoreTools, registerFileSearchTools, listTools, invokeTool } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerBrowserTools, listTools, invokeTool } from './tools'
 import { getTool } from './tools/registry'
 import { allBridgedRegistryNames, isDeniedTool } from './agent/bridgePolicy'
 import { listBridgedToolNames } from './agent/piTools'
@@ -53,6 +53,7 @@ async function main(): Promise<number> {
   // ── registry: same init order as main/index.ts ──
   registerCoreTools(() => null)
   registerFileSearchTools()
+  registerBrowserTools()
 
   // ── 1. bridged tool face: every name resolves in registry, none denied ──
   // listBridgedToolNames() returns API-safe names (action_get); registry uses
