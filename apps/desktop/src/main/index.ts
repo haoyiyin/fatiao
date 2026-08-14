@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools, registerFileSearchTools, registerOfficeTools, registerKnowledgeTools, setKnowledgeSidecar } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerOfficeTools, registerKnowledgeTools, setKnowledgeSidecar, registerBrowserTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -30,6 +30,8 @@ import { startScheduler, stopScheduler } from './automations/scheduler'
 import * as KBStore from './knowledge/kbStore'
 import * as KBService from './knowledge/sidecarManager'
 import { registerKnowledgeIpc } from './knowledge/kbIpc'
+import { registerBrowserIpc } from './browser/ipc'
+import { browserViewHost } from './browser/browserViewHost'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // ── Global error capture ──────────────────────────────────────────────────────
@@ -101,6 +103,7 @@ function createWindow(): void {
   })
 
   mainWindow.on('closed', () => {
+    browserViewHost.destroy()
     mainWindow = null
   })
 
@@ -177,6 +180,7 @@ if (gotLock) {
     registerFileSearchTools()
     registerOfficeTools()
     registerKnowledgeTools()
+    registerBrowserTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
@@ -195,6 +199,7 @@ if (gotLock) {
       kbStore: KBStore,
       sidecar: KBService
     })
+    registerBrowserIpc(() => mainWindow)
     startScheduler()
 
     createWindow()

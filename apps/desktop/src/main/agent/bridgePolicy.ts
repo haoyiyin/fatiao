@@ -62,6 +62,11 @@ export const STAGE1_FREE_TOOLS = [
   'vision.cmpColor',
   'web.fetch',
   'web.search',
+  'browser.open',
+  'browser.navigate',
+  'browser.read',
+  'browser.screenshot',
+  'browser.getState',
   'file.search',
   'file.grep',
   'knowledge.search',
@@ -84,6 +89,11 @@ export const STAGE2_GATED_TOOLS = [
   'window.setTransparent',
   'window.clickClient',
   'vision.clickPic',
+  'browser.back',
+  'browser.forward',
+  'browser.reload',
+  'browser.click',
+  'browser.type',
   'mail.send',
 ] as const
 
@@ -144,6 +154,16 @@ riskMap['app.openPath'] = 'network'
 riskMap['app.start'] = 'network'
 riskMap['web.fetch'] = 'network'
 riskMap['web.search'] = 'network'
+riskMap['browser.open'] = 'network'
+riskMap['browser.navigate'] = 'network'
+riskMap['browser.read'] = 'network'
+riskMap['browser.screenshot'] = 'network'
+riskMap['browser.getState'] = 'network'
+riskMap['browser.back'] = 'input'
+riskMap['browser.forward'] = 'input'
+riskMap['browser.reload'] = 'input'
+riskMap['browser.click'] = 'input'
+riskMap['browser.type'] = 'input'
 
 export function isDeniedTool(name: string): boolean {
   return denySet.has(name)

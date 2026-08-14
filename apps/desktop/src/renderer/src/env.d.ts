@@ -16,6 +16,15 @@ interface RefinementResult {
   created_at: string
 }
 
+interface BrowserState {
+  attached: boolean
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+}
+
 interface Window {
   api: {
 automationPing: () => Promise<unknown>
@@ -188,5 +197,21 @@ automationPing: () => Promise<unknown>
     automationsRemove: (params: { id: string }) => Promise<unknown>
     automationsRemoveRun: (params: { autoId: string; sessionId: string }) => Promise<unknown>
     automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
+    // Browser
+    browser: {
+      attach: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      setBounds: (r: { x: number; y: number; width: number; height: number }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      navigate: (url: string) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      back: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      forward: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      reload: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      stop: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      openLocalFile: () => Promise<
+        | { ok: true; value: { canceled: true } | { url: string; fileName: string } }
+        | { ok: false; message: string; fatiaoCode?: string }
+      >
+      getState: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      onState: (cb: (state: BrowserState) => void) => (() => void)
+    }
   }
 }

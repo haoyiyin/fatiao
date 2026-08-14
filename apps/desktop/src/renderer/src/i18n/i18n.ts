@@ -47,6 +47,13 @@ export type MessageKey =
   | 'output.pdfZoomOut'
   | 'output.pdfZoomIn'
   | 'output.pdfPageOf'
+  | 'output.browserTab'
+  | 'output.browserBack'
+  | 'output.browserForward'
+  | 'output.browserReload'
+  | 'output.browserOpenLocal'
+  | 'output.browserAddressPlaceholder'
+  | 'output.browserClose'
 
   | 'output.tabArtifactClose'
   | 'output.artifactEmpty'
@@ -415,6 +422,13 @@ const zh: Record<MessageKey, string> = {
   'output.pdfZoomOut': '缩小',
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
+  'output.browserTab': '浏览器',
+  'output.browserBack': '后退',
+  'output.browserForward': '前进',
+  'output.browserReload': '刷新',
+  'output.browserOpenLocal': '打开本地文件',
+  'output.browserAddressPlaceholder': '输入网址或本地文件路径，回车访问',
+  'output.browserClose': '关闭浏览器',
 
   'output.tabArtifactClose': '关闭工件',
   'output.artifactEmpty': '工件内容为空',
@@ -784,6 +798,13 @@ const en: Record<MessageKey, string> = {
   'output.pdfZoomOut': 'Zoom out',
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
+  'output.browserTab': 'Browser',
+  'output.browserBack': 'Back',
+  'output.browserForward': 'Forward',
+  'output.browserReload': 'Reload',
+  'output.browserOpenLocal': 'Open local file',
+  'output.browserAddressPlaceholder': 'Enter a URL or local file path, then press Enter',
+  'output.browserClose': 'Close browser',
 
   'output.tabArtifactClose': 'Close artifact',
   'output.artifactEmpty': 'Artifact is empty',
