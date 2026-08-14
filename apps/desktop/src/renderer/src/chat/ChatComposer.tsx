@@ -52,6 +52,16 @@ export default function ChatComposer({
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
   const confirmFullPermission = useConfirmFullPermission()
+  const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
+
+  const loadKbs = useCallback(async () => {
+    const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
+    setKbOptions(Array.isArray(res?.value) ? res.value : [])
+  }, [])
+
+  useEffect(() => {
+    void loadKbs()
+  }, [loadKbs])
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const modelOverride = activeSession?.modelOverride ?? null
@@ -213,6 +223,32 @@ export default function ChatComposer({
       )}
       <div className="ft-composer-card">
         <div className="ft-composer-input-wrap">
+          <Select
+            className="ft-composer-kb"
+            size="small"
+            mode="multiple"
+            allowClear
+            variant="borderless"
+            popupMatchSelectWidth={false}
+            style={{ maxWidth: 220, flexShrink: 0 }}
+            disabled={!store.activeSessionId}
+            value={activeSession?.knowledgeBaseIds ?? []}
+            placeholder={t(locale, 'composer.kbPlaceholder')}
+            onChange={(ids: string[]) => {
+              if (!store.activeSessionId) return
+              dispatch({
+                type: 'session/setKnowledgeBaseIds',
+                sessionId: store.activeSessionId,
+                knowledgeBaseIds: ids ?? [],
+              })
+            }}
+            onFocus={() => void loadKbs()}
+            options={kbOptions.map((kb) => ({ label: kb.name, value: kb.id }))}
+            notFoundContent={kbOptions.length === 0 ? t(locale, 'composer.kbEmpty') : undefined}
+            title={t(locale, 'composer.kbLabel')}
+            aria-label={t(locale, 'composer.kbLabel')}
+            tabIndex={-1}
+          />
           <Select
             className="ft-composer-permission"
             size="small"

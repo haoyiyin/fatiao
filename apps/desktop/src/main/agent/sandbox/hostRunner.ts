@@ -72,6 +72,7 @@ export async function runPiGoalSandboxed(
     modelOverride?: { providerId: string; modelId: string }
     permissionMode?: PermissionMode
     editLastUser?: boolean
+    kbs?: Array<{ id: string; name: string }>
   },
 ): Promise<{ ok: boolean; message: string }> {
   const { sessionId, runId, signal, onEvent, dataRoot, modelOverride } = opts
@@ -429,6 +430,7 @@ export async function runPiGoalSandboxed(
             piSessionDir,
             sandboxHardening: getMainSettings().sandboxHardening !== false,
             editLastUser: opts.editLastUser,
+            ...(opts.kbs ? { kbs: opts.kbs } : {}),
             ...(networkAllowlist ? { networkAllowlist } : {}),
             ...(proxyPort ? { proxyPort } : {}),
             ...(initialTodoState ? { initialTodoState } : {}),

@@ -143,6 +143,17 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
               aria-label={t(locale, 'nav.automation')}
             />
           </div>
+          <div style={{ marginTop: 4 }}>
+            <Button
+              type="text"
+              icon={<DatabaseOutlined />}
+              onMouseDown={preventSidebarFocus}
+              onClick={() => onMainViewChange('knowledge')}
+              style={mainView === 'knowledge' ? { color: 'var(--ft-accent)' } : undefined}
+              title={t(locale, 'nav.knowledge')}
+              aria-label={t(locale, 'nav.knowledge')}
+            />
+          </div>
         </div>
         <Button
           type="text"

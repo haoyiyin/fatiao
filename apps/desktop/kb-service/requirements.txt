@@ -1,0 +1,20 @@
+# fatiao kb-service core deps (no version pins)
+fastapi
+uvicorn
+python-multipart
+onnxruntime
+huggingface_hub
+numpy
+pypdf
+pymupdf
+python-docx
+python-pptx
+openpyxl
+beautifulsoup4
+pyyaml
+ebooklib
+striprtf
+Pillow
+pytesseract
+chromadb
+extract-msg

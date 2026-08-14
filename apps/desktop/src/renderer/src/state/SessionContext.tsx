@@ -15,6 +15,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
   permissionMode: 'default',
+  knowledgeBaseIds: [],
   messages: [],
   artifacts: []
 })
@@ -261,6 +262,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
+        )
+      }
+    case 'session/setKnowledgeBaseIds':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, knowledgeBaseIds: action.knowledgeBaseIds } : s
         )
       }
     case 'session/setDir':

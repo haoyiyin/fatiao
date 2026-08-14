@@ -69,7 +69,7 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[] }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
@@ -81,6 +81,13 @@ automationPing: () => Promise<unknown>
       all?: boolean
     }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
+    // Knowledge Base
+    kbList: () => Promise<unknown>
+    kbCreate: (name: string) => Promise<unknown>
+    kbRemove: (kbId: string) => Promise<unknown>
+    kbAddFiles: (kbId: string) => Promise<unknown>
+    kbStatus: () => Promise<unknown>
+    onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
     settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>

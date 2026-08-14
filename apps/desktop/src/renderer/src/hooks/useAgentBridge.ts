@@ -913,6 +913,8 @@ export function useAgentBridge() {
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
+      const knowledgeBaseIds: string[] =
+        ((session as { knowledgeBaseIds?: string[] } | undefined)?.knowledgeBaseIds) ?? []
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -924,6 +926,7 @@ export function useAgentBridge() {
         goal: text,
         modelOverride: mo,
         permissionMode,
+        knowledgeBaseIds,
       })) as {
         ok?: boolean
         message?: string
@@ -1127,6 +1130,8 @@ export function useAgentBridge() {
       const session = cur3.sessions.find((s) => s.id === sessionId)
       const mo = session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
+      const knowledgeBaseIds: string[] =
+        ((session as { knowledgeBaseIds?: string[] } | undefined)?.knowledgeBaseIds) ?? []
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -1139,6 +1144,7 @@ export function useAgentBridge() {
         modelOverride: mo,
         permissionMode,
         editLastUser: true,
+        knowledgeBaseIds,
       })) as {
         ok?: boolean
         message?: string

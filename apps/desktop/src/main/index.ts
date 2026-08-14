@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools, registerFileSearchTools } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerKnowledgeTools, setKnowledgeSidecar } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -25,6 +25,9 @@ import { registerActionsIpc } from './actionsIpc'
 import { setAutomationsDataRoot } from './automations/automationsStore'
 import { registerAutomationsIpc } from './automationsIpc'
 import { startScheduler, stopScheduler } from './automations/scheduler'
+import * as KBStore from './knowledge/kbStore'
+import * as KBService from './knowledge/sidecarManager'
+import { registerKnowledgeIpc } from './knowledge/kbIpc'
 import './automation/native/input' // fires INPUT size assert at startup
 
 // ── Global error capture ──────────────────────────────────────────────────────
@@ -162,10 +165,14 @@ if (gotLock) {
     setModelAuthDataRoot(dataRoot)
     setActionsDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
+    KBStore.init(dataRoot)
+    KBService.initSidecarManager({ dataRoot })
+    setKnowledgeSidecar(KBService)
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
     registerFileSearchTools()
+    registerKnowledgeTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
@@ -177,6 +184,12 @@ if (gotLock) {
     registerHarnessIpc(dataRoot)
     registerActionsIpc()
     registerAutomationsIpc()
+    registerKnowledgeIpc({
+      getMainWindow: () => mainWindow,
+      dataRoot,
+      kbStore: KBStore,
+      sidecar: KBService
+    })
     startScheduler()
 
     createWindow()

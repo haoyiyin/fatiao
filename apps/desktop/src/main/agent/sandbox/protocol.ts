@@ -25,6 +25,8 @@ export type HostToWorker =
       sandboxHardening?: boolean
       /** Re-edit the last user message (branch/reset the pi-sessions leaf). */
       editLastUser?: boolean
+      /** Attached knowledge base id+name pairs for the system prompt. */
+      kbs?: Array<{ id: string; name: string }>
       /** Mirror of last known TaskState so worker rehydrates after restart. */
       initialTodoState?: {
         tasks: Array<{

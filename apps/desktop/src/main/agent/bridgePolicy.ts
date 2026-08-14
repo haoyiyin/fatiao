@@ -63,6 +63,7 @@ export const STAGE1_FREE_TOOLS = [
   'web.search',
   'file.search',
   'file.grep',
+  'knowledge.search',
   'skill.installGithub',
   'skill.list',
   'skill.setEnabled',

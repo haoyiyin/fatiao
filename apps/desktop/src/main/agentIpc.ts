@@ -15,6 +15,8 @@ import { cancelAllSubagents } from './agent/subagent/subagentStore'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 import { resolveApproval, resolveAllForRun, setApprovalWindowGetter } from './agent/approvalQueue'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
+import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
+import { getNames } from './knowledge/kbStore'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -37,6 +39,7 @@ const RunSchema = z.object({
     .optional(),
   permissionMode: z.enum(['default', 'full']).default('default'),
   editLastUser: z.boolean().optional(),
+  knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
 })
 
 async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
@@ -87,7 +90,22 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: 'default' | 'full' = 'default',
     editLastUser = false,
+    knowledgeBaseIds?: string[],
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
+    // KB scope: validate ids + build id+name pairs before beginRun so a bad
+    // id rejects early (E_KB_NOT_FOUND); the per-session jail attaches only
+    // after beginRun succeeds so the early E_SESSION_RUNNING return never
+    // leaks a stale scope onto an already-running session.
+    let kbs: Array<{ id: string; name: string }> | undefined
+    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+      const names = getNames(knowledgeBaseIds)
+      const missing = knowledgeBaseIds.find((id) => !names[id])
+      if (missing) {
+        return { ok: false, message: '知识库不存在', fatiaoCode: 'E_KB_NOT_FOUND' }
+      }
+      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] }))
+    }
+
     // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
     let effectiveOverride = modelOverride
     const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
@@ -99,6 +117,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const handle = runRegistry.beginRun(sessionId, mode)
     if (!handle) {
       return { ok: false, message: '内部错误：会话仍在运行', fatiaoCode: 'E_SESSION_RUNNING' }
+    }
+
+    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+      setKnowledgeScope(sessionId, knowledgeBaseIds)
     }
 
     // ── diag: beginRun ───────────────────────────────────────────
@@ -138,6 +160,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
               modelOverride: effectiveOverride ?? undefined,
               permissionMode,
               editLastUser,
+              kbs,
             })
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
@@ -168,6 +191,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             modelOverride: effectiveOverride ?? undefined,
             permissionMode,
             editLastUser,
+            kbs,
           })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
@@ -212,7 +236,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           })
         }
 
-        const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal })
+        const result = await run(goalStr, { steps, onLog, signal: handle.controller.signal, kbs })
         const kind: AgentEventKind = handle.controller.signal.aborted
           ? 'cancelled'
           : result.ok
@@ -252,6 +276,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     } finally {
       setCurrentAgentRunId(null);
       clearRun(sessionId, handle.runId);
+      clearKnowledgeScope(sessionId);
     }
   }
 
@@ -270,7 +295,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -295,6 +320,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     modelOverride: { providerId: string; modelId: string } | undefined,
     permissionMode: 'default' | 'full',
     editLastUser = false,
+    knowledgeBaseIds?: string[],
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
@@ -304,6 +330,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           modelOverride,
           permissionMode,
           editLastUser,
+          knowledgeBaseIds,
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -328,7 +355,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -346,8 +373,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser } = parsed.data
-    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode, editLastUser ?? false)
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds } = parsed.data
+    return submitGoal(sessionId, goal ?? '', steps, modelOverride, permissionMode, editLastUser ?? false, knowledgeBaseIds)
   })
 
   // ── Approval ──

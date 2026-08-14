@@ -158,6 +158,7 @@ export async function runPiGoal(
     modelOverride?: { providerId: string; modelId: string }
     permissionMode?: PermissionMode
     editLastUser?: boolean
+    kbs?: Array<{ id: string; name: string }>
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
   const emit = (e: AgentEvent) => opts.onEvent(e)
@@ -285,7 +286,7 @@ export async function runPiGoal(
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted)
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs)
       return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
     },
   })
