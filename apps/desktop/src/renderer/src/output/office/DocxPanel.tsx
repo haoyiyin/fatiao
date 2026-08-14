@@ -141,12 +141,26 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
       )
       const adds = paras.filter((p) => p.isNew)
 
+      // phase 2: merge add/remove into officeBatch for atomic rollback.
+      // v1 runs three sequential segments (remove → set → add); any failure
+      // calls load(true) to rebuild paragraph list + baseline before returning.
+
+      for (const path of removed) {
+        const res = (await window.api.officeWrite({ id, op: 'remove', path })) as OfficeWriteResult
+        if (!res?.ok) {
+          await load(true)
+          message.error(res?.message || (locale === 'zh' ? '删除段落失败。' : 'Failed to remove paragraph.'))
+          return
+        }
+      }
+
       if (modified.length > 0) {
         const res = (await window.api.officeBatch({
           id,
           commands: modified.map((p) => ({ op: 'set' as const, path: p.path, props: { text: p.text } })),
         })) as OfficeBatchResult
         if (!res?.ok) {
+          await load(true)
           if (res?.value?.summary?.atomicRolledBack) {
             message.error(
               locale === 'zh' ? '部分写入失败，已整体回滚。' : 'Some writes failed; rolled back.',
@@ -167,15 +181,8 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
           props: { text: p.text },
         })) as OfficeWriteResult
         if (!res?.ok) {
+          await load(true)
           message.error(res?.message || (locale === 'zh' ? '添加段落失败。' : 'Failed to add paragraph.'))
-          return
-        }
-      }
-
-      for (const path of removed) {
-        const res = (await window.api.officeWrite({ id, op: 'remove', path })) as OfficeWriteResult
-        if (!res?.ok) {
-          message.error(res?.message || (locale === 'zh' ? '删除段落失败。' : 'Failed to remove paragraph.'))
           return
         }
       }
@@ -183,6 +190,7 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
       message.success(locale === 'zh' ? '已保存' : 'Saved')
       await load(true)
     } catch (e) {
+      await load(true)
       message.error(e instanceof Error ? e.message : String(e))
     } finally {
       setSaving(false)
@@ -197,7 +205,7 @@ export function DocxPanel({ id }: DocxPanelProps): JSX.Element {
           size="small"
           icon={<SaveOutlined />}
           loading={saving}
-          disabled={dirtyCount === 0}
+          disabled={dirtyCount === 0 || saving}
           onClick={handleSave}
         >
           {locale === 'zh' ? '保存' : 'Save'}
