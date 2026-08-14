@@ -9,6 +9,7 @@ import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
+import { buildAttachmentContext } from './agent/attachmentContext'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -40,29 +41,6 @@ function resolveSessionStateDir(sessionId: string): string | null {
   } catch {
     return null
   }
-}
-
-function buildAttachmentContext(
-  sessionId: string,
-  attachments?: Array<{ name: string; relPath: string; size?: number }>,
-): string {
-  if (!attachments || attachments.length === 0) return ''
-  const blocks: string[] = []
-  for (const a of attachments) {
-    const p = join(resolveSessionStateDir(sessionId) ?? '', a.relPath)
-    try {
-      const buf = readFileSync(p)
-      const text = buf.toString('utf8')
-      if (buf.length <= 16384 && !text.includes('\uFFFD')) {
-        blocks.push(`## 附件: ${a.name}\n\n\`\`\`txt\n${text}\n\`\`\``)
-        continue
-      }
-    } catch {
-      /* fall through to note-only */
-    }
-    blocks.push(`[附件] ${a.name} (${a.relPath}, ${a.size ?? '?'} bytes) — 可用 read 工具按相对路径读取`)
-  }
-  return '\n\n' + blocks.join('\n\n')
 }
 
 function writeSessionState(sessionId: string, file: string, data: unknown): void {
@@ -264,7 +242,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     if (attachments && attachments.length > 0) {
-      goalStr = goalStr + buildAttachmentContext(sessionId, attachments)
+      goalStr = goalStr + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
     }
 
     let effectiveOverride = modelOverride
