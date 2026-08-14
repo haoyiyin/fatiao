@@ -56,7 +56,7 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
   }),
   z.object({
     format: z.literal('office'),
-    /** Session-cwd-relative path. */
+    /** dataRoot-relative path. */
     path: z.string().max(2048),
     name: z.string().max(255).optional(),
     mime: z.string().max(200).optional(),

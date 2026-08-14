@@ -162,22 +162,24 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
         const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
         const abs = officeSourceAbs(doc, sessionCwd)
 
-        const { stdout } = await runOfficecli(
-          ['get', abs, path, '--depth', String(parsed.data.depth ?? 2), '--json'],
-          { cwd: sessionCwd },
-        )
-
-        let json: unknown
-        try {
-          json = JSON.parse(stdout)
-        } catch {
-          return failure(
-            `OfficeCLI 未返回有效 JSON。${stdoutExcerpt(stdout)}`,
-            FatiaoErrorCode.OFFICE_ENGINE,
+        const node = await withFileLock(abs, async () => {
+          const { stdout } = await runOfficecli(
+            ['get', abs, path, '--depth', String(parsed.data.depth ?? 2), '--json'],
+            { cwd: sessionCwd },
           )
-        }
-        const data = (json as { data?: unknown }).data
-        return success({ node: data })
+
+          let json: unknown
+          try {
+            json = JSON.parse(stdout)
+          } catch {
+            throw new OfficePreviewError(
+              `OfficeCLI 未返回有效 JSON。${stdoutExcerpt(stdout)}`,
+            )
+          }
+          return (json as { data?: unknown }).data
+        })
+
+        return success({ node })
       } catch (err) {
         if (err instanceof OfficecliBinaryMissingError) {
           return failure(err.message, FatiaoErrorCode.OFFICE_BINARY_MISSING)
@@ -192,12 +194,12 @@ export function registerOfficeIpc(getWin: () => BrowserWindow | null): void {
   const OfficeCommandSchema = z.object({
     op: z.enum(['set', 'add', 'remove']),
     path: z.string().min(1),
-    props: z.record(z.string(), z.string()).optional(),
+    props: z.record(z.string(), z.string().max(10000)).optional(),
   })
 
   const BatchParams = z.object({
     id: z.string().min(1),
-    commands: z.array(OfficeCommandSchema).min(1),
+    commands: z.array(OfficeCommandSchema).min(1).max(10000),
   })
 
   ipcMain.handle(

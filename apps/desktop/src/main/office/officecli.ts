@@ -67,7 +67,7 @@ export interface OfficecliRunResult {
 
 /**
  * 执行 OfficeCLI。不用 shell、隐藏窗口、默认 120s 硬超时。
- * 非零退出码或 stderr 含 error 时抛错，错误信息携带 stderr 摘录。
+ * 非零退出码时抛错，错误信息携带 stderr 摘录。
  */
 export function runOfficecli(args: string[], opts?: RunOfficecliOptions): Promise<OfficecliRunResult> {
   const bin = resolveOfficecliBin()
@@ -92,14 +92,11 @@ export function runOfficecli(args: string[], opts?: RunOfficecliOptions): Promis
         if (error) {
           reject(
             new Error(
-              `OfficeCLI 执行失败（exit: ${typeof error.code === 'number' ? error.code : 'unknown'}）：${stderrExcerpt(errOut)}`,
+              error.killed
+                ? `OfficeCLI 执行超时：${stderrExcerpt(errOut)}`
+                : `OfficeCLI 执行失败（exit: ${typeof error.code === 'number' ? error.code : 'unknown'}）：${stderrExcerpt(errOut)}`,
             ),
           )
-          return
-        }
-
-        if (errOut.toLowerCase().includes('error')) {
-          reject(new Error(`OfficeCLI 返回错误：${stderrExcerpt(errOut)}`))
           return
         }
 

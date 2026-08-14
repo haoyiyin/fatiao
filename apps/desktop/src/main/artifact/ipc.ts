@@ -578,11 +578,23 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       const id = assertSafeArtifactId(parsed.data.id)
       const doc = await loadArtifact(id)
       if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
-      const abs = resolveFileArtifactAbs(doc)
+
+      let abs: string
+      let defaultName: string
+      if (doc.content.format === 'office') {
+        const dataRoot = process.env['FATIAO_DATA_ROOT']
+        if (!dataRoot) return failure('data root not initialized')
+        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+        abs = officeSourceAbs(doc, sessionCwd)
+        await flushOfficeResident(abs)
+        defaultName = `${doc.title || 'artifact'}.${doc.content.sub}`
+      } else {
+        abs = resolveFileArtifactAbs(doc)
+        defaultName = (doc.content.format === 'file' && doc.content.name) || basename(abs)
+      }
+
       const win = getMainWindow?.()
       if (!win) return failure('No main window available for save dialog')
-      const defaultName =
-        (doc.content.format === 'file' && doc.content.name) || basename(abs)
       const { canceled, filePath } = await dialog.showSaveDialog(win, {
         title: '另存文件',
         defaultPath: defaultName,

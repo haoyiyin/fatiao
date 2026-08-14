@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdir, rename, writeFile, readFile, stat } from 'node:fs/promises'
+import { mkdir, rename, writeFile, readFile, stat, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -69,6 +69,12 @@ async function main() {
     fail(`sha256 mismatch: expected ${SHA256}, got ${got}`)
   }
 
+  // Windows: rename onto an existing target (upgrade path) throws EPERM/EEXIST.
+  try {
+    await unlink(exePath)
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e
+  }
   await rename(partPath, exePath)
   await writeFile(versionPath, `${TAG}\n`)
   await writeFile(sha256Path, `${SHA256}  ${ASSET}\n`)
