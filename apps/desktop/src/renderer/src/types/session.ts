@@ -91,7 +91,7 @@ export type SessionAction =
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
   | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; silent?: boolean }
-  | { type: 'message/truncateAfter'; id: string }
+  | { type: 'message/truncateAfter'; sessionId: string; id: string }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
