@@ -297,9 +297,11 @@ export async function runPiGoal(
   // its parent, so the edited goal below becomes the original's sibling (the
   // stale turn + its assistant reply are excluded from replay context).
   if (opts.editLastUser) {
-    const parentId = findLastUserEntryParentId(sessionManager)
-    if (parentId !== null) {
-      sessionManager.branch(parentId)
+    const lastUser = findLastUserEntryParentId(sessionManager)
+    if (lastUser.kind === 'root') {
+      sessionManager.resetLeaf()
+    } else if (lastUser.kind === 'branch') {
+      sessionManager.branch(lastUser.parentId)
     }
   }
 
