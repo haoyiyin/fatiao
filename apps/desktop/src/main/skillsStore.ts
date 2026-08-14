@@ -53,6 +53,7 @@ export const FACTORY_SKILLS: ReadonlyArray<{ category: string; slug: string }> =
   { category: 'work', slug: 'powerpoint' },
   { category: 'work', slug: 'nano-pdf' },
   { category: 'work', slug: 'ocr-and-documents' },
+  { category: 'work', slug: 'smart-ocr' },
   { category: 'work', slug: 'document-to-action-items' },
   { category: 'work', slug: 'meeting-action-items' },
   { category: 'work', slug: 'teams-meeting-pipeline' },

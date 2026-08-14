@@ -56,6 +56,7 @@ const FACTORY_SLUGS = new Set<string>([
   'powerpoint',
   'nano-pdf',
   'ocr-and-documents',
+  'smart-ocr',
   'document-to-action-items',
   'meeting-action-items',
   'teams-meeting-pipeline',
