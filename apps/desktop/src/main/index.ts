@@ -15,6 +15,8 @@ import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
+import { registerOfficeIpc } from './office/ipc'
+import { registerOfficecliLifecycle } from './office/officecli'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
@@ -162,6 +164,7 @@ if (gotLock) {
     setModelAuthDataRoot(dataRoot)
     setActionsDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
+    registerOfficecliLifecycle()
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
@@ -171,6 +174,7 @@ if (gotLock) {
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
+    registerOfficeIpc(() => mainWindow)
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     registerMemoryIpc(dataRoot)

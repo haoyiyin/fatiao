@@ -236,6 +236,8 @@ const api = {
     ipcRenderer.invoke('artifact:openFile', params),
   artifactSaveFile: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:saveFile', params),
+  officePreview: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('office:preview', params),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('artifact:changed', handler)
