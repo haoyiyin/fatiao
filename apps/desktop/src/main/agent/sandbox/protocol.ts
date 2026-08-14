@@ -23,6 +23,8 @@ export type HostToWorker =
       networkAllowlist?: string[]
       /** Enable fs write-path jail (default true). */
       sandboxHardening?: boolean
+      /** Re-edit the last user message (branch/reset the pi-sessions leaf). */
+      editLastUser?: boolean
       /** Mirror of last known TaskState so worker rehydrates after restart. */
       initialTodoState?: {
         tasks: Array<{

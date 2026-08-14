@@ -54,7 +54,7 @@ import {
   cancelAllSubagents,
   cancelAndDrainSubagents,
 } from '../subagent/subagentTool'
-import { openPiSessionManager } from '../piSessionStore'
+import { openPiSessionManager, findLastUserEntryParentId } from '../piSessionStore'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -262,12 +262,22 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   })
   await resourceLoader.reload()
 
+  const sessionManager = openPiSessionManager(sessionCwd, start.piSessionDir)
+  if (start.editLastUser) {
+    const lastUser = findLastUserEntryParentId(sessionManager)
+    if (lastUser.kind === 'root') {
+      sessionManager.resetLeaf()
+    } else if (lastUser.kind === 'branch') {
+      sessionManager.branch(lastUser.parentId)
+    }
+  }
+
   const { session } = await createAgentSession({
     cwd: sessionCwd,
     model,
     modelRuntime,
     resourceLoader,
-    sessionManager: openPiSessionManager(sessionCwd, start.piSessionDir),
+    sessionManager,
     settingsManager,
   })
 

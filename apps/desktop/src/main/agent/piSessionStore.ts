@@ -12,14 +12,20 @@ export function resolvePiSessionDir(sessionCwd: string): string {
  * Guard: if both sessionCwd and piSessionDir are provided, assert
  * piSessionDir is under sessionCwd (path.relative must not contain '..').
  */
+export type LastUserEntry =
+  | { kind: 'none' }
+  | { kind: 'root' }
+  | { kind: 'branch'; parentId: string }
+
 /**
- * Find the last (nearest-leaf) role=user message on the current leaf path and
- * return its parentId, so a caller can branch() there and append an edited
- * turn as the original's sibling. Returns null when there is no prior user
- * entry, or when that user entry is the root (nothing to branch from) — the
- * caller should then fall back to a normal run.
+ * Find the last (nearest-leaf) role=user message on the current leaf path.
+ * - 'branch': the user entry has a parent — branch() there and append the
+ *   edited turn as the original's sibling.
+ * - 'root': the user entry is the root (parentId null) — resetLeaf() to
+ *   re-edit the first user message as a new root.
+ * - 'none': no prior user entry — caller should run normally.
  */
-export function findLastUserEntryParentId(manager: SessionManager): string | null {
+export function findLastUserEntryParentId(manager: SessionManager): LastUserEntry {
   // getBranch() walks leaf→root then reverses, so path is root→leaf. Scan
   // backward to find the user turn nearest the leaf (past compaction/branch
   // summary/custom entries on the path are skipped by the type guard).
@@ -27,10 +33,12 @@ export function findLastUserEntryParentId(manager: SessionManager): string | nul
   for (let i = path.length - 1; i >= 0; i--) {
     const entry = path[i]
     if (entry.type === 'message' && entry.message.role === 'user') {
-      return entry.parentId
+      return entry.parentId === null
+        ? { kind: 'root' }
+        : { kind: 'branch', parentId: entry.parentId }
     }
   }
-  return null
+  return { kind: 'none' }
 }
 
 export function openPiSessionManager(sessionCwd: string, piSessionDir?: string): SessionManager {

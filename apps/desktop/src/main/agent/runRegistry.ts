@@ -24,6 +24,7 @@ export interface QueuedGoal {
   steps?: { name: string; args?: unknown }[]
   modelOverride?: { providerId: string; modelId: string }
   permissionMode?: 'default' | 'full'
+  editLastUser?: boolean
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
   reject: (err: Error) => void
