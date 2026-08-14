@@ -143,6 +143,36 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
 
 export function invalidateModelAuthRuntime(): void { runtimePromise = null }
 
+/** Per-run isolated runtime: fresh credentials/models from disk; no shared mutation. */
+export async function createRunModelRuntime(root: string): Promise<ModelRuntime> {
+  mkdirSync(agentDir(root), { recursive: true })
+  const rt = await ModelRuntime.create({
+    authPath: authPath(root),
+    modelsPath: modelsPath(root),
+  })
+  await ensureCustomProvidersRegistered(rt)
+  return rt
+}
+
+/** Legacy llm.json apiKey for a run, mirroring old migrateLegacyLlmJsonIfNeeded binding:
+ *  key bound to file-locked provider; unbound key → env-locked provider or base provider. custom_* never. */
+export function resolveLegacyRunOverride(root: string, provider: string): string | undefined {
+  if (!provider || provider.startsWith('custom_')) return undefined
+  const legacy = readLegacyFileApiKey(root)
+  if (!legacy.key) return undefined
+  if (legacy.provider) return legacy.provider === provider ? legacy.key : undefined
+  const envProvider = process.env['FATIAO_LLM_PROVIDER']?.trim()
+  const envIdsLocked = !!(envProvider && process.env['FATIAO_LLM_MODEL']?.trim())
+  if (envIdsLocked && provider === envProvider) return legacy.key
+  let base: string | undefined
+  try {
+    base = getMainSettings().llmProvider?.trim()
+  } catch {
+    /* settings not initialized yet */
+  }
+  return base && provider === base ? legacy.key : undefined
+}
+
 /** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
 export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
   const root = getModelAuthDataRoot()
@@ -200,31 +230,6 @@ function readLegacyFileApiKey(root: string): { key?: string; provider?: string }
   } catch {
     return {}
   }
-}
-
-/**
- * If llm.json has an apiKey and the provider has no stored credential,
- * apply it as a runtime api key so pi sessions work immediately.
- *
- * ponytail: runtime api keys are NOT persisted across restarts — login
- * via `ModelRuntime.login()` with AuthInteraction once UI is available
- * (Step 3 IPC wiring). Until then, the key is applied per-session.
- */
-export async function migrateLegacyLlmJsonIfNeeded(): Promise<void> {
-  const root = getModelAuthDataRoot()
-  const legacy = readLegacyFileApiKey(root)
-  if (!legacy.key || !legacy.key.length) return
-
-  const llm = resolveLlmConfig({ dataRoot: root })
-  const provider = (legacy.provider || llm.provider || '').trim()
-  if (!provider) return
-
-  const runtime = await getModelAuthRuntime()
-  const creds = await runtime.listCredentials()
-  const exists = creds.some(c => c.providerId === provider)
-  if (exists) return
-
-  await runtime.setRuntimeApiKey(provider, legacy.key)
 }
 
 // ─── status builder ───────────────────────────────────────────────────────────
@@ -365,8 +370,7 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
     }
   }
 
-  const legacy = readLegacyFileApiKey(root)
-  if (legacy.key && (!legacy.provider || legacy.provider === providerId)) return true
+  if (resolveLegacyRunOverride(root, providerId)) return true
 
   return false
 }

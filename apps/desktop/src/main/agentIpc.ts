@@ -4,7 +4,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { hasConfiguredPiAuth, migrateLegacyLlmJsonIfNeeded, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
+import { hasConfiguredPiAuth, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -45,7 +45,6 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
   if (modeEnv === 'mock') return 'mock'
 
   if (modelOverride) {
-    await migrateLegacyLlmJsonIfNeeded().catch(() => {})
     if (await providerHasPiAuth(modelOverride.providerId)) return 'pi'
     return 'mock'
   }
@@ -54,7 +53,6 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
   const llm = resolveLlmConfig()
   if (modeEnv === 'pi' || hasPiCredentials(llm)) return 'pi'
   try {
-    await migrateLegacyLlmJsonIfNeeded()
     if (await hasConfiguredPiAuth()) return 'pi'
   } catch {
     // modelAuth dataRoot not ready
