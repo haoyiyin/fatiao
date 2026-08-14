@@ -6,6 +6,7 @@
     "dev:desktop": "pnpm --filter fatiao-desktop dev",
     "build:desktop": "pnpm --filter fatiao-desktop build",
     "typecheck:desktop": "pnpm --filter fatiao-desktop typecheck",
-    "package:desktop": "pnpm --filter fatiao-desktop package"
+    "package:desktop": "pnpm --filter fatiao-desktop package",
+    "fetch:officecli": "node ./scripts/fetch-officecli.mjs"
   }
 }

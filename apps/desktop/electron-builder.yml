@@ -10,6 +10,8 @@ asar: true
 extraResources:
   - from: resources/skills
     to: skills
+  - from: resources/officecli
+    to: officecli
 asarUnpack:
   - "**/*.node"
   - "**/koffi/**"
