@@ -107,6 +107,10 @@ export type MessageKey =
   | 'chat.err.E_MODEL_NETWORK'
   | 'chat.err.E_MODEL_ERROR'
   | 'chat.err.E_SESSION_RUNNING'
+  | 'chat.err.E_SANDBOX_DENIED_RO'
+  | 'chat.err.E_SANDBOX_DENIED'
+  | 'chat.err.E_ESCALATION_INVALID'
+  | 'chat.err.E_ESCALATION_REJECTED'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
@@ -119,6 +123,9 @@ export type MessageKey =
   | 'chat.permissionFullConfirmTitle'
   | 'chat.permissionFullConfirmDesc'
   | 'chat.permissionFullConfirmOk'
+  | 'chat.permissionDangerConfirmTitle'
+  | 'chat.permissionDangerConfirmDesc'
+  | 'chat.permissionDangerConfirmOk'
   | 'chat.followUps.label'
   | 'chat.copy'
   | 'chat.edit'
@@ -353,6 +360,17 @@ export type MessageKey =
   | 'approval.tool'
   | 'approval.risk'
   | 'approval.args'
+  | 'approval.expiresIn'
+  | 'approval.expired'
+  | 'approval.escalationTitle'
+  | 'approval.requestedMode'
+  | 'approval.justification'
+  | 'approval.modeReadOnly'
+  | 'approval.modeWorkspaceWrite'
+  | 'approval.modeDangerFullAccess'
+  | 'approval.policyMode'
+  | 'approval.policyAsk'
+  | 'approval.policyNever'
   | 'todo.heading'
   | 'todo.collapse'
   | 'todo.expand'
@@ -482,6 +500,10 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': '无法连接模型服务。请检查网络后重试。',
   'chat.err.E_MODEL_ERROR': '模型调用失败。请检查设置中的模型与密钥后重试。',
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
+  'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
+  'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
+  'chat.err.E_ESCALATION_INVALID': '权限升级请求无效。',
+  'chat.err.E_ESCALATION_REJECTED': '权限升级已被拒绝。',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
@@ -495,6 +517,10 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
+  'chat.permissionDangerConfirmTitle': '开启完全访问？',
+  'chat.permissionDangerConfirmDesc':
+    '完全访问后，fatiao 将不受沙箱限制，可直接操作鼠标/键盘、窗口、邮件等敏感资源。仅建议对可信任务开启。',
+  'chat.permissionDangerConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
   'chat.edit': '编辑',
@@ -730,6 +756,17 @@ const zh: Record<MessageKey, string> = {
   'approval.tool': '工具',
   'approval.risk': '风险',
   'approval.args': '参数',
+  'approval.expiresIn': '{seconds} 秒后过期',
+  'approval.expired': '审批请求已超时。',
+  'approval.escalationTitle': '权限升级请求',
+  'approval.requestedMode': '请求模式',
+  'approval.justification': '理由',
+  'approval.modeReadOnly': '只读',
+  'approval.modeWorkspaceWrite': '工作区可写',
+  'approval.modeDangerFullAccess': '完全访问',
+  'approval.policyMode': '审批策略',
+  'approval.policyAsk': '需批准',
+  'approval.policyNever': '自动拒绝',
   'todo.heading': '待办',
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
@@ -858,6 +895,10 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_MODEL_NETWORK': 'Cannot reach the model service. Check your network and retry.',
   'chat.err.E_MODEL_ERROR': 'Model call failed. Check model and credentials in Settings, then retry.',
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
+  'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
+  'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',
+  'chat.err.E_ESCALATION_INVALID': 'Invalid permission escalation request.',
+  'chat.err.E_ESCALATION_REJECTED': 'Permission escalation was rejected.',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
@@ -871,6 +912,10 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
+  'chat.permissionDangerConfirmTitle': 'Enable full access?',
+  'chat.permissionDangerConfirmDesc':
+    'With full access, fatiao can operate outside the sandbox and directly control sensitive resources such as mouse/keyboard, windows, and email. Only enable for trusted tasks.',
+  'chat.permissionDangerConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
   'chat.edit': 'Edit',
@@ -1106,6 +1151,17 @@ const en: Record<MessageKey, string> = {
   'approval.tool': 'Tool',
   'approval.risk': 'Risk',
   'approval.args': 'Args',
+  'approval.expiresIn': 'Expires in {seconds}s',
+  'approval.expired': 'Approval request expired.',
+  'approval.escalationTitle': 'Permission escalation request',
+  'approval.requestedMode': 'Requested mode',
+  'approval.justification': 'Justification',
+  'approval.modeReadOnly': 'Read-only',
+  'approval.modeWorkspaceWrite': 'Workspace write',
+  'approval.modeDangerFullAccess': 'Full access',
+  'approval.policyMode': 'Approval policy',
+  'approval.policyAsk': 'Ask',
+  'approval.policyNever': 'Auto-reject',
   'todo.heading': 'Todos',
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',

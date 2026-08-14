@@ -131,6 +131,12 @@ async function main(): Promise<number> {
   await runCase('app.openUrl', { url: 'http://evil.example' }, okFalse, 'non-https reject')
   await runCase('app.openPath', { path: '\\\\server\\share' }, okFalse, 'UNC reject')
   await runCase('app.start', { target: 'cmd.exe' }, okFalse, 'deny cmd')
+  await runCase(
+    'app.start',
+    { target: join(process.env.WINDIR ?? 'C:\\Windows', 'system32', 'notepad.exe') },
+    okFalse,
+    'absolute path reject',
+  )
 
   // web (network) — tolerate flaky network: classified failures are OK
   await runCase('web.fetch', { url: 'http://example.com/' }, okFalse, 'http reject (HTTPS only)')

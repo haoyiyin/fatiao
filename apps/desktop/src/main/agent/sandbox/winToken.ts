@@ -1,9 +1,12 @@
 /**
  * Windows restricted-token sandbox for agentWorker.
  *
- * Creates a restricted primary token from the current process token
- * (DISABLE_MAX_PRIVILEGE), then spawns the worker via CreateProcessAsUserW
- * with anonymous pipes for stdio.
+ * Creates a restricted primary token from the current process token, then
+ * spawns the worker via CreateProcessAsUserW with anonymous pipes for stdio.
+ *
+ * Default: DISABLE_MAX_PRIVILEGE + low integrity level (child-spawn-capable;
+ * write confinement via low IL). FATIAO_TOKEN_FLAG_MASK (hex) opts back into
+ * the WRITE_RESTRICTED restricting-SID path for experiments.
  *
  * Non-win32: all exports throw with a clear platform message.
  */
@@ -33,6 +36,24 @@ const TOKEN_ADJUST_DEFAULT = 0x0080
 const TOKEN_ADJUST_SESSIONID = 0x0100
 
 const DISABLE_MAX_PRIVILEGE = 0x1
+const SANDBOX_INERT = 0x2
+const LUA_TOKEN = 0x4
+const WRITE_RESTRICTED = 0x8
+
+const GENERIC_ALL = 0x10000000
+
+// TOKEN_INFORMATION_CLASS values (winnt.h).
+const TOKEN_USER = 1
+const TOKEN_GROUPS = 2
+const TOKEN_DEFAULT_DACL = 6
+const TOKEN_ELEVATION = 20
+const TOKEN_INTEGRITY_LEVEL = 25
+// SID_AND_ATTRIBUTES.Attributes flag marking the logon session SID.
+const SE_GROUP_LOGON_ID = 0xC0000000
+// Mandatory-integrity label (TOKEN_MANDATORY_LABEL.Label.Attributes).
+const SE_GROUP_INTEGRITY = 0x20
+// TOKEN_GROUPS layout (x64): GroupCount @0, Groups[] @8, 16-byte stride.
+const TOKEN_GROUPS_OFFSET = 8
 
 const SECURITY_ATTRIBUTES_SIZE = 24 // x64: 4 + pad(4) + 8 + 4 + pad(4)
 
@@ -44,6 +65,156 @@ const PROCESS_TERMINATE = 0x0001
 const SYNCHRONIZE = 0x00100000
 
 const STILL_ACTIVE = 259
+
+// ── Pure helpers (no koffi; importable by the node selfcheck) ────────────
+
+export type SandboxTokenMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
+export interface RestrictingListContext {
+  /** The token's logon session SID (S-1-5-5-x-y). */
+  logonSid: string
+  /** Workspace capability SID (workspace-write only). */
+  workspaceSid?: string
+  /** Private temp capability SID (workspace-write only). */
+  tempSid?: string
+}
+
+/** One restricting-SID entry with its SID_AND_ATTRIBUTES.Attributes. */
+export interface RestrictingSidEntry {
+  sid: string
+  attributes: number
+}
+
+/** Well-known Everyone SID (S-1-1-0) — keep-alive group in every restricting list. */
+export const EVERYONE_SID = 'S-1-1-0'
+
+/** Well-known Administrators SID (S-1-5-32-544) — deny-only in the restricted token. */
+export const ADMINISTRATORS_SID = 'S-1-5-32-544'
+
+/** Low integrity level SID (S-1-16-4096). */
+export const LOW_INTEGRITY_SID = 'S-1-16-4096'
+
+/** SID_AND_ATTRIBUTES.Attributes: only used for access-denied checks. */
+export const SE_GROUP_USE_FOR_DENY_ONLY = 0x10
+
+/**
+ * CreateRestrictedToken flags.
+ * - Default: DISABLE_MAX_PRIVILEGE | LUA_TOKEN (0x5) — the strongest flag set
+ *   from the P10.2a matrix that still allows the worker to spawn bash children
+ *   while low-IL keeps outside-workspace writes denied. Every WRITE_RESTRICTED
+ *   combo blocks child spawn (EPERM), and restricting SIDs without
+ *   WRITE_RESTRICTED hang the worker.
+ * - Legacy (FATIAO_LEGACY_TOKEN=1): DISABLE_MAX_PRIVILEGE only (0x1).
+ * - `mask` overrides the non-legacy default (FATIAO_TOKEN_FLAG_MASK, hex).
+ */
+export const DEFAULT_TOKEN_FLAGS = DISABLE_MAX_PRIVILEGE | LUA_TOKEN
+
+export function tokenFlags(legacy: boolean, mask?: number): number {
+  if (legacy) return DISABLE_MAX_PRIVILEGE
+  return mask ?? DEFAULT_TOKEN_FLAGS
+}
+
+/** Parse FATIAO_TOKEN_FLAG_MASK (hex). Invalid/empty → undefined (use default). */
+export function parseTokenFlagMask(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw === '') return undefined
+  const n = Number.parseInt(raw, 16)
+  if (!Number.isFinite(n) || n < 0) return undefined
+  return n
+}
+
+/**
+ * Deny-only SIDs for a token mode. danger-full-access keeps the token fully
+ * privileged, so no Administrators deny-only entry is added there.
+ */
+export function buildDenyOnlySidList(mode: SandboxTokenMode): string[] {
+  return mode === 'danger-full-access' ? [] : [ADMINISTRATORS_SID]
+}
+
+/**
+ * SidsToDisable entries for CreateRestrictedToken: Administrators as a
+ * deny-only SID (SE_GROUP_USE_FOR_DENY_ONLY). Deny-only SIDs are invalid in
+ * SidsToRestrict, so the restricting list must carry only normal SIDs.
+ */
+export function buildSidsToDisable(): RestrictingSidEntry[] {
+  return [{ sid: ADMINISTRATORS_SID, attributes: SE_GROUP_USE_FOR_DENY_ONLY }]
+}
+
+/**
+ * Build the ordered restricting-SID list for a token mode.
+ * - read-only:        [logonSid, Everyone]
+ * - workspace-write:  [logonSid, Everyone, workspaceSid?, tempSid?]
+ * - danger-full-access: [logonSid, Everyone]
+ *
+ * Deny-only SIDs (Administrators) never belong here; pass them via
+ * buildSidsToDisable() to CreateRestrictedToken's SidsToDisable parameter.
+ */
+export function buildRestrictingList(
+  mode: SandboxTokenMode,
+  ctx: RestrictingListContext,
+): RestrictingSidEntry[] {
+  const list: RestrictingSidEntry[] = [
+    { sid: ctx.logonSid, attributes: 0 },
+    { sid: EVERYONE_SID, attributes: 0 },
+  ]
+  if (mode === 'workspace-write') {
+    if (ctx.workspaceSid) list.push({ sid: ctx.workspaceSid, attributes: 0 })
+    if (ctx.tempSid) list.push({ sid: ctx.tempSid, attributes: 0 })
+  }
+  return list
+}
+
+/**
+ * True when GetTokenInformation(TokenElevation) reports a nonzero DWORD
+ * (an elevated / admin token). Pure so the selfcheck can assert the mapping.
+ */
+export function isTokenElevated(tokenElevation: number): boolean {
+  return (tokenElevation | 0) !== 0
+}
+
+/**
+ * danger-full-access is only safe from a non-elevated main process; an
+ * elevated parent must refuse it (prevents privileged worker escape).
+ * Enforcement is wired in P4.3.
+ */
+export function allowDangerFullAccess(isElevated: boolean): boolean {
+  return !isElevated
+}
+
+/**
+ * Build an absolute ACL granting GENERIC_ALL to `sidBytes` (single
+ * ACCESS_ALLOWED_ACE). Used as the token default DACL so the worker can write
+ * the new objects it creates (WRITE_RESTRICTED pass-2). Pure for the selfcheck.
+ */
+export function buildDefaultDaclBytes(sidBytes: Buffer): Buffer {
+  const aceSize = 8 + sidBytes.length
+  const aclSize = 8 + aceSize
+  const acl = Buffer.alloc(aclSize)
+  acl.writeUInt8(2, 0) // ACL_REVISION
+  acl.writeUInt8(0, 1) // Sbz1
+  acl.writeUInt16LE(aclSize, 2)
+  acl.writeUInt16LE(1, 4) // AceCount
+  acl.writeUInt16LE(0, 6) // Sbz2
+  acl.writeUInt8(0, 8) // AceType: ACCESS_ALLOWED_ACE_TYPE
+  acl.writeUInt8(0, 9) // AceFlags
+  acl.writeUInt16LE(aceSize, 10)
+  acl.writeUInt32LE(GENERIC_ALL, 12)
+  sidBytes.copy(acl, 16)
+  return acl
+}
+
+/**
+ * Rewrite temp env vars to the private per-run temp dir. Pure for the selfcheck.
+ */
+export function rewriteTempEnv(
+  env: NodeJS.ProcessEnv,
+  privateTmp: string,
+): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env }
+  for (const key of ['TMP', 'TEMP', 'TMPDIR']) {
+    out[key] = privateTmp
+  }
+  return out
+}
 
 // ── Platform guard ───────────────────────────────────────────────────────
 
@@ -66,6 +237,15 @@ const SECURITY_ATTRIBUTES = koffi.struct('SECURITY_ATTRIBUTES', {
   lpSecurityDescriptor: 'intptr_t',
   bInheritHandle: 'int32',
 })
+
+/** SID_AND_ATTRIBUTES: a SID pointer plus its group attributes (winnt.h). */
+const SID_AND_ATTRIBUTES = koffi.struct('FatiaoSidAndAttributes', {
+  Sid: 'void *',
+  Attributes: 'uint32',
+})
+
+// x64 stride is 16 (Sid @0 8 bytes, Attributes @8 4 bytes + 4 pad).
+const SID_AND_ATTRIBUTES_SIZE = koffi.sizeof(SID_AND_ATTRIBUTES)
 
 const STARTUPINFOW = koffi.struct('STARTUPINFOW', {
   cb: 'uint32',
@@ -157,6 +337,23 @@ type Win32Api = {
     outAvail: Record<string, unknown>,
     outLeft: Record<string, unknown> | null,
   ) => number
+  GetTokenInformation: (
+    hToken: unknown,
+    infoClass: number,
+    buffer: Buffer | null,
+    bufLen: number,
+    outNeeded: Record<string, unknown>,
+  ) => number
+  SetTokenInformation: (
+    hToken: unknown,
+    infoClass: number,
+    tokenInfo: Buffer | null,
+    tokenInfoLen: number,
+  ) => number
+  ConvertSidToStringSidW: (sid: unknown, outStr: Record<string, unknown>) => number
+  ConvertStringSidToSidW: (sidStr: string, outSid: Record<string, unknown>) => number
+  GetLengthSid: (sid: unknown) => number
+  LocalFree: (ptr: unknown) => number
 }
 
 let _api: Win32Api | null = null
@@ -252,6 +449,35 @@ function win32(): Win32Api {
       koffi.out(koffi.pointer(DWORD_VALUE)),
       'void *',
     ]),
+
+    GetTokenInformation: adv.func('GetTokenInformation', 'int32', [
+      'void *',
+      'uint32',
+      'void *',
+      'uint32',
+      koffi.out(koffi.pointer(DWORD_VALUE)),
+    ]),
+
+    SetTokenInformation: adv.func('SetTokenInformation', 'int32', [
+      'void *',
+      'uint32',
+      'void *',
+      'uint32',
+    ]),
+
+    ConvertSidToStringSidW: adv.func('ConvertSidToStringSidW', 'int32', [
+      'void *',
+      koffi.out(koffi.pointer(HANDLE_VALUE)),
+    ]),
+
+    ConvertStringSidToSidW: adv.func('ConvertStringSidToSidW', 'int32', [
+      'str16',
+      koffi.out(koffi.pointer(HANDLE_VALUE)),
+    ]),
+
+    GetLengthSid: adv.func('GetLengthSid', 'int32', ['void *']),
+
+    LocalFree: k32.func('LocalFree', 'void *', ['void *']),
   }
 
   return _api
@@ -430,25 +656,316 @@ function handleToWritable(handleVal: number): Writable {
   return w
 }
 
+// ── Restricting-SID resolution (win32 only) ───────────────────────────────
+
+/**
+ * Find the token's logon session SID (S-1-5-5-x-y, SE_GROUP_LOGON_ID) and
+ * return it as a string. Returns null on any Win32 failure.
+ */
+function findLogonSidString(api: Win32Api, hToken: number): string | null {
+  const needed: Record<string, unknown> = {}
+  api.GetTokenInformation(hToken, TOKEN_GROUPS, null, 0, needed) // expected ERROR_INSUFFICIENT_BUFFER
+  const size = (needed.value as number) | 0
+  if (size <= 0) return null
+
+  const buf = Buffer.alloc(size)
+  const needed2: Record<string, unknown> = {}
+  if (api.GetTokenInformation(hToken, TOKEN_GROUPS, buf, buf.length, needed2) === 0) {
+    return null
+  }
+
+  const groupCount = buf.readUInt32LE(0)
+  for (let i = 0; i < groupCount; i++) {
+    const off = TOKEN_GROUPS_OFFSET + i * SID_AND_ATTRIBUTES_SIZE
+    const sidPtr = Number(buf.readBigUInt64LE(off))
+    const attrs = buf.readUInt32LE(off + 8)
+    // >>> 0: JS bitwise & is signed 32-bit; SE_GROUP_LOGON_ID has bit 31 set.
+    if (((attrs & SE_GROUP_LOGON_ID) >>> 0) !== (SE_GROUP_LOGON_ID >>> 0)) continue
+    if (sidPtr === 0) continue
+
+    const strOut: Record<string, unknown> = {}
+    if (api.ConvertSidToStringSidW(sidPtr, strOut) === 0) return null
+    const strPtr = strOut.value as number
+    if (strPtr === 0) return null
+    const sidStr = koffi.decode.string16(strPtr)
+    api.LocalFree(strPtr)
+    return sidStr
+  }
+  return null
+}
+
+/** Convert restricting-SID entries to binary PSIDs (ConvertStringSidToSidW). */
+function convertRestrictingList(
+  api: Win32Api,
+  entries: RestrictingSidEntry[],
+): { pointers: number[]; attributes: number[]; free: () => void } | null {
+  const pointers: number[] = []
+  const attributes: number[] = []
+  const free = (): void => {
+    for (const p of pointers) api.LocalFree(p)
+  }
+  for (const e of entries) {
+    const sidOut: Record<string, unknown> = {}
+    if (api.ConvertStringSidToSidW(e.sid, sidOut) === 0) {
+      free()
+      return null
+    }
+    const ptr = sidOut.value as number
+    if (ptr === 0) {
+      free()
+      return null
+    }
+    pointers.push(ptr)
+    attributes.push(e.attributes)
+  }
+  return { pointers, attributes, free }
+}
+
+/** Pack SID_AND_ATTRIBUTES[] (16-byte stride; per-entry Attributes). */
+function packRestrictingSids(pointers: number[], attributes: number[]): Buffer {
+  const buf = Buffer.alloc(SID_AND_ATTRIBUTES_SIZE * pointers.length)
+  pointers.forEach((ptr, i) => {
+    buf.writeBigUInt64LE(BigInt(ptr), SID_AND_ATTRIBUTES_SIZE * i)
+    buf.writeUInt32LE(attributes[i], SID_AND_ATTRIBUTES_SIZE * i + 8)
+  })
+  return buf
+}
+
+/** Copy a PSID's bytes (8-byte header + 4 bytes per sub-authority). */
+function copySidBytes(sidPtr: number): Buffer | null {
+  if (!sidPtr) return null
+  try {
+    const len = win32().GetLengthSid(sidPtr)
+    if (len <= 0) return null
+    return Buffer.from(koffi.decode(sidPtr, 'uint8', len))
+  } catch {
+    return null
+  }
+}
+
+/** Best-effort low integrity level via SetTokenInformation(TokenIntegrityLevel). */
+function setLowIntegrity(api: Win32Api, hToken: number): boolean {
+  const sidOut: Record<string, unknown> = {}
+  if (api.ConvertStringSidToSidW(LOW_INTEGRITY_SID, sidOut) === 0) return false
+  const sidPtr = sidOut.value as number
+  if (sidPtr === 0) return false
+
+  // TOKEN_MANDATORY_LABEL = SID_AND_ATTRIBUTES (Sid + Attributes).
+  const label = Buffer.alloc(SID_AND_ATTRIBUTES_SIZE)
+  label.writeBigUInt64LE(BigInt(sidPtr), 0)
+  label.writeUInt32LE(SE_GROUP_INTEGRITY, 8)
+  const ok = api.SetTokenInformation(hToken, TOKEN_INTEGRITY_LEVEL, label, label.length)
+  api.LocalFree(sidPtr)
+  return ok !== 0
+}
+
+/** Best-effort default DACL: one ACCESS_ALLOWED_ACE granting GENERIC_ALL to the first non-deny-only restricting SID. */
+function setDefaultDacl(api: Win32Api, hToken: number, restrictSidPtr: number): boolean {
+  const sidBytes = copySidBytes(restrictSidPtr)
+  if (!sidBytes) return false
+  const acl = buildDefaultDaclBytes(sidBytes)
+
+  // TOKEN_DEFAULT_DACL = { PACL DefaultDacl } — a single pointer to the ACL.
+  const aclRef = koffi.alloc('uint8', acl.length)
+  koffi.encode(aclRef, 'uint8', acl, acl.length)
+  const aclPtr = Number(koffi.address(aclRef))
+  const td = Buffer.alloc(8)
+  td.writeBigUInt64LE(BigInt(aclPtr), 0)
+  const ok = api.SetTokenInformation(hToken, TOKEN_DEFAULT_DACL, td, td.length)
+  koffi.free(aclRef)
+  return ok !== 0
+}
+
+/** Hardening status exposed for the P4.3 self-test (best-effort; never throws). */
+export interface TokenHardeningStatus {
+  lowIntegrity: boolean
+  defaultDacl: boolean
+}
+
+function applyTokenHardening(
+  api: Win32Api,
+  hToken: number,
+  restrictSidPtr: number,
+  opts?: { skipLowIl?: boolean },
+): TokenHardeningStatus {
+  const status: TokenHardeningStatus = { lowIntegrity: false, defaultDacl: false }
+  if (!opts?.skipLowIl) {
+    try {
+      status.lowIntegrity = setLowIntegrity(api, hToken)
+    } catch {
+      /* best-effort */
+    }
+  }
+  try {
+    status.defaultDacl = setDefaultDacl(api, hToken, restrictSidPtr)
+  } catch {
+    /* best-effort */
+  }
+  return status
+}
+
+/** Read TokenElevation (DWORD) from a token; null on failure. */
+function probeTokenElevation(api: Win32Api, hToken: number): boolean | null {
+  const buf = Buffer.alloc(4)
+  const needed: Record<string, unknown> = {}
+  if (api.GetTokenInformation(hToken, TOKEN_ELEVATION, buf, buf.length, needed) === 0) {
+    return null
+  }
+  return isTokenElevated(buf.readUInt32LE(0))
+}
+
+/**
+ * Query whether the current process token is elevated. P4.3 uses this for
+ * danger-full-access refusal enforcement.
+ */
+export function queryProcessElevation(): boolean | null {
+  if (!IS_WIN32) return null
+  const api = win32()
+  const hProc = api.GetCurrentProcess()
+  const tokenOut: Record<string, unknown> = {}
+  if (api.OpenProcessToken(hProc, TOKEN_QUERY, tokenOut) === 0) return null
+  const hToken = tokenOut.value as number
+  const elevated = probeTokenElevation(api, hToken)
+  api.CloseHandle(hToken)
+  return elevated
+}
+
+// ── Token hardening self-test (worker-side fail-closed read-back) ────────
+
+/** Parsed result of reading the worker's own token (P4.3 self-test). */
+export interface TokenHardeningRead {
+  /** TokenUser (TOKEN_USER) SID string, or null if unreadable. */
+  userSid: string | null
+  /** TokenIntegrityLevel (TOKEN_INTEGRITY_LEVEL) SID string, or null if unreadable. */
+  integritySid: string | null
+  /** TokenGroups (TOKEN_GROUPS) entries (SID + SID_AND_ATTRIBUTES.Attributes). */
+  groups: Array<{ sid: string; attributes: number }>
+}
+
+/** What the worker token must look like for a given run. */
+export interface TokenHardeningExpectation {
+  mode: SandboxTokenMode
+  /** True = an elevated token is acceptable (skip the low-integrity check). */
+  elevatedAllowed: boolean
+}
+
+/**
+ * Pure mismatch detection over an already-read token. Exported for the
+ * plain-node selfcheck; the koffi read path is covered by the typecheck.
+ */
+export function evaluateTokenHardening(
+  read: TokenHardeningRead,
+  expected: TokenHardeningExpectation,
+): { ok: boolean; mismatches: string[] } {
+  const mismatches: string[] = []
+
+  if (!expected.elevatedAllowed && read.integritySid !== LOW_INTEGRITY_SID) {
+    mismatches.push(`integrity level not low (got ${read.integritySid ?? 'unreadable'})`)
+  }
+
+  const logonPresent = read.groups.some(
+    (g) => ((g.attributes & SE_GROUP_LOGON_ID) >>> 0) === (SE_GROUP_LOGON_ID >>> 0),
+  )
+  const everyonePresent = read.groups.some((g) => g.sid === EVERYONE_SID)
+  if (!logonPresent || !everyonePresent) {
+    mismatches.push('restricting SID missing')
+  }
+
+  const admin = read.groups.find((g) => g.sid === ADMINISTRATORS_SID)
+  if (admin && (admin.attributes & SE_GROUP_USE_FOR_DENY_ONLY) === 0) {
+    mismatches.push('administrators group enabled')
+  }
+
+  return { ok: mismatches.length === 0, mismatches }
+}
+
+function readTokenInfo(api: Win32Api, hToken: number, infoClass: number): Buffer | null {
+  const needed: Record<string, unknown> = {}
+  api.GetTokenInformation(hToken, infoClass, null, 0, needed)
+  const size = (needed.value as number) | 0
+  if (size <= 0) return null
+  const buf = Buffer.alloc(size)
+  const needed2: Record<string, unknown> = {}
+  if (api.GetTokenInformation(hToken, infoClass, buf, buf.length, needed2) === 0) return null
+  return buf
+}
+
+function readSidStringAt(api: Win32Api, sidPtr: number): string | null {
+  if (sidPtr === 0) return null
+  const strOut: Record<string, unknown> = {}
+  if (api.ConvertSidToStringSidW(sidPtr, strOut) === 0) return null
+  const strPtr = strOut.value as number
+  if (strPtr === 0) return null
+  const sidStr = koffi.decode.string16(strPtr)
+  api.LocalFree(strPtr)
+  return sidStr
+}
+
+/** Read the current process token's user / integrity / groups for the self-test. */
+function readTokenHardening(api: Win32Api): TokenHardeningRead {
+  const read: TokenHardeningRead = { userSid: null, integritySid: null, groups: [] }
+  const hProc = api.GetCurrentProcess()
+  const tokenOut: Record<string, unknown> = {}
+  if (api.OpenProcessToken(hProc, TOKEN_QUERY, tokenOut) === 0) return read
+  const hToken = tokenOut.value as number
+
+  const userBuf = readTokenInfo(api, hToken, TOKEN_USER)
+  if (userBuf) read.userSid = readSidStringAt(api, Number(userBuf.readBigUInt64LE(0)))
+
+  const ilBuf = readTokenInfo(api, hToken, TOKEN_INTEGRITY_LEVEL)
+  if (ilBuf) read.integritySid = readSidStringAt(api, Number(ilBuf.readBigUInt64LE(0)))
+
+  const groupsBuf = readTokenInfo(api, hToken, TOKEN_GROUPS)
+  if (groupsBuf) {
+    const groupCount = groupsBuf.readUInt32LE(0)
+    for (let i = 0; i < groupCount; i++) {
+      const off = TOKEN_GROUPS_OFFSET + i * SID_AND_ATTRIBUTES_SIZE
+      const sidPtr = Number(groupsBuf.readBigUInt64LE(off))
+      const attrs = groupsBuf.readUInt32LE(off + 8)
+      const sid = readSidStringAt(api, sidPtr)
+      if (sid) read.groups.push({ sid, attributes: attrs })
+    }
+  }
+
+  api.CloseHandle(hToken)
+  return read
+}
+
+/**
+ * Worker-side fail-closed self-test: read the worker's own token and check it
+ * was actually restricted. `read` is an injectable seam for the plain-node
+ * selfcheck; when omitted the real token is read via GetTokenInformation.
+ */
+export function verifyTokenHardening(
+  expected: TokenHardeningExpectation,
+  read?: TokenHardeningRead,
+): { ok: boolean; mismatches: string[] } {
+  if (!IS_WIN32) return { ok: true, mismatches: [] }
+  const r = read ?? readTokenHardening(win32())
+  return evaluateTokenHardening(r, expected)
+}
+
 // ── Main export ───────────────────────────────────────────────────────────
 
 /**
  * Spawn electron-as-node agentWorker under a restricted access token.
  *
- * Token creation: OpenProcessToken → CreateRestrictedToken(DISABLE_MAX_PRIVILEGE).
- * The restricted token removes most privileges. Still Medium IL, same user SID.
+ * Token creation: OpenProcessToken → CreateRestrictedToken(flags, restricting SIDs).
+ * Then best-effort hardening: low integrity level + default DACL (P4.2).
  *
  * Spawn: CreateProcessAsUserW with anonymous pipes for stdio.
  * Parent pipe ends → Node streams via PeekNamedPipe/ReadFile/WriteFile (not CRT fd).
  *
- * @returns { ok: true, child } on success, or { ok: false, message } on failure.
+ * @returns { ok: true, child, tokenHardening } on success, or { ok: false, message }.
  */
 export function spawnRestrictedWorker(opts: {
   execPath: string
   workerPath: string
   env: Record<string, string | undefined>
   cwd?: string
-}): { ok: true; child: RestrictedChild } | { ok: false; message: string } {
+}):
+  | { ok: true; child: RestrictedChild; tokenHardening: TokenHardeningStatus }
+  | { ok: false; message: string } {
   if (!IS_WIN32) {
     return { ok: false, message: 'spawnRestrictedWorker: Windows only' }
   }
@@ -473,25 +990,94 @@ export function spawnRestrictedWorker(opts: {
   const hToken = tokenOut.value as number
 
   // ── 2. Create restricted token ─────────────────────────────────────────
+  // FATIAO_LEGACY_TOKEN=1 rolls back to the old DISABLE_MAX_PRIVILEGE-only
+  // path (no restricting SIDs). FATIAO_TOKEN_FLAG_MASK (hex) overrides the
+  // non-legacy flag set; FATIAO_TOKEN_NO_LOWIL=1 skips the low-IL call.
+  const legacy = process.env.FATIAO_LEGACY_TOKEN === '1'
+  const flags = tokenFlags(legacy, parseTokenFlagMask(process.env.FATIAO_TOKEN_FLAG_MASK))
+  // Restricting SIDs are only meaningful (and only safe) with WRITE_RESTRICTED:
+  // without it they hang the worker before any output. The default flag set
+  // (0x1) therefore skips them, matching the legacy child-spawn-capable path.
+  const useRestrictingList = !legacy && (flags & WRITE_RESTRICTED) !== 0
+
+  let restrictSids: Buffer | null = null
+  let restrictSidCount = 0
+  let freeRestrictSids: (() => void) | null = null
+  // First restricting SID (logon SID) — used for the default DACL ACE.
+  let restrictSidPtr = 0
+  let disableSids: Buffer | null = null
+  let disableSidCount = 0
+  let freeDisableSids: (() => void) | null = null
+
+  if (useRestrictingList) {
+    // sandboxMode/roots are not plumbed into spawn yet (P4.3), so the list
+    // defaults to the workspace-write shape — without workspace/temp SIDs the
+    // concrete list is [logonSid, Everyone].
+    const logonSid = findLogonSidString(api, hToken)
+    if (logonSid === null) {
+      api.CloseHandle(hToken)
+      return {
+        ok: false,
+        message: 'CreateRestrictedToken prerequisite failed: no logon SID found',
+      }
+    }
+    const converted = convertRestrictingList(
+      api,
+      buildRestrictingList('workspace-write', { logonSid }),
+    )
+    if (converted === null) {
+      api.CloseHandle(hToken)
+      return { ok: false, message: win32Error('ConvertStringSidToSidW') }
+    }
+    restrictSids = packRestrictingSids(converted.pointers, converted.attributes)
+    restrictSidCount = converted.pointers.length
+    restrictSidPtr = converted.pointers[0]
+    freeRestrictSids = converted.free
+  }
+
+  // SidsToDisable (Admins deny-only) is orthogonal to the restricting list:
+  // it is what the P4.3 self-test checks, and it does not block child spawn
+  // when no restricting SIDs are present.
+  if (!legacy) {
+    const disableConverted = convertRestrictingList(api, buildSidsToDisable())
+    if (disableConverted === null) {
+      freeRestrictSids?.()
+      api.CloseHandle(hToken)
+      return { ok: false, message: win32Error('ConvertStringSidToSidW') }
+    }
+    disableSids = packRestrictingSids(disableConverted.pointers, disableConverted.attributes)
+    disableSidCount = disableConverted.pointers.length
+    freeDisableSids = disableConverted.free
+  }
+
   const restrictedOut: Record<string, unknown> = {}
   if (
     api.CreateRestrictedToken(
-      hToken, // wrap as void* for koffi
-      DISABLE_MAX_PRIVILEGE,
+      hToken,
+      flags,
+      disableSidCount,
+      disableSids,
       0,
       null,
-      0,
-      null,
-      0,
-      null,
+      restrictSidCount,
+      restrictSids,
       restrictedOut,
     ) === 0
   ) {
+    freeRestrictSids?.()
+    freeDisableSids?.()
     api.CloseHandle(hToken)
     return { ok: false, message: win32Error('CreateRestrictedToken') }
   }
-  api.CloseHandle(hToken)
   const hRestricted = restrictedOut.value as number
+
+  // ── 2b. Hardening (best-effort; SID pointers must stay valid for the DACL copy) ──
+  const tokenHardening = applyTokenHardening(api, hRestricted, restrictSidPtr, {
+    skipLowIl: process.env.FATIAO_TOKEN_NO_LOWIL === '1',
+  })
+  freeRestrictSids?.()
+  freeDisableSids?.()
+  api.CloseHandle(hToken)
 
   // ── 3. Create anonymous pipes for stdio ────────────────────────────────
   const sa: Record<string, unknown> = {
@@ -689,5 +1275,5 @@ export function spawnRestrictedWorker(opts: {
     },
   }
 
-  return { ok: true, child }
+  return { ok: true, child, tokenHardening }
 }

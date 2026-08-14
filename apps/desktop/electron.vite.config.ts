@@ -44,6 +44,7 @@ export default defineConfig({
           toolsE2e: resolve('src/main/toolsE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),
+          bashEscapeE2e: resolve('src/main/agent/sandbox/bashEscapeE2e.ts'),
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
           browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
           reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),

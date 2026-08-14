@@ -17,7 +17,8 @@ registerHooks({
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
-      context.parentURL?.includes('/apps/desktop/')
+      (context.parentURL?.includes('/apps/desktop/') ||
+        context.parentURL?.includes('/packages/shared/'))
     ) {
       return nextResolve(specifier + '.ts', context)
     }

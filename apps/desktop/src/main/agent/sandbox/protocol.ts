@@ -1,5 +1,11 @@
 import type { AgentEvent } from '../types'
 
+/**
+ * Mirrors @fatiao/shared SandboxMode. Local alias keeps this protocol module
+ * dependency-free (the @fatiao/shared path is unresolved in the node typecheck).
+ */
+export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
 export type HostToWorker =
   | {
       type: 'start'
@@ -21,6 +27,8 @@ export type HostToWorker =
       proxyPort?: number
       /** Allowed HTTPS hosts for the sandbox network lock. */
       networkAllowlist?: string[]
+      /** Workspace-write roots for the fs jail: [sessionCwd, piSessionDir, privateTmp]. */
+      roots?: string[]
       /** Enable fs write-path jail (default true). */
       sandboxHardening?: boolean
       /** Re-edit the last user message (branch/reset the pi-sessions leaf). */
@@ -44,12 +52,14 @@ export type HostToWorker =
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
+  | { type: 'escalation-grant'; grant: { argsHash: string; requestedMode: SandboxMode; expiresAt: number } }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
   | { type: 'tool_call'; callId: string; name: string; args: unknown }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
+  | { type: 'escalation-request'; argsHash: string; justification: string; requestedMode: SandboxMode }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

@@ -32,6 +32,7 @@ const { register } = await import('../tools/registry.ts')
 const { beginApprovalRunContext, endApprovalRunContext, resolveApproval } = await import('./approvalQueue.ts')
 const { registerActionTools } = await import('../tools/actionTools.ts')
 const { setActionsDataRoot, upsertAction } = await import('../actions/actionsStore.ts')
+const { FatiaoErrorMessageZh } = await import('@fatiao/shared')
 
 let failed = 0
 
@@ -82,6 +83,36 @@ async function run_() {
   })
   check(gated.ok === false, 'gated step without context fails closed')
   check(/approval/.test(gated.message ?? ''), 'gated rejection message is clear')
+
+  // ── read-only gated step → hard deny (no park, E_SANDBOX_DENIED_RO copy) ──
+  const emittedRO = []
+  beginApprovalRunContext('g', 'ctx-ro', (e) => emittedRO.push(e), {
+    sandbox: 'read-only',
+    approval: 'ask',
+  })
+  const roGated = await run('g', {
+    runId: 'ctx-ro',
+    steps: [{ name: 'mouse.moveTo', args: {} }],
+  })
+  check(roGated.ok === false, 'read-only gated step denied')
+  check(
+    roGated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
+    'read-only gated message is E_SANDBOX_DENIED_RO copy',
+  )
+  check(roGated.steps[0]?.ok === false, 'read-only gated step marked failed')
+  check(emittedRO.length === 0, 'read-only gated step does not park (no approval event)')
+
+  // ── read-only × write-ish Stage-1 tool → deny ──
+  const roInstall = await run('g', {
+    runId: 'ctx-ro',
+    steps: [{ name: 'skill.installGithub', args: {} }],
+  })
+  check(roInstall.ok === false, 'read-only denies skill.installGithub step')
+  check(
+    roInstall.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
+    'read-only skill.installGithub message is E_SANDBOX_DENIED_RO copy',
+  )
+  endApprovalRunContext('ctx-ro')
 
   // ── free Stage-1 step → runs ──
   const free = await run('g', { steps: [{ name: 'clipboard.get', args: {} }] })

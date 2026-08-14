@@ -104,9 +104,9 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
       if (mode === 'inproc') {
-        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
+        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { sandbox: 'danger-full-access', approval: 'ask' }, modelOverride: override })
       }
-      return runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: 'full', modelOverride: override })
+      return runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { sandbox: 'danger-full-access', approval: 'ask' }, modelOverride: override })
     })
   } catch (e) {
     result = { ok: false, message: e instanceof Error ? e.message : String(e) }

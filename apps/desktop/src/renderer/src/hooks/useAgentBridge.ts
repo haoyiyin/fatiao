@@ -4,9 +4,9 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction, QueuedMessage, Artifact, Attachment } from '../types/session'
+import type { SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
-import type { ApprovalPrompt } from '../chat/ApprovalModal'
+import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
 import { gcTodoCollapseMap } from '../chat/TodoPanel'
 import type { SubagentSnapshot } from '../chat/SubagentPanel'
@@ -21,6 +21,10 @@ const ERR_KEYS = new Set([
   'E_MODEL_NETWORK',
   'E_MODEL_ERROR',
   'E_SESSION_RUNNING',
+  'E_SANDBOX_DENIED_RO',
+  'E_SANDBOX_DENIED',
+  'E_ESCALATION_INVALID',
+  'E_ESCALATION_REJECTED',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {
@@ -350,6 +354,18 @@ export function useAgentBridge() {
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
   const [askUserTick, setAskUserTick] = useState(0)
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
+  // Stale guard: approvalPrompt is global (not session-gated); auto-dismiss when
+  // the active session or the live run for that session no longer matches.
+  useEffect(() => {
+    if (!approvalPrompt) return
+    const live = liveRunRef.current.get(approvalPrompt.sessionId)
+    if (
+      approvalPrompt.sessionId !== store.activeSessionId ||
+      (live !== undefined && live !== approvalPrompt.runId)
+    ) {
+      setApprovalPrompt(null)
+    }
+  }, [approvalPrompt, store.activeSessionId])
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
   type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
@@ -458,11 +474,21 @@ export function useAgentBridge() {
           requestId: event.requestId,
           sessionId: event.sessionId,
           runId: event.runId,
+          createdAt: event.ts,
           toolName: event.call.name,
           args: event.call.args,
           risk: event.risk,
           title: event.title,
+          reason: event.reason,
+          escalation: event.escalation,
         })
+        return
+      }
+      if ((event.kind as string) === 'approval-expired' && event.requestId) {
+        // Mark the modal expired so it closes itself and shows the notice once.
+        setApprovalPrompt((cur) =>
+          cur && cur.requestId === event.requestId ? { ...cur, expired: true } : cur,
+        )
         return
       }
       if (event.kind === 'follow_ups') {
@@ -1254,7 +1280,7 @@ export function useAgentBridge() {
   const onSend = useCallback(
     async (
       text: string,
-      opts?: { modelOverride?: import('../types/session').ModelOverride | null; permissionMode?: 'default' | 'full' },
+      opts?: { modelOverride?: import('../types/session').ModelOverride | null; permissionMode?: SessionPermissionMode },
       attachments?: Attachment[],
     ): Promise<boolean> => {
       const trimmed = text.trim()
@@ -1373,11 +1399,15 @@ export function useAgentBridge() {
   )
 
   const onApprovalResolve = useCallback(
-    (
-      opts:
-        | { requestId: string; approved: boolean }
-        | { sessionId: string; runId: string; approved: boolean; all: true },
-    ) => {
+    (opts: ApprovalResolveOpts) => {
+      if ('escalation' in opts && opts.escalation) {
+        setApprovalPrompt((cur) => (cur?.requestId === opts.requestId ? null : cur))
+        void window.api.agentApproveEscalation({
+          requestId: opts.requestId,
+          approved: opts.approved,
+        })
+        return
+      }
       if ('all' in opts) {
         if (opts.all) {
           setApprovalPrompt((cur) =>

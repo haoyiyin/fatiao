@@ -1,6 +1,7 @@
 import { join } from 'path'
-import { homedir } from 'os'
-import { existsSync, mkdirSync, statSync, readdirSync } from 'fs'
+import { homedir, tmpdir } from 'os'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, statSync, readdirSync } from 'fs'
+import { execFile } from 'child_process'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
@@ -9,7 +10,8 @@ import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { evaluateTool, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval, getRunSandboxMode } from '../approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval, requestEscalation, getRunSandboxMode, setEscalationGrantForwarder } from '../approvalQueue'
+import type { EscalationGrant } from '../approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from '../askUserUi'
@@ -30,6 +32,13 @@ import { getTodoState, setTodoState } from '../todo/todoStore'
 import { importSessionCwdFile } from '../../artifact/tools'
 
 const WATCH_SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+
+// P7.2b: per-run escalation-grant senders. The approvalQueue forwarder is a
+// single module-level slot, so route by runId here (concurrent runs safe).
+const escalationGrantSenders = new Map<string, (grant: EscalationGrant) => void>()
+setEscalationGrantForwarder((runId, grant) => {
+  escalationGrantSenders.get(runId)?.(grant)
+})
 
 // 交付物 = 会话目录顶层文件；子目录 = 中间产物，不出卡。
 // 2s 轮询 diff（fs.watch 在此项目类型解析异常；轮询无递归/编码问题）。
@@ -72,6 +81,56 @@ function toPermissionConfig(
       : { sandbox: 'workspace-write', approval: 'ask' }
   }
   return input ?? { sandbox: 'workspace-write', approval: 'ask' }
+}
+
+// P10.2a: the restricted token's WRITE_RESTRICTED pass-2 only allows writes to
+// objects whose DACL names a restricting SID. Session dirs carry user/SYSTEM/Admins
+// only, so inside-workspace writes would be denied — but the dir's mandatory
+// integrity label is the actual enabler: dropping it to Low (matching the low-IL
+// worker token) lets the write through without a broad Everyone ACE.
+// ponytail: upgrade path = dedicated workspace capability SID (deepseek-style)
+// if a path needs more than the low label; Everyone ACE deliberately dropped.
+function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      execFile('icacls', [dir, '/setintegritylevel', 'L'], { windowsHide: true }, (err) => {
+        if (err) {
+          appendDiag(dr, {
+            phase: 'sandbox.lowIl',
+            ok: false,
+            path: dir,
+            message: err.message,
+          })
+        }
+        resolve()
+      })
+    } catch (err) {
+      appendDiag(dr, {
+        phase: 'sandbox.lowIl',
+        ok: false,
+        path: dir,
+        message: err instanceof Error ? err.message : String(err),
+      })
+      resolve()
+    }
+  })
+}
+
+// Private per-run tmp: mkdtemp gives an unpredictable suffix (no pre-created
+// junction can hijack the grant path); lstat+realpath confirm the created dir
+// is a real directory resolving to exactly its own path before any icacls runs.
+function ensurePrivateTmp(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-sandbox-'))
+  const st = lstatSync(dir)
+  if (!st.isDirectory() || st.isSymbolicLink()) {
+    throw new Error(`private tmp is not a real directory: ${dir}`)
+  }
+  const real = realpathSync(dir)
+  const same = process.platform === 'win32' ? real.toLowerCase() === dir.toLowerCase() : real === dir
+  if (!same) {
+    throw new Error(`private tmp resolves elsewhere: ${dir} -> ${real}`)
+  }
+  return dir
 }
 
 export async function runPiGoalSandboxed(
@@ -179,6 +238,30 @@ export async function runPiGoalSandboxed(
   }
 
   // ── Spawn sandboxed worker ─────────────────────────────────────────────
+  // Workspace-write workers must be able to write inside the three workspace
+  // roots. Drop each dir's mandatory integrity label to Low (matching the
+  // low-IL worker token) from the unrestricted main token BEFORE spawning —
+  // the label, not an Everyone ACE, enables inside-workspace writes. Read-only
+  // and danger-full-access runs skip this.
+  let privateTmp: string | undefined
+  if (process.platform === 'win32' && toPermissionConfig(opts.permissionMode).sandbox === 'workspace-write') {
+    const sessionCwd = resolveSessionCwd(sessionId, dr)
+    const piSessionDir = resolvePiSessionDir(sessionCwd)
+    mkdirSync(piSessionDir, { recursive: true })
+    try {
+      privateTmp = ensurePrivateTmp()
+    } catch (err) {
+      appendDiag(dr, {
+        phase: 'sandbox.privateTmp',
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      })
+    }
+    for (const dir of [sessionCwd, piSessionDir, ...(privateTmp ? [privateTmp] : [])]) {
+      await applyLowIntegrityLabel(dr, dir)
+    }
+  }
+
   const spawned = spawnSandboxedWorker({
     workerPath,
     envExtra: {
@@ -263,6 +346,26 @@ export async function runPiGoalSandboxed(
     let abortTimer: ReturnType<typeof setTimeout> | null = null
     let cwdPoller: ReturnType<typeof setInterval> | null = null
 
+    // P7.2b: forward this worker's approved escalation grants into its stdin.
+    const sendEscalationGrant = (grant: EscalationGrant): void => {
+      if (settled) return
+      try {
+        child.stdin.write(
+          encode({
+            type: 'escalation-grant',
+            grant: {
+              argsHash: grant.argsHash,
+              requestedMode: grant.requestedMode,
+              expiresAt: grant.expiresAt,
+            },
+          }),
+        )
+      } catch {
+        /* worker already gone */
+      }
+    }
+    escalationGrantSenders.set(runId, sendEscalationGrant)
+
     const cleanup = (): void => {
       if (cwdPoller) {
         clearInterval(cwdPoller)
@@ -292,6 +395,7 @@ export async function runPiGoalSandboxed(
       settled = true
       signal.removeEventListener('abort', onAbort)
       cleanup()
+      escalationGrantSenders.delete(runId)
       endApprovalRunContext(runId)
       endAskUserRunContext(sessionId)
       clearRun(sessionId, runId);
@@ -382,6 +486,9 @@ export async function runPiGoalSandboxed(
           const sessionCwd = resolveSessionCwd(sessionId, dr)
           const piSessionDir = resolvePiSessionDir(sessionCwd)
           if (!existsSync(sessionCwd)) mkdirSync(sessionCwd, { recursive: true })
+          // Private per-run tmp: workspace-write root (dataRoot dropped from jail).
+          if (!privateTmp) privateTmp = ensurePrivateTmp()
+          const tmpRoot = privateTmp as string
           // 顶层文件轮询 diff：新/变文件 → importSessionCwdFile 出卡
           let seenTop = snapshotTopLevel(sessionCwd)
           cwdPoller = setInterval(() => {
@@ -441,6 +548,14 @@ export async function runPiGoalSandboxed(
             agentMemory: getMainSettings().agentMemory !== false,
             agentSelfImprove: getMainSettings().agentSelfImprove !== false,
             piSessionDir,
+            roots: [
+              sessionCwd,
+              piSessionDir,
+              tmpRoot,
+              join(dr, 'agent', 'memory'),
+              join(dr, 'agent', 'harness'),
+              join(dr, 'agent', 'skills'),
+            ],
             sandboxHardening: getMainSettings().sandboxHardening !== false,
             editLastUser: opts.editLastUser,
             ...(opts.kbs ? { kbs: opts.kbs } : {}),
@@ -662,6 +777,15 @@ export async function runPiGoalSandboxed(
             )
           }
         })()
+        return
+      }
+
+      if (msg.type === 'escalation-request') {
+        void requestEscalation(runId, {
+          requestedMode: msg.requestedMode,
+          justification: msg.justification,
+          argsHash: msg.argsHash,
+        })
         return
       }
 

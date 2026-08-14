@@ -1,25 +1,51 @@
-import { Button, Modal, Space, Tag, Typography } from 'antd'
-import type { AppLocale } from '../i18n/i18n'
+import { useEffect, useRef, useState } from 'react'
+import { App, Button, Modal, Space, Tag, Typography } from 'antd'
+import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
+
+export type EscalationRequest = {
+  requestedMode: 'read-only' | 'workspace-write' | 'danger-full-access'
+  justification: string
+  argsHash: string
+}
 
 export type ApprovalPrompt = {
   requestId: string
   sessionId: string
   runId: string
+  createdAt: number
+  expired?: boolean
   toolName: string
   args?: unknown
   risk?: string
   title?: string
+  reason?: string
+  escalation?: EscalationRequest
 }
+
+export type ApprovalResolveOpts =
+  | { requestId: string; approved: boolean; escalation?: undefined }
+  | { sessionId: string; runId: string; approved: boolean; all: true }
+  | { requestId: string; approved: boolean; escalation: true }
+
+// Mirrors APPROVAL_TTL_MS in apps/desktop/src/main/agent/approvalQueue.ts.
+const APPROVAL_TTL_MS = 10 * 60 * 1000
 
 type Props = {
   prompt: ApprovalPrompt | null
   locale: AppLocale
-  onResolve: (
-    opts:
-      | { requestId: string; approved: boolean }
-      | { sessionId: string; runId: string; approved: boolean; all: true },
-  ) => void
+  onResolve: (opts: ApprovalResolveOpts) => void
+}
+
+function escalationModeKey(mode: EscalationRequest['requestedMode']): MessageKey {
+  switch (mode) {
+    case 'read-only':
+      return 'approval.modeReadOnly'
+    case 'workspace-write':
+      return 'approval.modeWorkspaceWrite'
+    case 'danger-full-access':
+      return 'approval.modeDangerFullAccess'
+  }
 }
 
 function riskColor(risk?: string): string | undefined {
@@ -49,14 +75,51 @@ function safeTruncatedArgs(args: unknown, maxLen = 800): string {
 }
 
 export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX.Element {
+  const { message } = App.useApp()
+  const [remainingMs, setRemainingMs] = useState(0)
+  const notifiedRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!prompt || notifiedRef.current === prompt.requestId) return
+    const deadline = prompt.createdAt + APPROVAL_TTL_MS
+    const expire = () => {
+      if (notifiedRef.current === prompt.requestId) return
+      notifiedRef.current = prompt.requestId
+      void message.error(t(locale, 'approval.expired'))
+      onResolve({ requestId: prompt.requestId, approved: false })
+    }
+    const tick = () => {
+      const rem = deadline - Date.now()
+      setRemainingMs(rem > 0 ? rem : 0)
+      if (rem <= 0) expire()
+    }
+    tick()
+    if (prompt.expired) {
+      expire()
+      return
+    }
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [prompt, locale, message, onResolve])
+
   if (!prompt) return <></>
 
+  const isEscalation = prompt.reason === 'escalation'
+
   const handleApprove = () => {
-    onResolve({ requestId: prompt.requestId, approved: true })
+    onResolve(
+      isEscalation
+        ? { requestId: prompt.requestId, approved: true, escalation: true }
+        : { requestId: prompt.requestId, approved: true },
+    )
   }
 
   const handleReject = () => {
-    onResolve({ requestId: prompt.requestId, approved: false })
+    onResolve(
+      isEscalation
+        ? { requestId: prompt.requestId, approved: false, escalation: true }
+        : { requestId: prompt.requestId, approved: false },
+    )
   }
 
   const handleApproveAll = () => {
@@ -82,7 +145,7 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
   return (
     <Modal
       open
-      title={t(locale, 'approval.title')}
+      title={isEscalation ? t(locale, 'approval.escalationTitle') : t(locale, 'approval.title')}
       onCancel={handleReject}
       destroyOnClose
       maskClosable={false}
@@ -90,14 +153,18 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
       width={520}
       footer={
         <Space wrap>
-          <Button onClick={handleRejectAll}>{t(locale, 'approval.rejectAll')}</Button>
+          {!isEscalation && (
+            <Button onClick={handleRejectAll}>{t(locale, 'approval.rejectAll')}</Button>
+          )}
           <Button onClick={handleReject}>{t(locale, 'approval.reject')}</Button>
           <Button type="primary" onClick={handleApprove}>
             {t(locale, 'approval.approve')}
           </Button>
-          <Button type="primary" onClick={handleApproveAll}>
-            {t(locale, 'approval.approveAll')}
-          </Button>
+          {!isEscalation && (
+            <Button type="primary" onClick={handleApproveAll}>
+              {t(locale, 'approval.approveAll')}
+            </Button>
+          )}
         </Space>
       }
     >
@@ -111,6 +178,23 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
           <Typography.Text strong>{t(locale, 'approval.tool')}:</Typography.Text>{' '}
           <Typography.Text code>{prompt.toolName}</Typography.Text>
         </div>
+        {isEscalation && prompt.escalation && (
+          <div>
+            <Typography.Text strong>{t(locale, 'approval.requestedMode')}:</Typography.Text>{' '}
+            <Tag color="orange">{t(locale, escalationModeKey(prompt.escalation.requestedMode))}</Tag>
+          </div>
+        )}
+        {isEscalation && prompt.escalation?.justification && (
+          <div>
+            <Typography.Text strong>{t(locale, 'approval.justification')}:</Typography.Text>
+            <Typography.Paragraph
+              type="secondary"
+              style={{ marginBottom: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 200, overflow: 'auto' }}
+            >
+              {prompt.escalation.justification}
+            </Typography.Paragraph>
+          </div>
+        )}
         {prompt.risk && (
           <div>
             <Typography.Text strong>{t(locale, 'approval.risk')}:</Typography.Text>{' '}
@@ -129,6 +213,9 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
             </Typography.Paragraph>
           </div>
         )}
+        <Typography.Text type="secondary">
+          {t(locale, 'approval.expiresIn', { seconds: Math.max(1, Math.ceil(remainingMs / 1000)) })}
+        </Typography.Text>
       </Space>
     </Modal>
   )

@@ -2,6 +2,11 @@ import { join, basename } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs'
 import type { GateConfig } from '../agent/autonomousGate'
 
+type PermissionConfig = {
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
+  approval: 'ask' | 'never'
+}
+
 function assertSafeAutoId(id: string): string {
   if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Invalid automation id')
   if (id !== basename(id) || /[\\/]/.test(id) || id.includes('..')) throw new Error('Invalid automation id')
@@ -49,6 +54,8 @@ export interface Automation {
   runs?: AutomationRun[]
   /** Optional quality gate command run after each agent attempt. */
   gate?: GateConfig | null
+  /** Unattended run permission (P9). Omit = legacy default (wsw + never). */
+  permissionConfig?: PermissionConfig
 }
 
 export type AutomationSchedule =
@@ -111,6 +118,29 @@ function normalizeGate(v: unknown): GateConfig | null {
   if (maxRetries !== undefined) gate.maxRetries = maxRetries
   if (timeoutMs !== undefined) gate.timeoutMs = timeoutMs
   return gate
+}
+
+/** Valid object passes through; forbidden {dfa,never} and non-objects drop to default. */
+function normalizePermissionConfig(v: unknown): PermissionConfig | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined
+  const p = v as Record<string, unknown>
+  const sandbox = p.sandbox
+  const approval = p.approval
+  if (
+    (sandbox === 'read-only' || sandbox === 'workspace-write' || sandbox === 'danger-full-access') &&
+    (approval === 'ask' || approval === 'never')
+  ) {
+    if (sandbox === 'danger-full-access' && approval === 'never') return undefined
+    return { sandbox, approval } as PermissionConfig
+  }
+  return undefined
+}
+
+/** Hard-block the one forbidden combo at write time. */
+function assertSafePermissionConfig(pc: PermissionConfig | undefined): void {
+  if (pc?.sandbox === 'danger-full-access' && pc.approval === 'never') {
+    throw new Error('permissionConfig: danger-full-access + never is forbidden')
+  }
 }
 
 function loadStore(): AutomationsStore {
@@ -193,6 +223,7 @@ function loadStore(): AutomationsStore {
         sessionId,
         runs,
         gate: normalizeGate(it.gate),
+        permissionConfig: normalizePermissionConfig(it.permissionConfig),
       })
     }
     const store: AutomationsStore = { version: 2, items }
@@ -245,6 +276,7 @@ function applyUserFields(prev: Automation, partial: Partial<Automation>, now: nu
   if (partial.maxRuns !== undefined) merged.maxRuns = partial.maxRuns
   if (partial.notes !== undefined) merged.notes = partial.notes
   if (partial.gate !== undefined) merged.gate = normalizeGate(partial.gate)
+  if (partial.permissionConfig !== undefined) merged.permissionConfig = partial.permissionConfig
   if (partial.enabled !== undefined) merged.enabled = partial.enabled
   if (partial.createdAt !== undefined) merged.createdAt = partial.createdAt
   // Runtime / scheduler-owned — only if explicitly provided
@@ -270,6 +302,8 @@ export function upsertAutomation(
   partial: Partial<Automation> & { id?: string },
 ): Automation {
   const now = Date.now()
+
+  assertSafePermissionConfig(partial.permissionConfig)
 
   if (partial.id) {
     assertSafeAutoId(partial.id)
@@ -317,6 +351,7 @@ export function upsertAutomation(
     sessionId: partial.sessionId ?? null,
     runs: partial.runs ? capRuns(partial.runs) : [],
     gate: normalizeGate(partial.gate),
+    permissionConfig: partial.permissionConfig,
   }
   store.items.push(item)
   saveStore(store)

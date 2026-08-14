@@ -84,6 +84,13 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 
 可用 web.fetch 获取网页内容，web.search 搜索 Web（免费多引擎：DuckDuckGo / Bing / Mojeek，无需 API key）。
 
+## 沙箱权限模型（三种模式）
+- **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；Stage-2/3 桌面工具（mouse/key/窗口写操作等）直接拒绝。
+- **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。
+- **danger-full-access（完全访问）**：无文件限制。
+- 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。
+- 升级重试：bash 因沙箱被拒 → 带 sandbox_permissions（workspace-write 或 danger-full-access）+ justification（非空说明）重试**一次**。
+
 技能（skills）：出厂在 agent/skills/{work,creative,research,default}/；用户安装在 custom/。
 - 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。
 - 列出/查启用状态 → skill_list；禁用出厂技能 → skill_setEnabled（出厂不可卸，只能禁）。

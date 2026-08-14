@@ -78,7 +78,7 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[] }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: import('./types/session').SessionPermissionMode; editLastUser?: boolean; knowledgeBaseIds?: string[] }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
@@ -89,6 +89,7 @@ automationPing: () => Promise<unknown>
       runId?: string
       all?: boolean
     }) => Promise<unknown>
+    agentApproveEscalation: (params: { requestId: string; approved: boolean }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Knowledge Base
     kbList: () => Promise<unknown>

@@ -4,13 +4,14 @@ import type { TextAreaRef } from 'antd/es/input/TextArea'
 import { SendOutlined, BorderOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, type AppLocale } from '../i18n/i18n'
 import {
   useChatModelOptions,
   modelValueFromOverride,
   parseModelValue,
 } from '../hooks/useChatModelOptions'
-import type { ModelOverride, QueuedMessage, Attachment } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode } from '../types/session'
+import type { ApprovalPolicy, PermissionConfig, SandboxMode } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
   FILL_COMPOSER_EVENT,
@@ -18,9 +19,90 @@ import {
 } from './composerFocus'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
-import { useConfirmFullPermission } from './permissionConfirm'
 
 const { TextArea } = Input
+
+const DEFAULT_PERMISSION: PermissionConfig = { sandbox: 'workspace-write', approval: 'ask' }
+
+function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
+  if (pm == null) return DEFAULT_PERMISSION
+  if (typeof pm === 'string') {
+    return pm === 'full'
+      ? { sandbox: 'danger-full-access', approval: 'ask' }
+      : { sandbox: 'workspace-write', approval: 'ask' }
+  }
+  return pm
+}
+
+export function PermissionControls({
+  value,
+  locale,
+  onChange,
+}: {
+  value: SessionPermissionMode | undefined | null
+  locale: AppLocale
+  onChange: (cfg: PermissionConfig) => void
+}): JSX.Element {
+  const { modal } = App.useApp()
+  const cfg = toPermissionConfig(value)
+
+  const handleSandbox = (sandbox: SandboxMode) => {
+    const next: PermissionConfig = { ...cfg, sandbox }
+    if (sandbox === 'danger-full-access' && cfg.sandbox !== 'danger-full-access') {
+      modal.confirm({
+        title: t(locale, 'chat.permissionDangerConfirmTitle'),
+        content: t(locale, 'chat.permissionDangerConfirmDesc'),
+        okText: t(locale, 'chat.permissionDangerConfirmOk'),
+        cancelText: t(locale, 'common.cancel'),
+        okButtonProps: { danger: true },
+        centered: true,
+        onOk: () => onChange(next),
+      })
+    } else {
+      onChange(next)
+    }
+  }
+
+  const handleApproval = (approval: ApprovalPolicy) => {
+    onChange({ ...cfg, approval })
+  }
+
+  return (
+    <>
+      <Select
+        className="ft-composer-permission"
+        size="small"
+        variant="borderless"
+        popupMatchSelectWidth={false}
+        style={{ maxWidth: 96, flexShrink: 0 }}
+        value={cfg.sandbox}
+        onChange={handleSandbox}
+        options={[
+          { value: 'read-only', label: t(locale, 'approval.modeReadOnly') },
+          { value: 'workspace-write', label: t(locale, 'approval.modeWorkspaceWrite') },
+          { value: 'danger-full-access', label: t(locale, 'approval.modeDangerFullAccess') },
+        ]}
+        title={t(locale, 'chat.permissionMode')}
+        aria-label={t(locale, 'chat.permissionMode')}
+      />
+      <Select
+        className="ft-composer-permission"
+        size="small"
+        variant="borderless"
+        popupMatchSelectWidth={false}
+        style={{ maxWidth: 72, flexShrink: 0 }}
+        value={cfg.approval}
+        onChange={handleApproval}
+        options={[
+          { value: 'ask', label: t(locale, 'approval.policyAsk') },
+          { value: 'never', label: t(locale, 'approval.policyNever') },
+        ]}
+        title={t(locale, 'approval.policyMode')}
+        aria-label={t(locale, 'approval.policyMode')}
+      />
+    </>
+  )
+}
 
 interface ChatComposerProps {
   /** Returns false when queue full — composer keeps text. */
@@ -53,7 +135,6 @@ export default function ChatComposer({
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
-  const confirmFullPermission = useConfirmFullPermission()
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
 
   const loadKbs = useCallback(async () => {
@@ -323,40 +404,18 @@ export default function ChatComposer({
             aria-label={t(locale, 'composer.kbLabel')}
             tabIndex={-1}
           />
-          <Select
-            className="ft-composer-permission"
-            size="small"
-            variant="borderless"
-            popupMatchSelectWidth={false}
-            style={{ maxWidth: 110, flexShrink: 0 }}
-            value={activeSession?.permissionMode ?? 'default'}
-            onChange={(val) => {
+          <PermissionControls
+            value={activeSession?.permissionMode}
+            locale={locale}
+            onChange={(cfg) => {
               if (!store.activeSessionId) return
-              const apply = (mode: 'default' | 'full') => {
-                dispatch({
-                  type: 'session/setPermissionMode',
-                  sessionId: store.activeSessionId!,
-                  permissionMode: mode,
-                })
-                setLastPermissionMode(mode)
-              }
-              if (val === 'full') {
-                confirmFullPermission(locale, () => apply('full'))
-              } else {
-                apply('default')
-              }
+              dispatch({
+                type: 'session/setPermissionMode',
+                sessionId: store.activeSessionId,
+                permissionMode: cfg,
+              })
+              setLastPermissionMode(cfg)
             }}
-            options={[
-              { value: 'default', label: t(locale, 'chat.permissionDefaultShort') },
-              { value: 'full', label: t(locale, 'chat.permissionFullShort') },
-            ]}
-            optionRender={(option) =>
-              option.value === 'full'
-                ? t(locale, 'chat.permissionFull')
-                : t(locale, 'chat.permissionDefault')
-            }
-            title={t(locale, 'chat.permissionMode')}
-            aria-label={t(locale, 'chat.permissionMode')}
           />
           </div>
           <TextArea

@@ -29,6 +29,7 @@ export type AgentEventKind =
   | 'cancelled'
   | 'ask_user'
   | 'approval'
+  | 'approval-expired'
   | 'todo'
   | 'follow_ups'
   | 'subagent'
@@ -65,6 +66,13 @@ export type AgentEvent = {
   title?: string
   options?: string[]
   placeholder?: string
+  /** P7.2a: escalation approval payload */
+  reason?: string
+  escalation?: {
+    requestedMode: 'read-only' | 'workspace-write' | 'danger-full-access'
+    justification: string
+    argsHash: string
+  }
   /** todo snapshot */
   tasks?: Array<{
     id: number

@@ -3,13 +3,13 @@
  *
  * Installs BEFORE the pi agent session initializes. Patches Node's `fs`
  * and `fs.promises` write-family functions so writes outside a whitelist
- * of roots throw `E_ACCESS_DENIED`.
+ * of workspace-write roots throw an `E_SANDBOX_DENIED`-shaped error.
  *
- * Reads are NOT locked (v1).
- *
- * ponytail: symlink/rename race residuals — path.resolve does NOT follow
- * symlinks, so a crafted symlink inside the whitelist could point outside.
- * Phase S will audit and add realpath resolution.
+ * Targets are canonicalized via realpathSync.native before containment so
+ * a symlink inside a root pointing outside is denied. Containment then runs
+ * a lexical prefix fast path (case-insensitive on win32) with a dev/ino
+ * ancestor-walk fallback to catch a symlink ancestor swapped between
+ * canonicalize-time and write-time. Reads are NOT locked.
  */
 
 import { createRequire } from 'module'
@@ -24,6 +24,18 @@ const fs = nodeRequire('fs') as typeof import('fs')
 
 let installed = false
 const originals = new Map<string, unknown>()
+
+/** Escalation modes that can relax the fs write jail for one exec. */
+export type EscalationMode = 'workspace-write' | 'danger-full-access'
+
+export interface ActiveEscalation {
+  mode: EscalationMode
+  expiresAt: number
+}
+
+/** Canonicalized workspace-write roots captured at install (for wsw escalation). */
+let workspaceRoots: string[] = []
+let activeEscalation: ActiveEscalation | null = null
 
 // ── Path helpers ───────────────────────────────────────────────────────────────
 
@@ -48,29 +60,114 @@ function normalizePathArg(p: unknown): string | null {
   return path.resolve(s)
 }
 
-function isInsideAny(target: string, roots: string[]): boolean {
-  const normalized = path.resolve(target)
-  for (const root of roots) {
-    const normalizedRoot = path.resolve(root)
-    if (process.platform === 'win32') {
-      // Exact match against root directory itself
-      if (normalized.toLowerCase() === normalizedRoot.toLowerCase()) return true
-      // Inside root: target starts with root + path separator
-      if (normalized.toLowerCase().startsWith(normalizedRoot.toLowerCase() + path.sep)) return true
-    } else {
-      if (normalized === normalizedRoot) return true
-      if (normalized.startsWith(normalizedRoot + path.sep)) return true
+/**
+ * Canonicalize a target path, neutralizing symlinks.
+ * Exists → realpathSync.native(target). Not exists → realpath the deepest
+ * existing ancestor, then re-append the non-existent remainder.
+ */
+export function canonicalizePath(target: string): string {
+  const resolved = path.resolve(target)
+  let probe = resolved
+  const missing: string[] = []
+  for (;;) {
+    try {
+      const real = fs.realpathSync.native(probe)
+      if (missing.length === 0) return real
+      return path.join(real, ...missing.reverse())
+    } catch {
+      const parent = path.dirname(probe)
+      if (parent === probe) return resolved
+      missing.push(path.basename(probe))
+      probe = parent
     }
   }
+}
+
+/**
+ * Containment check: is `candidate` (canonicalized) inside `root` (canonicalized)?
+ *
+ * 1) Lexical prefix fast path on normalized absolute paths. Comparison is
+ *    case-insensitive on win32 (case-insensitive filesystem).
+ * 2) Fallback: walk the candidate's existing ancestors (deepest existing
+ *    ancestor first, then parents), statSync each, and compare dev+ino
+ *    against the root's statSync dev+ino — equal → inside. The statSync
+ *    re-checks the resolved location at write time, catching a symlink
+ *    ancestor swapped between canonicalize-time and write-time.
+ */
+export function isPathUnderSafe(candidate: string, root: string): boolean {
+  const normalizedCandidate = path.resolve(candidate)
+  const normalizedRoot = path.resolve(root)
+  const caseSensitive = process.platform !== 'win32'
+
+  // 1) Lexical prefix fast path
+  if (caseSensitive) {
+    if (normalizedCandidate === normalizedRoot) return true
+    if (normalizedCandidate.startsWith(normalizedRoot + path.sep)) return true
+  } else {
+    const candidateLower = normalizedCandidate.toLowerCase()
+    const rootLower = normalizedRoot.toLowerCase()
+    if (candidateLower === rootLower) return true
+    if (candidateLower.startsWith(rootLower + path.sep)) return true
+  }
+
+  // 2) dev/ino ancestor walk (deepseek-style)
+  let rootStat: import('fs').Stats
+  try {
+    rootStat = fs.statSync(normalizedRoot)
+  } catch {
+    return false
+  }
+
+  let existing = normalizedCandidate
+  for (;;) {
+    let st: import('fs').Stats
+    try {
+      st = fs.statSync(existing)
+    } catch {
+      const parent = path.dirname(existing)
+      if (parent === existing) return false
+      existing = parent
+      continue
+    }
+    if (st.dev === rootStat.dev && st.ino === rootStat.ino) return true
+    const parent = path.dirname(existing)
+    if (parent === existing) return false
+    existing = parent
+  }
+}
+
+function isInsideAny(canonicalTarget: string, roots: string[]): boolean {
+  for (const root of roots) {
+    if (isPathUnderSafe(canonicalTarget, root)) return true
+  }
   return false
+}
+
+/**
+ * Write-allow decision for a canonicalized target.
+ *
+ * An active, unexpired escalation temporarily widens the jail:
+ *   danger-full-access → allow any write
+ *   workspace-write    → allow writes inside the workspace roots captured at install
+ * Otherwise fall back to the installed whitelist roots.
+ */
+function isWriteAllowed(canonical: string, roots: string[]): boolean {
+  if (activeEscalation !== null && activeEscalation.expiresAt > Date.now()) {
+    if (activeEscalation.mode === 'danger-full-access') return true
+    if (activeEscalation.mode === 'workspace-write') {
+      return isInsideAny(canonical, workspaceRoots)
+    }
+  }
+  return isInsideAny(canonical, roots)
 }
 
 function checkWriteAllowed(args: unknown[], pathIndices: number[], roots: string[]): void {
   for (const idx of pathIndices) {
     const normalized = normalizePathArg(args[idx])
     if (normalized === null) continue // fd or unknown — pass through
-    if (!isInsideAny(normalized, roots)) {
-      throw new Error(`E_ACCESS_DENIED: write outside sandbox roots: ${normalized}`)
+    const canonical = canonicalizePath(normalized)
+    if (!isWriteAllowed(canonical, roots)) {
+      throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
     }
   }
 }
@@ -128,8 +225,14 @@ const FS_WRITE_FUNCTIONS: Array<[string, number[]]> = [
   ['truncateSync', [0]],
   ['chmod', [0]],
   ['chmodSync', [0]],
-  ['symlink', [0, 1]],
-  ['symlinkSync', [0, 1]],
+  ['chown', [0]],
+  ['chownSync', [0]],
+  ['lchown', [0]],
+  ['lchownSync', [0]],
+  ['link', [1]],
+  ['linkSync', [1]],
+  ['symlink', [1]],
+  ['symlinkSync', [1]],
 ]
 
 /** Functions on `fs.promises` with path-arg indices. */
@@ -146,7 +249,10 @@ const FS_PROMISES_WRITE_FUNCTIONS: Array<[string, number[]]> = [
   ['cp', [0, 1]],
   ['truncate', [0]],
   ['chmod', [0]],
-  ['symlink', [0, 1]],
+  ['chown', [0]],
+  ['lchown', [0]],
+  ['link', [1]],
+  ['symlink', [1]],
 ]
 
 // ── Public API ─────────────────────────────────────────────────────────────────
@@ -155,14 +261,17 @@ const FS_PROMISES_WRITE_FUNCTIONS: Array<[string, number[]]> = [
  * Install fs write-path jail.
  *
  * Patches `fs` sync/callback and `fs.promises` write-family functions so
- * any write targeting a path outside `whitelistRoots` throws `E_ACCESS_DENIED`.
+ * any write targeting a path outside `whitelistRoots` throws an
+ * `E_SANDBOX_DENIED`-shaped error. Roots and targets are canonicalized
+ * (realpathSync.native) before containment so symlink escapes are denied.
  *
  * Idempotent — returns `true` on first install, `false` if already installed.
  */
 export function installFsJail(whitelistRoots: string[]): boolean {
   if (installed) return false
 
-  const roots = whitelistRoots.map((r) => path.resolve(r))
+  const roots = whitelistRoots.map((r) => canonicalizePath(r))
+  workspaceRoots = roots
 
   // ── Patch fs sync + callback functions ──────────────────────────────
   for (const [name, pathIndices] of FS_WRITE_FUNCTIONS) {
@@ -202,9 +311,10 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     // args: (path, flags, mode?, callback?)
     const p = normalizePathArg(args[0])
     if (p !== null && isWriteFlag(args[1])) {
-      if (!isInsideAny(p, roots)) {
+      const canonical = canonicalizePath(p)
+      if (!isWriteAllowed(canonical, roots)) {
         const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null
-        const err = new Error(`E_ACCESS_DENIED: write outside sandbox roots: ${p}`)
+        const err = new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
         if (cb) {
           process.nextTick(() => cb(err))
           return undefined
@@ -222,8 +332,9 @@ export function installFsJail(whitelistRoots: string[]): boolean {
   ;(fs as any).openSync = function (this: any, ...args: any[]): any {
     const p = normalizePathArg(args[0])
     if (p !== null && isWriteFlag(args[1])) {
-      if (!isInsideAny(p, roots)) {
-        throw new Error(`E_ACCESS_DENIED: write outside sandbox roots: ${p}`)
+      const canonical = canonicalizePath(p)
+      if (!isWriteAllowed(canonical, roots)) {
+        throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
       }
     }
     return origOpenSync.apply(this, args as any)
@@ -238,8 +349,9 @@ export function installFsJail(whitelistRoots: string[]): boolean {
     fsp.open = function (this: any, ...args: any[]): Promise<any> {
       const p = normalizePathArg(args[0])
       if (p !== null && isWriteFlag(args[1])) {
-        if (!isInsideAny(p, roots)) {
-          return Promise.reject(new Error(`E_ACCESS_DENIED: write outside sandbox roots: ${p}`))
+        const canonical = canonicalizePath(p)
+        if (!isWriteAllowed(canonical, roots)) {
+          return Promise.reject(new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`))
         }
       }
       return origPromisesOpen.apply(this, args as any)
@@ -253,8 +365,11 @@ export function installFsJail(whitelistRoots: string[]): boolean {
   if (!originals.has('fs.createWriteStream')) originals.set('fs.createWriteStream', origCreateWriteStream)
   ;(fs as any).createWriteStream = function (this: any, ...args: any[]): any {
     const p = normalizePathArg(args[0])
-    if (p !== null && !isInsideAny(p, roots)) {
-      throw new Error(`E_ACCESS_DENIED: write outside sandbox roots: ${p}`)
+    if (p !== null) {
+      const canonical = canonicalizePath(p)
+      if (!isWriteAllowed(canonical, roots)) {
+        throw new Error(`E_SANDBOX_DENIED: write outside sandbox roots: ${canonical}`)
+      }
     }
     return origCreateWriteStream.apply(this, args as any)
   }
@@ -302,10 +417,29 @@ export function uninstallFsJail(): void {
   }
 
   originals.clear()
+  workspaceRoots = []
+  activeEscalation = null
   installed = false
 }
 
 /** Returns whether the fs jail is currently installed. */
 export function isFsJailInstalled(): boolean {
   return installed
+}
+
+/**
+ * Set (or clear) the temporary escalation for one bash exec.
+ *
+ * ponytail: this relaxes ONLY the worker-process fs jail (write/edit tools and
+ * other in-worker fs calls). The bash CHILD process is confined by the OS
+ * restricted token, not fsJail — so a danger-full-access escalation cannot
+ * relax the child's token writes. Token-level escalation is out of scope here.
+ */
+export function setActiveEscalation(esc: ActiveEscalation | null): void {
+  activeEscalation = esc
+}
+
+/** True when a non-null escalation is set and its expiry is still in the future. */
+export function isActiveEscalation(): boolean {
+  return activeEscalation !== null && activeEscalation.expiresAt > Date.now()
 }

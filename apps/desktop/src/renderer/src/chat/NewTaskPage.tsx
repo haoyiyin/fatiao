@@ -5,19 +5,19 @@ import { SendOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import type { ModelOverride } from '../types/session'
+import type { ModelOverride, SessionPermissionMode } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { openSettingsModelPage } from '../layout/settingsNav'
-import { useConfirmFullPermission } from './permissionConfirm'
+import { PermissionControls } from './ChatComposer'
 
 const { TextArea } = Input
 
 interface NewTaskPageProps {
-  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null; permissionMode?: 'default' | 'full' }) => void
+  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null; permissionMode?: SessionPermissionMode }) => void
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
@@ -25,8 +25,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const { locale, lastChatModel, lastPermissionMode } = settings
   const [text, setText] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [permissionMode, setPermissionMode] = useState<'default' | 'full'>(
-    lastPermissionMode ?? 'default',
+  const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
+    lastPermissionMode ?? { sandbox: 'workspace-write', approval: 'ask' },
   )
   const [modelVal, setModelVal] = useState<string | undefined>(() =>
     modelValueFromOverride(lastChatModel ?? null),
@@ -34,7 +34,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const submittingRef = useRef(false)
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options } = useChatModelOptions()
-  const confirmFullPermission = useConfirmFullPermission()
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
@@ -124,35 +123,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       <div className="ft-composer">
         <div className="ft-composer-card">
           <div className="ft-composer-input-wrap">
-            <Select
-              className="ft-composer-permission"
-              size="small"
-              variant="borderless"
-              popupMatchSelectWidth={false}
-              style={{ maxWidth: 110, flexShrink: 0 }}
+            <PermissionControls
               value={permissionMode}
-              onChange={(val) => {
-                if (val === 'full') {
-                  confirmFullPermission(locale, () => {
-                    setPermissionMode('full')
-                    setLastPermissionMode('full')
-                  })
-                } else {
-                  setPermissionMode('default')
-                  setLastPermissionMode('default')
-                }
+              locale={locale}
+              onChange={(cfg) => {
+                setPermissionMode(cfg)
+                setLastPermissionMode(cfg)
               }}
-              options={[
-                { value: 'default', label: t(locale, 'chat.permissionDefaultShort') },
-                { value: 'full', label: t(locale, 'chat.permissionFullShort') },
-              ]}
-              optionRender={(option) =>
-                option.value === 'full'
-                  ? t(locale, 'chat.permissionFull')
-                  : t(locale, 'chat.permissionDefault')
-              }
-              title={t(locale, 'chat.permissionMode')}
-              aria-label={t(locale, 'chat.permissionMode')}
             />
             <TextArea
               ref={textAreaRef}

@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { FatiaoErrorCode, PermissionConfigSchema } from '@fatiao/shared'
-import type { PermissionConfig } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
+import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
@@ -64,6 +64,28 @@ export function normalizePermissionConfig(
   if (typeof input !== 'string') return input
   if (input === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }
   return { sandbox: 'workspace-write', approval: 'ask' }
+}
+
+export type ResolvedRunPath = 'worker' | 'in-process' | 'refuse'
+
+/**
+ * Run-path policy (P4.3). Pure + exported for the plain-node selfcheck.
+ * - read-only / workspace-write always run in the sandboxed worker.
+ * - danger-full-access runs in-process when the main process is not elevated;
+ *   an elevated main refuses it (prevents a privileged worker escape).
+ * - agentSandbox=false + dfa keeps today's in-process behavior.
+ */
+export function resolveRunPath(
+  sandboxMode: SandboxMode,
+  agentSandbox: boolean,
+  elevated: boolean | null,
+): ResolvedRunPath {
+  if (sandboxMode === 'read-only' || sandboxMode === 'workspace-write') return 'worker'
+  if (sandboxMode === 'danger-full-access') {
+    if (elevated === true) return 'refuse'
+    return agentSandbox ? 'worker' : 'in-process'
+  }
+  return agentSandbox ? 'worker' : 'in-process'
 }
 
 /**
@@ -213,19 +235,43 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return await withAgentSessionId(sessionId, async () => {
         setCurrentAgentRunId(handle.runId)
         if (mode === 'pi') {
-          const sandboxWanted = getMainSettings().agentSandbox && process.platform === 'win32'
-          if (sandboxWanted) {
-            const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
-            const result = await runPiGoalSandboxed(goalStr, {
-              sessionId,
-              runId: handle.runId,
-              signal: handle.controller.signal,
-              onEvent: emit,
-              modelOverride: effectiveOverride ?? undefined,
-              permissionMode,
-              editLastUser,
-              kbs,
-            })
+          const sandboxMode = permissionMode.sandbox
+          const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
+          let elevated: boolean | null = null
+          if (process.platform === 'win32') {
+            const { queryProcessElevation } = await import('./agent/sandbox/winToken')
+            elevated = queryProcessElevation()
+          }
+          const runPath = resolveRunPath(sandboxMode, agentSandbox, elevated)
+          if (runPath === 'refuse') {
+            runRegistry.finishRun(sessionId, 'error', handle.runId)
+            return {
+              ok: false,
+              message: FatiaoErrorMessageZh.E_ESCALATION_REJECTED,
+              fatiaoCode: FatiaoErrorCode.ESCALATION_REJECTED,
+            }
+          }
+          if (runPath === 'worker') {
+            const [{ runPiGoalSandboxed }, { setRunTokenMode, clearRunTokenMode }] = await Promise.all([
+              import('./agent/sandbox/hostRunner'),
+              import('./agent/sandbox/spawnSandboxedWorker'),
+            ])
+            setRunTokenMode(handle.runId, sandboxMode)
+            let result: { ok: boolean; message: string }
+            try {
+              result = await runPiGoalSandboxed(goalStr, {
+                sessionId,
+                runId: handle.runId,
+                signal: handle.controller.signal,
+                onEvent: emit,
+                modelOverride: effectiveOverride ?? undefined,
+                permissionMode,
+                editLastUser,
+                kbs,
+              })
+            } finally {
+              clearRunTokenMode(handle.runId)
+            }
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
               : result.ok
@@ -491,6 +537,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: single.error.issues.map((i) => i.message).join('; ') }
     }
     const { requestId, approved } = single.data
+    return resolveApproval(requestId, approved)
+  })
+
+  // ── Escalation approval (P7.2a): same resolution path as agent:approve ──
+  ipcMain.handle('agent:approve-escalation', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const Schema = z.object({
+      requestId: z.string().min(1),
+      approved: z.boolean(),
+    })
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { requestId, approved } = parsed.data
     return resolveApproval(requestId, approved)
   })
 

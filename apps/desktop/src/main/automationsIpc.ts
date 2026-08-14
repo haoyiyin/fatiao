@@ -12,6 +12,11 @@ import { isSafeSlug } from './skillsStore'
 import { assertSafeSessionId } from './session/paths'
 import { gateConfigSchema } from './agent/autonomousGate'
 
+const PermissionConfigSchema = z.object({
+  sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']),
+  approval: z.enum(['ask', 'never']),
+})
+
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
 type Err = { ok: false; message: string }
@@ -78,6 +83,7 @@ const UpsertSchema = z.object({
   maxRuns: z.number().int().positive().nullable().optional(),
   notes: z.string().optional(),
   gate: gateConfigSchema.nullable().optional(),
+  permissionConfig: PermissionConfigSchema.optional(),
 })
 
 function hasTarget(goal?: string | null, skillSlug?: string | null): boolean {
@@ -115,6 +121,7 @@ export function registerAutomationsIpc(): void {
           ? (params as Record<string, unknown>)
           : {}
       const skillInPayload = Object.prototype.hasOwnProperty.call(raw, 'skillSlug')
+      const permissionInPayload = Object.prototype.hasOwnProperty.call(raw, 'permissionConfig')
 
       let skillForPatch: string | null | undefined = undefined
       if (skillInPayload) {
@@ -153,6 +160,9 @@ export function registerAutomationsIpc(): void {
       if (data.maxRuns !== undefined) patch.maxRuns = data.maxRuns
       if (data.notes !== undefined) patch.notes = data.notes
       if (data.gate !== undefined) patch.gate = data.gate
+      if (permissionInPayload && data.permissionConfig !== undefined) {
+        patch.permissionConfig = data.permissionConfig
+      }
       const result = upsertAutomation(patch)
       return success(result)
     } catch (err) {

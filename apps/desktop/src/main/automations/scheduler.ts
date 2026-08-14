@@ -22,14 +22,6 @@ const inFlight = new Set<string>()
 /** Legacy string form a stored automation row may carry (pre-PermissionConfig). */
 type LegacyPermissionMode = 'default' | 'full'
 
-/**
- * Automation store type has no permissionConfig field yet (P9 adds it). Widen
- * inline so the scheduler can read a hand-carried row without a 4th-file edit.
- */
-type AutomationWithPermission = Automation & {
-  permissionConfig?: PermissionConfig | LegacyPermissionMode
-}
-
 /** Unattended safe default: workspace-write + never (no approval park). */
 const AUTOMATION_DEFAULT_PERMISSION: PermissionConfig = {
   sandbox: 'workspace-write',
@@ -46,7 +38,7 @@ const AUTOMATION_DEFAULT_PERMISSION: PermissionConfig = {
  * and the plain-node selfcheck can import it.
  */
 export function resolveAutomationPermission(auto: Automation): PermissionConfig {
-  const raw = (auto as AutomationWithPermission).permissionConfig
+  const raw = auto.permissionConfig as PermissionConfig | LegacyPermissionMode | undefined
   if (raw == null) return AUTOMATION_DEFAULT_PERMISSION
   if (typeof raw === 'string') {
     if (raw === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }

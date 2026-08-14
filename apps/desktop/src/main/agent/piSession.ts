@@ -12,6 +12,7 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
+import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { getMainSettings } from '../settings/store'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
 import { harnessExtension } from './harness/harnessTools'
@@ -212,8 +213,17 @@ export async function runPiGoal(
 
   // ── gate: native memory (tools + policy appendix + learn hooks) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
+  // P5.1: mode-aware read/write/edit. In-process runs are always
+  // danger-full-access (P4.3); wire the resolved mode for correctness.
+  const fileTools = wrapFileToolDefinitions({
+    sandboxMode: toPermissionConfig(opts.permissionMode).sandbox,
+    cwd: sessionCwd,
+  })
   const factories: any[] = [
     fatiaoToolsExtension,
+    (pi: any) => pi.registerTool(fileTools.read),
+    (pi: any) => pi.registerTool(fileTools.write),
+    (pi: any) => pi.registerTool(fileTools.edit),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
     askUserQuestionExtension,
     todoExtension,

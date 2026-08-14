@@ -1,6 +1,6 @@
 import { createContext, useContext, useReducer, useEffect, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
-import { loadSessions, saveSessions, loadSettings } from './storage'
+import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -14,7 +14,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
-  permissionMode: 'default',
+  permissionMode: { sandbox: 'workspace-write', approval: 'ask' },
   knowledgeBaseIds: [],
   messages: [],
   artifacts: []
@@ -27,7 +27,14 @@ const defaultState: SessionsStore = {
 }
 
 function createInitialState(): SessionsStore {
-  return loadSessions() ?? defaultState
+  const loaded = loadSessions()
+  if (!loaded) return defaultState
+  return {
+    ...loaded,
+    sessions: loaded.sessions.map((s) =>
+      s.permissionMode == null ? s : { ...s, permissionMode: migratePermissionMode(s.permissionMode) }
+    ),
+  }
 }
 
 function reducer(state: SessionsStore, action: SessionAction): SessionsStore {

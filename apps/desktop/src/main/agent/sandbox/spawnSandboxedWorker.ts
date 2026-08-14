@@ -1,9 +1,23 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { join } from 'path'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync } from 'fs'
+import { tmpdir } from 'os'
 import { app } from 'electron'
 import { createKillOnCloseJob, assignPidToJob, closeJob, type JobHandle } from './winJob'
-import { spawnRestrictedWorker, type RestrictedChild } from './winToken'
+import { spawnRestrictedWorker, rewriteTempEnv, type RestrictedChild, type SandboxTokenMode } from './winToken'
+
+// ── Per-run token mode registry (P4.3) ──────────────────────────────────
+// agentIpc sets the sandbox mode for the upcoming spawn; the worker reads it
+// back via FATIAO_TOKEN_MODE to fail-closed its token self-test.
+const runTokenModes = new Map<string, SandboxTokenMode>()
+
+export function setRunTokenMode(runId: string, mode: SandboxTokenMode): void {
+  runTokenModes.set(runId, mode)
+}
+
+export function clearRunTokenMode(runId: string): void {
+  runTokenModes.delete(runId)
+}
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
@@ -106,6 +120,7 @@ export function buildWorkerEnv(extra: Record<string, string>): NodeJS.ProcessEnv
     'COMPUTERNAME', 'USERNAME', 'USERDOMAIN',
     'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE',
     'OS', 'ComSpec', 'PATHEXT',
+    'FATIAO_SANDBOX_DEBUG',
   ]
   const env: NodeJS.ProcessEnv = {}
   for (const k of pass) {
@@ -137,8 +152,16 @@ export function spawnSandboxedWorker(opts: {
 }): SpawnSandboxedWorkerResult {
   const { workerPath, envExtra, runId } = opts
 
-  // 1. Build env
-  const childEnv = buildWorkerEnv(envExtra)
+  // Private per-run temp dir (same formula hostRunner uses for its jail roots).
+  const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
+  mkdirSync(privateTmp, { recursive: true })
+
+  // 1. Build env (TMP/TEMP/TMPDIR → private per-run dir; FATIAO_TOKEN_MODE for worker self-test)
+  const tokenMode = runTokenModes.get(runId) ?? 'workspace-write'
+  const childEnv = rewriteTempEnv(
+    buildWorkerEnv({ ...envExtra, FATIAO_TOKEN_MODE: tokenMode }),
+    privateTmp,
+  )
 
   // 2. Spawn: win32 restricted-token path, or normal spawn
   let child: SandboxChild
@@ -199,6 +222,16 @@ export function spawnSandboxedWorker(opts: {
     try { child.kill() } catch { /* ignore */ }
     try { child.dispose() } catch { /* ignore */ }
     try { closeJob(job) } catch { /* ignore */ }
+  }
+
+  // ── Diagnostic: observe what the parent actually receives on the pipes ──
+  if (process.env.FATIAO_SANDBOX_DEBUG) {
+    child.stdout.on('data', (c: Buffer) => {
+      process.stderr.write(`[parent-stdout] ${JSON.stringify(c.toString('utf8'))}\n`)
+    })
+    child.stderr?.on('data', (c: Buffer) => {
+      process.stderr.write(`[parent-stderr] ${JSON.stringify(c.toString('utf8'))}\n`)
+    })
   }
 
   return { ok: true, child, job, cleanup }

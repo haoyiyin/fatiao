@@ -1,7 +1,8 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react'
 import type { AppSettings, ThemeMode, LastChatModel } from '../types/settings'
+import type { SessionPermissionMode } from '../types/session'
 import type { AppLocale } from '../i18n/i18n'
-import { loadSettings, saveSettings } from './storage'
+import { loadSettings, saveSettings, migratePermissionMode } from './storage'
 
 interface SettingsContextValue {
   settings: AppSettings
@@ -12,13 +13,17 @@ interface SettingsContextValue {
   setAgentMemory: (on: boolean) => void
   setAgentSelfImprove: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
-  setLastPermissionMode: (mode: 'default' | 'full') => void
+  setLastPermissionMode: (mode: SessionPermissionMode) => void
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null)
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings())
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const loaded = loadSettings()
+    if (loaded.lastPermissionMode == null) return loaded
+    return { ...loaded, lastPermissionMode: migratePermissionMode(loaded.lastPermissionMode) }
+  })
   const [sandboxAvailable, setSandboxAvailable] = useState(false)
 
   // Hydrate agentSandbox + sandboxAvailable from main on mount
@@ -242,7 +247,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  const setLastPermissionMode = useCallback((mode: 'default' | 'full') => {
+  const setLastPermissionMode = useCallback((mode: SessionPermissionMode) => {
     setSettings((prev) => {
       const next = { ...prev, lastPermissionMode: mode }
       saveSettings(next)

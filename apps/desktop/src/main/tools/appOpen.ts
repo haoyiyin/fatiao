@@ -92,10 +92,6 @@ const DENY_BARES: ReadonlySet<string> = new Set([
   'sh',
 ])
 
-function isAbsoluteExePath(target: string): boolean {
-  return path.isAbsolute(target) && target.toLowerCase().endsWith('.exe')
-}
-
 function basenameLower(target: string): string {
   return path.basename(target).toLowerCase()
 }
@@ -110,20 +106,13 @@ export function assertStartTarget(
   if (!target || target.trim().length === 0) return { ok: false, message: 'target is empty' }
   if (target.includes(NULL_BYTE)) return { ok: false, message: 'target contains null bytes' }
 
+  if (path.isAbsolute(target)) {
+    return { ok: false, message: `target "${target}" 不接受绝对路径，仅允许白名单裸应用名` }
+  }
+
   const bn = basenameLower(target)
 
-  if (isAbsoluteExePath(target)) {
-    if (DENY_BARES.has(bn)) return { ok: false, message: `target "${target}" is denied` }
-    const normalized = path.normalize(target)
-    if (isUncOrDevice(normalized)) {
-      return { ok: false, message: `UNC paths are not allowed: ${target}` }
-    }
-    if (!fs.existsSync(normalized)) return { ok: false, message: `file not found: ${normalized}` }
-    if (!isAbsoluteExePath(normalized)) {
-      return { ok: false, message: `path must be an absolute .exe: ${target}` }
-    }
-    return { ok: true, command: normalized }
-  }
+  if (DENY_BARES.has(bn)) return { ok: false, message: `target "${target}" is denied` }
 
   if (ALLOWLIST_BARE.has(bn)) {
     return { ok: true, command: bn }
@@ -131,7 +120,7 @@ export function assertStartTarget(
 
   return {
     ok: false,
-    message: `target "${target}" is not in allowlist and is not an allowed absolute .exe`,
+    message: `target "${target}" is not in allowlist`,
   }
 }
 

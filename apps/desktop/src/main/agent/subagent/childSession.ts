@@ -16,6 +16,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 import { createBashWithHardTimeout } from '../bashGuard'
+import { wrapFileToolDefinitions, resolveSandboxMode, filterChildToolsForSandbox } from '../sandboxToolGuards'
 import { withAgentSessionId } from '../runContext'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { resolveLlmConfig } from '../llmConfig'
@@ -97,6 +98,15 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
     ...(opts.shellPath ? { shellPath: opts.shellPath } : {}),
   })
 
+  // P5.1: child inherits parent run's sandbox mode (worker env; in-process = dfa).
+  const sandboxMode = resolveSandboxMode(process.env['FATIAO_TOKEN_MODE'], 'danger-full-access')
+  const fileTools = wrapFileToolDefinitions({ sandboxMode, cwd: workCwd })
+  const fileToolFactories: Array<(pi: any) => void> = [
+    (pi: any) => pi.registerTool(fileTools.read),
+    (pi: any) => pi.registerTool(fileTools.write),
+    (pi: any) => pi.registerTool(fileTools.edit),
+  ]
+
   // Default host path: dynamic import piTools so sandbox worker (which passes
   // extensionFactories) never loads koffi/registry via static import.
   let factories = opts.extensionFactories
@@ -111,6 +121,9 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
       ]
     activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames()]
   }
+
+  factories = [...fileToolFactories, ...factories]
+  activeTools = filterChildToolsForSandbox(sandboxMode, activeTools)
 
   // agentDir: reuse parent dataRoot/agent via PI_CODING_AGENT_DIR already set by parent run
   const resolvedAgentDir =
