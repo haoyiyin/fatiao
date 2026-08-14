@@ -114,6 +114,20 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         )
       }
     }
+    case 'message/truncateAfter': {
+      const sid = state.activeSessionId
+      if (!sid) return state
+      const now = Date.now()
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== sid) return s
+          const idx = s.messages.findIndex((m) => m.id === action.id)
+          if (idx < 0) return s
+          return { ...s, updatedAt: now, messages: s.messages.slice(0, idx + 1) }
+        })
+      }
+    }
     case 'artifact/append': {
       const a = action.artifact
       const { messageId: msgId, runId } = action
