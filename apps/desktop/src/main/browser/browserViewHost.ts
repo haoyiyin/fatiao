@@ -194,7 +194,7 @@ function ensureDebugger(): { ok: true } | { ok: false; message: string } {
   const wc = view?.webContents
   if (!wc) return { ok: false, message: 'Browser not attached' }
   try {
-    wc.debugger.attach('1.1')
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.1')
     return { ok: true }
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) }

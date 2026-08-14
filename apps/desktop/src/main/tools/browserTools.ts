@@ -1,0 +1,211 @@
+import { z } from 'zod'
+import { isAbsolute, join, relative } from 'path'
+import { mkdirSync } from 'fs'
+import { tmpdir } from 'os'
+import type { Observation, ToolDef } from './types'
+import { register } from './registry'
+import { assertSafeUrl, assertResolvedIp } from './urlGuard'
+import { resolveSessionCwd } from '../session/store'
+import { getCurrentAgentSessionId } from '../agent/runContext'
+import { browserViewHost } from '../browser/browserViewHost'
+
+// ── URL guard ──
+// Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
+// https (incl. file:// and http://), and assertResolvedIp closes DNS-rebinding.
+// Local files stay a UI concern (browser:openLocalFile), never an agent tool.
+
+type GuardResult =
+  | { ok: true; url: URL }
+  | { ok: false; message: string; fatiaoCode?: string }
+
+async function guardUrl(raw: string): Promise<GuardResult> {
+  const safe = assertSafeUrl(raw)
+  if (!safe.ok) return safe
+  const dnsOk = await assertResolvedIp(safe.url.hostname)
+  if (!dnsOk.ok) return dnsOk
+  return { ok: true, url: safe.url }
+}
+
+// ── Debugger lifecycle ──
+// Electron's debugger.attach throws when already attached, so each cdp tool
+// attaches → runs → detaches, keeping sequential calls idempotent.
+
+async function withDebugger<T>(fn: () => Promise<T>): Promise<T> {
+  const dbg = browserViewHost.ensureDebugger()
+  if (!dbg.ok) throw new Error(dbg.message)
+  try {
+    return await fn()
+  } finally {
+    browserViewHost.detachDebugger()
+  }
+}
+
+// ── Session cwd (screenshot default) ──
+
+function sessionCwd(): string {
+  const sid = getCurrentAgentSessionId()
+  const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
+  if (sid && dataRoot) {
+    try {
+      return resolveSessionCwd(sid, dataRoot)
+    } catch {
+      // invalid session id → fall through
+    }
+  }
+  const fallback = dataRoot ? join(dataRoot, 'workspace') : tmpdir()
+  mkdirSync(fallback, { recursive: true })
+  return fallback
+}
+
+// ── Schemas ──
+
+const OpenSchema = z.object({
+  url: z.string().min(1),
+})
+
+const ReadSchema = z.object({
+  maxChars: z.number().int().min(1).max(200000).optional(),
+})
+
+const ScreenshotSchema = z.object({
+  filePath: z.string().optional(),
+})
+
+const ClickSchema = z.object({
+  selector: z.string().min(1),
+})
+
+const TypeSchema = z.object({
+  text: z.string(),
+  selector: z.string().optional(),
+})
+
+// ── Tool defs ──
+
+async function open(args: unknown): Promise<Observation> {
+  const { url } = args as { url: string }
+  const guarded = await guardUrl(url)
+  if (!guarded.ok) return guarded
+  const res = browserViewHost.navigate(guarded.url.href)
+  if (!res.ok) throw new Error(res.message)
+  return { ok: true, value: browserViewHost.getState() }
+}
+
+async function read(args: unknown): Promise<Observation> {
+  const { maxChars } = args as { maxChars?: number }
+  const raw = await withDebugger(() => browserViewHost.cdpEval('document.body.innerText'))
+  const text = typeof raw === 'string' ? raw : ''
+  const limit = maxChars ?? 50000
+  return { ok: true, value: { text: text.slice(0, limit) } }
+}
+
+async function screenshot(args: unknown): Promise<Observation> {
+  const { filePath } = args as { filePath?: string }
+  const cwd = sessionCwd()
+  const abs = filePath
+    ? isAbsolute(filePath)
+      ? filePath
+      : join(cwd, filePath)
+    : join(cwd, `browser-screenshot-${Date.now()}.png`)
+  await withDebugger(() => browserViewHost.cdpScreenshot(abs))
+  return { ok: true, value: { path: abs, relative: relative(cwd, abs) } }
+}
+
+async function click(args: unknown): Promise<Observation> {
+  const { selector } = args as { selector: string }
+  await withDebugger(() => browserViewHost.cdpClick(selector))
+  return { ok: true, value: browserViewHost.getState() }
+}
+
+async function typeText(args: unknown): Promise<Observation> {
+  const { text, selector } = args as { text: string; selector?: string }
+  await withDebugger(async () => {
+    if (selector) {
+      await browserViewHost.cdpEval(
+        `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (el && typeof el.focus === 'function') el.focus(); return !!el; })()`
+      )
+    }
+    await browserViewHost.cdpType(text)
+  })
+  return { ok: true, value: browserViewHost.getState() }
+}
+
+export const BROWSER_TOOLS: ToolDef[] = [
+  {
+    name: 'browser.open',
+    description: 'Open a URL in the embedded browser. HTTPS only (SSRF-guarded).',
+    schema: OpenSchema,
+    fn: open,
+  },
+  {
+    name: 'browser.navigate',
+    description: 'Navigate the embedded browser to a URL. HTTPS only (SSRF-guarded).',
+    schema: OpenSchema,
+    fn: open,
+  },
+  {
+    name: 'browser.read',
+    description: 'Read the visible text content of the current browser page.',
+    schema: ReadSchema,
+    fn: read,
+  },
+  {
+    name: 'browser.screenshot',
+    description: 'Capture a screenshot of the current browser page to a PNG file.',
+    schema: ScreenshotSchema,
+    fn: screenshot,
+  },
+  {
+    name: 'browser.getState',
+    description: 'Get the current browser state (attached, url, title, loading, canGoBack, canGoForward).',
+    schema: z.object({}),
+    fn: (): Observation => ({ ok: true, value: browserViewHost.getState() }),
+  },
+  {
+    name: 'browser.back',
+    description: 'Go back in the browser history.',
+    schema: z.object({}),
+    fn: (): Observation => {
+      browserViewHost.goBack()
+      return { ok: true, value: browserViewHost.getState() }
+    },
+  },
+  {
+    name: 'browser.forward',
+    description: 'Go forward in the browser history.',
+    schema: z.object({}),
+    fn: (): Observation => {
+      browserViewHost.goForward()
+      return { ok: true, value: browserViewHost.getState() }
+    },
+  },
+  {
+    name: 'browser.reload',
+    description: 'Reload the current browser page.',
+    schema: z.object({}),
+    fn: (): Observation => {
+      browserViewHost.reload()
+      return { ok: true, value: browserViewHost.getState() }
+    },
+  },
+  {
+    name: 'browser.click',
+    description: 'Click an element in the browser page by CSS selector.',
+    schema: ClickSchema,
+    fn: click,
+  },
+  {
+    name: 'browser.type',
+    description: 'Type text into the browser page, optionally focusing a CSS selector first.',
+    schema: TypeSchema,
+    fn: typeText,
+  },
+]
+
+export const BROWSER_TOOL_NAMES = BROWSER_TOOLS.map((t) => t.name)
+
+export function registerBrowserTools(): void {
+  for (const def of BROWSER_TOOLS) {
+    register(def)
+  }
+}
