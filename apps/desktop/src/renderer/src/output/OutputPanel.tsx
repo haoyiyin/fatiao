@@ -2,12 +2,13 @@ import {
   useMemo,
 } from 'react'
 import { Button, Empty, Typography } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { Artifact } from '../types/session'
 import ArtifactEditorShell from './editors/ArtifactEditorShell'
+import BrowserPanel from './BrowserPanel'
 import { getFormatIcon } from './FormatGlyph'
 
 const { Text } = Typography
@@ -26,6 +27,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
 
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
+  const activeBrowserTab: boolean = session?.activeBrowserTab ?? false
   const setActiveArtifactId = (id: string | null) => {
     if (!store.activeSessionId) return
     if (id) {
@@ -42,7 +44,6 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   }, [session])
 
   const openedTabs = artifactList.filter((a) => (session?.openedArtifactIds ?? []).includes(a.id))
-  const showTabs = openedTabs.length > 0
 
   return (
     <div className="ft-output">
@@ -69,9 +70,35 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           />
         </div>
       </div>
-      {showTabs && (
-        <div className="ft-output-tab-bar">
-          {openedTabs.map((a) => (
+      <div className="ft-output-tab-bar">
+        <button
+          className={`ft-output-tab${activeBrowserTab ? ' ft-output-tab-active' : ''}`}
+          onClick={() => {
+            if (store.activeSessionId) {
+              dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
+            }
+          }}
+        >
+          <span className="ft-output-tab-icon">
+            <GlobalOutlined />
+          </span>
+          <span className="ft-output-tab-label">{t(locale, 'output.browserTab')}</span>
+          <span
+            className="ft-output-tab-close"
+            role="button"
+            title={t(locale, 'output.browserClose')}
+            aria-label={t(locale, 'output.browserClose')}
+            onClick={(e) => {
+              e.stopPropagation()
+              if (store.activeSessionId) {
+                dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId })
+              }
+            }}
+          >
+            ×
+          </span>
+        </button>
+        {openedTabs.map((a) => (
             <button
               key={a.id}
               className={`ft-output-tab${activeArtifactId === a.id ? ' ft-output-tab-active' : ''}`}
@@ -97,10 +124,11 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
               </span>
             </button>
           ))}
-        </div>
-      )}
+      </div>
       <div className="ft-output-body">
-        {activeArtifactId ? (
+        {activeBrowserTab ? (
+          <BrowserPanel />
+        ) : activeArtifactId ? (
           <ArtifactEditorShell
             artifactId={activeArtifactId}
             editable={artifactList.find((a) => a.id === activeArtifactId)?.editable !== false}

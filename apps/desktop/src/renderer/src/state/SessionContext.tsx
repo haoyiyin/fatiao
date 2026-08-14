@@ -213,9 +213,24 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           return {
             ...s,
             activeArtifactId: action.artifactId,
+            activeBrowserTab: false,
             openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
           }
         }),
+      }
+    case 'ui/selectBrowserTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, activeBrowserTab: true } : s
+        ),
+      }
+    case 'ui/closeBrowserTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, activeBrowserTab: false } : s
+        ),
       }
     case 'ui/closeArtifact': {
       // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则退回工作流 tab

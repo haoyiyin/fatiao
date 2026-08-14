@@ -64,6 +64,7 @@ export interface Session {
   // ephemeral — never persisted (stripped before storage)
   activeArtifactId?: string | null
   openedArtifactIds?: string[]
+  activeBrowserTab?: boolean
 }
 
 export interface LayoutState {
@@ -102,5 +103,7 @@ export type SessionAction =
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: 'default' | 'full' }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
+  | { type: 'ui/selectBrowserTab'; sessionId: string }
+  | { type: 'ui/closeBrowserTab'; sessionId: string }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }
