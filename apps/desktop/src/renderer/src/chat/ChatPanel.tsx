@@ -16,8 +16,12 @@ import AskUserCard, { type AskUserPrompt } from './AskUserModal'
 interface ChatPanelProps {
   onSend: (
     text: string,
-    opts?: { modelOverride?: ModelOverride | null; permissionMode?: SessionPermissionMode },
-    attachments?: Attachment[],
+    opts?: {
+      modelOverride?: ModelOverride | null
+      permissionMode?: SessionPermissionMode
+      attachments?: Attachment[]
+      knowledgeBaseIds?: string[]
+    },
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void
   running: boolean

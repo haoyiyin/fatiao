@@ -241,23 +241,35 @@ export async function runPiGoalSandboxed(
   // Workspace-write workers must be able to write inside the three workspace
   // roots. Drop each dir's mandatory integrity label to Low (matching the
   // low-IL worker token) from the unrestricted main token BEFORE spawning —
-  // the label, not an Everyone ACE, enables inside-workspace writes. Read-only
-  // and danger-full-access runs skip this.
+  // the label, not an Everyone ACE, enables inside-workspace writes.
+  // agentDir needs the same treatment in EVERY mode: ModelRuntime's auth store
+  // creates lock files next to auth.json/models.json (proper-lockfile mkdir),
+  // and the low-IL token otherwise gets EPERM → empty credential snapshot →
+  // spurious E_NO_CREDENTIALS. Session dirs stay label-dropped only for
+  // workspace-write and danger-full-access (worker must write pi-sessions).
   let privateTmp: string | undefined
-  if (process.platform === 'win32' && toPermissionConfig(opts.permissionMode).sandbox === 'workspace-write') {
+  const sandboxMode = toPermissionConfig(opts.permissionMode).sandbox
+  if (process.platform === 'win32') {
     const sessionCwd = resolveSessionCwd(sessionId, dr)
     const piSessionDir = resolvePiSessionDir(sessionCwd)
-    mkdirSync(piSessionDir, { recursive: true })
-    try {
-      privateTmp = ensurePrivateTmp()
-    } catch (err) {
-      appendDiag(dr, {
-        phase: 'sandbox.privateTmp',
-        ok: false,
-        message: err instanceof Error ? err.message : String(err),
-      })
+    const labelDirs = [join(dr, 'agent')]
+    if (sandboxMode === 'workspace-write' || sandboxMode === 'danger-full-access') {
+      labelDirs.push(sessionCwd, piSessionDir)
     }
-    for (const dir of [sessionCwd, piSessionDir, ...(privateTmp ? [privateTmp] : [])]) {
+    if (sandboxMode === 'workspace-write') {
+      mkdirSync(piSessionDir, { recursive: true })
+      try {
+        privateTmp = ensurePrivateTmp()
+      } catch (err) {
+        appendDiag(dr, {
+          phase: 'sandbox.privateTmp',
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+        })
+      }
+      if (privateTmp) labelDirs.push(privateTmp)
+    }
+    for (const dir of labelDirs) {
       await applyLowIntegrityLabel(dr, dir)
     }
   }
@@ -477,6 +489,10 @@ export async function runPiGoalSandboxed(
       const msg = parseLine(line)
       if (!msg) return
 
+      // API-safe bridged set — worker-emitted events for these are stripped
+      // (host synthesizes tool_start/end); builtins pass through.
+      const allowed = new Set(listBridgedToolNames())
+
       if (msg.type === 'ready') {
         if (started) return
         started = true
@@ -552,6 +568,7 @@ export async function runPiGoalSandboxed(
               sessionCwd,
               piSessionDir,
               tmpRoot,
+              join(dr, 'agent'),
               join(dr, 'agent', 'memory'),
               join(dr, 'agent', 'harness'),
               join(dr, 'agent', 'skills'),
@@ -596,8 +613,14 @@ export async function runPiGoalSandboxed(
             nextId: e.nextId,
           })
         }
-        // Host synthesizes tool_start/tool_end — strip any from worker
-        if (e.kind === 'tool_start' || e.kind === 'tool_end') return
+        // Builtin tool events (read/bash/edit/write) come from the worker and
+        // are forwarded as-is; bridged tool_start/tool_end are synthesized by
+        // the host here, so any worker-emitted bridged events are stripped.
+        if (e.kind === 'tool_start' || e.kind === 'tool_end') {
+          const n = (e as { call?: { name?: string } }).call?.name
+          if (n && !allowed.has(n)) onEvent(e)
+          return
+        }
         onEvent(e)
         if (e.kind === 'done') {
           finalize(true, 'done')
@@ -636,8 +659,6 @@ export async function runPiGoalSandboxed(
         // Worker sends API-safe names (mouse_moveTo); registry uses dotted ids.
         const registryName = fromApiToolName(name)
 
-        // Tool name allowlist (API-safe set from listBridgedToolNames)
-        const allowed = new Set(listBridgedToolNames())
         if (!allowed.has(name)) {
           onEvent({
             sessionId,

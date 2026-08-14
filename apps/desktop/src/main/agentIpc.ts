@@ -8,7 +8,7 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { hasConfiguredPiAuth, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
+import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -40,6 +40,29 @@ function resolveSessionStateDir(sessionId: string): string | null {
   } catch {
     return null
   }
+}
+
+function buildAttachmentContext(
+  sessionId: string,
+  attachments?: Array<{ name: string; relPath: string; size?: number }>,
+): string {
+  if (!attachments || attachments.length === 0) return ''
+  const blocks: string[] = []
+  for (const a of attachments) {
+    const p = join(resolveSessionStateDir(sessionId) ?? '', a.relPath)
+    try {
+      const buf = readFileSync(p)
+      const text = buf.toString('utf8')
+      if (buf.length <= 16384 && !text.includes('\uFFFD')) {
+        blocks.push(`## 附件: ${a.name}\n\n\`\`\`txt\n${text}\n\`\`\``)
+        continue
+      }
+    } catch {
+      /* fall through to note-only */
+    }
+    blocks.push(`[附件] ${a.name} (${a.relPath}, ${a.size ?? '?'} bytes) — 可用 read 工具按相对路径读取`)
+  }
+  return '\n\n' + blocks.join('\n\n')
 }
 
 function writeSessionState(sessionId: string, file: string, data: unknown): void {
@@ -84,6 +107,16 @@ export const RunSchema = z.object({
     .default({ sandbox: 'workspace-write', approval: 'ask' }),
   editLastUser: z.boolean().optional(),
   knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
+  attachments: z
+    .array(
+      z.object({
+        name: z.string().min(1),
+        relPath: z.string().min(1),
+        size: z.number().optional(),
+      }),
+    )
+    .max(20)
+    .default([]),
 })
 
 /**
@@ -214,6 +247,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     permissionMode: PermissionConfig = { sandbox: 'workspace-write', approval: 'ask' },
     editLastUser = false,
     knowledgeBaseIds?: string[],
+    attachments?: Array<{ name: string; relPath: string; size?: number }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // KB scope: validate ids + build id+name pairs before beginRun so a bad
     // id rejects early (E_KB_NOT_FOUND); the per-session jail attaches only
@@ -229,12 +263,22 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] }))
     }
 
-    // Auto-single: when no override and env doesn't lock provider+model, inject the sole runnable option
+    if (attachments && attachments.length > 0) {
+      goalStr = goalStr + buildAttachmentContext(sessionId, attachments)
+    }
+
     let effectiveOverride = modelOverride
+    if (effectiveOverride && !(await providerHasPiAuth(effectiveOverride.providerId))) {
+      effectiveOverride = undefined
+    }
     const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
     if (!effectiveOverride && !envLocked) {
       const auto = await resolveAutoModelOverride()
       if (auto) effectiveOverride = auto
+      else {
+        const runnable = await listRunnableChatOptions()
+        if (runnable.length > 0) effectiveOverride = runnable[0]
+      }
     }
     const mode = await pickMode(steps, effectiveOverride)
     const handle = runRegistry.beginRun(sessionId, mode)
@@ -473,7 +517,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         const item = runRegistry.peekQueue(sessionId)
         if (!item) return
         try {
-          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds)
+          const result = await executeGoal(sessionId, item.goal, item.steps, item.modelOverride, item.permissionMode, item.editLastUser, item.knowledgeBaseIds, item.attachments)
           // If beginRun failed (session still running), don't pop — retry next drain
           if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
             return
@@ -499,6 +543,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     permissionMode: PermissionConfig,
     editLastUser = false,
     knowledgeBaseIds?: string[],
+    attachments?: Array<{ name: string; relPath: string; size?: number }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
@@ -509,6 +554,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           permissionMode,
           editLastUser,
           knowledgeBaseIds,
+          attachments,
           enqueuedAt: Date.now(),
           resolve,
           reject: (err: Error) => {
@@ -533,7 +579,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
@@ -560,7 +606,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments } = parsed.data
     return submitGoal(
       sessionId,
       goal ?? '',
@@ -569,6 +615,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       normalizePermissionConfig(permissionMode),
       editLastUser ?? false,
       knowledgeBaseIds,
+      attachments,
     )
   })
 

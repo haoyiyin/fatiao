@@ -77,6 +77,7 @@ export interface Session {
   modelOverride?: ModelOverride | null
   permissionMode?: SessionPermissionMode
   knowledgeBaseIds?: string[]
+  draftAttachments?: Attachment[]
   messages: Message[]
   artifacts: Artifact[]
   // ephemeral — never persisted (stripped before storage)
@@ -120,6 +121,7 @@ export type SessionAction =
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setKnowledgeBaseIds'; sessionId: string; knowledgeBaseIds: string[] }
+  | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[] }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'ui/selectBrowserTab'; sessionId: string }

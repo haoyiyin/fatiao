@@ -95,7 +95,7 @@ const api = {
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
   // ── Agent ──
-  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[] }): Promise<unknown> =>
+  agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),

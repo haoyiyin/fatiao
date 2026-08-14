@@ -133,30 +133,33 @@ class EmbeddingModel:
             texts = [f"task: search result | query: {t}" for t in texts]
         else:  # search_document (default)
             texts = [f"title: none | text: {t}" for t in texts]
-        encodings = self._tokenizer.encode_batch(list(texts))
-        ids = np.array([e.ids for e in encodings], dtype=np.int64)
-        mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
+        out = []
+        for i in range(0, len(texts), 32):
+            batch = texts[i:i + 32]
+            encodings = self._tokenizer.encode_batch(list(batch))
+            ids = np.array([e.ids for e in encodings], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
 
-        feed = {}
-        for inp in self._session.get_inputs():
-            low = inp.name.lower()
-            if "attention" in low or "mask" in low:
-                feed[inp.name] = mask
-            else:
-                feed[inp.name] = ids
+            feed = {}
+            for inp in self._session.get_inputs():
+                low = inp.name.lower()
+                if "attention" in low or "mask" in low:
+                    feed[inp.name] = mask
+                else:
+                    feed[inp.name] = ids
 
-        outputs = self._session.run([self._embed_out], feed)
-        emb = np.asarray(outputs[0], dtype=np.float32)
+            outputs = self._session.run([self._embed_out], feed)
+            emb = np.asarray(outputs[0], dtype=np.float32)
 
-        # ponytail: the export normally returns [batch, dim]; if a future export
-        # returns [batch, seq, dim] instead, mean-pool over non-pad tokens here.
-        if emb.ndim == 3:
-            mask3 = mask.astype(np.float32)[..., None]
-            emb = (emb * mask3).sum(axis=1) / np.maximum(mask3.sum(axis=1), 1.0)
+            if emb.ndim == 3:
+                mask3 = mask.astype(np.float32)[..., None]
+                emb = (emb * mask3).sum(axis=1) / np.maximum(mask3.sum(axis=1), 1.0)
 
-        norms = np.linalg.norm(emb, axis=1, keepdims=True)
-        norms[norms == 0.0] = 1.0
-        return emb / norms
+            norms = np.linalg.norm(emb, axis=1, keepdims=True)
+            norms[norms == 0.0] = 1.0
+            out.append(emb / norms)
+
+        return np.concatenate(out, axis=0)
 
 
 def _cos(a, b):

@@ -959,17 +959,14 @@ export function useAgentBridge() {
           modelId: mo.modelId,
         })
       }
-      const goal =
-        text +
-        (attachments?.length
-          ? attachments.map((a) => '\n\n[附件] ' + a.relPath).join('')
-          : '')
+      const goal = text
       const res = (await window.api.agentRun({
         sessionId: sid,
         goal,
         modelOverride: mo,
         permissionMode,
         knowledgeBaseIds,
+        attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       })) as {
         ok?: boolean
         message?: string
@@ -1089,13 +1086,9 @@ export function useAgentBridge() {
       }
     }
 
-    // Attachment context: append [附件] lines to the rerun goal (file-upload feature).
+    // Attachment context is forwarded to the agent as payload; goal stays text-only.
     const editedAtts = sess?.messages.find((m) => m.id === messageId)?.attachments
-    const goal =
-      trimmed +
-      (editedAtts?.length
-        ? editedAtts.map((a) => '\n\n[附件] ' + a.relPath).join('')
-        : '')
+    const goal = trimmed
 
     // New user send supersedes cancel intent — must show running immediately.
     cancelIntentRef.current.delete(sessionId)
@@ -1197,6 +1190,7 @@ export function useAgentBridge() {
         permissionMode,
         editLastUser: true,
         knowledgeBaseIds,
+        attachments: editedAtts?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       })) as {
         ok?: boolean
         message?: string
@@ -1281,11 +1275,17 @@ export function useAgentBridge() {
   const onSend = useCallback(
     async (
       text: string,
-      opts?: { modelOverride?: import('../types/session').ModelOverride | null; permissionMode?: SessionPermissionMode },
+      opts?: {
+        modelOverride?: import('../types/session').ModelOverride | null
+        permissionMode?: SessionPermissionMode
+        attachments?: Attachment[]
+        knowledgeBaseIds?: string[]
+      },
       attachments?: Attachment[],
     ): Promise<boolean> => {
       const trimmed = text.trim()
-      if (!trimmed && !attachments?.length) return false
+      const atts = attachments ?? opts?.attachments
+      if (!trimmed && !atts?.length) return false
       if (sendLockRef.current) return false
       sendLockRef.current = true
 
@@ -1297,6 +1297,9 @@ export function useAgentBridge() {
       if (!sid) {
         sid = uuid()
         dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
+        if (opts?.knowledgeBaseIds?.length) {
+          dispatch({ type: 'session/setKnowledgeBaseIds', sessionId: sid, knowledgeBaseIds: opts.knowledgeBaseIds })
+        }
         if (opts?.permissionMode) {
           dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
         }
@@ -1322,7 +1325,7 @@ export function useAgentBridge() {
 
       // New session → always runOne (no queue before session exists)
       if (justCreated) {
-        await runOne(sid, trimmed, opts, attachments)
+        await runOne(sid, trimmed, opts, atts)
         return true
       }
 
@@ -1335,19 +1338,19 @@ export function useAgentBridge() {
         drainLockRef.current.has(sid)
 
       if (isBusy) {
-        return enqueueFollowUp(sid, trimmed, attachments)
+        return enqueueFollowUp(sid, trimmed, atts)
       }
 
       // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
       const pending = queueRef.current.get(sid)
       if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed, attachments)
+        const ok = enqueueFollowUp(sid, trimmed, atts)
         if (ok) void tryDrainQueue(sid)
         return ok
       }
 
       // Idle → runOne directly
-      await runOne(sid, trimmed, opts, attachments)
+      await runOne(sid, trimmed, opts, atts)
       return true
     },
     [dispatch],

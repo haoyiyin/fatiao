@@ -11,7 +11,7 @@ import {
   parseModelValue,
 } from '../hooks/useChatModelOptions'
 import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode } from '../types/session'
-import type { ApprovalPolicy, PermissionConfig, SandboxMode } from '@fatiao/shared'
+import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
   FILL_COMPOSER_EVENT,
@@ -63,10 +63,6 @@ export function PermissionControls({
     }
   }
 
-  const handleApproval = (approval: ApprovalPolicy) => {
-    onChange({ ...cfg, approval })
-  }
-
   return (
     <>
       <Select
@@ -84,21 +80,6 @@ export function PermissionControls({
         ]}
         title={t(locale, 'chat.permissionMode')}
         aria-label={t(locale, 'chat.permissionMode')}
-      />
-      <Select
-        className="ft-composer-permission"
-        size="small"
-        variant="borderless"
-        popupMatchSelectWidth={false}
-        style={{ maxWidth: 72, flexShrink: 0 }}
-        value={cfg.approval}
-        onChange={handleApproval}
-        options={[
-          { value: 'ask', label: t(locale, 'approval.policyAsk') },
-          { value: 'never', label: t(locale, 'approval.policyNever') },
-        ]}
-        title={t(locale, 'approval.policyMode')}
-        aria-label={t(locale, 'approval.policyMode')}
       />
     </>
   )
@@ -156,7 +137,7 @@ export default function ChatComposer({
     const preferred = modelValueFromOverride(lastChatModel ?? null)
     if (preferred && options.some((o) => o.value === preferred)) {
       displayModelValue = preferred
-    } else if (options.length === 1) {
+    } else if (options.length >= 1) {
       displayModelValue = options[0].value
     } else {
       displayModelValue = undefined
@@ -214,14 +195,24 @@ export default function ChatComposer({
     return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
   }, [])
 
+  // Consume session-scoped draft attachments handed off from NewTaskPage.
+  useEffect(() => {
+    const s = store.sessions.find((x) => x.id === store.activeSessionId)
+    const draft = s?.draftAttachments
+    if (draft && draft.length > 0 && store.activeSessionId) {
+      setPendingAttachments((prev) => [...prev, ...draft])
+      dispatch({ type: 'session/setDraftAttachments', sessionId: store.activeSessionId, draftAttachments: [] })
+    }
+  }, [store.activeSessionId, store.sessions, dispatch])
+
   // Send needs a model still present in options (or sole fallback).
   const overrideStillValid =
     !!modelValue && options.some((o) => o.value === modelValue)
   const canResolveModel =
     overrideStillValid ||
     (!!displayModelValue && options.some((o) => o.value === displayModelValue)) ||
-    options.length === 1
-  const sendDisabled = text.trim().length === 0 || !canResolveModel
+    options.length >= 1
+  const sendDisabled = (text.trim().length === 0 && pendingAttachments.length === 0) || !canResolveModel
 
   // Drop deleted/stale session model; fall back to last used or sole option.
   useEffect(() => {
@@ -282,7 +273,7 @@ export default function ChatComposer({
       const preferred = modelValueFromOverride(lastChatModel ?? null)
       if (preferred && options.some((o) => o.value === preferred)) {
         mo = parseModelValue(preferred)
-      } else if (options.length === 1) {
+      } else if (options.length >= 1) {
         const o = options[0]
         mo = { providerId: o.providerId, modelId: o.modelId }
       }

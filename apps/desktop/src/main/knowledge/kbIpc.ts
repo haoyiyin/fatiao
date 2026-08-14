@@ -158,7 +158,11 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
       if (picked.canceled) return success({ fileIds: [] })
 
       const fileIds: string[] = []
+      let attempted = 0
+      let errors = 0
+      let firstError = ''
       for (const path of picked.filePaths) {
+        attempted++
         const name = basename(path)
         const ext = extname(name).slice(1).toLowerCase()
         if (!ALLOW_EXT.includes(ext)) {
@@ -177,6 +181,8 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           continue
         }
         if (size > MAX_FILE_BYTES) {
+          errors++
+          if (!firstError) firstError = '文件超过 5MB 上限'
           push({ kbId, name, phase: 'error', error: '文件超过 5MB 上限', code: FatiaoErrorCode.KB_UNSUPPORTED_FORMAT })
           continue
         }
@@ -188,6 +194,8 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
         const ensure = await sidecar.ensureReady()
         if (!ensure.ok) {
+          errors++
+          if (!firstError) firstError = ensure.message || '知识库服务启动失败'
           kbStore.updateFile(kbId, fileId, { status: 'error', error: ensure.message })
           push({ kbId, fileId, name, phase: 'error', error: ensure.message, code: ensure.fatiaoCode })
           continue
@@ -208,9 +216,14 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           push({ kbId, fileId, name, phase: 'done', chunks: body.chunks })
         } else {
           const error = body.error ?? body.code ?? res.message ?? '解析失败'
+          errors++
+          if (!firstError) firstError = error
           kbStore.updateFile(kbId, fileId, { status: 'error', error })
           push({ kbId, fileId, name, phase: 'error', error, code: body.code ?? res.fatiaoCode })
         }
+      }
+      if (attempted > 0 && errors === attempted) {
+        return failure(firstError || '上传失败')
       }
       return success({ fileIds })
     } catch (err) {

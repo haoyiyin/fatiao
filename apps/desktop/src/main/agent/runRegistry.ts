@@ -27,6 +27,7 @@ export interface QueuedGoal {
   permissionMode?: PermissionConfig
   editLastUser?: boolean
   knowledgeBaseIds?: string[]
+  attachments?: Array<{ name: string; relPath: string; size?: number }>
   enqueuedAt: number
   resolve: (value: { ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }) => void
   reject: (err: Error) => void

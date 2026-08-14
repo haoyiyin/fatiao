@@ -299,7 +299,28 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   }
 
   // Auto-compact when context near window; silent — no AgentEvent kind for UI.
-  const shellRuntime = detectShellRuntime()
+  // Sandbox worker runs under a low-integrity token: MSYS2/Git Bash dies at
+  // startup (NtCreateDirectoryObject \BaseNamedObjects\msys-2.0… → 0xC0000022,
+  // no runtime workaround — see msys2-runtime winsup/cygwin/shared.cc). Native
+  // Windows PowerShell 5.1 (System32) has no named-object dependency and works
+  // under low IL — use it as the bash-tool host in the worker.
+  const shellRuntime = detectShellRuntime(
+    process.platform === 'win32'
+      ? {
+          shellPathOverride: join(
+            process.env['SystemRoot'] ?? 'C:\\Windows',
+            'System32',
+            'WindowsPowerShell',
+            'v1.0',
+            'powershell.exe',
+          ),
+        }
+      : undefined,
+  )
+  if (process.platform === 'win32') {
+    shellRuntime.note =
+      'bash tool host=Windows PowerShell（沙箱低完整性环境不可用 Git Bash）; use PowerShell syntax: separate commands with ; or newlines, no &&, variables via $env:NAME'
+  }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
@@ -348,7 +369,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const childFactories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
-    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd)),
+    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]
 
@@ -528,10 +549,42 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
         lastErrorMessage = e.finalError
       }
     }
-    // tool_execution_start — count only; host synthesizes tool_start/tool_end,
-    // so worker MUST NOT emit tool events to avoid double-emit.
+    // Builtin tools (read/bash/edit/write) execute inside the worker; bridged
+    // tools execute on the host which synthesizes their tool_start/tool_end.
+    // Forward builtin tool events only so the UI/e2e can observe them without
+    // double-emitting bridged ones. HITL/subagent tools stay silent.
+    const silentBuiltins = new Set([
+      ASK_USER_QUESTION_TOOL_NAME,
+      TODO_TOOL_NAME,
+      AGENT_TOOL_NAME,
+      GET_SUBAGENT_RESULT_TOOL_NAME,
+      STEER_SUBAGENT_TOOL_NAME,
+    ])
     if (e.type === 'tool_execution_start') {
       toolStartCount++
+      if (!toolNames.includes(e.toolName) && !silentBuiltins.has(e.toolName)) {
+        emit({
+          sessionId,
+          runId,
+          kind: 'tool_start',
+          ts: Date.now(),
+          call: { name: e.toolName, args: e.args },
+        })
+      }
+    }
+    if (e.type === 'tool_execution_end') {
+      if (!toolNames.includes(e.toolName) && !silentBuiltins.has(e.toolName)) {
+        emit({
+          sessionId,
+          runId,
+          kind: 'tool_end',
+          ts: Date.now(),
+          call: { name: e.toolName },
+          ok: !e.isError,
+          result: e.result,
+          message: e.isError ? String(e.result) : undefined,
+        })
+      }
     }
   })
 

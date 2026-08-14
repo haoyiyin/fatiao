@@ -1,14 +1,16 @@
 import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select } from 'antd'
+import { Input, Button, Select, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
-import { SendOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
+import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import type { ModelOverride, SessionPermissionMode } from '../types/session'
+import type { ModelOverride, SessionPermissionMode, Attachment } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
+  requestComposerFill,
 } from './composerFocus'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { openSettingsModelPage } from '../layout/settingsNav'
@@ -17,7 +19,15 @@ import { PermissionControls } from './ChatComposer'
 const { TextArea } = Input
 
 interface NewTaskPageProps {
-  onSubmit: (text: string, opts?: { modelOverride?: ModelOverride | null; permissionMode?: SessionPermissionMode }) => void
+  onSubmit: (
+    text: string,
+    opts?: {
+      modelOverride?: ModelOverride | null
+      permissionMode?: SessionPermissionMode
+      attachments?: Attachment[]
+      knowledgeBaseIds?: string[]
+    },
+  ) => void
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
@@ -34,6 +44,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const submittingRef = useRef(false)
   const textAreaRef = useRef<TextAreaRef>(null)
   const { options } = useChatModelOptions()
+  const { store, dispatch } = useSession()
+  const { message: msg } = App.useApp()
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const [kbIds, setKbIds] = useState<string[]>([])
+  const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
+
+  const loadKbs = useCallback(async () => {
+    const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
+    setKbOptions(Array.isArray(res?.value) ? res.value : [])
+  }, [])
+
+  useEffect(() => {
+    void loadKbs()
+  }, [loadKbs])
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
@@ -63,20 +87,69 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   }, [options, lastChatModel, modelVal])
 
   const trimmed = text.trim()
+  const resolved =
+    modelVal && options.some((o) => o.value === modelVal)
+      ? modelVal
+      : options.length >= 1
+        ? options[0].value
+        : undefined
+
+  const handleAttach = useCallback(async () => {
+    let sid = store.activeSessionId
+    if (!sid) {
+      sid = crypto.randomUUID()
+      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
+      dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
+      const dirRes = (await window.api.sessionEnsureDir({ sessionId: sid, firstMessage: '' })) as {
+        ok?: boolean
+        message?: string
+      }
+      if (!dirRes?.ok) {
+        msg.error(dirRes?.message ?? t(locale, 'chat.failed'))
+        return
+      }
+    }
+    const r = (await window.api.uploadFiles({ sessionId: sid })) as {
+      ok: boolean
+      value?: { name: string; relPath: string; size: number }[]
+      message?: string
+    }
+    if (!r.ok) {
+      msg.error(r.message ?? t(locale, 'chat.failed'))
+      return
+    }
+    if (!r.value?.length) return
+    const files = r.value.map((f) => ({ id: crypto.randomUUID(), ...f }))
+    if (store.activeSessionId !== sid) {
+      // session created fresh above → hand off to ChatComposer
+      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files })
+      dispatch({ type: 'session/setKnowledgeBaseIds', sessionId: sid, knowledgeBaseIds: kbIds })
+      requestComposerFill(text)
+    } else {
+      setPendingAttachments((prev) => [...prev, ...files])
+    }
+  }, [store.activeSessionId, dispatch, permissionMode, kbIds, text, locale, msg])
 
   const send = useCallback(() => {
     if (submittingRef.current) return
     const currentTrimmed = text.trim()
-    if (!currentTrimmed) return
+    if (!currentTrimmed && pendingAttachments.length === 0) return
     submittingRef.current = true
     setSubmitting(true)
     try {
-      const mo = modelVal
-        ? parseModelValue(modelVal)
-        : options.length === 1
-          ? { providerId: options[0].providerId, modelId: options[0].modelId }
-          : null
-      onSubmit(currentTrimmed, { modelOverride: mo, permissionMode })
+      const resolved =
+        modelVal && options.some((o) => o.value === modelVal)
+          ? modelVal
+          : options.length >= 1
+            ? options[0].value
+            : undefined
+      const mo = resolved ? parseModelValue(resolved) : null
+      onSubmit(currentTrimmed, {
+        modelOverride: mo,
+        permissionMode,
+        attachments: pendingAttachments,
+        knowledgeBaseIds: kbIds,
+      })
       setText('')
     } finally {
       queueMicrotask(() => {
@@ -84,7 +157,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [text, modelVal, onSubmit, options, permissionMode])
+  }, [text, modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds])
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -97,9 +170,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     [send]
   )
 
-  // Send disabled: empty text, or need model but none resolved.
-  const needModel = options.length !== 1 && !modelVal
-  const sendDisabled = !trimmed || submitting || needModel || options.length === 0
+  // Send disabled: empty text + no attachments, submitting, or no model options.
+  const sendDisabled = (!trimmed && pendingAttachments.length === 0) || submitting || options.length === 0
 
   // open-webui: shuffle suggestion order each mount
   const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
@@ -121,8 +193,72 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         </div>
       </div>
       <div className="ft-composer">
+        {pendingAttachments.length > 0 && (
+          <div
+            className="ft-composer-attachments"
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}
+          >
+            {pendingAttachments.map((a) => (
+              <span
+                key={a.id}
+                title={a.name}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  background: 'rgba(0,0,0,0.04)',
+                  fontSize: 12,
+                }}
+              >
+                {a.name}
+                <button
+                  type="button"
+                  aria-label={t(locale, 'composer.removeAttachment')}
+                  onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    padding: 0,
+                    display: 'inline-flex',
+                  }}
+                >
+                  <CloseOutlined style={{ fontSize: 10 }} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="ft-composer-card">
           <div className="ft-composer-input-wrap">
+            <Button
+              type="text"
+              className="ft-composer-send"
+              icon={<PaperClipOutlined />}
+              onClick={handleAttach}
+              title={t(locale, 'composer.upload')}
+              aria-label={t(locale, 'composer.upload')}
+            />
+            <Select
+              className="ft-composer-kb"
+              size="small"
+              mode="multiple"
+              allowClear
+              variant="borderless"
+              popupMatchSelectWidth={false}
+              style={{ maxWidth: 220, flexShrink: 0 }}
+              value={kbIds}
+              placeholder={t(locale, 'composer.kbPlaceholder')}
+              onChange={(ids: string[]) => setKbIds(ids ?? [])}
+              onFocus={() => void loadKbs()}
+              options={kbOptions.map((kb) => ({ label: kb.name, value: kb.id }))}
+              notFoundContent={kbOptions.length === 0 ? t(locale, 'composer.kbEmpty') : undefined}
+              title={t(locale, 'composer.kbLabel')}
+              aria-label={t(locale, 'composer.kbLabel')}
+              tabIndex={-1}
+            />
             <PermissionControls
               value={permissionMode}
               locale={locale}
@@ -145,7 +281,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           <Select
             className="ft-composer-model"
             size="small"
-            value={modelVal}
+            value={resolved}
             onChange={(val) => {
               if (val === '__add_custom_model__') {
                 openSettingsModelPage()

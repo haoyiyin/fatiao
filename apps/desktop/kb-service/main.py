@@ -87,6 +87,13 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
             status_code=400,
         )
 
+    if not MODELS_READY:
+        return JSONResponse(
+            {"ok": False, "code": "E_KB_EMBED_NOT_READY",
+             "error": PROVISION_ERROR or "嵌入模型未就绪"},
+            status_code=503,
+        )
+
     tmp_dir = Path(DATA_ROOT) / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     suffix = Path(file.filename or "").suffix or ".txt"

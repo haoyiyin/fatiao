@@ -193,9 +193,9 @@ export default function KnowledgePanel(): JSX.Element {
             type="primary"
             icon={<PlusOutlined />}
             onClick={() => void handleCreate()}
-          >
-            {t(locale, 'kb.create')}
-          </Button>
+            title={t(locale, 'kb.create')}
+            aria-label={t(locale, 'kb.create')}
+          />
         </Space.Compact>
       </div>
 
@@ -216,9 +216,9 @@ export default function KnowledgePanel(): JSX.Element {
                     size="small"
                     icon={<UploadOutlined />}
                     onClick={() => void handleUpload(kb)}
-                  >
-                    {t(locale, 'kb.upload')}
-                  </Button>,
+                    title={t(locale, 'kb.upload')}
+                    aria-label={t(locale, 'kb.upload')}
+                  />,
                   <Button
                     key="delete"
                     type="text"

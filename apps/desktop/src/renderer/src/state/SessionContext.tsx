@@ -16,6 +16,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   modelOverride: modelOverride ?? null,
   permissionMode: { sandbox: 'workspace-write', approval: 'ask' },
   knowledgeBaseIds: [],
+  draftAttachments: [],
   messages: [],
   artifacts: []
 })
@@ -293,6 +294,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         ...state,
         sessions: state.sessions.map((s) =>
           s.id === action.sessionId ? { ...s, knowledgeBaseIds: action.knowledgeBaseIds } : s
+        )
+      }
+    case 'session/setDraftAttachments':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, draftAttachments: action.draftAttachments } : s
         )
       }
     case 'session/setDir':
