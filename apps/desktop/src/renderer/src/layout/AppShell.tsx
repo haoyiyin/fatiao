@@ -33,7 +33,7 @@ function isValidSizes(sizes: number[]): sizes is [number, number] {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve } = useAgentBridge()
+  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
@@ -198,6 +198,7 @@ export default function AppShell(): JSX.Element {
                 cancelQueuedMessage={cancelQueuedMessage}
                 askUserPrompt={askUserPrompt}
                 onAskUserAnswer={onAskUserAnswer}
+                onEditSave={(sessionId, messageId, content) => editAndRerun(sessionId, messageId, content)}
               />
             </Splitter.Panel>
             <Splitter.Panel
@@ -224,6 +225,7 @@ export default function AppShell(): JSX.Element {
             cancelQueuedMessage={cancelQueuedMessage}
             askUserPrompt={askUserPrompt}
             onAskUserAnswer={onAskUserAnswer}
+            onEditSave={(sessionId, messageId, content) => editAndRerun(sessionId, messageId, content)}
           />
         )}
       </Layout>

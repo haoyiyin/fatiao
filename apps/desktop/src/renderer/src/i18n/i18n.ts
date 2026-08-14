@@ -96,6 +96,11 @@ export type MessageKey =
   | 'chat.permissionFullConfirmDesc'
   | 'chat.permissionFullConfirmOk'
   | 'chat.followUps.label'
+  | 'chat.copy'
+  | 'chat.edit'
+  | 'chat.editAndRerun'
+  | 'chat.editEmpty'
+  | 'chat.copied'
   | 'queue.label'
   | 'queue.edit'
   | 'queue.save'
@@ -419,6 +424,11 @@ const zh: Record<MessageKey, string> = {
     '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
+  'chat.copy': '复制',
+  'chat.edit': '编辑',
+  'chat.editAndRerun': '保存并重跑',
+  'chat.editEmpty': '内容不能为空',
+  'chat.copied': '已复制',
   'queue.label': '消息队列',
   'queue.edit': '编辑',
   'queue.save': '保存',
@@ -741,6 +751,11 @@ const en: Record<MessageKey, string> = {
     'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
+  'chat.copy': 'Copy',
+  'chat.edit': 'Edit',
+  'chat.editAndRerun': 'Save & regenerate',
+  'chat.editEmpty': 'Content cannot be empty',
+  'chat.copied': 'Copied',
   'queue.label': 'Message Queue',
   'queue.edit': 'Edit',
   'queue.save': 'Save',

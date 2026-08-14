@@ -30,6 +30,7 @@ interface ChatPanelProps {
   cancelQueuedMessage?: (id: string) => void
   askUserPrompt?: AskUserPrompt | null
   onAskUserAnswer?: (requestId: string, value: string | boolean | null) => void
+  onEditSave?: (sessionId: string, messageId: string, content: string) => void
 }
 
 export default function ChatPanel({
@@ -45,6 +46,7 @@ export default function ChatPanel({
   cancelQueuedMessage,
   askUserPrompt,
   onAskUserAnswer,
+  onEditSave,
 }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
   const { settings } = useSettings()
@@ -74,7 +76,7 @@ export default function ChatPanel({
           )}
         </div>
       </div>
-      <MessageList onSend={(text) => onSend(text)} />
+      <MessageList onSend={(text) => onSend(text)} onEditSave={onEditSave} running={running} />
       {askUserPrompt && onAskUserAnswer ? (
         <AskUserCard prompt={askUserPrompt} locale={locale} onAnswer={onAskUserAnswer} />
       ) : null}

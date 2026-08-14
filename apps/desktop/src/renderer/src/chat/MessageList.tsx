@@ -14,10 +14,14 @@ import type { Session } from '../types/session'
 export default function MessageList({
   onSend,
   session,
+  onEditSave,
+  running,
 }: {
   onSend?: (text: string) => void
   /** When set, render this session instead of store.activeSessionId (history preview). */
   session?: Session | null
+  onEditSave?: (sessionId: string, messageId: string, content: string) => void
+  running?: boolean
 }): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
@@ -34,6 +38,14 @@ export default function MessageList({
         (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system',
       )
     : []
+
+  const isRunning = running ?? active?.running ?? false
+  const lastUserMessageId = (() => {
+    for (let i = visible.length - 1; i >= 0; i--) {
+      if (visible[i].role === 'user') return visible[i].id
+    }
+    return null
+  })()
 
   // Ephemeral pending: agent running and no assistant reply after last user message.
   const showPending = ((): boolean => {
@@ -118,7 +130,15 @@ export default function MessageList({
     <div className="ft-chat-messages" ref={listRef}>
       {visible.map((m, i) => (
         <React.Fragment key={m.id}>
-          <MessageBubble message={m} />
+          <MessageBubble
+            message={m}
+            canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
+            onEditSave={
+              onEditSave && active
+                ? (messageId, content) => onEditSave(active.id, messageId, content)
+                : undefined
+            }
+          />
           {m.role === 'assistant' && m.artifactIds && m.artifactIds.length > 0 && (
             <div className="ft-artifact-card-group">
               {m.artifactIds.map((aid) => {

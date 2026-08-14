@@ -4,14 +4,19 @@ import {
   useRef,
   useState,
   type ErrorInfo,
+  type KeyboardEvent,
   type ReactNode
 } from 'react'
+import { App, Button, Input } from 'antd'
+import { CopyOutlined, EditOutlined } from '@ant-design/icons'
 import type { Message, Session } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
 import logo from '../assets/logo.png'
+
+const { TextArea } = Input
 
 /**
  * 1 code point / frame while `enabled`.
@@ -224,18 +229,65 @@ function isNewestAssistant(active: Session | null | undefined, messageId: string
   return false
 }
 
-export default function MessageBubble({ message }: { message: Message }): JSX.Element {
+interface MessageBubbleProps {
+  message: Message
+  onEditSave?: (messageId: string, content: string) => void
+  canEdit?: boolean
+}
+
+export default function MessageBubble({ message, onEditSave, canEdit }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
+  const { message: msg } = App.useApp()
   const { locale } = settings
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [hovered, setHovered] = useState(false)
 
   const thinkingRaw = typeof message.thinking === 'string' ? message.thinking : ''
   const hasThinking = thinkingRaw.length > 0
   const body =
     typeof message.content === 'string' ? message.content : String(message.content ?? '')
   const hasContent = body.length > 0
+
+  const startEdit = (): void => {
+    setDraft(body)
+    setEditing(true)
+  }
+
+  const cancelEdit = (): void => {
+    setEditing(false)
+    setDraft('')
+  }
+
+  const confirmEdit = (): void => {
+    const trimmed = draft.trim()
+    if (!trimmed) {
+      msg.error(t(locale, 'chat.editEmpty'))
+      return
+    }
+    onEditSave?.(message.id, trimmed)
+    setEditing(false)
+    setDraft('')
+  }
+
+  const copyContent = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(body)
+      msg.success(t(locale, 'chat.copied'))
+    } catch {
+      // clipboard unavailable — stay silent
+    }
+  }
+
+  const onEditKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      cancelEdit()
+    }
+  }
 
   const active = store.sessions.find((s) => s.id === store.activeSessionId) ?? null
   // Finished: terminal stamps durationMs. No runId = not a stream bubble.
@@ -379,9 +431,62 @@ export default function MessageBubble({ message }: { message: Message }): JSX.El
     }
 
     return (
-      <div className="ft-bubble-wrap ft-bubble-wrap-user">
+      <div
+        className="ft-bubble-wrap ft-bubble-wrap-user ft-bubble-group"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+      >
         <div className="ft-bubble-name">{name}</div>
-        {bodyBlock}
+        {editing ? (
+          <div className="ft-bubble-edit">
+            <TextArea
+              className="ft-bubble-edit-input"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={onEditKeyDown}
+              autoSize={{ minRows: 2, maxRows: 12 }}
+              autoFocus
+            />
+            <div className="ft-bubble-edit-actions">
+              <Button size="small" type="primary" onClick={confirmEdit}>
+                {t(locale, 'chat.editAndRerun')}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {bodyBlock}
+            <div
+              className="ft-bubble-actions"
+              style={{
+                opacity: hovered ? 1 : 0,
+                pointerEvents: hovered ? 'auto' : 'none',
+                transition: 'opacity 0.12s ease',
+              }}
+            >
+              <button
+                type="button"
+                className="ft-bubble-action"
+                onClick={() => void copyContent()}
+                title={t(locale, 'chat.copy')}
+                aria-label={t(locale, 'chat.copy')}
+              >
+                <CopyOutlined />
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="ft-bubble-action"
+                  onClick={startEdit}
+                  title={t(locale, 'chat.edit')}
+                  aria-label={t(locale, 'chat.edit')}
+                >
+                  <EditOutlined />
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
     )
   }
