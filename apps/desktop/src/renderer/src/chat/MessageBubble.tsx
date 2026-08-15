@@ -5,19 +5,44 @@ import {
   useState,
   type ErrorInfo,
   type FocusEvent,
-  type KeyboardEvent,
   type ReactNode
 } from 'react'
-import { App, Button, Input } from 'antd'
+import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
-import type { Message, Session } from '../types/session'
+import type { Message, Session, KBTextSegment } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
+import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 import logo from '../assets/logo.png'
 
-const { TextArea } = Input
+/** Render user body with KB chips interleaved at their sent positions. */
+function UserBodySegments({
+  segments,
+  kbNames,
+  className,
+}: {
+  segments: KBTextSegment[]
+  kbNames: Map<string, string>
+  className: string
+}): JSX.Element {
+  return (
+    <div className={className}>
+      {segments.map((seg, i) =>
+        seg.t === 'kb' ? (
+          <span key={i} className="ft-composer-kb-chip">
+            {kbNames.get(seg.id) ?? seg.id}
+          </span>
+        ) : (
+          <span key={i} className="ft-bubble-kb-seg-text">
+            {seg.v}
+          </span>
+        ),
+      )}
+    </div>
+  )
+}
 
 /**
  * 1 code point / frame while `enabled`.
@@ -238,7 +263,7 @@ function isNewestAssistant(active: Session | null | undefined, messageId: string
 
 interface MessageBubbleProps {
   message: Message
-  onEditSave?: (messageId: string, content: string) => void
+  onEditSave?: (messageId: string, content: string, knowledgeBaseIds?: string[]) => void
   canEdit?: boolean
 }
 
@@ -251,9 +276,11 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
   const isAssistant = message.role === 'assistant'
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const [editingKbIds, setEditingKbIds] = useState<string[]>([])
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
+  const editChipRef = useRef<KbChipInputHandle>(null)
 
   // Run started (canEdit flips false) → leave edit mode; stale textarea must not survive.
   useEffect(() => {
@@ -278,22 +305,26 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
 
   const startEdit = (): void => {
     setDraft(body)
+    setEditingKbIds((message.knowledgeBases ?? []).map((kb) => kb.id))
     setEditing(true)
   }
 
   const cancelEdit = (): void => {
     setEditing(false)
     setDraft('')
+    setEditingKbIds([])
   }
 
   const confirmEdit = async (): Promise<void> => {
-    const trimmed = draft.trim()
+    const editText = editChipRef.current?.getText() ?? draft
+    const trimmed = editText.trim()
     if (!trimmed) {
       msg.error(t(locale, 'chat.editEmpty'))
       return
     }
+    const kbIds = editChipRef.current?.getKbIds() ?? editingKbIds
     try {
-      await onEditSave?.(message.id, trimmed)
+      await onEditSave?.(message.id, trimmed, kbIds)
     } catch {
       msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'))
       return
@@ -308,13 +339,6 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
       msg.success(t(locale, 'chat.copied'))
     } catch {
       // clipboard unavailable — stay silent
-    }
-  }
-
-  const onEditKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      cancelEdit()
     }
   }
 
@@ -386,12 +410,18 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
       ? t(locale, 'chat.name.user')
       : t(locale, 'chat.name.assistant')
 
+    const kbNames = new Map((message.knowledgeBases ?? []).map((kb) => [kb.id, kb.name]))
+    const kbSegments = message.kbSegments
     const bodyBlock =
       hasContent && !holdAnswer ? (
         isUser ? (
-          <div className={roleClass(message.role)}>
-            <MdSafe text={body} />
-          </div>
+          kbSegments && kbSegments.length > 0 ? (
+            <UserBodySegments segments={kbSegments} kbNames={kbNames} className={roleClass(message.role)} />
+          ) : (
+            <div className={roleClass(message.role)}>
+              <MdSafe text={body} />
+            </div>
+          )
         ) : (
           <AssistantAnswer text={body} animate={answerAnimate} />
         )
@@ -468,16 +498,18 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
         <div className="ft-bubble-name">{name}</div>
         {editing ? (
           <div className="ft-bubble-edit">
-            <TextArea
-              className="ft-bubble-edit-input"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={onEditKeyDown}
-              autoSize={{ minRows: 2, maxRows: 12 }}
-              autoFocus
+            <KbChipInput
+              ref={editChipRef}
+              initialText={body}
+              kbIds={editingKbIds}
+              kbOptions={message.knowledgeBases ?? []}
+              placeholder={body}
+              onSubmitKey={() => void confirmEdit()}
+              onEscapeKey={cancelEdit}
+              onKbIdsChange={setEditingKbIds}
             />
             <div className="ft-bubble-edit-actions">
-              <Button size="small" type="primary" onClick={confirmEdit}>
+              <Button size="small" type="primary" onClick={() => void confirmEdit()}>
                 {t(locale, 'chat.editAndRerun')}
               </Button>
             </div>

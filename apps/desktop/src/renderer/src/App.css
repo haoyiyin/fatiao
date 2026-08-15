@@ -2725,3 +2725,15 @@ body,
   gap: 4px;
   margin-top: 4px;
 }
+
+.ft-bubble-kb-seg-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ft-bubble-edit .ft-composer-chip-input {
+  border: 1px solid var(--ft-border, rgba(0,0,0,0.15));
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+}

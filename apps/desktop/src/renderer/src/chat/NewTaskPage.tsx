@@ -5,7 +5,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
-import type { ModelOverride, SessionPermissionMode, Attachment } from '../types/session'
+import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
@@ -25,6 +25,7 @@ interface NewTaskPageProps {
       attachments?: Attachment[]
       knowledgeBaseIds?: string[]
       knowledgeBases?: { id: string; name: string }[]
+      kbSegments?: KBTextSegment[]
     },
   ) => void | boolean | Promise<void | boolean>
 }
@@ -82,18 +83,31 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       value?: { id: string; name: string; files?: { status?: string }[] }[]
     }
     const kbs = Array.isArray(res?.value) ? res.value : []
+    const ingestedIds = new Set(
+      kbs.filter((kb) => kb.files?.some((f) => f.status === 'done')).map((kb) => kb.id),
+    )
     // Uploading KBs stay visible but disabled until at least one file is ingested.
     setKbOptions(
       kbs.map((kb) => ({
         id: kb.id,
         name: kb.name,
-        ingested: kb.files?.some((f) => f.status === 'done') ?? false,
+        ingested: ingestedIds.has(kb.id),
       })),
     )
+    // Prune chips already in the input for KBs that just entered upload/empty state.
+    setKbIds((prev) => (prev.some((id) => !ingestedIds.has(id)) ? prev.filter((id) => ingestedIds.has(id)) : prev))
   }, [])
 
   useEffect(() => {
     void loadKbs()
+  }, [loadKbs])
+
+  // KB upload progress (any phase) → refresh so disabled state stays current.
+  useEffect(() => {
+    const off = window.api.onKbProgress(() => {
+      void loadKbs()
+    })
+    return off
   }, [loadKbs])
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
@@ -184,8 +198,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         modelOverride: mo,
         permissionMode,
         attachments: pendingAttachments,
-        knowledgeBaseIds: kbIds,
-        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id)),
+        knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested),
+        kbSegments: chipInputRef.current?.getSegments(),
       })
       chipInputRef.current?.setText('')
       if (ok) setKbIds([])

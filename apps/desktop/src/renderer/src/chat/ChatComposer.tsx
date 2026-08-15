@@ -14,7 +14,7 @@ import {
   modelValueFromOverride,
   parseModelValue,
 } from '../hooks/useChatModelOptions'
-import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { PermissionConfig } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
@@ -84,6 +84,7 @@ interface ChatComposerProps {
       modelOverride?: ModelOverride | null
       knowledgeBaseIds?: string[]
       knowledgeBases?: { id: string; name: string }[]
+      kbSegments?: KBTextSegment[]
     },
     attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
@@ -127,18 +128,39 @@ export default function ChatComposer({
       value?: { id: string; name: string; files?: { status?: string }[] }[]
     }
     const kbs = Array.isArray(res?.value) ? res.value : []
+    const ingestedIds = new Set(
+      kbs.filter((kb) => kb.files?.some((f) => f.status === 'done')).map((kb) => kb.id),
+    )
     // Uploading KBs stay visible but disabled until at least one file is ingested.
     setKbOptions(
       kbs.map((kb) => ({
         id: kb.id,
         name: kb.name,
-        ingested: kb.files?.some((f) => f.status === 'done') ?? false,
+        ingested: ingestedIds.has(kb.id),
       })),
     )
-  }, [])
+    // Prune chips already in the input for KBs that just entered upload/empty state.
+    const activeKbIds = store.sessions.find((s) => s.id === store.activeSessionId)?.knowledgeBaseIds ?? []
+    const pruned = activeKbIds.filter((id) => ingestedIds.has(id))
+    if (pruned.length !== activeKbIds.length) {
+      dispatch({
+        type: 'session/setKnowledgeBaseIds',
+        sessionId: store.activeSessionId!,
+        knowledgeBaseIds: pruned,
+      })
+    }
+  }, [store, dispatch])
 
   useEffect(() => {
     void loadKbs()
+  }, [loadKbs])
+
+  // KB upload progress (any phase) → refresh so disabled state stays current.
+  useEffect(() => {
+    const off = window.api.onKbProgress(() => {
+      void loadKbs()
+    })
+    return off
   }, [loadKbs])
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
@@ -334,9 +356,15 @@ export default function ChatComposer({
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
     // Queue full returns false → restore draft + toast.
     chipInputRef.current?.setText('')
-    const sentKbs = kbOptions.filter((k) => kbIds.includes(k.id))
+    const sentKbs = kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
+    const sentIds = kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+    const segs = chipInputRef.current?.getSegments()
     void Promise.resolve(
-      onSend(trimmed, { modelOverride: mo, knowledgeBaseIds: kbIds, knowledgeBases: sentKbs }, atts),
+      onSend(
+        trimmed,
+        { modelOverride: mo, knowledgeBaseIds: sentIds, knowledgeBases: sentKbs, kbSegments: segs },
+        atts,
+      ),
     ).then((ok) => {
       if (ok === false) {
         chipInputRef.current?.setText(trimmed)

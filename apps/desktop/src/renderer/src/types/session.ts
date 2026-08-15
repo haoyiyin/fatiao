@@ -9,12 +9,15 @@ export type SessionPermissionMode = PermissionConfig | LegacyPermissionMode
 export type ModelOverride = { providerId: string; modelId: string }
 
 /** Renderer-owned follow-up queue item (in-memory only; not persisted). */
+export type KBTextSegment = { t: 'text'; v: string } | { t: 'kb'; id: string }
+
 export type QueuedMessage = {
   id: string
   text: string
   createdAt: number
   attachments?: Attachment[]
   knowledgeBases?: { id: string; name: string }[]
+  kbSegments?: KBTextSegment[]
 }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
@@ -43,6 +46,7 @@ export interface Message {
   followUps?: string[]
   attachments?: Attachment[]
   knowledgeBases?: { id: string; name: string }[]
+  kbSegments?: KBTextSegment[]
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'

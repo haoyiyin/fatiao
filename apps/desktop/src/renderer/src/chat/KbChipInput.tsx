@@ -7,6 +7,8 @@ import {
 } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
 
+import type { KBTextSegment } from '../types/session'
+
 export interface KbChip {
   id: string
   name: string
@@ -19,6 +21,7 @@ export interface KbChipInputHandle {
   setText: (text: string) => void
   getText: () => string
   getKbIds: () => string[]
+  getSegments: () => KBTextSegment[]
 }
 
 interface KbChipInputProps {
@@ -29,6 +32,7 @@ interface KbChipInputProps {
   onTextChange?: (text: string) => void
   onKbIdsChange?: (ids: string[]) => void
   onSubmitKey?: () => void
+  onEscapeKey?: () => void
 }
 
 function arraysEqual(a: string[], b: string[]): boolean {
@@ -86,7 +90,7 @@ function appendText(parent: Node, text: string): void {
 
 export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
   function KbChipInput(
-    { initialText = '', kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey },
+    { initialText = '', kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey, onEscapeKey },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -98,6 +102,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
     const onTextChangeRef = useRef(onTextChange)
     const onKbIdsChangeRef = useRef(onKbIdsChange)
     const onSubmitKeyRef = useRef(onSubmitKey)
+  const onEscapeRef = useRef(onEscapeKey)
 
     useEffect(() => {
       kbOptionsRef.current = kbOptions
@@ -111,6 +116,9 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
     useEffect(() => {
       onSubmitKeyRef.current = onSubmitKey
     }, [onSubmitKey])
+    useEffect(() => {
+      onEscapeRef.current = onEscapeKey
+    }, [onEscapeKey])
 
     const nameOf = useCallback((id: string) => {
       return kbOptionsRef.current.find((k) => k.id === id)?.name ?? id
@@ -299,6 +307,44 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
         setText,
         getText: () => readText(rootRef.current as HTMLElement),
         getKbIds: () => getDomIds(rootRef.current as HTMLElement),
+        getSegments: (): KBTextSegment[] => {
+          const root = rootRef.current
+          if (!root) return []
+          const out: KBTextSegment[] = []
+          let text = ''
+          const flush = () => {
+            if (text) {
+              out.push({ t: 'text', v: text })
+              text = ''
+            }
+          }
+          const children = Array.from(root.childNodes)
+          for (let i = 0; i < children.length; i++) {
+            const n = children[i]
+            if (n.nodeType === Node.TEXT_NODE) {
+              const v = n.textContent ?? ''
+              // Skip the single separator space right after a chip.
+              const prev = children[i - 1] as HTMLElement | undefined
+              if (v === ' ' && prev?.dataset?.kbId !== undefined) continue
+              text += v
+              continue
+            }
+            const el = n as HTMLElement
+            if (el.dataset.kbId !== undefined) {
+              flush()
+              out.push({ t: 'kb', id: el.dataset.kbId })
+              continue
+            }
+            if (el.tagName === 'BR') {
+              text += '\n'
+              continue
+            }
+            // Nested div/p from paste — treat inner text as plain text.
+            text += el.textContent ?? ''
+          }
+          flush()
+          return out
+        },
       }),
       [focusRoot, insertChip, removeChip, setText],
     )
@@ -315,6 +361,9 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
           onSubmitKeyRef.current?.()
+        }
+        if (e.key === 'Escape') {
+          onEscapeRef.current?.()
         }
       },
       [],

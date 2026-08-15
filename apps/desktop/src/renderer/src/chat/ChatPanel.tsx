@@ -35,7 +35,7 @@ interface ChatPanelProps {
   cancelQueuedMessage?: (id: string) => void
   askUserPrompt?: AskUserPrompt | null
   onAskUserAnswer?: (requestId: string, value: string | boolean | null) => void
-  onEditSave?: (sessionId: string, messageId: string, content: string) => void
+  onEditSave?: (sessionId: string, messageId: string, content: string, knowledgeBaseIds?: string[]) => void
 }
 
 export default function ChatPanel({

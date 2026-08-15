@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode } from '../types/session'
+import type { SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
@@ -789,6 +789,7 @@ export function useAgentBridge() {
     text: string,
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
+    kbSegments?: KBTextSegment[],
   ): boolean => {
     const q = queueRef.current.get(sid) ?? []
     if (q.length >= MAX_QUEUE) return false
@@ -798,6 +799,7 @@ export function useAgentBridge() {
       createdAt: Date.now(),
       ...(attachments?.length ? { attachments } : {}),
       ...(knowledgeBases?.length ? { knowledgeBases } : {}),
+      ...(kbSegments?.length ? { kbSegments } : {}),
     }
     queueRef.current.set(sid, [...q, entry])
     bumpQueue()
@@ -833,7 +835,7 @@ export function useAgentBridge() {
     queueRef.current.set(sid, shifted)
     bumpQueue()
     try {
-      await runOne(sid, next.text, undefined, next.attachments, next.knowledgeBases)
+      await runOne(sid, next.text, undefined, next.attachments, next.knowledgeBases, next.kbSegments)
     } finally {
       drainLockRef.current.delete(sid)
       // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
@@ -852,6 +854,7 @@ export function useAgentBridge() {
     opts?: { modelOverride?: import('../types/session').ModelOverride | null },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
+    kbSegments?: KBTextSegment[],
   ): Promise<void> => {
     dispatch({
       type: 'message/append',
@@ -863,6 +866,7 @@ export function useAgentBridge() {
         createdAt: Date.now(),
         ...(attachments?.length ? { attachments } : {}),
         ...(knowledgeBases?.length ? { knowledgeBases } : {}),
+        ...(kbSegments?.length ? { kbSegments } : {}),
       },
     })
 
@@ -1062,6 +1066,7 @@ export function useAgentBridge() {
     sessionId: string,
     messageId: string,
     newContent: string,
+    editKbIds?: string[],
   ): Promise<void> => {
     const trimmed = newContent.trim()
     if (!trimmed) return
@@ -1184,6 +1189,7 @@ export function useAgentBridge() {
       const mo = session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
       const knowledgeBaseIds: string[] =
+        editKbIds ??
         ((session as { knowledgeBaseIds?: string[] } | undefined)?.knowledgeBaseIds) ?? []
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
@@ -1289,6 +1295,7 @@ export function useAgentBridge() {
         attachments?: Attachment[]
         knowledgeBaseIds?: string[]
         knowledgeBases?: { id: string; name: string }[]
+        kbSegments?: KBTextSegment[]
       },
       attachments?: Attachment[],
     ): Promise<boolean> => {
@@ -1334,7 +1341,7 @@ export function useAgentBridge() {
 
       // New session → always runOne (no queue before session exists)
       if (justCreated) {
-        await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases)
+        await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
         return true
       }
 
@@ -1347,19 +1354,19 @@ export function useAgentBridge() {
         drainLockRef.current.has(sid)
 
       if (isBusy) {
-        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases)
+        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments)
       }
 
       // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
       const pending = queueRef.current.get(sid)
       if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases)
+        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments)
         if (ok) void tryDrainQueue(sid)
         return ok
       }
 
       // Idle → runOne directly
-      await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases)
+      await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
       return true
     },
     [dispatch],
