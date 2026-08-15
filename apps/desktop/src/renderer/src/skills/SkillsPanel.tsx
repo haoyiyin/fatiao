@@ -173,21 +173,15 @@ export default function SkillsPanel(): JSX.Element {
               <List.Item
                 actions={[
                   row.source === 'factory' ? (
-                    <Space key="toggle" size={6}>
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        {row.enabled
-                          ? t(locale, 'skills.enabled')
-                          : t(locale, 'skills.disabled')}
-                      </Text>
-                      <Switch
-                        size="small"
-                        checked={row.enabled}
-                        loading={toggling === row.skillId}
-                        aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
-                        title={t(locale, 'skills.toggle')}
-                        onChange={(on) => void handleToggle(row, on)}
-                      />
-                    </Space>
+                    <Switch
+                      key="toggle"
+                      size="small"
+                      checked={row.enabled}
+                      loading={toggling === row.skillId}
+                      aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
+                      title={t(locale, 'skills.toggle')}
+                      onChange={(on) => void handleToggle(row, on)}
+                    />
                   ) : (
                     <Button
                       key="uninstall"
@@ -210,9 +204,6 @@ export default function SkillsPanel(): JSX.Element {
                       </Text>
                       {row.source === 'factory' ? (
                         <Tag style={{ marginInlineEnd: 0 }}>{t(locale, 'skills.factory')}</Tag>
-                      ) : null}
-                      {!row.enabled ? (
-                        <Tag style={{ marginInlineEnd: 0 }}>{t(locale, 'skills.disabled')}</Tag>
                       ) : null}
                     </Space>
                   }
