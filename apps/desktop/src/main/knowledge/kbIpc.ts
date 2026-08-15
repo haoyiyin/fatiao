@@ -152,8 +152,11 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
       const file = kb.files.find((f) => f.id === fileId)
       if (!file) return failure('文件不存在', FatiaoErrorCode.KB_NOT_FOUND)
 
-      if (sidecar.getState() !== 'ready') {
-        return failure('知识库服务不可用', FatiaoErrorCode.KB_SIDECAR_UNREACHABLE)
+      // Pull the sidecar up on demand — a fresh/restarted app may have the
+      // service down while the KB itself is still usable for chat.
+      const ensure = await sidecar.ensureReady()
+      if (!ensure.ok) {
+        return failure(ensure.message || '知识库服务不可用', ensure.fatiaoCode ?? FatiaoErrorCode.KB_SIDECAR_UNREACHABLE)
       }
       const res = await sidecar.sidecarFetch('/delete_file', {
         method: 'POST',
