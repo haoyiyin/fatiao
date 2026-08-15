@@ -523,7 +523,7 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullShort': '完全',
   'chat.permissionFullConfirmTitle': '开启完全授权？',
   'chat.permissionFullConfirmDesc':
-    '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
+    '完全授权后，fatiao 运行脚本、鼠标/键盘、窗口操作、浏览器点击等敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
@@ -923,7 +923,7 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullShort': 'Full',
   'chat.permissionFullConfirmTitle': 'Enable full access?',
   'chat.permissionFullConfirmDesc':
-    'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
+    'With full access, fatiao will no longer ask before running scripts, mouse/keyboard, window actions, browser clicks, and other sensitive operations, and may read/write local files. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
