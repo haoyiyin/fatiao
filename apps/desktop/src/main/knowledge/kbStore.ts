@@ -131,7 +131,11 @@ export function removeFile(kbId: string, fileId: string): boolean {
 
 export function isIngested(kbId: string): boolean {
   const kb = load().kbs.find((k) => k.id === kbId)
-  return !!kb && kb.files.some((f) => f.status === 'done')
+  if (!kb || kb.files.length === 0) return false
+  // A KB is only callable once all its files are indexed: any pending upload
+  // (vector build in progress) temporarily gates the whole KB.
+  if (kb.files.some((f) => f.status === 'pending')) return false
+  return kb.files.some((f) => f.status === 'done')
 }
 
 export function addFile(

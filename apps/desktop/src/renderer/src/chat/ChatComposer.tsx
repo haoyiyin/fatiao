@@ -129,9 +129,14 @@ export default function ChatComposer({
     }
     const kbs = Array.isArray(res?.value) ? res.value : []
     const ingestedIds = new Set(
-      kbs.filter((kb) => kb.files?.some((f) => f.status === 'done')).map((kb) => kb.id),
+      kbs
+        .filter((kb) => {
+          const files = kb.files ?? []
+          return files.some((f) => f.status === 'done') && !files.some((f) => f.status === 'pending')
+        })
+        .map((kb) => kb.id),
     )
-    // Uploading KBs stay visible but disabled until at least one file is ingested.
+    // Uploading KBs stay visible but disabled until all their files are indexed.
     setKbOptions(
       kbs.map((kb) => ({
         id: kb.id,
