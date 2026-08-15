@@ -1,12 +1,11 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, Dropdown, Badge, App } from 'antd'
+import { Input, Button, Select, Dropdown, Tag, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
 import {
   SendOutlined,
   BorderOutlined,
   PaperClipOutlined,
   CloseOutlined,
-  AppstoreOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -122,7 +121,16 @@ export default function ChatComposer({
   }, [loadKbs])
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
-  const selectedCount = activeSession?.knowledgeBaseIds?.length ?? 0
+  const kbIds = activeSession?.knowledgeBaseIds ?? []
+  const selectedKbs = kbIds.map((id) => ({ id, name: kbOptions.find((k) => k.id === id)?.name ?? id }))
+  const removeKb = (id: string) => {
+    if (!store.activeSessionId) return
+    dispatch({
+      type: 'session/setKnowledgeBaseIds',
+      sessionId: store.activeSessionId,
+      knowledgeBaseIds: kbIds.filter((k) => k !== id),
+    })
+  }
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
@@ -393,16 +401,15 @@ export default function ChatComposer({
                   },
                 }}
               >
-                <Badge count={selectedCount} size="small">
-                  <Button
-                    type="text"
-                    className="ft-composer-send"
-                    icon={<AppstoreOutlined />}
-                    disabled={!store.activeSessionId}
-                    title={t(locale, 'composer.kbButton')}
-                    aria-label={t(locale, 'composer.kbButton')}
-                  />
-                </Badge>
+                <Button
+                  type="text"
+                  className="ft-composer-send"
+                  disabled={!store.activeSessionId}
+                  title={t(locale, 'composer.kbButton')}
+                  aria-label={t(locale, 'composer.kbButton')}
+                >
+                  <span className="ft-at-glyph">@</span>
+                </Button>
               </Dropdown>
             </div>
             <PermissionControls
@@ -419,6 +426,22 @@ export default function ChatComposer({
               }}
             />
           </div>
+          {selectedKbs.length > 0 && (
+            <div className="ft-composer-kb-chips">
+              {selectedKbs.map((kb) => (
+                <Tag
+                  key={kb.id}
+                  closable
+                  onClose={(e) => {
+                    e.preventDefault()
+                    removeKb(kb.id)
+                  }}
+                >
+                  {kb.name}
+                </Tag>
+              ))}
+            </div>
+          )}
           <TextArea
             ref={textAreaRef}
             className="ft-composer-input"

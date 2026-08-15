@@ -2664,3 +2664,16 @@ body,
   flex-wrap: wrap;
   gap: 6px;
 }
+
+.ft-at-glyph {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ft-composer-kb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 8px;
+}

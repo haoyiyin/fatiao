@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, Dropdown, Badge, App } from 'antd'
+import { Input, Button, Select, Dropdown, Tag, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
-import { SendOutlined, PaperClipOutlined, CloseOutlined, AppstoreOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
@@ -49,6 +49,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [kbIds, setKbIds] = useState<string[]>([])
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
+  const selectedKbs = kbIds.map((id) => ({ id, name: kbOptions.find((k) => k.id === id)?.name ?? id }))
 
   const loadKbs = useCallback(async () => {
     const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
@@ -193,6 +194,22 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         </div>
       </div>
       <div className="ft-composer">
+        {selectedKbs.length > 0 && (
+          <div className="ft-composer-kb-chips" style={{ marginBottom: 6 }}>
+            {selectedKbs.map((kb) => (
+              <Tag
+                key={kb.id}
+                closable
+                onClose={(e) => {
+                  e.preventDefault()
+                  setKbIds(kbIds.filter((k) => k !== kb.id))
+                }}
+              >
+                {kb.name}
+              </Tag>
+            ))}
+          </div>
+        )}
         {pendingAttachments.length > 0 && (
           <div
             className="ft-composer-attachments"
@@ -257,15 +274,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                     onDeselect: ({ selectedKeys }) => setKbIds(selectedKeys),
                   }}
                 >
-                  <Badge count={kbIds.length} size="small">
-                    <Button
-                      type="text"
-                      className="ft-composer-send"
-                      icon={<AppstoreOutlined />}
-                      title={t(locale, 'composer.kbButton')}
-                      aria-label={t(locale, 'composer.kbButton')}
-                    />
-                  </Badge>
+                  <Button
+                    type="text"
+                    className="ft-composer-send"
+                    title={t(locale, 'composer.kbButton')}
+                    aria-label={t(locale, 'composer.kbButton')}
+                  >
+                    <span className="ft-at-glyph">@</span>
+                  </Button>
                 </Dropdown>
               </div>
               <PermissionControls
