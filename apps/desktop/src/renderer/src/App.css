@@ -2671,9 +2671,30 @@ body,
   line-height: 1;
 }
 
-.ft-composer-kb-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 2px 8px;
+.ft-composer-chip-input {
+  min-height: 24px;
+  max-height: 150px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+  cursor: text;
+}
+
+.ft-composer-card .ft-composer-chip-input:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ft-text-muted);
+  pointer-events: none;
+}
+
+.ft-composer-kb-chip {
+  display: inline-block;
+  background: rgba(0, 0, 0, 0.06);
+  border-radius: 4px;
+  padding: 0 6px;
+  margin: 0 2px;
+  font-size: 12px;
+  line-height: 20px;
+  user-select: none;
+  cursor: default;
 }

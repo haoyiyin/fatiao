@@ -1,6 +1,5 @@
-import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, Dropdown, Tag, App } from 'antd'
-import type { TextAreaRef } from 'antd/es/input/TextArea'
+import { useState, useCallback, useEffect, useRef } from 'react'
+import { Button, Select, Dropdown, App } from 'antd'
 import {
   SendOutlined,
   BorderOutlined,
@@ -25,8 +24,7 @@ import {
 import { useConfirmFullPermission } from './permissionConfirm'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
-
-const { TextArea } = Input
+import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 
 const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
@@ -105,11 +103,19 @@ export default function ChatComposer({
   const { settings, setLastPermissionMode } = useSettings()
   const { locale, lastChatModel } = settings
   const { message: msg } = App.useApp()
-  const [text, setText] = useState('')
+  const textRef = useRef('')
+  const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
-  const textAreaRef = useRef<TextAreaRef>(null)
+  const chipInputRef = useRef<KbChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
+
+  const handleTextChange = useCallback((v: string) => {
+    textRef.current = v
+    setHasText(v.trim().length > 0)
+  }, [])
+
+  const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   const loadKbs = useCallback(async () => {
     const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
@@ -122,15 +128,36 @@ export default function ChatComposer({
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
   const kbIds = activeSession?.knowledgeBaseIds ?? []
-  const selectedKbs = kbIds.map((id) => ({ id, name: kbOptions.find((k) => k.id === id)?.name ?? id }))
-  const removeKb = (id: string) => {
-    if (!store.activeSessionId) return
-    dispatch({
-      type: 'session/setKnowledgeBaseIds',
-      sessionId: store.activeSessionId,
-      knowledgeBaseIds: kbIds.filter((k) => k !== id),
-    })
-  }
+
+  const handleKbIdsChange = useCallback(
+    (ids: string[]) => {
+      if (!store.activeSessionId) return
+      dispatch({
+        type: 'session/setKnowledgeBaseIds',
+        sessionId: store.activeSessionId,
+        knowledgeBaseIds: ids,
+      })
+    },
+    [store.activeSessionId, dispatch],
+  )
+
+  const applyKbKeys = useCallback(
+    (next: string[]) => {
+      const prev = new Set(kbIds)
+      const nextSet = new Set(next)
+      for (const id of next) {
+        if (!prev.has(id)) {
+          const kb = kbOptions.find((k) => k.id === id)
+          if (kb) chipInputRef.current?.insertChip(kb)
+        }
+      }
+      for (const id of kbIds) {
+        if (!nextSet.has(id)) chipInputRef.current?.removeChip(id)
+      }
+    },
+    [kbIds, kbOptions],
+  )
+
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
@@ -168,35 +195,35 @@ export default function ChatComposer({
 
   useEffect(() => {
     if (!store.activeSessionId) return
-    let stop = scheduleComposerFocus(textAreaRef)
+    let stop = scheduleComposerFocus(focusChipInput)
     const onReq = () => {
       stop()
-      stop = scheduleComposerFocus(textAreaRef)
+      stop = scheduleComposerFocus(focusChipInput)
     }
     window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
     return () => {
       stop()
       window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
     }
-  }, [store.activeSessionId])
+  }, [store.activeSessionId, focusChipInput])
 
   // Re-focus when run ends so caret returns after Stop/done.
   useEffect(() => {
-    if (!running) scheduleComposerFocus(textAreaRef, { attempts: 4, gapMs: 30 })
-  }, [running])
+    if (!running) scheduleComposerFocus(focusChipInput, { attempts: 4, gapMs: 30 })
+  }, [running, focusChipInput])
 
   // Static suggestion chip → fill input only (no auto-send).
   useEffect(() => {
     const onFill = (e: Event) => {
       const detail = (e as CustomEvent<{ text: string }>).detail
       if (detail?.text) {
-        setText(detail.text)
-        scheduleComposerFocus(textAreaRef)
+        chipInputRef.current?.setText(detail.text)
+        scheduleComposerFocus(focusChipInput)
       }
     }
     window.addEventListener(FILL_COMPOSER_EVENT, onFill)
     return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
-  }, [])
+  }, [focusChipInput])
 
   // Consume session-scoped draft attachments handed off from NewTaskPage.
   useEffect(() => {
@@ -215,7 +242,7 @@ export default function ChatComposer({
     overrideStillValid ||
     (!!displayModelValue && options.some((o) => o.value === displayModelValue)) ||
     options.length >= 1
-  const sendDisabled = (text.trim().length === 0 && pendingAttachments.length === 0) || !canResolveModel
+  const sendDisabled = (!hasText && pendingAttachments.length === 0) || !canResolveModel
 
   // Drop deleted/stale session model; fall back to last used or sole option.
   useEffect(() => {
@@ -263,7 +290,7 @@ export default function ChatComposer({
   }, [store.activeSessionId, locale, msg])
 
   const send = useCallback(() => {
-    const trimmed = text.trim()
+    const trimmed = textRef.current.trim()
     const atts = pendingAttachments
     if ((!trimmed && atts.length === 0) || !store.activeSessionId) return
     // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
@@ -291,27 +318,16 @@ export default function ChatComposer({
     if (!mo) return
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
     // Queue full returns false → restore draft + toast.
-    setText('')
+    chipInputRef.current?.setText('')
     void Promise.resolve(onSend(trimmed, { modelOverride: mo }, atts)).then((ok) => {
       if (ok === false) {
-        setText(trimmed)
+        chipInputRef.current?.setText(trimmed)
         msg.warning(t(locale, 'queue.full'))
       } else {
         setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
       }
     })
-  }, [text, store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments])
-
-  const onKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        send()
-      }
-    },
-    [send]
-  )
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments])
 
   return (
     <div className="ft-composer">
@@ -383,22 +399,8 @@ export default function ChatComposer({
                   selectable: true,
                   multiple: true,
                   selectedKeys: activeSession?.knowledgeBaseIds ?? [],
-                  onSelect: ({ selectedKeys }) => {
-                    if (!store.activeSessionId) return
-                    dispatch({
-                      type: 'session/setKnowledgeBaseIds',
-                      sessionId: store.activeSessionId,
-                      knowledgeBaseIds: selectedKeys,
-                    })
-                  },
-                  onDeselect: ({ selectedKeys }) => {
-                    if (!store.activeSessionId) return
-                    dispatch({
-                      type: 'session/setKnowledgeBaseIds',
-                      sessionId: store.activeSessionId,
-                      knowledgeBaseIds: selectedKeys,
-                    })
-                  },
+                  onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                  onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
                 }}
               >
                 <Button
@@ -426,31 +428,14 @@ export default function ChatComposer({
               }}
             />
           </div>
-          {selectedKbs.length > 0 && (
-            <div className="ft-composer-kb-chips">
-              {selectedKbs.map((kb) => (
-                <Tag
-                  key={kb.id}
-                  closable
-                  onClose={(e) => {
-                    e.preventDefault()
-                    removeKb(kb.id)
-                  }}
-                >
-                  {kb.name}
-                </Tag>
-              ))}
-            </div>
-          )}
-          <TextArea
-            ref={textAreaRef}
-            className="ft-composer-input"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={onKeyDown}
+          <KbChipInput
+            ref={chipInputRef}
+            kbIds={kbIds}
+            kbOptions={kbOptions}
             placeholder={t(locale, 'composer.placeholder')}
-            autoSize={{ minRows: 1, maxRows: 6 }}
-            variant="borderless"
+            onTextChange={handleTextChange}
+            onKbIdsChange={handleKbIdsChange}
+            onSubmitKey={send}
           />
         </div>
         <Select

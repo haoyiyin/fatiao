@@ -1,6 +1,3 @@
-import type { TextAreaRef } from 'antd/es/input/TextArea'
-import type { RefObject } from 'react'
-
 /** Fired when shell wants chat composer caret (new task / delete last / view hop). */
 export const FOCUS_COMPOSER_EVENT = 'fatiao:focus-composer'
 
@@ -20,39 +17,12 @@ export function requestComposerFill(text: string): void {
   requestComposerFocus()
 }
 
-function nativeEl(ref: RefObject<TextAreaRef | null>): HTMLTextAreaElement | null {
-  return ref.current?.resizableTextArea?.textArea ?? null
-}
-
-export function focusTextAreaRef(ref: RefObject<TextAreaRef | null>): boolean {
-  // Window still blurred after native dialog → focus() no-ops for caret.
-  if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
-
-  const r = ref.current
-  if (!r) return false
-  const el = nativeEl(ref)
-  if (!el) {
-    if (typeof r.focus === 'function') r.focus()
-    return false
-  }
-
-  try {
-    el.focus({ preventScroll: true })
-    // Force caret visible after Electron native dialog / button focus recovery.
-    const len = el.value.length
-    el.setSelectionRange(len, len)
-  } catch {
-    // ignore
-  }
-  return document.activeElement === el && (typeof document.hasFocus !== 'function' || document.hasFocus())
-}
-
 /**
- * Retry until native textarea owns a live caret.
- * Stops early only when focus really sticks (activeElement + window focused).
+ * Retry until the composer owns a live caret.
+ * `focus` returns true only when focus really sticks (activeElement + window focused).
  */
 export function scheduleComposerFocus(
-  ref: RefObject<TextAreaRef | null>,
+  focus: () => boolean,
   opts?: { attempts?: number; gapMs?: number },
 ): () => void {
   const max = opts?.attempts ?? 30
@@ -64,7 +34,7 @@ export function scheduleComposerFocus(
 
   const tick = () => {
     if (cancelled) return
-    if (focusTextAreaRef(ref)) return
+    if (focus()) return
     n += 1
     if (n >= max) return
     timers.push(window.setTimeout(tick, gap))

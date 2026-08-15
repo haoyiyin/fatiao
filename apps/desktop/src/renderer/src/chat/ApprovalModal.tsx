@@ -4,7 +4,6 @@ import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
 
 export type EscalationRequest = {
-  requestedMode: 'read-only' | 'workspace-write' | 'danger-full-access'
   justification: string
   argsHash: string
 }
@@ -35,17 +34,6 @@ type Props = {
   prompt: ApprovalPrompt | null
   locale: AppLocale
   onResolve: (opts: ApprovalResolveOpts) => void
-}
-
-function escalationModeKey(mode: EscalationRequest['requestedMode']): MessageKey {
-  switch (mode) {
-    case 'read-only':
-      return 'approval.modeReadOnly'
-    case 'workspace-write':
-      return 'approval.modeWorkspaceWrite'
-    case 'danger-full-access':
-      return 'approval.modeDangerFullAccess'
-  }
 }
 
 function riskColor(risk?: string): string | undefined {
@@ -179,12 +167,6 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
           <Typography.Text code>{prompt.toolName}</Typography.Text>
         </div>
         {isEscalation && prompt.escalation && (
-          <div>
-            <Typography.Text strong>{t(locale, 'approval.requestedMode')}:</Typography.Text>{' '}
-            <Tag color="orange">{t(locale, escalationModeKey(prompt.escalation.requestedMode))}</Tag>
-          </div>
-        )}
-        {isEscalation && prompt.escalation?.justification && (
           <div>
             <Typography.Text strong>{t(locale, 'approval.justification')}:</Typography.Text>
             <Typography.Paragraph

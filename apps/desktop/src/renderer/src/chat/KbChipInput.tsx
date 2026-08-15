@@ -1,0 +1,359 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from 'react'
+import type { ClipboardEvent, KeyboardEvent } from 'react'
+
+export interface KbChip {
+  id: string
+  name: string
+}
+
+export interface KbChipInputHandle {
+  focus: () => boolean
+  insertChip: (kb: KbChip) => void
+  removeChip: (id: string) => void
+  setText: (text: string) => void
+  getText: () => string
+  getKbIds: () => string[]
+}
+
+interface KbChipInputProps {
+  initialText?: string
+  kbIds: string[]
+  kbOptions: KbChip[]
+  placeholder?: string
+  onTextChange?: (text: string) => void
+  onKbIdsChange?: (ids: string[]) => void
+  onSubmitKey?: () => void
+}
+
+function arraysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function getDomIds(root: HTMLElement): string[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id]')).map(
+    (el) => el.dataset.kbId ?? '',
+  )
+}
+
+/** Read plain text, skipping KB chips and their single trailing separator space. */
+function readText(root: HTMLElement): string {
+  let out = ''
+  const walk = (node: Node): void => {
+    const children = node.childNodes
+    for (let i = 0; i < children.length; i++) {
+      const n = children[i]
+      if (n.nodeType === Node.TEXT_NODE) {
+        out += n.textContent ?? ''
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        const el = n as HTMLElement
+        if (el.dataset.kbId !== undefined) {
+          const next = children[i + 1]
+          if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
+            i++
+          }
+          continue
+        }
+        if (el.tagName === 'BR') {
+          out += '\n'
+          continue
+        }
+        if (el.tagName === 'DIV' || el.tagName === 'P') {
+          walk(el)
+          out += '\n'
+          continue
+        }
+        walk(el)
+      }
+    }
+  }
+  walk(root)
+  return out
+}
+
+function appendText(parent: Node, text: string): void {
+  const parts = text.split('\n')
+  parts.forEach((part, i) => {
+    if (i > 0) parent.appendChild(document.createElement('br'))
+    if (part) parent.appendChild(document.createTextNode(part))
+  })
+}
+
+export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
+  function KbChipInput(
+    { initialText = '', kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey },
+    ref,
+  ) {
+    const rootRef = useRef<HTMLDivElement>(null)
+    const kbOptionsRef = useRef(kbOptions)
+    const initialTextRef = useRef(initialText)
+    const savedRangeRef = useRef<Range | null>(null)
+    const knownIdsRef = useRef<string[]>(kbIds)
+    const composingRef = useRef(false)
+    const onTextChangeRef = useRef(onTextChange)
+    const onKbIdsChangeRef = useRef(onKbIdsChange)
+    const onSubmitKeyRef = useRef(onSubmitKey)
+
+    useEffect(() => {
+      kbOptionsRef.current = kbOptions
+    }, [kbOptions])
+    useEffect(() => {
+      onTextChangeRef.current = onTextChange
+    }, [onTextChange])
+    useEffect(() => {
+      onKbIdsChangeRef.current = onKbIdsChange
+    }, [onKbIdsChange])
+    useEffect(() => {
+      onSubmitKeyRef.current = onSubmitKey
+    }, [onSubmitKey])
+
+    const nameOf = useCallback((id: string) => {
+      return kbOptionsRef.current.find((k) => k.id === id)?.name ?? id
+    }, [])
+
+    const placeCaretEnd = useCallback((root: HTMLElement) => {
+      const range = document.createRange()
+      range.selectNodeContents(root)
+      range.collapse(false)
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      savedRangeRef.current = range
+    }, [])
+
+    const rebuildDom = useCallback(
+      (root: HTMLElement, ids: string[], text: string) => {
+        root.textContent = ''
+        for (const id of ids) {
+          const span = document.createElement('span')
+          span.className = 'ft-composer-kb-chip'
+          span.setAttribute('contenteditable', 'false')
+          span.dataset.kbId = id
+          span.textContent = nameOf(id)
+          root.appendChild(span)
+          root.appendChild(document.createTextNode(' '))
+        }
+        appendText(root, text)
+        placeCaretEnd(root)
+      },
+      [nameOf, placeCaretEnd],
+    )
+
+    // Build once on mount, then reconcile when parent pushes a different kbIds set
+    // (session restore / session switch). User chip edits go through the DOM only.
+    useEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      const domIds = getDomIds(root)
+      if (root.childNodes.length > 0 && arraysEqual(domIds, kbIds)) {
+        knownIdsRef.current = kbIds
+        return
+      }
+      const text = root.childNodes.length > 0 ? readText(root) : initialTextRef.current
+      rebuildDom(root, kbIds, text)
+      knownIdsRef.current = kbIds
+      onTextChangeRef.current?.(text)
+    }, [kbIds, rebuildDom])
+
+    // Sync chip labels once kbOptions finish loading.
+    useEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id]'))) {
+        const id = el.dataset.kbId ?? ''
+        const name = kbOptions.find((k) => k.id === id)?.name ?? id
+        if (el.textContent !== name) el.textContent = name
+      }
+    }, [kbOptions])
+
+    // Chip deleted via Backspace/Delete → reflect the removal back to the parent.
+    useEffect(() => {
+      const root = rootRef.current
+      if (!root) return
+      const observer = new MutationObserver(() => {
+        const domIds = getDomIds(root)
+        if (arraysEqual(domIds, knownIdsRef.current)) return
+        knownIdsRef.current = domIds
+        onKbIdsChangeRef.current?.(domIds)
+      })
+      observer.observe(root, { childList: true, subtree: true, characterData: true })
+      return () => observer.disconnect()
+    }, [])
+
+    const focusRoot = useCallback((): boolean => {
+      const root = rootRef.current
+      if (!root) return false
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
+      root.focus({ preventScroll: true })
+      placeCaretEnd(root)
+      return document.activeElement === root
+    }, [placeCaretEnd])
+
+    const saveSelection = useCallback(() => {
+      const sel = window.getSelection()
+      if (!sel || sel.rangeCount === 0) return
+      const range = sel.getRangeAt(0)
+      if (rootRef.current?.contains(range.commonAncestorContainer)) {
+        savedRangeRef.current = range.cloneRange()
+      }
+    }, [])
+
+    const insertChip = useCallback((kb: KbChip) => {
+      const root = rootRef.current
+      if (!root) return
+      if (getDomIds(root).includes(kb.id)) return
+
+      const span = document.createElement('span')
+      span.className = 'ft-composer-kb-chip'
+      span.setAttribute('contenteditable', 'false')
+      span.dataset.kbId = kb.id
+      span.textContent = kb.name
+      const space = document.createTextNode(' ')
+
+      const sel = window.getSelection()
+      let range = savedRangeRef.current
+      if (!range || !root.contains(range.commonAncestorContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(root)
+        range.collapse(false)
+      }
+      range.deleteContents()
+      const frag = document.createDocumentFragment()
+      frag.appendChild(span)
+      frag.appendChild(space)
+      range.insertNode(frag)
+
+      const after = document.createRange()
+      after.setStartAfter(space)
+      after.collapse(true)
+      sel?.removeAllRanges()
+      sel?.addRange(after)
+      savedRangeRef.current = after
+
+      const domIds = getDomIds(root)
+      knownIdsRef.current = domIds
+      onKbIdsChangeRef.current?.(domIds)
+    }, [])
+
+    const removeChip = useCallback((id: string) => {
+      const root = rootRef.current
+      if (!root) return
+      const el = root.querySelector<HTMLElement>(`[data-kb-id="${CSS.escape(id)}"]`)
+      if (!el) return
+      const next = el.nextSibling
+      el.remove()
+      if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
+        next.remove()
+      }
+      const domIds = getDomIds(root)
+      knownIdsRef.current = domIds
+      onKbIdsChangeRef.current?.(domIds)
+    }, [])
+
+    const setText = useCallback(
+      (text: string) => {
+        const root = rootRef.current
+        if (!root) return
+        rebuildDom(root, getDomIds(root), text)
+        knownIdsRef.current = getDomIds(root)
+        onTextChangeRef.current?.(text)
+      },
+      [rebuildDom],
+    )
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: focusRoot,
+        insertChip,
+        removeChip,
+        setText,
+        getText: () => readText(rootRef.current as HTMLElement),
+        getKbIds: () => getDomIds(rootRef.current as HTMLElement),
+      }),
+      [focusRoot, insertChip, removeChip, setText],
+    )
+
+    const handleInput = useCallback(() => {
+      const root = rootRef.current
+      if (!root) return
+      onTextChangeRef.current?.(readText(root))
+    }, [])
+
+    const handleKeyDown = useCallback(
+      (e: KeyboardEvent<HTMLDivElement>) => {
+        if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault()
+          onSubmitKeyRef.current?.()
+        }
+      },
+      [],
+    )
+
+    const handlePaste = useCallback((e: ClipboardEvent<HTMLDivElement>) => {
+      e.preventDefault()
+      const text = e.clipboardData.getData('text/plain')
+      if (!text) return
+      const root = rootRef.current
+      if (!root) return
+
+      const sel = window.getSelection()
+      let range = savedRangeRef.current
+      if (!range || !root.contains(range.commonAncestorContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(root)
+        range.collapse(false)
+      }
+      range.deleteContents()
+      const frag = document.createDocumentFragment()
+      appendText(frag, text)
+      const last = frag.lastChild
+      range.insertNode(frag)
+
+      const after = document.createRange()
+      if (last) {
+        after.setStartAfter(last)
+        after.collapse(true)
+      } else {
+        after.selectNodeContents(root)
+        after.collapse(false)
+      }
+      sel?.removeAllRanges()
+      sel?.addRange(after)
+      savedRangeRef.current = after
+      onTextChangeRef.current?.(readText(root))
+    }, [])
+
+    return (
+      <div
+        ref={rootRef}
+        className="ft-composer-input ft-composer-chip-input"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline="true"
+        data-placeholder={placeholder}
+        onInput={handleInput}
+        onKeyDown={handleKeyDown}
+        onKeyUp={saveSelection}
+        onMouseUp={saveSelection}
+        onBlur={saveSelection}
+        onPaste={handlePaste}
+        onCompositionStart={() => {
+          composingRef.current = true
+        }}
+        onCompositionEnd={() => {
+          composingRef.current = false
+        }}
+      />
+    )
+  },
+)
+
+export default KbChipInput

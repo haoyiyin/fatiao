@@ -1,6 +1,5 @@
-import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, Dropdown, Tag, App } from 'antd'
-import type { TextAreaRef } from 'antd/es/input/TextArea'
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { Button, Select, Dropdown, App } from 'antd'
 import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -15,8 +14,7 @@ import {
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
-
-const { TextArea } = Input
+import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 
 interface NewTaskPageProps {
   onSubmit: (
@@ -33,7 +31,8 @@ interface NewTaskPageProps {
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
   const { settings, setLastPermissionMode } = useSettings()
   const { locale, lastChatModel, lastPermissionMode } = settings
-  const [text, setText] = useState('')
+  const textRef = useRef('')
+  const [hasText, setHasText] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
     lastPermissionMode ?? { approval: 'ask' },
@@ -42,14 +41,39 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     modelValueFromOverride(lastChatModel ?? null),
   )
   const submittingRef = useRef(false)
-  const textAreaRef = useRef<TextAreaRef>(null)
+  const chipInputRef = useRef<KbChipInputHandle>(null)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [kbIds, setKbIds] = useState<string[]>([])
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
-  const selectedKbs = kbIds.map((id) => ({ id, name: kbOptions.find((k) => k.id === id)?.name ?? id }))
+
+  const handleTextChange = useCallback((v: string) => {
+    textRef.current = v
+    setHasText(v.trim().length > 0)
+  }, [])
+
+  const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
+
+  const handleKbIdsChange = useCallback((ids: string[]) => setKbIds(ids), [])
+
+  const applyKbKeys = useCallback(
+    (next: string[]) => {
+      const prev = new Set(kbIds)
+      const nextSet = new Set(next)
+      for (const id of next) {
+        if (!prev.has(id)) {
+          const kb = kbOptions.find((k) => k.id === id)
+          if (kb) chipInputRef.current?.insertChip(kb)
+        }
+      }
+      for (const id of kbIds) {
+        if (!nextSet.has(id)) chipInputRef.current?.removeChip(id)
+      }
+    },
+    [kbIds, kbOptions],
+  )
 
   const loadKbs = useCallback(async () => {
     const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
@@ -62,17 +86,17 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
-    let stop = scheduleComposerFocus(textAreaRef)
+    let stop = scheduleComposerFocus(focusChipInput)
     const onReq = () => {
       stop()
-      stop = scheduleComposerFocus(textAreaRef)
+      stop = scheduleComposerFocus(focusChipInput)
     }
     window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
     return () => {
       stop()
       window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
     }
-  }, [])
+  }, [focusChipInput])
 
   // After options load: prefer lastChatModel, else auto-select single option.
   useEffect(() => {
@@ -87,7 +111,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
   }, [options, lastChatModel, modelVal])
 
-  const trimmed = text.trim()
   const resolved =
     modelVal && options.some((o) => o.value === modelVal)
       ? modelVal
@@ -125,15 +148,15 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       // session created fresh above → hand off to ChatComposer
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files })
       dispatch({ type: 'session/setKnowledgeBaseIds', sessionId: sid, knowledgeBaseIds: kbIds })
-      requestComposerFill(text)
+      requestComposerFill(textRef.current)
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
     }
-  }, [store.activeSessionId, dispatch, permissionMode, kbIds, text, locale, msg])
+  }, [store.activeSessionId, dispatch, permissionMode, kbIds, locale, msg])
 
   const send = useCallback(() => {
     if (submittingRef.current) return
-    const currentTrimmed = text.trim()
+    const currentTrimmed = textRef.current.trim()
     if (!currentTrimmed && pendingAttachments.length === 0) return
     submittingRef.current = true
     setSubmitting(true)
@@ -151,28 +174,17 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         attachments: pendingAttachments,
         knowledgeBaseIds: kbIds,
       })
-      setText('')
+      chipInputRef.current?.setText('')
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
         setSubmitting(false)
       })
     }
-  }, [text, modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds])
-
-  const onKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.nativeEvent.isComposing || e.keyCode === 229) return
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault()
-        send()
-      }
-    },
-    [send]
-  )
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
-  const sendDisabled = (!trimmed && pendingAttachments.length === 0) || submitting || options.length === 0
+  const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
 
   // open-webui: shuffle suggestion order each mount
   const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
@@ -186,7 +198,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           {chipKeys.map((key) => {
             const label = t(locale, key as MessageKey)
             return (
-              <button key={key} type="button" className="ft-chip" onClick={() => setText(label)}>
+              <button
+                key={key}
+                type="button"
+                className="ft-chip"
+                onClick={() => chipInputRef.current?.setText(label)}
+              >
                 {label}
               </button>
             )
@@ -194,22 +211,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         </div>
       </div>
       <div className="ft-composer">
-        {selectedKbs.length > 0 && (
-          <div className="ft-composer-kb-chips" style={{ marginBottom: 6 }}>
-            {selectedKbs.map((kb) => (
-              <Tag
-                key={kb.id}
-                closable
-                onClose={(e) => {
-                  e.preventDefault()
-                  setKbIds(kbIds.filter((k) => k !== kb.id))
-                }}
-              >
-                {kb.name}
-              </Tag>
-            ))}
-          </div>
-        )}
         {pendingAttachments.length > 0 && (
           <div
             className="ft-composer-attachments"
@@ -270,8 +271,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                     selectable: true,
                     multiple: true,
                     selectedKeys: kbIds,
-                    onSelect: ({ selectedKeys }) => setKbIds(selectedKeys),
-                    onDeselect: ({ selectedKeys }) => setKbIds(selectedKeys),
+                    onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                    onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
                   }}
                 >
                   <Button
@@ -293,15 +294,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                 }}
               />
             </div>
-            <TextArea
-              ref={textAreaRef}
-              className="ft-composer-input"
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKeyDown}
+            <KbChipInput
+              ref={chipInputRef}
+              kbIds={kbIds}
+              kbOptions={kbOptions}
               placeholder={t(locale, 'composer.placeholder')}
-              autoSize={{ minRows: 1, maxRows: 6 }}
-              variant="borderless"
+              onTextChange={handleTextChange}
+              onKbIdsChange={handleKbIdsChange}
+              onSubmitKey={send}
             />
           </div>
           <Select
