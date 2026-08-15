@@ -2718,3 +2718,10 @@ body,
   background: rgba(0, 0, 0, 0.12);
   color: #000;
 }
+
+.ft-bubble-kb-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}

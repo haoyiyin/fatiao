@@ -498,6 +498,15 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
         ) : (
           <>
             {bodyBlock}
+            {message.knowledgeBases?.length ? (
+              <div className="ft-bubble-kb-chips" aria-label={t(locale, 'composer.kbLabel')}>
+                {message.knowledgeBases.map((kb) => (
+                  <span key={kb.id} className="ft-composer-kb-chip">
+                    {kb.name}
+                  </span>
+                ))}
+              </div>
+            ) : null}
             {message.attachments?.length ? (
               <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
                 {message.attachments.map((a) => (

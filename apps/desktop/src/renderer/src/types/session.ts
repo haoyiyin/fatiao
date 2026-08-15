@@ -14,6 +14,7 @@ export type QueuedMessage = {
   text: string
   createdAt: number
   attachments?: Attachment[]
+  knowledgeBases?: { id: string; name: string }[]
 }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
@@ -41,6 +42,7 @@ export interface Message {
   artifactIds?: string[]
   followUps?: string[]
   attachments?: Attachment[]
+  knowledgeBases?: { id: string; name: string }[]
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'

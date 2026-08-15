@@ -24,8 +24,9 @@ interface NewTaskPageProps {
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
       knowledgeBaseIds?: string[]
+      knowledgeBases?: { id: string; name: string }[]
     },
-  ) => void
+  ) => void | boolean | Promise<void | boolean>
 }
 
 export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element {
@@ -165,7 +166,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
   }, [store.activeSessionId, dispatch, permissionMode, kbIds, locale, msg])
 
-  const send = useCallback(() => {
+  const send = useCallback(async () => {
     if (submittingRef.current) return
     const currentTrimmed = textRef.current.trim()
     if (!currentTrimmed && pendingAttachments.length === 0) return
@@ -179,20 +180,22 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
-      onSubmit(currentTrimmed, {
+      const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
         permissionMode,
         attachments: pendingAttachments,
         knowledgeBaseIds: kbIds,
+        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id)),
       })
       chipInputRef.current?.setText('')
+      if (ok) setKbIds([])
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds])
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0

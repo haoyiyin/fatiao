@@ -784,7 +784,12 @@ export function useAgentBridge() {
   // ---- Queue helpers ----
   const MAX_QUEUE = 8
 
-  const enqueueFollowUp = (sid: string, text: string, attachments?: Attachment[]): boolean => {
+  const enqueueFollowUp = (
+    sid: string,
+    text: string,
+    attachments?: Attachment[],
+    knowledgeBases?: { id: string; name: string }[],
+  ): boolean => {
     const q = queueRef.current.get(sid) ?? []
     if (q.length >= MAX_QUEUE) return false
     const entry: QueuedMessage = {
@@ -792,6 +797,7 @@ export function useAgentBridge() {
       text,
       createdAt: Date.now(),
       ...(attachments?.length ? { attachments } : {}),
+      ...(knowledgeBases?.length ? { knowledgeBases } : {}),
     }
     queueRef.current.set(sid, [...q, entry])
     bumpQueue()
@@ -827,7 +833,7 @@ export function useAgentBridge() {
     queueRef.current.set(sid, shifted)
     bumpQueue()
     try {
-      await runOne(sid, next.text, undefined, next.attachments)
+      await runOne(sid, next.text, undefined, next.attachments, next.knowledgeBases)
     } finally {
       drainLockRef.current.delete(sid)
       // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
@@ -845,6 +851,7 @@ export function useAgentBridge() {
     text: string,
     opts?: { modelOverride?: import('../types/session').ModelOverride | null },
     attachments?: Attachment[],
+    knowledgeBases?: { id: string; name: string }[],
   ): Promise<void> => {
     dispatch({
       type: 'message/append',
@@ -855,6 +862,7 @@ export function useAgentBridge() {
         content: text,
         createdAt: Date.now(),
         ...(attachments?.length ? { attachments } : {}),
+        ...(knowledgeBases?.length ? { knowledgeBases } : {}),
       },
     })
 
@@ -1280,6 +1288,7 @@ export function useAgentBridge() {
         permissionMode?: SessionPermissionMode
         attachments?: Attachment[]
         knowledgeBaseIds?: string[]
+        knowledgeBases?: { id: string; name: string }[]
       },
       attachments?: Attachment[],
     ): Promise<boolean> => {
@@ -1325,7 +1334,7 @@ export function useAgentBridge() {
 
       // New session → always runOne (no queue before session exists)
       if (justCreated) {
-        await runOne(sid, trimmed, opts, atts)
+        await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases)
         return true
       }
 
@@ -1338,19 +1347,19 @@ export function useAgentBridge() {
         drainLockRef.current.has(sid)
 
       if (isBusy) {
-        return enqueueFollowUp(sid, trimmed, atts)
+        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases)
       }
 
       // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
       const pending = queueRef.current.get(sid)
       if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed, atts)
+        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases)
         if (ok) void tryDrainQueue(sid)
         return ok
       }
 
       // Idle → runOne directly
-      await runOne(sid, trimmed, opts, atts)
+      await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases)
       return true
     },
     [dispatch],

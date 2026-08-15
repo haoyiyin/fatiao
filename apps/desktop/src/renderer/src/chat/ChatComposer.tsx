@@ -80,7 +80,11 @@ interface ChatComposerProps {
   /** Returns false when queue full — composer keeps text. */
   onSend: (
     text: string,
-    opts?: { modelOverride?: ModelOverride | null },
+    opts?: {
+      modelOverride?: ModelOverride | null
+      knowledgeBaseIds?: string[]
+      knowledgeBases?: { id: string; name: string }[]
+    },
     attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
   onStop?: () => void
@@ -330,15 +334,25 @@ export default function ChatComposer({
     // Clear immediately — onSend may await full agentRun; don't leave draft until done.
     // Queue full returns false → restore draft + toast.
     chipInputRef.current?.setText('')
-    void Promise.resolve(onSend(trimmed, { modelOverride: mo }, atts)).then((ok) => {
+    const sentKbs = kbOptions.filter((k) => kbIds.includes(k.id))
+    void Promise.resolve(
+      onSend(trimmed, { modelOverride: mo, knowledgeBaseIds: kbIds, knowledgeBases: sentKbs }, atts),
+    ).then((ok) => {
       if (ok === false) {
         chipInputRef.current?.setText(trimmed)
         msg.warning(t(locale, 'queue.full'))
       } else {
+        if (kbIds.length > 0) {
+          dispatch({
+            type: 'session/setKnowledgeBaseIds',
+            sessionId: store.activeSessionId!,
+            knowledgeBaseIds: [],
+          })
+        }
         setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
       }
     })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions])
 
   return (
     <div className="ft-composer">
