@@ -2,8 +2,9 @@ import { ipcMain, dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import { basename, extname } from 'path'
+import { createReadStream } from 'fs'
 import { stat } from 'fs/promises'
-import { execFile } from 'child_process'
+import { request as httpRequest } from 'http'
 import { FatiaoErrorCode } from '@fatiao/shared'
 
 type KBStore = typeof import('./kbStore')
@@ -29,49 +30,81 @@ function errCode(err: unknown): string | undefined {
 }
 
 /**
- * POST a file to the sidecar via Windows' built-in curl.exe.
+ * Stream a file to the sidecar as multipart/form-data via Node's http module.
  *
- * Electron's main-process fetch (undici) drops large FormData/Blob bodies with
- * ECONNRESET even though the sidecar is healthy, so file uploads go through
- * curl. No artificial timeout: a 5MB text upload can legitimately take ~8min
- * of CPU embedding (GGUF on consumer CPUs); curl has --max-time 0 = unlimited.
+ * Do NOT use Electron's global fetch (undici) — large FormData/Blob bodies
+ * get ECONNRESET. Do NOT use curl.exe either: user-machine HTTP(S)_PROXY
+ * and MSYS curl on PATH both produce curl 56 "Connection was reset" against
+ * 127.0.0.1. Node http.request never consults those proxies.
+ *
+ * timeout = 0: a 5MB text upload can take ~15min of CPU embedding.
  */
-async function sidecarUploadFile(
+function sidecarUploadFile(
   port: number,
   token: string,
   filePath: string,
   fileName: string,
   mime: string,
   kbId: string,
-): Promise<{ status?: number; data?: unknown }> {
-  const url = `http://127.0.0.1:${port}/ingest`
-  const curlArgs = [
-    '-sS',
-    '--max-time', '0',
-    '-H', `X-Fatiao-Token: ${token}`,
-    '-F', `kb_id=${kbId}`,
-    '-F', `file=@${filePath};filename=${fileName};type=${mime}`,
-    url,
-  ]
-  const body = await new Promise<string>((resolve, reject) => {
-    execFile('curl.exe', curlArgs, { encoding: 'utf-8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        // curl exits non-zero on connection failure; surface as an ingest error
-        // so the caller can mark the file 'error' (never leave it stuck pending).
-        resolve(JSON.stringify({ ok: false, code: 'E_KB_SIDECAR_UNREACHABLE', error: stderr?.trim() || err.message || 'curl upload failed' }))
-        return
-      }
-      resolve(stdout)
+): Promise<{ data?: unknown }> {
+  return new Promise((resolve) => {
+    const fail = (error: string, code = 'E_KB_SIDECAR_UNREACHABLE') => {
+      resolve({ data: { ok: false, code, error } })
+    }
+    const boundary = `----FatiaoKb${randomUUID().replace(/-/g, '')}`
+    const safeName = fileName.replace(/["\r\n]/g, '_')
+    const preamble = Buffer.from(
+      `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="kb_id"\r\n\r\n` +
+        `${kbId}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+        `Content-Type: ${mime}\r\n\r\n`,
+      'utf8',
+    )
+    const closing = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+    const fileStream = createReadStream(filePath)
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/ingest',
+        method: 'POST',
+        headers: {
+          'X-Fatiao-Token': token,
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+          Connection: 'close',
+        },
+        timeout: 0,
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (c) => chunks.push(c as Buffer))
+        res.on('end', () => {
+          const raw = Buffer.concat(chunks).toString('utf8')
+          try {
+            resolve({ data: JSON.parse(raw) })
+          } catch {
+            resolve({ data: raw })
+          }
+        })
+      },
+    )
+    req.on('error', (err) => fail(err.message || 'upload failed'))
+    req.on('timeout', () => {
+      req.destroy()
+      fail('知识库服务响应超时', 'E_KB_TIMEOUT')
     })
+    req.write(preamble)
+    fileStream.on('error', (err) => {
+      req.destroy()
+      fail(err.message || '无法读取文件', FatiaoErrorCode.KB_PARSE_FAILED)
+    })
+    fileStream.on('end', () => {
+      req.end(closing)
+    })
+    fileStream.pipe(req, { end: false })
   })
-  let data: unknown
-  try {
-    data = JSON.parse(body)
-  } catch {
-    // keep raw text for diagnostics
-    data = body
-  }
-  return { data }
 }
 
 const ALLOW_EXT = [

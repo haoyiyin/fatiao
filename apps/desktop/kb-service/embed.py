@@ -8,6 +8,7 @@ row (cosine vs chroma's hnsw:space=cosine, which expects normalized vectors).
 import argparse
 import os
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,9 @@ class EmbeddingModel:
         self.model_dir = Path(model_dir) if model_dir else default_model_dir()
         self._llm = None
         self._dim = None
+        # llama.cpp Llama is not thread-safe; concurrent create_embedding
+        # segfaults (NULL pointer / GGML_ASSERT). Serialize every call.
+        self._lock = threading.Lock()
 
     def _find_gguf(self):
         if not self.model_dir.is_dir():
@@ -105,18 +109,23 @@ class EmbeddingModel:
         else:  # search_document (default)
             texts = [f"title: none | text: {t}" for t in texts]
 
+        # One text per create_embedding call. Batching N texts in one call
+        # can trip llama.cpp encoder asserts (n_ubatch / n_tokens) and abort
+        # the whole sidecar — curl then reports "Recv failure: Connection was reset".
         out = []
-        for i in range(0, len(texts), 32):
-            batch = texts[i : i + 32]
-            res = self._llm.create_embedding(batch)
-            emb = np.asarray([d["embedding"] for d in res["data"]], dtype=np.float32)
-            if self._dim is None:
-                self._dim = int(emb.shape[1])
-            norms = np.linalg.norm(emb, axis=1, keepdims=True)
-            norms[norms == 0.0] = 1.0
-            out.append(emb / norms)
+        with self._lock:
+            for t in texts:
+                res = self._llm.create_embedding(t)
+                vec = res["data"][0]["embedding"]
+                emb = np.asarray(vec, dtype=np.float32)
+                if self._dim is None:
+                    self._dim = int(emb.shape[0])
+                n = float(np.linalg.norm(emb))
+                if n == 0.0:
+                    n = 1.0
+                out.append(emb / n)
 
-        return np.concatenate(out, axis=0)
+        return np.stack(out, axis=0)
 
 
 def _cos(a, b):
