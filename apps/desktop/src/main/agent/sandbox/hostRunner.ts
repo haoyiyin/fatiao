@@ -1,6 +1,7 @@
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, statSync, readdirSync } from 'fs'
+import { execFile } from 'child_process'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
@@ -78,6 +79,39 @@ function toPermissionConfig(
     return input === 'full' ? { approval: 'never' } : { approval: 'ask' }
   }
   return input ?? { approval: 'ask' }
+}
+
+// The worker token is low integrity. Drop each workspace dir's mandatory
+// integrity label to Low from the unrestricted main token BEFORE spawning —
+// the label, not an Everyone ACE, enables inside-workspace writes. agentDir
+// gets the same treatment so ModelRuntime's auth store can create lock files
+// next to auth.json/models.json (low-IL token otherwise gets EPERM).
+// ponytail: upgrade path = dedicated workspace capability SID (deepseek-style)
+// if a path needs more than the low label; Everyone ACE deliberately dropped.
+function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      execFile('icacls', [dir, '/setintegritylevel', 'L'], { windowsHide: true }, (err) => {
+        if (err) {
+          appendDiag(dr, {
+            phase: 'sandbox.lowIl',
+            ok: false,
+            path: dir,
+            message: err.message,
+          })
+        }
+        resolve()
+      })
+    } catch (err) {
+      appendDiag(dr, {
+        phase: 'sandbox.lowIl',
+        ok: false,
+        path: dir,
+        message: err instanceof Error ? err.message : String(err),
+      })
+      resolve()
+    }
+  })
 }
 
 // Private per-run tmp: mkdtemp gives an unpredictable suffix (no pre-created
@@ -202,10 +236,32 @@ export async function runPiGoalSandboxed(
   }
 
   // ── Spawn sandboxed worker ─────────────────────────────────────────────
-  // Token is constant full-access (Step 2): Administrators deny-only only, no
-  // low-IL label. Private per-run tmp is created lazily in the ready handler
-  // via ensurePrivateTmp (lstat+realpath validated).
+  // The worker token is low integrity. Drop each workspace dir's mandatory
+  // integrity label to Low before spawning so the worker can write inside
+  // pi-sessions/session cwd and read auth.json (lock files) without an
+  // Everyone ACE. Labeling is diag-only: a failure does not abort the run
+  // (the fail-closed guard is the token layer) — the worker reports its own
+  // write error if a dir was not labeled.
   let privateTmp: string | undefined
+  if (process.platform === 'win32') {
+    const sessionCwd = resolveSessionCwd(sessionId, dr)
+    const piSessionDir = resolvePiSessionDir(sessionCwd)
+    mkdirSync(piSessionDir, { recursive: true })
+    try {
+      privateTmp = ensurePrivateTmp()
+    } catch (err) {
+      appendDiag(dr, {
+        phase: 'sandbox.privateTmp',
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      })
+    }
+    const labelDirs = [join(dr, 'agent'), sessionCwd, piSessionDir]
+    if (privateTmp) labelDirs.push(privateTmp)
+    for (const dir of labelDirs) {
+      await applyLowIntegrityLabel(dr, dir)
+    }
+  }
 
   const spawned = spawnSandboxedWorker({
     workerPath,

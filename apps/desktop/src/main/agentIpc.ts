@@ -2,7 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
+import { FatiaoErrorCode, PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
@@ -111,11 +111,11 @@ export function normalizePermissionConfig(
   return { approval: 'ask' }
 }
 
-export type ResolvedRunPath = 'worker' | 'in-process' | 'refuse'
+export type ResolvedRunPath = 'worker' | 'in-process'
 
 /**
  * Run-path policy. Pure + exported for the plain-node selfcheck.
- * - an elevated main refuses the run (prevents a privileged worker escape).
+ * - an elevated main is forced into the sandboxed worker (never in-process).
  * - otherwise the sandboxed worker runs when the sandbox is enabled
  *   (the caller gates agentSandbox by win32); else in-process.
  */
@@ -123,8 +123,7 @@ export function resolveRunPath(
   agentSandbox: boolean,
   elevated: boolean | null,
 ): ResolvedRunPath {
-  if (elevated === true) return 'refuse'
-  return agentSandbox ? 'worker' : 'in-process'
+  return agentSandbox || elevated === true ? 'worker' : 'in-process'
 }
 
 /**
@@ -329,14 +328,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             elevated = queryProcessElevation()
           }
           const runPath = resolveRunPath(agentSandbox, elevated)
-          if (runPath === 'refuse') {
-            runRegistry.finishRun(sessionId, 'error', handle.runId)
-            return {
-              ok: false,
-              message: FatiaoErrorMessageZh.E_ESCALATION_REJECTED,
-              fatiaoCode: FatiaoErrorCode.ESCALATION_REJECTED,
-            }
-          }
           if (runPath === 'worker') {
             const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
             const result = await runPiGoalSandboxed(goalStr, {

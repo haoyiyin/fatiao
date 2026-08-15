@@ -5,9 +5,10 @@
  *
  * Exercises the REAL pure token-hardening mismatch logic (verifyTokenHardening
  * via its injectable `read` seam) and the REAL run-path policy (resolveRunPath)
- * under Node typeless ESM. The token is constant full-access, so
- * verifyTokenHardening only checks logon+Everyone presence and Administrators
- * deny-only (no integrity-level check). winToken.ts imports `koffi` (native
+ * under Node typeless ESM. The token must be low integrity and Administrators
+ * deny-only, so verifyTokenHardening checks logon+Everyone presence, a low
+ * TokenIntegrityLevel SID, and Administrators deny-only. winToken.ts imports
+ * `koffi` (native
  * module) at the top for the platform-gated call path — the load hook stubs it,
  * matching winToken.flags.selfcheck.mjs. agentIpc.ts is imported for
  * resolveRunPath and needs the same electron + subagentStore stubs.
@@ -69,6 +70,7 @@ registerHooks({
 
 const {
   verifyTokenHardening,
+  LOW_INTEGRITY_SID,
   EVERYONE_SID,
   ADMINISTRATORS_SID,
   SE_GROUP_USE_FOR_DENY_ONLY,
@@ -116,22 +118,36 @@ check(
   'admin present (enabled) detected',
 )
 
-// ── token self-test: hardened token passes (constant full-access; no IL check) ──
+// ── token self-test: hardened token passes (low IL + Admins deny-only) ──
 const hardened = verifyTokenHardening({
   userSid: 'S-1-5-21-user',
+  integritySid: LOW_INTEGRITY_SID,
   groups: [logon, everyone, adminsDenyOnly],
 })
 check(hardened.ok && hardened.mismatches.length === 0, 'hardened token passes')
 
+// ── token self-test: non-low integrity level detected ──
+const wrongIntegrity = verifyTokenHardening({
+  userSid: 'S-1-5-21-user',
+  integritySid: 'S-1-16-12288', // High integrity
+  groups: [logon, everyone, adminsDenyOnly],
+})
+check(
+  !wrongIntegrity.ok &&
+    wrongIntegrity.mismatches.includes('integrity level not low (got S-1-16-12288)'),
+  'non-low integrity level detected',
+)
+
 // ── token self-test: Admins absent is fine (deny-only enforced only when present) ──
 const noAdmin = verifyTokenHardening({
   userSid: 'S-1-5-21-user',
+  integritySid: LOW_INTEGRITY_SID,
   groups: [logon, everyone],
 })
 check(noAdmin.ok, 'full-access token without Admins group passes')
 
 // ── run-path policy ──────────────────────────────────────────────────────
-check(resolveRunPath(false, true) === 'refuse', 'elevated → refuse')
+check(resolveRunPath(false, true) === 'worker', 'elevated → worker')
 check(resolveRunPath(true, false) === 'worker', 'sandbox enabled → worker')
 check(resolveRunPath(false, false) === 'in-process', 'sandbox disabled → in-process')
 check(resolveRunPath(true, null) === 'worker', 'elevated unknown + sandbox → worker')

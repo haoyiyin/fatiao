@@ -46,8 +46,11 @@ const TOKEN_USER = 1
 const TOKEN_GROUPS = 2
 const TOKEN_DEFAULT_DACL = 6
 const TOKEN_ELEVATION = 20
+const TOKEN_INTEGRITY_LEVEL = 25
 // SID_AND_ATTRIBUTES.Attributes flag marking the logon session SID.
 const SE_GROUP_LOGON_ID = 0xC0000000
+// Mandatory-integrity label (TOKEN_MANDATORY_LABEL.Label.Attributes).
+const SE_GROUP_INTEGRITY = 0x20
 // TOKEN_GROUPS layout (x64): GroupCount @0, Groups[] @8, 16-byte stride.
 const TOKEN_GROUPS_OFFSET = 8
 
@@ -86,6 +89,9 @@ export const EVERYONE_SID = 'S-1-1-0'
 
 /** Well-known Administrators SID (S-1-5-32-544) — deny-only in the restricted token. */
 export const ADMINISTRATORS_SID = 'S-1-5-32-544'
+
+/** Low integrity level SID (S-1-16-4096). */
+export const LOW_INTEGRITY_SID = 'S-1-16-4096'
 
 /** SID_AND_ATTRIBUTES.Attributes: only used for access-denied checks. */
 export const SE_GROUP_USE_FOR_DENY_ONLY = 0x10
@@ -718,6 +724,22 @@ function copySidBytes(sidPtr: number): Buffer | null {
   }
 }
 
+/** Low integrity level via SetTokenInformation(TokenIntegrityLevel). */
+function setLowIntegrity(api: Win32Api, hToken: number): boolean {
+  const sidOut: Record<string, unknown> = {}
+  if (api.ConvertStringSidToSidW(LOW_INTEGRITY_SID, sidOut) === 0) return false
+  const sidPtr = sidOut.value as number
+  if (sidPtr === 0) return false
+
+  // TOKEN_MANDATORY_LABEL = SID_AND_ATTRIBUTES (Sid + Attributes).
+  const label = Buffer.alloc(SID_AND_ATTRIBUTES_SIZE)
+  label.writeBigUInt64LE(BigInt(sidPtr), 0)
+  label.writeUInt32LE(SE_GROUP_INTEGRITY, 8)
+  const ok = api.SetTokenInformation(hToken, TOKEN_INTEGRITY_LEVEL, label, label.length)
+  api.LocalFree(sidPtr)
+  return ok !== 0
+}
+
 /** Best-effort default DACL: one ACCESS_ALLOWED_ACE granting GENERIC_ALL to the first non-deny-only restricting SID. */
 function setDefaultDacl(api: Win32Api, hToken: number, restrictSidPtr: number): boolean {
   const sidBytes = copySidBytes(restrictSidPtr)
@@ -735,8 +757,9 @@ function setDefaultDacl(api: Win32Api, hToken: number, restrictSidPtr: number): 
   return ok !== 0
 }
 
-/** Hardening status exposed for the self-test (best-effort; never throws). */
+/** Hardening status exposed for the self-test. */
 export interface TokenHardeningStatus {
+  lowIntegrity: boolean
   defaultDacl: boolean
 }
 
@@ -744,8 +767,16 @@ function applyTokenHardening(
   api: Win32Api,
   hToken: number,
   restrictSidPtr: number,
+  opts?: { skipLowIl?: boolean },
 ): TokenHardeningStatus {
-  const status: TokenHardeningStatus = { defaultDacl: false }
+  const status: TokenHardeningStatus = { lowIntegrity: false, defaultDacl: false }
+  if (!opts?.skipLowIl) {
+    try {
+      status.lowIntegrity = setLowIntegrity(api, hToken)
+    } catch {
+      /* best-effort */
+    }
+  }
   try {
     status.defaultDacl = setDefaultDacl(api, hToken, restrictSidPtr)
   } catch {
@@ -786,6 +817,8 @@ export function queryProcessElevation(): boolean | null {
 export interface TokenHardeningRead {
   /** TokenUser (TOKEN_USER) SID string, or null if unreadable. */
   userSid: string | null
+  /** TokenIntegrityLevel (TOKEN_INTEGRITY_LEVEL) SID string, or null if unreadable. */
+  integritySid: string | null
   /** TokenGroups (TOKEN_GROUPS) entries (SID + SID_AND_ATTRIBUTES.Attributes). */
   groups: Array<{ sid: string; attributes: number }>
 }
@@ -793,13 +826,17 @@ export interface TokenHardeningRead {
 /**
  * Pure mismatch detection over an already-read token. Exported for the
  * plain-node selfcheck; the koffi read path is covered by the typecheck.
- * The token is constant full-access, so the fail-closed assertion is that
- * Administrators stays deny-only (never enabled).
+ * The token must be low integrity (S-1-16-4096) and Administrators must stay
+ * deny-only (never enabled).
  */
 export function evaluateTokenHardening(
   read: TokenHardeningRead,
 ): { ok: boolean; mismatches: string[] } {
   const mismatches: string[] = []
+
+  if (read.integritySid !== LOW_INTEGRITY_SID) {
+    mismatches.push(`integrity level not low (got ${read.integritySid ?? 'unreadable'})`)
+  }
 
   const logonPresent = read.groups.some(
     (g) => ((g.attributes & SE_GROUP_LOGON_ID) >>> 0) === (SE_GROUP_LOGON_ID >>> 0),
@@ -841,7 +878,7 @@ function readSidStringAt(api: Win32Api, sidPtr: number): string | null {
 
 /** Read the current process token's user / groups for the self-test. */
 function readTokenHardening(api: Win32Api): TokenHardeningRead {
-  const read: TokenHardeningRead = { userSid: null, groups: [] }
+  const read: TokenHardeningRead = { userSid: null, integritySid: null, groups: [] }
   const hProc = api.GetCurrentProcess()
   const tokenOut: Record<string, unknown> = {}
   if (api.OpenProcessToken(hProc, TOKEN_QUERY, tokenOut) === 0) return read
@@ -849,6 +886,9 @@ function readTokenHardening(api: Win32Api): TokenHardeningRead {
 
   const userBuf = readTokenInfo(api, hToken, TOKEN_USER)
   if (userBuf) read.userSid = readSidStringAt(api, Number(userBuf.readBigUInt64LE(0)))
+
+  const ilBuf = readTokenInfo(api, hToken, TOKEN_INTEGRITY_LEVEL)
+  if (ilBuf) read.integritySid = readSidStringAt(api, Number(ilBuf.readBigUInt64LE(0)))
 
   const groupsBuf = readTokenInfo(api, hToken, TOKEN_GROUPS)
   if (groupsBuf) {
@@ -885,7 +925,7 @@ export function verifyTokenHardening(
  * Spawn electron-as-node agentWorker under a restricted access token.
  *
  * Token creation: OpenProcessToken → CreateRestrictedToken(flags, restricting SIDs).
- * Then best-effort hardening: default DACL.
+ * Then hardening: low integrity level (fail-closed) + default DACL (best-effort).
  *
  * Spawn: CreateProcessAsUserW with anonymous pipes for stdio.
  * Parent pipe ends → Node streams via PeekNamedPipe/ReadFile/WriteFile (not CRT fd).
@@ -1004,11 +1044,22 @@ export function spawnRestrictedWorker(opts: {
   }
   const hRestricted = restrictedOut.value as number
 
-  // ── 2b. Hardening (best-effort; SID pointers must stay valid for the DACL copy) ──
-  const tokenHardening = applyTokenHardening(api, hRestricted, restrictSidPtr)
+  // ── 2b. Hardening: low-IL fail-closed, DACL best-effort ──
+  // FATIAO_TOKEN_NO_LOWIL=1 skips the low-IL call (debug escape hatch); when
+  // skipped the fail-closed check below does not apply.
+  const skipLowIl = process.env.FATIAO_TOKEN_NO_LOWIL === '1'
+  const tokenHardening = applyTokenHardening(api, hRestricted, restrictSidPtr, { skipLowIl })
   freeRestrictSids?.()
   freeDisableSids?.()
   api.CloseHandle(hToken)
+
+  if (!tokenHardening.lowIntegrity && !skipLowIl) {
+    api.CloseHandle(hRestricted)
+    return {
+      ok: false,
+      message: 'spawnRestrictedWorker: SetTokenInformation(TokenIntegrityLevel) failed',
+    }
+  }
 
   // ── 3. Create anonymous pipes for stdio ────────────────────────────────
   const sa: Record<string, unknown> = {

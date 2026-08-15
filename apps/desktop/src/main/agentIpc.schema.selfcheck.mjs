@@ -106,8 +106,8 @@ async function run_() {
     'RunSchema default is ask',
   )
 
-  // ── resolveRunPath: elevated refuse / sandbox worker / in-process ──
-  check(resolveRunPath(false, true) === 'refuse', 'elevated → refuse')
+  // ── resolveRunPath: elevated → worker / sandbox worker / in-process ──
+  check(resolveRunPath(false, true) === 'worker', 'elevated → worker')
   check(resolveRunPath(true, false) === 'worker', 'sandbox enabled → worker')
   check(resolveRunPath(false, false) === 'in-process', 'sandbox disabled → in-process')
   check(resolveRunPath(true, null) === 'worker', 'elevated unknown + sandbox → worker')
