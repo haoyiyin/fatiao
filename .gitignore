@@ -42,6 +42,7 @@ apps/desktop/resources/officecli/
 apps/desktop/dist-electron/
 apps/desktop/dist/
 apps/desktop/kb-models-bundle/
+apps/desktop/kb-runtime/
 out/
 dist/
 pnpm-lock.yaml

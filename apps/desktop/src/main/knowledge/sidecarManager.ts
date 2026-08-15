@@ -73,6 +73,25 @@ function bundledModelDir(): string | null {
   return existsSync(dir) ? dir : null
 }
 
+function bundledRuntimePython(): string | null {
+  // Installer-bundled portable Python (extraResources → resources/kb-runtime/python).
+  // When present, packaged builds run the sidecar fully offline (no system
+  // Python discovery, no first-use pip install).
+  if (!app.isPackaged) return null
+  const exe = join(process.resourcesPath, 'kb-runtime', 'python', 'python.exe')
+  return existsSync(exe) ? exe : null
+}
+
+function venvPythonPath(): string {
+  return join(dataRoot, 'knowledge', 'runtime', 'venv', 'Scripts', 'python.exe')
+}
+
+function resolveKbPython(): string {
+  // Packaged + bundled runtime wins; otherwise the per-user venv built by
+  // ensureVenv() (which may itself fall back to a system Python).
+  return bundledRuntimePython() ?? venvPythonPath()
+}
+
 function runFile(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(cmd, args, { windowsHide: true }, (err, stdout, stderr) => {
@@ -129,8 +148,11 @@ async function discoverPython(): Promise<Python | null> {
 }
 
 async function ensureVenv(): Promise<EnsureReadyResult> {
+  // Packaged + bundled runtime: no venv, no pip, fully offline.
+  if (bundledRuntimePython()) return { ok: true }
+
   const venvDir = join(dataRoot, 'knowledge', 'runtime', 'venv')
-  const venvPython = join(venvDir, 'Scripts', 'python.exe')
+  const venvPython = venvPythonPath()
   if (existsSync(venvPython)) return { ok: true }
 
   const py = await discoverPython()
@@ -213,7 +235,7 @@ function onceExit(child: ChildProcess): Promise<number | null> {
 
 async function start(): Promise<EnsureReadyResult> {
   modelsReady = false
-  const venvPython = join(dataRoot, 'knowledge', 'runtime', 'venv', 'Scripts', 'python.exe')
+  const venvPython = resolveKbPython()
   const timeoutMs = hasBeenReady ? 10_000 : 120_000
   const backoff = [2000, 4000, 8000]
 
