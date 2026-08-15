@@ -19,6 +19,8 @@ export interface KbChipInputHandle {
   insertChip: (kb: KbChip) => void
   removeChip: (id: string) => void
   setText: (text: string) => void
+  /** Wipe chips + text. Prefer this after send — setText keeps chips. */
+  clear: () => void
   getText: () => string
   getKbIds: () => string[]
   getSegments: () => KBTextSegment[]
@@ -321,6 +323,15 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       [rebuildDom],
     )
 
+    const clear = useCallback(() => {
+      const root = rootRef.current
+      if (!root) return
+      rebuildDom(root, [], '')
+      knownIdsRef.current = []
+      onTextChangeRef.current?.('')
+      onKbIdsChangeRef.current?.([])
+    }, [rebuildDom])
+
     useImperativeHandle(
       ref,
       () => ({
@@ -328,6 +339,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
         insertChip,
         removeChip,
         setText,
+        clear,
         getText: () => readText(rootRef.current as HTMLElement),
         getKbIds: () => getDomIds(rootRef.current as HTMLElement),
         getSegments: (): KBTextSegment[] => {
@@ -369,7 +381,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
           return out
         },
       }),
-      [focusRoot, insertChip, removeChip, setText],
+      [focusRoot, insertChip, removeChip, setText, clear],
     )
 
     const handleInput = useCallback(() => {

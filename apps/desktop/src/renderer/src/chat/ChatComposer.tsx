@@ -358,12 +358,12 @@ export default function ChatComposer({
       }
     }
     if (!mo) return
-    // Clear immediately — onSend may await full agentRun; don't leave draft until done.
-    // Queue full returns false → restore draft + toast.
-    chipInputRef.current?.setText('')
+    // Snapshot chips/segments BEFORE clear — setText('') used to keep chips
+    // and getSegments() after that lost the typed text (only chips remained).
     const sentKbs = kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
     const sentIds = kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
     const segs = chipInputRef.current?.getSegments()
+    chipInputRef.current?.clear()
     void Promise.resolve(
       onSend(
         trimmed,
@@ -373,6 +373,7 @@ export default function ChatComposer({
     ).then((ok) => {
       if (ok === false) {
         chipInputRef.current?.setText(trimmed)
+        for (const kb of sentKbs) chipInputRef.current?.insertChip(kb)
         msg.warning(t(locale, 'queue.full'))
       } else {
         if (kbIds.length > 0) {

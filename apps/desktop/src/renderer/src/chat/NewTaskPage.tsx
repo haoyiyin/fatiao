@@ -207,7 +207,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested),
         kbSegments: chipInputRef.current?.getSegments(),
       })
-      chipInputRef.current?.setText('')
+      chipInputRef.current?.clear()
       if (ok) setKbIds([])
     } finally {
       queueMicrotask(() => {
