@@ -530,7 +530,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
         ) : (
           <>
             {bodyBlock}
-            {message.knowledgeBases?.length ? (
+            {!kbSegments?.length && message.knowledgeBases?.length ? (
               <div className="ft-bubble-kb-chips" aria-label={t(locale, 'composer.kbLabel')}>
                 {message.knowledgeBases.map((kb) => (
                   <span key={kb.id} className="ft-composer-kb-chip">
