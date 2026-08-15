@@ -23,6 +23,7 @@ import {
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
+import { useConfirmFullPermission } from './permissionConfirm'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
 
@@ -48,8 +49,14 @@ export function PermissionControls({
   onChange: (cfg: PermissionConfig) => void
 }): JSX.Element {
   const cfg = toPermissionConfig(value)
+  const confirmFull = useConfirmFullPermission()
 
   const handleApproval = (approval: PermissionConfig['approval']) => {
+    if (approval === 'never' && cfg.approval !== 'never') {
+      // 完全授权 = 大锤：先风险确认弹窗，取消则保持原档。
+      confirmFull(locale, () => onChange({ ...cfg, approval }))
+      return
+    }
     onChange({ ...cfg, approval })
   }
 
