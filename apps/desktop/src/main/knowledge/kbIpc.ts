@@ -2,7 +2,8 @@ import { ipcMain, dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import { basename, extname } from 'path'
-import { readFile, stat } from 'fs/promises'
+import { stat } from 'fs/promises'
+import { execFile } from 'child_process'
 import { FatiaoErrorCode } from '@fatiao/shared'
 
 type KBStore = typeof import('./kbStore')
@@ -25,6 +26,52 @@ function formatZodError(err: z.ZodError): string {
 
 function errCode(err: unknown): string | undefined {
   return (err as { fatiaoCode?: string } | null)?.fatiaoCode
+}
+
+/**
+ * POST a file to the sidecar via Windows' built-in curl.exe.
+ *
+ * Electron's main-process fetch (undici) drops large FormData/Blob bodies with
+ * ECONNRESET even though the sidecar is healthy, so file uploads go through
+ * curl. No artificial timeout: a 5MB text upload can legitimately take ~8min
+ * of CPU embedding (GGUF on consumer CPUs); curl has --max-time 0 = unlimited.
+ */
+async function sidecarUploadFile(
+  port: number,
+  token: string,
+  filePath: string,
+  fileName: string,
+  mime: string,
+  kbId: string,
+): Promise<{ status?: number; data?: unknown }> {
+  const url = `http://127.0.0.1:${port}/ingest`
+  const curlArgs = [
+    '-sS',
+    '--max-time', '0',
+    '-H', `X-Fatiao-Token: ${token}`,
+    '-F', `kb_id=${kbId}`,
+    '-F', `file=@${filePath};filename=${fileName};type=${mime}`,
+    url,
+  ]
+  const body = await new Promise<string>((resolve, reject) => {
+    execFile('curl.exe', curlArgs, { encoding: 'utf-8', windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        // curl exits non-zero on connection failure; surface as an ingest error
+        // so the caller can mark the file 'error' (never leave it stuck pending).
+        resolve(JSON.stringify({ ok: false, code: 'E_KB_SIDECAR_UNREACHABLE', error: stderr?.trim() || err.message || 'curl upload failed' }))
+        return
+      }
+      resolve(stdout)
+    })
+  })
+  let data: unknown
+  try {
+    data = JSON.parse(body)
+  } catch {
+    // keep raw text for diagnostics
+    data = body
+  }
+  return { data }
 }
 
 const ALLOW_EXT = [
@@ -234,17 +281,17 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           continue
         }
 
-        const buffer = await readFile(path)
-        const form = new FormData()
-        form.append('kb_id', kbId)
-        form.append('file', new Blob([buffer], { type: mimeFor(ext) }), name)
-        const res = await sidecar.sidecarFetch(
-          '/ingest',
-          { method: 'POST', body: form },
-          { timeoutMs: 600_000 }
+        // Upload via curl.exe (undici fetch drops large multipart bodies).
+        const upload = await sidecarUploadFile(
+          sidecar.getPort(),
+          sidecar.getToken(),
+          path,
+          name,
+          mimeFor(ext),
+          kbId,
         )
-        const body = (res.data ?? {}) as { ok?: boolean; chunks?: number; error?: string; code?: string }
-        if (res.ok && body.ok !== false) {
+        const body = (upload.data ?? {}) as { ok?: boolean; chunks?: number; error?: string; code?: string }
+        if (body.ok === true) {
           kbStore.updateFile(kbId, fileId, {
             status: 'done',
             chunks: body.chunks,
@@ -252,11 +299,11 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           })
           push({ kbId, fileId, name, phase: 'done', chunks: body.chunks })
         } else {
-          const error = body.error ?? body.code ?? res.message ?? '解析失败'
+          const error = body.error ?? body.code ?? '解析失败'
           errors++
           if (!firstError) firstError = error
           kbStore.updateFile(kbId, fileId, { status: 'error', error })
-          push({ kbId, fileId, name, phase: 'error', error, code: body.code ?? res.fatiaoCode })
+          push({ kbId, fileId, name, phase: 'error', error, code: body.code })
         }
       }
       if (attempted > 0 && errors === attempted) {

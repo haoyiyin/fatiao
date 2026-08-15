@@ -59,6 +59,14 @@ export function getModelsReady(): boolean {
   return modelsReady
 }
 
+export function getPort(): number {
+  return currentPort
+}
+
+export function getToken(): string {
+  return currentToken
+}
+
 function kbServiceDir(): string {
   // electron-vite dev layout: appPath = apps/desktop, kb-service sits next to it.
   return app.isPackaged

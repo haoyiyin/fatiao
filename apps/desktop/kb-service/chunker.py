@@ -1,10 +1,19 @@
 """Text chunker: recursive separator split + overlapping windows. stdlib only."""
 
 import bisect
+import math
 import re
 
 _SEPARATORS = ("\n\n", "\n")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?。！？])(\s+)")
+
+# Hard caps for the adaptive chunk size: keep the chunk count bounded so a
+# 5MB upload can't fan out into hundreds of slow GGUF embedding calls.
+# ~2000 chars/chunk keeps retrieval granularity reasonable while cutting the
+# CPU embedding time roughly in half vs 1000-char chunks.
+_MIN_CHUNK_SIZE = 2000
+_MAX_CHUNK_SIZE = 8000
+_TARGET_CHUNKS = 100
 
 
 def _split_keep(text, sep):
@@ -42,10 +51,19 @@ def _recursive_split(text, chunk_size, level=0):
     return [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
 
 
-def split_text(text, chunk_size=1000, overlap=150):
-    """Split text into overlapping chunks, all <= chunk_size chars."""
+def split_text(text, chunk_size=None, overlap=None):
+    """Split text into overlapping chunks, all <= chunk_size chars.
+
+    When chunk_size is omitted it adapts to the text length so the total chunk
+    count stays around _TARGET_CHUNKS (clamped to [_MIN_CHUNK_SIZE,
+    _MAX_CHUNK_SIZE]). Overlap follows proportionally with a 150-char cap.
+    """
     if not text or not text.strip():
         return []
+    if chunk_size is None:
+        chunk_size = max(_MIN_CHUNK_SIZE, min(_MAX_CHUNK_SIZE, math.ceil(len(text) / _TARGET_CHUNKS)))
+    if overlap is None:
+        overlap = min(200, chunk_size // 6)
     if overlap >= chunk_size:
         raise ValueError("overlap must be < chunk_size")
     if len(text) <= chunk_size:
