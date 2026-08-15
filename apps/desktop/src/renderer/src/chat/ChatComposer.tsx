@@ -118,8 +118,15 @@ export default function ChatComposer({
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   const loadKbs = useCallback(async () => {
-    const res = (await window.api.kbList()) as { ok?: boolean; value?: { id: string; name: string }[] }
-    setKbOptions(Array.isArray(res?.value) ? res.value : [])
+    const res = (await window.api.kbList()) as {
+      ok?: boolean
+      value?: { id: string; name: string; files?: { status?: string }[] }[]
+    }
+    const kbs = Array.isArray(res?.value) ? res.value : []
+    // Only KBs with at least one fully ingested file are callable.
+    setKbOptions(
+      kbs.filter((kb) => kb.files?.some((f) => f.status === 'done')).map((kb) => ({ id: kb.id, name: kb.name })),
+    )
   }, [])
 
   useEffect(() => {
