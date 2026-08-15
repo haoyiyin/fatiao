@@ -108,7 +108,7 @@ export default function ChatComposer({
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const chipInputRef = useRef<KbChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
-  const [kbOptions, setKbOptions] = useState<{ id: string; name: string }[]>([])
+  const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
@@ -123,9 +123,13 @@ export default function ChatComposer({
       value?: { id: string; name: string; files?: { status?: string }[] }[]
     }
     const kbs = Array.isArray(res?.value) ? res.value : []
-    // Only KBs with at least one fully ingested file are callable.
+    // Uploading KBs stay visible but disabled until at least one file is ingested.
     setKbOptions(
-      kbs.filter((kb) => kb.files?.some((f) => f.status === 'done')).map((kb) => ({ id: kb.id, name: kb.name })),
+      kbs.map((kb) => ({
+        id: kb.id,
+        name: kb.name,
+        ingested: kb.files?.some((f) => f.status === 'done') ?? false,
+      })),
     )
   }, [])
 
@@ -402,7 +406,7 @@ export default function ChatComposer({
                   if (open) void loadKbs()
                 }}
                 menu={{
-                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name })),
+                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
                   selectable: true,
                   multiple: true,
                   selectedKeys: activeSession?.knowledgeBaseIds ?? [],
