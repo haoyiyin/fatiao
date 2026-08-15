@@ -15,6 +15,8 @@ export interface KBFile {
   error?: string
   chunks?: number
   ingestedAt?: string
+  /** ISO timestamp set when the file enters 'pending'. Used to heal stale uploads. */
+  pendingAt?: string
 }
 
 export interface KB {
@@ -87,8 +89,24 @@ export function init(dataRootPath: string): void {
   load()
 }
 
+const STALE_PENDING_MS = 30 * 60 * 1000
+
 export function list(): KB[] {
-  return load().kbs
+  const idx = load()
+  const now = Date.now()
+  let dirty = false
+  for (const kb of idx.kbs) {
+    for (const f of kb.files) {
+      if (f.status !== 'pending' || !f.pendingAt) continue
+      const t = Date.parse(f.pendingAt)
+      if (!Number.isFinite(t) || now - t < STALE_PENDING_MS) continue
+      f.status = 'error'
+      f.error = f.error || '上传超时'
+      dirty = true
+    }
+  }
+  if (dirty) save(idx)
+  return idx.kbs
 }
 
 export function create(name: string): KB {
@@ -145,7 +163,7 @@ export function addFile(
   const idx = load()
   const kb = idx.kbs.find((k) => k.id === kbId)
   if (!kb) return null
-  const file: KBFile = { status: 'pending', ...meta }
+  const file: KBFile = { status: 'pending', pendingAt: new Date().toISOString(), ...meta }
   kb.files.push(file)
   save(idx)
   return file

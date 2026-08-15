@@ -120,6 +120,10 @@ export default function KnowledgePanel(): JSX.Element {
       }
     } catch {
       msg.error(t(locale, 'kb.uploadFailed'))
+    } finally {
+      // Progress events may have been missed if the dialog was cancelled or
+      // the last push raced the IPC return; always resync after the call.
+      await refresh()
     }
   }
 

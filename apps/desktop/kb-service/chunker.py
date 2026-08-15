@@ -89,7 +89,10 @@ def split_text(text, chunk_size=None, overlap=None):
             i = bisect.bisect_right(boundaries, target_end) - 1
             if i >= 0:
                 b = boundaries[i]
-                if b > start and (b - start) > overlap:
+                # Snap only if the resulting chunk is usefully large.
+                # (b - start) > overlap alone lets hard-wrap leftovers become
+                # ~400-char crumbs (8000, 8000, 400, ...) and explode chunk count.
+                if b > start and (b - start) >= max(overlap + 1, chunk_size // 2):
                     end = b
         chunks.append(text[start:end])
         if end >= n:

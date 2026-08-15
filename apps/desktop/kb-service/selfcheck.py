@@ -69,11 +69,20 @@ def main():
     def check_short():
         assert split_text("hello world") == ["hello world"]
 
+    def check_hardwrap_no_crumbs():
+        # No separators: hard-wrap must not emit tiny leftover crumbs.
+        text = "字" * 50_000
+        chunks = split_text(text, 2000, 200)
+        crumbs = [len(c) for c in chunks[:-1] if len(c) < 1000]
+        assert not crumbs, f"tiny leftover chunks: {crumbs}"
+        assert len(chunks) < 40, f"too many chunks for 50k chars: {len(chunks)}"
+
     run("chunks <= chunk_size", check_chunk_size)
     run("consecutive chunks overlap", check_overlap)
     run("de-overlapped concat equals original", check_concat)
     run("empty -> []", check_empty)
     run("short -> single chunk", check_short)
+    run("hard-wrap has no tiny crumbs", check_hardwrap_no_crumbs)
 
     if args.parsers:
         _run_parser_checks(run)
