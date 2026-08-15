@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import { randomUUID } from 'crypto'
-import { createWriteStream, existsSync, mkdirSync } from 'fs'
+import { closeSync, existsSync, mkdirSync, openSync } from 'fs'
 import { createServer } from 'net'
 import { join } from 'path'
 
@@ -144,16 +144,16 @@ async function ensureVenv(): Promise<EnsureReadyResult> {
 
   const logDir = join(dataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
-  const logStream = createWriteStream(join(logDir, 'kb-pip.log'), { flags: 'a' })
+  const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
   const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt')], {
-    stdio: ['ignore', logStream, logStream],
+    stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true
   })
   const pipCode = await new Promise<number>((resolve) => {
     pip.once('exit', (c) => resolve(c ?? 0))
     pip.once('error', () => resolve(1))
   })
-  logStream.end()
+  closeSync(pipLogFd)
   if (pipCode !== 0) {
     state = 'failed'
     lastMessage = '安装知识库依赖失败'
@@ -218,7 +218,7 @@ async function start(): Promise<EnsureReadyResult> {
 
     const logDir = join(dataRoot, 'logs')
     mkdirSync(logDir, { recursive: true })
-    const logStream = createWriteStream(join(logDir, 'kb-sidecar.log'), { flags: 'a' })
+    const sidecarLogFd = openSync(join(logDir, 'kb-sidecar.log'), 'a')
 
     const child = spawn(
       venvPython,
@@ -231,12 +231,12 @@ async function start(): Promise<EnsureReadyResult> {
           FATIAO_KB_TOKEN: token,
           FATIAO_KB_PORT: String(port)
         },
-        stdio: ['ignore', logStream, logStream],
+        stdio: ['ignore', sidecarLogFd, sidecarLogFd],
         windowsHide: true
       }
     )
     currentChild = child
-    child.once('exit', () => logStream.end())
+    child.once('exit', () => closeSync(sidecarLogFd))
 
     const exited = onceExit(child)
     const errored = new Promise<null>((resolve) => child.once('error', () => resolve(null)))
