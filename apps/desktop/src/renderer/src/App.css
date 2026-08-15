@@ -2737,3 +2737,18 @@ body,
   padding: 6px 8px;
   margin-bottom: 8px;
 }
+
+.ft-bubble-action {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px;
+  font-size: 13px;
+  color: var(--ft-text-muted, #888);
+  display: inline-flex;
+  align-items: center;
+}
+
+.ft-bubble-action:hover {
+  color: var(--ft-text-title, #000);
+}
