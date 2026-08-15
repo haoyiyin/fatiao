@@ -33,7 +33,7 @@ const {
 const {
   beginApprovalRunContext,
   endApprovalRunContext,
-  getRunSandboxMode,
+  getRunApproval,
 } = await import('./approvalQueue.ts')
 
 let failed = 0
@@ -51,26 +51,24 @@ const stage1 = STAGE1_FREE_TOOLS[0]
 const stage2 = STAGE2_GATED_TOOLS[0]
 const stage3 = STAGE3_GATED_TOOLS[0]
 
-// ── Full mode × stage matrix ──
-check(evaluateTool(stage1, 'read-only') === 'allow', 'read-only × stage1 → allow')
-check(evaluateTool(stage2, 'read-only') === 'deny', 'read-only × stage2 → deny')
-check(evaluateTool(stage3, 'read-only') === 'deny', 'read-only × stage3 → deny')
+// ── Two-tier approval matrix ──
+check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
+check(evaluateTool(stage2, 'ask') === 'ask', 'ask × stage2 → ask')
+check(evaluateTool(stage3, 'ask') === 'ask', 'ask × stage3 → ask')
 
-check(evaluateTool(stage1, 'workspace-write') === 'allow', 'workspace-write × stage1 → allow')
-check(evaluateTool(stage2, 'workspace-write') === 'ask', 'workspace-write × stage2 → ask')
-check(evaluateTool(stage3, 'workspace-write') === 'ask', 'workspace-write × stage3 → ask')
-
-check(evaluateTool(stage1, 'danger-full-access') === 'allow', 'danger-full-access × stage1 → allow')
-check(evaluateTool(stage2, 'danger-full-access') === 'ask', 'danger-full-access × stage2 → ask')
-check(evaluateTool(stage3, 'danger-full-access') === 'ask', 'danger-full-access × stage3 → ask')
+check(evaluateTool(stage1, 'never') === 'allow', 'never × stage1 → allow')
+check(evaluateTool(stage2, 'never') === 'allow', 'never × stage2 → allow')
+check(evaluateTool(stage3, 'never') === 'allow', 'never × stage3 → allow')
 
 // ── denyList stays outside evaluateTool; callers gate it first ──
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
-check(evaluateTool('skill.installGithub', 'read-only') === 'deny', 'read-only denies skill.installGithub (Stage-1 reclassify)')
-check(evaluateTool('clipboard.set', 'read-only') === 'deny', 'read-only denies clipboard.set')
-check(evaluateTool('vision.capture', 'read-only') === 'deny', 'read-only denies vision.capture')
-check(evaluateTool('skill.installGithub', 'workspace-write') === 'allow', 'wsw allows skill.installGithub')
-check(evaluateTool('clipboard.set', 'workspace-write') === 'allow', 'wsw allows clipboard.set')
+check(evaluateTool('process.kill', 'ask') === 'deny', 'process.kill fails closed at evaluateTool too')
+
+// ── skill.installGithub moved to Stage-2 (supply-chain risk) ──
+check(!STAGE1_FREE_TOOLS.includes('skill.installGithub'), 'skill.installGithub not Stage-1 free')
+check(STAGE2_GATED_TOOLS.includes('skill.installGithub'), 'skill.installGithub is Stage-2 gated')
+check(evaluateTool('skill.installGithub', 'ask') === 'ask', 'ask × skill.installGithub → ask')
+check(evaluateTool('skill.installGithub', 'never') === 'allow', 'never × skill.installGithub → allow')
 
 // ── office.* tools bridged ──
 check(STAGE1_FREE_TOOLS.includes('office.get'), 'office.get is Stage-1 free')
@@ -80,32 +78,31 @@ check(STAGE2_GATED_TOOLS.includes('office.set'), 'office.set is Stage-2 gated')
 check(STAGE2_GATED_TOOLS.includes('office.add'), 'office.add is Stage-2 gated')
 check(STAGE2_GATED_TOOLS.includes('office.remove'), 'office.remove is Stage-2 gated')
 check(STAGE2_GATED_TOOLS.includes('office.batch'), 'office.batch is Stage-2 gated')
-check(evaluateTool('office.get', 'workspace-write') === 'allow', 'office.get wsw → allow')
-check(evaluateTool('office.view', 'read-only') === 'allow', 'office.view read-only → allow')
-check(evaluateTool('office.create', 'workspace-write') === 'ask', 'office.create wsw → ask')
-check(evaluateTool('office.set', 'read-only') === 'deny', 'office.set read-only → deny')
+check(evaluateTool('office.get', 'ask') === 'allow', 'office.get ask → allow')
+check(evaluateTool('office.view', 'ask') === 'allow', 'office.view ask → allow')
+check(evaluateTool('office.create', 'ask') === 'ask', 'office.create ask → ask')
+check(evaluateTool('office.set', 'ask') === 'ask', 'office.set ask → ask')
 
 // ── unlisted names fail closed ──
-check(evaluateTool('office.unknown', 'workspace-write') === 'deny', 'unlisted office.unknown wsw → deny')
-check(evaluateTool('totally.unknown.tool', 'danger-full-access') === 'deny', 'unlisted tool danger-full-access → deny')
-check(evaluateTool('process.kill', 'danger-full-access') === 'deny', 'process.kill fails closed at evaluateTool too')
+check(evaluateTool('office.unknown', 'ask') === 'deny', 'unlisted office.unknown ask → deny')
+check(evaluateTool('totally.unknown.tool', 'never') === 'deny', 'unlisted tool never → deny')
 
-// ── getRunSandboxMode mirrors the approval run context ──
+// ── getRunApproval mirrors the approval run context ──
 const noop = () => {}
-beginApprovalRunContext('sRO', 'runRO', noop, { sandbox: 'read-only', approval: 'ask' })
-check(getRunSandboxMode('runRO') === 'read-only', 'getRunSandboxMode returns read-only after begin')
-endApprovalRunContext('runRO')
-check(getRunSandboxMode('runRO') === undefined, 'getRunSandboxMode undefined after end')
+beginApprovalRunContext('sAsk', 'runAsk', noop, { approval: 'ask' })
+check(getRunApproval('runAsk') === 'ask', 'getRunApproval returns ask after begin')
+endApprovalRunContext('runAsk')
+check(getRunApproval('runAsk') === undefined, 'getRunApproval undefined after end')
 
-beginApprovalRunContext('sWW', 'runWW', noop, { sandbox: 'workspace-write', approval: 'ask' })
-check(getRunSandboxMode('runWW') === 'workspace-write', 'getRunSandboxMode returns workspace-write after begin')
-endApprovalRunContext('runWW')
+beginApprovalRunContext('sNever', 'runNever', noop, { approval: 'never' })
+check(getRunApproval('runNever') === 'never', 'getRunApproval returns never after begin')
+endApprovalRunContext('runNever')
 
 // ── FATIAO_LEGACY_PERMISSIONS branch → undefined ──
 const prevLegacy = process.env.FATIAO_LEGACY_PERMISSIONS
 process.env.FATIAO_LEGACY_PERMISSIONS = '1'
-beginApprovalRunContext('sLegacy', 'runLegacy', noop, { sandbox: 'danger-full-access', approval: 'ask' })
-check(getRunSandboxMode('runLegacy') === undefined, 'legacy branch returns undefined')
+beginApprovalRunContext('sLegacy', 'runLegacy', noop, { approval: 'ask' })
+check(getRunApproval('runLegacy') === undefined, 'legacy branch returns undefined')
 endApprovalRunContext('runLegacy')
 if (prevLegacy === undefined) delete process.env.FATIAO_LEGACY_PERMISSIONS
 else process.env.FATIAO_LEGACY_PERMISSIONS = prevLegacy

@@ -4,7 +4,8 @@
  *   node apps/desktop/src/main/agent/bashDenial.selfcheck.mjs
  *
  * Exercises the REAL P7.1 denial detector + wording helpers in bashGuard.ts
- * under Node typeless ESM (same loader shape as bashEscalation.selfcheck.mjs).
+ * under Node typeless ESM. Step 4 drops the per-mode wording helpers — the
+ * denial text and rejection texts are now mode-free.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -37,7 +38,6 @@ const {
   computeEscalationArgsHash,
   buildRejectedEscalationText,
   buildNoApprovalChannelText,
-  buildNotWiderEscalationText,
 } = await import('./bashGuard.ts')
 const {
   installFsJail,
@@ -77,28 +77,9 @@ check(
   'false on empty output',
 )
 
-const readOnlyText = buildSandboxDenialText('read-only')
 check(
-  readOnlyText ===
-    `[sandbox: file access denied under read-only mode]\n${BASH_ESCALATION_HINT}`,
-  'read-only wording exact',
-)
-
-const workspaceWriteText = buildSandboxDenialText('workspace-write')
-check(
-  workspaceWriteText.startsWith(
-    '[sandbox: file access denied under workspace-write mode]\n',
-  ) && workspaceWriteText.endsWith(BASH_ESCALATION_HINT),
-  'workspace-write wording exact',
-)
-
-// danger-full-access: no jail → buildSandboxDenialText never appended (guard lives
-// in createBashWithHardTimeout, exercised here via the pure helper contract).
-check(
-  buildSandboxDenialText('danger-full-access').includes(
-    '[sandbox: file access denied under danger-full-access mode]',
-  ),
-  'danger-full-access wording exists (guard skips append)',
+  buildSandboxDenialText() === `[sandbox: file access denied]\n${BASH_ESCALATION_HINT}`,
+  'denial wording exact (mode-free)',
 )
 
 // ── P7.2c: escalation relaxation (real fsJail) ────────────────────────────────
@@ -184,19 +165,14 @@ check(
   'argsHash: distinct commands distinct',
 )
 check(
-  buildRejectedEscalationText('workspace-write') ===
-    'the user rejected escalating this command to "workspace-write"',
-  'rejected wording exact',
+  buildRejectedEscalationText() ===
+    'the user rejected running this bash command',
+  'rejected wording exact (mode-free)',
 )
 check(
-  buildNoApprovalChannelText('workspace-write') ===
-    'sandbox escalation to "workspace-write" requires approval, but no approval channel is available',
-  'no approval channel wording exact',
-)
-check(
-  buildNotWiderEscalationText('workspace-write', 'workspace-write') ===
-    'sandbox escalation to "workspace-write" is not strictly wider than this call\'s current "workspace-write" mode',
-  'not strictly wider wording exact',
+  buildNoApprovalChannelText() ===
+    'bash requires approval, but no approval channel is available',
+  'no approval channel wording exact (mode-free)',
 )
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

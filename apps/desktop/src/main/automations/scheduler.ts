@@ -19,32 +19,17 @@ const inFlight = new Set<string>()
 
 // ── Unattended permission (P1.4) ──
 
-/** Legacy string form a stored automation row may carry (pre-PermissionConfig). */
-type LegacyPermissionMode = 'default' | 'full'
-
-/** Unattended safe default: workspace-write + never (no approval park). */
-const AUTOMATION_DEFAULT_PERMISSION: PermissionConfig = {
-  sandbox: 'workspace-write',
-  approval: 'never',
-}
+/** Unattended automation always runs approval-free — no human to approve a modal. */
+const AUTOMATION_DEFAULT_PERMISSION: PermissionConfig = { approval: 'never' as const }
 
 /**
  * Runtime permission for an unattended automation run.
- * - No field (legacy row) → workspace-write + never.
- * - Legacy string → same mapping as normalizePermissionConfig:
- *   'default' → workspace-write + ask; 'full' → danger-full-access + ask.
- * - Object → pass through.
+ * Unattended = no approval park, so every run is { approval: 'never' }.
  * Inlined here (not imported from agentIpc) so this module stays electron-free
  * and the plain-node selfcheck can import it.
  */
-export function resolveAutomationPermission(auto: Automation): PermissionConfig {
-  const raw = auto.permissionConfig as PermissionConfig | LegacyPermissionMode | undefined
-  if (raw == null) return AUTOMATION_DEFAULT_PERMISSION
-  if (typeof raw === 'string') {
-    if (raw === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }
-    return { sandbox: 'workspace-write', approval: 'ask' }
-  }
-  return raw
+export function resolveAutomationPermission(_auto: Automation): PermissionConfig {
+  return AUTOMATION_DEFAULT_PERMISSION
 }
 
 function healStaleRunning(): void {
@@ -155,10 +140,9 @@ async function fireAutomation(autoId: string): Promise<void> {
     patchAutomation(autoId, claim)
     const sessDir = ensureSessionDir(sessionId)
 
-    // Unattended: resolve record permission (legacy rows fall back to wsw+never)
-    // so gated tools never park on an approval modal.
+    // Unattended: always approval-free so gated tools never park on a modal.
     // ponytail: runAgentGoal opts type is still narrow ('default'|'full'); the
-    // wired runner normalizes any object, so cast is an inline widen (4-file guard).
+    // wired runner normalizes any object, so cast is an inline widen.
     const permissionMode = resolveAutomationPermission(auto) as unknown as RunAgentGoalOpts['permissionMode']
     let status: AutomationRun['status']
     let gateOutput: string | undefined

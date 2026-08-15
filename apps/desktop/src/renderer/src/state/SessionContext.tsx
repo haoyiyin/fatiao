@@ -14,7 +14,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   createdAt: Date.now(),
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
-  permissionMode: { sandbox: 'workspace-write', approval: 'ask' },
+  permissionMode: { approval: 'ask' },
   knowledgeBaseIds: [],
   draftAttachments: [],
   messages: [],

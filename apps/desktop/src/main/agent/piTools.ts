@@ -11,7 +11,7 @@ import {
   allBridgedRegistryNames,
   resolveSessionCaptureFile,
 } from "./bridgePolicy";
-import { requestApproval, getRunSandboxMode } from "./approvalQueue";
+import { requestApproval, getRunApproval } from "./approvalQueue";
 import { FatiaoErrorMessageZh } from "@fatiao/shared";
 
 /**
@@ -47,7 +47,7 @@ function bridgeTool(def: { name: string; description: string }) {
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunSandboxMode(rid ?? "") ?? "read-only");
+      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask");
       if (gate === "deny") {
         throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
       }

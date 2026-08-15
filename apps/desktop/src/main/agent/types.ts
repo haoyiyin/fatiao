@@ -69,7 +69,6 @@ export type AgentEvent = {
   /** P7.2a: escalation approval payload */
   reason?: string
   escalation?: {
-    requestedMode: 'read-only' | 'workspace-write' | 'danger-full-access'
     justification: string
     argsHash: string
   }

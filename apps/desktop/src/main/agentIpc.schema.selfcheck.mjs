@@ -18,7 +18,8 @@ const STUBS = {
   electron: 'export const ipcMain = {}; export const BrowserWindow = class BrowserWindow {};',
   './agent/modelAuth': `export const hasConfiguredPiAuth = () => false;
 export const providerHasPiAuth = () => Promise.resolve(false);
-export const resolveAutoModelOverride = () => undefined;`,
+export const resolveAutoModelOverride = () => undefined;
+export const listRunnableChatOptions = () => Promise.resolve([]);`,
   './agent/subagent/subagentStore': 'export const cancelAllSubagents = () => {};',
   './agent/askUserUi': 'export const answerAskUser = () => {}; export const setAskUserWindowGetter = () => {};',
 }
@@ -48,7 +49,7 @@ registerHooks({
   },
 })
 
-const { normalizePermissionConfig, RunSchema } = await import('./agentIpc.ts')
+const { normalizePermissionConfig, RunSchema, resolveRunPath } = await import('./agentIpc.ts')
 const { beginApprovalRunContext, endApprovalRunContext, requestApproval } = await import(
   './agent/approvalQueue.ts'
 )
@@ -71,14 +72,14 @@ function deepEq(a, b) {
 async function run_() {
   // ── normalizePermissionConfig ──
   check(
-    deepEq(normalizePermissionConfig('default'), { sandbox: 'workspace-write', approval: 'ask' }),
-    "normalize 'default' → workspace-write/ask",
+    deepEq(normalizePermissionConfig('default'), { approval: 'ask' }),
+    "normalize 'default' → ask",
   )
   check(
-    deepEq(normalizePermissionConfig('full'), { sandbox: 'danger-full-access', approval: 'ask' }),
-    "normalize 'full' → danger-full-access/ask",
+    deepEq(normalizePermissionConfig('full'), { approval: 'never' }),
+    "normalize 'full' → never",
   )
-  const obj = { sandbox: 'read-only', approval: 'never' }
+  const obj = { approval: 'never' }
   check(normalizePermissionConfig(obj) === obj, 'normalize passes object through by identity')
 
   // ── RunSchema ──
@@ -90,20 +91,27 @@ async function run_() {
 
   const newObj = RunSchema.safeParse({
     sessionId: 's',
-    permissionMode: { sandbox: 'danger-full-access', approval: 'never' },
+    permissionMode: { approval: 'never' },
   })
   check(
     newObj.success === true &&
-      deepEq(newObj.data.permissionMode, { sandbox: 'danger-full-access', approval: 'never' }),
+      deepEq(newObj.data.permissionMode, { approval: 'never' }),
     'RunSchema accepts PermissionConfig object',
   )
 
   const defaulted = RunSchema.safeParse({ sessionId: 's' })
   check(
     defaulted.success === true &&
-      deepEq(defaulted.data.permissionMode, { sandbox: 'workspace-write', approval: 'ask' }),
-    'RunSchema default is workspace-write/ask',
+      deepEq(defaulted.data.permissionMode, { approval: 'ask' }),
+    'RunSchema default is ask',
   )
+
+  // ── resolveRunPath: elevated refuse / sandbox worker / in-process ──
+  check(resolveRunPath(false, true) === 'refuse', 'elevated → refuse')
+  check(resolveRunPath(true, false) === 'worker', 'sandbox enabled → worker')
+  check(resolveRunPath(false, false) === 'in-process', 'sandbox disabled → in-process')
+  check(resolveRunPath(true, null) === 'worker', 'elevated unknown + sandbox → worker')
+  check(resolveRunPath(false, null) === 'in-process', 'elevated unknown + no sandbox → in-process')
 
   // ── requestApproval: approval 'never' → deterministic reject, no emit ──
   const emitted = []

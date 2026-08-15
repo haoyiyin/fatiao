@@ -3,8 +3,9 @@
  * escalationForward selfcheck — run:
  *   node apps/desktop/src/main/agent/sandbox/escalationForward.selfcheck.mjs
  *
- * P7.2b: approved escalation grants flow from main into the sandboxed worker.
- * Two seams are exercised against the REAL code:
+ * P7.2b (Step 4): approved escalation grants flow from main into the sandboxed
+ * worker. The grant is now the whole command ({ argsHash, expiresAt }) — no
+ * requestedMode. Two seams are exercised against the REAL code:
  *   1. approvalQueue.setEscalationGrantForwarder — the hook fires on an
  *      approved escalation with the full EscalationGrant.
  *   2. agentWorker.storeWorkerEscalationGrant / consumeWorkerEscalationGrant —
@@ -82,7 +83,7 @@ registerHooks({
       '/agent/shellDetect.ts': `export const detectShellRuntime = () => ({})`,
       '/agent/agentErrors.ts': `export const classifyAgentError = (m) => ({ message: m, code: 'E_STUB' })`,
       '/agent/bashGuard.ts': `export const createBashWithHardTimeout = () => ({}); export const setWorkerGrantConsumer = (fn) => { globalThis.__wiredWorkerGrantConsumer = fn }`,
-      '/agent/sandboxToolGuards.ts': `export const wrapFileToolDefinitions = () => ({ read: {}, write: {}, edit: {} }); export const resolveSandboxMode = (_env, fallback) => fallback`,
+      '/agent/sandboxToolGuards.ts': `export const wrapFileToolDefinitions = () => ({ read: {}, write: {}, edit: {} })`,
       '/agent/sandbox/workerPiTools.ts': `export class PendingToolBridge {}; export const createWorkerToolsExtension = () => () => {}`,
       '/agent/memory/memoryTools.ts': `export const memoryExtension = () => {}; export const MEMORY_TOOL_NAMES = []; export const isMemoryToolName = () => false`,
       '/agent/harness/harnessTools.ts': `export const harnessExtension = () => {}`,
@@ -132,13 +133,12 @@ async function run() {
     listEscalationGrants,
   } = approval
 
-  // ── forwarder: fires on approved escalation with the full grant ──
+  // ── forwarder: fires on approved escalation with the full grant (no mode) ──
   const forwarded = []
   setEscalationGrantForwarder((runId, grant) => forwarded.push({ runId, grant }))
 
-  beginApprovalRunContext('sF', 'runF', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
+  beginApprovalRunContext('sF', 'runF', () => {}, { approval: 'ask' })
   const dF = requestEscalation('runF', {
-    requestedMode: 'danger-full-access',
     justification: 'need it',
     argsHash: 'hashF',
   })
@@ -149,17 +149,30 @@ async function run() {
   check(forwarded.length === 1, 'forwarder invoked exactly once')
   check(forwarded[0]?.runId === 'runF', 'forwarder carries runId')
   check(forwarded[0]?.grant.argsHash === 'hashF', 'forwarder carries argsHash')
-  check(forwarded[0]?.grant.requestedMode === 'danger-full-access', 'forwarder carries requestedMode')
+  check(forwarded[0]?.grant.requestedMode === undefined, 'forwarder carries no requestedMode')
   check(typeof forwarded[0]?.grant.expiresAt === 'number', 'forwarder carries numeric expiresAt')
   check(forwarded[0]?.grant.used === false, 'forwarder grant starts unconsumed')
   check((await dF) === 'approved', 'escalation promise approved')
   endApprovalRunContext('runF')
 
+  // ── 'never' → direct forward, no pending item ──
+  beginApprovalRunContext('sD', 'runD', () => {}, { approval: 'never' })
+  const beforeD = forwarded.length
+  const dD = requestEscalation('runD', { justification: 'why', argsHash: 'hashD' })
+  check((await dD) === 'approved', "'never' resolves approved")
+  check(listPending().filter((i) => i.runId === 'runD').length === 0, "'never' parks nothing")
+  check(forwarded.length === beforeD + 1, "'never' forwarder invoked once")
+  const gD = forwarded[forwarded.length - 1]
+  check(gD?.runId === 'runD', "'never' forwarder carries runId")
+  check(gD?.grant.argsHash === 'hashD', "'never' forwarder carries argsHash")
+  check(gD?.grant.requestedMode === undefined, "'never' forwarder carries no requestedMode")
+  check(typeof gD?.grant.expiresAt === 'number', "'never' forwarder carries expiresAt")
+  endApprovalRunContext('runD')
+
   // ── no forwarder set: grant still stored main-side ──
   setEscalationGrantForwarder(null)
-  beginApprovalRunContext('sM', 'runM', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
+  beginApprovalRunContext('sM', 'runM', () => {}, { approval: 'ask' })
   const dM = requestEscalation('runM', {
-    requestedMode: 'danger-full-access',
     justification: 'j',
     argsHash: 'hashM',
   })
@@ -173,32 +186,32 @@ async function run() {
   const { storeWorkerEscalationGrant, consumeWorkerEscalationGrant, wireWorkerGrantConsumer, deliverWorkerEscalationGrant } = worker
 
   const live = () => Date.now() + 60_000
-  storeWorkerEscalationGrant({ argsHash: 'c1', requestedMode: 'workspace-write', expiresAt: live() })
-  storeWorkerEscalationGrant({ argsHash: 'c2', requestedMode: 'workspace-write', expiresAt: live() })
-  storeWorkerEscalationGrant({ argsHash: 'c3', requestedMode: 'workspace-write', expiresAt: live() })
-  storeWorkerEscalationGrant({ argsHash: 'c4', requestedMode: 'danger-full-access', expiresAt: live() })
+  storeWorkerEscalationGrant({ argsHash: 'c1', expiresAt: live() })
+  storeWorkerEscalationGrant({ argsHash: 'c2', expiresAt: live() })
+  storeWorkerEscalationGrant({ argsHash: 'c3', expiresAt: live() })
+  storeWorkerEscalationGrant({ argsHash: 'c4', expiresAt: live() })
   check(consumeWorkerEscalationGrant('c1') != null, 'cap: grant 1 retained')
   check(consumeWorkerEscalationGrant('c2') != null, 'cap: grant 2 retained')
   check(consumeWorkerEscalationGrant('c3') != null, 'cap: grant 3 retained')
   check(consumeWorkerEscalationGrant('c4') === undefined, 'cap: 4th grant dropped')
 
-  storeWorkerEscalationGrant({ argsHash: 'once', requestedMode: 'workspace-write', expiresAt: live() })
+  storeWorkerEscalationGrant({ argsHash: 'once', expiresAt: live() })
   const first = consumeWorkerEscalationGrant('once')
-  check(first?.requestedMode === 'workspace-write', 'one-shot: first consume returns mode')
   check(typeof first?.expiresAt === 'number', 'one-shot: first consume returns expiresAt')
+  check(first?.requestedMode === undefined, 'one-shot: consume carries no requestedMode')
   check(consumeWorkerEscalationGrant('once') === undefined, 'one-shot: second consume → undefined')
 
-  storeWorkerEscalationGrant({ argsHash: 'exp', requestedMode: 'workspace-write', expiresAt: Date.now() + 30 })
+  storeWorkerEscalationGrant({ argsHash: 'exp', expiresAt: Date.now() + 30 })
   await new Promise((r) => setTimeout(r, 60))
   check(consumeWorkerEscalationGrant('exp') === undefined, 'expiry: consume purges expired grant')
 
   // ── wired joint: agentWorker's async consumer over the REAL grant store ──
   wireWorkerGrantConsumer()
   check(typeof globalThis.__wiredWorkerGrantConsumer === 'function', 'wiring registers a grant consumer')
-  storeWorkerEscalationGrant({ argsHash: 'joint', requestedMode: 'danger-full-access', expiresAt: live() })
-  const joint1 = await globalThis.__wiredWorkerGrantConsumer('joint', 'danger-full-access', 'why')
-  check(joint1?.mode === 'danger-full-access', 'wired consumer returns mode')
+  storeWorkerEscalationGrant({ argsHash: 'joint', expiresAt: live() })
+  const joint1 = await globalThis.__wiredWorkerGrantConsumer('joint', 'why')
   check(typeof joint1?.expiresAt === 'number', 'wired consumer returns expiresAt')
+  check(joint1?.requestedMode === undefined, 'wired consumer carries no requestedMode')
 
   // ── no-grant request path: consumer sends escalation-request + awaits grant ──
   const outQueue = []
@@ -207,20 +220,20 @@ async function run() {
     outQueue.push(String(chunk))
     return true
   }
-  const pendingReq = globalThis.__wiredWorkerGrantConsumer('noreq', 'danger-full-access', 'because')
+  const pendingReq = globalThis.__wiredWorkerGrantConsumer('noreq', 'because')
   process.stdout.write = origWrite
 
   check(outQueue.length === 1, 'no-grant consumer sends exactly one escalation-request')
   const reqMsg = outQueue[0] ? JSON.parse(String(outQueue[0]).trim()) : null
   check(reqMsg?.type === 'escalation-request', 'request carries type escalation-request')
   check(reqMsg?.argsHash === 'noreq', 'request carries argsHash')
-  check(reqMsg?.requestedMode === 'danger-full-access', 'request carries requestedMode')
+  check(reqMsg?.requestedMode === undefined, 'request carries no requestedMode')
   check(reqMsg?.justification === 'because', 'request carries justification')
 
-  deliverWorkerEscalationGrant({ argsHash: 'noreq', requestedMode: 'danger-full-access', expiresAt: live() })
+  deliverWorkerEscalationGrant({ argsHash: 'noreq', expiresAt: live() })
   const reqGrant = await pendingReq
-  check(reqGrant?.mode === 'danger-full-access', 'injected grant resolves the pending request')
-  check(typeof reqGrant?.expiresAt === 'number', 'injected grant carries expiresAt')
+  check(typeof reqGrant?.expiresAt === 'number', 'injected grant resolves the pending request')
+  check(reqGrant?.requestedMode === undefined, 'resolved grant carries no requestedMode')
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
   if (failed > 0) process.exit(1)

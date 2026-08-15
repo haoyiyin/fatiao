@@ -8,28 +8,12 @@
 import { randomUUID } from 'crypto'
 import type { BrowserWindow } from 'electron'
 import type { AgentEvent, ToolRisk } from './types'
-import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
+import type { PermissionConfig, ApprovalPolicy } from '@fatiao/shared'
 
 // Shim: legacy string type kept so subagent/types.ts compiles during rollback.
 export type PermissionMode = 'default' | 'full'
 
-/**
- * P7.2a: strict widening order for sandbox escalation.
- * read-only < workspace-write < danger-full-access.
- */
-export const WIDER_MODES: Record<SandboxMode, SandboxMode[]> = {
-  'read-only': ['workspace-write', 'danger-full-access'],
-  'workspace-write': ['danger-full-access'],
-  'danger-full-access': [],
-}
-
-/** True only when `to` is strictly wider than `from`. */
-export function isWiderThan(from: SandboxMode, to: SandboxMode): boolean {
-  return WIDER_MODES[from].includes(to)
-}
-
 export type EscalationRequest = {
-  requestedMode: SandboxMode
   justification: string
   argsHash: string
 }
@@ -201,17 +185,16 @@ export function requestApproval(
   })
 }
 
-export function getRunSandboxMode(runId: string): SandboxMode | undefined {
+export function getRunApproval(runId: string): ApprovalPolicy | undefined {
   if (useLegacyContext()) return undefined
-  return contexts.get(runId)?.permissionConfig.sandbox
+  return contexts.get(runId)?.permissionConfig.approval
 }
 
 /**
  * P7.2a: request a sandbox-mode escalation for a single bash command.
- * Strict-widening is enforced here; non-widening requests fail closed with no
- * pending item (the worker reconstructs the "not strictly wider" message).
- * Widening requests park in the same pending Map as ordinary approvals and
- * emit an 'approval' event carrying the escalation payload for the modal.
+ * Step 4 owns the widening protocol; this step only parks the request in the
+ * same pending Map as ordinary approvals and emits an 'approval' event carrying
+ * the escalation payload for the modal.
  */
 export function requestEscalation(
   runId: string,
@@ -228,14 +211,17 @@ export function requestEscalation(
     return Promise.resolve('rejected' as const)
   }
 
-  const currentMode = ctx.permissionConfig.sandbox
-  if (!isWiderThan(currentMode, opts.requestedMode)) {
-    // Deterministic reject; worker owns the "not strictly wider" message.
-    return Promise.resolve('rejected' as const)
-  }
   if (ctx.permissionConfig.approval === 'never') {
-    // deepseek semantics: 'never' → deterministic rejected, no prompt.
-    return Promise.resolve('rejected' as const)
+    // Step 4: 'never' → direct passthrough. The worker still blocks on an
+    // escalation-grant, so synthesize + forward one without parking a prompt.
+    escalationGrantForwarder?.(runId, {
+      runId,
+      justification: opts.justification,
+      argsHash: opts.argsHash,
+      expiresAt: nowFn() + APPROVAL_TTL_MS,
+      used: false,
+    })
+    return Promise.resolve('approved' as const)
   }
 
   const id = randomUUID()
@@ -245,7 +231,7 @@ export function requestEscalation(
       sessionId: ctx.sessionId,
       runId: ctx.runId,
       toolName: 'bash',
-      args: { sandbox_permissions: opts.requestedMode, justification: opts.justification },
+      args: { argsHash: opts.argsHash, justification: opts.justification },
       risk: 'mutate',
       createdAt: nowFn(),
       resolve,
@@ -261,10 +247,10 @@ export function requestEscalation(
       kind: 'approval',
       ts: nowFn(),
       requestId: id,
-      call: { name: 'bash', args: { sandbox_permissions: opts.requestedMode, justification: opts.justification } },
+      call: { name: 'bash', args: { argsHash: opts.argsHash, justification: opts.justification } },
       risk: 'mutate',
       reason: 'escalation',
-      escalation: opts,
+      escalation: opts as unknown as AgentEvent['escalation'],
       title: '批准权限升级',
     }
     emitFn(event)
@@ -321,13 +307,12 @@ export function resolveApproval(
   if (item.escalation && approved) {
     const live = liveGrants(item.runId)
     if (live.length >= MAX_ESCALATION_GRANTS_PER_RUN) {
-      const text = `escalation limit reached for this run; the command was not escalated to "${item.escalation.requestedMode}"`
+      const text = 'escalation limit reached for this run; the command was not approved'
       item.resolve('rejected')
       return { ok: false, message: text }
     }
     const grant: EscalationGrant = {
       runId: item.runId,
-      requestedMode: item.escalation.requestedMode,
       justification: item.escalation.justification,
       argsHash: item.escalation.argsHash,
       expiresAt: nowFn() + APPROVAL_TTL_MS,

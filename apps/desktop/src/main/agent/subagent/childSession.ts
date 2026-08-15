@@ -16,8 +16,10 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 import { createBashWithHardTimeout } from '../bashGuard'
-import { wrapFileToolDefinitions, resolveSandboxMode, filterChildToolsForSandbox } from '../sandboxToolGuards'
-import { withAgentSessionId } from '../runContext'
+import { wrapFileToolDefinitions } from '../sandboxToolGuards'
+import { withAgentSessionId, getCurrentAgentRunId } from '../runContext'
+import { requestApproval, getRunApproval } from '../approvalQueue'
+import { riskForTool } from '../bridgePolicy'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { resolveLlmConfig } from '../llmConfig'
 import { resolveModel } from '../resolveModel'
@@ -98,9 +100,8 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
     ...(opts.shellPath ? { shellPath: opts.shellPath } : {}),
   })
 
-  // P5.1: child inherits parent run's sandbox mode (worker env; in-process = dfa).
-  const sandboxMode = resolveSandboxMode(process.env['FATIAO_TOKEN_MODE'], 'danger-full-access')
-  const fileTools = wrapFileToolDefinitions({ sandboxMode, cwd: workCwd })
+  // P5.1: child file tools are constant full-access (same as parent worker).
+  const fileTools = wrapFileToolDefinitions({ sandboxMode: 'danger-full-access', cwd: workCwd })
   const fileToolFactories: Array<(pi: any) => void> = [
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
@@ -113,17 +114,32 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   let activeTools = opts.activeToolNames
   if (!factories || !activeTools) {
     const { fatiaoToolsExtension, listBridgedToolNames } = await import('../piTools')
+    // Step 5: in-proc child bash approval gate. Children run inside the parent's
+    // in-proc run, where agentIpc sets currentRunId around the whole run, so the
+    // parent runId resolves via getCurrentAgentRunId(); approval policy comes
+    // from that run's approval queue context. No runId → no approve callback
+    // (child bash passthrough, same open risk noted by the plan).
+    const rid = getCurrentAgentRunId()
+    const childApproval = rid ? getRunApproval(rid) : undefined
+    const approve =
+      childApproval === 'ask' && rid
+        ? (command: string) =>
+            requestApproval(rid, {
+              toolName: 'bash',
+              args: { command },
+              risk: riskForTool('bash'),
+            })
+        : undefined
     factories =
       factories ??
       [
         fatiaoToolsExtension,
-        (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath)),
+        (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath, approve)),
       ]
     activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames()]
   }
 
   factories = [...fileToolFactories, ...factories]
-  activeTools = filterChildToolsForSandbox(sandboxMode, activeTools)
 
   // agentDir: reuse parent dataRoot/agent via PI_CODING_AGENT_DIR already set by parent run
   const resolvedAgentDir =

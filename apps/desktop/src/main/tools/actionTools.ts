@@ -5,7 +5,7 @@ import { isDeniedToolName } from './denyList'
 import { listActions, getAction, upsertAction, assertSafeActionId } from '../actions/actionsStore'
 import type { Action } from '../actions/actionsStore'
 import { isAgentBridgedTool, evaluateTool, riskForTool } from '../agent/bridgePolicy'
-import { requestApproval, getRunSandboxMode } from '../agent/approvalQueue'
+import { requestApproval, getRunApproval } from '../agent/approvalQueue'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 
 // ── Shared schemas ──
@@ -165,8 +165,8 @@ export const ACTION_TOOLS: ToolDef[] = [
 
         // P0.3: nested steps follow the SAME gate as a top-level bridged tool
         // (mirror hostRunner). Only agent-bridged tools may run inside a chain;
-        // the mode-aware policy decides allow/ask/deny. Absent run context falls
-        // back to read-only, hard-denying write-ish tools (fail closed).
+        // the approval-aware policy decides allow/ask/deny. Absent run context
+        // falls back to 'ask', parking write-ish tools for approval (fail closed).
         if (!isAgentBridgedTool(step.toolId)) {
           results.push({
             stepIndex: i,
@@ -181,8 +181,8 @@ export const ACTION_TOOLS: ToolDef[] = [
           } as Observation
         }
 
-        const sandboxMode = runId ? getRunSandboxMode(runId) ?? 'read-only' : 'read-only'
-        const gate = evaluateTool(step.toolId, sandboxMode)
+        const approval = runId ? getRunApproval(runId) ?? 'ask' : 'ask'
+        const gate = evaluateTool(step.toolId, approval)
         if (gate === 'deny') {
           results.push({
             stepIndex: i,

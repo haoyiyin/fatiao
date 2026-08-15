@@ -92,6 +92,7 @@ export type MessageKey =
   | 'settings.language'
   | 'settings.langZh'
   | 'settings.langEn'
+  | 'settings.permissionRelaxedNotice'
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
@@ -124,9 +125,6 @@ export type MessageKey =
   | 'chat.permissionFullConfirmTitle'
   | 'chat.permissionFullConfirmDesc'
   | 'chat.permissionFullConfirmOk'
-  | 'chat.permissionDangerConfirmTitle'
-  | 'chat.permissionDangerConfirmDesc'
-  | 'chat.permissionDangerConfirmOk'
   | 'chat.followUps.label'
   | 'chat.copy'
   | 'chat.edit'
@@ -151,6 +149,7 @@ export type MessageKey =
   | 'automation.name'
   | 'automation.goal'
   | 'automation.goalPlaceholder'
+  | 'automation.permissionNotice'
 
   | 'automation.schedule'
   | 'automation.confirmEnable'
@@ -373,6 +372,8 @@ export type MessageKey =
   | 'approval.modeReadOnly'
   | 'approval.modeWorkspaceWrite'
   | 'approval.modeDangerFullAccess'
+  | 'approval.modeDefault'
+  | 'approval.modeFull'
   | 'approval.policyMode'
   | 'approval.policyAsk'
   | 'approval.policyNever'
@@ -490,6 +491,7 @@ const zh: Record<MessageKey, string> = {
   'settings.language': '语言',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
+  'settings.permissionRelaxedNotice': '权限模型已更新：默认（需审批）/ 完全（免审批）两档。',
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
@@ -523,10 +525,6 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     '完全授权后，fatiao 调用鼠标/键盘、窗口操作、邮件等操作时将不再逐次询问确认。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
-  'chat.permissionDangerConfirmTitle': '开启完全访问？',
-  'chat.permissionDangerConfirmDesc':
-    '完全访问后，fatiao 将不受沙箱限制，可直接操作鼠标/键盘、窗口、邮件等敏感资源。仅建议对可信任务开启。',
-  'chat.permissionDangerConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
   'chat.edit': '编辑',
@@ -551,6 +549,7 @@ const zh: Record<MessageKey, string> = {
   'automation.name': '名称',
   'automation.goal': '任务目标',
   'automation.goalPlaceholder': '用自然语言描述要执行的任务…',
+  'automation.permissionNotice': '自动化以完全权限（免审批）运行',
 
   'automation.schedule': '计划',
   'automation.confirmEnable': '自动化可能调用真实桌面工具，确认启用？',
@@ -774,6 +773,8 @@ const zh: Record<MessageKey, string> = {
   'approval.modeReadOnly': '只读',
   'approval.modeWorkspaceWrite': '工作区可写',
   'approval.modeDangerFullAccess': '完全访问',
+  'approval.modeDefault': '默认·需审批',
+  'approval.modeFull': '完全·免审批',
   'approval.policyMode': '审批策略',
   'approval.policyAsk': '需批准',
   'approval.policyNever': '自动拒绝',
@@ -890,6 +891,7 @@ const en: Record<MessageKey, string> = {
   'settings.language': 'Language',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
+  'settings.permissionRelaxedNotice': 'Permission model updated: Default (asks approval) / Full (no approval).',
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
@@ -923,10 +925,6 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullConfirmDesc':
     'With full access, fatiao will no longer ask for confirmation before using sensitive actions such as mouse/keyboard, window operations, and email. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
-  'chat.permissionDangerConfirmTitle': 'Enable full access?',
-  'chat.permissionDangerConfirmDesc':
-    'With full access, fatiao can operate outside the sandbox and directly control sensitive resources such as mouse/keyboard, windows, and email. Only enable for trusted tasks.',
-  'chat.permissionDangerConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
   'chat.edit': 'Edit',
@@ -951,6 +949,7 @@ const en: Record<MessageKey, string> = {
   'automation.name': 'Name',
   'automation.goal': 'Goal',
   'automation.goalPlaceholder': 'Describe the task in natural language…',
+  'automation.permissionNotice': 'Automations run with full permissions (no approval).',
 
   'automation.schedule': 'Schedule',
   'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
@@ -1174,6 +1173,8 @@ const en: Record<MessageKey, string> = {
   'approval.modeReadOnly': 'Read-only',
   'approval.modeWorkspaceWrite': 'Workspace write',
   'approval.modeDangerFullAccess': 'Full access',
+  'approval.modeDefault': 'Default · asks approval',
+  'approval.modeFull': 'Full · no approval',
   'approval.policyMode': 'Approval policy',
   'approval.policyAsk': 'Ask',
   'approval.policyNever': 'Auto-reject',

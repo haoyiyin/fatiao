@@ -3,7 +3,7 @@ import type { ToolCall, AgentStepResult, AgentResult } from './types'
 import type { Planner } from './planner'
 import { MockPlanner } from './planner'
 import { isDeniedTool, evaluateTool, riskForTool } from './bridgePolicy'
-import { requestApproval, getRunSandboxMode } from './approvalQueue'
+import { requestApproval, getRunApproval } from './approvalQueue'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 
 export interface RunOpts {
@@ -30,11 +30,10 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
     }
 
     // P0.2: Stage-2/3 gate — same approval queue as registry tools.
-    // Mode-aware: read-only hard-denies write-ish tools (Stage-2/3 gated and
-    // reclassified Stage-1 mutators); else gated tools park for approval.
+    // Approval-aware: 'ask' parks gated tools; 'never' lets them through.
     const gate = evaluateTool(
       call.name,
-      opts?.runId ? getRunSandboxMode(opts.runId) ?? 'read-only' : 'read-only',
+      opts?.runId ? getRunApproval(opts.runId) ?? 'ask' : 'ask',
     )
     if (gate === 'deny') {
       const step: AgentStepResult = {

@@ -12,6 +12,7 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
+import { riskForTool } from './bridgePolicy'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { getMainSettings } from '../settings/store'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
@@ -30,7 +31,7 @@ import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from './askUserUi'
-import { beginApprovalRunContext, endApprovalRunContext } from './approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval } from './approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import {
@@ -153,11 +154,9 @@ function toPermissionConfig(
   input: PermissionConfig | 'default' | 'full' | undefined,
 ): PermissionConfig {
   if (typeof input === 'string') {
-    return input === 'full'
-      ? { sandbox: 'danger-full-access', approval: 'ask' }
-      : { sandbox: 'workspace-write', approval: 'ask' }
+    return input === 'full' ? { approval: 'never' } : { approval: 'ask' }
   }
-  return input ?? { sandbox: 'workspace-write', approval: 'ask' }
+  return input ?? { approval: 'ask' }
 }
 
 export async function runPiGoal(
@@ -216,15 +215,33 @@ export async function runPiGoal(
   // P5.1: mode-aware read/write/edit. In-process runs are always
   // danger-full-access (P4.3); wire the resolved mode for correctness.
   const fileTools = wrapFileToolDefinitions({
-    sandboxMode: toPermissionConfig(opts.permissionMode).sandbox,
+    // ponytail: sandbox mode is token-constant; PermissionConfig no longer
+    // carries it, so pin danger-full-access here (in-proc = full access).
+    sandboxMode: 'danger-full-access',
     cwd: sessionCwd,
   })
+  // Step 5: in-proc bash approval gate. 'never' → no approve callback (passthrough).
+  const approval = toPermissionConfig(opts.permissionMode).approval
   const factories: any[] = [
     fatiaoToolsExtension,
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
-    (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
+    (pi: any) =>
+      pi.registerTool(
+        createBashWithHardTimeout(
+          sessionCwd,
+          shellRuntime.shellPath ?? undefined,
+          approval === 'ask'
+            ? (command: string) =>
+                requestApproval(runId, {
+                  toolName: 'bash',
+                  args: { command },
+                  risk: riskForTool('bash'),
+                })
+            : undefined,
+        ),
+      ),
     askUserQuestionExtension,
     todoExtension,
     subagentExtension,

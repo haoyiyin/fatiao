@@ -11,11 +11,7 @@ import {
 import { isSafeSlug } from './skillsStore'
 import { assertSafeSessionId } from './session/paths'
 import { gateConfigSchema } from './agent/autonomousGate'
-
-const PermissionConfigSchema = z.object({
-  sandbox: z.enum(['read-only', 'workspace-write', 'danger-full-access']),
-  approval: z.enum(['ask', 'never']),
-})
+import { PermissionConfigSchema } from '@fatiao/shared'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -161,7 +157,13 @@ export function registerAutomationsIpc(): void {
       if (data.notes !== undefined) patch.notes = data.notes
       if (data.gate !== undefined) patch.gate = data.gate
       if (permissionInPayload && data.permissionConfig !== undefined) {
-        patch.permissionConfig = data.permissionConfig
+        // ponytail: automationsStore Automation.permissionConfig is still the
+        // three-tier P9 type; IPC validates approval-only and the store only
+        // persists the object, so widen here. Clean the store type when the
+        // automations migration step lands.
+        patch.permissionConfig = data.permissionConfig as Parameters<
+          typeof upsertAutomation
+        >[0]['permissionConfig']
       }
       const result = upsertAutomation(patch)
       return success(result)

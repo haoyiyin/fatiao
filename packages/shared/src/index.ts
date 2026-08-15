@@ -1,5 +1,5 @@
 export { RUNTIME_DIRS, VARIABLE_INI, DEFAULT_DATA_ROOT_SEGMENT } from './paths'
 export { FatiaoErrorCode, FatiaoErrorMessageZh } from './errors'
 export type { FatiaoErrorCode as FatiaoErrorCodeType } from './errors'
-export { SandboxModeSchema, ApprovalPolicySchema, PermissionConfigSchema } from './permissionSchemas'
-export type { SandboxMode, ApprovalPolicy, PermissionConfig } from './permissionSchemas'
+export { ApprovalPolicySchema, PermissionConfigSchema } from './permissionSchemas'
+export type { ApprovalPolicy, PermissionConfig } from './permissionSchemas'

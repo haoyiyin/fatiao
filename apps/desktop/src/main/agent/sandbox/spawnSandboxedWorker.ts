@@ -4,20 +4,7 @@ import { existsSync, mkdirSync } from 'fs'
 import { tmpdir } from 'os'
 import { app } from 'electron'
 import { createKillOnCloseJob, assignPidToJob, closeJob, type JobHandle } from './winJob'
-import { spawnRestrictedWorker, rewriteTempEnv, type RestrictedChild, type SandboxTokenMode } from './winToken'
-
-// ── Per-run token mode registry (P4.3) ──────────────────────────────────
-// agentIpc sets the sandbox mode for the upcoming spawn; the worker reads it
-// back via FATIAO_TOKEN_MODE to fail-closed its token self-test.
-const runTokenModes = new Map<string, SandboxTokenMode>()
-
-export function setRunTokenMode(runId: string, mode: SandboxTokenMode): void {
-  runTokenModes.set(runId, mode)
-}
-
-export function clearRunTokenMode(runId: string): void {
-  runTokenModes.delete(runId)
-}
+import { spawnRestrictedWorker, rewriteTempEnv, type RestrictedChild } from './winToken'
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
@@ -156,10 +143,10 @@ export function spawnSandboxedWorker(opts: {
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
   mkdirSync(privateTmp, { recursive: true })
 
-  // 1. Build env (TMP/TEMP/TMPDIR → private per-run dir; FATIAO_TOKEN_MODE for worker self-test)
-  const tokenMode = runTokenModes.get(runId) ?? 'workspace-write'
+  // 1. Build env (TMP/TEMP/TMPDIR → private per-run dir; FATIAO_TOKEN_MODE is
+  // constant full-access — the sandbox token no longer varies by run mode).
   const childEnv = rewriteTempEnv(
-    buildWorkerEnv({ ...envExtra, FATIAO_TOKEN_MODE: tokenMode }),
+    buildWorkerEnv({ ...envExtra, FATIAO_TOKEN_MODE: 'danger-full-access' }),
     privateTmp,
   )
 

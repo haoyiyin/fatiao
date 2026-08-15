@@ -14,10 +14,10 @@ import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
-import type { HostToWorker, WorkerToHost, SandboxMode } from './protocol'
+import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout, setWorkerGrantConsumer } from '../bashGuard'
-import { wrapFileToolDefinitions, resolveSandboxMode } from '../sandboxToolGuards'
+import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
   memoryExtension,
@@ -66,8 +66,8 @@ import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../askUserTool'
 import { installNetworkLock } from './networkLock'
-import { installFsJail, type ActiveEscalation } from './fsJail'
-import { verifyTokenHardening, type SandboxTokenMode } from './winToken'
+import { installFsJail } from './fsJail'
+import { verifyTokenHardening } from './winToken'
 
 // ─── stderr logger ────────────────────────────────────────────────────────────
 const log = (...args: unknown[]) =>
@@ -126,7 +126,6 @@ let activeParentAbort: AbortController | null = null
 
 export type WorkerEscalationGrant = {
   argsHash: string
-  requestedMode: SandboxMode
   expiresAt: number
 }
 
@@ -136,7 +135,7 @@ const MAX_WORKER_ESCALATION_GRANTS = 3
 // ── P7.2c pending escalation requests: argsHash → waiter, resolved by the
 // matching 'escalation-grant' from host (or a 30s timeout → null/rejected). ──
 type EscalationWaiter = {
-  resolve: (grant: ActiveEscalation | null) => void
+  resolve: (grant: { expiresAt: number } | null) => void
   timer: ReturnType<typeof setTimeout>
 }
 const escalationWaiters = new Map<string, EscalationWaiter>()
@@ -163,12 +162,12 @@ export function storeWorkerEscalationGrant(grant: WorkerEscalationGrant): void {
  */
 export function consumeWorkerEscalationGrant(
   argsHash: string,
-): { requestedMode: SandboxMode; expiresAt: number } | undefined {
+): { expiresAt: number } | undefined {
   purgeExpiredWorkerGrants(Date.now())
   const idx = workerGrants.findIndex((g) => g.argsHash === argsHash)
   if (idx === -1) return undefined
   const [grant] = workerGrants.splice(idx, 1)
-  return { requestedMode: grant.requestedMode, expiresAt: grant.expiresAt }
+  return { expiresAt: grant.expiresAt }
 }
 
 /** Deliver an inbound 'escalation-grant': resolve a pending waiter, else store. */
@@ -177,11 +176,7 @@ export function deliverWorkerEscalationGrant(grant: WorkerEscalationGrant): void
   if (waiter) {
     escalationWaiters.delete(grant.argsHash)
     clearTimeout(waiter.timer)
-    waiter.resolve(
-      grant.requestedMode === 'read-only'
-        ? null
-        : { mode: grant.requestedMode, expiresAt: grant.expiresAt },
-    )
+    waiter.resolve({ expiresAt: grant.expiresAt })
     return
   }
   storeWorkerEscalationGrant(grant)
@@ -189,33 +184,28 @@ export function deliverWorkerEscalationGrant(grant: WorkerEscalationGrant): void
 
 function requestEscalationFromHost(
   argsHash: string,
-  requestedMode: SandboxMode,
   justification: string,
-): Promise<ActiveEscalation | null> {
+): Promise<{ expiresAt: number } | null> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       escalationWaiters.delete(argsHash)
       resolve(null)
     }, ESCALATION_REQUEST_TIMEOUT_MS)
     escalationWaiters.set(argsHash, { resolve, timer })
-    send({ type: 'escalation-request', argsHash, justification, requestedMode })
+    send({ type: 'escalation-request', argsHash, justification })
   })
 }
 
 /**
  * P7.2b→c joint: hand bashGuard a consumer over the REAL one-shot grant store.
  * Injected (not imported) so bashGuard → agentWorker import cycle stays broken.
- * 'read-only' grants never reach escalation (validateEscalationArgs), so a stray
- * read-only requestedMode is dropped rather than cast to EscalationMode.
+ * Step 4: no mode — a stored grant or host approval both resolve to { expiresAt }.
  */
 export function wireWorkerGrantConsumer(): void {
-  setWorkerGrantConsumer(async (argsHash, requestedMode, justification) => {
+  setWorkerGrantConsumer(async (argsHash, justification) => {
     const g = consumeWorkerEscalationGrant(argsHash)
-    if (g) {
-      if (g.requestedMode === 'read-only') return null
-      return { mode: g.requestedMode, expiresAt: g.expiresAt }
-    }
-    return requestEscalationFromHost(argsHash, requestedMode, justification)
+    if (g) return { expiresAt: g.expiresAt }
+    return requestEscalationFromHost(argsHash, justification)
   })
 }
 
@@ -373,9 +363,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]
 
-  // P5.1: worker sandbox mode from env (spawnSandboxedWorker sets FATIAO_TOKEN_MODE).
-  const sandboxMode = resolveSandboxMode(process.env['FATIAO_TOKEN_MODE'], 'workspace-write')
-  const fileTools = wrapFileToolDefinitions({ sandboxMode, cwd: sessionCwd })
+  // Sandbox token is constant full-access (Step 2); file tools pass through raw.
+  const fileTools = wrapFileToolDefinitions({ sandboxMode: 'danger-full-access', cwd: sessionCwd })
 
   // ask_user_question is parent-only — NOT in childFactories / childActiveTools
   const factories: Array<(pi: any) => void> = [
@@ -698,12 +687,7 @@ function main(): void {
   // ── P4.3 fail-closed token self-test (before ready, never run unrestricted) ──
   if (process.platform === 'win32' && process.env.FATIAO_LEGACY_TOKEN !== '1') {
     sandboxDebug('main:self-test:before')
-    const rawMode = process.env.FATIAO_TOKEN_MODE
-    const mode: SandboxTokenMode =
-      rawMode === 'read-only' || rawMode === 'workspace-write' || rawMode === 'danger-full-access'
-        ? rawMode
-        : 'workspace-write'
-    const result = verifyTokenHardening({ mode, elevatedAllowed: false })
+    const result = verifyTokenHardening()
     sandboxDebug(`main:self-test:result ok=${result.ok} ${result.mismatches.join('|')}`)
     if (!result.ok) {
       const raw = `token self-test failed: ${result.mismatches.join(', ')}`
@@ -745,7 +729,6 @@ function main(): void {
     if (msg.type === 'escalation-grant') {
       deliverWorkerEscalationGrant({
         argsHash: msg.grant.argsHash,
-        requestedMode: msg.grant.requestedMode,
         expiresAt: msg.grant.expiresAt,
       })
       return

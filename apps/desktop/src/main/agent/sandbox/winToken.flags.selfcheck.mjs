@@ -4,8 +4,8 @@
  *   node apps/desktop/src/main/agent/sandbox/winToken.flags.selfcheck.mjs
  *
  * Exercises the REAL pure helpers (tokenFlags, buildRestrictingList,
- * buildDenyOnlySidList, isTokenElevated, allowDangerFullAccess,
- * buildDefaultDaclBytes, rewriteTempEnv) via Node typeless ESM. winToken.ts
+ * buildSidsToDisable, isTokenElevated, buildDefaultDaclBytes, rewriteTempEnv)
+ * via Node typeless ESM. winToken.ts
  * imports `koffi` (native module) at the top for the platform-gated call path —
  * the load hook stubs it, matching agentIpc.sender.selfcheck.mjs. Only the pure
  * helpers are exercised here; the koffi call path is Windows-only and covered by
@@ -49,13 +49,11 @@ const {
   tokenFlags,
   parseTokenFlagMask,
   buildRestrictingList,
-  buildDenyOnlySidList,
   buildSidsToDisable,
   EVERYONE_SID,
   ADMINISTRATORS_SID,
   SE_GROUP_USE_FOR_DENY_ONLY,
   isTokenElevated,
-  allowDangerFullAccess,
   buildDefaultDaclBytes,
   rewriteTempEnv,
 } = await import('./winToken.ts')
@@ -73,12 +71,11 @@ function check(cond, label) {
 
 const DISABLE_MAX_PRIVILEGE = 0x1
 const SANDBOX_INERT = 0x2
-const LUA_TOKEN = 0x4
 const WRITE_RESTRICTED = 0x8
 const GENERIC_ALL = 0x10000000
 
 // ── flags ────────────────────────────────────────────────────────────────
-check(tokenFlags(false) === (DISABLE_MAX_PRIVILEGE | LUA_TOKEN), 'tokenFlags(false) = 0x5 (default)')
+check(tokenFlags(false) === DISABLE_MAX_PRIVILEGE, 'tokenFlags(false) = 0x1 (default)')
 check(tokenFlags(true) === DISABLE_MAX_PRIVILEGE, 'tokenFlags(true) === 0x1')
 check(tokenFlags(false, 0xf) === 0xf, 'tokenFlags(false, 0xf) === 0xf (mask override)')
 check(tokenFlags(false, 0x1) === 0x1, 'tokenFlags(false, 0x1) === 0x1 (mask override)')
@@ -92,22 +89,6 @@ check(parseTokenFlagMask('zz') === undefined, 'parseTokenFlagMask(zz) = undefine
 const logonSid = 'S-1-5-5-0-123456'
 const workspaceSid = 'S-1-5-21-100'
 const tempSid = 'S-1-5-21-200'
-
-// ── deny-only list ───────────────────────────────────────────────────────
-check(
-  buildDenyOnlySidList('read-only').length === 1 &&
-    buildDenyOnlySidList('read-only')[0] === ADMINISTRATORS_SID,
-  'buildDenyOnlySidList(read-only) = [Admins]',
-)
-check(
-  buildDenyOnlySidList('workspace-write').length === 1 &&
-    buildDenyOnlySidList('workspace-write')[0] === ADMINISTRATORS_SID,
-  'buildDenyOnlySidList(workspace-write) = [Admins]',
-)
-check(
-  buildDenyOnlySidList('danger-full-access').length === 0,
-  'buildDenyOnlySidList(danger-full-access) = []',
-)
 
 // ── read-only list ───────────────────────────────────────────────────────
 const ro = buildRestrictingList('read-only', { logonSid, workspaceSid, tempSid })
@@ -169,8 +150,6 @@ check(
 check(isTokenElevated(0) === false, 'isTokenElevated(0) = false')
 check(isTokenElevated(1) === true, 'isTokenElevated(1) = true')
 check(isTokenElevated(0xffffffff) === true, 'isTokenElevated(0xFFFFFFFF) = true')
-check(allowDangerFullAccess(false) === true, 'allowDangerFullAccess(false) = true')
-check(allowDangerFullAccess(true) === false, 'allowDangerFullAccess(true) = false')
 
 // ── default DACL bytes ───────────────────────────────────────────────────
 // S-1-5-32: Revision 1, SubAuthorityCount 1, Authority 5, SubAuthority 32.

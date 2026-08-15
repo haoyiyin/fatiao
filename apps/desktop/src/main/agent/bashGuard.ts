@@ -7,13 +7,6 @@ import {
 import { Type } from 'typebox'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
-import { resolveSandboxMode } from './sandboxToolGuards'
-import {
-  setActiveEscalation,
-  type ActiveEscalation,
-  type EscalationMode,
-} from './sandbox/fsJail'
-import { isWiderThan } from './approvalQueue'
 
 /**
  * Hard ceiling for any agent shell command — pi's bash tool has NO default
@@ -24,15 +17,17 @@ import { isWiderThan } from './approvalQueue'
 export const BASH_HARD_TIMEOUT_SECONDS = 120
 
 export const BASH_ESCALATION_HINT =
-  "[sandbox: escalation available — retry this exact command once with sandbox_permissions set to 'workspace-write' or 'danger-full-access' and a non-empty justification]"
+  "[sandbox: bash approval — when the approval policy is 'ask', each bash command pauses for user approval]"
 
 /**
- * P7.1: deepseek-style denial line + retry hint appended to bash output when a
- * worker fs-jail denial reaches the model. Pure so the selfcheck can assert the
- * exact wording without spawning a shell.
+ * P7.1: generic denial line + hint appended to bash output when a worker
+ * fs-jail denial reaches the model. Step 4 drops the per-mode variants (the
+ * worker token is constant full-access), but the jail itself still denies
+ * writes outside the workspace roots, so a generic hint is kept. Pure so the
+ * selfcheck can assert the exact wording without spawning a shell.
  */
-export function buildSandboxDenialText(mode: string): string {
-  return `[sandbox: file access denied under ${mode} mode]\n${BASH_ESCALATION_HINT}`
+export function buildSandboxDenialText(): string {
+  return `[sandbox: file access denied]\n${BASH_ESCALATION_HINT}`
 }
 
 /**
@@ -55,34 +50,27 @@ export function computeEscalationArgsHash(command: string): string {
   return createHash('sha256').update(command).digest('hex')
 }
 
-/** deepseek rejection text: user rejected the escalation (no matching grant). */
-export function buildRejectedEscalationText(mode: string): string {
-  return `the user rejected escalating this command to "${mode}"`
+/** Rejection text: user rejected the escalation (no matching grant). */
+export function buildRejectedEscalationText(): string {
+  return 'the user rejected running this bash command'
 }
 
-/** deepseek rejection text: worker has no grant consumer wired. */
-export function buildNoApprovalChannelText(mode: string): string {
-  return `sandbox escalation to "${mode}" requires approval, but no approval channel is available`
-}
-
-/** deepseek rejection text: requested mode is not strictly wider than current. */
-export function buildNotWiderEscalationText(
-  currentMode: string,
-  requestedMode: string,
-): string {
-  return `sandbox escalation to "${requestedMode}" is not strictly wider than this call's current "${currentMode}" mode`
+/** Rejection text: worker has no grant consumer wired. */
+export function buildNoApprovalChannelText(): string {
+  return 'bash requires approval, but no approval channel is available'
 }
 
 /**
  * P7.2c injectable grant consumer. agentWorker (P7.2b) wires this to its
- * `consumeWorkerEscalationGrant(argsHash)` — a direct import here would cycle
- * (agentWorker already imports bashGuard), so the consumer flows in this way.
+ * `consumeWorkerEscalationGrant(argsHash)` + request-to-host path — a direct
+ * import here would cycle (agentWorker already imports bashGuard), so the
+ * consumer flows in this way. Step 4: no mode — the approval object is the
+ * whole command, so the grant only carries its TTL.
  */
 export type WorkerGrantConsumer = (
   argsHash: string,
-  requestedMode: EscalationMode,
   justification: string,
-) => Promise<ActiveEscalation | null>
+) => Promise<{ expiresAt: number } | null>
 
 let workerGrantConsumer: WorkerGrantConsumer | null = null
 
@@ -95,42 +83,31 @@ export type EscalationValidationResult =
   | { ok: false; message: string }
 
 /**
- * P5.2 escalation args gate: sandbox_permissions + justification must be
- * supplied together, sandbox_permissions must be a known mode, and
- * justification must be a non-empty string. P7 owns the grant/approval flow.
+ * P5.2 escalation args gate (Step 4): the approval object is the whole command,
+ * so `sandbox_permissions` is gone. `justification` is the only model-supplied
+ * escalation field and must be a non-empty string.
  */
 export function validateEscalationArgs(args: unknown): EscalationValidationResult {
   const a = (args ?? {}) as Record<string, unknown>
-  const hasPerm = a.sandbox_permissions !== undefined
-  const hasJust = a.justification !== undefined
-  if (hasPerm !== hasJust) {
-    return { ok: false, message: FatiaoErrorMessageZh.E_ESCALATION_INVALID }
-  }
-  if (!hasPerm) return { ok: true }
-  if (a.sandbox_permissions !== 'workspace-write' && a.sandbox_permissions !== 'danger-full-access') {
-    return { ok: false, message: FatiaoErrorMessageZh.E_ESCALATION_INVALID }
-  }
   if (typeof a.justification !== 'string' || a.justification.trim() === '') {
     return { ok: false, message: FatiaoErrorMessageZh.E_ESCALATION_INVALID }
   }
   return { ok: true }
 }
 
-export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
+export function createBashWithHardTimeout(
+  cwd: string,
+  shellPath?: string,
+  approve?: (command: string) => Promise<'approved' | 'rejected'>,
+) {
   const base = createLocalBashOperations(shellPath ? { shellPath } : undefined)
   const gate = createBashFailGate()
-  // P7.1: worker learns its mode from FATIAO_TOKEN_MODE (set by spawnSandboxedWorker);
-  // the in-process agent has no such env → danger-full-access (no jail, no hint).
-  const sandboxMode = resolveSandboxMode(
-    process.env['FATIAO_TOKEN_MODE'],
-    'danger-full-access',
-  )
   // Closure-scoped: set by execute() wrapper for the current invocation, read by
   // exec() synchronously in the same tick (createBashTool calls ops.exec before
   // its first await), so concurrent subagent runs each read their own value.
-  let pendingEscalation: { mode: EscalationMode; justification: string } | null = null
+  let pendingEscalation: { justification: string } | null = null
   const operations: BashOperations = {
-    exec(command, c, opts) {
+    async exec(command, c, opts) {
       const t =
         opts.timeout === undefined
           ? BASH_HARD_TIMEOUT_SECONDS
@@ -142,7 +119,7 @@ export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
             'utf-8',
           ),
         )
-        return Promise.resolve({ exitCode: 1 })
+        return { exitCode: 1 }
       }
       const chunks: string[] = []
       const wrapOnData = (data: Buffer) => {
@@ -152,47 +129,42 @@ export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
       const runBase = () =>
         base.exec(command, c, { ...opts, timeout: t, onData: wrapOnData }).then((r) => {
           gate.record(command, r.exitCode)
-          if (
-            sandboxMode !== 'danger-full-access' &&
-            detectSandboxDenial(chunks.join(''))
-          ) {
-            // Append after base output so the denial + retry hint land in the text
+          if (detectSandboxDenial(chunks.join(''))) {
+            // Append after base output so the denial + hint land in the text
             // the model sees (pi merges stdout/stderr into a single stream).
-            opts.onData(Buffer.from(`\n${buildSandboxDenialText(sandboxMode)}\n`, 'utf-8'))
+            opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
           }
           return r
         })
 
-      // P7.2c: escalation request handling for THIS single exec only.
+      // Step 5: in-proc approval gate. approve is wired only on the in-process
+      // path (piSession/childSession); the worker path passes undefined and
+      // relies on the escalation gate below instead.
+      if (approve) {
+        const decision = await approve(command)
+        if (decision !== 'approved') {
+          opts.onData(Buffer.from('bash 审批被拒绝，未执行\n', 'utf-8'))
+          return { exitCode: 1 }
+        }
+      }
+
+      // Step 4: every bash command is an approval object (worker path). Request
+      // a one-shot grant from the host approval queue before running the base exec.
       const esc = pendingEscalation
       if (!esc) return runBase()
 
       const argsHash = computeEscalationArgsHash(command)
-
-      const rejectEscalation = (rejection: string) => {
-        opts.onData(Buffer.from(`\n${rejection}\n`, 'utf-8'))
-        return Promise.resolve({ exitCode: 1 })
-      }
-
       if (!workerGrantConsumer) {
-        return rejectEscalation(buildNoApprovalChannelText(esc.mode))
+        opts.onData(Buffer.from(`\n${buildNoApprovalChannelText()}\n`, 'utf-8'))
+        return { exitCode: 1 }
       }
 
-      return (async () => {
-        const grant = await workerGrantConsumer(argsHash, esc.mode, esc.justification)
-        if (!grant) {
-          opts.onData(Buffer.from(`\n${buildRejectedEscalationText(esc.mode)}\n`, 'utf-8'))
-          return { exitCode: 1 }
-        }
-        if (!isWiderThan(sandboxMode, grant.mode)) {
-          opts.onData(
-            Buffer.from(`\n${buildNotWiderEscalationText(sandboxMode, grant.mode)}\n`, 'utf-8'),
-          )
-          return { exitCode: 1 }
-        }
-        setActiveEscalation({ mode: grant.mode, expiresAt: grant.expiresAt })
-        return runBase().finally(() => setActiveEscalation(null))
-      })()
+      const grant = await workerGrantConsumer(argsHash, esc.justification)
+      if (!grant) {
+        opts.onData(Buffer.from(`\n${buildRejectedEscalationText()}\n`, 'utf-8'))
+        return { exitCode: 1 }
+      }
+      return runBase()
     },
   }
 
@@ -200,9 +172,6 @@ export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
   const execute = tool.execute
   const escalationSchema = Type.Object({
     ...tool.parameters.properties,
-    sandbox_permissions: Type.Optional(
-      Type.Enum(['workspace-write', 'danger-full-access'] as const),
-    ),
     justification: Type.Optional(Type.String()),
   })
 
@@ -211,16 +180,16 @@ export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
     description: `${tool.description} ${BASH_ESCALATION_HINT}`,
     parameters: escalationSchema,
     execute(toolCallId: string, params: unknown, signal?: AbortSignal, onUpdate?: any) {
+      // Step 5: escalation is worker-only. In-process runs have no worker grant
+      // consumer (setWorkerGrantConsumer is wired once in agentWorker.main());
+      // their approval gate lives in operations.exec via the `approve` callback.
+      if (!workerGrantConsumer) {
+        return execute(toolCallId, params as never, signal, onUpdate)
+      }
       const v = validateEscalationArgs(params)
       if (!v.ok) throw new Error(v.message)
       const a = (params ?? {}) as Record<string, unknown>
-      pendingEscalation =
-        a.sandbox_permissions !== undefined
-          ? {
-              mode: a.sandbox_permissions as EscalationMode,
-              justification: a.justification as string,
-            }
-          : null
+      pendingEscalation = { justification: a.justification as string }
       try {
         return execute(toolCallId, params as never, signal, onUpdate)
       } finally {

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
-import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
+import type { PermissionConfig } from '@fatiao/shared'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
@@ -82,7 +82,7 @@ export const RunSchema = z.object({
     .optional(),
   permissionMode: z
     .union([PermissionConfigSchema, z.enum(['default', 'full'])])
-    .default({ sandbox: 'workspace-write', approval: 'ask' }),
+    .default({ approval: 'ask' }),
   editLastUser: z.boolean().optional(),
   knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
   attachments: z
@@ -100,36 +100,30 @@ export const RunSchema = z.object({
 /**
  * Rollback-window shim: accept legacy 'default'|'full' strings and the new
  * PermissionConfig object, always returning PermissionConfig.
- * 'default' → workspace-write + ask (parks gated tools like today).
- * 'full'    → danger-full-access + ask (parks instead of auto-approve).
+ * 'default' → ask (approval required).
+ * 'full'    → never (auto-approve).
  */
 export function normalizePermissionConfig(
   input: PermissionConfig | 'default' | 'full',
 ): PermissionConfig {
   if (typeof input !== 'string') return input
-  if (input === 'full') return { sandbox: 'danger-full-access', approval: 'ask' }
-  return { sandbox: 'workspace-write', approval: 'ask' }
+  if (input === 'full') return { approval: 'never' }
+  return { approval: 'ask' }
 }
 
 export type ResolvedRunPath = 'worker' | 'in-process' | 'refuse'
 
 /**
- * Run-path policy (P4.3). Pure + exported for the plain-node selfcheck.
- * - read-only / workspace-write always run in the sandboxed worker.
- * - danger-full-access runs in-process when the main process is not elevated;
- *   an elevated main refuses it (prevents a privileged worker escape).
- * - agentSandbox=false + dfa keeps today's in-process behavior.
+ * Run-path policy. Pure + exported for the plain-node selfcheck.
+ * - an elevated main refuses the run (prevents a privileged worker escape).
+ * - otherwise the sandboxed worker runs when the sandbox is enabled
+ *   (the caller gates agentSandbox by win32); else in-process.
  */
 export function resolveRunPath(
-  sandboxMode: SandboxMode,
   agentSandbox: boolean,
   elevated: boolean | null,
 ): ResolvedRunPath {
-  if (sandboxMode === 'read-only' || sandboxMode === 'workspace-write') return 'worker'
-  if (sandboxMode === 'danger-full-access') {
-    if (elevated === true) return 'refuse'
-    return agentSandbox ? 'worker' : 'in-process'
-  }
+  if (elevated === true) return 'refuse'
   return agentSandbox ? 'worker' : 'in-process'
 }
 
@@ -222,7 +216,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     goalStr: string,
     steps: unknown[] | undefined,
     modelOverride: { providerId: string; modelId: string } | undefined,
-    permissionMode: PermissionConfig = { sandbox: 'workspace-write', approval: 'ask' },
+    permissionMode: PermissionConfig = { approval: 'ask' },
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
@@ -328,14 +322,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return await withAgentSessionId(sessionId, async () => {
         setCurrentAgentRunId(handle.runId)
         if (mode === 'pi') {
-          const sandboxMode = permissionMode.sandbox
           const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
           let elevated: boolean | null = null
           if (process.platform === 'win32') {
             const { queryProcessElevation } = await import('./agent/sandbox/winToken')
             elevated = queryProcessElevation()
           }
-          const runPath = resolveRunPath(sandboxMode, agentSandbox, elevated)
+          const runPath = resolveRunPath(agentSandbox, elevated)
           if (runPath === 'refuse') {
             runRegistry.finishRun(sessionId, 'error', handle.runId)
             return {
@@ -345,26 +338,17 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             }
           }
           if (runPath === 'worker') {
-            const [{ runPiGoalSandboxed }, { setRunTokenMode, clearRunTokenMode }] = await Promise.all([
-              import('./agent/sandbox/hostRunner'),
-              import('./agent/sandbox/spawnSandboxedWorker'),
-            ])
-            setRunTokenMode(handle.runId, sandboxMode)
-            let result: { ok: boolean; message: string }
-            try {
-              result = await runPiGoalSandboxed(goalStr, {
-                sessionId,
-                runId: handle.runId,
-                signal: handle.controller.signal,
-                onEvent: emit,
-                modelOverride: effectiveOverride ?? undefined,
-                permissionMode,
-                editLastUser,
-                kbs,
-              })
-            } finally {
-              clearRunTokenMode(handle.runId)
-            }
+            const { runPiGoalSandboxed } = await import('./agent/sandbox/hostRunner')
+            const result = await runPiGoalSandboxed(goalStr, {
+              sessionId,
+              runId: handle.runId,
+              signal: handle.controller.signal,
+              onEvent: emit,
+              modelOverride: effectiveOverride ?? undefined,
+              permissionMode,
+              editLastUser,
+              kbs,
+            })
             const kind: AgentEventKind = handle.controller.signal.aborted
               ? 'cancelled'
               : result.ok

@@ -17,7 +17,7 @@ import {
   parseModelValue,
 } from '../hooks/useChatModelOptions'
 import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode } from '../types/session'
-import type { PermissionConfig, SandboxMode } from '@fatiao/shared'
+import type { PermissionConfig } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
   FILL_COMPOSER_EVENT,
@@ -28,14 +28,12 @@ import { openSettingsModelPage } from '../layout/settingsNav'
 
 const { TextArea } = Input
 
-const DEFAULT_PERMISSION: PermissionConfig = { sandbox: 'workspace-write', approval: 'ask' }
+const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
 function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
   if (pm == null) return DEFAULT_PERMISSION
   if (typeof pm === 'string') {
-    return pm === 'full'
-      ? { sandbox: 'danger-full-access', approval: 'ask' }
-      : { sandbox: 'workspace-write', approval: 'ask' }
+    return pm === 'full' ? { approval: 'never' } : { approval: 'ask' }
   }
   return pm
 }
@@ -49,45 +47,28 @@ export function PermissionControls({
   locale: AppLocale
   onChange: (cfg: PermissionConfig) => void
 }): JSX.Element {
-  const { modal } = App.useApp()
   const cfg = toPermissionConfig(value)
 
-  const handleSandbox = (sandbox: SandboxMode) => {
-    const next: PermissionConfig = { ...cfg, sandbox }
-    if (sandbox === 'danger-full-access' && cfg.sandbox !== 'danger-full-access') {
-      modal.confirm({
-        title: t(locale, 'chat.permissionDangerConfirmTitle'),
-        content: t(locale, 'chat.permissionDangerConfirmDesc'),
-        okText: t(locale, 'chat.permissionDangerConfirmOk'),
-        cancelText: t(locale, 'common.cancel'),
-        okButtonProps: { danger: true },
-        centered: true,
-        onOk: () => onChange(next),
-      })
-    } else {
-      onChange(next)
-    }
+  const handleApproval = (approval: PermissionConfig['approval']) => {
+    onChange({ ...cfg, approval })
   }
 
   return (
-    <>
-      <Select
-        className="ft-composer-permission"
-        size="small"
-        variant="borderless"
-        popupMatchSelectWidth={false}
-        style={{ maxWidth: 96, flexShrink: 0 }}
-        value={cfg.sandbox}
-        onChange={handleSandbox}
-        options={[
-          { value: 'read-only', label: t(locale, 'approval.modeReadOnly') },
-          { value: 'workspace-write', label: t(locale, 'approval.modeWorkspaceWrite') },
-          { value: 'danger-full-access', label: t(locale, 'approval.modeDangerFullAccess') },
-        ]}
-        title={t(locale, 'chat.permissionMode')}
-        aria-label={t(locale, 'chat.permissionMode')}
-      />
-    </>
+    <Select
+      className="ft-composer-permission"
+      size="small"
+      variant="borderless"
+      popupMatchSelectWidth={false}
+      style={{ maxWidth: 96, flexShrink: 0 }}
+      value={cfg.approval}
+      onChange={handleApproval}
+      options={[
+        { value: 'ask', label: t(locale, 'approval.modeDefault') },
+        { value: 'never', label: t(locale, 'approval.modeFull') },
+      ]}
+      title={t(locale, 'chat.permissionMode')}
+      aria-label={t(locale, 'chat.permissionMode')}
+    />
   )
 }
 

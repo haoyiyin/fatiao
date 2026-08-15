@@ -3,8 +3,10 @@
  * bashEscalation selfcheck — run:
  *   node apps/desktop/src/main/agent/bashEscalation.selfcheck.mjs
  *
- * Exercises the REAL P5.2 escalation schema + validator in bashGuard.ts under
- * Node typeless ESM (same loader shape as tokenSelfTest.selfcheck.mjs).
+ * Exercises the REAL P5.2 escalation validator + bash tool schema in
+ * bashGuard.ts under Node typeless ESM. Step 4: sandbox_permissions is gone;
+ * the approval object is the whole command, so only a non-empty justification
+ * survives as a model-supplied field.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -46,44 +48,25 @@ function check(cond, label) {
 }
 
 check(
-  validateEscalationArgs({}).ok,
-  'no escalation args → ok',
+  validateEscalationArgs({ justification: 'need to run this command' }).ok,
+  'justification → ok',
 )
 check(
-  validateEscalationArgs({
-    sandbox_permissions: 'workspace-write',
-    justification: 'need to write outside workspace',
-  }).ok,
-  'workspace-write + justification → ok',
+  validateEscalationArgs({ justification: 'x', sandbox_permissions: 'workspace-write' }).ok,
+  'sandbox_permissions ignored (legacy param tolerated)',
 )
+check(validateEscalationArgs({}).ok === false, 'missing justification → invalid')
 check(
-  validateEscalationArgs({
-    sandbox_permissions: 'danger-full-access',
-    justification: 'need full access',
-  }).ok,
-  'danger-full-access + justification → ok',
-)
-check(
-  validateEscalationArgs({ sandbox_permissions: 'workspace-write' }).ok === false,
-  'only sandbox_permissions → invalid',
-)
-check(
-  validateEscalationArgs({ justification: 'x' }).ok === false,
-  'only justification → invalid',
-)
-check(
-  validateEscalationArgs({
-    sandbox_permissions: 'workspace-write',
-    justification: '   ',
-  }).ok === false,
+  validateEscalationArgs({ justification: '   ' }).ok === false,
   'empty justification → invalid',
 )
 check(
-  validateEscalationArgs({
-    sandbox_permissions: 'bogus-mode',
-    justification: 'x',
-  }).ok === false,
-  'bad enum value → invalid',
+  validateEscalationArgs({ justification: 123 }).ok === false,
+  'non-string justification → invalid',
+)
+check(
+  validateEscalationArgs({ justification: undefined }).ok === false,
+  'undefined justification → invalid',
 )
 
 const tool = createBashWithHardTimeout(process.cwd())
@@ -92,8 +75,12 @@ check(
   'hint text present in tool description',
 )
 check(
-  tool.parameters?.properties?.sandbox_permissions?.enum?.length === 2,
-  'sandbox_permissions enum exposed in schema',
+  tool.parameters?.properties?.sandbox_permissions === undefined,
+  'sandbox_permissions removed from schema',
+)
+check(
+  tool.parameters?.properties?.justification !== undefined,
+  'justification exposed in schema',
 )
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

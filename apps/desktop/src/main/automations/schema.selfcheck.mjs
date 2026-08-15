@@ -86,18 +86,17 @@ check(
   'omit permissionConfig leaves existing value unchanged',
 )
 
-// Legacy row (no permissionConfig) → unattended safe default.
+// resolveAutomationPermission is constant: unattended = approval-free.
 const legacy = resolveAutomationPermission({})
 check(
-  legacy.sandbox === 'workspace-write' && legacy.approval === 'never',
-  'legacy row → workspace-write + never',
+  legacy.approval === 'never' && !('sandbox' in legacy),
+  'resolve → { approval: never }, no sandbox key',
 )
 
-// Legacy string 'full' → danger-full-access + ask.
-const full = resolveAutomationPermission({ permissionConfig: 'full' })
+const storedAsk = resolveAutomationPermission({ permissionConfig: { approval: 'ask' } })
 check(
-  full.sandbox === 'danger-full-access' && full.approval === 'ask',
-  "'full' string → danger-full-access + ask",
+  storedAsk.approval === 'never' && !('sandbox' in storedAsk),
+  'resolve → always never even for stored ask',
 )
 
 rmSync(tmp, { recursive: true, force: true })

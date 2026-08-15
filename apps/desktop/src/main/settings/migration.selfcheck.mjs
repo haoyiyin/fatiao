@@ -3,10 +3,11 @@
  * migration selfcheck — run:
  *   node apps/desktop/src/main/settings/migration.selfcheck.mjs
  *
- * Exercises the REAL settings store (v1→v2 defaultPermission migration) and the
- * REAL renderer session-permission lazy mapper via Node typeless ESM. Import
- * mechanism copied from permissionSchemas.selfcheck.mjs: @fatiao/shared resolves
- * through the apps/desktop/node_modules symlink to packages/shared (exports "." →
+ * Exercises the REAL settings store v2→v3 permission migration (three-tier
+ * sandbox+approval collapses to two-tier approval) and the REAL renderer
+ * session-permission lazy mapper via Node typeless ESM. Import mechanism
+ * copied from permissionSchemas.selfcheck.mjs: @fatiao/shared resolves through
+ * the apps/desktop/node_modules symlink to packages/shared (exports "." →
  * src/index.ts); shared/src uses extensionless relative specifiers, which plain
  * node ESM cannot resolve — the resolve hook maps those to `.ts`.
  */
@@ -32,94 +33,126 @@ const storage = await import('../../renderer/src/state/storage.ts')
 
 let failed = 0
 function check(cond, label) {
-  if (cond) console.log('PASS:', label)
-  else {
+  if (cond) {
+    console.log('PASS:', label)
+  } else {
     failed++
     console.error('FAIL:', label)
   }
 }
 
-// ── settings v1 (versionless, no defaultPermission) → v2 with default ──
-const rootV1 = mkdtempSync(join(tmpdir(), 'fatiao-settings-v1-'))
-writeFileSync(
-  join(rootV1, 'settings.json'),
-  JSON.stringify({
-    agentSandbox: true,
-    agentMemory: false,
-    agentSelfImprove: true,
-    sandboxNetwork: 'open',
-    sandboxHardening: false,
-    customModels: [],
-  }),
-  'utf-8',
-)
-settings.setSettingsDataRoot(rootV1)
-const s1 = settings.getMainSettings()
-check(s1.version === 2, 'v1 settings load → version 2')
+function writeSettings(root, obj) {
+  writeFileSync(join(root, 'settings.json'), JSON.stringify(obj), 'utf-8')
+}
+function readSettings(root) {
+  return JSON.parse(readFileSync(join(root, 'settings.json'), 'utf-8'))
+}
+
+// ── v2 → v3: read-only collapses to {ask} + one-shot notice ──
+const roRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-ro-'))
+writeSettings(roRoot, {
+  version: 2,
+  agentSandbox: false,
+  customModels: [],
+  defaultPermission: { sandbox: 'read-only', approval: 'ask' },
+})
+settings.setSettingsDataRoot(roRoot)
+const ro = settings.getMainSettings()
+check(ro.version === 2, 'read-only old config loads → version 2')
 check(
-  s1.defaultPermission?.sandbox === 'workspace-write' && s1.defaultPermission?.approval === 'ask',
-  'v1 settings load → defaultPermission {workspace-write, ask}',
+  ro.defaultPermission?.approval === 'ask' && !('sandbox' in (ro.defaultPermission ?? {})),
+  'read-only old config → {approval: ask} (sandbox dropped)',
 )
+check(ro.migrationNotice === 'permissionRelaxed', 'read-only old config sets migrationNotice=permissionRelaxed')
+
+// ── v2 → v3: workspace-write also collapses with notice ──
+const wwRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-ww-'))
+writeSettings(wwRoot, {
+  version: 2,
+  agentSandbox: false,
+  customModels: [],
+  defaultPermission: { sandbox: 'workspace-write', approval: 'ask' },
+})
+settings.setSettingsDataRoot(wwRoot)
+const ww = settings.getMainSettings()
 check(
-  s1.agentSandbox === true && s1.agentMemory === false && s1.sandboxNetwork === 'open',
-  'v1 fields preserved losslessly',
+  ww.defaultPermission?.approval === 'ask' && !('sandbox' in (ww.defaultPermission ?? {})),
+  'workspace-write old config → {approval: ask} (sandbox dropped)',
 )
+check(ww.migrationNotice === 'permissionRelaxed', 'workspace-write old config sets migrationNotice=permissionRelaxed')
+
+// ── v2 → v3: danger-full-access drops sandbox with no notice ──
+const dfaRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-dfa-'))
+writeSettings(dfaRoot, {
+  version: 2,
+  agentSandbox: false,
+  customModels: [],
+  defaultPermission: { sandbox: 'danger-full-access', approval: 'never' },
+})
+settings.setSettingsDataRoot(dfaRoot)
+const dfa = settings.getMainSettings()
+check(
+  dfa.defaultPermission?.approval === 'never' && !('sandbox' in (dfa.defaultPermission ?? {})),
+  'danger-full-access old config → {approval: never} (sandbox dropped)',
+)
+check(dfa.migrationNotice === undefined, 'danger-full-access old config sets no notice')
+
+// ── already two-tier approval:never is preserved, no notice ──
+const neverRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-never-'))
+writeSettings(neverRoot, {
+  version: 2,
+  agentSandbox: false,
+  customModels: [],
+  defaultPermission: { approval: 'never' },
+})
+settings.setSettingsDataRoot(neverRoot)
+const never = settings.getMainSettings()
+check(
+  never.defaultPermission?.approval === 'never' && !('sandbox' in (never.defaultPermission ?? {})),
+  'two-tier {approval: never} preserved',
+)
+check(never.migrationNotice === undefined, 'two-tier config sets no notice')
+
+// ── v1 (versionless) still upgrades and fills defaultPermission ──
+const v1Root = mkdtempSync(join(tmpdir(), 'fatiao-settings-v1-'))
+writeSettings(v1Root, { agentSandbox: true, agentMemory: false, customModels: [] })
+settings.setSettingsDataRoot(v1Root)
+const v1 = settings.getMainSettings()
+check(v1.version === 2, 'v1 settings load → version 2')
+check(
+  v1.defaultPermission?.approval === 'ask' && !('sandbox' in (v1.defaultPermission ?? {})),
+  'v1 → defaultPermission {approval: ask}',
+)
+
+// ── saveToDisk strips migrationNotice; re-migration is idempotent ──
+settings.setSettingsDataRoot(roRoot)
+const roAgain = settings.getMainSettings()
+check(roAgain.migrationNotice === 'permissionRelaxed', 're-read before save still notices (in-memory)')
 settings.setMainSettings({})
-const disk1 = JSON.parse(readFileSync(join(rootV1, 'settings.json'), 'utf-8'))
-check(disk1.version === 2, 'v1 settings save writes version 2')
-check(disk1.defaultPermission?.sandbox === 'workspace-write', 'v1 settings save writes defaultPermission')
-
-// ── explicit version:1 file (real v1 shape) also upgrades ──
-const rootV1b = mkdtempSync(join(tmpdir(), 'fatiao-settings-v1b-'))
-writeFileSync(
-  join(rootV1b, 'settings.json'),
-  JSON.stringify({ version: 1, agentSandbox: false, customModels: [] }),
-  'utf-8',
-)
-settings.setSettingsDataRoot(rootV1b)
-const s1b = settings.getMainSettings()
-check(s1b.version === 2, 'explicit version:1 file loads → version 2')
-check(s1b.defaultPermission?.approval === 'ask', 'explicit version:1 file → defaultPermission filled')
-
-// ── v2 file with defaultPermission re-reads losslessly ──
-const rootV2 = mkdtempSync(join(tmpdir(), 'fatiao-settings-v2-'))
-writeFileSync(
-  join(rootV2, 'settings.json'),
-  JSON.stringify({
-    version: 2,
-    agentSandbox: false,
-    agentMemory: true,
-    agentSelfImprove: false,
-    sandboxNetwork: 'locked',
-    sandboxHardening: true,
-    defaultPermission: { sandbox: 'read-only', approval: 'never' },
-    customModels: [],
-  }),
-  'utf-8',
-)
-settings.setSettingsDataRoot(rootV2)
-const s2 = settings.getMainSettings()
-check(s2.version === 2 && s2.agentSelfImprove === false, 'v2 settings load losslessly')
+const roDisk = readSettings(roRoot)
+check(!('migrationNotice' in roDisk), 'saveToDisk strips migrationNotice')
 check(
-  s2.defaultPermission?.sandbox === 'read-only' && s2.defaultPermission?.approval === 'never',
-  'v2 defaultPermission re-read losslessly',
+  roDisk.defaultPermission?.approval === 'ask' && !('sandbox' in roDisk.defaultPermission),
+  'saveToDisk writes cleaned defaultPermission',
 )
+settings.setSettingsDataRoot(roRoot) // invalidate cache → re-read cleaned disk
+const roRe = settings.getMainSettings()
+check(roRe.migrationNotice === undefined, 're-migration idempotent (no notice on cleaned shape)')
 
 // ── session permission lazy migration ──
 const dflt = storage.migratePermissionMode('default')
-check(
-  dflt?.sandbox === 'workspace-write' && dflt?.approval === 'ask',
-  "session 'default' → {workspace-write, ask}",
-)
+check(dflt?.approval === 'ask' && !('sandbox' in (dflt ?? {})), "session 'default' → {approval: ask}")
 const full = storage.migratePermissionMode('full')
+check(full?.approval === 'never' && !('sandbox' in (full ?? {})), "session 'full' → {approval: never}")
+const legacyCfg = storage.migratePermissionMode({ sandbox: 'workspace-write', approval: 'never' })
 check(
-  full?.sandbox === 'danger-full-access' && full?.approval === 'ask',
-  "session 'full' → {danger-full-access, ask}",
+  legacyCfg?.approval === 'never' && !('sandbox' in (legacyCfg ?? {})),
+  'session config with sandbox → approval preserved, sandbox dropped',
 )
-const cfg = storage.migratePermissionMode({ sandbox: 'read-only', approval: 'never' })
+const cfg = storage.migratePermissionMode({ approval: 'ask' })
 check(
-  cfg?.sandbox === 'read-only' && cfg?.approval === 'never',
-  'already-config session passes through',
+  cfg?.approval === 'ask' && !('sandbox' in (cfg ?? {})),
+  'already-two-tier session config passes through',
 )
 check(storage.migratePermissionMode(undefined) === undefined, 'missing session permission → undefined')
 

@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
   Button, Modal, Input, Switch, Tag, Empty, Space, Typography,
-  Select, InputNumber, Radio, Checkbox, App, Popconfirm, Segmented, Splitter,
+  Select, InputNumber, Radio, Checkbox, App, Popconfirm, Segmented, Splitter, Alert,
 } from 'antd'
 import { PlusOutlined, EditOutlined, DeleteOutlined, ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
@@ -829,6 +829,12 @@ export default function AutomationPanel(props: {
         width={480}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, marginTop: 8 }}>
+          <Alert
+            type="warning"
+            showIcon
+            message={t(locale, 'automation.permissionNotice')}
+          />
+
           <div>
             <Text strong style={{ display: 'block', marginBottom: 4 }}>
               {t(locale, 'automation.name')}

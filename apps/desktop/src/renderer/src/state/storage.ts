@@ -21,9 +21,11 @@ export function migratePermissionMode(
 ): PermissionConfig | undefined {
   if (pm == null) return undefined
   if (typeof pm === 'string') {
-    return pm === 'full'
-      ? { sandbox: 'danger-full-access', approval: 'ask' }
-      : { sandbox: 'workspace-write', approval: 'ask' }
+    return pm === 'full' ? { approval: 'never' } : { approval: 'ask' }
+  }
+  const legacy = pm as PermissionConfig & { sandbox?: unknown }
+  if ('sandbox' in legacy) {
+    return { approval: legacy.approval }
   }
   return pm
 }

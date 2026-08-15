@@ -4,9 +4,9 @@
  * Creates a restricted primary token from the current process token, then
  * spawns the worker via CreateProcessAsUserW with anonymous pipes for stdio.
  *
- * Default: DISABLE_MAX_PRIVILEGE + low integrity level (child-spawn-capable;
- * write confinement via low IL). FATIAO_TOKEN_FLAG_MASK (hex) opts back into
- * the WRITE_RESTRICTED restricting-SID path for experiments.
+ * Default: DISABLE_MAX_PRIVILEGE + Administrators deny-only (SidsToDisable).
+ * FATIAO_TOKEN_FLAG_MASK (hex) opts back into the WRITE_RESTRICTED
+ * restricting-SID path for experiments.
  *
  * Non-win32: all exports throw with a clear platform message.
  */
@@ -37,7 +37,6 @@ const TOKEN_ADJUST_SESSIONID = 0x0100
 
 const DISABLE_MAX_PRIVILEGE = 0x1
 const SANDBOX_INERT = 0x2
-const LUA_TOKEN = 0x4
 const WRITE_RESTRICTED = 0x8
 
 const GENERIC_ALL = 0x10000000
@@ -47,11 +46,8 @@ const TOKEN_USER = 1
 const TOKEN_GROUPS = 2
 const TOKEN_DEFAULT_DACL = 6
 const TOKEN_ELEVATION = 20
-const TOKEN_INTEGRITY_LEVEL = 25
 // SID_AND_ATTRIBUTES.Attributes flag marking the logon session SID.
 const SE_GROUP_LOGON_ID = 0xC0000000
-// Mandatory-integrity label (TOKEN_MANDATORY_LABEL.Label.Attributes).
-const SE_GROUP_INTEGRITY = 0x20
 // TOKEN_GROUPS layout (x64): GroupCount @0, Groups[] @8, 16-byte stride.
 const TOKEN_GROUPS_OFFSET = 8
 
@@ -91,23 +87,19 @@ export const EVERYONE_SID = 'S-1-1-0'
 /** Well-known Administrators SID (S-1-5-32-544) — deny-only in the restricted token. */
 export const ADMINISTRATORS_SID = 'S-1-5-32-544'
 
-/** Low integrity level SID (S-1-16-4096). */
-export const LOW_INTEGRITY_SID = 'S-1-16-4096'
-
 /** SID_AND_ATTRIBUTES.Attributes: only used for access-denied checks. */
 export const SE_GROUP_USE_FOR_DENY_ONLY = 0x10
 
 /**
  * CreateRestrictedToken flags.
- * - Default: DISABLE_MAX_PRIVILEGE | LUA_TOKEN (0x5) — the strongest flag set
- *   from the P10.2a matrix that still allows the worker to spawn bash children
- *   while low-IL keeps outside-workspace writes denied. Every WRITE_RESTRICTED
- *   combo blocks child spawn (EPERM), and restricting SIDs without
- *   WRITE_RESTRICTED hang the worker.
+ * - Default: DISABLE_MAX_PRIVILEGE (0x1) — the token is constant full-access;
+ *   containment is Administrators deny-only (see buildSidsToDisable). Every
+ *   WRITE_RESTRICTED combo blocks child spawn (EPERM), and restricting SIDs
+ *   without WRITE_RESTRICTED hang the worker.
  * - Legacy (FATIAO_LEGACY_TOKEN=1): DISABLE_MAX_PRIVILEGE only (0x1).
  * - `mask` overrides the non-legacy default (FATIAO_TOKEN_FLAG_MASK, hex).
  */
-export const DEFAULT_TOKEN_FLAGS = DISABLE_MAX_PRIVILEGE | LUA_TOKEN
+export const DEFAULT_TOKEN_FLAGS = DISABLE_MAX_PRIVILEGE
 
 export function tokenFlags(legacy: boolean, mask?: number): number {
   if (legacy) return DISABLE_MAX_PRIVILEGE
@@ -120,14 +112,6 @@ export function parseTokenFlagMask(raw: string | undefined): number | undefined 
   const n = Number.parseInt(raw, 16)
   if (!Number.isFinite(n) || n < 0) return undefined
   return n
-}
-
-/**
- * Deny-only SIDs for a token mode. danger-full-access keeps the token fully
- * privileged, so no Administrators deny-only entry is added there.
- */
-export function buildDenyOnlySidList(mode: SandboxTokenMode): string[] {
-  return mode === 'danger-full-access' ? [] : [ADMINISTRATORS_SID]
 }
 
 /**
@@ -169,15 +153,6 @@ export function buildRestrictingList(
  */
 export function isTokenElevated(tokenElevation: number): boolean {
   return (tokenElevation | 0) !== 0
-}
-
-/**
- * danger-full-access is only safe from a non-elevated main process; an
- * elevated parent must refuse it (prevents privileged worker escape).
- * Enforcement is wired in P4.3.
- */
-export function allowDangerFullAccess(isElevated: boolean): boolean {
-  return !isElevated
 }
 
 /**
@@ -743,22 +718,6 @@ function copySidBytes(sidPtr: number): Buffer | null {
   }
 }
 
-/** Best-effort low integrity level via SetTokenInformation(TokenIntegrityLevel). */
-function setLowIntegrity(api: Win32Api, hToken: number): boolean {
-  const sidOut: Record<string, unknown> = {}
-  if (api.ConvertStringSidToSidW(LOW_INTEGRITY_SID, sidOut) === 0) return false
-  const sidPtr = sidOut.value as number
-  if (sidPtr === 0) return false
-
-  // TOKEN_MANDATORY_LABEL = SID_AND_ATTRIBUTES (Sid + Attributes).
-  const label = Buffer.alloc(SID_AND_ATTRIBUTES_SIZE)
-  label.writeBigUInt64LE(BigInt(sidPtr), 0)
-  label.writeUInt32LE(SE_GROUP_INTEGRITY, 8)
-  const ok = api.SetTokenInformation(hToken, TOKEN_INTEGRITY_LEVEL, label, label.length)
-  api.LocalFree(sidPtr)
-  return ok !== 0
-}
-
 /** Best-effort default DACL: one ACCESS_ALLOWED_ACE granting GENERIC_ALL to the first non-deny-only restricting SID. */
 function setDefaultDacl(api: Win32Api, hToken: number, restrictSidPtr: number): boolean {
   const sidBytes = copySidBytes(restrictSidPtr)
@@ -776,9 +735,8 @@ function setDefaultDacl(api: Win32Api, hToken: number, restrictSidPtr: number): 
   return ok !== 0
 }
 
-/** Hardening status exposed for the P4.3 self-test (best-effort; never throws). */
+/** Hardening status exposed for the self-test (best-effort; never throws). */
 export interface TokenHardeningStatus {
-  lowIntegrity: boolean
   defaultDacl: boolean
 }
 
@@ -786,16 +744,8 @@ function applyTokenHardening(
   api: Win32Api,
   hToken: number,
   restrictSidPtr: number,
-  opts?: { skipLowIl?: boolean },
 ): TokenHardeningStatus {
-  const status: TokenHardeningStatus = { lowIntegrity: false, defaultDacl: false }
-  if (!opts?.skipLowIl) {
-    try {
-      status.lowIntegrity = setLowIntegrity(api, hToken)
-    } catch {
-      /* best-effort */
-    }
-  }
+  const status: TokenHardeningStatus = { defaultDacl: false }
   try {
     status.defaultDacl = setDefaultDacl(api, hToken, restrictSidPtr)
   } catch {
@@ -832,36 +782,24 @@ export function queryProcessElevation(): boolean | null {
 
 // ── Token hardening self-test (worker-side fail-closed read-back) ────────
 
-/** Parsed result of reading the worker's own token (P4.3 self-test). */
+/** Parsed result of reading the worker's own token (self-test). */
 export interface TokenHardeningRead {
   /** TokenUser (TOKEN_USER) SID string, or null if unreadable. */
   userSid: string | null
-  /** TokenIntegrityLevel (TOKEN_INTEGRITY_LEVEL) SID string, or null if unreadable. */
-  integritySid: string | null
   /** TokenGroups (TOKEN_GROUPS) entries (SID + SID_AND_ATTRIBUTES.Attributes). */
   groups: Array<{ sid: string; attributes: number }>
-}
-
-/** What the worker token must look like for a given run. */
-export interface TokenHardeningExpectation {
-  mode: SandboxTokenMode
-  /** True = an elevated token is acceptable (skip the low-integrity check). */
-  elevatedAllowed: boolean
 }
 
 /**
  * Pure mismatch detection over an already-read token. Exported for the
  * plain-node selfcheck; the koffi read path is covered by the typecheck.
+ * The token is constant full-access, so the fail-closed assertion is that
+ * Administrators stays deny-only (never enabled).
  */
 export function evaluateTokenHardening(
   read: TokenHardeningRead,
-  expected: TokenHardeningExpectation,
 ): { ok: boolean; mismatches: string[] } {
   const mismatches: string[] = []
-
-  if (!expected.elevatedAllowed && read.integritySid !== LOW_INTEGRITY_SID) {
-    mismatches.push(`integrity level not low (got ${read.integritySid ?? 'unreadable'})`)
-  }
 
   const logonPresent = read.groups.some(
     (g) => ((g.attributes & SE_GROUP_LOGON_ID) >>> 0) === (SE_GROUP_LOGON_ID >>> 0),
@@ -901,9 +839,9 @@ function readSidStringAt(api: Win32Api, sidPtr: number): string | null {
   return sidStr
 }
 
-/** Read the current process token's user / integrity / groups for the self-test. */
+/** Read the current process token's user / groups for the self-test. */
 function readTokenHardening(api: Win32Api): TokenHardeningRead {
-  const read: TokenHardeningRead = { userSid: null, integritySid: null, groups: [] }
+  const read: TokenHardeningRead = { userSid: null, groups: [] }
   const hProc = api.GetCurrentProcess()
   const tokenOut: Record<string, unknown> = {}
   if (api.OpenProcessToken(hProc, TOKEN_QUERY, tokenOut) === 0) return read
@@ -911,9 +849,6 @@ function readTokenHardening(api: Win32Api): TokenHardeningRead {
 
   const userBuf = readTokenInfo(api, hToken, TOKEN_USER)
   if (userBuf) read.userSid = readSidStringAt(api, Number(userBuf.readBigUInt64LE(0)))
-
-  const ilBuf = readTokenInfo(api, hToken, TOKEN_INTEGRITY_LEVEL)
-  if (ilBuf) read.integritySid = readSidStringAt(api, Number(ilBuf.readBigUInt64LE(0)))
 
   const groupsBuf = readTokenInfo(api, hToken, TOKEN_GROUPS)
   if (groupsBuf) {
@@ -937,12 +872,11 @@ function readTokenHardening(api: Win32Api): TokenHardeningRead {
  * selfcheck; when omitted the real token is read via GetTokenInformation.
  */
 export function verifyTokenHardening(
-  expected: TokenHardeningExpectation,
   read?: TokenHardeningRead,
 ): { ok: boolean; mismatches: string[] } {
   if (!IS_WIN32) return { ok: true, mismatches: [] }
   const r = read ?? readTokenHardening(win32())
-  return evaluateTokenHardening(r, expected)
+  return evaluateTokenHardening(r)
 }
 
 // ── Main export ───────────────────────────────────────────────────────────
@@ -951,7 +885,7 @@ export function verifyTokenHardening(
  * Spawn electron-as-node agentWorker under a restricted access token.
  *
  * Token creation: OpenProcessToken → CreateRestrictedToken(flags, restricting SIDs).
- * Then best-effort hardening: low integrity level + default DACL (P4.2).
+ * Then best-effort hardening: default DACL.
  *
  * Spawn: CreateProcessAsUserW with anonymous pipes for stdio.
  * Parent pipe ends → Node streams via PeekNamedPipe/ReadFile/WriteFile (not CRT fd).
@@ -992,7 +926,7 @@ export function spawnRestrictedWorker(opts: {
   // ── 2. Create restricted token ─────────────────────────────────────────
   // FATIAO_LEGACY_TOKEN=1 rolls back to the old DISABLE_MAX_PRIVILEGE-only
   // path (no restricting SIDs). FATIAO_TOKEN_FLAG_MASK (hex) overrides the
-  // non-legacy flag set; FATIAO_TOKEN_NO_LOWIL=1 skips the low-IL call.
+  // non-legacy flag set.
   const legacy = process.env.FATIAO_LEGACY_TOKEN === '1'
   const flags = tokenFlags(legacy, parseTokenFlagMask(process.env.FATIAO_TOKEN_FLAG_MASK))
   // Restricting SIDs are only meaningful (and only safe) with WRITE_RESTRICTED:
@@ -1011,8 +945,7 @@ export function spawnRestrictedWorker(opts: {
 
   if (useRestrictingList) {
     // sandboxMode/roots are not plumbed into spawn yet (P4.3), so the list
-    // defaults to the workspace-write shape — without workspace/temp SIDs the
-    // concrete list is [logonSid, Everyone].
+    // uses the danger-full-access shape — [logonSid, Everyone].
     const logonSid = findLogonSidString(api, hToken)
     if (logonSid === null) {
       api.CloseHandle(hToken)
@@ -1023,7 +956,7 @@ export function spawnRestrictedWorker(opts: {
     }
     const converted = convertRestrictingList(
       api,
-      buildRestrictingList('workspace-write', { logonSid }),
+      buildRestrictingList('danger-full-access', { logonSid }),
     )
     if (converted === null) {
       api.CloseHandle(hToken)
@@ -1072,9 +1005,7 @@ export function spawnRestrictedWorker(opts: {
   const hRestricted = restrictedOut.value as number
 
   // ── 2b. Hardening (best-effort; SID pointers must stay valid for the DACL copy) ──
-  const tokenHardening = applyTokenHardening(api, hRestricted, restrictSidPtr, {
-    skipLowIl: process.env.FATIAO_TOKEN_NO_LOWIL === '1',
-  })
+  const tokenHardening = applyTokenHardening(api, hRestricted, restrictSidPtr)
   freeRestrictSids?.()
   freeDisableSids?.()
   api.CloseHandle(hToken)

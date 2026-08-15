@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-import { getMainSettings, setMainSettings } from './settings/store'
+import { getMainSettings, setMainSettings, type MainSettings } from './settings/store'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -23,6 +23,7 @@ interface SettingsValue {
   sandboxHardening: boolean
   platform: NodeJS.Platform
   sandboxAvailable: boolean
+  migrationNotice: string | null
 }
 
 function buildSettingsValue(): SettingsValue {
@@ -35,6 +36,7 @@ function buildSettingsValue(): SettingsValue {
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,
     sandboxAvailable: process.platform === 'win32',
+    migrationNotice: (s as MainSettings & { migrationNotice?: string }).migrationNotice ?? null,
   }
 }
 

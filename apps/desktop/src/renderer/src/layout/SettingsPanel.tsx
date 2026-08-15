@@ -1,4 +1,5 @@
-import { Segmented, Radio, Switch } from 'antd'
+import { Segmented, Radio, Switch, Alert } from 'antd'
+import { useState } from 'react'
 import {
   SettingOutlined,
   CloudOutlined,
@@ -27,9 +28,25 @@ interface SettingsPanelProps {
 export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
+  const [noticeDismissed, setNoticeDismissed] = useState(
+    () => localStorage.getItem('fatiao.permissionNoticeDismissed') === '1'
+  )
 
   return (
     <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {settings.migrationNotice === 'permissionRelaxed' && !noticeDismissed && (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          message={t(locale, 'settings.permissionRelaxedNotice')}
+          onClose={() => {
+            localStorage.setItem('fatiao.permissionNoticeDismissed', '1')
+            setNoticeDismissed(true)
+          }}
+          style={{ margin: '12px 16px 0' }}
+        />
+      )}
       <div style={{ padding: '12px 16px 0', display: 'flex', alignItems: 'center' }}>
         <Segmented
           value={tab}

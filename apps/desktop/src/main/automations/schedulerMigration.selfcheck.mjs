@@ -37,34 +37,11 @@ function check(cond, label) {
   }
 }
 
-// Legacy row: no permissionConfig → unattended safe default (wsw + never).
-const legacy = resolveAutomationPermission({})
+// resolveAutomationPermission is constant now: unattended = approval-free.
+const anyRow = resolveAutomationPermission({ permissionConfig: { approval: 'ask' } })
 check(
-  legacy.sandbox === 'workspace-write' && legacy.approval === 'never',
-  'legacy row (no permissionConfig) → workspace-write + never',
-)
-
-// Stored legacy string 'full' → danger-full-access + ask (normalize mapping).
-const full = resolveAutomationPermission({ permissionConfig: 'full' })
-check(
-  full.sandbox === 'danger-full-access' && full.approval === 'ask',
-  "'full' string → danger-full-access + ask",
-)
-
-// Stored legacy string 'default' → workspace-write + ask.
-const def = resolveAutomationPermission({ permissionConfig: 'default' })
-check(
-  def.sandbox === 'workspace-write' && def.approval === 'ask',
-  "'default' string → workspace-write + ask",
-)
-
-// Explicit object → passes through unchanged.
-const obj = resolveAutomationPermission({
-  permissionConfig: { sandbox: 'read-only', approval: 'never' },
-})
-check(
-  obj.sandbox === 'read-only' && obj.approval === 'never',
-  'explicit {read-only,never} passes through',
+  anyRow.approval === 'never' && !('sandbox' in anyRow),
+  'resolve → { approval: never } for any row',
 )
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

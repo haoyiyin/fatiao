@@ -81,7 +81,8 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     events.push(e)
     if (e.kind === 'tool_start') {
       const name = (e as any).call?.name ?? ''
-      toolCalls[name] = { start: (toolCalls[name]?.start ?? 0) + 1 }
+      // Preserve ok/err across retries: pass if ANY attempt succeeded.
+      toolCalls[name] = { ...toolCalls[name], start: (toolCalls[name]?.start ?? 0) + 1 }
       console.log(`  [${mode}] tool_start ${name} args=${JSON.stringify((e as any).call?.args ?? null).slice(0, 200)}`)
     }
     if (e.kind === 'tool_end') {
@@ -120,17 +121,9 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
       if (mode === 'inproc') {
-        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { sandbox: 'danger-full-access', approval: 'ask' }, modelOverride: override })
+        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { approval: 'never' }, modelOverride: override })
       }
-      // Mirror agentIpc.ts: token mode must be set for this runId, else the
-      // worker defaults to workspace-write regardless of permissionMode.
-      const { setRunTokenMode, clearRunTokenMode } = await import('./agent/sandbox/spawnSandboxedWorker')
-      setRunTokenMode(runId, 'danger-full-access')
-      try {
-        return await runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { sandbox: 'danger-full-access', approval: 'ask' }, modelOverride: override })
-      } finally {
-        clearRunTokenMode(runId)
-      }
+      return runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { approval: 'never' }, modelOverride: override })
     })
   } catch (e) {
     result = { ok: false, message: e instanceof Error ? e.message : String(e) }

@@ -31,7 +31,7 @@ const MainSettingsSchema = z.object({
   /** Worker fs write-path jail: true = writes outside sandbox roots throw E_ACCESS_DENIED. */
   sandboxHardening: z.boolean().default(true),
   /** Default per-session permission config (v2). */
-  defaultPermission: PermissionConfigSchema.default({ sandbox: 'workspace-write', approval: 'ask' }),
+  defaultPermission: PermissionConfigSchema.default({ approval: 'ask' }),
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
   customModels: z.array(CustomModelMetaSchema).default([]),
@@ -41,7 +41,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 // ── Default ──
 
-const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ sandbox: 'workspace-write', approval: 'ask' })
+const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
 
 const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [] })
 
@@ -78,7 +78,27 @@ function loadFromDisk(): MainSettings {
     // fills defaultPermission. Unknown future keys are dropped by zod (N-1 safe).
     const legacy = json == null || json.version == null || json.version < 2
     const migrated = legacy ? { ...(json ?? {}), version: 2 } : json
-    return MainSettingsSchema.parse(migrated) as MainSettings
+
+    // v2 → v3 permission migration: three-tier PermissionConfig (sandbox + approval)
+    // collapses to two-tier (approval only). Drop the sandbox key in-memory only
+    // (no saveToDisk side effect — idempotent, re-runs until the next save writes
+    // the cleaned shape). Old read-only/workspace-write set a one-shot notice;
+    // old danger-full-access does not.
+    let migrationNotice: 'permissionRelaxed' | undefined
+    const dp = migrated?.defaultPermission
+    if (dp && typeof dp === 'object' && !Array.isArray(dp) && 'sandbox' in dp) {
+      const oldSandbox = dp.sandbox
+      delete dp.sandbox
+      if (oldSandbox === 'read-only' || oldSandbox === 'workspace-write') {
+        migrationNotice = 'permissionRelaxed'
+      }
+    }
+
+    const parsed = MainSettingsSchema.parse(migrated) as MainSettings
+    if (migrationNotice) {
+      ;(parsed as MainSettings & { migrationNotice?: 'permissionRelaxed' }).migrationNotice = migrationNotice
+    }
+    return parsed
   } catch {
     // Preserve the corrupt/unsupported file so a later setMainSettings save
     // never silently overwrites user data with the default fallback.
@@ -93,8 +113,12 @@ function loadFromDisk(): MainSettings {
 function saveToDisk(settings: MainSettings): void {
   const root = ensureDataRoot()
   if (!existsSync(root)) mkdirSync(root, { recursive: true })
+  // migrationNotice is a one-shot in-memory marker — never persist it.
+  const { migrationNotice: _migrationNotice, ...persisted } = settings as MainSettings & {
+    migrationNotice?: 'permissionRelaxed'
+  }
   // tiny JSON payload — direct write OK
-  writeFileSync(filePath(), JSON.stringify(settings, null, 2), 'utf-8')
+  writeFileSync(filePath(), JSON.stringify(persisted, null, 2), 'utf-8')
 }
 
 // ── Public API ──

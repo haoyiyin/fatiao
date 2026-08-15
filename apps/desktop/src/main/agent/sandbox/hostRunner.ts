@@ -1,7 +1,6 @@
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, lstatSync, statSync, readdirSync } from 'fs'
-import { execFile } from 'child_process'
 import { app } from 'electron'
 import * as readline from 'readline'
 import { resolveLlmConfig } from '../llmConfig'
@@ -10,7 +9,7 @@ import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { evaluateTool, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval, requestEscalation, getRunSandboxMode, setEscalationGrantForwarder } from '../approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval, requestEscalation, getRunApproval, setEscalationGrantForwarder } from '../approvalQueue'
 import type { EscalationGrant } from '../approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
@@ -76,49 +75,14 @@ function toPermissionConfig(
   input: PermissionConfig | 'default' | 'full' | undefined,
 ): PermissionConfig {
   if (typeof input === 'string') {
-    return input === 'full'
-      ? { sandbox: 'danger-full-access', approval: 'ask' }
-      : { sandbox: 'workspace-write', approval: 'ask' }
+    return input === 'full' ? { approval: 'never' } : { approval: 'ask' }
   }
-  return input ?? { sandbox: 'workspace-write', approval: 'ask' }
-}
-
-// P10.2a: the restricted token's WRITE_RESTRICTED pass-2 only allows writes to
-// objects whose DACL names a restricting SID. Session dirs carry user/SYSTEM/Admins
-// only, so inside-workspace writes would be denied — but the dir's mandatory
-// integrity label is the actual enabler: dropping it to Low (matching the low-IL
-// worker token) lets the write through without a broad Everyone ACE.
-// ponytail: upgrade path = dedicated workspace capability SID (deepseek-style)
-// if a path needs more than the low label; Everyone ACE deliberately dropped.
-function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      execFile('icacls', [dir, '/setintegritylevel', 'L'], { windowsHide: true }, (err) => {
-        if (err) {
-          appendDiag(dr, {
-            phase: 'sandbox.lowIl',
-            ok: false,
-            path: dir,
-            message: err.message,
-          })
-        }
-        resolve()
-      })
-    } catch (err) {
-      appendDiag(dr, {
-        phase: 'sandbox.lowIl',
-        ok: false,
-        path: dir,
-        message: err instanceof Error ? err.message : String(err),
-      })
-      resolve()
-    }
-  })
+  return input ?? { approval: 'ask' }
 }
 
 // Private per-run tmp: mkdtemp gives an unpredictable suffix (no pre-created
 // junction can hijack the grant path); lstat+realpath confirm the created dir
-// is a real directory resolving to exactly its own path before any icacls runs.
+// is a real directory resolving to exactly its own path.
 function ensurePrivateTmp(): string {
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-sandbox-'))
   const st = lstatSync(dir)
@@ -238,41 +202,10 @@ export async function runPiGoalSandboxed(
   }
 
   // ── Spawn sandboxed worker ─────────────────────────────────────────────
-  // Workspace-write workers must be able to write inside the three workspace
-  // roots. Drop each dir's mandatory integrity label to Low (matching the
-  // low-IL worker token) from the unrestricted main token BEFORE spawning —
-  // the label, not an Everyone ACE, enables inside-workspace writes.
-  // agentDir needs the same treatment in EVERY mode: ModelRuntime's auth store
-  // creates lock files next to auth.json/models.json (proper-lockfile mkdir),
-  // and the low-IL token otherwise gets EPERM → empty credential snapshot →
-  // spurious E_NO_CREDENTIALS. Session dirs stay label-dropped only for
-  // workspace-write and danger-full-access (worker must write pi-sessions).
+  // Token is constant full-access (Step 2): Administrators deny-only only, no
+  // low-IL label. Private per-run tmp is created lazily in the ready handler
+  // via ensurePrivateTmp (lstat+realpath validated).
   let privateTmp: string | undefined
-  const sandboxMode = toPermissionConfig(opts.permissionMode).sandbox
-  if (process.platform === 'win32') {
-    const sessionCwd = resolveSessionCwd(sessionId, dr)
-    const piSessionDir = resolvePiSessionDir(sessionCwd)
-    const labelDirs = [join(dr, 'agent')]
-    if (sandboxMode === 'workspace-write' || sandboxMode === 'danger-full-access') {
-      labelDirs.push(sessionCwd, piSessionDir)
-    }
-    if (sandboxMode === 'workspace-write') {
-      mkdirSync(piSessionDir, { recursive: true })
-      try {
-        privateTmp = ensurePrivateTmp()
-      } catch (err) {
-        appendDiag(dr, {
-          phase: 'sandbox.privateTmp',
-          ok: false,
-          message: err instanceof Error ? err.message : String(err),
-        })
-      }
-      if (privateTmp) labelDirs.push(privateTmp)
-    }
-    for (const dir of labelDirs) {
-      await applyLowIntegrityLabel(dr, dir)
-    }
-  }
 
   const spawned = spawnSandboxedWorker({
     workerPath,
@@ -367,7 +300,6 @@ export async function runPiGoalSandboxed(
             type: 'escalation-grant',
             grant: {
               argsHash: grant.argsHash,
-              requestedMode: grant.requestedMode,
               expiresAt: grant.expiresAt,
             },
           }),
@@ -708,7 +640,7 @@ export async function runPiGoalSandboxed(
         void (async () => {
           try {
             // Phase 2: mode-aware gate — denyList already excluded from allowlist.
-            const gate = evaluateTool(registryName, getRunSandboxMode(runId) ?? 'read-only')
+            const gate = evaluateTool(registryName, getRunApproval(runId) ?? 'ask')
             if (gate === 'deny') {
               if (settled) return
               const denyMsg = FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO
@@ -803,7 +735,6 @@ export async function runPiGoalSandboxed(
 
       if (msg.type === 'escalation-request') {
         void requestEscalation(runId, {
-          requestedMode: msg.requestedMode,
           justification: msg.justification,
           argsHash: msg.argsHash,
         })

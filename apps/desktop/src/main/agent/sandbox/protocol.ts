@@ -1,11 +1,5 @@
 import type { AgentEvent } from '../types'
 
-/**
- * Mirrors @fatiao/shared SandboxMode. Local alias keeps this protocol module
- * dependency-free (the @fatiao/shared path is unresolved in the node typecheck).
- */
-export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
-
 export type HostToWorker =
   | {
       type: 'start'
@@ -52,14 +46,14 @@ export type HostToWorker =
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
-  | { type: 'escalation-grant'; grant: { argsHash: string; requestedMode: SandboxMode; expiresAt: number } }
+  | { type: 'escalation-grant'; grant: { argsHash: string; expiresAt: number } }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
   | { type: 'tool_call'; callId: string; name: string; args: unknown }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
-  | { type: 'escalation-request'; argsHash: string; justification: string; requestedMode: SandboxMode }
+  | { type: 'escalation-request'; argsHash: string; justification: string }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

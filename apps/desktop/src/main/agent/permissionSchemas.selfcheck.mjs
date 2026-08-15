@@ -25,7 +25,6 @@ registerHooks({
 })
 
 const {
-  SandboxModeSchema,
   ApprovalPolicySchema,
   PermissionConfigSchema,
   FatiaoErrorCode,
@@ -41,27 +40,35 @@ function check(cond, label) {
   }
 }
 
-for (const mode of ['read-only', 'workspace-write', 'danger-full-access']) {
-  check(SandboxModeSchema.safeParse(mode).success, `SandboxMode parses ${mode}`)
+function deepEq(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b)
 }
+
 for (const policy of ['ask', 'never']) {
   check(ApprovalPolicySchema.safeParse(policy).success, `ApprovalPolicy parses ${policy}`)
 }
-check(!SandboxModeSchema.safeParse('full').success, 'SandboxMode rejects unknown mode')
-check(!SandboxModeSchema.safeParse('default').success, 'SandboxMode rejects legacy mode')
 check(!ApprovalPolicySchema.safeParse('always').success, 'ApprovalPolicy rejects unknown policy')
 
+// Step 1: PermissionConfig is approval-only; zod strips the legacy sandbox key.
 check(
-  PermissionConfigSchema.safeParse({ sandbox: 'read-only', approval: 'ask' }).success,
-  'PermissionConfig parses both keys',
+  deepEq(PermissionConfigSchema.parse({ sandbox: 'read-only', approval: 'ask' }), { approval: 'ask' }),
+  'PermissionConfig strips legacy sandbox (read-only → ask)',
+)
+check(
+  deepEq(PermissionConfigSchema.parse({ sandbox: 'workspace-write', approval: 'never' }), { approval: 'never' }),
+  'PermissionConfig strips legacy sandbox (workspace-write → never)',
+)
+check(
+  deepEq(PermissionConfigSchema.parse({ sandbox: 'danger-full-access', approval: 'never' }), { approval: 'never' }),
+  'PermissionConfig strips legacy sandbox (danger-full-access → never)',
+)
+check(
+  deepEq(PermissionConfigSchema.parse({ approval: 'ask' }), { approval: 'ask' }),
+  'PermissionConfig parses approval-only object',
 )
 check(
   !PermissionConfigSchema.safeParse({ sandbox: 'read-only' }).success,
   'PermissionConfig rejects missing approval',
-)
-check(
-  !PermissionConfigSchema.safeParse({ approval: 'ask' }).success,
-  'PermissionConfig rejects missing sandbox',
 )
 
 const codes = [
