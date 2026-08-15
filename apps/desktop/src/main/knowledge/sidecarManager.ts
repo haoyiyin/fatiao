@@ -66,6 +66,13 @@ function kbServiceDir(): string {
     : join(app.getAppPath(), 'kb-service')
 }
 
+function bundledModelDir(): string | null {
+  // Installer-bundled q8 model (extraResources → resources/kb-models).
+  if (!app.isPackaged) return null
+  const dir = join(process.resourcesPath, 'kb-models')
+  return existsSync(dir) ? dir : null
+}
+
 function runFile(cmd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(cmd, args, { windowsHide: true }, (err, stdout, stderr) => {
@@ -229,7 +236,8 @@ async function start(): Promise<EnsureReadyResult> {
           ...process.env,
           FATIAO_KB_DATA_ROOT: dataRoot,
           FATIAO_KB_TOKEN: token,
-          FATIAO_KB_PORT: String(port)
+          FATIAO_KB_PORT: String(port),
+          ...(bundledModelDir() ? { FATIAO_KB_MODEL_DIR: bundledModelDir()! } : {}),
         },
         stdio: ['ignore', sidecarLogFd, sidecarLogFd],
         windowsHide: true

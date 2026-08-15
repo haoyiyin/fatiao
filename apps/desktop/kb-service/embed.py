@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 
 MODEL_DIRNAME = "embeddinggemma-300m"
-# int8 (q8) graph preferred (smaller, ~equal quality); fp32 graph as fallback.
-_ONNX_CANDIDATES = ("model_quantized.onnx", "model.onnx")
+# int8 (q8) graph only — fp32 is no longer shipped or downloaded.
+_ONNX_CANDIDATES = ("model_quantized.onnx",)
 _MAX_TOKENS = 2048
 
 _singleton = None
@@ -29,6 +29,9 @@ def _default_data_root():
 
 
 def default_model_dir():
+    env_dir = os.environ.get("FATIAO_KB_MODEL_DIR")
+    if env_dir:
+        return Path(env_dir)
     return Path(_default_data_root()) / "knowledge" / "models" / MODEL_DIRNAME
 
 

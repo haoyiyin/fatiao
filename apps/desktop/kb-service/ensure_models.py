@@ -15,12 +15,11 @@ from pathlib import Path
 REPO_ID = "onnx-community/embeddinggemma-300m-ONNX"
 MODEL_DIRNAME = "embeddinggemma-300m"
 
-# int8 graph first, fp32 graph as fallback (both share the same tokenizer files).
+# int8 graph only — fp32 stays out of the installer and out of the fallback
+# download (tokenizer files are shared).
 ALLOW_PATTERNS = [
     "onnx/model_quantized.onnx",
     "onnx/model_quantized.onnx_data",
-    "onnx/model.onnx",
-    "onnx/model.onnx_data",
     "tokenizer.json",
     "tokenizer.model",
     "tokenizer_config.json",
@@ -38,12 +37,20 @@ def _default_data_root():
     )
 
 
+def bundled_model_dir():
+    """Installer-bundled model dir (read-only resources), or None when absent."""
+    env_dir = os.environ.get("FATIAO_KB_MODEL_DIR")
+    if env_dir:
+        return Path(env_dir)
+    return None
+
+
 def model_dir(data_root=None):
     return Path(data_root or _default_data_root()) / "knowledge" / "models" / MODEL_DIRNAME
 
 
 def _has_models(d):
-    if not d.is_dir():
+    if not d or not d.is_dir():
         return False
     has_onnx = any(p.suffix == ".onnx" for p in d.rglob("*.onnx"))
     has_tokenizer = any((d / name).exists() for name in _TOKENIZER_FILES)
@@ -51,7 +58,11 @@ def _has_models(d):
 
 
 def ensure_embedding_models(data_root=None):
-    """Download the ONNX model + tokenizer into <data_root>/knowledge/models/. Idempotent."""
+    """Use bundled model if present; else dataRoot copy; else download (q8 only)."""
+    bundled = bundled_model_dir()
+    if bundled and _has_models(bundled):
+        print(f"[ensure_models] using bundled models: {bundled}")
+        return str(bundled)
     local_dir = model_dir(data_root)
     if _has_models(local_dir):
         print(f"[ensure_models] models already present: {local_dir}")
