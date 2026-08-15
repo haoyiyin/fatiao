@@ -82,23 +82,13 @@ function loadFromDisk(): MainSettings {
     // v2 → v3 permission migration: three-tier PermissionConfig (sandbox + approval)
     // collapses to two-tier (approval only). Drop the sandbox key in-memory only
     // (no saveToDisk side effect — idempotent, re-runs until the next save writes
-    // the cleaned shape). Old read-only/workspace-write set a one-shot notice;
-    // old danger-full-access does not.
-    let migrationNotice: 'permissionRelaxed' | undefined
+    // the cleaned shape).
     const dp = migrated?.defaultPermission
     if (dp && typeof dp === 'object' && !Array.isArray(dp) && 'sandbox' in dp) {
-      const oldSandbox = dp.sandbox
       delete dp.sandbox
-      if (oldSandbox === 'read-only' || oldSandbox === 'workspace-write') {
-        migrationNotice = 'permissionRelaxed'
-      }
     }
 
-    const parsed = MainSettingsSchema.parse(migrated) as MainSettings
-    if (migrationNotice) {
-      ;(parsed as MainSettings & { migrationNotice?: 'permissionRelaxed' }).migrationNotice = migrationNotice
-    }
-    return parsed
+    return MainSettingsSchema.parse(migrated) as MainSettings
   } catch {
     // Preserve the corrupt/unsupported file so a later setMainSettings save
     // never silently overwrites user data with the default fallback.
@@ -113,12 +103,8 @@ function loadFromDisk(): MainSettings {
 function saveToDisk(settings: MainSettings): void {
   const root = ensureDataRoot()
   if (!existsSync(root)) mkdirSync(root, { recursive: true })
-  // migrationNotice is a one-shot in-memory marker — never persist it.
-  const { migrationNotice: _migrationNotice, ...persisted } = settings as MainSettings & {
-    migrationNotice?: 'permissionRelaxed'
-  }
   // tiny JSON payload — direct write OK
-  writeFileSync(filePath(), JSON.stringify(persisted, null, 2), 'utf-8')
+  writeFileSync(filePath(), JSON.stringify(settings, null, 2), 'utf-8')
 }
 
 // ── Public API ──

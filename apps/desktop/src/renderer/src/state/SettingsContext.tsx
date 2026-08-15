@@ -37,11 +37,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             agentMemory?: boolean
             agentSelfImprove?: boolean
             sandboxAvailable?: boolean
-            migrationNotice?: string | null
           }
         }
         if (result?.ok && result.value) {
-          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail, migrationNotice } =
+          const { agentSandbox, agentMemory, agentSelfImprove, sandboxAvailable: avail } =
             result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
           setSettings((prev) => {
@@ -49,8 +48,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
               ...prev,
               agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
               agentMemory: typeof agentMemory === 'boolean' ? agentMemory : true,
-              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true,
-              migrationNotice: typeof migrationNotice === 'string' ? migrationNotice : null
+              agentSelfImprove: typeof agentSelfImprove === 'boolean' ? agentSelfImprove : true
             }
             saveSettings(next)
             return next

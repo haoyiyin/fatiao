@@ -19,8 +19,6 @@ export interface AppSettings {
   lastChatModel?: LastChatModel | null
   /** Last permission mode selected; used as default for new sessions. */
   lastPermissionMode?: SessionPermissionMode | null
-  /** One-shot in-memory migration notice from main settings store. */
-  migrationNotice?: string | null
 }
 
 export const defaultSettings: AppSettings = {
