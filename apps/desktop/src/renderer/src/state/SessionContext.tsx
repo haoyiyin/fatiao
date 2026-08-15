@@ -107,6 +107,8 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.durationMs !== undefined) patch.durationMs = action.durationMs
       if (action.runId !== undefined) patch.runId = action.runId
       if (action.followUps !== undefined) patch.followUps = action.followUps ?? undefined
+      if (action.knowledgeBases !== undefined) patch.knowledgeBases = action.knowledgeBases ?? undefined
+      if (action.kbSegments !== undefined) patch.kbSegments = action.kbSegments ?? undefined
       if (Object.keys(patch).length === 0) return state
       return {
         ...state,

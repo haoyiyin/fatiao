@@ -26,6 +26,8 @@ export interface KbChipInputHandle {
 
 interface KbChipInputProps {
   initialText?: string
+  /** When set, rebuild DOM interleaving chips at their original positions. */
+  initialSegments?: KBTextSegment[]
   kbIds: string[]
   kbOptions: KbChip[]
   placeholder?: string
@@ -90,7 +92,7 @@ function appendText(parent: Node, text: string): void {
 
 export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
   function KbChipInput(
-    { initialText = '', kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey, onEscapeKey },
+    { initialText = '', initialSegments, kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey, onEscapeKey },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -192,6 +194,23 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       [nameOf, makeChip, removeChip, placeCaretEnd],
     )
 
+    // Interleave chips at their original positions (edit mode).
+    const rebuildFromSegments = useCallback(
+      (root: HTMLElement, segments: KBTextSegment[]) => {
+        root.textContent = ''
+        for (const seg of segments) {
+          if (seg.t === 'kb') {
+            root.appendChild(makeChip(seg.id, nameOf(seg.id), removeChip))
+            root.appendChild(document.createTextNode(' '))
+          } else {
+            appendText(root, seg.v)
+          }
+        }
+        placeCaretEnd(root)
+      },
+      [makeChip, nameOf, removeChip, placeCaretEnd],
+    )
+
     // Build once on mount, then reconcile when parent pushes a different kbIds set
     // (session restore / session switch). User chip edits go through the DOM only.
     useEffect(() => {
@@ -203,10 +222,14 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
         return
       }
       const text = root.childNodes.length > 0 ? readText(root) : initialTextRef.current
-      rebuildDom(root, kbIds, text)
+      if (root.childNodes.length === 0 && initialSegments && initialSegments.length > 0) {
+        rebuildFromSegments(root, initialSegments)
+      } else {
+        rebuildDom(root, kbIds, text)
+      }
       knownIdsRef.current = kbIds
       onTextChangeRef.current?.(text)
-    }, [kbIds, rebuildDom])
+    }, [kbIds, rebuildDom, rebuildFromSegments, initialSegments])
 
     // Sync chip labels once kbOptions finish loading.
     useEffect(() => {

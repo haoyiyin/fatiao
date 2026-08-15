@@ -1067,6 +1067,8 @@ export function useAgentBridge() {
     messageId: string,
     newContent: string,
     editKbIds?: string[],
+    editKbSegments?: KBTextSegment[],
+    editKbNames?: { id: string; name: string }[],
   ): Promise<void> => {
     const trimmed = newContent.trim()
     if (!trimmed) return
@@ -1180,7 +1182,14 @@ export function useAgentBridge() {
     // Only now that ensureDir resolved (or the session already owns a dir) may we
     // mutate + truncate — a failed ensureDir must not leave the renderer truncated
     // with no run.
-    dispatch({ type: 'message/update', sessionId, messageId, content: newContent })
+    dispatch({
+      type: 'message/update',
+      sessionId,
+      messageId,
+      content: newContent,
+      ...(editKbSegments?.length ? { kbSegments: editKbSegments } : { kbSegments: null }),
+      ...(editKbNames?.length ? { knowledgeBases: editKbNames } : { knowledgeBases: null }),
+    })
     dispatch({ type: 'message/truncateAfter', sessionId, id: messageId })
 
     try {

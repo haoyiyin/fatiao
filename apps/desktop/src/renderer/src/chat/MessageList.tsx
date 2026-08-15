@@ -9,7 +9,7 @@ import MessageBubble from './MessageBubble'
 import ArtifactChatCard from './ArtifactChatCard'
 import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
-import type { Session } from '../types/session'
+import type { Session, KBTextSegment } from '../types/session'
 
 export default function MessageList({
   onSend,
@@ -20,7 +20,14 @@ export default function MessageList({
   onSend?: (text: string) => void
   /** When set, render this session instead of store.activeSessionId (history preview). */
   session?: Session | null
-  onEditSave?: (sessionId: string, messageId: string, content: string, knowledgeBaseIds?: string[]) => void
+  onEditSave?: (
+    sessionId: string,
+    messageId: string,
+    content: string,
+    knowledgeBaseIds?: string[],
+    kbSegments?: KBTextSegment[],
+    knowledgeBases?: { id: string; name: string }[],
+  ) => void
   running?: boolean
 }): JSX.Element {
   const { store, dispatch } = useSession()
@@ -135,7 +142,8 @@ export default function MessageList({
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
             onEditSave={
               onEditSave && active
-                ? (messageId, content, kbIds) => onEditSave(active.id, messageId, content, kbIds)
+                ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
+                    onEditSave(active.id, messageId, content, kbIds, kbSegments, knowledgeBases)
                 : undefined
             }
           />

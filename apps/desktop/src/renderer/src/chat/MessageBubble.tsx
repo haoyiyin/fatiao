@@ -263,7 +263,13 @@ function isNewestAssistant(active: Session | null | undefined, messageId: string
 
 interface MessageBubbleProps {
   message: Message
-  onEditSave?: (messageId: string, content: string, knowledgeBaseIds?: string[]) => void
+  onEditSave?: (
+    messageId: string,
+    content: string,
+    knowledgeBaseIds?: string[],
+    kbSegments?: KBTextSegment[],
+    knowledgeBases?: { id: string; name: string }[],
+  ) => void
   canEdit?: boolean
 }
 
@@ -281,6 +287,16 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
   const [focused, setFocused] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
   const editChipRef = useRef<KbChipInputHandle>(null)
+
+  // Focus the edit input once it mounts (contentEditable has no autoFocus).
+  useEffect(() => {
+    if (editing) {
+      const raf = requestAnimationFrame(() => {
+        editChipRef.current?.focus()
+      })
+      return () => cancelAnimationFrame(raf)
+    }
+  }, [editing])
 
   // Run started (canEdit flips false) → leave edit mode; stale textarea must not survive.
   useEffect(() => {
@@ -323,8 +339,11 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
       return
     }
     const kbIds = editChipRef.current?.getKbIds() ?? editingKbIds
+    const kbSegments = editChipRef.current?.getSegments()
+    const names = new Map((message.knowledgeBases ?? []).map((kb) => [kb.id, kb.name]))
+    const knowledgeBases = kbIds.map((id) => ({ id, name: names.get(id) ?? id }))
     try {
-      await onEditSave?.(message.id, trimmed, kbIds)
+      await onEditSave?.(message.id, trimmed, kbIds, kbSegments, knowledgeBases)
     } catch {
       msg.error(t(locale, 'chat.err.E_SESSION_RUNNING'))
       return
@@ -501,6 +520,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
             <KbChipInput
               ref={editChipRef}
               initialText={body}
+              initialSegments={message.kbSegments}
               kbIds={editingKbIds}
               kbOptions={message.knowledgeBases ?? []}
               placeholder={body}

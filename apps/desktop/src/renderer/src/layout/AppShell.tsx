@@ -201,7 +201,7 @@ export default function AppShell(): JSX.Element {
                 cancelQueuedMessage={cancelQueuedMessage}
                 askUserPrompt={askUserPrompt}
                 onAskUserAnswer={onAskUserAnswer}
-                onEditSave={(sessionId, messageId, content, kbIds) => editAndRerun(sessionId, messageId, content, kbIds)}
+                onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
               />
             </Splitter.Panel>
             <Splitter.Panel
@@ -228,7 +228,7 @@ export default function AppShell(): JSX.Element {
             cancelQueuedMessage={cancelQueuedMessage}
             askUserPrompt={askUserPrompt}
             onAskUserAnswer={onAskUserAnswer}
-            onEditSave={(sessionId, messageId, content, kbIds) => editAndRerun(sessionId, messageId, content, kbIds)}
+            onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
           />
         )}
       </Layout>

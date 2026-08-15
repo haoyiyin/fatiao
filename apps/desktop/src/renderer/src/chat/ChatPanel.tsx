@@ -8,7 +8,7 @@ import SubagentPanel from './SubagentPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
-import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode } from '../types/session'
+import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { TodoSnapshot } from './TodoPanel'
 import type { SubagentSnapshot } from './SubagentPanel'
 import AskUserCard, { type AskUserPrompt } from './AskUserModal'
@@ -35,7 +35,14 @@ interface ChatPanelProps {
   cancelQueuedMessage?: (id: string) => void
   askUserPrompt?: AskUserPrompt | null
   onAskUserAnswer?: (requestId: string, value: string | boolean | null) => void
-  onEditSave?: (sessionId: string, messageId: string, content: string, knowledgeBaseIds?: string[]) => void
+  onEditSave?: (
+  sessionId: string,
+  messageId: string,
+  content: string,
+  knowledgeBaseIds?: string[],
+  kbSegments?: KBTextSegment[],
+  knowledgeBases?: { id: string; name: string }[],
+) => void
 }
 
 export default function ChatPanel({
