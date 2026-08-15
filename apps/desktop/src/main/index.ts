@@ -199,6 +199,13 @@ if (gotLock) {
       kbStore: KBStore,
       sidecar: KBService
     })
+    // Prewarm the KB sidecar in the background so knowledge calls never wait
+    // on a cold start (first-ever boot may download models — async, non-blocking).
+    setTimeout(() => {
+      void KBService.ensureReady().catch(() => {
+        // silent — on-demand ensureReady retries on the next real call
+      })
+    }, 3000)
     registerBrowserIpc(() => mainWindow)
     startScheduler()
 

@@ -7,7 +7,6 @@ import { t, type MessageKey } from '../i18n/i18n'
 const { Text } = Typography
 
 type KBFileStatus = 'pending' | 'done' | 'error'
-type KbServiceState = 'idle' | 'booting' | 'ready' | 'failed'
 
 interface KBFile {
   id: string
@@ -25,12 +24,6 @@ interface KB {
   name: string
   createdAt: string
   files: KBFile[]
-}
-
-interface KbStatus {
-  state: KbServiceState
-  modelsReady?: boolean
-  error?: string
 }
 
 type ApiResult<T> = { ok: true; value: T } | { ok: false; message: string; fatiaoCode?: string }
@@ -55,7 +48,6 @@ export default function KnowledgePanel(): JSX.Element {
   const [kbs, setKbs] = useState<KB[]>([])
   const [loading, setLoading] = useState(false)
   const [createName, setCreateName] = useState('')
-  const [service, setService] = useState<KbStatus | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -81,39 +73,25 @@ export default function KnowledgePanel(): JSX.Element {
     }
   }, [locale, msg])
 
-  const refreshStatus = useCallback(async () => {
-    try {
-      const res = (await api().kbStatus()) as ApiResult<KbStatus>
-      if (res?.ok && res.value) {
-        setService({ state: res.value.state, modelsReady: res.value.modelsReady, error: res.value.error })
-      }
-    } catch {
-      // best-effort
-    }
-  }, [])
-
   useEffect(() => {
     void refresh()
-    void refreshStatus()
-  }, [refresh, refreshStatus])
+  }, [refresh])
 
   useEffect(() => {
     const off = api().onKbProgress(() => {
       void refresh()
-      void refreshStatus()
     })
     return off
-  }, [refresh, refreshStatus])
+  }, [refresh])
 
   useEffect(() => {
     const hasPending = kbs.some((kb) => kb.files.some((f) => f.status === 'pending'))
     if (!hasPending) return
     const id = setInterval(() => {
       void refresh()
-      void refreshStatus()
     }, 2000)
     return () => clearInterval(id)
-  }, [kbs, refresh, refreshStatus])
+  }, [kbs, refresh])
 
   const handleCreate = async () => {
     const name = createName.trim()
@@ -192,37 +170,12 @@ export default function KnowledgePanel(): JSX.Element {
     })
   }
 
-  const serviceKey = service
-    ? (`kb.service${service.state[0].toUpperCase()}${service.state.slice(1)}` as MessageKey)
-    : null
-
-  const serviceStatus = (() => {
-    if (!service) return null
-    if (service.state === 'ready' && service.modelsReady === true) {
-      return { color: 'success' as const, key: 'kb.serviceReady' as MessageKey }
-    }
-    if ((service.state === 'ready' && service.modelsReady !== true) || service.state === 'booting') {
-      return { color: 'processing' as const, key: 'kb.serviceLoading' as MessageKey }
-    }
-    if (service.state === 'failed') {
-      return { color: 'error' as const, key: serviceKey! }
-    }
-    return { color: 'default' as const, key: serviceKey! }
-  })()
-
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        <Space size={8}>
-          <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-            {t(locale, 'kb.title')}
-          </Text>
-          {serviceStatus ? (
-            <Tag color={serviceStatus.color}>
-              {t(locale, 'kb.serviceStatus')}: {t(locale, serviceStatus.key)}
-            </Tag>
-          ) : null}
-        </Space>
+        <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
+          {t(locale, 'kb.title')}
+        </Text>
         <Space.Compact>
           <Input
             size="small"
