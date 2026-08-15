@@ -1,13 +1,11 @@
-"""Text embedding via embeddinggemma-300m ONNX (onnxruntime) + tokenizers.
+"""Text embedding via llama-cpp-python + embeddinggemma-300M-Q8_0.gguf.
 
-The onnx-community export already computes `sentence_embedding` (mean-pooled,
-shape [batch, 768]) as its second output, so this module only re-normalizes each
-row to unit length (required for cosine similarity against chroma's
-hnsw:space=cosine, which expects normalized vectors for exact cosine).
+The GGUF conversion from ggml-org embeds the pooling config (mean pooling),
+so llama.cpp returns the sentence embedding directly. We L2-normalize each
+row (cosine vs chroma's hnsw:space=cosine, which expects normalized vectors).
 """
 
 import argparse
-import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -15,8 +13,7 @@ from pathlib import Path
 import numpy as np
 
 MODEL_DIRNAME = "embeddinggemma-300m"
-# int8 (q8) graph only — fp32 is no longer shipped or downloaded.
-_ONNX_CANDIDATES = ("model_quantized.onnx",)
+_MODEL_FILE = "embeddinggemma-300M-Q8_0.gguf"
 _MAX_TOKENS = 2048
 
 _singleton = None
@@ -46,75 +43,46 @@ def get_model(model_dir=None):
 class EmbeddingModel:
     def __init__(self, model_dir=None):
         self.model_dir = Path(model_dir) if model_dir else default_model_dir()
-        self._session = None
-        self._tokenizer = None
-        self._embed_out = None
+        self._llm = None
         self._dim = None
 
-    def _find_onnx(self):
+    def _find_gguf(self):
         if not self.model_dir.is_dir():
             return None
-        for name in _ONNX_CANDIDATES:
-            p = self.model_dir / "onnx" / name
-            if p.exists():
-                return p
+        p = self.model_dir / _MODEL_FILE
+        if p.exists():
+            return p
         # tolerate a flat layout as a fallback
-        for name in _ONNX_CANDIDATES:
-            p = self.model_dir / name
-            if p.exists():
-                return p
+        p = self.model_dir / "gguf" / _MODEL_FILE
+        if p.exists():
+            return p
         return None
 
     def _load(self):
-        if self._session is not None:
+        if self._llm is not None:
             return
 
-        onnx_path = self._find_onnx()
-        if onnx_path is None:
+        gguf_path = self._find_gguf()
+        if gguf_path is None:
             raise RuntimeError(
-                f"E_KB_EMBED_NOT_READY: 模型文件缺失 (missing *.onnx under {self.model_dir})"
+                f"E_KB_EMBED_NOT_READY: 模型文件缺失 (missing {_MODEL_FILE} under {self.model_dir})"
             )
 
         try:
-            import onnxruntime as ort
-            from tokenizers import Tokenizer
+            from llama_cpp import Llama
 
-            tok_file = self.model_dir / "tokenizer.json"
-            if not tok_file.exists():
-                raise RuntimeError(
-                    f"E_KB_EMBED_NOT_READY: 缺少 tokenizer.json ({tok_file})"
-                )
-
-            opts = ort.SessionOptions()
-            opts.intra_op_num_threads = min(4, multiprocessing.cpu_count() or 1)
-            self._session = ort.InferenceSession(
-                str(onnx_path), sess_options=opts, providers=["CPUExecutionProvider"]
+            self._llm = Llama(
+                model_path=str(gguf_path),
+                embedding=True,
+                n_ctx=_MAX_TOKENS,
+                verbose=False,
             )
-
-            self._tokenizer = Tokenizer.from_file(str(tok_file))
-            self._tokenizer.enable_padding(pad_id=0, pad_token="<pad>")
-            self._tokenizer.enable_truncation(max_length=_MAX_TOKENS)
-
-            out_names = [o.name for o in self._session.get_outputs()]
-            if "sentence_embedding" in out_names:
-                self._embed_out = "sentence_embedding"
-            elif len(out_names) == 2:
-                self._embed_out = out_names[1]  # onnx export: (last_hidden_state, sentence_embedding)
-            else:
-                self._embed_out = out_names[-1]
-
-            for out in self._session.get_outputs():
-                if out.name == self._embed_out:
-                    self._dim = out.shape[-1]
-                    break
-            if self._dim is None:
-                raise RuntimeError(
-                    "E_KB_EMBED_NOT_READY: 无法确定输出维度 (unknown output dim)"
-                )
         except RuntimeError:
             raise
         except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"E_KB_EMBED_NOT_READY: 模型加载失败 ({exc})") from exc
+            raise RuntimeError(
+                f"E_KB_EMBED_NOT_READY: 模型加载失败 ({exc})"
+            ) from exc
 
     @property
     def dim(self):
@@ -130,34 +98,20 @@ class EmbeddingModel:
         """
         self._load()
         if not texts:
-            return np.zeros((0, self._dim), dtype=np.float32)
+            return np.zeros((0, self.dim), dtype=np.float32)
 
         if task == "search_query":
             texts = [f"task: search result | query: {t}" for t in texts]
         else:  # search_document (default)
             texts = [f"title: none | text: {t}" for t in texts]
+
         out = []
         for i in range(0, len(texts), 32):
-            batch = texts[i:i + 32]
-            encodings = self._tokenizer.encode_batch(list(batch))
-            ids = np.array([e.ids for e in encodings], dtype=np.int64)
-            mask = np.array([e.attention_mask for e in encodings], dtype=np.int64)
-
-            feed = {}
-            for inp in self._session.get_inputs():
-                low = inp.name.lower()
-                if "attention" in low or "mask" in low:
-                    feed[inp.name] = mask
-                else:
-                    feed[inp.name] = ids
-
-            outputs = self._session.run([self._embed_out], feed)
-            emb = np.asarray(outputs[0], dtype=np.float32)
-
-            if emb.ndim == 3:
-                mask3 = mask.astype(np.float32)[..., None]
-                emb = (emb * mask3).sum(axis=1) / np.maximum(mask3.sum(axis=1), 1.0)
-
+            batch = texts[i : i + 32]
+            res = self._llm.create_embedding(batch)
+            emb = np.asarray([d["embedding"] for d in res["data"]], dtype=np.float32)
+            if self._dim is None:
+                self._dim = int(emb.shape[1])
             norms = np.linalg.norm(emb, axis=1, keepdims=True)
             norms[norms == 0.0] = 1.0
             out.append(emb / norms)
@@ -174,7 +128,7 @@ def _selfcheck():
     try:
         emb = model.encode(["今天天气不错", "the quick brown fox", "今天天气不错"])
     except RuntimeError as exc:
-        if model._find_onnx() is not None:
+        if model._find_gguf() is not None:
             print(f"FAIL: {exc}", file=sys.stderr)
             return 1
         # model dir absent -> try to download once, then retry.

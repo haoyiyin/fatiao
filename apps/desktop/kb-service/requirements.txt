@@ -2,9 +2,8 @@
 fastapi
 uvicorn
 python-multipart
-onnxruntime
-huggingface_hub
 numpy
+huggingface_hub
 pypdf
 pymupdf
 python-docx
@@ -18,3 +17,4 @@ Pillow
 pytesseract
 chromadb
 extract-msg
+llama-cpp-python
