@@ -29,7 +29,7 @@ import {
 } from './agent/approvalQueue'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
-import { getNames } from './knowledge/kbStore'
+import { getNames, isIngested } from './knowledge/kbStore'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -237,6 +237,14 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       const missing = knowledgeBaseIds.find((id) => !names[id])
       if (missing) {
         return { ok: false, message: '知识库不存在', fatiaoCode: 'E_KB_NOT_FOUND' }
+      }
+      const notIngested = knowledgeBaseIds.find((id) => !isIngested(id))
+      if (notIngested) {
+        return {
+          ok: false,
+          message: '知识库尚未入库文档，请先上传文件',
+          fatiaoCode: FatiaoErrorCode.KB_NOT_INGESTED,
+        }
       }
       kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] }))
     }

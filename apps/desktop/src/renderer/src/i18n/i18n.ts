@@ -27,6 +27,7 @@ export type MessageKey =
   | 'composer.kbPlaceholder'
   | 'composer.kbEmpty'
   | 'composer.kbLabel'
+  | 'composer.kbButton'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -220,12 +221,16 @@ export type MessageKey =
   | 'kb.nameRequired'
   | 'kb.deleteConfirmTitle'
   | 'kb.deleteConfirmBody'
+  | 'kb.deleteFile'
+  | 'kb.deleteFileConfirmTitle'
+  | 'kb.deleteFileConfirmBody'
   | 'kb.files'
   | 'kb.noFiles'
   | 'kb.statusPending'
   | 'kb.statusDone'
   | 'kb.statusError'
   | 'kb.serviceStatus'
+  | 'kb.serviceLoading'
   | 'kb.serviceIdle'
   | 'kb.serviceBooting'
   | 'kb.serviceReady'
@@ -420,6 +425,7 @@ const zh: Record<MessageKey, string> = {
   'composer.kbPlaceholder': '知识库（可选）',
   'composer.kbEmpty': '暂无知识库，可在侧栏创建',
   'composer.kbLabel': '知识库',
+  'composer.kbButton': '@ 知识库',
   'hero.noSelection.title': '开始自动化任务',
   'hero.noSelection.sub': '新建任务，用自然语言描述你想完成的操作',
   'hero.emptyTask.title': '发条就绪',
@@ -615,12 +621,16 @@ const zh: Record<MessageKey, string> = {
   'kb.nameRequired': '名称不能为空',
   'kb.deleteConfirmTitle': '删除知识库',
   'kb.deleteConfirmBody': '删除后其中已索引的文件将不可检索，确定删除「{name}」？',
+  'kb.deleteFile': '删除文件',
+  'kb.deleteFileConfirmTitle': '删除文件',
+  'kb.deleteFileConfirmBody': '确定从「{name}」删除该文件？删除后其内容将不可检索。',
   'kb.files': '文件',
   'kb.noFiles': '暂无文件',
   'kb.statusPending': '待处理',
   'kb.statusDone': '已索引',
   'kb.statusError': '失败',
   'kb.serviceStatus': '服务状态',
+  'kb.serviceLoading': '模型加载中',
   'kb.serviceIdle': '未启动',
   'kb.serviceBooting': '启动中',
   'kb.serviceReady': '就绪',
@@ -815,6 +825,7 @@ const en: Record<MessageKey, string> = {
   'composer.kbPlaceholder': 'Knowledge bases (optional)',
   'composer.kbEmpty': 'No KBs yet — create one in the sidebar',
   'composer.kbLabel': 'KB',
+  'composer.kbButton': '@ KB',
   'hero.noSelection.title': 'Start Automation',
   'hero.noSelection.sub': 'Create a new task and describe what you want to accomplish',
   'hero.emptyTask.title': 'Fatiao Ready',
@@ -1010,12 +1021,16 @@ const en: Record<MessageKey, string> = {
   'kb.nameRequired': 'Name required',
   'kb.deleteConfirmTitle': 'Delete KB',
   'kb.deleteConfirmBody': 'Delete KB 「{name}」? Indexed files become unsearchable.',
+  'kb.deleteFile': 'Delete file',
+  'kb.deleteFileConfirmTitle': 'Delete file',
+  'kb.deleteFileConfirmBody': 'Delete file "{name}"? Its content will no longer be searchable.',
   'kb.files': 'Files',
   'kb.noFiles': 'No files',
   'kb.statusPending': 'pending',
   'kb.statusDone': 'indexed',
   'kb.statusError': 'failed',
   'kb.serviceStatus': 'Service',
+  'kb.serviceLoading': 'Loading models',
   'kb.serviceIdle': 'idle',
   'kb.serviceBooting': 'starting',
   'kb.serviceReady': 'ready',

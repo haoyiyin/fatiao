@@ -91,6 +91,7 @@ export interface KnowledgeIpcDeps {
 
 const CreateSchema = z.object({ name: z.string().trim().min(1).max(40) })
 const RemoveSchema = z.object({ kbId: z.string() })
+const RemoveFileSchema = z.object({ kbId: z.string(), fileId: z.string() })
 const AddFilesSchema = z.object({ kbId: z.string() })
 
 export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
@@ -136,6 +137,35 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
         }
       }
       return success({ removed })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err), errCode(err))
+    }
+  })
+
+  ipcMain.handle('knowledge:removeFile', async (_e, params: unknown): Promise<Result<unknown>> => {
+    try {
+      const parsed = RemoveFileSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const { kbId, fileId } = parsed.data
+      const kb = kbStore.list().find((k) => k.id === kbId)
+      if (!kb) return failure('知识库不存在', FatiaoErrorCode.KB_NOT_FOUND)
+      const file = kb.files.find((f) => f.id === fileId)
+      if (!file) return failure('文件不存在', FatiaoErrorCode.KB_NOT_FOUND)
+
+      if (sidecar.getState() !== 'ready') {
+        return failure('知识库服务不可用', FatiaoErrorCode.KB_SIDECAR_UNREACHABLE)
+      }
+      const res = await sidecar.sidecarFetch('/delete_file', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kb_id: kbId, file_name: file.name })
+      })
+      if (!res.ok) {
+        const body = (res.data ?? {}) as { ok?: boolean; code?: string; error?: string }
+        return failure(body.error ?? res.message ?? '删除失败', body.code ?? res.fatiaoCode)
+      }
+      kbStore.removeFile(kbId, fileId)
+      return success({ removed: true })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), errCode(err))
     }
@@ -205,7 +235,11 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
         const form = new FormData()
         form.append('kb_id', kbId)
         form.append('file', new Blob([buffer], { type: mimeFor(ext) }), name)
-        const res = await sidecar.sidecarFetch('/ingest', { method: 'POST', body: form })
+        const res = await sidecar.sidecarFetch(
+          '/ingest',
+          { method: 'POST', body: form },
+          { timeoutMs: 600_000 }
+        )
         const body = (res.data ?? {}) as { ok?: boolean; chunks?: number; error?: string; code?: string }
         if (res.ok && body.ok !== false) {
           kbStore.updateFile(kbId, fileId, {
@@ -232,6 +266,10 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
   })
 
   ipcMain.handle('knowledge:status', async (): Promise<Result<unknown>> => {
-    return success({ state: sidecar.getState(), error: sidecar.getPythonError() })
+    return success({
+      state: sidecar.getState(),
+      modelsReady: sidecar.getModelsReady(),
+      error: sidecar.getPythonError(),
+    })
   })
 }

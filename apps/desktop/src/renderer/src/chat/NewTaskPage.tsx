@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, App } from 'antd'
+import { Input, Button, Select, Dropdown, Badge, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
-import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined, CloseOutlined, AppstoreOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
@@ -233,40 +233,50 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         )}
         <div className="ft-composer-card">
           <div className="ft-composer-input-wrap">
-            <Button
-              type="text"
-              className="ft-composer-send"
-              icon={<PaperClipOutlined />}
-              onClick={handleAttach}
-              title={t(locale, 'composer.upload')}
-              aria-label={t(locale, 'composer.upload')}
-            />
-            <Select
-              className="ft-composer-kb"
-              size="small"
-              mode="multiple"
-              allowClear
-              variant="borderless"
-              popupMatchSelectWidth={false}
-              style={{ maxWidth: 220, flexShrink: 0 }}
-              value={kbIds}
-              placeholder={t(locale, 'composer.kbPlaceholder')}
-              onChange={(ids: string[]) => setKbIds(ids ?? [])}
-              onFocus={() => void loadKbs()}
-              options={kbOptions.map((kb) => ({ label: kb.name, value: kb.id }))}
-              notFoundContent={kbOptions.length === 0 ? t(locale, 'composer.kbEmpty') : undefined}
-              title={t(locale, 'composer.kbLabel')}
-              aria-label={t(locale, 'composer.kbLabel')}
-              tabIndex={-1}
-            />
-            <PermissionControls
-              value={permissionMode}
-              locale={locale}
-              onChange={(cfg) => {
-                setPermissionMode(cfg)
-                setLastPermissionMode(cfg)
-              }}
-            />
+            <div className="ft-composer-left-col">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <Button
+                  type="text"
+                  className="ft-composer-send"
+                  icon={<PaperClipOutlined />}
+                  onClick={handleAttach}
+                  title={t(locale, 'composer.upload')}
+                  aria-label={t(locale, 'composer.upload')}
+                />
+                <Dropdown
+                  trigger={['click']}
+                  onOpenChange={(open) => {
+                    if (open) void loadKbs()
+                  }}
+                  menu={{
+                    items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name })),
+                    selectable: true,
+                    multiple: true,
+                    selectedKeys: kbIds,
+                    onSelect: ({ selectedKeys }) => setKbIds(selectedKeys),
+                    onDeselect: ({ selectedKeys }) => setKbIds(selectedKeys),
+                  }}
+                >
+                  <Badge count={kbIds.length} size="small">
+                    <Button
+                      type="text"
+                      className="ft-composer-send"
+                      icon={<AppstoreOutlined />}
+                      title={t(locale, 'composer.kbButton')}
+                      aria-label={t(locale, 'composer.kbButton')}
+                    />
+                  </Badge>
+                </Dropdown>
+              </div>
+              <PermissionControls
+                value={permissionMode}
+                locale={locale}
+                onChange={(cfg) => {
+                  setPermissionMode(cfg)
+                  setLastPermissionMode(cfg)
+                }}
+              />
+            </div>
             <TextArea
               ref={textAreaRef}
               className="ft-composer-input"

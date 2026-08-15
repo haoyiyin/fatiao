@@ -25,6 +25,7 @@ export const FatiaoErrorCode = {
   APPROVAL_EXPIRED: 'E_APPROVAL_EXPIRED',
   IPC_SENDER: 'E_IPC_SENDER',
   KB_SIDECAR_UNREACHABLE: 'E_KB_SIDECAR_UNREACHABLE',
+  KB_TIMEOUT: 'E_KB_TIMEOUT',
   KB_BOOTSTRAP_FAILED: 'E_KB_BOOTSTRAP_FAILED',
   KB_PYTHON_NOT_FOUND: 'E_KB_PYTHON_NOT_FOUND',
   KB_PARSE_FAILED: 'E_KB_PARSE_FAILED',
@@ -34,6 +35,7 @@ export const FatiaoErrorCode = {
   KB_EMBED_NOT_READY: 'E_KB_EMBED_NOT_READY',
   KB_NOT_FOUND: 'E_KB_NOT_FOUND',
   KB_DUPLICATE_NAME: 'E_KB_DUPLICATE_NAME',
+  KB_NOT_INGESTED: 'E_KB_NOT_INGESTED',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -65,6 +67,7 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_APPROVAL_EXPIRED: '审批请求已超时。',
   E_IPC_SENDER: '拒绝：IPC 发送方不是主窗口',
   E_KB_SIDECAR_UNREACHABLE: '知识库服务不可用',
+  E_KB_TIMEOUT: '知识库服务响应超时',
   E_KB_BOOTSTRAP_FAILED: '知识库服务启动失败',
   E_KB_PYTHON_NOT_FOUND: '未找到 Python 3.12，无法启动知识库服务',
   E_KB_PARSE_FAILED: '文件解析失败',
@@ -72,6 +75,7 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_KB_TESSERACT_FAILED: 'OCR 组件不可用',
   E_KB_AUDIO_UNAVAILABLE: '音频转写不可用',
   E_KB_EMBED_NOT_READY: '向量模型未就绪',
+  E_KB_NOT_INGESTED: '知识库尚未入库文档',
   E_KB_NOT_FOUND: '知识库不存在',
   E_KB_DUPLICATE_NAME: '知识库名称已存在',
 }

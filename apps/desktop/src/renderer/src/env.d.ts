@@ -96,6 +96,7 @@ automationPing: () => Promise<unknown>
     kbCreate: (name: string) => Promise<unknown>
     kbRemove: (kbId: string) => Promise<unknown>
     kbAddFiles: (kbId: string) => Promise<unknown>
+    kbRemoveFile: (kbId: string, fileId: string) => Promise<unknown>
     kbStatus: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings

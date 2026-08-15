@@ -29,6 +29,7 @@ interface KB {
 
 interface KbStatus {
   state: KbServiceState
+  modelsReady?: boolean
   error?: string
 }
 
@@ -45,13 +46,6 @@ const fileStatusColor: Record<KBFileStatus, string> = {
   pending: 'default',
   done: 'success',
   error: 'error',
-}
-
-const serviceColor: Record<KbServiceState, string> = {
-  idle: 'default',
-  booting: 'processing',
-  ready: 'success',
-  failed: 'error',
 }
 
 export default function KnowledgePanel(): JSX.Element {
@@ -90,7 +84,9 @@ export default function KnowledgePanel(): JSX.Element {
   const refreshStatus = useCallback(async () => {
     try {
       const res = (await api().kbStatus()) as ApiResult<KbStatus>
-      if (res?.ok && res.value) setService(res.value)
+      if (res?.ok && res.value) {
+        setService({ state: res.value.state, modelsReady: res.value.modelsReady, error: res.value.error })
+      }
     } catch {
       // best-effort
     }
@@ -108,6 +104,16 @@ export default function KnowledgePanel(): JSX.Element {
     })
     return off
   }, [refresh, refreshStatus])
+
+  useEffect(() => {
+    const hasPending = kbs.some((kb) => kb.files.some((f) => f.status === 'pending'))
+    if (!hasPending) return
+    const id = setInterval(() => {
+      void refresh()
+      void refreshStatus()
+    }, 2000)
+    return () => clearInterval(id)
+  }, [kbs, refresh, refreshStatus])
 
   const handleCreate = async () => {
     const name = createName.trim()
@@ -162,9 +168,47 @@ export default function KnowledgePanel(): JSX.Element {
     })
   }
 
+  const handleRemoveFile = (kb: KB, f: KBFile) => {
+    modal.confirm({
+      title: t(locale, 'kb.deleteFileConfirmTitle'),
+      content: t(locale, 'kb.deleteFileConfirmBody', { name: f.name }),
+      okText: t(locale, 'common.delete'),
+      cancelText: t(locale, 'common.cancel'),
+      okButtonProps: { danger: true },
+      centered: true,
+      onOk: async () => {
+        try {
+          const res = (await api().kbRemoveFile(kb.id, f.id)) as ApiResult<unknown>
+          if (res?.ok) {
+            msg.success(t(locale, 'automation.deleteSuccess'))
+            await refresh()
+          } else {
+            msg.error(res?.message || t(locale, 'skills.loadError'))
+          }
+        } catch {
+          msg.error(t(locale, 'skills.loadError'))
+        }
+      },
+    })
+  }
+
   const serviceKey = service
     ? (`kb.service${service.state[0].toUpperCase()}${service.state.slice(1)}` as MessageKey)
     : null
+
+  const serviceStatus = (() => {
+    if (!service) return null
+    if (service.state === 'ready' && service.modelsReady === true) {
+      return { color: 'success' as const, key: 'kb.serviceReady' as MessageKey }
+    }
+    if ((service.state === 'ready' && service.modelsReady !== true) || service.state === 'booting') {
+      return { color: 'processing' as const, key: 'kb.serviceLoading' as MessageKey }
+    }
+    if (service.state === 'failed') {
+      return { color: 'error' as const, key: serviceKey! }
+    }
+    return { color: 'default' as const, key: serviceKey! }
+  })()
 
   return (
     <div className="ft-auto-panel ft-skills-panel">
@@ -173,9 +217,9 @@ export default function KnowledgePanel(): JSX.Element {
           <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
             {t(locale, 'kb.title')}
           </Text>
-          {service ? (
-            <Tag color={serviceColor[service.state]}>
-              {t(locale, 'kb.serviceStatus')}: {t(locale, serviceKey!)}
+          {serviceStatus ? (
+            <Tag color={serviceStatus.color}>
+              {t(locale, 'kb.serviceStatus')}: {t(locale, serviceStatus.key)}
             </Tag>
           ) : null}
         </Space>
@@ -287,6 +331,16 @@ export default function KnowledgePanel(): JSX.Element {
                                       {f.error}
                                     </Text>
                                   ) : null}
+                                  <Button
+                                    type="text"
+                                    size="small"
+                                    danger
+                                    icon={<DeleteOutlined />}
+                                    title={t(locale, 'kb.deleteFile')}
+                                    aria-label={t(locale, 'kb.deleteFile')}
+                                    onClick={() => void handleRemoveFile(kb, f)}
+                                    style={{ marginLeft: 'auto' }}
+                                  />
                                 </Space>
                               </List.Item>
                             )}

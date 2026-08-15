@@ -1,7 +1,13 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Input, Button, Select, App } from 'antd'
+import { Input, Button, Select, Dropdown, Badge, App } from 'antd'
 import type { TextAreaRef } from 'antd/es/input/TextArea'
-import { SendOutlined, BorderOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
+import {
+  SendOutlined,
+  BorderOutlined,
+  PaperClipOutlined,
+  CloseOutlined,
+  AppstoreOutlined,
+} from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type AppLocale } from '../i18n/i18n'
@@ -128,6 +134,7 @@ export default function ChatComposer({
   }, [loadKbs])
 
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
+  const selectedCount = activeSession?.knowledgeBaseIds?.length ?? 0
   const modelOverride = activeSession?.modelOverride ?? null
   const modelValue = modelValueFromOverride(modelOverride)
 
@@ -361,53 +368,68 @@ export default function ChatComposer({
       <div className="ft-composer-card">
         <div className="ft-composer-input-wrap">
           <div className="ft-composer-left-col">
-            <Button
-              type="text"
-              className="ft-composer-send"
-              icon={<PaperClipOutlined />}
-              onClick={handleUpload}
-              title={t(locale, 'composer.upload')}
-              aria-label={t(locale, 'composer.upload')}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Button
+                type="text"
+                className="ft-composer-send"
+                icon={<PaperClipOutlined />}
+                onClick={handleUpload}
+                title={t(locale, 'composer.upload')}
+                aria-label={t(locale, 'composer.upload')}
+              />
+              <Dropdown
+                trigger={['click']}
+                onOpenChange={(open) => {
+                  if (open) void loadKbs()
+                }}
+                menu={{
+                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name })),
+                  selectable: true,
+                  multiple: true,
+                  selectedKeys: activeSession?.knowledgeBaseIds ?? [],
+                  onSelect: ({ selectedKeys }) => {
+                    if (!store.activeSessionId) return
+                    dispatch({
+                      type: 'session/setKnowledgeBaseIds',
+                      sessionId: store.activeSessionId,
+                      knowledgeBaseIds: selectedKeys,
+                    })
+                  },
+                  onDeselect: ({ selectedKeys }) => {
+                    if (!store.activeSessionId) return
+                    dispatch({
+                      type: 'session/setKnowledgeBaseIds',
+                      sessionId: store.activeSessionId,
+                      knowledgeBaseIds: selectedKeys,
+                    })
+                  },
+                }}
+              >
+                <Badge count={selectedCount} size="small">
+                  <Button
+                    type="text"
+                    className="ft-composer-send"
+                    icon={<AppstoreOutlined />}
+                    disabled={!store.activeSessionId}
+                    title={t(locale, 'composer.kbButton')}
+                    aria-label={t(locale, 'composer.kbButton')}
+                  />
+                </Badge>
+              </Dropdown>
+            </div>
+            <PermissionControls
+              value={activeSession?.permissionMode}
+              locale={locale}
+              onChange={(cfg) => {
+                if (!store.activeSessionId) return
+                dispatch({
+                  type: 'session/setPermissionMode',
+                  sessionId: store.activeSessionId,
+                  permissionMode: cfg,
+                })
+                setLastPermissionMode(cfg)
+              }}
             />
-          <Select
-            className="ft-composer-kb"
-            size="small"
-            mode="multiple"
-            allowClear
-            variant="borderless"
-            popupMatchSelectWidth={false}
-            style={{ maxWidth: 220, flexShrink: 0 }}
-            disabled={!store.activeSessionId}
-            value={activeSession?.knowledgeBaseIds ?? []}
-            placeholder={t(locale, 'composer.kbPlaceholder')}
-            onChange={(ids: string[]) => {
-              if (!store.activeSessionId) return
-              dispatch({
-                type: 'session/setKnowledgeBaseIds',
-                sessionId: store.activeSessionId,
-                knowledgeBaseIds: ids ?? [],
-              })
-            }}
-            onFocus={() => void loadKbs()}
-            options={kbOptions.map((kb) => ({ label: kb.name, value: kb.id }))}
-            notFoundContent={kbOptions.length === 0 ? t(locale, 'composer.kbEmpty') : undefined}
-            title={t(locale, 'composer.kbLabel')}
-            aria-label={t(locale, 'composer.kbLabel')}
-            tabIndex={-1}
-          />
-          <PermissionControls
-            value={activeSession?.permissionMode}
-            locale={locale}
-            onChange={(cfg) => {
-              if (!store.activeSessionId) return
-              dispatch({
-                type: 'session/setPermissionMode',
-                sessionId: store.activeSessionId,
-                permissionMode: cfg,
-              })
-              setLastPermissionMode(cfg)
-            }}
-          />
           </div>
           <TextArea
             ref={textAreaRef}

@@ -4,6 +4,7 @@ Endpoints are stubs (501). Chroma helpers are lazy so importing this module does
 not require chromadb unless a collection is actually requested.
 """
 
+import asyncio
 import os
 import re
 import shutil
@@ -41,6 +42,10 @@ class SearchRequest(BaseModel):
 
 class DeleteKbRequest(BaseModel):
     kb_id: str
+
+class DeleteFileRequest(BaseModel):
+    kb_id: str
+    file_name: str
 
 
 app = FastAPI()
@@ -98,9 +103,15 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
     tmp_dir.mkdir(parents=True, exist_ok=True)
     suffix = Path(file.filename or "").suffix or ".txt"
     fd, tmp_path = tempfile.mkstemp(suffix=suffix, dir=str(tmp_dir))
+    file_name = Path(file.filename or "upload").name
+    proceed = False
     try:
         with os.fdopen(fd, "wb") as out:
             shutil.copyfileobj(file.file, out)
+        # Fast-fail parse stays on the event loop: empty/bad files shouldn't spin
+        # up a worker thread. The tmp file is kept for the success path because
+        # _do_ingest re-reads the same path in the worker; fast-fail paths unlink
+        # it here so empty/bad uploads don't leak temp files.
         text = parsers._read_file(tmp_path)
         chunks = split_text(text)
         if not chunks:
@@ -108,6 +119,7 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
                 {"ok": False, "code": "E_KB_PARSE_FAILED", "error": "文件内容为空"},
                 status_code=422,
             )
+        proceed = True
     except parsers.UnsupportedFormat as exc:
         return JSONResponse(
             {"ok": False, "code": "E_KB_UNSUPPORTED_FORMAT", "error": str(exc)},
@@ -118,30 +130,37 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
             {"ok": False, "code": exc.code, "error": str(exc)}, status_code=422
         )
     finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
+        if not proceed:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
     try:
-        vecs = get_model().encode(chunks, task="search_document")
+        # NOTE: first-request ONNX model load (tens of seconds) happens here in the
+        # worker thread, so /health stays responsive during ingest.
+        result = await asyncio.to_thread(_do_ingest, str(tmp_path), file_name, kb_id)
+    except parsers.UnsupportedFormat as exc:
+        return JSONResponse(
+            {"ok": False, "code": "E_KB_UNSUPPORTED_FORMAT", "error": str(exc)},
+            status_code=400,
+        )
+    except parsers.ParseError as exc:
+        return JSONResponse(
+            {"ok": False, "code": exc.code, "error": str(exc)}, status_code=422
+        )
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"ok": False, "code": "E_KB_EMBED_NOT_READY", "error": str(exc)},
             status_code=503,
         )
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
 
-    file_name = Path(file.filename or "upload").name
-    ext = Path(file_name).suffix
-    file_id = f"{Path(file_name).stem}-{uuid4().hex[:8]}"
-    collection = _collection(kb_id)
-    collection.add(
-        ids=[f"{file_id}:{i}" for i in range(len(chunks))],
-        documents=chunks,
-        embeddings=vecs.tolist(),
-        metadatas=[{"source": file_name, "ext": ext, "chunk_i": i} for i in range(len(chunks))],
-    )
-    return {"ok": True, "status": "done", "chunks": len(chunks)}
+    return {"ok": True, "status": "done", **result}
 
 
 @app.post("/search")
@@ -185,6 +204,8 @@ def search(body: SearchRequest):
             )
         except Exception:  # noqa: BLE001
             continue
+        if collection.count() == 0:
+            continue
         res = collection.query(
             query_embeddings=vec.tolist(),
             n_results=limit,
@@ -205,7 +226,7 @@ def search(body: SearchRequest):
 
     if not found:
         return JSONResponse(
-            {"ok": False, "code": "E_KB_NOT_FOUND", "error": "知识库不存在"},
+            {"ok": False, "code": "E_KB_NOT_INGESTED", "error": "知识库尚未入库文档"},
             status_code=404,
         )
 
@@ -226,8 +247,46 @@ def delete_kb(body: DeleteKbRequest):
         pass
     return {"ok": True}
 
+@app.post("/delete_file")
+def delete_file(body: DeleteFileRequest):
+    if not KB_ID_RE.fullmatch(body.kb_id):
+        return JSONResponse(
+            {"ok": False, "code": "E_KB_INVALID_ID", "error": f"invalid kb_id: {body.kb_id!r}"},
+            status_code=400,
+        )
+    file_name = body.file_name.strip()
+    if not file_name:
+        return JSONResponse(
+            {"ok": False, "code": "E_KB_INVALID_ID", "error": "file_name is required"},
+            status_code=400,
+        )
+
+    from chromadb.errors import NotFoundError
+
+    try:
+        collection = _get_collection(body.kb_id)
+    except NotFoundError:
+        return {"ok": True, "deleted": 0}
+    res = collection.delete(where={"source": file_name})
+    return {"ok": True, "deleted": len(res) if isinstance(res, list) else 0}
 
 _chroma_client = None
+
+def _do_ingest(tmp_path: str, file_name: str, kb_id: str) -> dict:
+    """Sync ingest core, run in a worker thread via asyncio.to_thread."""
+    text = parsers._read_file(tmp_path)
+    chunks = split_text(text)
+    vecs = get_model().encode(chunks, task="search_document")
+    ext = Path(file_name).suffix
+    file_id = f"{Path(file_name).stem}-{uuid4().hex[:8]}"
+    collection = _collection(kb_id)
+    collection.add(
+        ids=[f"{file_id}:{i}" for i in range(len(chunks))],
+        documents=chunks,
+        embeddings=vecs.tolist(),
+        metadatas=[{"source": file_name, "ext": ext, "chunk_i": i} for i in range(len(chunks))],
+    )
+    return {"chunks": len(chunks)}
 
 
 def _client():

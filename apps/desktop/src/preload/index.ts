@@ -128,6 +128,8 @@ const api = {
     ipcRenderer.invoke('knowledge:remove', { kbId }),
   kbAddFiles: (kbId: string): Promise<unknown> =>
     ipcRenderer.invoke('knowledge:addFiles', { kbId }),
+  kbRemoveFile: (kbId: string, fileId: string): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:removeFile', { kbId, fileId }),
   kbStatus: (): Promise<unknown> => ipcRenderer.invoke('knowledge:status'),
   onKbProgress: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

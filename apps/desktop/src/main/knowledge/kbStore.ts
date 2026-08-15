@@ -118,6 +118,22 @@ export function remove(id: string): boolean {
   return true
 }
 
+export function removeFile(kbId: string, fileId: string): boolean {
+  const idx = load()
+  const kb = idx.kbs.find((k) => k.id === kbId)
+  if (!kb) return false
+  const before = kb.files.length
+  kb.files = kb.files.filter((f) => f.id !== fileId)
+  if (kb.files.length === before) return false
+  save(idx)
+  return true
+}
+
+export function isIngested(kbId: string): boolean {
+  const kb = load().kbs.find((k) => k.id === kbId)
+  return !!kb && kb.files.some((f) => f.status === 'done')
+}
+
 export function addFile(
   kbId: string,
   meta: { id: string; name: string; ext: string; size: number },

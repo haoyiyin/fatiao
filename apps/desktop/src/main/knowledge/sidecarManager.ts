@@ -32,6 +32,7 @@ let currentChild: ChildProcess | null = null
 let currentPort = 0
 let currentToken = ''
 let hasBeenReady = false
+let modelsReady = false
 let bootPromise: Promise<EnsureReadyResult> | null = null
 let discovered: Python | null = null
 let pythonError: string | null = null
@@ -52,6 +53,10 @@ export function getState(): SidecarState {
 
 export function getPythonError(): string | null {
   return pythonError
+}
+
+export function getModelsReady(): boolean {
+  return modelsReady
 }
 
 function kbServiceDir(): string {
@@ -180,7 +185,13 @@ async function waitHealthy(port: number, timeoutMs: number): Promise<boolean> {
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/health`)
-      if (res.ok) return true
+      if (res.ok) {
+        const body = (await res.json().catch(() => undefined)) as
+          | { models_ready?: boolean }
+          | undefined
+        modelsReady = body?.models_ready === true
+        return true
+      }
     } catch {
       // not up yet
     }
@@ -194,6 +205,7 @@ function onceExit(child: ChildProcess): Promise<number | null> {
 }
 
 async function start(): Promise<EnsureReadyResult> {
+  modelsReady = false
   const venvPython = join(dataRoot, 'knowledge', 'runtime', 'venv', 'Scripts', 'python.exe')
   const timeoutMs = hasBeenReady ? 10_000 : 120_000
   const backoff = [2000, 4000, 8000]
@@ -203,6 +215,10 @@ async function start(): Promise<EnsureReadyResult> {
     const token = randomUUID()
     currentPort = port
     currentToken = token
+
+    const logDir = join(dataRoot, 'logs')
+    mkdirSync(logDir, { recursive: true })
+    const logStream = createWriteStream(join(logDir, 'kb-sidecar.log'), { flags: 'a' })
 
     const child = spawn(
       venvPython,
@@ -215,11 +231,12 @@ async function start(): Promise<EnsureReadyResult> {
           FATIAO_KB_TOKEN: token,
           FATIAO_KB_PORT: String(port)
         },
-        stdio: 'ignore',
+        stdio: ['ignore', logStream, logStream],
         windowsHide: true
       }
     )
     currentChild = child
+    child.once('exit', () => logStream.end())
 
     const exited = onceExit(child)
     const errored = new Promise<null>((resolve) => child.once('error', () => resolve(null)))
@@ -285,17 +302,32 @@ export function ensureReady(): Promise<EnsureReadyResult> {
   return bootPromise
 }
 
-export async function sidecarFetch(path: string, init?: RequestInit): Promise<SidecarFetchResult> {
+export async function sidecarFetch(
+  path: string,
+  init?: RequestInit,
+  opts?: { timeoutMs?: number }
+): Promise<SidecarFetchResult> {
   if (state !== 'ready') {
     return { ok: false, fatiaoCode: 'E_KB_SIDECAR_UNREACHABLE', message: '知识库服务不可用' }
   }
   const headers = init?.headers ? new Headers(init.headers) : new Headers()
   headers.set('X-Fatiao-Token', currentToken)
+  // Default 30s so a wedged sidecar can't leave the Promise unsettled forever.
+  // Caller-provided signal (if any) wins; otherwise attach an abort timeout.
+  const timeoutMs = opts?.timeoutMs ?? 30_000
+  const signal = init?.signal ?? AbortSignal.timeout(timeoutMs)
   try {
-    const res = await fetch(`http://127.0.0.1:${currentPort}${path}`, { ...init, headers })
+    const res = await fetch(`http://127.0.0.1:${currentPort}${path}`, { ...init, headers, signal })
     const body = await res.json().catch(() => undefined)
     return { ok: res.ok, status: res.status, data: body }
-  } catch {
+  } catch (err) {
+    const name = (err as { name?: string } | null)?.name
+    // AbortSignal.timeout throws TimeoutError in Node 18+; Electron may surface
+    // a DOMException with the same name. Either way the request timed out — do
+    // NOT stop the sidecar because the ingest task may still be running inside it.
+    if (name === 'TimeoutError' || (err instanceof DOMException && err.name === 'TimeoutError')) {
+      return { ok: false, fatiaoCode: 'E_KB_TIMEOUT', message: '知识库服务响应超时' }
+    }
     // Fetch only runs while state === 'ready'; if the sidecar died mid-request,
     // tear the stale child down (Windows: tree-kill) before clearing state so a
     // later ensureReady() can respawn without leaving an orphan behind.
@@ -307,6 +339,7 @@ export async function sidecarFetch(path: string, init?: RequestInit): Promise<Si
 }
 
 export function stopSidecar(): void {
+  modelsReady = false
   const child = currentChild
   currentChild = null
   if (child && child.pid) {
