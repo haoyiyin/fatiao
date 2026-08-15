@@ -851,7 +851,10 @@ export function useAgentBridge() {
   const runOne = async (
     sid: string,
     text: string,
-    opts?: { modelOverride?: import('../types/session').ModelOverride | null },
+    opts?: {
+      modelOverride?: import('../types/session').ModelOverride | null
+      knowledgeBaseIds?: string[]
+    },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
     kbSegments?: KBTextSegment[],
@@ -963,8 +966,10 @@ export function useAgentBridge() {
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
+      // Per-send ids only. Session knowledgeBaseIds is the composer draft and
+      // is cleared on send — never reuse it as the run's KB mount list.
       const knowledgeBaseIds: string[] =
-        ((session as { knowledgeBaseIds?: string[] } | undefined)?.knowledgeBaseIds) ?? []
+        opts?.knowledgeBaseIds ?? knowledgeBases?.map((k) => k.id) ?? []
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -1322,9 +1327,9 @@ export function useAgentBridge() {
       if (!sid) {
         sid = uuid()
         dispatch({ type: 'session/create', sessionId: sid, modelOverride: mo ?? null })
-        if (opts?.knowledgeBaseIds?.length) {
-          dispatch({ type: 'session/setKnowledgeBaseIds', sessionId: sid, knowledgeBaseIds: opts.knowledgeBaseIds })
-        }
+        // Do NOT copy send-time KB ids onto the session. That field is the
+        // composer draft; writing it here remounts chips in ChatComposer after
+        // NewTaskPage unmounts. The run reads ids from opts / knowledgeBases.
         if (opts?.permissionMode) {
           dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode: opts.permissionMode })
         }
