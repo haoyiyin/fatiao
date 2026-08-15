@@ -126,22 +126,62 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       savedRangeRef.current = range
     }, [])
 
+    const makeChip = useCallback(
+      (id: string, name: string, onRemove: (id: string) => void) => {
+        const span = document.createElement('span')
+        span.className = 'ft-composer-kb-chip'
+        span.setAttribute('contenteditable', 'false')
+        span.dataset.kbId = id
+        span.appendChild(document.createTextNode(name))
+        const x = document.createElement('span')
+        x.className = 'ft-composer-kb-chip-x'
+        x.setAttribute('contenteditable', 'false')
+        x.setAttribute('role', 'button')
+        x.setAttribute('aria-label', 'remove')
+        x.textContent = '×'
+        x.addEventListener('mousedown', (e) => e.preventDefault())
+        x.addEventListener('click', () => onRemove(id))
+        span.appendChild(x)
+        return span
+      },
+      [],
+    )
+
+    const removeChip = useCallback((id: string) => {
+      const root = rootRef.current
+      if (!root) return
+      const el = root.querySelector<HTMLElement>(`[data-kb-id="${CSS.escape(id)}"]`)
+      if (!el) return
+      // Caret: park it after the chip so typing continues where the chip was.
+      const range = document.createRange()
+      range.setStartAfter(el)
+      range.collapse(true)
+      el.remove()
+      const next = el.nextSibling
+      if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
+        next.remove()
+      }
+      root.focus({ preventScroll: true })
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      savedRangeRef.current = range
+      const domIds = getDomIds(root)
+      knownIdsRef.current = domIds
+      onKbIdsChangeRef.current?.(domIds)
+    }, [])
+
     const rebuildDom = useCallback(
       (root: HTMLElement, ids: string[], text: string) => {
         root.textContent = ''
         for (const id of ids) {
-          const span = document.createElement('span')
-          span.className = 'ft-composer-kb-chip'
-          span.setAttribute('contenteditable', 'false')
-          span.dataset.kbId = id
-          span.textContent = nameOf(id)
-          root.appendChild(span)
+          root.appendChild(makeChip(id, nameOf(id), removeChip))
           root.appendChild(document.createTextNode(' '))
         }
         appendText(root, text)
         placeCaretEnd(root)
       },
-      [nameOf, placeCaretEnd],
+      [nameOf, makeChip, removeChip, placeCaretEnd],
     )
 
     // Build once on mount, then reconcile when parent pushes a different kbIds set
@@ -167,7 +207,10 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id]'))) {
         const id = el.dataset.kbId ?? ''
         const name = kbOptions.find((k) => k.id === id)?.name ?? id
-        if (el.textContent !== name) el.textContent = name
+        const label = el.childNodes[0]
+        if (label && label.nodeType === Node.TEXT_NODE && label.textContent !== name) {
+          label.textContent = name
+        }
       }
     }, [kbOptions])
 
@@ -208,11 +251,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       if (!root) return
       if (getDomIds(root).includes(kb.id)) return
 
-      const span = document.createElement('span')
-      span.className = 'ft-composer-kb-chip'
-      span.setAttribute('contenteditable', 'false')
-      span.dataset.kbId = kb.id
-      span.textContent = kb.name
+      const span = makeChip(kb.id, kb.name, removeChip)
       const space = document.createTextNode(' ')
 
       const sel = window.getSelection()
@@ -235,21 +274,6 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       sel?.addRange(after)
       savedRangeRef.current = after
 
-      const domIds = getDomIds(root)
-      knownIdsRef.current = domIds
-      onKbIdsChangeRef.current?.(domIds)
-    }, [])
-
-    const removeChip = useCallback((id: string) => {
-      const root = rootRef.current
-      if (!root) return
-      const el = root.querySelector<HTMLElement>(`[data-kb-id="${CSS.escape(id)}"]`)
-      if (!el) return
-      const next = el.nextSibling
-      el.remove()
-      if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
-        next.remove()
-      }
       const domIds = getDomIds(root)
       knownIdsRef.current = domIds
       onKbIdsChangeRef.current?.(domIds)
