@@ -37,7 +37,8 @@ function errCode(err: unknown): string | undefined {
  * and MSYS curl on PATH both produce curl 56 "Connection was reset" against
  * 127.0.0.1. Node http.request never consults those proxies.
  *
- * timeout = 0: a 5MB text upload can take ~15min of CPU embedding.
+ * timeout = 0: parsing is fast; the sidecar queues the embed job and returns
+ * quickly, so keep the socket open until the sidecar responds.
  */
 function sidecarUploadFile(
   port: number,
@@ -174,6 +175,83 @@ const RemoveSchema = z.object({ kbId: z.string() })
 const RemoveFileSchema = z.object({ kbId: z.string(), fileId: z.string() })
 const AddFilesSchema = z.object({ kbId: z.string() })
 
+type JobTrack = { kbId: string; fileId: string; name: string }
+const inflightJobs = new Map<string, JobTrack>()
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function dropJobs(pred: (jobId: string, t: JobTrack) => boolean): void {
+  for (const [jobId, t] of inflightJobs) {
+    if (pred(jobId, t)) inflightJobs.delete(jobId)
+  }
+  if (inflightJobs.size === 0 && pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function registerJob(
+  jobId: string,
+  track: JobTrack,
+  sidecar: SidecarManager,
+  kbStore: KBStore,
+  push: (payload: Record<string, unknown>) => void,
+): void {
+  inflightJobs.set(jobId, track)
+  if (pollTimer) return
+  pollTimer = setInterval(() => {
+    const jobIds = [...inflightJobs.keys()]
+    for (const id of jobIds) {
+      const t = inflightJobs.get(id)
+      if (!t) continue
+      void (async () => {
+        if (!inflightJobs.has(id)) return
+        try {
+          const res = await sidecar.sidecarFetch('/job/' + id)
+          if (!inflightJobs.has(id)) return
+          const data = (res.data ?? {}) as {
+            ok?: boolean
+            status?: string
+            chunks?: number
+            error?: string
+            code?: string
+          }
+          if (res.ok && data.status === 'done') {
+            kbStore.updateFile(t.kbId, t.fileId, {
+              status: 'done',
+              chunks: data.chunks,
+              ingestedAt: new Date().toISOString(),
+            })
+            push({ kbId: t.kbId, fileId: t.fileId, name: t.name, phase: 'done', chunks: data.chunks })
+            inflightJobs.delete(id)
+          } else if (res.ok && data.status === 'failed') {
+            kbStore.updateFile(t.kbId, t.fileId, {
+              status: 'error',
+              error: data.error ?? '入库失败',
+            })
+            push({
+              kbId: t.kbId,
+              fileId: t.fileId,
+              name: t.name,
+              phase: 'error',
+              error: data.error ?? '入库失败',
+              code: data.code,
+            })
+            inflightJobs.delete(id)
+          }
+          // 404 / !ok / timeout / unreachable: leave pending and retry on the
+          // next tick. Do not mark error and do not stop the sidecar.
+        } catch {
+          // sidecarFetch itself does not throw; keep the job pending if it does.
+        }
+        if (inflightJobs.size === 0 && pollTimer) {
+          clearInterval(pollTimer)
+          pollTimer = null
+        }
+      })()
+    }
+  }, 1500)
+}
+
 export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
   const { getMainWindow, kbStore, sidecar } = deps
 
@@ -204,6 +282,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
       const parsed = RemoveSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const kbId = parsed.data.kbId
+      dropJobs((_, t) => t.kbId === kbId)
       const removed = kbStore.remove(kbId)
       if (sidecar.getState() === 'ready') {
         try {
@@ -231,6 +310,10 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
       if (!kb) return failure('知识库不存在', FatiaoErrorCode.KB_NOT_FOUND)
       const file = kb.files.find((f) => f.id === fileId)
       if (!file) return failure('文件不存在', FatiaoErrorCode.KB_NOT_FOUND)
+
+      // Stop tracking this file's embed job now that the user asked to delete
+      // it. If the sidecar delete fails below, leaving no poller is acceptable.
+      dropJobs((_, t) => t.kbId === kbId && t.fileId === fileId)
 
       // Pull the sidecar up on demand — a fresh/restarted app may have the
       // service down while the KB itself is still usable for chat.
@@ -314,7 +397,10 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           continue
         }
 
-        // Upload via curl.exe (undici fetch drops large multipart bodies).
+        // Upload via Node http.request (Electron's undici fetch drops large
+        // multipart bodies). The sidecar parses the file immediately and, when
+        // the embed work is queued, returns job_id; the module-level poller
+        // flips the file to done/error in the background.
         const upload = await sidecarUploadFile(
           sidecar.getPort(),
           sidecar.getToken(),
@@ -323,8 +409,58 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
           mimeFor(ext),
           kbId,
         )
-        const body = (upload.data ?? {}) as { ok?: boolean; chunks?: number; error?: string; code?: string }
-        if (body.ok === true) {
+        const body = (upload.data ?? {}) as {
+          ok?: boolean
+          status?: string
+          job_id?: string
+          chunks?: number
+          error?: string
+          code?: string
+        }
+
+        // The user may remove/removeFile while the upload await above is in
+        // flight — dropJobs cannot see a job that is not registered yet. Re-read
+        // the store before registering / marking done and reconcile with the
+        // sidecar if the kb or file disappeared underneath us.
+        const kbNow = kbStore.list().find((k) => k.id === kbId)
+        if (!kbNow) {
+          if (body.job_id) {
+            try {
+              await sidecar.sidecarFetch('/delete_kb', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kb_id: kbId })
+              })
+            } catch (err) {
+              console.error('[kb] sidecar delete_kb (post-upload) failed', err)
+            }
+          }
+          continue
+        }
+        if (!kbNow.files.find((f) => f.id === fileId)) {
+          if (body.job_id) {
+            try {
+              await sidecar.sidecarFetch('/delete_file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kb_id: kbId, file_name: name })
+              })
+            } catch (err) {
+              console.error('[kb] sidecar delete_file (post-upload) failed', err)
+            }
+          }
+          continue
+        }
+        if (body.ok && body.status === 'queued' && body.job_id) {
+          kbStore.updateFile(kbId, fileId, { jobId: body.job_id })
+          registerJob(
+            body.job_id,
+            { kbId, fileId, name },
+            sidecar,
+            kbStore,
+            push,
+          )
+        } else if (body.ok && (body.status === 'done' || !body.status)) {
           kbStore.updateFile(kbId, fileId, {
             status: 'done',
             chunks: body.chunks,

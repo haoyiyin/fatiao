@@ -21,6 +21,7 @@ _MAX_TOKENS = 2048
 
 _singleton = None
 _ef_singleton = None
+_init_lock = threading.RLock()
 
 
 def _default_data_root():
@@ -40,7 +41,9 @@ def get_model(model_dir=None):
     """Lazy singleton. Model is loaded on first encode(), not here."""
     global _singleton
     if _singleton is None:
-        _singleton = EmbeddingModel(model_dir=model_dir)
+        with _init_lock:
+            if _singleton is None:
+                _singleton = EmbeddingModel(model_dir=model_dir)
     return _singleton
 
 
@@ -93,31 +96,38 @@ class EmbeddingModel:
 
     @property
     def dim(self):
-        self._load()
-        return self._dim
+        with self._lock:
+            self._load()
+            return self._dim
 
     def encode(self, texts):
         """Encode a list of texts -> np.ndarray (N, dim), unit-normalized.
 
         Bare text in, unit vector out. ``Llama.embed(normalize=True)`` is
-        used directly (one string per call under the lock); no Gemma task
-        prefixes and no manual L2 pass.
+        used directly; no Gemma task prefixes and no manual L2 pass.
         """
-        self._load()
         if not texts:
-            return np.zeros((0, self.dim), dtype=np.float32)
+            with self._lock:
+                self._load()
+                dim = int(self._dim) if self._dim is not None else 0
+            return np.zeros((0, dim), dtype=np.float32)
 
         # One string per embed() call. Batching N texts in one call can trip
         # llama.cpp encoder asserts (n_ubatch / n_tokens) and abort the whole
         # sidecar — curl then reports "Recv failure: Connection was reset".
+        #
+        # llama.cpp Llama is not thread-safe; hold the lock PER string (not
+        # around the whole list) so /search can interleave between chunks
+        # instead of waiting for an entire batch to finish.
         out = []
-        with self._lock:
-            for t in texts:
+        for t in texts:
+            with self._lock:
+                self._load()
                 vec = self._llm.embed(t, normalize=True)
                 emb = np.asarray(vec, dtype=np.float32)
                 if self._dim is None:
                     self._dim = int(emb.shape[0])
-                out.append(emb)
+            out.append(emb)
 
         return np.stack(out, axis=0)
 
@@ -134,8 +144,13 @@ class _LlamaCppEmbeddingFunction:
     def __init__(self, model_dir=None):
         self._model = get_model(model_dir)
 
-    def __call__(self, texts):
-        return self._model.encode(texts).tolist()
+    def __call__(self, input):
+        # Chroma 1.5 validates inspect.signature == (self, input).
+        return self._model.encode(input).tolist()
+
+    def embed_query(self, input):
+        # Chroma 1.5 query path calls this; Protocol default is not on duck types.
+        return self.__call__(input)
 
     def name(self):
         return "embeddinggemma-gguf"
@@ -156,7 +171,9 @@ def get_embedding_function():
     """Process-wide singleton EmbeddingFunction for Chroma collections."""
     global _ef_singleton
     if _ef_singleton is None:
-        _ef_singleton = _LlamaCppEmbeddingFunction()
+        with _init_lock:
+            if _ef_singleton is None:
+                _ef_singleton = _LlamaCppEmbeddingFunction()
     return _ef_singleton
 
 
