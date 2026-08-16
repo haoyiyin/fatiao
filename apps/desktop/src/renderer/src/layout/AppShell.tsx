@@ -1,5 +1,5 @@
-import { useRef, useState, useCallback, useEffect } from 'react'
-import { Layout, Splitter } from 'antd'
+import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
+import { Layout } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
@@ -25,10 +25,18 @@ const defaultLayout: LayoutState = {
   rightExpanded: false
 }
 
+const OVERLAY_MIN = 20
+const OVERLAY_MAX = 70
+
 function isValidSizes(sizes: number[]): sizes is [number, number] {
   if (sizes.length !== 2) return false
   const sum = sizes[0] + sizes[1]
   return sum > 90 && sum < 110
+}
+
+function clampOverlayPct(pct: number): number {
+  if (!Number.isFinite(pct)) return 30
+  return Math.min(OVERLAY_MAX, Math.max(OVERLAY_MIN, pct))
 }
 
 export default function AppShell(): JSX.Element {
@@ -43,6 +51,7 @@ export default function AppShell(): JSX.Element {
   const prevSizesRef = useRef<[number, number]>(
     isValidSizes(layout.splitterSizes) ? [layout.splitterSizes[0], layout.splitterSizes[1]] : [70, 30]
   )
+  const overlayHostRef = useRef<HTMLDivElement>(null)
 
   // Per-session open tracking (default collapsed)
   const [openedMap, setOpenedMap] = useState<Record<string, true>>({})
@@ -71,6 +80,30 @@ export default function AppShell(): JSX.Element {
     })
   }, [rightExpanded])
 
+  const handleOverlayPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (rightExpanded) return
+    e.preventDefault()
+    const host = overlayHostRef.current
+    if (!host) return
+    const handleEl = e.currentTarget
+    handleEl.setPointerCapture(e.pointerId)
+    const onMove = (ev: PointerEvent) => {
+      const rect = host.getBoundingClientRect()
+      if (rect.width <= 0) return
+      const pct = clampOverlayPct(((rect.right - ev.clientX) / rect.width) * 100)
+      handleResize([100 - pct, pct])
+    }
+    const onUp = (ev: PointerEvent) => {
+      handleEl.releasePointerCapture(ev.pointerId)
+      handleEl.removeEventListener('pointermove', onMove)
+      handleEl.removeEventListener('pointerup', onUp)
+      handleEl.removeEventListener('pointercancel', onUp)
+    }
+    handleEl.addEventListener('pointermove', onMove)
+    handleEl.addEventListener('pointerup', onUp)
+    handleEl.addEventListener('pointercancel', onUp)
+  }, [rightExpanded, handleResize])
+
   const handleCollapse = useCallback((collapsed: boolean) => {
     setLayout((prev) => {
       const next = { ...prev, siderCollapsed: collapsed }
@@ -82,7 +115,7 @@ export default function AppShell(): JSX.Element {
   const handleToggleExpand = useCallback(() => {
     setRightExpanded((prev) => {
       const next = !prev
-      // Controlled Panel size={isExpanded?100%:…} fills width; only persist flag.
+      // Overlay width=100% when expanded; only persist flag.
       // Keep layout.splitterSizes as last user drag — never write [0,100].
       setLayout((cur) => {
         if (next && !prev) {
@@ -143,6 +176,29 @@ export default function AppShell(): JSX.Element {
     setMainView(v)
   }, [mainView])
 
+  const overlayPct = clampOverlayPct(
+    isValidSizes(layout.splitterSizes) ? layout.splitterSizes[1] : 30
+  )
+  const showOverlay = mainView === 'chat' && outputVisible
+
+  const chatPanel = (
+    <ChatPanel
+      onSend={onSend}
+      onStop={onStop}
+      running={running}
+      showResults={Boolean(store.activeSessionId) && !outputVisible}
+      onShowResults={handleShowOutput}
+      todoSnapshot={todoSnapshot}
+      subagentSnapshot={subagentSnapshot}
+      messageQueue={messageQueue}
+      updateQueuedMessage={updateQueuedMessage}
+      cancelQueuedMessage={cancelQueuedMessage}
+      askUserPrompt={askUserPrompt}
+      onAskUserAnswer={onAskUserAnswer}
+      onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
+    />
+  )
+
   return (
     <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
       <Sider
@@ -180,56 +236,30 @@ export default function AppShell(): JSX.Element {
           />
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
-        ) : outputVisible ? (
-          <Splitter
-            key="norm"
-            className="ft-splitter"
-            onResize={handleResize}>
-            <Splitter.Panel
-              size={isExpanded ? '0%' : `${layout.splitterSizes[0]}%`}
-              min={isExpanded ? 0 : '30%'}
-              resizable={!isExpanded}>
-              <ChatPanel
-                onSend={onSend}
-                onStop={onStop}
-                running={running}
-                showResults={false}
-                todoSnapshot={todoSnapshot}
-                subagentSnapshot={subagentSnapshot}
-                messageQueue={messageQueue}
-                updateQueuedMessage={updateQueuedMessage}
-                cancelQueuedMessage={cancelQueuedMessage}
-                askUserPrompt={askUserPrompt}
-                onAskUserAnswer={onAskUserAnswer}
-                onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
-              />
-            </Splitter.Panel>
-            <Splitter.Panel
-              size={isExpanded ? '100%' : `${layout.splitterSizes[1]}%`}
-              min={isExpanded ? 0 : '20%'}>
-              <OutputPanel
-                expanded={isExpanded}
-                onToggleExpand={handleToggleExpand}
-                onCollapse={handleCollapseOutput}
-              />
-            </Splitter.Panel>
-          </Splitter>
         ) : (
-          <ChatPanel
-            onSend={onSend}
-            onStop={onStop}
-            running={running}
-            showResults={Boolean(store.activeSessionId)}
-            onShowResults={handleShowOutput}
-            todoSnapshot={todoSnapshot}
-            subagentSnapshot={subagentSnapshot}
-            messageQueue={messageQueue}
-            updateQueuedMessage={updateQueuedMessage}
-            cancelQueuedMessage={cancelQueuedMessage}
-            askUserPrompt={askUserPrompt}
-            onAskUserAnswer={onAskUserAnswer}
-            onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
-          />
+          <div className="ft-chat-host" ref={overlayHostRef}>
+            {chatPanel}
+            {showOverlay ? (
+              <div
+                className="ft-output-overlay"
+                style={{ width: isExpanded ? '100%' : `${overlayPct}%` }}
+              >
+                {isExpanded ? null : (
+                  <div
+                    className="ft-output-overlay-handle"
+                    onPointerDown={handleOverlayPointerDown}
+                    role="separator"
+                    aria-orientation="vertical"
+                  />
+                )}
+                <OutputPanel
+                  expanded={isExpanded}
+                  onToggleExpand={handleToggleExpand}
+                  onCollapse={handleCollapseOutput}
+                />
+              </div>
+            ) : null}
+          </div>
         )}
       </Layout>
       <ApprovalModal

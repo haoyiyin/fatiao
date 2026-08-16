@@ -152,6 +152,7 @@ body,
   border-right: var(--ft-border) !important;
 }
 .ft-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -159,6 +160,44 @@ body,
   height: 100%;
   background: var(--ft-bg-canvas);
   overflow: hidden;
+}
+.ft-chat-host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+.ft-output-overlay {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--ft-bg-canvas);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.08);
+  border-left: var(--ft-border);
+}
+.ft-output-overlay .ft-output {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.ft-output-overlay-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 6;
+  touch-action: none;
 }
 .ft-splitter {
   height: 100%;
@@ -992,17 +1031,14 @@ body,
   flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding: 24px 16px 0;
+  align-items: stretch;
+  width: 100%;
+  padding: 24px 0 0;
   min-height: 0;
 }
 .ft-new-task .ft-hero {
   width: 100%;
-  padding-bottom: 24px;
-}
-.ft-new-task .ft-composer {
-  width: min(560px, 100%);
-  padding-bottom: 16px;
+  padding: 0 16px 24px;
 }
 
 /* ── Step 5 — Floating Composer ── */
@@ -1070,7 +1106,9 @@ body,
   resize: none;
   color: var(--ft-text) !important;
   padding: 4px 0 !important;
-  min-height: 24px;
+  min-height: 88px;
+  max-height: 88px;
+  overflow-y: auto;
 }
 .ft-composer-card .ft-composer-input::placeholder,
 .ft-composer-card textarea.ft-composer-input::placeholder {
@@ -1731,7 +1769,8 @@ body,
 }
 
 /* ── Shell expand (no remount) ── */
-/* Hide chat panel + bar; force remaining panel to fill full main width */
+/* Overlay covers .ft-main; sider hidden; chat stays mounted underneath */
+
 .ft-shell-expanded .ft-sider {
   display: none !important;
   width: 0 !important;
@@ -1744,35 +1783,13 @@ body,
   max-width: 100% !important;
   flex: 1 1 auto !important;
 }
-.ft-shell-expanded .ft-splitter {
+.ft-shell-expanded .ft-output-overlay {
   width: 100% !important;
-}
-.ft-shell-expanded .ft-splitter .ant-splitter-panel:first-child,
-.ft-shell-expanded .ft-splitter .ant-splitter-bar {
-  display: none !important;
-  width: 0 !important;
-  min-width: 0 !important;
-  max-width: 0 !important;
-  flex: 0 0 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  opacity: 0 !important;
-  pointer-events: none !important;
-}
-.ft-shell-expanded .ft-splitter .ant-splitter-panel:last-child {
-  width: 100% !important;
-  max-width: none !important;
-  flex: 1 1 100% !important;
-  flex-basis: 100% !important;
-  flex-grow: 1 !important;
-  flex-shrink: 0 !important;
-  min-width: 0 !important;
 }
 .ft-shell-expanded .ft-output {
   width: 100%;
   height: 100%;
 }
-
 /* Flow nodes — theme-aware (dark: no white-on-white) */
 .ft-flow-node {
   padding: 6px 10px;
@@ -2679,6 +2696,12 @@ body,
   word-break: break-word;
   outline: none;
   cursor: text;
+}
+.ft-composer-card .ft-composer-chip-input {
+  min-height: 88px;
+  max-height: 88px;
+  overflow-y: auto;
+  resize: none;
 }
 
 .ft-composer-card .ft-composer-chip-input:empty::before {
