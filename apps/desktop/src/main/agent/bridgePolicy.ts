@@ -71,7 +71,7 @@ export const STAGE1_FREE_TOOLS = [
   'file.grep',
   'office.get',
   'office.view',
-  'knowledge.search',
+  'knowledge.ask',
   'skill.list',
   'skill.setEnabled',
 ] as const

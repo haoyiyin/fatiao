@@ -8,7 +8,7 @@ type SidecarManager = typeof import('../knowledge/sidecarManager')
 
 let sidecar: SidecarManager | null = null
 
-/** Session → attached knowledge-base ids (scope jail for knowledge.search). */
+/** Session → attached knowledge-base ids (scope jail for knowledge.ask). */
 const kbScope = new Map<string, string[]>()
 
 export function setKnowledgeSidecar(s: SidecarManager): void {
@@ -31,7 +31,7 @@ const searchSchema = z.object({
 
 type SearchArgs = z.infer<typeof searchSchema>
 
-async function knowledgeSearch(args: SearchArgs): Promise<Observation> {
+async function knowledgeAsk(args: SearchArgs): Promise<Observation> {
   const sessionId = getCurrentAgentSessionId()
   const attached = sessionId ? (kbScope.get(sessionId) ?? []) : []
   if (attached.length === 0) {
@@ -54,7 +54,7 @@ async function knowledgeSearch(args: SearchArgs): Promise<Observation> {
   const res = await sidecar.sidecarFetch('/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_ids: args.kbIds, query: args.query, limit: args.limit ?? 10 }),
+    body: JSON.stringify({ kb_ids: args.kbIds, query: args.query, limit: args.limit ?? 5 }),
   })
   const body = (res.data ?? {}) as { ok?: boolean; chunks?: unknown[]; error?: string; code?: string }
   if (!res.ok || body.ok === false) {
@@ -64,17 +64,21 @@ async function knowledgeSearch(args: SearchArgs): Promise<Observation> {
       fatiaoCode: body.code ?? res.fatiaoCode,
     }
   }
-  return { ok: true, value: { chunks: body.chunks ?? [] } }
+  const items = (body.chunks ?? []).map((c) => {
+    const x = c as { source?: unknown; tag?: unknown; chunk?: unknown; score?: unknown }
+    return { source: x.source, tag: x.tag, chunk: x.chunk, score: x.score }
+  })
+  return { ok: true, value: { items } }
 }
 
-export const KNOWLEDGE_SEARCH_TOOL: ToolDef = {
-  name: 'knowledge.search',
+export const KNOWLEDGE_ASK_TOOL: ToolDef = {
+  name: 'knowledge.ask',
   description:
-    'Search knowledge bases attached to the current session for chunks semantically similar to the query. Returns matching chunks with source file and relevance distance.',
+    'Retrieve-only semantic search over knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk iff score < 1.2; otherwise say no relevant notes. Cite the source filename. Never invent KB content. kbIds must be exact ids listed in the prompt KB section. Session must have those KBs attached.',
   schema: searchSchema,
-  fn: (args) => knowledgeSearch(args as SearchArgs),
+  fn: (args) => knowledgeAsk(args as SearchArgs),
 }
 
 export function registerKnowledgeTools(): void {
-  register(KNOWLEDGE_SEARCH_TOOL)
+  register(KNOWLEDGE_ASK_TOOL)
 }

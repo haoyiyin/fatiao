@@ -1,8 +1,10 @@
 """Text embedding via llama-cpp-python + embeddinggemma-300M-Q8_0.gguf.
 
-The GGUF conversion from ggml-org embeds the pooling config (mean pooling),
-so llama.cpp returns the sentence embedding directly. We L2-normalize each
-row (cosine vs chroma's hnsw:space=cosine, which expects normalized vectors).
+Chroma integration uses a duck-typed embedding function
+(``_LlamaCppEmbeddingFunction``) wired into collections as a process
+singleton (``get_embedding_function``). Documents and queries are passed as
+bare text: ``Llama.embed(text, normalize=True)`` returns a unit vector
+directly, so no Gemma task prefixes or manual L2 normalization are needed.
 """
 
 import argparse
@@ -18,6 +20,7 @@ _MODEL_FILE = "embeddinggemma-300M-Q8_0.gguf"
 _MAX_TOKENS = 2048
 
 _singleton = None
+_ef_singleton = None
 
 
 def _default_data_root():
@@ -46,8 +49,8 @@ class EmbeddingModel:
         self.model_dir = Path(model_dir) if model_dir else default_model_dir()
         self._llm = None
         self._dim = None
-        # llama.cpp Llama is not thread-safe; concurrent create_embedding
-        # segfaults (NULL pointer / GGML_ASSERT). Serialize every call.
+        # llama.cpp Llama is not thread-safe; concurrent embed calls can
+        # segfault (NULL pointer / GGML_ASSERT). Serialize every call.
         self._lock = threading.Lock()
 
     def _find_gguf(self):
@@ -93,39 +96,68 @@ class EmbeddingModel:
         self._load()
         return self._dim
 
-    def encode(self, texts, task="search_document"):
-        """Encode a list of texts -> np.ndarray (N, dim), L2-normalized.
+    def encode(self, texts):
+        """Encode a list of texts -> np.ndarray (N, dim), unit-normalized.
 
-        EmbeddingGemma trained prompt formats (HF embeddinggemma blog):
-        query -> ``task: search result | query: <text>``
-        document -> ``title: none | text: <text>``
+        Bare text in, unit vector out. ``Llama.embed(normalize=True)`` is
+        used directly (one string per call under the lock); no Gemma task
+        prefixes and no manual L2 pass.
         """
         self._load()
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
 
-        if task == "search_query":
-            texts = [f"task: search result | query: {t}" for t in texts]
-        else:  # search_document (default)
-            texts = [f"title: none | text: {t}" for t in texts]
-
-        # One text per create_embedding call. Batching N texts in one call
-        # can trip llama.cpp encoder asserts (n_ubatch / n_tokens) and abort
-        # the whole sidecar — curl then reports "Recv failure: Connection was reset".
+        # One string per embed() call. Batching N texts in one call can trip
+        # llama.cpp encoder asserts (n_ubatch / n_tokens) and abort the whole
+        # sidecar — curl then reports "Recv failure: Connection was reset".
         out = []
         with self._lock:
             for t in texts:
-                res = self._llm.create_embedding(t)
-                vec = res["data"][0]["embedding"]
+                vec = self._llm.embed(t, normalize=True)
                 emb = np.asarray(vec, dtype=np.float32)
                 if self._dim is None:
                     self._dim = int(emb.shape[0])
-                n = float(np.linalg.norm(emb))
-                if n == 0.0:
-                    n = 1.0
-                out.append(emb / n)
+                out.append(emb)
 
         return np.stack(out, axis=0)
+
+
+class _LlamaCppEmbeddingFunction:
+    """Duck-typed Chroma EmbeddingFunction over the process-wide model.
+
+    Deliberately does NOT inherit ``chromadb.api.types.EmbeddingFunction``:
+    its ``__init_subclass__`` wraps ``__call__`` and would re-wrap the already
+    locked encode path. Not registered with Chroma; it is wired manually via
+    ``get_embedding_function()``.
+    """
+
+    def __init__(self, model_dir=None):
+        self._model = get_model(model_dir)
+
+    def __call__(self, texts):
+        return self._model.encode(texts).tolist()
+
+    def name(self):
+        return "embeddinggemma-gguf"
+
+    def get_config(self):
+        return {}
+
+    @classmethod
+    def build_from_config(cls, config):
+        return cls()
+
+    @staticmethod
+    def default_space():
+        return "cosine"
+
+
+def get_embedding_function():
+    """Process-wide singleton EmbeddingFunction for Chroma collections."""
+    global _ef_singleton
+    if _ef_singleton is None:
+        _ef_singleton = _LlamaCppEmbeddingFunction()
+    return _ef_singleton
 
 
 def _cos(a, b):

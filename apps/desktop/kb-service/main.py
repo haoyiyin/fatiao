@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import parsers
 from chunker import split_text
-from embed import get_model
+from embed import get_embedding_function
 from ensure_models import ensure_embedding_models
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -37,7 +37,7 @@ KB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 class SearchRequest(BaseModel):
     kb_ids: list[str]
     query: str
-    limit: int = 10
+    limit: int = 5
 
 
 class DeleteKbRequest(BaseModel):
@@ -181,15 +181,13 @@ def search(body: SearchRequest):
             {"ok": False, "code": "E_KB_INVALID_QUERY", "error": "query is required"},
             status_code=400,
         )
-    limit = min(20, max(1, body.limit))
-
-    try:
-        vec = get_model().encode([body.query], task="search_query")
-    except Exception as exc:  # noqa: BLE001
+    if not MODELS_READY:
         return JSONResponse(
-            {"ok": False, "code": "E_KB_EMBED_NOT_READY", "error": str(exc)},
+            {"ok": False, "code": "E_KB_EMBED_NOT_READY",
+             "error": PROVISION_ERROR or "嵌入模型未就绪"},
             status_code=503,
         )
+    limit = min(20, max(1, body.limit))
 
     from chromadb.errors import NotFoundError
 
@@ -207,7 +205,7 @@ def search(body: SearchRequest):
         if collection.count() == 0:
             continue
         res = collection.query(
-            query_embeddings=vec.tolist(),
+            query_texts=[body.query],
             n_results=limit,
             include=["documents", "metadatas", "distances"],
         )
@@ -217,11 +215,10 @@ def search(body: SearchRequest):
         for i, doc in enumerate(docs):
             meta = metas[i] if i < len(metas) else {}
             found.append({
-                "text": doc,
                 "source": meta.get("source"),
-                "ext": meta.get("ext"),
-                "chunk_i": meta.get("chunk_i"),
-                "distance": dists[i] if i < len(dists) else None,
+                "tag": "",
+                "chunk": doc,
+                "score": dists[i] if i < len(dists) else None,
             })
 
     if not found:
@@ -230,7 +227,7 @@ def search(body: SearchRequest):
             status_code=404,
         )
 
-    found.sort(key=lambda c: c["distance"] if c["distance"] is not None else float("inf"))
+    found.sort(key=lambda c: c["score"] if c["score"] is not None else float("inf"))
     return {"ok": True, "chunks": found[:limit]}
 
 @app.post("/delete_kb")
@@ -276,14 +273,12 @@ def _do_ingest(tmp_path: str, file_name: str, kb_id: str) -> dict:
     """Sync ingest core, run in a worker thread via asyncio.to_thread."""
     text = parsers._read_file(tmp_path)
     chunks = split_text(text)
-    vecs = get_model().encode(chunks, task="search_document")
     ext = Path(file_name).suffix
     file_id = f"{Path(file_name).stem}-{uuid4().hex[:8]}"
     collection = _collection(kb_id)
     collection.add(
         ids=[f"{file_id}:{i}" for i in range(len(chunks))],
         documents=chunks,
-        embeddings=vecs.tolist(),
         metadatas=[{"source": file_name, "ext": ext, "chunk_i": i} for i in range(len(chunks))],
     )
     return {"chunks": len(chunks)}
@@ -304,14 +299,19 @@ def _collection(kb_id: str):
     if not KB_ID_RE.fullmatch(kb_id):
         raise ValueError(f"invalid kb_id: {kb_id!r}")
     return _client().get_or_create_collection(
-        f"kb_{kb_id}", metadata={"hnsw:space": "cosine"}
+        f"kb_{kb_id}",
+        embedding_function=get_embedding_function(),
+        metadata={"hnsw:space": "cosine"},
     )
 
 def _get_collection(kb_id: str):
     """Get an existing collection; never creates one (search must not ghost-create)."""
     if not KB_ID_RE.fullmatch(kb_id):
         raise ValueError(f"invalid kb_id: {kb_id!r}")
-    return _client().get_collection(f"kb_{kb_id}")
+    return _client().get_collection(
+        f"kb_{kb_id}",
+        embedding_function=get_embedding_function(),
+    )
 
 
 if __name__ == "__main__":

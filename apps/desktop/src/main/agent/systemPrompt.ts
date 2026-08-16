@@ -31,7 +31,7 @@ const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
 )
 const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['file', 'artifact', 'action', 'skill'].some((p) => id.startsWith(`${p}.`)),
+  ['file', 'artifact', 'action', 'skill', 'knowledge'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_DESKTOP = apiList(DESKTOP_FREE)
@@ -200,7 +200,7 @@ export function buildSystemPrompt(
     kbs && kbs.length > 0
       ? `\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n${kbs
           .map((kb) => `- ${kb.name} (id: ${kb.id})`)
-          .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.search 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名。不要编造知识库内容。`
+          .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。`
       : ''
   if (!runtime) return base + kbSection
   return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n${kbSection}`

@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, readdirSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import type { FatiaoErrorCodeType } from '@fatiao/shared'
@@ -32,6 +32,7 @@ interface KBIndex {
 }
 
 const INDEX_VERSION = 1
+const EMBED_SPACE = 'gguf-q8-bare-v1'
 
 let dataRoot: string | null = null
 
@@ -82,10 +83,57 @@ function save(idx: KBIndex): void {
   renameSync(tmp, fp)
 }
 
+function migrateEmbedSpace(): void {
+  const markerPath = join(kbDir(), 'embed_space')
+  const chromaPath = join(ensureDataRoot(), 'chroma')
+
+  let markerValue = ''
+  try {
+    if (existsSync(markerPath)) markerValue = readFileSync(markerPath, 'utf-8').trim()
+  } catch {
+    // Unreadable marker counts as old — migrate.
+  }
+  if (markerValue === EMBED_SPACE) return
+
+  try {
+    rmSync(chromaPath, { recursive: true, force: true })
+  } catch (err) {
+    console.warn('[kbStore] embed-space migration: failed to wipe chroma dir', err)
+  }
+
+  let chromaStillNonEmpty = false
+  try {
+    chromaStillNonEmpty = existsSync(chromaPath) && readdirSync(chromaPath).length > 0
+  } catch {
+    chromaStillNonEmpty = existsSync(chromaPath)
+  }
+  if (chromaStillNonEmpty) {
+    console.warn('[kbStore] embed-space migration: chroma dir still non-empty; skipping')
+    return
+  }
+
+  writeFileSync(markerPath, EMBED_SPACE, 'utf-8')
+
+  const idx = load()
+  let dirty = false
+  for (const kb of idx.kbs) {
+    for (const f of kb.files) {
+      if (f.status !== 'done') continue
+      f.status = 'error'
+      f.error = '嵌入空间已更新，请重新上传'
+      delete f.chunks
+      delete f.ingestedAt
+      dirty = true
+    }
+  }
+  if (dirty) save(idx)
+}
+
 export function init(dataRootPath: string): void {
   dataRoot = dataRootPath
   const dir = kbDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  migrateEmbedSpace()
   load()
 }
 
