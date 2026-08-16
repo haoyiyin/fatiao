@@ -3,6 +3,7 @@ import { Layout, Splitter } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
+import PluginsPanel from '../plugins/PluginsPanel'
 import AutomationPanel from '../automation/AutomationPanel'
 import KnowledgePanel from '../knowledge/KnowledgePanel'
 import SettingsPanel from './SettingsPanel'
@@ -14,8 +15,10 @@ import { useAgentBridge } from '../hooks/useAgentBridge'
 import ApprovalModal from '../chat/ApprovalModal'
 import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
+import { requestComposerFill } from '../chat/composerFocus'
+import { t } from '../i18n/i18n'
 
-type MainView = 'chat' | 'skills' | 'automation' | 'settings' | 'knowledge'
+type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge'
 
 const { Sider } = Layout
 
@@ -135,6 +138,17 @@ export default function AppShell(): JSX.Element {
     return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenModel)
   }, [])
 
+  const handleCreatePlugin = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    dispatch({ type: 'session/clearActive' })
+    setMainView('chat')
+    const text = t(settings.locale, 'plugins.createTemplate')
+    const fill = () => requestComposerFill(text)
+    window.setTimeout(fill, 0)
+    window.setTimeout(fill, 50)
+    window.setTimeout(fill, 150)
+  }, [dispatch, settings.locale])
+
   const handleMainViewChange = useCallback((v: MainView) => {
     // Sidebar → settings: start on general (composer jump sets model before mainView)
     if (v === 'settings' && mainView !== 'settings') {
@@ -166,6 +180,8 @@ export default function AppShell(): JSX.Element {
       <Layout className="ft-main">
         {mainView === 'skills' ? (
           <SkillsPanel />
+        ) : mainView === 'plugins' ? (
+          <PluginsPanel onCreate={handleCreatePlugin} />
         ) : mainView === 'knowledge' ? (
           <KnowledgePanel />
         ) : mainView === 'automation' ? (

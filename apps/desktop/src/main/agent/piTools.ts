@@ -12,6 +12,7 @@ import {
   resolveSessionCaptureFile,
 } from "./bridgePolicy";
 import { requestApproval, getRunApproval } from "./approvalQueue";
+import { listEnabledPluginToolDefs, invokePluginTool } from "../pluginRuntime";
 import { FatiaoErrorMessageZh } from "@fatiao/shared";
 
 /**
@@ -25,7 +26,77 @@ export function toApiToolName(registryName: string): string {
 /** Reverse of {@link toApiToolName}. All CORE tools have exactly one category.action dot. */
 export function fromApiToolName(apiName: string): string {
   if (apiName.includes(".")) return apiName; // already registry form
+  if (apiName.startsWith("plugin_")) {
+    const rest = apiName.slice("plugin_".length)
+    const i = rest.indexOf("_")
+    if (i > 0) {
+      const slug = rest.slice(0, i)
+      const tool = rest.slice(i + 1)
+      if (slug && tool && !slug.includes("_")) return `plugin.${slug}.${tool}`
+    }
+  }
   return apiName.replace(/_/, ".");
+}
+
+function bridgePluginTool(def: { name: string; description: string; parameters: Record<string, unknown> }) {
+  const apiName = toApiToolName(def.name);
+  return defineTool({
+    name: apiName,
+    label: def.name,
+    description: def.description,
+    parameters: def.parameters,
+    async execute(_toolCallId, params, _signal) {
+      // P0.2 circuit breaker: check before invoking.
+      const sid = getCurrentAgentSessionId();
+      const rid = getCurrentAgentRunId();
+      if (sid && rid) {
+        const check = checkCircuit(sid, rid, def.name);
+        if (!check.allowed) {
+          throw new Error(check.message!);
+        }
+      }
+
+      // Phase 2: mode-aware gate — denyList already filtered at registration.
+      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask");
+      if (gate === "deny") {
+        throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
+      }
+      if (gate === "ask") {
+        const decision = rid
+          ? await requestApproval(rid, {
+              toolName: def.name,
+              args: params,
+              risk: riskForTool(def.name),
+            })
+          : 'rejected'
+        if (decision !== 'approved') {
+          throw new Error(`tool approval rejected: ${def.name}`);
+        }
+      }
+
+      const dataRoot = process.env.FATIAO_DATA_ROOT ?? '';
+      const observation = await invokePluginTool(dataRoot, def.name, params);
+      const failMsg = observation.ok ? undefined : observation.message
+
+      // Record result for circuit breaker.
+      if (sid && rid) {
+        recordResult(sid, rid, def.name, observation.ok, failMsg);
+      }
+
+      if (!observation.ok) {
+        throw new Error(failMsg ?? "tool failed");
+      }
+      const text =
+        observation.value !== undefined
+          ? JSON.stringify(observation.value)
+          : "ok";
+      // details surfaces as tool_end.result for renderer (actions/artifacts need .id)
+      return {
+        content: [{ type: "text" as const, text }],
+        details: observation.value,
+      };
+    },
+  });
 }
 
 function bridgeTool(def: { name: string; description: string }) {
@@ -121,11 +192,19 @@ export function fatiaoToolsExtension(pi: ExtensionAPI): void {
     if (!isAgentBridgedTool(def.name)) continue
     pi.registerTool(bridgeTool(def))
   }
+
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? ''
+  if (!dataRoot) return
+  for (const def of listEnabledPluginToolDefs(dataRoot)) {
+    pi.registerTool(bridgePluginTool(def))
+  }
 }
 
 /** API-safe names registered with pi / setActiveToolsByName / sandbox worker. */
 export function listBridgedToolNames(): string[] {
-  return AGENT_BRIDGED_REGISTRY_NAMES.map(toApiToolName)
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? ''
+  const instance = dataRoot ? listEnabledPluginToolDefs(dataRoot).map((d) => d.name) : []
+  return [...AGENT_BRIDGED_REGISTRY_NAMES, ...instance].map(toApiToolName)
 }
 
 /** Self-check: count of tools that would be bridged. */

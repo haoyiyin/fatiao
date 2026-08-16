@@ -139,6 +139,15 @@ automationPing: () => Promise<unknown>
     skillsSetEnabled: (args: { skillId: string; enabled: boolean }) => Promise<unknown>
     skillsImportDir: () => Promise<unknown>
     skillsInstallGithub: (args: { url: string }) => Promise<unknown>
+    // Plugins
+    pluginsList: () => Promise<unknown>
+    pluginsGet: (args: { pluginId: string }) => Promise<unknown>
+    pluginsSetConfig: (args: {
+      pluginId: string
+      config: Record<string, string | number | boolean>
+    }) => Promise<unknown>
+    pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }) => Promise<unknown>
+    pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     // Memory
     memoryList: () => Promise<unknown>
     memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }) => Promise<unknown>

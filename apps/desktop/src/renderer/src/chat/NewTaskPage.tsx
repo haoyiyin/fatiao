@@ -8,6 +8,7 @@ import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '..
 import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } from '../types/session'
 import {
   FOCUS_COMPOSER_EVENT,
+  FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
   requestComposerFill,
 } from './composerFocus'
@@ -127,6 +128,18 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       stop()
       window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
     }
+  }, [focusChipInput])
+
+  useEffect(() => {
+    const onFill = (e: Event) => {
+      const detail = (e as CustomEvent<{ text: string }>).detail
+      if (detail?.text) {
+        chipInputRef.current?.setText(detail.text)
+        scheduleComposerFocus(focusChipInput)
+      }
+    }
+    window.addEventListener(FILL_COMPOSER_EVENT, onFill)
+    return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
   }, [focusChipInput])
 
   // After options load: prefer lastChatModel, else auto-select single option.
