@@ -12,7 +12,6 @@ import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
-import { riskForTool } from './bridgePolicy'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { getMainSettings } from '../settings/store'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
@@ -31,7 +30,7 @@ import { appendDiag } from './agentDiag'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from './askUserUi'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval } from './approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext } from './approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
 import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
 import {
@@ -220,28 +219,13 @@ export async function runPiGoal(
     sandboxMode: 'danger-full-access',
     cwd: sessionCwd,
   })
-  // Step 5: in-proc bash approval gate. 'never' → no approve callback (passthrough).
-  const approval = toPermissionConfig(opts.permissionMode).approval
   const factories: any[] = [
     fatiaoToolsExtension,
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
     (pi: any) =>
-      pi.registerTool(
-        createBashWithHardTimeout(
-          sessionCwd,
-          shellRuntime.shellPath ?? undefined,
-          approval === 'ask'
-            ? (command: string) =>
-                requestApproval(runId, {
-                  toolName: 'bash',
-                  args: { command },
-                  risk: riskForTool('bash'),
-                })
-            : undefined,
-        ),
-      ),
+      pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
     askUserQuestionExtension,
     todoExtension,
     subagentExtension,

@@ -110,10 +110,6 @@ const api = {
     runId?: string
     all?: boolean
   }): Promise<unknown> => ipcRenderer.invoke('agent:approve', params),
-  agentApproveEscalation: (params: {
-    requestId: string
-    approved: boolean
-  }): Promise<unknown> => ipcRenderer.invoke('agent:approve-escalation', params),
   onAgentLog: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('agent:log', handler)

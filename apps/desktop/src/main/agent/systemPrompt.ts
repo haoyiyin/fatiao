@@ -89,7 +89,6 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 - **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。
 - **danger-full-access（完全访问）**：无文件限制。
 - 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。
-- 升级重试：bash 因沙箱被拒 → 带 sandbox_permissions（workspace-write 或 danger-full-access）+ justification（非空说明）重试**一次**。
 
 技能（skills）：出厂在 agent/skills/{work,creative,research,default}/；用户安装在 custom/。
 - 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。

@@ -23,8 +23,6 @@ const ERR_KEYS = new Set([
   'E_SESSION_RUNNING',
   'E_SANDBOX_DENIED_RO',
   'E_SANDBOX_DENIED',
-  'E_ESCALATION_INVALID',
-  'E_ESCALATION_REJECTED',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {
@@ -479,8 +477,6 @@ export function useAgentBridge() {
           args: event.call.args,
           risk: event.risk,
           title: event.title,
-          reason: event.reason,
-          escalation: event.escalation,
         })
         return
       }
@@ -1434,14 +1430,6 @@ export function useAgentBridge() {
 
   const onApprovalResolve = useCallback(
     (opts: ApprovalResolveOpts) => {
-      if ('escalation' in opts && opts.escalation) {
-        setApprovalPrompt((cur) => (cur?.requestId === opts.requestId ? null : cur))
-        void window.api.agentApproveEscalation({
-          requestId: opts.requestId,
-          approved: opts.approved,
-        })
-        return
-      }
       if ('all' in opts) {
         if (opts.all) {
           setApprovalPrompt((cur) =>

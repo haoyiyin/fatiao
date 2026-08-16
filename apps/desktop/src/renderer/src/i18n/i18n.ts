@@ -111,8 +111,6 @@ export type MessageKey =
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
-  | 'chat.err.E_ESCALATION_INVALID'
-  | 'chat.err.E_ESCALATION_REJECTED'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
@@ -391,9 +389,7 @@ export type MessageKey =
   | 'approval.args'
   | 'approval.expiresIn'
   | 'approval.expired'
-  | 'approval.escalationTitle'
   | 'approval.requestedMode'
-  | 'approval.justification'
   | 'approval.modeReadOnly'
   | 'approval.modeWorkspaceWrite'
   | 'approval.modeDangerFullAccess'
@@ -535,8 +531,6 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
   'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
   'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
-  'chat.err.E_ESCALATION_INVALID': '权限升级请求无效。',
-  'chat.err.E_ESCALATION_REJECTED': '权限升级已被拒绝。',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': '你',
@@ -548,7 +542,7 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullShort': '完全',
   'chat.permissionFullConfirmTitle': '开启完全授权？',
   'chat.permissionFullConfirmDesc':
-    '完全授权后，fatiao 运行脚本、鼠标/键盘、窗口操作、浏览器点击等敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
+    '完全授权后，fatiao 鼠标/键盘、窗口操作、浏览器点击等敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
@@ -817,9 +811,7 @@ const zh: Record<MessageKey, string> = {
   'approval.args': '参数',
   'approval.expiresIn': '{seconds} 秒后过期',
   'approval.expired': '审批请求已超时。',
-  'approval.escalationTitle': '权限升级请求',
   'approval.requestedMode': '请求模式',
-  'approval.justification': '理由',
   'approval.modeReadOnly': '只读',
   'approval.modeWorkspaceWrite': '工作区可写',
   'approval.modeDangerFullAccess': '完全访问',
@@ -960,8 +952,6 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
   'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
   'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',
-  'chat.err.E_ESCALATION_INVALID': 'Invalid permission escalation request.',
-  'chat.err.E_ESCALATION_REJECTED': 'Permission escalation was rejected.',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'fatiao',
   'chat.name.user': 'You',
@@ -973,7 +963,7 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullShort': 'Full',
   'chat.permissionFullConfirmTitle': 'Enable full access?',
   'chat.permissionFullConfirmDesc':
-    'With full access, fatiao will no longer ask before running scripts, mouse/keyboard, window actions, browser clicks, and other sensitive operations, and may read/write local files. Only enable for trusted tasks.',
+    'With full access, fatiao will no longer ask before mouse/keyboard, window actions, browser clicks, and other sensitive operations, and may read/write local files. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
@@ -1242,9 +1232,7 @@ const en: Record<MessageKey, string> = {
   'approval.args': 'Args',
   'approval.expiresIn': 'Expires in {seconds}s',
   'approval.expired': 'Approval request expired.',
-  'approval.escalationTitle': 'Permission escalation request',
   'approval.requestedMode': 'Requested mode',
-  'approval.justification': 'Justification',
   'approval.modeReadOnly': 'Read-only',
   'approval.modeWorkspaceWrite': 'Workspace write',
   'approval.modeDangerFullAccess': 'Full access',

@@ -13,17 +13,6 @@ import type { PermissionConfig, ApprovalPolicy } from '@fatiao/shared'
 // Shim: legacy string type kept so subagent/types.ts compiles during rollback.
 export type PermissionMode = 'default' | 'full'
 
-export type EscalationRequest = {
-  justification: string
-  argsHash: string
-}
-
-export type EscalationGrant = EscalationRequest & {
-  runId: string
-  expiresAt: number
-  used: boolean
-}
-
 type ApprovalItem = {
   id: string
   sessionId: string
@@ -34,14 +23,9 @@ type ApprovalItem = {
   createdAt: number
   resolve: (decision: 'approved' | 'rejected') => void
   timer: ReturnType<typeof setTimeout> | null
-  escalation?: EscalationRequest
 }
 
 const pending = new Map<string, ApprovalItem>()
-
-/** P7.2a: per-run one-shot escalation grants (cap + TTL). */
-const grants = new Map<string, EscalationGrant[]>()
-const MAX_ESCALATION_GRANTS_PER_RUN = 3
 
 /** Pending approval lifetime before it auto-resolves 'rejected'. */
 export const APPROVAL_TTL_MS = 10 * 60 * 1000
@@ -54,19 +38,6 @@ export function __setNowFnForTest(fn: () => number): void {
 }
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
-
-/**
- * P7.2b: injectable forwarder for approved escalation grants. hostRunner
- * registers it to push grants into the sandboxed worker process. When unset,
- * grants still land in the main-side store (unchanged P7.2a behavior).
- */
-let escalationGrantForwarder: ((runId: string, grant: EscalationGrant) => void) | null = null
-
-export function setEscalationGrantForwarder(
-  fn: ((runId: string, grant: EscalationGrant) => void) | null,
-): void {
-  escalationGrantForwarder = fn
-}
 
 type ApprovalRunContext = {
   sessionId: string
@@ -127,7 +98,6 @@ export function endApprovalRunContext(runId: string): void {
     }
   }
   contexts.delete(runId)
-  grants.delete(runId)
 }
 
 export function requestApproval(
@@ -190,73 +160,6 @@ export function getRunApproval(runId: string): ApprovalPolicy | undefined {
   return contexts.get(runId)?.permissionConfig.approval
 }
 
-/**
- * P7.2a: request a sandbox-mode escalation for a single bash command.
- * Step 4 owns the widening protocol; this step only parks the request in the
- * same pending Map as ordinary approvals and emits an 'approval' event carrying
- * the escalation payload for the modal.
- */
-export function requestEscalation(
-  runId: string,
-  opts: EscalationRequest,
-): Promise<'approved' | 'rejected'> {
-  sweepExpired()
-  const ctx = contexts.get(runId)
-  if (!ctx) {
-    // Fail closed: no context means no-one can approve
-    return Promise.resolve('rejected' as const)
-  }
-  const emitFn = ctx.emitFn
-  if (!emitFn) {
-    return Promise.resolve('rejected' as const)
-  }
-
-  if (ctx.permissionConfig.approval === 'never') {
-    // Step 4: 'never' → direct passthrough. The worker still blocks on an
-    // escalation-grant, so synthesize + forward one without parking a prompt.
-    escalationGrantForwarder?.(runId, {
-      runId,
-      justification: opts.justification,
-      argsHash: opts.argsHash,
-      expiresAt: nowFn() + APPROVAL_TTL_MS,
-      used: false,
-    })
-    return Promise.resolve('approved' as const)
-  }
-
-  const id = randomUUID()
-  return new Promise<'approved' | 'rejected'>((resolve) => {
-    const item: ApprovalItem = {
-      id,
-      sessionId: ctx.sessionId,
-      runId: ctx.runId,
-      toolName: 'bash',
-      args: { argsHash: opts.argsHash, justification: opts.justification },
-      risk: 'mutate',
-      createdAt: nowFn(),
-      resolve,
-      timer: null,
-      escalation: opts,
-    }
-    pending.set(id, item)
-    item.timer = setTimeout(() => expireApproval(id), APPROVAL_TTL_MS)
-
-    const event: AgentEvent = {
-      sessionId: ctx.sessionId,
-      runId: ctx.runId,
-      kind: 'approval',
-      ts: nowFn(),
-      requestId: id,
-      call: { name: 'bash', args: { argsHash: opts.argsHash, justification: opts.justification } },
-      risk: 'mutate',
-      reason: 'escalation',
-      escalation: opts as unknown as AgentEvent['escalation'],
-      title: '批准权限升级',
-    }
-    emitFn(event)
-  })
-}
-
 function expireApproval(id: string): void {
   const item = pending.get(id)
   if (!item) return
@@ -304,26 +207,6 @@ export function resolveApproval(
   pending.delete(requestId)
   if (item.timer) clearTimeout(item.timer)
 
-  if (item.escalation && approved) {
-    const live = liveGrants(item.runId)
-    if (live.length >= MAX_ESCALATION_GRANTS_PER_RUN) {
-      const text = 'escalation limit reached for this run; the command was not approved'
-      item.resolve('rejected')
-      return { ok: false, message: text }
-    }
-    const grant: EscalationGrant = {
-      runId: item.runId,
-      justification: item.escalation.justification,
-      argsHash: item.escalation.argsHash,
-      expiresAt: nowFn() + APPROVAL_TTL_MS,
-      used: false,
-    }
-    grants.set(item.runId, [...live, grant])
-    escalationGrantForwarder?.(item.runId, grant)
-    item.resolve('approved')
-    return { ok: true }
-  }
-
   item.resolve(approved ? 'approved' : 'rejected')
   return { ok: true }
 }
@@ -335,9 +218,7 @@ export function resolveAllForRun(
 ): number {
   let count = 0
   for (const [id, item] of pending) {
-    // Escalation items need a one-shot grant + worker forwarder (resolveApproval).
-    // Bulk-approve must not fake-grant them; skip so they stay pending.
-    if (item.sessionId === sessionId && item.runId === runId && !item.escalation) {
+    if (item.sessionId === sessionId && item.runId === runId) {
       if (item.timer) clearTimeout(item.timer)
       item.resolve(approved ? 'approved' : 'rejected')
       pending.delete(id)
@@ -362,42 +243,8 @@ export function listPending(
       args: item.args,
       risk: item.risk,
       createdAt: item.createdAt,
-      escalation: item.escalation,
     })
   }
   return out
 }
 
-/** Lazy purge: drop expired grants for a run, returning the live remainder. */
-function liveGrants(runId: string): EscalationGrant[] {
-  const list = grants.get(runId)
-  if (!list) return []
-  const now = nowFn()
-  const live = list.filter((g) => g.expiresAt > now)
-  if (live.length === 0) {
-    grants.delete(runId)
-  } else if (live.length !== list.length) {
-    grants.set(runId, live)
-  }
-  return live
-}
-
-/**
- * P7.2a: consume the first unconsumed, unexpired grant matching argsHash.
- * Expired grants are purged lazily. Returns undefined when nothing matches.
- */
-export function consumeEscalationGrant(
-  runId: string,
-  argsHash: string,
-): EscalationGrant | undefined {
-  const live = liveGrants(runId)
-  const grant = live.find((g) => !g.used && g.argsHash === argsHash)
-  if (!grant) return undefined
-  grant.used = true
-  return grant
-}
-
-/** Public view of stored escalation grants (tests + diagnostics). */
-export function listEscalationGrants(runId: string): EscalationGrant[] {
-  return grants.get(runId) ?? []
-}

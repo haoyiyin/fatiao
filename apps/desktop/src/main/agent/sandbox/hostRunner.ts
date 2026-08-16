@@ -10,8 +10,7 @@ import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
 import { evaluateTool, riskForTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
-import { beginApprovalRunContext, endApprovalRunContext, requestApproval, requestEscalation, getRunApproval, setEscalationGrantForwarder } from '../approvalQueue'
-import type { EscalationGrant } from '../approvalQueue'
+import { beginApprovalRunContext, endApprovalRunContext, requestApproval, getRunApproval } from '../approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
 import { beginAskUserRunContext, endAskUserRunContext, runWithAskUserContext } from '../askUserUi'
@@ -33,13 +32,6 @@ import { importSessionCwdFile } from '../../artifact/tools'
 import { invokePluginTool, getPluginToolDef, getPluginToolSchema } from '../../pluginRuntime'
 
 const WATCH_SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
-
-// P7.2b: per-run escalation-grant senders. The approvalQueue forwarder is a
-// single module-level slot, so route by runId here (concurrent runs safe).
-const escalationGrantSenders = new Map<string, (grant: EscalationGrant) => void>()
-setEscalationGrantForwarder((runId, grant) => {
-  escalationGrantSenders.get(runId)?.(grant)
-})
 
 // 交付物 = 会话目录顶层文件；子目录 = 中间产物，不出卡。
 // 2s 轮询 diff（fs.watch 在此项目类型解析异常；轮询无递归/编码问题）。
@@ -348,25 +340,6 @@ export async function runPiGoalSandboxed(
     let abortTimer: ReturnType<typeof setTimeout> | null = null
     let cwdPoller: ReturnType<typeof setInterval> | null = null
 
-    // P7.2b: forward this worker's approved escalation grants into its stdin.
-    const sendEscalationGrant = (grant: EscalationGrant): void => {
-      if (settled) return
-      try {
-        child.stdin.write(
-          encode({
-            type: 'escalation-grant',
-            grant: {
-              argsHash: grant.argsHash,
-              expiresAt: grant.expiresAt,
-            },
-          }),
-        )
-      } catch {
-        /* worker already gone */
-      }
-    }
-    escalationGrantSenders.set(runId, sendEscalationGrant)
-
     const cleanup = (): void => {
       if (cwdPoller) {
         clearInterval(cwdPoller)
@@ -396,7 +369,6 @@ export async function runPiGoalSandboxed(
       settled = true
       signal.removeEventListener('abort', onAbort)
       cleanup()
-      escalationGrantSenders.delete(runId)
       endApprovalRunContext(runId)
       endAskUserRunContext(sessionId)
       clearRun(sessionId, runId);
@@ -795,14 +767,6 @@ export async function runPiGoalSandboxed(
             )
           }
         })()
-        return
-      }
-
-      if (msg.type === 'escalation-request') {
-        void requestEscalation(runId, {
-          justification: msg.justification,
-          argsHash: msg.argsHash,
-        })
         return
       }
 

@@ -611,23 +611,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     return resolveApproval(requestId, approved)
   })
 
-  // ── Escalation approval (P7.2a): same resolution path as agent:approve ──
-  ipcMain.handle('agent:approve-escalation', async (e, params: unknown) => {
-    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
-      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
-    }
-    const Schema = z.object({
-      requestId: z.string().min(1),
-      approved: z.boolean(),
-    })
-    const parsed = Schema.safeParse(params)
-    if (!parsed.success) {
-      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
-    }
-    const { requestId, approved } = parsed.data
-    return resolveApproval(requestId, approved)
-  })
-
   /** Cancel current run AND clear the per-session FIFO queue. */
   ipcMain.handle('agent:cancel', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {

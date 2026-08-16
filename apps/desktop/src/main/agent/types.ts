@@ -66,12 +66,6 @@ export type AgentEvent = {
   title?: string
   options?: string[]
   placeholder?: string
-  /** P7.2a: escalation approval payload */
-  reason?: string
-  escalation?: {
-    justification: string
-    argsHash: string
-  }
   /** todo snapshot */
   tasks?: Array<{
     id: number

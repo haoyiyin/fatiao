@@ -39,14 +39,15 @@ assert(/context-heavy research|independent implementation/.test(SYSTEM_PROMPT), 
 assert(/single known lookup/.test(SYSTEM_PROMPT), 'contains inline-not-spawn rule')
 assert(/子任务性质|subtask/.test(SYSTEM_PROMPT), 'names follow subtask nature')
 
-// Sandbox permission model — three modes + approval + escalation retry
+// Sandbox permission model — three modes + approval (no escalation retry)
 assert(/read-only/.test(SYSTEM_PROMPT), 'sandbox read-only mode present')
 assert(/workspace-write/.test(SYSTEM_PROMPT), 'sandbox workspace-write mode present')
 assert(/danger-full-access/.test(SYSTEM_PROMPT), 'sandbox danger-full-access mode present')
 assert(/\bask\b/.test(SYSTEM_PROMPT), 'sandbox ask approval present')
 assert(/\bnever\b/.test(SYSTEM_PROMPT), 'sandbox never approval present')
-assert(/sandbox_permissions/.test(SYSTEM_PROMPT), 'sandbox_permissions escalation param present')
-assert(/justification/.test(SYSTEM_PROMPT), 'justification escalation param present')
+assert(!/sandbox_permissions/.test(SYSTEM_PROMPT), 'no sandbox_permissions escalation param')
+assert(!/justification/.test(SYSTEM_PROMPT), 'no justification escalation param')
+assert(!/升级重试/.test(SYSTEM_PROMPT), 'no escalation retry line')
 assert(!/默认权限/.test(SYSTEM_PROMPT), 'no 默认权限 wording')
 assert(!/完全授权/.test(SYSTEM_PROMPT), 'no 完全授权 wording')
 

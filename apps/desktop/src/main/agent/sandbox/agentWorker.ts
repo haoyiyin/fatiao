@@ -16,7 +16,7 @@ import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
-import { createBashWithHardTimeout, setWorkerGrantConsumer } from '../bashGuard'
+import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
@@ -121,93 +121,6 @@ let currentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | 
 let aborted = false
 let activeSessionId: string | null = null
 let activeParentAbort: AbortController | null = null
-
-// ─── P7.2b worker escalation grant store ─────────────────────────────────────
-
-export type WorkerEscalationGrant = {
-  argsHash: string
-  expiresAt: number
-}
-
-const workerGrants: WorkerEscalationGrant[] = []
-const MAX_WORKER_ESCALATION_GRANTS = 3
-
-// ── P7.2c pending escalation requests: argsHash → waiter, resolved by the
-// matching 'escalation-grant' from host (or a 30s timeout → null/rejected). ──
-type EscalationWaiter = {
-  resolve: (grant: { expiresAt: number } | null) => void
-  timer: ReturnType<typeof setTimeout>
-}
-const escalationWaiters = new Map<string, EscalationWaiter>()
-const ESCALATION_REQUEST_TIMEOUT_MS = 30_000
-
-function purgeExpiredWorkerGrants(now: number): void {
-  for (let i = workerGrants.length - 1; i >= 0; i--) {
-    if (workerGrants[i].expiresAt <= now) workerGrants.splice(i, 1)
-  }
-}
-
-/** Pure: ingest an inbound 'escalation-grant' (cap 3, drop already-expired). */
-export function storeWorkerEscalationGrant(grant: WorkerEscalationGrant): void {
-  const now = Date.now()
-  purgeExpiredWorkerGrants(now)
-  if (grant.expiresAt <= now) return
-  if (workerGrants.length >= MAX_WORKER_ESCALATION_GRANTS) return
-  workerGrants.push(grant)
-}
-
-/**
- * Pure: consume the first unexpired grant matching argsHash (one-shot).
- * Expired grants are purged lazily. Returns undefined when nothing matches.
- */
-export function consumeWorkerEscalationGrant(
-  argsHash: string,
-): { expiresAt: number } | undefined {
-  purgeExpiredWorkerGrants(Date.now())
-  const idx = workerGrants.findIndex((g) => g.argsHash === argsHash)
-  if (idx === -1) return undefined
-  const [grant] = workerGrants.splice(idx, 1)
-  return { expiresAt: grant.expiresAt }
-}
-
-/** Deliver an inbound 'escalation-grant': resolve a pending waiter, else store. */
-export function deliverWorkerEscalationGrant(grant: WorkerEscalationGrant): void {
-  const waiter = escalationWaiters.get(grant.argsHash)
-  if (waiter) {
-    escalationWaiters.delete(grant.argsHash)
-    clearTimeout(waiter.timer)
-    waiter.resolve({ expiresAt: grant.expiresAt })
-    return
-  }
-  storeWorkerEscalationGrant(grant)
-}
-
-function requestEscalationFromHost(
-  argsHash: string,
-  justification: string,
-): Promise<{ expiresAt: number } | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      escalationWaiters.delete(argsHash)
-      resolve(null)
-    }, ESCALATION_REQUEST_TIMEOUT_MS)
-    escalationWaiters.set(argsHash, { resolve, timer })
-    send({ type: 'escalation-request', argsHash, justification })
-  })
-}
-
-/**
- * P7.2b→c joint: hand bashGuard a consumer over the REAL one-shot grant store.
- * Injected (not imported) so bashGuard → agentWorker import cycle stays broken.
- * Step 4: no mode — a stored grant or host approval both resolve to { expiresAt }.
- */
-export function wireWorkerGrantConsumer(): void {
-  setWorkerGrantConsumer(async (argsHash, justification) => {
-    const g = consumeWorkerEscalationGrant(argsHash)
-    if (g) return { expiresAt: g.expiresAt }
-    return requestEscalationFromHost(argsHash, justification)
-  })
-}
 
 // ─── run pi goal ──────────────────────────────────────────────────────────────
 
@@ -703,9 +616,6 @@ function main(): void {
 
   sandboxDebug('main:self-test:after')
 
-  // P7.2b→c: wire the escalation grant consumer once, before any tool registration.
-  wireWorkerGrantConsumer()
-
   sandboxDebug('main:ready:before')
   send({ type: 'ready' })
   sandboxDebug('main:ready:after')
@@ -722,16 +632,8 @@ function main(): void {
     if (!msg) return
 
     // tool_result — route to bridge
-    if (!started && msg.type !== 'start' && msg.type !== 'tool_result' && msg.type !== 'escalation-grant') {
+    if (!started && msg.type !== 'start' && msg.type !== 'tool_result') {
       // ignore; maybe a stray tool_result from a prior session
-    }
-
-    if (msg.type === 'escalation-grant') {
-      deliverWorkerEscalationGrant({
-        argsHash: msg.grant.argsHash,
-        expiresAt: msg.grant.expiresAt,
-      })
-      return
     }
 
     if (msg.type === 'tool_result') {
@@ -776,8 +678,8 @@ function main(): void {
 
 // Only run the worker loop when executed as the entry module (spawned via
 // spawnSandboxedWorker → `electron agentWorker.js`). Under Node typeless ESM
-// (selfchecks import this file for the pure grant helpers) `require` is absent,
-// so the loop is skipped and no readline/self-test side effects fire.
+// `require` is absent, so the loop is skipped and no readline/self-test side
+// effects fire.
 if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
   main()
 }

@@ -25,18 +25,6 @@ const fs = nodeRequire('fs') as typeof import('fs')
 let installed = false
 const originals = new Map<string, unknown>()
 
-/** Escalation modes that can relax the fs write jail for one exec. */
-export type EscalationMode = 'workspace-write' | 'danger-full-access'
-
-export interface ActiveEscalation {
-  mode: EscalationMode
-  expiresAt: number
-}
-
-/** Canonicalized workspace-write roots captured at install (for wsw escalation). */
-let workspaceRoots: string[] = []
-let activeEscalation: ActiveEscalation | null = null
-
 // ── Path helpers ───────────────────────────────────────────────────────────────
 
 function normalizePathArg(p: unknown): string | null {
@@ -143,21 +131,8 @@ function isInsideAny(canonicalTarget: string, roots: string[]): boolean {
   return false
 }
 
-/**
- * Write-allow decision for a canonicalized target.
- *
- * An active, unexpired escalation temporarily widens the jail:
- *   danger-full-access → allow any write
- *   workspace-write    → allow writes inside the workspace roots captured at install
- * Otherwise fall back to the installed whitelist roots.
- */
+/** Write-allow decision for a canonicalized target: plain whitelist containment. */
 function isWriteAllowed(canonical: string, roots: string[]): boolean {
-  if (activeEscalation !== null && activeEscalation.expiresAt > Date.now()) {
-    if (activeEscalation.mode === 'danger-full-access') return true
-    if (activeEscalation.mode === 'workspace-write') {
-      return isInsideAny(canonical, workspaceRoots)
-    }
-  }
   return isInsideAny(canonical, roots)
 }
 
@@ -271,7 +246,6 @@ export function installFsJail(whitelistRoots: string[]): boolean {
   if (installed) return false
 
   const roots = whitelistRoots.map((r) => canonicalizePath(r))
-  workspaceRoots = roots
 
   // ── Patch fs sync + callback functions ──────────────────────────────
   for (const [name, pathIndices] of FS_WRITE_FUNCTIONS) {
@@ -417,29 +391,10 @@ export function uninstallFsJail(): void {
   }
 
   originals.clear()
-  workspaceRoots = []
-  activeEscalation = null
   installed = false
 }
 
 /** Returns whether the fs jail is currently installed. */
 export function isFsJailInstalled(): boolean {
   return installed
-}
-
-/**
- * Set (or clear) the temporary escalation for one bash exec.
- *
- * ponytail: this relaxes ONLY the worker-process fs jail (write/edit tools and
- * other in-worker fs calls). The bash CHILD process is confined by the OS
- * restricted token, not fsJail — so a danger-full-access escalation cannot
- * relax the child's token writes. Token-level escalation is out of scope here.
- */
-export function setActiveEscalation(esc: ActiveEscalation | null): void {
-  activeEscalation = esc
-}
-
-/** True when a non-null escalation is set and its expiry is still in the future. */
-export function isActiveEscalation(): boolean {
-  return activeEscalation !== null && activeEscalation.expiresAt > Date.now()
 }

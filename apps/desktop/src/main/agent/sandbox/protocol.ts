@@ -46,14 +46,12 @@ export type HostToWorker =
     }
   | { type: 'abort' }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
-  | { type: 'escalation-grant'; grant: { argsHash: string; expiresAt: number } }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
   | { type: 'tool_call'; callId: string; name: string; args: unknown }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
-  | { type: 'escalation-request'; argsHash: string; justification: string }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

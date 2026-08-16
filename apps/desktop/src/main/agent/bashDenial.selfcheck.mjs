@@ -3,9 +3,10 @@
  * bashDenial selfcheck — run:
  *   node apps/desktop/src/main/agent/bashDenial.selfcheck.mjs
  *
- * Exercises the REAL P7.1 denial detector + wording helpers in bashGuard.ts
- * under Node typeless ESM. Step 4 drops the per-mode wording helpers — the
- * denial text and rejection texts are now mode-free.
+ * Exercises the REAL P7.1 denial detector + wording helper in bashGuard.ts
+ * under Node typeless ESM, plus the baseline (non-escalated) fs-jail
+ * containment from fsJail.ts. The bash escalation relaxation machinery has
+ * been removed — the jail is a plain whitelist with no widening branches.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -31,20 +32,8 @@ registerHooks({
   },
 })
 
-const {
-  buildSandboxDenialText,
-  detectSandboxDenial,
-  BASH_ESCALATION_HINT,
-  computeEscalationArgsHash,
-  buildRejectedEscalationText,
-  buildNoApprovalChannelText,
-} = await import('./bashGuard.ts')
-const {
-  installFsJail,
-  uninstallFsJail,
-  setActiveEscalation,
-  isActiveEscalation,
-} = await import('./sandbox/fsJail.ts')
+const { buildSandboxDenialText, detectSandboxDenial } = await import('./bashGuard.ts')
+const { installFsJail, uninstallFsJail } = await import('./sandbox/fsJail.ts')
 const { createRequire } = await import('module')
 const nodeRequire = createRequire(import.meta.url)
 const fs = nodeRequire('fs')
@@ -78,14 +67,14 @@ check(
 )
 
 check(
-  buildSandboxDenialText() === `[sandbox: file access denied]\n${BASH_ESCALATION_HINT}`,
-  'denial wording exact (mode-free)',
+  buildSandboxDenialText() === '[sandbox: file access denied]',
+  'denial wording exact (bare line)',
 )
 
-// ── P7.2c: escalation relaxation (real fsJail) ────────────────────────────────
-const escTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-esc-'))
-const wsRoot = path.join(escTmp, 'ws')
-const outside = path.join(escTmp, 'out')
+// ── baseline jail containment (real fsJail, no escalation) ───────────────────
+const jailTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fatiao-jail-'))
+const wsRoot = path.join(jailTmp, 'ws')
+const outside = path.join(jailTmp, 'out')
 fs.mkdirSync(wsRoot)
 fs.mkdirSync(outside)
 const inFile = path.join(wsRoot, 'f.txt')
@@ -95,9 +84,9 @@ check(installFsJail([wsRoot]) === true, 'fsJail installs with workspace root')
 
 try {
   fs.writeFileSync(inFile, 'ok')
-  check(true, 'baseline: workspace write allowed')
+  check(true, 'baseline: write inside roots allowed')
 } catch {
-  check(false, 'baseline: workspace write allowed')
+  check(false, 'baseline: write inside roots allowed')
 }
 
 let denied = false
@@ -106,74 +95,10 @@ try {
 } catch (e) {
   denied = /E_SANDBOX_DENIED/.test(e?.message || String(e))
 }
-check(denied, 'baseline: outside write denied')
-
-// workspace-write escalation: workspace allowed, outside still denied
-setActiveEscalation({ mode: 'workspace-write', expiresAt: Date.now() + 60_000 })
-try {
-  fs.writeFileSync(inFile, 'ok2')
-  check(true, 'wsw-active: workspace write allowed')
-} catch {
-  check(false, 'wsw-active: workspace write allowed')
-}
-denied = false
-try {
-  fs.writeFileSync(outFile, 'y')
-} catch (e) {
-  denied = /E_SANDBOX_DENIED/.test(e?.message || String(e))
-}
-check(denied, 'wsw-active: outside write denied')
-
-// danger-full-access escalation: everything allowed
-setActiveEscalation({ mode: 'danger-full-access', expiresAt: Date.now() + 60_000 })
-try {
-  fs.writeFileSync(outFile, 'z')
-  check(true, 'dfa-active: outside write allowed')
-} catch {
-  check(false, 'dfa-active: outside write allowed')
-}
-
-// cleared after exec
-setActiveEscalation(null)
-denied = false
-try {
-  fs.writeFileSync(outFile, 'w')
-} catch (e) {
-  denied = /E_SANDBOX_DENIED/.test(e?.message || String(e))
-}
-check(denied, 'cleared: outside write denied again')
-
-// expiry
-setActiveEscalation({ mode: 'workspace-write', expiresAt: Date.now() - 1 })
-check(isActiveEscalation() === false, 'expired escalation inactive')
-setActiveEscalation({ mode: 'workspace-write', expiresAt: Date.now() + 60_000 })
-check(isActiveEscalation() === true, 'unexpired escalation active')
-setActiveEscalation(null)
-check(isActiveEscalation() === false, 'null escalation inactive')
+check(denied, 'baseline: write outside roots denied')
 
 uninstallFsJail()
-fs.rmSync(escTmp, { recursive: true, force: true })
-
-// ── P7.2c: argsHash + rejection wording ───────────────────────────────────────
-check(
-  computeEscalationArgsHash('echo hi') ===
-    '56a79f3b115448072387c2480044bfa2cf8f90e4f5fddd8c943b4e051b81f80b',
-  'argsHash: sha256(command) hex stable',
-)
-check(
-  computeEscalationArgsHash('echo hi') !== computeEscalationArgsHash('echo hello'),
-  'argsHash: distinct commands distinct',
-)
-check(
-  buildRejectedEscalationText() ===
-    'the user rejected running this bash command',
-  'rejected wording exact (mode-free)',
-)
-check(
-  buildNoApprovalChannelText() ===
-    'bash requires approval, but no approval channel is available',
-  'no approval channel wording exact (mode-free)',
-)
+fs.rmSync(jailTmp, { recursive: true, force: true })
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

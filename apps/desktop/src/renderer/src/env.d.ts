@@ -89,7 +89,6 @@ automationPing: () => Promise<unknown>
       runId?: string
       all?: boolean
     }) => Promise<unknown>
-    agentApproveEscalation: (params: { requestId: string; approved: boolean }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
     // Knowledge Base
     kbList: () => Promise<unknown>

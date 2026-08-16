@@ -17,9 +17,7 @@ import { join } from 'path'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
-import { withAgentSessionId, getCurrentAgentRunId } from '../runContext'
-import { requestApproval, getRunApproval } from '../approvalQueue'
-import { riskForTool } from '../bridgePolicy'
+import { withAgentSessionId } from '../runContext'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { resolveLlmConfig } from '../llmConfig'
 import { resolveModel } from '../resolveModel'
@@ -114,27 +112,11 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   let activeTools = opts.activeToolNames
   if (!factories || !activeTools) {
     const { fatiaoToolsExtension, listBridgedToolNames } = await import('../piTools')
-    // Step 5: in-proc child bash approval gate. Children run inside the parent's
-    // in-proc run, where agentIpc sets currentRunId around the whole run, so the
-    // parent runId resolves via getCurrentAgentRunId(); approval policy comes
-    // from that run's approval queue context. No runId → no approve callback
-    // (child bash passthrough, same open risk noted by the plan).
-    const rid = getCurrentAgentRunId()
-    const childApproval = rid ? getRunApproval(rid) : undefined
-    const approve =
-      childApproval === 'ask' && rid
-        ? (command: string) =>
-            requestApproval(rid, {
-              toolName: 'bash',
-              args: { command },
-              risk: riskForTool('bash'),
-            })
-        : undefined
     factories =
       factories ??
       [
         fatiaoToolsExtension,
-        (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath, approve)),
+        (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath)),
       ]
     activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames()]
   }

@@ -3,11 +3,6 @@ import { App, Button, Modal, Space, Tag, Typography } from 'antd'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
 
-export type EscalationRequest = {
-  justification: string
-  argsHash: string
-}
-
 export type ApprovalPrompt = {
   requestId: string
   sessionId: string
@@ -18,14 +13,11 @@ export type ApprovalPrompt = {
   args?: unknown
   risk?: string
   title?: string
-  reason?: string
-  escalation?: EscalationRequest
 }
 
 export type ApprovalResolveOpts =
-  | { requestId: string; approved: boolean; escalation?: undefined }
+  | { requestId: string; approved: boolean }
   | { sessionId: string; runId: string; approved: boolean; all: true }
-  | { requestId: string; approved: boolean; escalation: true }
 
 // Mirrors APPROVAL_TTL_MS in apps/desktop/src/main/agent/approvalQueue.ts.
 const APPROVAL_TTL_MS = 10 * 60 * 1000
@@ -92,22 +84,12 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
 
   if (!prompt) return <></>
 
-  const isEscalation = prompt.reason === 'escalation'
-
   const handleApprove = () => {
-    onResolve(
-      isEscalation
-        ? { requestId: prompt.requestId, approved: true, escalation: true }
-        : { requestId: prompt.requestId, approved: true },
-    )
+    onResolve({ requestId: prompt.requestId, approved: true })
   }
 
   const handleReject = () => {
-    onResolve(
-      isEscalation
-        ? { requestId: prompt.requestId, approved: false, escalation: true }
-        : { requestId: prompt.requestId, approved: false },
-    )
+    onResolve({ requestId: prompt.requestId, approved: false })
   }
 
   const handleApproveAll = () => {
@@ -133,7 +115,7 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
   return (
     <Modal
       open
-      title={isEscalation ? t(locale, 'approval.escalationTitle') : t(locale, 'approval.title')}
+      title={t(locale, 'approval.title')}
       onCancel={handleReject}
       destroyOnClose
       maskClosable={false}
@@ -141,18 +123,14 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
       width={520}
       footer={
         <Space wrap>
-          {!isEscalation && (
-            <Button onClick={handleRejectAll}>{t(locale, 'approval.rejectAll')}</Button>
-          )}
+          <Button onClick={handleRejectAll}>{t(locale, 'approval.rejectAll')}</Button>
           <Button onClick={handleReject}>{t(locale, 'approval.reject')}</Button>
           <Button type="primary" onClick={handleApprove}>
             {t(locale, 'approval.approve')}
           </Button>
-          {!isEscalation && (
-            <Button type="primary" onClick={handleApproveAll}>
-              {t(locale, 'approval.approveAll')}
-            </Button>
-          )}
+          <Button type="primary" onClick={handleApproveAll}>
+            {t(locale, 'approval.approveAll')}
+          </Button>
         </Space>
       }
     >
@@ -166,17 +144,6 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
           <Typography.Text strong>{t(locale, 'approval.tool')}:</Typography.Text>{' '}
           <Typography.Text code>{prompt.toolName}</Typography.Text>
         </div>
-        {isEscalation && prompt.escalation && (
-          <div>
-            <Typography.Text strong>{t(locale, 'approval.justification')}:</Typography.Text>
-            <Typography.Paragraph
-              type="secondary"
-              style={{ marginBottom: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 200, overflow: 'auto' }}
-            >
-              {prompt.escalation.justification}
-            </Typography.Paragraph>
-          </div>
-        )}
         {prompt.risk && (
           <div>
             <Typography.Text strong>{t(locale, 'approval.risk')}:</Typography.Text>{' '}
