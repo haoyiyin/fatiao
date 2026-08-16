@@ -1,0 +1,213 @@
+import { useState, useCallback, useEffect } from 'react'
+import { Button, List, Empty, Typography, App, Switch, Space, Tag } from 'antd'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+import PluginConfigPage from './PluginConfigPage'
+
+const { Text } = Typography
+
+interface PluginRow {
+  pluginId: string
+  slug: string
+  name: string
+  description?: string
+  version?: string
+  enabled: boolean
+  toolsCount: number
+  toolNames: string[]
+}
+
+const api = (): Window['api'] => (window as unknown as Window).api
+
+export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
+  const { modal, message: msg } = App.useApp()
+  const { settings } = useSettings()
+  const { locale } = settings
+  const [plugins, setPlugins] = useState<PluginRow[]>([])
+  const [loading, setLoading] = useState(false)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [toggling, setToggling] = useState<string | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = (await api().pluginsList()) as {
+        ok: boolean
+        value?: PluginRow[]
+        message?: string
+      }
+      if (!res?.ok || !Array.isArray(res.value)) {
+        setLoadFailed(true)
+        msg.error(res?.message || t(locale, 'plugins.loadError'))
+        return
+      }
+      setLoadFailed(false)
+      setPlugins(res.value)
+    } catch {
+      setLoadFailed(true)
+      msg.error(t(locale, 'plugins.loadError'))
+    } finally {
+      setLoading(false)
+    }
+  }, [locale, msg])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const handleToggle = useCallback(
+    async (row: PluginRow, enabled: boolean) => {
+      setToggling(row.pluginId)
+      try {
+        const res = (await api().pluginsSetEnabled({
+          pluginId: row.pluginId,
+          enabled,
+        })) as {
+          ok: boolean
+          value?: PluginRow
+          message?: string
+        }
+        if (res?.ok && res.value) {
+          setPlugins((prev) =>
+            prev.map((p) => (p.pluginId === row.pluginId ? { ...p, ...res.value! } : p)),
+          )
+          return
+        }
+        msg.error(res?.message || t(locale, 'plugins.toggleError'))
+      } catch {
+        msg.error(t(locale, 'plugins.toggleError'))
+      } finally {
+        setToggling(null)
+      }
+    },
+    [locale, msg],
+  )
+
+  const handleUninstall = useCallback(
+    (row: PluginRow) => {
+      modal.confirm({
+        title: t(locale, 'plugins.uninstallConfirm'),
+        content: row.name,
+        okText: t(locale, 'plugins.uninstall'),
+        okType: 'danger',
+        cancelText: t(locale, 'common.cancel'),
+        onOk: async () => {
+          try {
+            const res = (await api().pluginsRemove({ pluginId: row.pluginId })) as {
+              ok: boolean
+              value?: { removed: boolean; message?: string }
+              message?: string
+            }
+            if (res?.ok && res.value?.removed === true) {
+              msg.success(t(locale, 'plugins.uninstallSuccess'))
+              await refresh()
+              return
+            }
+            msg.error(res?.message || res?.value?.message || t(locale, 'plugins.uninstallError'))
+          } catch {
+            msg.error(t(locale, 'plugins.uninstallError'))
+          }
+        },
+      })
+    },
+    [locale, refresh, modal, msg],
+  )
+
+  if (selectedId) {
+    return <PluginConfigPage pluginId={selectedId} onBack={() => setSelectedId(null)} />
+  }
+
+  return (
+    <div className="ft-auto-panel ft-skills-panel">
+      <div className="ft-skills-header">
+        <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
+          {t(locale, 'plugins.title')}
+        </Text>
+        <Button
+          type="text"
+          size="small"
+          icon={<PlusOutlined />}
+          onClick={onCreate}
+          title={t(locale, 'plugins.create')}
+          aria-label={t(locale, 'plugins.create')}
+        />
+      </div>
+
+      <div className="ft-skills-body">
+        {loadFailed && plugins.length === 0 && !loading ? (
+          <Empty description={t(locale, 'plugins.loadError')} style={{ marginTop: 40 }} />
+        ) : plugins.length === 0 && !loading ? (
+          <Empty
+            description={
+              <>
+                <div>{t(locale, 'plugins.empty')}</div>
+                <div>{t(locale, 'plugins.emptyHint')}</div>
+              </>
+            }
+            style={{ marginTop: 40 }}
+          />
+        ) : (
+          <List
+            loading={loading}
+            dataSource={plugins}
+            renderItem={(row) => (
+              <List.Item
+                style={{ cursor: 'pointer' }}
+                onClick={() => setSelectedId(row.pluginId)}
+                actions={[
+                  <span key="toggle" onClick={(e) => e.stopPropagation()}>
+                    <Switch
+                      size="small"
+                      checked={row.enabled}
+                      loading={toggling === row.pluginId}
+                      aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
+                      title={t(locale, 'plugins.toggle')}
+                      onChange={(on) => void handleToggle(row, on)}
+                    />
+                  </span>,
+                  <Button
+                    key="uninstall"
+                    type="text"
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
+                    title={t(locale, 'plugins.uninstall')}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleUninstall(row)
+                    }}
+                  />,
+                ]}
+              >
+                <List.Item.Meta
+                  title={
+                    <Space size={8}>
+                      <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                        {row.name}
+                      </Text>
+                      <Tag style={{ marginInlineEnd: 0 }}>
+                        {t(locale, 'plugins.toolsCount')} {row.toolsCount}
+                      </Tag>
+                    </Space>
+                  }
+                  description={
+                    <span
+                      className="ft-skill-desc"
+                      title={row.description || row.slug}
+                      style={{ opacity: row.enabled ? 1 : 0.55 }}
+                    >
+                      {row.description || row.slug}
+                    </span>
+                  }
+                />
+              </List.Item>
+            )}
+          />
+        )}
+      </div>
+    </div>
+  )
+}

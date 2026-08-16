@@ -62,6 +62,12 @@ assert(!/不直接操控/.test(SYSTEM_PROMPT), 'does NOT contain 不直接操控
 assert(/skill_author/.test(SYSTEM_PROMPT), 'contains skill_author draft guidance')
 assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'no skill-save ask guidance')
 assert(/write-a-skill/.test(SYSTEM_PROMPT), 'references write-a-skill factory skill')
+assert(/插件 ≠ 技能/.test(SYSTEM_PROMPT) || /PLUGIN\.md/.test(SYSTEM_PROMPT), 'plugin ≠ skill block present')
+assert(/plugin_author/.test(SYSTEM_PROMPT), 'contains plugin_author')
+assert(/勿把插件写成技能/.test(SYSTEM_PROMPT), 'forbids writing plugins as skills')
+assert(/\{\{config\./.test(SYSTEM_PROMPT) && /options/.test(SYSTEM_PROMPT), 'plugin options + {{config.key}} guidance')
+assert(/禁止让用户填这些技术字段/.test(SYSTEM_PROMPT), 'plugin author fills technical fields')
+assert(/一次\*\* ask_user_question/.test(SYSTEM_PROMPT) || /ask_user_question：用人话/.test(SYSTEM_PROMPT), 'vague plugin create → ask_user_question')
 
 // 2. Generated tool lists stay in sync with bridge policy
 const bridgedAll = [

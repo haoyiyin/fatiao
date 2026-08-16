@@ -20,6 +20,7 @@ import { registerOfficecliLifecycle } from './office/officecli'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
+import { registerPluginsIpc } from './pluginsIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setActionsDataRoot } from './actions/actionsStore'
@@ -189,6 +190,7 @@ if (gotLock) {
     registerOfficeIpc(() => mainWindow)
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
+    registerPluginsIpc(dataRoot)
     registerMemoryIpc(dataRoot)
     registerHarnessIpc(dataRoot)
     registerActionsIpc()

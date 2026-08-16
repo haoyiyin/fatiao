@@ -26,6 +26,7 @@ registerHooks({
 const {
   evaluateTool,
   isDeniedTool,
+  allBridgedRegistryNames,
   STAGE1_FREE_TOOLS,
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
@@ -86,6 +87,40 @@ check(evaluateTool('office.set', 'ask') === 'ask', 'office.set ask → ask')
 // ── unlisted names fail closed ──
 check(evaluateTool('office.unknown', 'ask') === 'deny', 'unlisted office.unknown ask → deny')
 check(evaluateTool('totally.unknown.tool', 'never') === 'deny', 'unlisted tool never → deny')
+
+// ── plugin.* management tools are Stage-1 free ──
+check(STAGE1_FREE_TOOLS.includes('plugin.list'), 'plugin.list is Stage-1 free')
+check(STAGE1_FREE_TOOLS.includes('plugin.author'), 'plugin.author is Stage-1 free')
+check(STAGE1_FREE_TOOLS.includes('plugin.setEnabled'), 'plugin.setEnabled is Stage-1 free')
+check(STAGE1_FREE_TOOLS.includes('plugin.remove'), 'plugin.remove is Stage-1 free')
+check(evaluateTool('plugin.list', 'ask') === 'allow', 'plugin.list ask → allow')
+check(evaluateTool('plugin.author', 'ask') === 'allow', 'plugin.author ask → allow')
+check(evaluateTool('plugin.setEnabled', 'ask') === 'allow', 'plugin.setEnabled ask → allow')
+check(evaluateTool('plugin.remove', 'ask') === 'allow', 'plugin.remove ask → allow')
+
+// ── plugin instance tools are runtime Stage-2 ──
+check(
+  !STAGE1_FREE_TOOLS.includes('plugin.weather.get-forecast'),
+  'plugin instance tool not in STAGE1_FREE_TOOLS',
+)
+check(
+  evaluateTool('plugin.weather.get-forecast', 'ask') === 'ask',
+  'ask × plugin instance tool → ask',
+)
+check(
+  evaluateTool('plugin.weather.get-forecast', 'never') === 'allow',
+  'never × plugin instance tool → allow',
+)
+
+// ── allBridgedRegistryNames stays static (no instance names) ──
+check(
+  allBridgedRegistryNames().includes('plugin.list'),
+  'allBridgedRegistryNames includes plugin.list',
+)
+check(
+  !allBridgedRegistryNames().includes('plugin.weather.get-forecast'),
+  'allBridgedRegistryNames excludes plugin instance tools',
+)
 
 // ── getRunApproval mirrors the approval run context ──
 const noop = () => {}

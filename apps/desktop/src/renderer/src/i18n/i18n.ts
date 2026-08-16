@@ -212,6 +212,31 @@ export type MessageKey =
   | 'skills.enabled'
   | 'skills.disabled'
   | 'skills.factory'
+  | 'nav.plugins'
+  | 'plugins.title'
+  | 'plugins.empty'
+  | 'plugins.emptyHint'
+  | 'plugins.authorHint'
+  | 'plugins.uninstall'
+  | 'plugins.uninstallConfirm'
+  | 'plugins.uninstallSuccess'
+  | 'plugins.uninstallError'
+  | 'plugins.toggle'
+  | 'plugins.toggleError'
+  | 'plugins.loadError'
+  | 'plugins.enabled'
+  | 'plugins.disabled'
+  | 'plugins.toolsCount'
+  | 'plugins.create'
+  | 'plugins.createTemplate'
+  | 'plugins.configTitle'
+  | 'plugins.configEmpty'
+  | 'plugins.configSave'
+  | 'plugins.configSaved'
+  | 'plugins.configSaveError'
+  | 'plugins.configLoadError'
+  | 'plugins.configBack'
+  | 'plugins.configRequired'
   | 'nav.knowledge'
   | 'kb.title'
   | 'kb.empty'
@@ -612,6 +637,31 @@ const zh: Record<MessageKey, string> = {
   'skills.enabled': '已启用',
   'skills.disabled': '已禁用',
   'skills.factory': '出厂',
+  'nav.plugins': '插件',
+  'plugins.title': '插件',
+  'plugins.empty': '还没有插件',
+  'plugins.emptyHint': '在任务里让发条帮你制作插件',
+  'plugins.authorHint': '在任务里让发条帮你制作插件',
+  'plugins.uninstall': '卸载',
+  'plugins.uninstallConfirm': '确定卸载此插件？',
+  'plugins.uninstallSuccess': '已卸载',
+  'plugins.uninstallError': '卸载失败',
+  'plugins.toggle': '启用/禁用',
+  'plugins.toggleError': '切换失败',
+  'plugins.loadError': '加载插件失败',
+  'plugins.enabled': '已启用',
+  'plugins.disabled': '已禁用',
+  'plugins.toolsCount': '工具',
+  'plugins.create': '制作插件',
+  'plugins.createTemplate': '帮我做一个插件：',
+  'plugins.configTitle': '插件配置',
+  'plugins.configEmpty': '这个插件没有需要填写的配置',
+  'plugins.configSave': '保存',
+  'plugins.configSaved': '已保存',
+  'plugins.configSaveError': '保存失败',
+  'plugins.configLoadError': '加载配置失败',
+  'plugins.configBack': '返回',
+  'plugins.configRequired': '这项是必填的',
   'nav.knowledge': '知识库',
   'kb.title': '知识库',
   'kb.empty': '暂无知识库，点击下方创建',
@@ -1012,6 +1062,31 @@ const en: Record<MessageKey, string> = {
   'skills.enabled': 'Enabled',
   'skills.disabled': 'Disabled',
   'skills.factory': 'Built-in',
+  'nav.plugins': 'Plugins',
+  'plugins.title': 'Plugins',
+  'plugins.empty': 'No plugins yet',
+  'plugins.emptyHint': 'Ask 发条 in a task to make a plugin',
+  'plugins.authorHint': 'Ask 发条 in a task to make a plugin',
+  'plugins.uninstall': 'Uninstall',
+  'plugins.uninstallConfirm': 'Uninstall this plugin?',
+  'plugins.uninstallSuccess': 'Uninstalled',
+  'plugins.uninstallError': 'Uninstall failed',
+  'plugins.toggle': 'Enable/disable',
+  'plugins.toggleError': 'Toggle failed',
+  'plugins.loadError': 'Failed to load plugins',
+  'plugins.enabled': 'Enabled',
+  'plugins.disabled': 'Disabled',
+  'plugins.toolsCount': 'tools',
+  'plugins.create': 'Create plugin',
+  'plugins.createTemplate': 'Help me make a plugin: ',
+  'plugins.configTitle': 'Plugin settings',
+  'plugins.configEmpty': 'This plugin has no settings to fill in',
+  'plugins.configSave': 'Save',
+  'plugins.configSaved': 'Saved',
+  'plugins.configSaveError': 'Save failed',
+  'plugins.configLoadError': 'Failed to load settings',
+  'plugins.configBack': 'Back',
+  'plugins.configRequired': 'This field is required',
   'nav.knowledge': 'Knowledge',
   'kb.title': 'Knowledge Bases',
   'kb.empty': 'No knowledge bases yet — create one below',

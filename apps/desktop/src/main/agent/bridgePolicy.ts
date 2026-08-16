@@ -74,6 +74,10 @@ export const STAGE1_FREE_TOOLS = [
   'knowledge.ask',
   'skill.list',
   'skill.setEnabled',
+  'plugin.list',
+  'plugin.author',
+  'plugin.setEnabled',
+  'plugin.remove',
 ] as const
 
 /** Stage-2: mutators — need user approval. */
@@ -163,12 +167,28 @@ export function isDeniedTool(name: string): boolean {
   return denySet.has(name)
 }
 
+/**
+ * Runtime Stage-2 instance tools: plugin.<slug>.<tool> where slug and tool are
+ * safe slugs. Management tools (plugin.list / author / setEnabled / remove)
+ * are static Stage-1 names and must NOT match this.
+ */
+export function isPluginInstanceTool(name: string): boolean {
+  if (
+    name === 'plugin.list' ||
+    name === 'plugin.author' ||
+    name === 'plugin.setEnabled' ||
+    name === 'plugin.remove'
+  )
+    return false
+  return /^plugin\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
+}
+
 export function isAgentBridgedTool(name: string): boolean {
-  return allBridged.has(name) && !denySet.has(name)
+  return (allBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
 }
 
 export function requiresApproval(name: string): boolean {
-  return stage2Set.has(name) || stage3Set.has(name)
+  return stage2Set.has(name) || stage3Set.has(name) || isPluginInstanceTool(name)
 }
 
 /**
@@ -178,17 +198,20 @@ export function requiresApproval(name: string): boolean {
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
 export function evaluateTool(name: string, approval: ApprovalPolicy): ToolGateDecision {
-  const gated = stage2Set.has(name) || stage3Set.has(name)
+  const instance = isPluginInstanceTool(name)
+  const gated = stage2Set.has(name) || stage3Set.has(name) || instance
   const known = stage1Set.has(name) || gated
   // Fail closed: unlisted tool names never bridge (approval-bypass guard).
   if (!known) return 'deny'
   // Stage-1 tools are free regardless of approval policy.
   if (!gated) return 'allow'
-  // Stage-2/3 tools need approval under 'ask'; 'never' bypasses the prompt.
+  // Stage-2/3 tools (incl. runtime plugin instance tools) need approval under
+  // 'ask'; 'never' bypasses the prompt.
   return approval === 'ask' ? 'ask' : 'allow'
 }
 
 export function riskForTool(name: string): ToolRisk {
+  if (isPluginInstanceTool(name)) return 'network'
   return riskMap[name] ?? 'none'
 }
 

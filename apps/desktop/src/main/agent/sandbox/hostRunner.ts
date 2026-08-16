@@ -9,7 +9,7 @@ import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAu
 import { getTool, invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult, clearRun } from '../toolCircuitBreaker'
-import { evaluateTool, riskForTool, resolveSessionCaptureFile } from '../bridgePolicy'
+import { evaluateTool, riskForTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
 import { beginApprovalRunContext, endApprovalRunContext, requestApproval, requestEscalation, getRunApproval, setEscalationGrantForwarder } from '../approvalQueue'
 import type { EscalationGrant } from '../approvalQueue'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -30,6 +30,7 @@ import { getMainSettings } from '../../settings/store'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getTodoState, setTodoState } from '../todo/todoStore'
 import { importSessionCwdFile } from '../../artifact/tools'
+import { invokePluginTool, getPluginToolDef, getPluginToolSchema } from '../../pluginRuntime'
 
 const WATCH_SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
 
@@ -527,6 +528,12 @@ export async function runPiGoalSandboxed(
           const toolDescriptions: Record<string, string> = {}
           for (const apiName of toolNames) {
             const reg = fromApiToolName(apiName)
+            if (isPluginInstanceTool(reg)) {
+              toolParameters[apiName] = getPluginToolSchema(dr, reg) ?? { type: 'object', properties: {} }
+              const pdef = getPluginToolDef(dr, reg)
+              if (pdef?.description) toolDescriptions[apiName] = pdef.description
+              continue
+            }
             toolParameters[apiName] = parametersForRegistry(reg)
             const def = getTool(reg)
             if (def?.description) toolDescriptions[apiName] = def.description
@@ -738,15 +745,17 @@ export async function runPiGoalSandboxed(
               }
             }
 
-            const result = await invokeTool(registryName, args, { runId })
+            const result = isPluginInstanceTool(registryName)
+              ? await invokePluginTool(dr, registryName, args)
+              : await invokeTool(registryName, args, { runId })
             // vision.capture writes under dataRoot; rewrite relative file to the
             // session cwd (same contract as the in-process bridge in piTools.ts).
             if (registryName === 'vision.capture' && args && typeof (args as { file?: unknown }).file === 'string') {
               const args2 = args as { file: string }
               args2.file = resolveSessionCaptureFile(args2.file, sessionId, dr)
             }
-            // Record for circuit breaker
-            recordResult(sessionId, runId, registryName, result.ok, result.message);
+            const failMsg = result.ok ? undefined : result.message
+            recordResult(sessionId, runId, registryName, result.ok, failMsg);
 
             if (settled) return
             onEvent({

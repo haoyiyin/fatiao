@@ -6,5 +6,6 @@ export { ACTION_TOOLS, ACTION_TOOL_NAMES, registerActionTools } from './actionTo
 export { FILE_SEARCH_TOOLS, registerFileSearchTools } from './fileSearch'
 export { registerKnowledgeTools, setKnowledgeSidecar } from './knowledgeTools'
 export { SKILL_TOOLS, SKILL_TOOL_NAMES, registerSkillTools } from './skillTools'
+export { PLUGIN_TOOLS, PLUGIN_TOOL_NAMES, registerPluginTools } from './pluginTools'
 export { OFFICE_TOOLS, OFFICE_TOOL_NAMES, registerOfficeTools } from '../office/officeTools'
 export { BROWSER_TOOLS, BROWSER_TOOL_NAMES, registerBrowserTools } from './browserTools'

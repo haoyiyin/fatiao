@@ -210,6 +210,19 @@ const api = {
   skillsInstallGithub: (args: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('skills:installGithub', args),
 
+  // ── Plugins ──
+  pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),
+  pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:get', args),
+  pluginsSetConfig: (args: {
+    pluginId: string
+    config: Record<string, string | number | boolean>
+  }): Promise<unknown> => ipcRenderer.invoke('plugins:setConfig', args),
+  pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:setEnabled', args),
+  pluginsRemove: (args: { pluginId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:remove', args),
+
   // ── Memory (hermes markdown) ──
   memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),
   memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }): Promise<unknown> =>

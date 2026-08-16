@@ -8,6 +8,7 @@ import { messageBeep } from '../automation/native/win32'
 import { openPath, startApp, openUrl } from './appOpen'
 import { registerActionTools } from './actionTools'
 import { registerSkillTools } from './skillTools'
+import { registerPluginTools } from './pluginTools'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
 // ── Result mapping helpers ──
@@ -524,4 +525,5 @@ export function registerCoreTools(
   }
   registerActionTools()
   registerSkillTools()
+  registerPluginTools()
 }

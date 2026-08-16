@@ -31,7 +31,7 @@ const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
 )
 const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['file', 'artifact', 'action', 'skill', 'knowledge'].some((p) => id.startsWith(`${p}.`)),
+  ['file', 'artifact', 'action', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_DESKTOP = apiList(DESKTOP_FREE)
@@ -95,6 +95,12 @@ app_start 白名单仅 notepad/explorer/calc/mspaint；Chrome 优先 app_openPat
 - 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。
 - 列出/查启用状态 → skill_list；禁用出厂技能 → skill_setEnabled（出厂不可卸，只能禁）。
 - 用 read 读某技能的 SKILL.md；勿写 ~/.pi。
+
+插件 ≠ 技能。技能=说明书 SKILL.md。插件=可执行工具包 PLUGIN.md+tools.json，出现在左侧「插件」页，运行走 plugin.<slug>.*（需审批）。用户要**制作插件**（含「帮我做一个插件」这类空模板）→ 先听人话需求，再 plugin_author。列出/启停/删除 → plugin_list / plugin_setEnabled / plugin_remove。勿把插件写成技能，勿把技能写成插件。
+- slug / kind / url / {{config.key}} / tools.json 结构由你补全。禁止让用户填这些技术字段，禁止在问卷里问 slug、https、kind。
+- 用户只说品类或很含糊（「做个 Telegram 插件」/只发「帮我做一个插件：」）→ **一次** ask_user_question：用人话问要干什么（发消息/收消息/查天气…）、要不要账号或密钥。选项给生活场景，勿给协议/格式。
+- 信息够了再调 plugin_author。密钥永不写进 tools.json，放 options（type=password）；做完告诉用户去「插件」点进去填配置。
+- plugin_author.tools 必须能跑：http 要有 https url + 可选 body **字符串模板**；text 要有 template。parameters 只能是扁平 JSON Schema（{type:"object",properties:{text:{type:"string"}}}），禁止把 content-type/说明文塞进 parameters 或 body。占位：配置 {{config.key}}，调用参数 {{text}} 或 {{input.text}}。
 
 ## 意图分流
 
