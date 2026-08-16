@@ -17,6 +17,8 @@ export interface KBFile {
   ingestedAt?: string
   /** ISO timestamp set when the file enters 'pending'. Used to heal stale uploads. */
   pendingAt?: string
+  /** Sidecar job id when the embed job is running asynchronously. */
+  jobId?: string
 }
 
 export interface KB {
@@ -198,9 +200,8 @@ export function removeFile(kbId: string, fileId: string): boolean {
 export function isIngested(kbId: string): boolean {
   const kb = load().kbs.find((k) => k.id === kbId)
   if (!kb || kb.files.length === 0) return false
-  // A KB is only callable once all its files are indexed: any pending upload
-  // (vector build in progress) temporarily gates the whole KB.
-  if (kb.files.some((f) => f.status === 'pending')) return false
+  // A KB is callable once at least one file is indexed; pending siblings do
+  // not gate — their results land later via the background poller.
   return kb.files.some((f) => f.status === 'done')
 }
 

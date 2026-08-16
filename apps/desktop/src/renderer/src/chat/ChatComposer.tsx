@@ -132,11 +132,11 @@ export default function ChatComposer({
       kbs
         .filter((kb) => {
           const files = kb.files ?? []
-          return files.some((f) => f.status === 'done') && !files.some((f) => f.status === 'pending')
+          return files.some((f) => f.status === 'done')
         })
         .map((kb) => kb.id),
     )
-    // Uploading KBs stay visible but disabled until all their files are indexed.
+    // A KB is usable once at least one file is indexed; a sibling still uploading does not disable it.
     setKbOptions(
       kbs.map((kb) => ({
         id: kb.id,

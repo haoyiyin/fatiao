@@ -64,14 +64,12 @@ function ingestCase(fileName, mime) {
     '-F', `file=@${abs};filename=${fileName};type=${mime}`,
     `${BASE}/ingest`,
   ])
-  const elapsed = ((Date.now() - t0) / 1000).toFixed(1)
   const body = (r.stdout || '').trim()
   const entry = {
     case: 'ingest',
     file: fileName,
     size,
     kb_id: kbId,
-    elapsed_s: Number(elapsed),
     exit_code: r.status,
     http_status: null,
     body,
@@ -86,7 +84,52 @@ function ingestCase(fileName, mime) {
     entry.chunks = null
     entry.code = null
     entry.why = `curl/spawn error: ${entry.error}`
-  } else if (parsed && parsed.ok === true) {
+  } else if (parsed && parsed.ok === true && parsed.status === 'queued' && parsed.job_id) {
+    let job = null
+    let jobError = null
+    while (Date.now() - t0 < LONG_TIMEOUT_MS) {
+      const remaining = LONG_TIMEOUT_MS - (Date.now() - t0)
+      const jr = curl(['-H', `X-Fatiao-Token: ${TOKEN}`, `${BASE}/job/${parsed.job_id}`], remaining)
+      const jbody = (jr.stdout || '').trim()
+      let jparsed = null
+      try { jparsed = JSON.parse(jbody) } catch { jparsed = null }
+      if (jr.error) {
+        jobError = `job poll curl/spawn error: ${String(jr.error.message || jr.error)}`
+        break
+      }
+      if (!jparsed) {
+        jobError = `job poll non-JSON: ${jbody}`
+        break
+      }
+      if (jparsed.job_id !== parsed.job_id || !jparsed.status) {
+        jobError = `job poll missing job/status: ${jbody}`
+        break
+      }
+      if (jparsed.status === 'done') {
+        job = jparsed
+        break
+      }
+      if (jparsed.status === 'failed') {
+        jobError = `job failed: ${jparsed.error ?? jparsed.code ?? jbody}`
+        break
+      }
+      const waitMs = 2000
+      const left = LONG_TIMEOUT_MS - (Date.now() - t0)
+      if (left <= waitMs) break
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs)
+    }
+    if (job && job.status === 'done' && typeof job.chunks === 'number') {
+      entry.result = 'PASS'
+      entry.chunks = job.chunks
+      entry.code = null
+      entry.why = null
+    } else {
+      entry.result = 'FAIL'
+      entry.chunks = typeof job?.chunks === 'number' ? job.chunks : null
+      entry.code = job?.code ?? parsed?.code ?? null
+      entry.why = jobError ?? (job && job.status === 'done' ? 'job chunks missing/not a number' : `job not done in ${LONG_TIMEOUT_MS}ms`)
+    }
+  } else if (parsed && parsed.ok === true && (parsed.status === 'done' || !parsed.status)) {
     entry.result = 'PASS'
     entry.chunks = parsed.chunks ?? null
     entry.code = null
@@ -97,8 +140,9 @@ function ingestCase(fileName, mime) {
     entry.code = parsed?.code ?? null
     entry.why = parsed?.error ?? body
   }
+  entry.elapsed_s = Number(((Date.now() - t0) / 1000).toFixed(1))
   record(entry)
-  log(`${entry.result} ${fileName} (${entry.chunks ?? '-'} chunks, ${elapsed}s)${entry.why ? ' :: ' + entry.why : ''}`)
+  log(`${entry.result} ${fileName} (${entry.chunks ?? '-'} chunks, ${entry.elapsed_s}s)${entry.why ? ' :: ' + entry.why : ''}`)
   return entry
 }
 

@@ -4,15 +4,16 @@ Endpoints are stubs (501). Chroma helpers are lazy so importing this module does
 not require chromadb unless a collection is actually requested.
 """
 
-import asyncio
 import os
 import re
 import shutil
 import tempfile
 import threading
+import asyncio
 from pathlib import Path
 from uuid import uuid4
 
+import jobs
 import parsers
 from chunker import split_text
 from embed import get_embedding_function
@@ -108,12 +109,14 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
     try:
         with os.fdopen(fd, "wb") as out:
             shutil.copyfileobj(file.file, out)
-        # Fast-fail parse stays on the event loop: empty/bad files shouldn't spin
-        # up a worker thread. The tmp file is kept for the success path because
-        # _do_ingest re-reads the same path in the worker; fast-fail paths unlink
-        # it here so empty/bad uploads don't leak temp files.
-        text = parsers._read_file(tmp_path)
-        chunks = split_text(text)
+        # Parse + split are CPU/disk-bound; run them in a thread so /search
+        # and other endpoints are not blocked on the event loop. Fast-fail
+        # error mapping stays the same: UnsupportedFormat/ParseError/empty are
+        # handled after the thread returns. The tmp file is kept for the
+        # success path because the worker unlinks it after embedding; fast-fail
+        # paths unlink it here so empty/bad uploads don't leak temp files.
+        text = await asyncio.to_thread(parsers._read_file, tmp_path)
+        chunks = await asyncio.to_thread(split_text, text)
         if not chunks:
             return JSONResponse(
                 {"ok": False, "code": "E_KB_PARSE_FAILED", "error": "文件内容为空"},
@@ -136,31 +139,16 @@ async def ingest(file: UploadFile = File(...), kb_id: str = Form(...)):
             except OSError:
                 pass
 
-    try:
-        # NOTE: first-request ONNX model load (tens of seconds) happens here in the
-        # worker thread, so /health stays responsive during ingest.
-        result = await asyncio.to_thread(_do_ingest, str(tmp_path), file_name, kb_id)
-    except parsers.UnsupportedFormat as exc:
-        return JSONResponse(
-            {"ok": False, "code": "E_KB_UNSUPPORTED_FORMAT", "error": str(exc)},
-            status_code=400,
-        )
-    except parsers.ParseError as exc:
-        return JSONResponse(
-            {"ok": False, "code": exc.code, "error": str(exc)}, status_code=422
-        )
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse(
-            {"ok": False, "code": "E_KB_EMBED_NOT_READY", "error": str(exc)},
-            status_code=503,
-        )
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-
-    return {"ok": True, "status": "done", **result}
+    # Fast-fail parse succeeded: hand the already-computed chunks to the
+    # single worker thread and return immediately. The worker owns tmp_path
+    # from here on (including cleanup), so do not unlink on this success path.
+    job = jobs.enqueue(
+        tmp_path=tmp_path,
+        file_name=file_name,
+        kb_id=kb_id,
+        chunk_texts=chunks,
+    )
+    return {"ok": True, "status": "queued", "job_id": job.job_id, "chunks": len(chunks)}
 
 
 @app.post("/search")
@@ -195,20 +183,21 @@ def search(body: SearchRequest):
     for kb_id in body.kb_ids:
         try:
             collection = _get_collection(kb_id)
+            if collection.count() == 0:
+                continue
+            res = collection.query(
+                query_texts=[body.query],
+                n_results=limit,
+                include=["documents", "metadatas", "distances"],
+            )
         except NotFoundError:
             return JSONResponse(
                 {"ok": False, "code": "E_KB_NOT_FOUND", "error": "知识库不存在"},
                 status_code=404,
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            print(f"[search] kb={kb_id} {type(exc).__name__}: {exc}", flush=True)
             continue
-        if collection.count() == 0:
-            continue
-        res = collection.query(
-            query_texts=[body.query],
-            n_results=limit,
-            include=["documents", "metadatas", "distances"],
-        )
         docs = (res.get("documents") or [[]])[0]
         metas = (res.get("metadatas") or [[]])[0]
         dists = (res.get("distances") or [[]])[0]
@@ -230,6 +219,23 @@ def search(body: SearchRequest):
     found.sort(key=lambda c: c["score"] if c["score"] is not None else float("inf"))
     return {"ok": True, "chunks": found[:limit]}
 
+@app.get("/job/{job_id}")
+def job_status(job_id: str):
+    job = jobs.get(job_id)
+    if job is None:
+        return JSONResponse(
+            {"ok": False, "code": "E_KB_NOT_FOUND", "error": "任务不存在"},
+            status_code=404,
+        )
+    return {
+        "ok": True,
+        "job_id": job.job_id,
+        "status": job.status,
+        "chunks": job.chunks,
+        "error": job.error,
+        "code": job.code,
+    }
+
 @app.post("/delete_kb")
 def delete_kb(body: DeleteKbRequest):
     if not KB_ID_RE.fullmatch(body.kb_id):
@@ -237,6 +243,7 @@ def delete_kb(body: DeleteKbRequest):
             {"ok": False, "code": "E_KB_INVALID_ID", "error": f"invalid kb_id: {body.kb_id!r}"},
             status_code=400,
         )
+    jobs.cancel_kb(body.kb_id)
     name = f"kb_{body.kb_id}"
     try:
         _client().delete_collection(name)
@@ -258,6 +265,8 @@ def delete_file(body: DeleteFileRequest):
             status_code=400,
         )
 
+    jobs.cancel_file(body.kb_id, file_name)
+
     from chromadb.errors import NotFoundError
 
     try:
@@ -268,30 +277,75 @@ def delete_file(body: DeleteFileRequest):
     return {"ok": True, "deleted": len(res) if isinstance(res, list) else 0}
 
 _chroma_client = None
+_chroma_lock = threading.Lock()
 
-def _do_ingest(tmp_path: str, file_name: str, kb_id: str) -> dict:
-    """Sync ingest core, run in a worker thread via asyncio.to_thread."""
-    text = parsers._read_file(tmp_path)
-    chunks = split_text(text)
-    ext = Path(file_name).suffix
-    file_id = f"{Path(file_name).stem}-{uuid4().hex[:8]}"
-    collection = _collection(kb_id)
-    collection.add(
-        ids=[f"{file_id}:{i}" for i in range(len(chunks))],
-        documents=chunks,
-        metadatas=[{"source": file_name, "ext": ext, "chunk_i": i} for i in range(len(chunks))],
-    )
-    return {"chunks": len(chunks)}
+def _cleanup_cancelled_collection(collection, job) -> None:
+    """Drop this file's rows; drop an empty ghost collection (delete_kb race)."""
+    try:
+        collection.delete(where={"source": job.file_name})
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+    try:
+        if collection.count() == 0:
+            _client().delete_collection(f"kb_{job.kb_id}")
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+
+def _run_ingest_job(job) -> None:
+    """Worker-thread ingest core for a single queued Job."""
+    try:
+        if job.cancelled:
+            jobs.mark_failed(job, "已取消", "cancelled")
+            return
+        file_id = f"{Path(job.file_name).stem}-{uuid4().hex[:8]}"
+        collection = _collection(job.kb_id)
+        if job.cancelled:
+            _cleanup_cancelled_collection(collection, job)
+            jobs.mark_failed(job, "已取消", "cancelled")
+            return
+        texts = job.chunk_texts
+        BATCH = 8
+        for i in range(0, len(texts), BATCH):
+            if job.cancelled:
+                _cleanup_cancelled_collection(collection, job)
+                jobs.mark_failed(job, "已取消", "cancelled")
+                return
+            batch = texts[i:i + BATCH]
+            collection.add(
+                ids=[f"{file_id}:{i + j}" for j in range(len(batch))],
+                documents=batch,
+                metadatas=[
+                    {"source": job.file_name, "ext": Path(job.file_name).suffix, "chunk_i": i + j}
+                    for j in range(len(batch))
+                ],
+            )
+        job.chunks = len(texts)
+        if not jobs.mark_done(job):
+            _cleanup_cancelled_collection(collection, job)
+    except Exception as exc:  # noqa: BLE001 - report, do not crash the worker
+        jobs.mark_failed(job, str(exc), "E_KB_EMBED_NOT_READY")
+        try:
+            collection = _get_collection(job.kb_id)
+            collection.delete(where={"source": job.file_name})
+        except Exception:  # noqa: BLE001 - best effort partial-vector cleanup
+            pass
+    finally:
+        try:
+            os.unlink(job.tmp_path)
+        except OSError:
+            pass
 
 
 def _client():
     global _chroma_client
     if _chroma_client is None:
-        import chromadb
+        with _chroma_lock:
+            if _chroma_client is None:
+                import chromadb
 
-        _chroma_client = chromadb.PersistentClient(
-            path=str(Path(DATA_ROOT) / "chroma")
-        )
+                _chroma_client = chromadb.PersistentClient(
+                    path=str(Path(DATA_ROOT) / "chroma")
+                )
     return _chroma_client
 
 
@@ -313,6 +367,8 @@ def _get_collection(kb_id: str):
         embedding_function=get_embedding_function(),
     )
 
+# Start the single ingest worker at import time, after all helpers exist.
+jobs.start_worker(_run_ingest_job)
 
 if __name__ == "__main__":
     import uvicorn
