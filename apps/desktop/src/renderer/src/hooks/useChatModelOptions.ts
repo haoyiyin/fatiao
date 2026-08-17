@@ -79,7 +79,9 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       if (seen.has(value)) continue
       seen.add(value)
       opts.push({
-        label: `${m.providerId} / ${m.name ?? m.id}`,
+        label: m.providerId.startsWith('plugin_')
+          ? (m.name ?? m.id)
+          : `${m.providerId} / ${m.name ?? m.id}`,
         value,
         providerId: m.providerId,
         modelId: m.id,

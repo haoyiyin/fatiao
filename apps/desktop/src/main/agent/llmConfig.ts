@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { getMainSettings } from '../settings/store'
+import { listEnabledPluginProviders, resolvePluginChatModel } from '../pluginsStore'
 
 export type LlmConfig = {
   provider: string
@@ -70,15 +71,27 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
     (envIdsLocked ? envProvider : '') ||
     ''
   ).trim()
-  const model = (
+  let model = (
     opts?.override?.modelId ||
     (envIdsLocked ? envModel : '') ||
     ''
   ).trim()
+  if (provider.startsWith('plugin_')) {
+    const slug = provider.slice('plugin_'.length)
+    try {
+      const row = listEnabledPluginProviders(dataRoot).find((r) => r.slug === slug)
+      if (row) {
+        const resolved = resolvePluginChatModel(row.provider, row.config, row.options)
+        if (resolved) model = resolved
+      }
+    } catch {
+      // plugin store unavailable — keep override/env model
+    }
+  }
 
   // ── apiKey: security gate ──────────────────────────────────────
-  // custom_* providers MUST use ModelRuntime auth.json only.
-  // Binding a global env/file key to a custom baseUrl risks exfiltration.
+  // custom_* and plugin_* providers MUST use ModelRuntime auth.json only.
+  // Binding a global env/file key to a custom/plugin baseUrl risks exfiltration.
   let apiKey: string | undefined
   const apiKeyFromEnv =
     process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
@@ -87,7 +100,7 @@ export function resolveLlmConfig(opts?: { dataRoot?: string; override?: { provid
   // No hard-coded deepseek fallback — only settings/file for legacy key binding
   const baseProvider = (settingsProvider || file.provider || '').trim()
 
-  if (provider.startsWith('custom_')) {
+  if (provider.startsWith('custom_') || provider.startsWith('plugin_')) {
     apiKey = undefined
   } else if (apiKeyFromEnv) {
     const envLock = process.env['FATIAO_LLM_PROVIDER']?.trim()

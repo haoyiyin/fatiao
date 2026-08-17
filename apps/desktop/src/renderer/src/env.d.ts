@@ -140,6 +140,7 @@ automationPing: () => Promise<unknown>
     skillsInstallGithub: (args: { url: string }) => Promise<unknown>
     // Plugins
     pluginsList: () => Promise<unknown>
+    pluginsListUi: () => Promise<unknown>
     pluginsGet: (args: { pluginId: string }) => Promise<unknown>
     pluginsSetConfig: (args: {
       pluginId: string
@@ -147,6 +148,7 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }) => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
+    onPluginsChanged: (cb: () => void) => (() => void)
     // Memory
     memoryList: () => Promise<unknown>
     memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }) => Promise<unknown>

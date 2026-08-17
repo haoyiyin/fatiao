@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Empty, Input, InputNumber, Space, Switch, Typography, App } from 'antd'
+import { Button, Empty, Input, InputNumber, Select, Space, Switch, Typography, App } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
 const { Text } = Typography
 
-type OptionType = 'string' | 'password' | 'number' | 'boolean'
+type OptionType = 'string' | 'password' | 'number' | 'boolean' | 'select'
 
 interface PluginOption {
   key: string
@@ -15,6 +15,7 @@ interface PluginOption {
   description?: string
   required?: boolean
   default?: string | number | boolean
+  choices?: string[]
 }
 
 type PluginConfig = Record<string, string | number | boolean>
@@ -176,6 +177,13 @@ export default function PluginConfigPage({
                   <Switch
                     checked={values[opt.key] === true}
                     onChange={(on) => setVal(opt.key, on)}
+                  />
+                ) : opt.type === 'select' ? (
+                  <Select
+                    style={{ width: '100%' }}
+                    options={(opt.choices ?? []).map((c) => ({ label: c, value: c }))}
+                    value={typeof values[opt.key] === 'string' && values[opt.key] !== '' ? String(values[opt.key]) : undefined}
+                    onChange={(v) => setVal(opt.key, String(v))}
                   />
                 ) : (
                   <Input

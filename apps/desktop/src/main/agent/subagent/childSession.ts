@@ -70,7 +70,7 @@ async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): P
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
   })
-  await ensureCustomProvidersRegistered(rt)
+  await ensureCustomProvidersRegistered(rt, dataRoot)
 
   const provider = opts.model.provider
   const modelId = opts.model.id

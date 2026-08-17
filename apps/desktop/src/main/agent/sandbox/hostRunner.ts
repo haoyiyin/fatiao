@@ -26,6 +26,8 @@ import { spawnSandboxedWorker, resolveWorkerScriptPath } from './spawnSandboxedW
 import { startEgressProxy } from './egressProxy'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
+import { listEnabledPluginProviders } from '../../pluginsStore'
+import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getTodoState, setTodoState } from '../todo/todoStore'
 import { importSessionCwdFile } from '../../artifact/tools'
@@ -169,6 +171,17 @@ export async function runPiGoalSandboxed(
       for (const m of getMainSettings().customModels ?? []) {
         if (m.baseUrl) addHost(m.baseUrl)
       }
+      try {
+        for (const row of listEnabledPluginProviders(dr)) {
+          const urlR = interpolateProviderBaseUrl(row.provider.baseUrl, row.config)
+          if (!urlR.ok) continue
+          const safe = assertPluginProviderUrl(urlR.baseUrl)
+          if (!safe.ok) continue
+          addHost(safe.url.href)
+        }
+      } catch {
+        /* plugins store not ready */
+      }
       // Known provider default endpoints (no baseUrl on the provider ⇒ built-in host)
       const defaults: Record<string, string> = {
         openai: 'api.openai.com:443',
@@ -178,7 +191,9 @@ export async function runPiGoalSandboxed(
         xai: 'api.x.ai:443',
         openrouter: 'openrouter.ai:443',
       }
-      const key = llm.provider.startsWith('custom_') ? '' : llm.provider
+      const key = llm.provider.startsWith('custom_') || llm.provider.startsWith('plugin_')
+        ? ''
+        : llm.provider
       if (key && defaults[key]) hosts.add(defaults[key])
       networkAllowlist = [...hosts]
       egressHandle = await startEgressProxy(networkAllowlist, dr)
@@ -264,7 +279,9 @@ export async function runPiGoalSandboxed(
     workerPath,
     envExtra: {
       ELECTRON_RUN_AS_NODE: '1',
-      ...(llm.apiKey ? { FATIAO_LLM_API_KEY: llm.apiKey } : {}),
+      ...((llm.apiKey && !llm.provider.startsWith('custom_') && !llm.provider.startsWith('plugin_'))
+        ? { FATIAO_LLM_API_KEY: llm.apiKey }
+        : {}),
       FATIAO_LLM_PROVIDER: llm.provider,
       FATIAO_LLM_MODEL: llm.model,
       FATIAO_DATA_ROOT: dr,

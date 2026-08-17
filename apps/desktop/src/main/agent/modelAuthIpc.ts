@@ -26,6 +26,8 @@ async function storeCustomApiKey(
   providerId: string,
   apiKey: string,
 ): Promise<boolean> {
+  if (providerId.startsWith('plugin_')) return false
+
   try {
     await runtime.login(providerId, 'api_key', {
       signal: new AbortController().signal,
@@ -53,6 +55,12 @@ function broadcastCustomModelsChanged(getMainWindow: () => BrowserWindow | null)
   if (win && !win.isDestroyed()) {
     win.webContents.send('modelAuth:event', { type: 'custom_models_changed' })
   }
+}
+
+let notifyWindow: (() => BrowserWindow | null) | null = null
+
+export function notifyProvidersChanged(): void {
+  if (notifyWindow) broadcastCustomModelsChanged(notifyWindow)
 }
 
 function normalizeCustomName(name: string): string {
@@ -307,6 +315,8 @@ function createAuthInteraction(
 // ── Register ──
 
 export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null): void {
+  notifyWindow = getMainWindow
+
   // ── status ──
   ipcMain.handle('modelAuth:status', async (): Promise<Result<ModelAuthStatus>> => {
     try {
@@ -418,10 +428,15 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
 
       if (loginInProgress) return failure('Login already in progress')
 
+      const { providerId, type, apiKey } = parsed.data
+
+      if (providerId.startsWith('plugin_')) {
+        return failure('plugin providers are managed on the Plugins page')
+      }
+
       loginInProgress = true
       const abortController = new AbortController()
       activeAbortController = abortController
-      const { providerId, type, apiKey } = parsed.data
 
       try {
         const runtime = await getModelAuthRuntime()
@@ -473,6 +488,11 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
       const { providerId } = parsed.data
+
+      if (providerId.startsWith('plugin_')) {
+        return failure('plugin providers are managed on the Plugins page')
+      }
+
       const runtime = await getModelAuthRuntime()
       const authStatus = runtime.getProviderAuthStatus(providerId)
 
@@ -659,6 +679,11 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
       const { id, apiKey } = parsed.data
+
+      if (id.startsWith('plugin_')) {
+        return failure('plugin providers are managed on the Plugins page')
+      }
+
       const metas = listCustomModelMetas()
       if (!metas.some((m) => m.id === id)) return failure(`Custom model ${id} not found`)
 

@@ -176,7 +176,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox
   setSettingsDataRoot(dataRoot)
   try {
-    await ensureCustomProvidersRegistered(modelRuntime)
+    await ensureCustomProvidersRegistered(modelRuntime, dataRoot)
   } catch {
     // settings not initialized; custom models unavailable in sandbox
   }

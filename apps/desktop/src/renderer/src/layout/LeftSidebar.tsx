@@ -17,6 +17,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { requestComposerFocus } from '../chat/composerFocus'
 import logo from '../assets/logo.png'
+import { HostSlotOutlet } from '../slots/SlotHost'
 
 const { Text } = Typography
 
@@ -168,15 +169,18 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             />
           </div>
         </div>
-        <Button
-          type="text"
-          icon={<SettingOutlined />}
-          onMouseDown={preventSidebarFocus}
-          onClick={() => onMainViewChange('settings')}
-          style={{ display: 'block', margin: '0 auto', color: mainView === 'settings' ? 'var(--ft-accent)' : undefined }}
-          title={t(locale, 'nav.settings')}
-          aria-label={t(locale, 'nav.settings')}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+          <HostSlotOutlet name="sidebar.footer.action" />
+          <Button
+            type="text"
+            icon={<SettingOutlined />}
+            onMouseDown={preventSidebarFocus}
+            onClick={() => onMainViewChange('settings')}
+            style={{ display: 'block', margin: '0 auto', color: mainView === 'settings' ? 'var(--ft-accent)' : undefined }}
+            title={t(locale, 'nav.settings')}
+            aria-label={t(locale, 'nav.settings')}
+          />
+        </div>
       </>
     )
   }
@@ -302,6 +306,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           )}
         </div>
         <div className="ft-sidebar-footer">
+          <HostSlotOutlet name="sidebar.footer.action" />
           <Button
             icon={<SettingOutlined />}
             block

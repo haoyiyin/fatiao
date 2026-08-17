@@ -4,6 +4,7 @@ import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import PluginConfigPage from './PluginConfigPage'
+import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 
 const { Text } = Typography
 
@@ -55,6 +56,12 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
 
   useEffect(() => {
     void refresh()
+    const apiFn = api()
+    const unsub =
+      typeof apiFn.onPluginsChanged === 'function' ? apiFn.onPluginsChanged(() => void refresh()) : undefined
+    return () => {
+      unsub?.()
+    }
   }, [refresh])
 
   const handleToggle = useCallback(
@@ -73,6 +80,7 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
           setPlugins((prev) =>
             prev.map((p) => (p.pluginId === row.pluginId ? { ...p, ...res.value! } : p)),
           )
+          notifyPluginUiReload()
           return
         }
         msg.error(res?.message || t(locale, 'plugins.toggleError'))
@@ -102,6 +110,7 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
             }
             if (res?.ok && res.value?.removed === true) {
               msg.success(t(locale, 'plugins.uninstallSuccess'))
+              notifyPluginUiReload()
               await refresh()
               return
             }
