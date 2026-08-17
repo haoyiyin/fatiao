@@ -7,7 +7,7 @@
  *   On win32, spawning a .mjs path yields EFTYPE — only set the font-fix
  *   wrapper on darwin (shebang works). Elsewhere use default electron binary.
  */
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -24,6 +24,21 @@ if (process.platform === 'darwin') {
 } else {
   // Avoid stale shell env pointing at the .mjs wrapper (spawn EFTYPE on win32).
   delete env.ELECTRON_EXEC_PATH
+}
+
+const fetchOfficecli = join(desktopRoot, '../../scripts/fetch-officecli.mjs')
+const fetched = spawnSync(process.execPath, [fetchOfficecli], {
+  cwd: join(desktopRoot, '../..'),
+  env: process.env,
+  stdio: 'inherit',
+  windowsHide: false,
+})
+if (fetched.error) {
+  console.error('dev: fetch-officecli failed to start:', fetched.error.message)
+  process.exit(1)
+}
+if (fetched.status !== 0) {
+  process.exit(fetched.status ?? 1)
 }
 
 const child = spawn(process.execPath, [electronViteCli, 'dev', ...process.argv.slice(2)], {
