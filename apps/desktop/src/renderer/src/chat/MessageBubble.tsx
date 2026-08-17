@@ -50,16 +50,11 @@ function UserBodySegments({
  * `enabled=false` → always full text (history / session switch / finished).
  */
 function useTypewriter(text: string, enabled: boolean): { shown: string; caughtUp: boolean } {
-  // Mount with enabled + non-empty text = already streamed (view-switch remount):
-  // catch up instantly and only animate future growth beyond the initial length.
+  // Remount with nonempty text seeds full text / full cp; enable flip does not rewind.
   const [shown, setShown] = useState(() => (enabled && text.length === 0 ? '' : text))
   const cpRef = useRef(enabled && text.length === 0 ? 0 : [...text].length)
   const targetRef = useRef(text)
   const enabledRef = useRef(enabled)
-  // True only when this hook first mounts live with text already present — skip the
-  // zero-reset so we never re-type the whole accumulated body. Later false→true flips
-  // (new segment release) still retype from 0.
-  const caughtUpAtMountRef = useRef(enabled && text.length > 0)
   targetRef.current = text
   enabledRef.current = enabled
 
@@ -71,11 +66,6 @@ function useTypewriter(text: string, enabled: boolean): { shown: string; caughtU
 
   useEffect(() => {
     if (!enabled) return
-    if (!caughtUpAtMountRef.current) {
-      cpRef.current = 0
-      setShown('')
-    }
-    caughtUpAtMountRef.current = false
     let raf = 0
     let cancelled = false
 
@@ -380,29 +370,30 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
   // New live message with thinkingCollapsed undefined stays open.
   const thinkingCollapsed = message.thinkingCollapsed === true
 
-  const [thinkingCaughtUp, setThinkingCaughtUp] = useState(() => !hasThinking)
+  // Remount of a live bubble that already has answer text: treat thinking as caught up
+  // so we do not re-hold (and re-pop) the already-shown body.
+  const [thinkingCaughtUp, setThinkingCaughtUp] = useState(() => !hasThinking || hasContent)
   // Answer-gating: thinking done when caught up OR user collapsed it mid-stream.
   const thinkingDone = thinkingCollapsed || thinkingCaughtUp
   // Reset catch-up when this bubble enters a new live session / thinking appears.
   const liveId = liveStream ? message.id : ''
   useEffect(() => {
-    if (!liveId) {
-      setThinkingCaughtUp(true)
-      return
-    }
-    setThinkingCaughtUp(!hasThinking)
+    if (!liveId) return
+    setThinkingCaughtUp(!hasThinking || hasContent)
   }, [liveId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Once answer was allowed to show, never hide it again (text-first then late thinking).
-  const answerReleasedRef = useRef(false)
-  if (!liveStream) answerReleasedRef.current = false
+  // hasContent survives remount — do not clear on the first liveStream=false paint.
+  const answerReleasedRef = useRef(hasContent)
+  if (!liveStream && !hasContent) answerReleasedRef.current = false
   else if (!hasThinking || thinkingDone) answerReleasedRef.current = true
 
-  // Hold answer until thinking finished typing — unless answer already released.
+  // Hold answer until thinking finished typing — unless already released.
+  // Remount-with-content is covered by thinkingCaughtUp + answerReleasedRef, not this clause.
   const holdAnswer =
     liveStream && hasThinking && !thinkingDone && !answerReleasedRef.current
 
-  // Keep animate true entire live lifetime — toggling off/on restarts typewriter from empty.
+  // Keep animate true entire live lifetime — enable flip no longer rewinds.
   const thinkingAnimate = liveStream && hasThinking
   // After first thinking catch-up (or none / released): type answer while still live.
   const answerAnimate = liveStream && !holdAnswer
