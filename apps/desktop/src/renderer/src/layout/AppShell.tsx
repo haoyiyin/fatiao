@@ -182,6 +182,17 @@ export default function AppShell(): JSX.Element {
     window.setTimeout(fill, 150)
   }, [dispatch, settings.locale])
 
+  const handleCreateSkill = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    dispatch({ type: 'session/clearActive' })
+    setMainView('chat')
+    const text = t(settings.locale, 'skills.createTemplate')
+    const fill = () => requestComposerFill(text)
+    window.setTimeout(fill, 0)
+    window.setTimeout(fill, 50)
+    window.setTimeout(fill, 150)
+  }, [dispatch, settings.locale])
+
   const handleMainViewChange = useCallback((v: MainView) => {
     // Sidebar → settings: start on general (composer jump sets model before mainView)
     if (v === 'settings' && mainView !== 'settings') {
@@ -235,7 +246,7 @@ export default function AppShell(): JSX.Element {
       </Sider>
       <Layout className="ft-main">
         {mainView === 'skills' ? (
-          <SkillsPanel />
+          <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'plugins' ? (
           <PluginsPanel onCreate={handleCreatePlugin} />
         ) : mainView === 'knowledge' ? (

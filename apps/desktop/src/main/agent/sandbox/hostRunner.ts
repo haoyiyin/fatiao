@@ -249,7 +249,11 @@ export async function runPiGoalSandboxed(
         message: err instanceof Error ? err.message : String(err),
       })
     }
-    const labelDirs = [join(dr, 'agent'), sessionCwd, piSessionDir]
+    // custom/ is created host-side then Low-labeled. icacls is non-recursive:
+    // agent\skills stays Medium so factory dirs stay unwritable to the worker.
+    const customSkillsDir = join(dr, 'agent', 'skills', 'custom')
+    mkdirSync(customSkillsDir, { recursive: true })
+    const labelDirs = [join(dr, 'agent'), customSkillsDir, sessionCwd, piSessionDir]
     if (privateTmp) labelDirs.push(privateTmp)
     for (const dir of labelDirs) {
       await applyLowIntegrityLabel(dr, dir)

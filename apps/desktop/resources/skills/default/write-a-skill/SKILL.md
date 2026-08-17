@@ -20,7 +20,7 @@ Install / manage (Fatiao agent tools — call with **underscore** API names):
 - `skill_list` — list installed skills (category / source / enabled)
 - `skill_setEnabled` — enable/disable **factory** skills only (factory cannot be uninstalled)
 
-Hand-written skills: create `custom/<slug>/SKILL.md` under the skills root (safe slug: `a-z0-9` + hyphens).
+Hand-written skills: create `custom/<slug>/SKILL.md` under the skills root (safe slug: `a-z0-9` + hyphens). Sandbox may write `custom/`; never claim sandbox cannot create skills. A skill is a SKILL.md instruction sheet, not a separate process.
 
 ## Process
 

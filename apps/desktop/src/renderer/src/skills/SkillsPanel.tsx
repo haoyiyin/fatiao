@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo } from 'react'
 import { Button, List, Empty, Typography, App, Segmented, Switch, Space, Tag } from 'antd'
-import { DeleteOutlined } from '@ant-design/icons'
+import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 
@@ -27,7 +27,7 @@ function catKey(id: UiCategory): MessageKey {
   return `skills.cat.${id}` as MessageKey
 }
 
-export default function SkillsPanel(): JSX.Element {
+export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
   const { modal, message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
@@ -145,12 +145,22 @@ export default function SkillsPanel(): JSX.Element {
         <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
           {t(locale, 'skills.title')}
         </Text>
-        <Segmented
-          size="small"
-          value={activeCategory}
-          onChange={(v) => setActiveCategory(v as UiCategory)}
-          options={tabOptions}
-        />
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Segmented
+            size="small"
+            value={activeCategory}
+            onChange={(v) => setActiveCategory(v as UiCategory)}
+            options={tabOptions}
+          />
+          <Button
+            type="text"
+            size="small"
+            icon={<PlusOutlined />}
+            onClick={onCreate}
+            title={t(locale, 'skills.create')}
+            aria-label={t(locale, 'skills.create')}
+          />
+        </span>
       </div>
 
       <div className="ft-skills-body">

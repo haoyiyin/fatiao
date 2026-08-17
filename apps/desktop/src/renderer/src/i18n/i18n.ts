@@ -210,6 +210,8 @@ export type MessageKey =
   | 'skills.enabled'
   | 'skills.disabled'
   | 'skills.factory'
+  | 'skills.create'
+  | 'skills.createTemplate'
   | 'nav.plugins'
   | 'plugins.title'
   | 'plugins.empty'
@@ -631,6 +633,8 @@ const zh: Record<MessageKey, string> = {
   'skills.enabled': '已启用',
   'skills.disabled': '已禁用',
   'skills.factory': '出厂',
+  'skills.create': '制作技能',
+  'skills.createTemplate': '帮我创建一个技能：',
   'nav.plugins': '插件',
   'plugins.title': '插件',
   'plugins.empty': '还没有插件',
@@ -1052,6 +1056,8 @@ const en: Record<MessageKey, string> = {
   'skills.enabled': 'Enabled',
   'skills.disabled': 'Disabled',
   'skills.factory': 'Built-in',
+  'skills.create': 'Create skill',
+  'skills.createTemplate': 'Help me create a skill: ',
   'nav.plugins': 'Plugins',
   'plugins.title': 'Plugins',
   'plugins.empty': 'No plugins yet',
