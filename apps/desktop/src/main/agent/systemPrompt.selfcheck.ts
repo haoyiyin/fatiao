@@ -33,6 +33,14 @@ assert(!/打开产物文件给用户看/.test(SYSTEM_PROMPT), 'no open-artifact-
 assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT), 'contains Stage-1 desktop tool')
 assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'contains web.fetch')
 assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
+
+// Browser preference: built-in preview browser over system Chrome
+assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open / browser_open')
+assert(/browser\.navigate|browser_navigate/.test(SYSTEM_PROMPT), 'mentions browser.navigate / browser_navigate')
+assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click')
+assert(/内置预览浏览器/.test(SYSTEM_PROMPT), 'names built-in preview browser')
+assert(!/Chrome 优先 app_openUrl/.test(SYSTEM_PROMPT), 'old Chrome-first app_openUrl line removed')
+assert(/拉起系统 Chrome/.test(SYSTEM_PROMPT) && /外部浏览器/.test(SYSTEM_PROMPT), 'system Chrome only when user asks external browser')
 assert(/\bAgent\b/.test(SYSTEM_PROMPT) && /get_subagent_result/.test(SYSTEM_PROMPT), 'contains subagent tools')
 assert(/Delegating to sub-agents/.test(SYSTEM_PROMPT), 'contains prime-style subagent section')
 assert(/context-heavy research|independent implementation/.test(SYSTEM_PROMPT), 'contains when/why delegate rule')
@@ -71,7 +79,7 @@ assert(/插件 ≠ 技能/.test(SYSTEM_PROMPT) || /PLUGIN\.md/.test(SYSTEM_PROMP
 assert(/plugin_author/.test(SYSTEM_PROMPT), 'contains plugin_author')
 assert(/勿把插件写成技能/.test(SYSTEM_PROMPT), 'forbids writing plugins as skills')
 assert(/\{\{config\./.test(SYSTEM_PROMPT) && /options/.test(SYSTEM_PROMPT), 'plugin options + {{config.key}} guidance')
-assert(/禁止让用户填这些技术字段/.test(SYSTEM_PROMPT), 'plugin author fills technical fields')
+assert(/禁止让用户填这些技术字段|禁止问技术字段/.test(SYSTEM_PROMPT), 'plugin author fills technical fields')
 assert(/一次\*\* ask_user_question/.test(SYSTEM_PROMPT) || /ask_user_question：用人话/.test(SYSTEM_PROMPT), 'vague plugin create → ask_user_question')
 
 // 2. Generated tool lists stay in sync with bridge policy

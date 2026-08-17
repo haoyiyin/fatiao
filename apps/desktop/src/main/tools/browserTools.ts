@@ -9,6 +9,7 @@ import { assertSafeUrl, assertResolvedIp } from './urlGuard'
 import { resolveSessionCwd } from '../session/store'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { browserViewHost } from '../browser/browserViewHost'
+import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 
 // ── URL guard ──
 // Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
@@ -20,11 +21,25 @@ type GuardResult =
   | { ok: false; message: string; fatiaoCode?: string }
 
 async function guardUrl(raw: string): Promise<GuardResult> {
-  const safe = assertSafeUrl(raw)
+  const completed = completeNavigateUrl(raw)
+  if (!completed.ok) return { ok: false, message: completed.message }
+  const safe = assertSafeUrl(completed.url)
   if (!safe.ok) return safe
   const dnsOk = await assertResolvedIp(safe.url.hostname)
   if (!dnsOk.ok) return dnsOk
   return { ok: true, url: safe.url }
+}
+
+// ── View attach / reveal ──
+// Agent tools auto-create the embedded view when needed and reveal it so the
+// UI can open the preview panel.
+
+function ensureBrowser(): { ok: true; created: boolean } {
+  const attach = browserViewHost.ensureAttached()
+  if (!attach.ok) throw new Error(attach.message)
+  // Always reveal: collapse blanks+hides the view; later click/read must reopen preview.
+  browserViewHost.reveal()
+  return attach
 }
 
 // ── Debugger lifecycle ──
@@ -99,15 +114,18 @@ const TypeSchema = z.object({
 
 async function open(args: unknown): Promise<Observation> {
   const { url } = args as { url: string }
+  ensureBrowser()
   const guarded = await guardUrl(url)
   if (!guarded.ok) return guarded
   const res = browserViewHost.navigate(guarded.url.href)
   if (!res.ok) throw new Error(res.message)
+  browserViewHost.reveal()
   return { ok: true, value: browserViewHost.getState() }
 }
 
 async function read(args: unknown): Promise<Observation> {
   const { maxChars } = args as { maxChars?: number }
+  ensureBrowser()
   const raw = await withDebugger(() => browserViewHost.cdpEval('document.body.innerText'))
   const text = typeof raw === 'string' ? raw : ''
   const limit = maxChars ?? 50000
@@ -116,6 +134,7 @@ async function read(args: unknown): Promise<Observation> {
 
 async function screenshot(args: unknown): Promise<Observation> {
   const { filePath } = args as { filePath?: string }
+  ensureBrowser()
   const cwd = sessionCwd()
   const abs = filePath
     ? jailPath(cwd, filePath)
@@ -128,12 +147,14 @@ async function screenshot(args: unknown): Promise<Observation> {
 
 async function click(args: unknown): Promise<Observation> {
   const { selector } = args as { selector: string }
+  ensureBrowser()
   await withDebugger(() => browserViewHost.cdpClick(selector))
   return { ok: true, value: browserViewHost.getState() }
 }
 
 async function typeText(args: unknown): Promise<Observation> {
   const { text, selector } = args as { text: string; selector?: string }
+  ensureBrowser()
   await withDebugger(async () => {
     if (selector) {
       await browserViewHost.cdpEval(
@@ -181,6 +202,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Go back in the browser history.',
     schema: z.object({}),
     fn: (): Observation => {
+      ensureBrowser()
       browserViewHost.goBack()
       return { ok: true, value: browserViewHost.getState() }
     },
@@ -190,6 +212,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Go forward in the browser history.',
     schema: z.object({}),
     fn: (): Observation => {
+      ensureBrowser()
       browserViewHost.goForward()
       return { ok: true, value: browserViewHost.getState() }
     },
@@ -199,6 +222,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Reload the current browser page.',
     schema: z.object({}),
     fn: (): Observation => {
+      ensureBrowser()
       browserViewHost.reload()
       return { ok: true, value: browserViewHost.getState() }
     },

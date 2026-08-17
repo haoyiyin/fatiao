@@ -342,6 +342,11 @@ const api = {
       ipcRenderer.on('browser:state', handler)
       return () => { ipcRenderer.removeListener('browser:state', handler) }
     },
+    onReveal: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('browser:reveal', handler)
+      return () => { ipcRenderer.removeListener('browser:reveal', handler) }
+    },
   },
 }
 

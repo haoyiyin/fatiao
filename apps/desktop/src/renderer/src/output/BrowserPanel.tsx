@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { App, Button, Input, Space } from 'antd'
+import { App, Button, Space } from 'antd'
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   ReloadOutlined,
   FolderOpenOutlined,
   CloseOutlined,
+  EnterOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -29,13 +30,34 @@ const rootStyle: CSSProperties = {
 
 const toolbarStyle: CSSProperties = {
   display: 'flex',
-  alignItems: 'center',
-  gap: 8,
+  flexDirection: 'column',
+  gap: 4,
   padding: '4px 8px',
   flexShrink: 0,
 }
 
-const inputStyle: CSSProperties = { flex: 1 }
+const toolbarRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 4,
+  minWidth: 0,
+}
+
+const addressInputStyle: CSSProperties = {
+  flex: '1 1 auto',
+  minWidth: 80,
+  width: 0,
+  height: 24,
+  margin: 0,
+  border: '1px solid var(--ft-border, #d9d9d9)',
+  borderRadius: 4,
+  padding: '0 8px',
+  fontSize: 12,
+  lineHeight: '22px',
+  background: 'transparent',
+  color: 'inherit',
+  outline: 'none',
+}
 
 const containerStyle: CSSProperties = {
   flex: 1,
@@ -56,6 +78,7 @@ export default function BrowserPanel(): JSX.Element {
   const [address, setAddress] = useState('')
   const editingRef = useRef(false)
   const urlRef = useRef('')
+  const addressRef = useRef('')
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -64,7 +87,10 @@ export default function BrowserPanel(): JSX.Element {
       if (!active) return
       setState(next)
       urlRef.current = next.url
-      if (!editingRef.current) setAddress(next.url)
+      if (!editingRef.current) {
+        addressRef.current = next.url
+        setAddress(next.url)
+      }
     })
     void window.api.browser.attach().then((res) => {
       if (!active) return
@@ -75,7 +101,10 @@ export default function BrowserPanel(): JSX.Element {
       if (res.value) {
         setState(res.value)
         urlRef.current = res.value.url
-        if (!editingRef.current) setAddress(res.value.url)
+        if (!editingRef.current) {
+          addressRef.current = res.value.url
+          setAddress(res.value.url)
+        }
       }
     })
 
@@ -131,15 +160,17 @@ export default function BrowserPanel(): JSX.Element {
     }
     if ('canceled' in res.value) return
     urlRef.current = res.value.url
+    addressRef.current = res.value.url
     setAddress(res.value.url)
     editingRef.current = false
     await doNavigate(res.value.url)
   }
 
   const onAddressEnter = () => {
+    const url = addressRef.current.trim()
+    if (!url) return
     editingRef.current = false
-    const url = address.trim()
-    if (url) void doNavigate(url)
+    void doNavigate(url)
   }
 
   const close = () => {
@@ -151,70 +182,94 @@ export default function BrowserPanel(): JSX.Element {
   return (
     <div style={rootStyle}>
       <div style={toolbarStyle}>
-        <Space size={2}>
+        <div style={toolbarRowStyle}>
+          <Space size={2}>
+            <Button
+              size="small"
+              type="text"
+              icon={<ArrowLeftOutlined />}
+              disabled={!state.canGoBack}
+              onClick={() => void doBack()}
+              title={t(locale, 'output.browserBack')}
+              aria-label={t(locale, 'output.browserBack')}
+            />
+            <Button
+              size="small"
+              type="text"
+              icon={<ArrowRightOutlined />}
+              disabled={!state.canGoForward}
+              onClick={() => void doForward()}
+              title={t(locale, 'output.browserForward')}
+              aria-label={t(locale, 'output.browserForward')}
+            />
+            <Button
+              size="small"
+              type="text"
+              icon={<ReloadOutlined />}
+              loading={state.loading}
+              onClick={() => void doReload()}
+              title={t(locale, 'output.browserReload')}
+              aria-label={t(locale, 'output.browserReload')}
+            />
+          </Space>
+          <span style={{ flex: 1 }} />
           <Button
             size="small"
             type="text"
-            icon={<ArrowLeftOutlined />}
-            disabled={!state.canGoBack}
-            onClick={() => void doBack()}
-            title={t(locale, 'output.browserBack')}
-            aria-label={t(locale, 'output.browserBack')}
+            icon={<FolderOpenOutlined />}
+            onClick={() => void doOpenLocal()}
+            title={t(locale, 'output.browserOpenLocal')}
+            aria-label={t(locale, 'output.browserOpenLocal')}
           />
           <Button
             size="small"
             type="text"
-            icon={<ArrowRightOutlined />}
-            disabled={!state.canGoForward}
-            onClick={() => void doForward()}
-            title={t(locale, 'output.browserForward')}
-            aria-label={t(locale, 'output.browserForward')}
+            icon={<CloseOutlined />}
+            onClick={close}
+            title={t(locale, 'output.browserClose')}
+            aria-label={t(locale, 'output.browserClose')}
+          />
+        </div>
+        <div style={toolbarRowStyle}>
+          <input
+            style={addressInputStyle}
+            value={address}
+            onChange={(e) => {
+              editingRef.current = true
+              addressRef.current = e.target.value
+              setAddress(e.target.value)
+            }}
+            onFocus={(e) => {
+              editingRef.current = true
+              e.currentTarget.select()
+            }}
+            onBlur={() => {
+              editingRef.current = false
+              addressRef.current = urlRef.current
+              setAddress(urlRef.current)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                onAddressEnter()
+              }
+            }}
+            placeholder={t(locale, 'output.browserAddressPlaceholder')}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            aria-label={t(locale, 'output.browserAddressPlaceholder')}
           />
           <Button
             size="small"
-            type="text"
-            icon={<ReloadOutlined />}
-            loading={state.loading}
-            onClick={() => void doReload()}
-            title={t(locale, 'output.browserReload')}
-            aria-label={t(locale, 'output.browserReload')}
+            type="primary"
+            icon={<EnterOutlined />}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onAddressEnter}
+            title={t(locale, 'output.browserAddressPlaceholder')}
+            aria-label={t(locale, 'output.browserAddressPlaceholder')}
           />
-        </Space>
-        <Input
-          style={inputStyle}
-          size="small"
-          value={address}
-          onChange={(e) => {
-            editingRef.current = true
-            setAddress(e.target.value)
-          }}
-          onFocus={() => {
-            editingRef.current = true
-          }}
-          onBlur={() => {
-            editingRef.current = false
-            setAddress(urlRef.current)
-          }}
-          onPressEnter={onAddressEnter}
-          placeholder={t(locale, 'output.browserAddressPlaceholder')}
-          allowClear
-        />
-        <Button
-          size="small"
-          type="text"
-          icon={<FolderOpenOutlined />}
-          onClick={() => void doOpenLocal()}
-          title={t(locale, 'output.browserOpenLocal')}
-          aria-label={t(locale, 'output.browserOpenLocal')}
-        />
-        <Button
-          size="small"
-          type="text"
-          icon={<CloseOutlined />}
-          onClick={close}
-          title={t(locale, 'output.browserClose')}
-          aria-label={t(locale, 'output.browserClose')}
-        />
+        </div>
       </div>
       <div ref={containerRef} style={containerStyle} />
     </div>

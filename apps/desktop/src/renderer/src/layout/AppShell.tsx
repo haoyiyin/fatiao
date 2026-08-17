@@ -64,7 +64,7 @@ export default function AppShell(): JSX.Element {
   // Panel opens when the user explicitly opened it (openedMap) OR clicked an artifact
   // card (activeArtifactId). It never auto-opens just because an artifact/workflow exists.
   const isOpened = store.activeSessionId
-    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId
+    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId || !!activeSession?.activeBrowserTab
     : false
 
   const outputVisible = hasActiveTask && isOpened
@@ -141,6 +141,9 @@ export default function AppShell(): JSX.Element {
     if (activeSession?.activeArtifactId) {
       dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
     }
+    if (activeSession?.activeBrowserTab) {
+      dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId })
+    }
     setOpenedMap((m) => {
       const { [store.activeSessionId!]: _, ...rest } = m
       return rest
@@ -153,12 +156,23 @@ export default function AppShell(): JSX.Element {
         return next
       })
     }
-  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, dispatch])
+  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, activeSession?.activeBrowserTab, dispatch])
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return
     setOpenedMap((m) => ({ ...m, [store.activeSessionId!]: true }))
   }, [store.activeSessionId])
+
+  // Main → renderer: reveal the output overlay and select the browser tab.
+  useEffect(() => {
+    const unsub = window.api.browser.onReveal(() => {
+      handleShowOutput()
+      if (store.activeSessionId) {
+        dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
+      }
+    })
+    return unsub
+  }, [handleShowOutput, store.activeSessionId, dispatch])
 
   // Composer "add custom model" → Settings Model tab (tab state owned here, not pending consume)
   useEffect(() => {

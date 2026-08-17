@@ -230,6 +230,7 @@ automationPing: () => Promise<unknown>
       >
       getState: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
       onState: (cb: (state: BrowserState) => void) => (() => void)
+      onReveal: (cb: () => void) => (() => void)
     }
   }
 }

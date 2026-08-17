@@ -2,6 +2,8 @@ import { BrowserWindow, WebContentsView, dialog } from 'electron'
 import { pathToFileURL } from 'url'
 import { basename, isAbsolute } from 'path'
 import { writeFileSync } from 'fs'
+import { completeNavigateUrl } from './completeNavigateUrl'
+import { getLastUrl, setLastUrl, upsert } from './browserHistory'
 
 export interface BrowserBounds {
   x: number
@@ -26,6 +28,8 @@ type OpenLocalFileResult =
 
 let view: WebContentsView | null = null
 let win: BrowserWindow | null = null
+let getWindowFn: (() => BrowserWindow | null) | null = null
+let revealFn: (() => void) | null = null
 let attached = false
 let currentUrl = ''
 let title = ''
@@ -55,6 +59,12 @@ function setBroadcast(fn: ((state: BrowserState) => void) | null): void {
   broadcastFn = fn
 }
 
+function recordVisit(url: string): void {
+  if (!/^https?:\/\//i.test(url)) return
+  upsert({ url, title, ts: Date.now() })
+  setLastUrl(url)
+}
+
 function wireEvents(): void {
   if (wired || !view) return
   wired = true
@@ -78,14 +88,20 @@ function wireEvents(): void {
 
   wc.on('did-navigate', (_e, url) => {
     currentUrl = url
+    recordVisit(url)
     broadcast()
   })
-  wc.on('did-navigate-in-page', (_e, url) => {
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return
     currentUrl = url
+    recordVisit(url)
     broadcast()
   })
   wc.on('page-title-updated', (_e, t) => {
     title = t
+    if (/^https?:\/\//i.test(currentUrl)) {
+      upsert({ url: currentUrl, title: t, ts: Date.now() })
+    }
     broadcast()
   })
   wc.on('did-start-loading', () => {
@@ -105,12 +121,32 @@ function wireEvents(): void {
   })
 }
 
+function setGetWindow(fn: (() => BrowserWindow | null) | null): void {
+  getWindowFn = fn
+}
+
+function setReveal(fn: (() => void) | null): void {
+  revealFn = fn
+}
+
+function ensureAttached(): { ok: true; created: boolean } | { ok: false; message: string } {
+  if (view) return { ok: true, created: false }
+  attachToWindow(getWindowFn?.() ?? null)
+  if (!view) return { ok: false, message: 'Browser not attached' }
+  return { ok: true, created: true }
+}
+
+function reveal(): void {
+  revealFn?.()
+}
+
 function attachToWindow(w: BrowserWindow | null): BrowserState {
   win = w
   if (!w) return getState()
   if (!view) {
     view = new WebContentsView({
       webPreferences: {
+        partition: 'persist:fatiao-browser',
         backgroundThrottling: false,
         sandbox: true,
         contextIsolation: true,
@@ -118,6 +154,11 @@ function attachToWindow(w: BrowserWindow | null): BrowserState {
       },
     })
     wireEvents()
+    // First view create: restore the last visited http(s) URL once.
+    const last = getLastUrl()
+    if (!currentUrl && last && /^https?:\/\//i.test(last)) {
+      navigate(last)
+    }
   }
   return getState()
 }
@@ -152,14 +193,14 @@ function setBounds(rect: BrowserBounds): BrowserState {
 }
 
 function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: false; message: string } {
-  const url = raw.trim()
-  if (!url) return { ok: false, message: 'Empty URL' }
-  if (/^https?:\/\//i.test(url) || /^file:\/\//i.test(url)) {
-    return { ok: true, url }
+  const c = completeNavigateUrl(raw)
+  if (!c.ok) return c
+  if (/^https?:\/\//i.test(c.url) || /^file:\/\//i.test(c.url)) {
+    return { ok: true, url: c.url }
   }
   // Absolute Windows drive path (C:\... or C:/...) or rooted path → file:// URL.
-  if (/^[a-zA-Z]:[\\/]/.test(url) || isAbsolute(url)) {
-    return { ok: true, url: pathToFileURL(url).href }
+  if (/^[a-zA-Z]:[\\/]/.test(c.url) || isAbsolute(c.url)) {
+    return { ok: true, url: pathToFileURL(c.url).href }
   }
   return { ok: false, message: 'Only http://, https://, file:// or absolute paths are allowed' }
 }
@@ -333,6 +374,10 @@ function destroy(): void {
 }
 
 export const browserViewHost = {
+  setGetWindow,
+  setReveal,
+  ensureAttached,
+  reveal,
   attachToWindow,
   setBounds,
   navigate,

@@ -30,6 +30,14 @@ function trusted(e: Electron.IpcMainInvokeEvent): boolean {
 export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
   getMainWindow = getWin
 
+  browserViewHost.setGetWindow(getWin)
+  browserViewHost.setReveal(() => {
+    const wnd = getMainWindow?.()
+    if (wnd && !wnd.isDestroyed()) {
+      wnd.webContents.send('browser:reveal')
+    }
+  })
+
   browserViewHost.setBroadcast((state) => {
     const wnd = getMainWindow?.()
     if (wnd && !wnd.isDestroyed()) {

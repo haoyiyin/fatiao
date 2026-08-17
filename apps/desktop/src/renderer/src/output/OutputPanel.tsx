@@ -3,7 +3,7 @@ import {
   type DragEvent,
 } from 'react'
 import { Button, Empty, Typography, App } from 'antd'
-import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, FileAddOutlined, GlobalOutlined } from '@ant-design/icons'
+import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -27,21 +27,6 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const { message: msg } = App.useApp()
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
-
-  const handleImportOffice = async (): Promise<void> => {
-    if (!store.activeSessionId) return
-    try {
-      const res = (await window.api.officeImportFile({ sessionId: store.activeSessionId })) as {
-        ok?: boolean
-        message?: string
-      }
-      if (!res?.ok) {
-        msg.error(res?.message || t(locale, 'output.importOfficeFail'))
-      }
-    } catch {
-      msg.error(t(locale, 'output.importOfficeFail'))
-    }
-  }
 
   const OFFICE_DROP_EXTS = new Set(['.docx', '.xlsx', '.pptx'])
 
@@ -101,17 +86,20 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
     >
       <div className="ft-output-header">
         <div className="ft-output-header-left">
-          {/* artifact-only: no workflow controls */}
+          <Button
+            size="small"
+            type={activeBrowserTab ? 'primary' : 'text'}
+            icon={<GlobalOutlined />}
+            onClick={() => {
+              if (store.activeSessionId) {
+                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
+              }
+            }}
+            title={t(locale, 'output.browserTab')}
+            aria-label={t(locale, 'output.browserTab')}
+          />
         </div>
         <div className="ft-output-header-right">
-          <Button
-            type="text"
-            size="small"
-            icon={<FileAddOutlined />}
-            onClick={handleImportOffice}
-            title={t(locale, 'output.importOffice')}
-            aria-label={t(locale, 'output.importOffice')}
-          />
           <Button
             type="text"
             size="small"
@@ -130,34 +118,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           />
         </div>
       </div>
+      {openedTabs.length > 0 && (
       <div className="ft-output-tab-bar">
-        <button
-          className={`ft-output-tab${activeBrowserTab ? ' ft-output-tab-active' : ''}`}
-          onClick={() => {
-            if (store.activeSessionId) {
-              dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
-            }
-          }}
-        >
-          <span className="ft-output-tab-icon">
-            <GlobalOutlined />
-          </span>
-          <span className="ft-output-tab-label">{t(locale, 'output.browserTab')}</span>
-          <span
-            className="ft-output-tab-close"
-            role="button"
-            title={t(locale, 'output.browserClose')}
-            aria-label={t(locale, 'output.browserClose')}
-            onClick={(e) => {
-              e.stopPropagation()
-              if (store.activeSessionId) {
-                dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId })
-              }
-            }}
-          >
-            ×
-          </span>
-        </button>
         {openedTabs.map((a) => (
             <button
               key={a.id}
@@ -185,6 +147,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
             </button>
           ))}
       </div>
+      )}
       <div className="ft-output-body">
         {activeBrowserTab ? (
           <BrowserPanel />
