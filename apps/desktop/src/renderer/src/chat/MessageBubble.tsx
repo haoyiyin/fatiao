@@ -16,6 +16,7 @@ import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 import logo from '../assets/logo.png'
+import { HostSlotOutlet } from '../slots/SlotHost'
 
 /** Render user body with KB chips interleaved at their sent positions. */
 function UserBodySegments({
@@ -502,6 +503,9 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
               {thinkingBlock}
               {bodyBlock}
               {metaBlock}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                <HostSlotOutlet name="conversation.chat.assistant-actions" />
+              </div>
             </div>
           </div>
         </div>

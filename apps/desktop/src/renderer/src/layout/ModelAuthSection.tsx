@@ -407,7 +407,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   const customNameById = new Map(customModels.map((c) => [c.id, c.name]))
 
   // built-in credentials only (exclude custom_)
-  const builtinCredentials = (status?.credentials ?? []).filter(c => !c.providerId.startsWith('custom_'))
+  const builtinCredentials = (status?.credentials ?? []).filter(c => !c.providerId.startsWith('custom_') && !c.providerId.startsWith('plugin_'))
   const hasBuiltinCredentials = builtinCredentials.length > 0
   const noModelsConfigured = customModels.length === 0 && !hasBuiltinCredentials
 
@@ -582,7 +582,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         {/* builtin mode UI */}
         {!customEditingId && addMode === 'builtin' && (() => {
           // Catalog only — never list custom_* entries as "built-in providers".
-          const builtinProviders = providers.filter((p) => !p.providerId.startsWith('custom_'))
+          const builtinProviders = providers.filter((p) => !p.providerId.startsWith('custom_') && !p.providerId.startsWith('plugin_'))
           const selectedBuiltin = builtinProviders.find((p) => p.providerId === loginProviderId) ?? null
           return (
             <>

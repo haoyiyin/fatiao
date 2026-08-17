@@ -208,6 +208,7 @@ const api = {
 
   // ── Plugins ──
   pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),
+  pluginsListUi: (): Promise<unknown> => ipcRenderer.invoke('plugins:listUi'),
   pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:get', args),
   pluginsSetConfig: (args: {
@@ -218,6 +219,11 @@ const api = {
     ipcRenderer.invoke('plugins:setEnabled', args),
   pluginsRemove: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:remove', args),
+  onPluginsChanged: (cb: () => void): (() => void) => {
+    const handler = (): void => cb()
+    ipcRenderer.on('plugins:changed', handler)
+    return () => { ipcRenderer.removeListener('plugins:changed', handler) }
+  },
 
   // ── Memory (hermes markdown) ──
   memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),

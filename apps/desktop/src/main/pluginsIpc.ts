@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
 import {
   listPlugins,
@@ -7,10 +7,14 @@ import {
   setPluginEnabled,
   setPluginConfig,
   removePlugin,
+  listEnabledPluginUi,
   PluginRow,
   PluginDetail,
   PluginConfig,
+  EnabledPluginUi,
 } from './pluginsStore'
+import { syncPluginProviders } from './agent/modelAuth'
+import { notifyProvidersChanged } from './agent/modelAuthIpc'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -22,6 +26,17 @@ function success<T>(value: T): Ok<T> {
 }
 function failure(message: string, fatiaoCode?: string): Err {
   return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+}
+
+function maskPasswordConfig(detail: PluginDetail): PluginDetail {
+  const options = detail.options.map((o) => ({ ...o }))
+  const config: PluginConfig = { ...detail.config }
+  for (const o of options) {
+    if (o.type !== 'password') continue
+    const v = config[o.key]
+    if (typeof v === 'string' && v.length > 0) config[o.key] = '••••'
+  }
+  return { ...detail, options, config }
 }
 
 function formatZodError(err: z.ZodError): string {
@@ -45,10 +60,24 @@ const SetConfigSchema = z.object({
   config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 })
 
+export function notifyPluginsChanged(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('plugins:changed')
+  }
+}
+
 export function registerPluginsIpc(dataRoot: string): void {
   ipcMain.handle('plugins:list', async (): Promise<Result<PluginRow[]>> => {
     try {
       return success(listPlugins(dataRoot))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('plugins:listUi', async (): Promise<Result<EnabledPluginUi[]>> => {
+    try {
+      return success(listEnabledPluginUi(dataRoot))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -66,7 +95,7 @@ export function registerPluginsIpc(dataRoot: string): void {
         if (!row) {
           return failure('Plugin not found')
         }
-        return success(row)
+        return success(maskPasswordConfig(row))
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }
@@ -86,6 +115,10 @@ export function registerPluginsIpc(dataRoot: string): void {
           parsed.data.pluginId,
           parsed.data.enabled,
         )
+        void syncPluginProviders(dataRoot)
+          .then(() => notifyProvidersChanged())
+          .catch(() => { /* runtime not ready */ })
+        notifyPluginsChanged()
         return success(row)
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
@@ -107,6 +140,10 @@ export function registerPluginsIpc(dataRoot: string): void {
           return failure('Plugin not found')
         }
         removePlugin(dataRoot, parsed.data.pluginId)
+        void syncPluginProviders(dataRoot)
+          .then(() => notifyProvidersChanged())
+          .catch(() => { /* runtime not ready */ })
+        notifyPluginsChanged()
         return success({ removed: true })
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
@@ -127,7 +164,10 @@ export function registerPluginsIpc(dataRoot: string): void {
           parsed.data.pluginId,
           parsed.data.config as PluginConfig,
         )
-        return success(row)
+        void syncPluginProviders(dataRoot)
+          .then(() => notifyProvidersChanged())
+          .catch(() => { /* runtime not ready */ })
+        return success(maskPasswordConfig(row))
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }

@@ -25,6 +25,7 @@ import { useConfirmFullPermission } from './permissionConfirm'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
+import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 
 const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
@@ -388,6 +389,123 @@ export default function ChatComposer({
     })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions])
 
+  const modelTaken = useSlotHasOccupant('conversation.input.model')
+
+  const card = (
+      <div className="ft-composer-card">
+        <div className="ft-composer-input-wrap">
+          <div className="ft-composer-left-col">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Button
+                type="text"
+                className="ft-composer-send"
+                icon={<PaperClipOutlined />}
+                onClick={handleUpload}
+                title={t(locale, 'composer.upload')}
+                aria-label={t(locale, 'composer.upload')}
+              />
+              <Dropdown
+                trigger={['click']}
+                onOpenChange={(open) => {
+                  if (open) void loadKbs()
+                }}
+                menu={{
+                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
+                  selectable: true,
+                  multiple: true,
+                  selectedKeys: activeSession?.knowledgeBaseIds ?? [],
+                  onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                  onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                }}
+              >
+                <Button
+                  type="text"
+                  className="ft-composer-send"
+                  disabled={!store.activeSessionId}
+                  title={t(locale, 'composer.kbButton')}
+                  aria-label={t(locale, 'composer.kbButton')}
+                >
+                  <span className="ft-at-glyph">@</span>
+                </Button>
+              </Dropdown>
+              <HostSlotOutlet name="conversation.input.left" />
+            </div>
+            <PermissionControls
+              value={activeSession?.permissionMode}
+              locale={locale}
+              onChange={(cfg) => {
+                if (!store.activeSessionId) return
+                dispatch({
+                  type: 'session/setPermissionMode',
+                  sessionId: store.activeSessionId,
+                  permissionMode: cfg,
+                })
+                setLastPermissionMode(cfg)
+              }}
+            />
+          </div>
+          <KbChipInput
+            ref={chipInputRef}
+            kbIds={kbIds}
+            kbOptions={kbOptions}
+            placeholder={t(locale, 'composer.placeholder')}
+            onTextChange={handleTextChange}
+            onKbIdsChange={handleKbIdsChange}
+            onSubmitKey={send}
+          />
+        </div>
+        {modelTaken ? (
+          <HostSlotOutlet name="conversation.input.model" />
+        ) : (
+        <Select
+          className="ft-composer-model"
+          size="small"
+          value={displayModelValue}
+          onChange={handleModelChange}
+          options={[
+            ...options.map((o) => ({ label: o.label, value: o.value })),
+            {
+              label: t(locale, 'composer.model.addCustom'),
+              value: '__add_custom_model__',
+            },
+          ]}
+          placeholder={
+            options.length === 0
+              ? t(locale, 'composer.model.noneConfigured')
+              : t(locale, 'composer.model.placeholder')
+          }
+          // Never loading spinner — steals caret from TextArea during modelAuth IPC.
+          loading={false}
+          tabIndex={-1}
+          popupMatchSelectWidth={false}
+          variant="borderless"
+          popupClassName="ft-composer-model-dropdown"
+        />
+        )}
+        <HostSlotOutlet name="conversation.input.right" />
+        {running ? (
+          <Button
+            type="text"
+            className="ft-composer-send"
+            icon={<BorderOutlined />}
+            onClick={() => onStop?.()}
+            title={t(locale, 'chat.stop')}
+            aria-label={t(locale, 'chat.stop')}
+          />
+        ) : (
+          <Button
+            type="text"
+            className="ft-composer-send"
+            icon={<SendOutlined />}
+            disabled={sendDisabled}
+            onClick={send}
+            title={t(locale, 'composer.send')}
+            aria-label={t(locale, 'composer.send')}
+          />
+        )}
+      </div>
+  )
+
   return (
     <div className="ft-composer">
       {messageQueue && messageQueue.length > 0 && onQueueUpdate && onQueueCancel && (
@@ -436,112 +554,33 @@ export default function ChatComposer({
           ))}
         </div>
       )}
-      <div className="ft-composer-card">
-        <div className="ft-composer-input-wrap">
-          <div className="ft-composer-left-col">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Button
-                type="text"
-                className="ft-composer-send"
-                icon={<PaperClipOutlined />}
-                onClick={handleUpload}
-                title={t(locale, 'composer.upload')}
-                aria-label={t(locale, 'composer.upload')}
-              />
-              <Dropdown
-                trigger={['click']}
-                onOpenChange={(open) => {
-                  if (open) void loadKbs()
-                }}
-                menu={{
-                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
-                  selectable: true,
-                  multiple: true,
-                  selectedKeys: activeSession?.knowledgeBaseIds ?? [],
-                  onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                  onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                }}
-              >
-                <Button
-                  type="text"
-                  className="ft-composer-send"
-                  disabled={!store.activeSessionId}
-                  title={t(locale, 'composer.kbButton')}
-                  aria-label={t(locale, 'composer.kbButton')}
-                >
-                  <span className="ft-at-glyph">@</span>
-                </Button>
-              </Dropdown>
-            </div>
-            <PermissionControls
-              value={activeSession?.permissionMode}
-              locale={locale}
-              onChange={(cfg) => {
-                if (!store.activeSessionId) return
-                dispatch({
-                  type: 'session/setPermissionMode',
-                  sessionId: store.activeSessionId,
-                  permissionMode: cfg,
-                })
-                setLastPermissionMode(cfg)
-              }}
-            />
+      <HostSlotOutlet name="conversation.input.dock" />
+      <HostSlotOutlet name="conversation.input.plan" />
+      <div style={{ position: 'relative' }}>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 2,
+            pointerEvents: 'none',
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'flex-end',
+            padding: 4,
+          }}
+        >
+          <div style={{ pointerEvents: 'auto' }}>
+            <HostSlotOutlet name="conversation.input.overlay" />
           </div>
-          <KbChipInput
-            ref={chipInputRef}
-            kbIds={kbIds}
-            kbOptions={kbOptions}
-            placeholder={t(locale, 'composer.placeholder')}
-            onTextChange={handleTextChange}
-            onKbIdsChange={handleKbIdsChange}
-            onSubmitKey={send}
-          />
         </div>
-        <Select
-          className="ft-composer-model"
-          size="small"
-          value={displayModelValue}
-          onChange={handleModelChange}
-          options={[
-            ...options.map((o) => ({ label: o.label, value: o.value })),
-            {
-              label: t(locale, 'composer.model.addCustom'),
-              value: '__add_custom_model__',
-            },
-          ]}
-          placeholder={
-            options.length === 0
-              ? t(locale, 'composer.model.noneConfigured')
-              : t(locale, 'composer.model.placeholder')
-          }
-          // Never loading spinner — steals caret from TextArea during modelAuth IPC.
-          loading={false}
-          tabIndex={-1}
-          popupMatchSelectWidth={false}
-          variant="borderless"
-          popupClassName="ft-composer-model-dropdown"
+        <HostSlotOutlet name="conversation.composer.bar" />
+        <HostSlotOutlet
+          name="conversation.composer"
+          owner={{ children: card }}
+          opts={{ fallback: card, overlay: true }}
         />
-        {running ? (
-          <Button
-            type="text"
-            className="ft-composer-send"
-            icon={<BorderOutlined />}
-            onClick={() => onStop?.()}
-            title={t(locale, 'chat.stop')}
-            aria-label={t(locale, 'chat.stop')}
-          />
-        ) : (
-          <Button
-            type="text"
-            className="ft-composer-send"
-            icon={<SendOutlined />}
-            disabled={sendDisabled}
-            onClick={send}
-            title={t(locale, 'composer.send')}
-            aria-label={t(locale, 'composer.send')}
-          />
-        )}
       </div>
+      <HostSlotOutlet name="conversation.composer.dock" />
     </div>
   )
 }

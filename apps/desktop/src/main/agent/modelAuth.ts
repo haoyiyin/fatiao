@@ -5,6 +5,22 @@ import { agentDir, authPath, modelsPath } from './agentPaths'
 import type { CredentialInfo } from '@earendil-works/pi-ai'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
 import { getMainSettings, setMainSettings, type CustomModelMeta } from '../settings/store'
+import {
+  listEnabledPluginProviders,
+  resolvePluginModelConfigKey,
+  resolvePluginChatModel,
+  type PluginProvider,
+  type PluginConfig,
+  type PluginOption,
+} from '../pluginsStore'
+import {
+  pluginProviderId,
+  interpolateProviderHeaders,
+  interpolateProviderBaseUrl,
+  toPluginProviderConfig,
+  assertPluginProviderUrl,
+} from '../pluginProviders'
+import { assertResolvedIp } from '../tools/urlGuard'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -66,11 +82,137 @@ export function saveCustomModelMetas(list: CustomModelMeta[]): void {
 }
 
 /** Register all custom model providers with the runtime. Idempotent-ish — re-registration overwrites. */
-export async function ensureCustomProvidersRegistered(runtime?: ModelRuntime): Promise<void> {
+export async function ensureCustomProvidersRegistered(
+  runtime?: ModelRuntime,
+  dataRootOverride?: string,
+): Promise<void> {
   const rt = runtime ?? (await getModelAuthRuntime())
+
+  // ── custom_* providers (existing behavior) ──
   for (const entry of listCustomModelMetas()) {
     rt.registerProvider(entry.id, toProviderConfig(entry) as any)
   }
+
+  // ── plugin_* providers ──
+  let root = dataRootOverride
+  if (!root) {
+    try {
+      root = getModelAuthDataRoot()
+    } catch {
+      // no root — plugin providers unavailable, do not throw
+    }
+  }
+  if (!root) return
+
+  let enabled: Array<{
+    slug: string
+    name: string
+    provider: PluginProvider
+    options: PluginOption[]
+    config: PluginConfig
+  }>
+  try {
+    enabled = listEnabledPluginProviders(root)
+  } catch {
+    // plugin store not ready — skip without failing the whole ensure
+    return
+  }
+
+  type ReadyRow = {
+    id: string
+    name: string
+    provider: PluginProvider
+    headers: Record<string, string>
+    config: PluginConfig
+  }
+  const toRegister: ReadyRow[] = []
+  for (const row of enabled) {
+    const { slug, provider, config, options } = row
+    const id = pluginProviderId(slug)
+    if (id.startsWith('custom_')) continue
+
+    const urlR = interpolateProviderBaseUrl(provider.baseUrl, config)
+    if (!urlR.ok) continue
+    const urlCheck = assertPluginProviderUrl(urlR.baseUrl)
+    if (!urlCheck.ok) continue
+    const dns = await assertResolvedIp(urlCheck.url.hostname)
+    if (!dns.ok) continue
+    const hdrs = interpolateProviderHeaders(provider.headers, config)
+    if (!hdrs.ok) continue
+
+    const key = resolvePluginModelConfigKey(provider, options)
+    let models = provider.models
+    if (key) {
+      const chatId = resolvePluginChatModel(provider, config, options)
+      if (!chatId) continue
+      models = provider.models.filter((m) => m.id === chatId)
+      if (models.length === 0) continue
+    }
+    toRegister.push({
+      id,
+      name: row.name,
+      provider: { ...provider, baseUrl: urlR.baseUrl, models },
+      headers: hdrs.headers,
+      config,
+    })
+  }
+
+  // Stale unregister: drop plugin_* no longer in the ready set (disabled or invalid config).
+  const currentIds = new Set(toRegister.map((row) => row.id))
+  try {
+    for (const p of rt.getProviders()) {
+      if (!p.id.startsWith('plugin_')) continue
+      if (currentIds.has(p.id)) continue
+      rt.unregisterProvider(p.id)
+      try {
+        await rt.removeRuntimeApiKey(p.id)
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (getMainSettings().llmProvider === p.id) {
+          setMainSettings({ llmProvider: undefined, llmModel: undefined })
+        }
+      } catch {
+        /* settings not initialized */
+      }
+    }
+  } catch {
+    // getProviders missing/throws — skip stale walk, do not crash
+  }
+
+  for (const row of toRegister) {
+    rt.registerProvider(row.id, toPluginProviderConfig(row.provider, row.headers, row.name) as any)
+
+    const auth = row.provider.auth ?? 'public'
+    if (auth === 'public') {
+      await rt.setRuntimeApiKey(row.id, 'public')
+    } else if (auth === 'config-key') {
+      const key = row.provider.apiKeyConfigKey
+      const val = key ? row.config[key] : undefined
+      if (typeof val === 'string' && val.length > 0) {
+        await rt.setRuntimeApiKey(row.id, val)
+      } else {
+        try {
+          await rt.removeRuntimeApiKey(row.id)
+        } catch {
+          /* none stored */
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Thin alias so plugin wiring has one import site. Delegates to the single
+ * register/unregister loop in ensureCustomProvidersRegistered — do NOT add a
+ * second registration loop here.
+ */
+export async function syncPluginProviders(
+  dataRoot: string,
+  runtime?: ModelRuntime,
+): Promise<void> {
+  await ensureCustomProvidersRegistered(runtime, dataRoot)
 }
 
 /** Unregister a custom provider. */
@@ -157,7 +299,7 @@ export async function createRunModelRuntime(root: string): Promise<ModelRuntime>
 /** Legacy llm.json apiKey for a run, mirroring old migrateLegacyLlmJsonIfNeeded binding:
  *  key bound to file-locked provider; unbound key → env-locked provider or base provider. custom_* never. */
 export function resolveLegacyRunOverride(root: string, provider: string): string | undefined {
-  if (!provider || provider.startsWith('custom_')) return undefined
+  if (!provider || provider.startsWith('custom_') || provider.startsWith('plugin_')) return undefined
   const legacy = readLegacyFileApiKey(root)
   if (!legacy.key) return undefined
   if (legacy.provider) return legacy.provider === provider ? legacy.key : undefined
@@ -175,6 +317,8 @@ export function resolveLegacyRunOverride(root: string, provider: string): string
 
 /** Write api_key credential directly to auth.json. Used as durable fallback when runtime.login fails. */
 export async function persistApiKey(providerId: string, apiKey: string): Promise<void> {
+  if (providerId.startsWith('plugin_')) throw new Error('plugin providers cannot persist API keys')
+
   const root = getModelAuthDataRoot()
   const authFile = authPath(root)
 
@@ -353,7 +497,7 @@ export async function providerHasPiAuth(providerId: string): Promise<boolean> {
   if (runtime.hasConfiguredAuth(providerId)) return true
 
   // custom providers must use stored/runtime auth only — no env/legacy misbind
-  if (providerId.startsWith('custom_')) return false
+  if (providerId.startsWith('custom_') || providerId.startsWith('plugin_')) return false
 
   const envKey = process.env['FATIAO_LLM_API_KEY']?.trim() || process.env['LLM_API_KEY']?.trim()
   if (envKey) {

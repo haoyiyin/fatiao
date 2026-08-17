@@ -50,11 +50,17 @@ const {
   authorPlugin,
   listPlugins,
   listEnabledPluginMetas,
+  listEnabledPluginProviders,
+  readPluginProvider,
   setPluginEnabled,
   removePlugin,
   getPlugin,
   getPluginDetail,
   setPluginConfig,
+  resolvePluginModelConfigKey,
+  resolvePluginChatModel,
+  optionIsConsumed,
+  listEnabledPluginUi,
 } = await import('./pluginsStore.ts')
 
 const {
@@ -441,6 +447,8 @@ check(requiredFailed, 'setPluginConfig rejects required empty')
 const detail = getPluginDetail(dataRoot, 'plugin:cfg')
 check(detail?.options[0]?.key === 'bot-token', 'getPluginDetail includes options')
 check(detail?.config['bot-token'] === 'abc', 'getPluginDetail includes config')
+const keptMask = setPluginConfig(dataRoot, 'cfg', { 'bot-token': '••••' })
+check(keptMask.config['bot-token'] === 'abc', 'setPluginConfig keeps prior password when masked')
 let badKeyFailed = false
 try {
   authorPlugin(dataRoot, {
@@ -454,6 +462,127 @@ try {
   badKeyFailed = true
 }
 check(badKeyFailed, 'author rejects option key Bad_Key')
+
+// ── select option type ──
+const sel = authorPlugin(dataRoot, {
+  slug: 'sel',
+  name: 'Sel',
+  description: 'select demo',
+  options: [
+    {
+      key: 'model',
+      label: 'Model',
+      type: 'select',
+      choices: ['gpt-4o', 'gpt-4o-mini', 'claude-3-5'],
+      default: 'gpt-4o-mini',
+    },
+  ],
+  tools: [{ name: 'x', description: 'x', kind: 'text', template: 'model={{config.model}}' }],
+})
+check(sel.slug === 'sel', 'select author ok')
+const selOptions = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'sel', 'options.json'), 'utf-8'),
+)
+check(
+  Array.isArray(selOptions.options[0].choices) &&
+    selOptions.options[0].choices.includes('gpt-4o-mini'),
+  'select options.json has choices',
+)
+const selSeeded = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'sel', 'config.json'), 'utf-8'),
+)
+check(selSeeded.model === 'gpt-4o-mini', 'select seed default when in choices')
+const selSaved = setPluginConfig(dataRoot, 'sel', { model: 'claude-3-5' })
+check(selSaved.config.model === 'claude-3-5', 'setPluginConfig accepts a choice')
+let selUnknown = false
+try {
+  setPluginConfig(dataRoot, 'sel', { model: 'nope' })
+} catch {
+  selUnknown = true
+}
+check(selUnknown, 'setPluginConfig rejects unknown string')
+const selOpt = authorPlugin(dataRoot, {
+  slug: 'sel-opt',
+  name: 'SelOpt',
+  description: 'optional select',
+  options: [
+    {
+      key: 'model',
+      label: 'Model',
+      type: 'select',
+      choices: ['free-chat', 'pro-chat'],
+      required: false,
+    },
+  ],
+  tools: [{ name: 'x', description: 'x', kind: 'text', template: 'model={{config.model}}' }],
+})
+check(selOpt.slug === 'sel-opt', 'optional select author ok')
+const selEmpty = setPluginConfig(dataRoot, 'sel-opt', { model: '' })
+check(selEmpty.config.model === undefined, 'optional select empty saves without key')
+authorPlugin(dataRoot, {
+  slug: 'sel-opt',
+  name: 'SelOpt',
+  description: 'optional select reauthor',
+  options: [
+    {
+      key: 'model',
+      label: 'Model',
+      type: 'select',
+      choices: ['other-a', 'other-b'],
+      default: 'other-a',
+    },
+  ],
+  tools: [{ name: 'x', description: 'x', kind: 'text', template: 'model={{config.model}}' }],
+})
+const selRe = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'sel-opt', 'config.json'), 'utf-8'),
+)
+check(selRe.model === 'other-a', 're-author drops stale select not in new choices')
+const listedSel = listPlugins(dataRoot).find((r) => r.slug === 'sel')
+check(
+  listedSel && !('config' in listedSel) && !('options' in listedSel) && !('provider' in listedSel),
+  'select list row has no config/options/provider',
+)
+
+function authorOptionFails(slug, options) {
+  try {
+    authorPlugin(dataRoot, {
+      slug,
+      name: 'Bad',
+      description: 'bad',
+      options,
+      tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
+    })
+    return false
+  } catch {
+    return true
+  }
+}
+check(
+  authorOptionFails('sel-non-select-choices', [
+    { key: 'a', label: 'A', type: 'string', choices: ['x'] },
+  ]),
+  'author rejects non-select with choices',
+)
+check(
+  authorOptionFails('sel-empty', [
+    { key: 'a', label: 'A', type: 'select', choices: [] },
+  ]),
+  'author rejects empty choices',
+)
+check(
+  authorOptionFails('sel-dup', [
+    { key: 'a', label: 'A', type: 'select', choices: ['x', 'x'] },
+  ]),
+  'author rejects duplicate choices',
+)
+const tooManyChoices = Array.from({ length: 33 }, (_, i) => `c${i}`)
+check(
+  authorOptionFails('sel-33', [
+    { key: 'a', label: 'A', type: 'select', choices: tooManyChoices },
+  ]),
+  'author rejects 33rd choice',
+)
 
 const inputAlias = authorPlugin(dataRoot, {
   slug: 'input-alias',
@@ -472,8 +601,459 @@ check(
   'P2 {{input.text}} interpolates like {{text}}',
 )
 
+// ── provider: persist / reject provider.json ──
+const provRow = authorPlugin(dataRoot, {
+  slug: 'prov-only',
+  name: 'Provider Only',
+  description: 'provider-only brick',
+  provider: {
+    baseUrl: 'https://api.example.com/v1',
+    models: [
+      { id: 'gpt-4o', name: 'GPT-4o', contextWindow: 128000, maxTokens: 4096 },
+      { id: 'gpt-4o-mini' },
+    ],
+  },
+})
+check(provRow.slug === 'prov-only', 'provider-only author ok')
+check(
+  fs.existsSync(join(dataRoot, 'agent', 'plugins', 'prov-only', 'provider.json')),
+  'provider-only writes provider.json',
+)
+const provDisk = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'prov-only', 'provider.json'), 'utf-8'),
+)
+check(provDisk.baseUrl === 'https://api.example.com/v1', 'provider.json has baseUrl')
+check(provDisk.models.length === 2 && provDisk.models[0].id === 'gpt-4o', 'provider.json has models')
+check(
+  fs.existsSync(join(dataRoot, 'agent', 'plugins', 'prov-only', 'tools.json')),
+  'provider-only writes tools.json',
+)
+check(
+  JSON.parse(fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'prov-only', 'tools.json'), 'utf-8')).tools.length === 0,
+  'provider-only tools.json is []',
+)
+
+const provMeta = listEnabledPluginProviders(dataRoot)
+check(
+  provMeta.some((e) => e.slug === 'prov-only' && e.provider.baseUrl === 'https://api.example.com/v1'),
+  'listEnabledPluginProviders includes provider-only',
+)
+check(
+  readPluginProvider(join(dataRoot, 'agent', 'plugins', 'prov-only'))?.baseUrl === 'https://api.example.com/v1',
+  'readPluginProvider reads provider.json',
+)
+check(
+  readPluginProvider(join(dataRoot, 'agent', 'plugins', 'cfg')) === null,
+  'readPluginProvider null when no provider.json',
+)
+
+const provOnlyRow = listPlugins(dataRoot).find((r) => r.slug === 'prov-only')
+check(
+  provOnlyRow && !('provider' in provOnlyRow) && !('config' in provOnlyRow) && !('options' in provOnlyRow),
+  'listPlugins provider-only row has no provider/config/options',
+)
+
+// re-author without provider and without tools → throws (leftover provider.json intact)
+let reauthorEmptyFailed = false
+try {
+  authorPlugin(dataRoot, {
+    slug: 'prov-only',
+    name: 'Provider Only',
+    description: 'provider-only brick',
+  })
+} catch {
+  reauthorEmptyFailed = true
+}
+check(reauthorEmptyFailed, 're-author without provider and without tools throws')
+
+// re-author without provider but WITH a tool → provider.json gone
+const provWithTool = authorPlugin(dataRoot, {
+  slug: 'prov-only',
+  name: 'Provider Only',
+  description: 'provider-only brick',
+  tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }],
+})
+check(provWithTool.toolsCount === 1, 're-author with tool keeps tool')
+check(
+  !fs.existsSync(join(dataRoot, 'agent', 'plugins', 'prov-only', 'provider.json')),
+  're-author with tool removes leftover provider.json',
+)
+
+// reject invalid provider shapes
+function providerFails(slug, provider, options) {
+  try {
+    authorPlugin(dataRoot, {
+      slug,
+      name: 'Bad Provider',
+      description: 'bad provider',
+      provider,
+      options,
+    })
+    return false
+  } catch {
+    return true
+  }
+}
+check(
+  providerFails('prov-http', { baseUrl: 'http://api.example.com/v1', models: [{ id: 'm' }] }),
+  'reject http baseUrl',
+)
+check(
+  providerFails('prov-no-models', { baseUrl: 'https://api.example.com/v1', models: [] }),
+  'reject empty models',
+)
+const seventeen = Array.from({ length: 17 }, (_, i) => ({ id: `m${i}` }))
+check(
+  providerFails('prov-17', { baseUrl: 'https://api.example.com/v1', models: seventeen }),
+  'reject 17 models',
+)
+check(
+  providerFails('prov-configkey-no-key', { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }], auth: 'config-key' }),
+  "reject auth:'config-key' without apiKeyConfigKey",
+)
+check(
+  providerFails('prov-configkey-bad-opt', {
+    baseUrl: 'https://api.example.com/v1',
+    models: [{ id: 'm' }],
+    auth: 'config-key',
+    apiKeyConfigKey: 'missing-key',
+  }, [{ key: 'api-key', label: 'API Key', type: 'password' }]),
+  'reject apiKeyConfigKey not in options',
+)
+
+// config-key provider with matching option key is accepted
+const provKey = authorPlugin(dataRoot, {
+  slug: 'prov-key',
+  name: 'Key Provider',
+  description: 'config-key provider',
+  provider: {
+    baseUrl: 'https://api.example.com/v1',
+    models: [{ id: 'm' }],
+    auth: 'config-key',
+    apiKeyConfigKey: 'api-key',
+    headers: { Authorization: 'Bearer {{config.api-key}}' },
+  },
+  options: [{ key: 'api-key', label: 'API Key', type: 'password', required: true }],
+})
+check(provKey.slug === 'prov-key', 'config-key provider author ok')
+const provKeyDisk = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'prov-key', 'provider.json'), 'utf-8'),
+)
+check(
+  provKeyDisk.auth === 'config-key' && provKeyDisk.apiKeyConfigKey === 'api-key',
+  'config-key provider.json persisted',
+)
+check(
+  provKeyDisk.headers.Authorization === 'Bearer {{config.api-key}}',
+  'provider headers keep {{config.api-key}} un-interpolated',
+)
+
+// disabled providers are excluded from listEnabledPluginProviders
+setPluginEnabled(dataRoot, 'prov-key', false)
+check(
+  !listEnabledPluginProviders(dataRoot).some((e) => e.slug === 'prov-key'),
+  'listEnabledPluginProviders omits disabled provider',
+)
+setPluginEnabled(dataRoot, 'prov-key', true)
+
+// ── modelConfigKey + infer + resolve (1a) ──
+const modelOpts = [
+  { key: 'model', label: 'Model', type: 'select', choices: ['a', 'b'], default: 'a' },
+]
+const modelsAb = [{ id: 'a' }, { id: 'b' }]
+const mk = authorPlugin(dataRoot, {
+  slug: 'mck',
+  name: 'MCK',
+  description: 'explicit modelConfigKey',
+  provider: {
+    baseUrl: 'https://api.example.com/v1',
+    models: modelsAb,
+    modelConfigKey: 'model',
+  },
+  options: modelOpts,
+})
+check(mk.slug === 'mck', 'author persists modelConfigKey plugin')
+const mckDisk = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'mck', 'provider.json'), 'utf-8'),
+)
+check(mckDisk.modelConfigKey === 'model', 'author persists modelConfigKey')
+check(
+  providerFails('mck-unknown', {
+    baseUrl: 'https://api.example.com/v1',
+    models: modelsAb,
+    modelConfigKey: 'nope',
+  }, modelOpts),
+  'author rejects unknown modelConfigKey',
+)
+check(
+  providerFails('mck-string', {
+    baseUrl: 'https://api.example.com/v1',
+    models: modelsAb,
+    modelConfigKey: 'region',
+  }, [{ key: 'region', label: 'Region', type: 'string' }]),
+  'author rejects non-select modelConfigKey',
+)
+check(
+  providerFails('mck-empty', {
+    baseUrl: 'https://api.example.com/v1',
+    models: modelsAb,
+    modelConfigKey: 'model',
+  }, [{ key: 'model', label: 'Model', type: 'select', choices: ['z'] }]),
+  'author rejects modelConfigKey with empty intersection',
+)
+
+const inferProv = {
+  baseUrl: 'https://api.example.com/v1',
+  models: modelsAb,
+}
+check(
+  resolvePluginModelConfigKey(inferProv, modelOpts) === 'model',
+  'infer exactly one model-shaped select',
+)
+check(
+  resolvePluginModelConfigKey(inferProv, []) === null,
+  'infer null when zero model-shaped selects',
+)
+check(
+  resolvePluginModelConfigKey(inferProv, [
+    { key: 'model', label: 'M', type: 'select', choices: ['a', 'b'] },
+    { key: 'alt', label: 'A', type: 'select', choices: ['a'] },
+  ]) === null,
+  'infer null when two model-shaped selects',
+)
+check(
+  resolvePluginChatModel(inferProv, { model: 'b' }, modelOpts) === 'b',
+  'resolvePluginChatModel uses config value',
+)
+check(
+  resolvePluginChatModel(inferProv, {}, modelOpts) === 'a',
+  'resolvePluginChatModel uses default when config missing',
+)
+check(
+  resolvePluginChatModel(inferProv, { model: 'zzz' }, modelOpts) === null,
+  'resolvePluginChatModel fail-closed on unknown id',
+)
+check(
+  resolvePluginChatModel(inferProv, { model: 1 }, modelOpts) === null,
+  'resolvePluginChatModel fail-closed on wrong type',
+)
+check(
+  resolvePluginChatModel({ baseUrl: 'https://x', models: [{ id: 'first' }, { id: 'second' }] }, {}, []) === null,
+  'resolvePluginChatModel never guesses models[0]',
+)
+
+const tplHost = authorPlugin(dataRoot, {
+  slug: 'tpl-host',
+  name: 'TplHost',
+  description: 'templated host',
+  provider: {
+    baseUrl: 'https://{{config.host}}/v1',
+    models: [{ id: 'm' }],
+  },
+  options: [{ key: 'host', label: 'Host', type: 'string', required: true }],
+})
+check(tplHost.slug === 'tpl-host', 'author accepts https://{{config.host}}/v1')
+const tplEp = authorPlugin(dataRoot, {
+  slug: 'tpl-ep',
+  name: 'TplEp',
+  description: 'templated endpoint',
+  provider: {
+    baseUrl: '{{config.endpoint}}',
+    models: [{ id: 'm' }],
+  },
+  options: [{ key: 'endpoint', label: 'Endpoint', type: 'string', required: true }],
+})
+check(tplEp.slug === 'tpl-ep', 'author accepts {{config.endpoint}}')
+check(
+  providerFails('tpl-input', {
+    baseUrl: 'https://{{input.x}}/v1',
+    models: [{ id: 'm' }],
+  }),
+  'author rejects baseUrl {{input.x}}',
+)
+check(
+  providerFails('tpl-mix', {
+    baseUrl: 'https://{{config.host}}/{{foo}}',
+    models: [{ id: 'm' }],
+  }, [{ key: 'host', label: 'Host', type: 'string' }]),
+  'author rejects leftover {{ in baseUrl',
+)
+
+check(
+  providerFails('unused-opt', { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }, [
+    { key: 'decoration', label: 'Deco', type: 'string' },
+  ]),
+  'author rejects unused option',
+)
+{
+  const msg = (() => {
+    try {
+      authorPlugin(dataRoot, {
+        slug: 'unused-opt2',
+        name: 'U',
+        description: 'u',
+        provider: { baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] },
+        options: [{ key: 'region', label: 'Region', type: 'string' }],
+      })
+      return ''
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e)
+    }
+  })()
+  check(msg.includes("option 'region' is not consumed"), 'unused option error names the key')
+}
+
+const useUrl = authorPlugin(dataRoot, {
+  slug: 'use-url',
+  name: 'UseUrl',
+  description: 'option in tool url',
+  options: [{ key: 'region', label: 'Region', type: 'string', required: true }],
+  tools: [{
+    name: 'hit',
+    description: 'hit',
+    kind: 'http',
+    url: 'https://example.com/{{config.region}}/v1',
+    method: 'GET',
+  }],
+})
+check(useUrl.slug === 'use-url', 'author accepts option used only in tool url')
+
+const useNested = authorPlugin(dataRoot, {
+  slug: 'use-nested',
+  name: 'UseNested',
+  description: 'option in nested http.url',
+  options: [{ key: 'region', label: 'Region', type: 'string', required: true }],
+  tools: [{
+    name: 'hit',
+    description: 'hit',
+    kind: 'http',
+    http: { url: 'https://example.com/{{config.region}}/v1', method: 'GET' },
+  }],
+})
+check(useNested.slug === 'use-nested', 'author accepts option used only in nested http.url')
+
+const useHdr = authorPlugin(dataRoot, {
+  slug: 'use-hdr',
+  name: 'UseHdr',
+  description: 'option in provider headers',
+  provider: {
+    baseUrl: 'https://api.example.com/v1',
+    models: [{ id: 'm' }],
+    headers: { 'x-region': '{{config.region}}' },
+  },
+  options: [{ key: 'region', label: 'Region', type: 'string', required: true }],
+})
+check(useHdr.slug === 'use-hdr', 'author accepts option used only in provider.headers')
+
+check(
+  optionIsConsumed('model', [], inferProv, modelOpts) === true,
+  'inferred model select counts as consumed',
+)
+check(
+  optionIsConsumed('model', [], inferProv, [
+    { key: 'model', label: 'M', type: 'select', choices: ['a', 'b'] },
+    { key: 'alt', label: 'A', type: 'select', choices: ['a'] },
+  ]) === false,
+  'two model-shaped selects are not inferred consumed',
+)
+check(
+  providerFails('two-sel', inferProv, [
+    { key: 'model', label: 'M', type: 'select', choices: ['a', 'b'] },
+    { key: 'alt', label: 'A', type: 'select', choices: ['a'] },
+  ]),
+  'author rejects two unused model-shaped selects',
+)
+
+const looseDir = join(dataRoot, 'agent', 'plugins', 'loose-disk')
+fs.mkdirSync(looseDir, { recursive: true })
+fs.writeFileSync(join(looseDir, 'PLUGIN.md'), '---\nname: Loose\ndescription: d\n---\n', 'utf-8')
+fs.writeFileSync(join(looseDir, 'tools.json'), JSON.stringify({ tools: [] }), 'utf-8')
+fs.writeFileSync(
+  join(looseDir, 'options.json'),
+  JSON.stringify({ options: [{ key: 'decoration', label: 'Deco', type: 'string' }] }),
+  'utf-8',
+)
+fs.writeFileSync(
+  join(looseDir, 'provider.json'),
+  JSON.stringify({ baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }),
+  'utf-8',
+)
+check(!!readPluginProvider(looseDir), 'disk readPluginProvider still loads unused option plugin')
+
+const uiDir = join(dataRoot, 'agent', 'plugins', 'ui-dock')
+fs.mkdirSync(join(uiDir, 'ui'), { recursive: true })
+fs.writeFileSync(join(uiDir, 'PLUGIN.md'), '---\nname: UiDock\ndescription: d\n---\n', 'utf-8')
+fs.writeFileSync(join(uiDir, 'tools.json'), JSON.stringify({ tools: [] }), 'utf-8')
+fs.writeFileSync(join(uiDir, 'config.json'), JSON.stringify({ secret: 'hunter2' }), 'utf-8')
+fs.writeFileSync(join(uiDir, 'ui', 'client.js'), "return { inject:['slots'], apply(){} }\n", 'utf-8')
+{
+  const listed = listEnabledPluginUi(dataRoot)
+  const row = listed.find((r) => r.slug === 'ui-dock')
+  check(!!row && row.name === 'UiDock', 'listEnabledPluginUi lists enabled+file')
+  check(!!row && row.clientJs.includes('inject'), 'listEnabledPluginUi returns clientJs')
+  check(listed.every((r) => !JSON.stringify(r).includes('hunter2')), 'listEnabledPluginUi never includes config passwords')
+}
+setPluginEnabled(dataRoot, 'ui-dock', false)
+check(!listEnabledPluginUi(dataRoot).some((r) => r.slug === 'ui-dock'), 'listEnabledPluginUi omits disabled')
+setPluginEnabled(dataRoot, 'ui-dock', true)
+
+{
+  const onlyUi = authorPlugin(dataRoot, {
+    slug: 'only-ui',
+    name: 'OnlyUi',
+    description: 'ui only',
+    clientJs: "return { inject:['slots'], apply(ctx){ return ctx.slots.register({ name:'conversation.input.dock', id:'only-ui' }, function C(){ return null }) } }\n",
+  })
+  check(onlyUi.slug === 'only-ui', 'author with only clientJs succeeds')
+  check(fs.existsSync(join(dataRoot, 'agent', 'plugins', 'only-ui', 'ui', 'client.js')), 'author writes ui/client.js')
+  const re = authorPlugin(dataRoot, { slug: 'only-ui', name: 'OnlyUi2', description: 'ui only renamed' })
+  check(re.name === 'OnlyUi2', 're-author UI-only omit clientJs keeps brick')
+  setPluginEnabled(dataRoot, 'only-ui', false)
+  check(!listEnabledPluginUi(dataRoot).some((r) => r.slug === 'only-ui'), 'disabled UI-only omitted from listUi')
+  const reOn = authorPlugin(dataRoot, { slug: 'only-ui', name: 'OnlyUi3', description: 'ui only again' })
+  check(reOn.enabled === true, 're-author of disabled plugin re-enables')
+  check(listEnabledPluginUi(dataRoot).some((r) => r.slug === 'only-ui'), 're-author disabled plugin back in listUi')
+}
+function authorJsFails(slug, extra) {
+  try {
+    authorPlugin(dataRoot, { slug, name: 'N', description: 'd', ...extra })
+    return false
+  } catch {
+    return true
+  }
+}
+check(authorJsFails('bad-import', { clientJs: "import React from 'react'\nreturn { apply(){} }" }), 'author with import React from react fails')
+check(authorJsFails('bad-jsx', { clientJs: 'return { apply(){ return <div/> } }' }), 'author with <div/> fails')
+check(authorJsFails('empty-brick', {}), 'still rejects empty provider+tools+clientJs')
+{
+  const badSeat = "return { apply(ctx){ ctx.slots.register({ name:'sidebar', id:'x' }, function C(){ return null }) } }"
+  check(authorJsFails('bad-seat', { clientJs: badSeat }), 'author with bad seat fails')
+  check(!fs.existsSync(join(dataRoot, 'agent', 'plugins', 'bad-seat')), 'bad seat does not write plugin dir')
+}
+{
+  const brokenDir = join(dataRoot, 'agent', 'plugins', 'keep-broken')
+  fs.mkdirSync(join(brokenDir, 'ui'), { recursive: true })
+  fs.writeFileSync(join(brokenDir, 'PLUGIN.md'), '---\nname: KeepBroken\ndescription: d\n---\n', 'utf-8')
+  fs.writeFileSync(join(brokenDir, 'tools.json'), '{"tools":[]}', 'utf-8')
+  fs.writeFileSync(join(brokenDir, 'options.json'), '{"options":[]}', 'utf-8')
+  fs.writeFileSync(join(brokenDir, 'ui', 'client.js'), 'const x = 1\n', 'utf-8')
+  let threw = false
+  try {
+    authorPlugin(dataRoot, { slug: 'keep-broken', name: 'Renamed', description: 'd2' })
+  } catch {
+    threw = true
+  }
+  check(threw, 'omit clientJs with broken existing throws')
+  const md = fs.readFileSync(join(brokenDir, 'PLUGIN.md'), 'utf-8')
+  check(md.includes('KeepBroken') && !md.includes('Renamed'), 'omit+broken does not rewrite PLUGIN.md')
+}
+
+const storeSrc = fs.readFileSync(join(process.cwd(), 'apps/desktop/src/main/pluginsStore.ts'), 'utf-8')
+check(!/from ['\"].*llmConfig/.test(storeSrc), 'pluginsStore has no llmConfig import')
+check(!/from ['\"].*modelAuth/.test(storeSrc), 'pluginsStore has no modelAuth import')
+
 // ── clean up P2 plugins so the original P1 remove assert still sees an empty root ──
-for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'no-tpl', 'no-url', 'bad-params']) {
+for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken']) {
   removePlugin(dataRoot, slug)
 }
 
@@ -496,6 +1076,9 @@ check(panel.includes('plugins.create'), 'PluginsPanel plus uses plugins.create')
 check(panel.includes('PluginConfigPage') || panel.includes('selectedId'), 'PluginsPanel can open config')
 const cfgPage = fs.readFileSync('./apps/desktop/src/renderer/src/plugins/PluginConfigPage.tsx', 'utf-8')
 check(cfgPage.includes('pluginsSetConfig') && cfgPage.includes('pluginsGet'), 'PluginConfigPage save/load')
+check(cfgPage.includes("type === 'select'") && cfgPage.includes('Select'), 'PluginConfigPage renders Select for type=select')
+const modelUi = fs.readFileSync('./apps/desktop/src/renderer/src/layout/ModelAuthSection.tsx', 'utf-8')
+check(modelUi.includes("startsWith('plugin_')"), 'ModelAuthSection hides plugin_ from settings lists')
 const shell = fs.readFileSync('./apps/desktop/src/renderer/src/layout/AppShell.tsx', 'utf-8')
 check(shell.includes('requestComposerFill') && shell.includes('plugins.createTemplate'), 'AppShell fills create template')
 check(!/handleCreatePlugin[\s\S]{0,400}onSend\(/.test(shell), 'create handler does not auto-send')
@@ -504,8 +1087,28 @@ const zhTpl = i18n.match(/'plugins\.createTemplate': '([^']+)'/)
 check(zhTpl && zhTpl[1] === '帮我做一个插件：', 'zh createTemplate is one spoken line')
 check(!/slug|kind|https|tools\.json|\{\{config/.test(zhTpl?.[1] ?? ''), 'zh createTemplate has no technical fields')
 const prompt = fs.readFileSync('./apps/desktop/src/main/agent/systemPrompt.ts', 'utf-8')
-check(prompt.includes('禁止让用户填这些技术字段'), 'systemPrompt: agent fills slug/kind')
+check(prompt.includes('禁止问技术字段') || prompt.includes('禁止让用户填这些技术字段'), 'systemPrompt: agent fills slug/kind')
+check(prompt.includes('插件 ≠ 技能 ≠ 工具'), 'systemPrompt: plugin is brick not tool')
+check(prompt.includes('type=select') && prompt.includes('choices'), 'systemPrompt: select + choices')
+check(prompt.includes('配置页'), 'systemPrompt: config page first-class')
+check(prompt.includes('摆设'), 'systemPrompt: reject decoration options')
+check(!prompt.includes('用户要在输入框选模型'), 'systemPrompt dropped old composer-as-SoR sentence')
 check(prompt.includes('ask_user_question'), 'systemPrompt still has ask_user_question')
+const toolsSrc = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')
+check(toolsSrc.includes('配置') && !toolsSrc.includes('用户要在输入框选模型'), 'pluginTools author describe is config-first')
+const agentsMd = fs.readFileSync('./AGENTS.md', 'utf-8')
+check(agentsMd.includes('options.json') && (agentsMd.includes('未消费') || agentsMd.includes('consume')), 'AGENTS.md plugins paragraph mentions config SoR + consume')
+const chatOpts = fs.readFileSync('./apps/desktop/src/renderer/src/hooks/useChatModelOptions.ts', 'utf-8')
+check(chatOpts.includes("startsWith('plugin_')") && chatOpts.includes('m.name ?? m.id'), 'useChatModelOptions plugin_ label uses display name')
+const prompt2 = fs.readFileSync('./apps/desktop/src/main/agent/systemPrompt.ts', 'utf-8')
+check(prompt2.includes('clientJs') && prompt2.includes('conversation.input.dock'), 'systemPrompt: clientJs dock')
+const agents2 = fs.readFileSync('./AGENTS.md', 'utf-8')
+check(agents2.includes('ui/client.js') && agents2.includes('仅允许作为插件 client half'), 'AGENTS.md allows renderer client half')
+check(agents2.includes('禁止') && agents2.includes('Electron main'), 'AGENTS.md still bans JS in main')
+const composer = fs.readFileSync('./apps/desktop/src/renderer/src/chat/ChatComposer.tsx', 'utf-8')
+check(composer.includes('conversation.input.dock') && composer.includes('HostSlotOutlet'), 'ChatComposer mounts dock')
+const ntp2 = fs.readFileSync('./apps/desktop/src/renderer/src/chat/NewTaskPage.tsx', 'utf-8')
+check(ntp2.includes('conversation.input.dock'), 'NewTaskPage mounts dock')
 
 rmSync(dataRoot, { recursive: true, force: true })
 

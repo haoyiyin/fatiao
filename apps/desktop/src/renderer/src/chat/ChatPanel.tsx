@@ -12,6 +12,7 @@ import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, K
 import type { TodoSnapshot } from './TodoPanel'
 import type { SubagentSnapshot } from './SubagentPanel'
 import AskUserCard, { type AskUserPrompt } from './AskUserModal'
+import { HostSlotOutlet } from '../slots/SlotHost'
 
 interface ChatPanelProps {
   onSend: (
@@ -75,7 +76,9 @@ export default function ChatPanel({
   return (
     <div className="ft-chat">
       <div className="ft-chat-header">
-        <div />
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1, minWidth: 0 }}>
+          <HostSlotOutlet name="conversation.session.header" />
+        </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           {showResults && onShowResults && (
             <Button

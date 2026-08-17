@@ -39,5 +39,10 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   { name: 'remark-gfm', license: 'MIT' },
   { name: 'turndown', license: 'MIT' },
   { name: '@electron-toolkit/preload', license: 'MIT' },
-  { name: '@electron-toolkit/utils', license: 'MIT' }
+  { name: '@electron-toolkit/utils', license: 'MIT' },
+  {
+    name: 'DeepSeek Harness ui-slots (vendored)',
+    license: 'MIT',
+    note: 'Copyright (c) 2026 DeepSeek',
+  },
 ]
