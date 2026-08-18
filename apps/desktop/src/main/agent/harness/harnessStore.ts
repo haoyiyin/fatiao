@@ -28,7 +28,7 @@ export interface HarnessEntry {
   kind: 'prompt' | 'skill' | 'subagent'
   title: string
   content: string
-  path: string // prompt: behavior area, skill: 'custom/<slug>', subagent: spec name
+  path: string // prompt: behavior area, skill: '<slug>' (flat), subagent: spec name
   scope: 'global'
   source: 'refine' | 'user' | 'system'
   created_at: string // ISO

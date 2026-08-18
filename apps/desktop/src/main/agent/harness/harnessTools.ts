@@ -200,7 +200,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
       name: 'harness_remove',
       label: 'Harness Remove',
       description:
-        'Remove a harness entry by kind and id. For skill, also deletes the custom/<slug> directory.',
+        'Remove a harness entry by kind and id. For skill, also deletes the agent/skills/<slug> directory.',
       parameters: RemoveParamsSchema,
       async execute(_id, params) {
         const { kind, id, target } = params as { kind: HarnessKind; id: string; target?: string }
@@ -215,7 +215,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
       name: 'skill_author',
       label: 'Skill Author',
       description:
-        'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/custom/<slug>/SKILL.md.',
+        'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/<slug>/SKILL.md.',
       parameters: AuthorParamsSchema,
       async execute(_id, params) {
         const { slug, description, body } = params as {

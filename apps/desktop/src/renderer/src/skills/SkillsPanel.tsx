@@ -1,17 +1,12 @@
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { Button, List, Empty, Typography, App, Segmented, Switch, Space, Tag } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
-import { t, type MessageKey } from '../i18n/i18n'
+import { t } from '../i18n/i18n'
 import WorkshopList from './WorkshopList'
 import WorkshopUploadButton from './WorkshopUploadButton'
 
 const { Text } = Typography
-
-/** Tab order — mirrors main UI_CATEGORIES (no default/system). */
-const UI_CATEGORIES = ['work', 'creative', 'research', 'custom'] as const
-
-type UiCategory = (typeof UI_CATEGORIES)[number]
 
 type SkillsView = 'skills' | 'workshop'
 
@@ -20,16 +15,11 @@ interface SkillRow {
   slug: string
   name: string
   description?: string
-  category: string
   source: 'factory' | 'custom'
   enabled: boolean
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
-
-function catKey(id: UiCategory): MessageKey {
-  return `skills.cat.${id}` as MessageKey
-}
 
 export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
   const { modal, message: msg } = App.useApp()
@@ -39,7 +29,6 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [view, setView] = useState<SkillsView>('skills')
-  const [activeCategory, setActiveCategory] = useState<UiCategory>('work')
   const [toggling, setToggling] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
@@ -68,20 +57,6 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   useEffect(() => {
     void refresh()
   }, [refresh])
-
-  const filtered = useMemo(
-    () => skills.filter((s) => s.category === activeCategory),
-    [skills, activeCategory],
-  )
-
-  const categoryOptions = useMemo(
-    () =>
-      UI_CATEGORIES.map((id) => ({
-        label: t(locale, catKey(id)),
-        value: id,
-      })),
-    [locale],
-  )
 
   const handleToggle = useCallback(
     async (row: SkillRow, enabled: boolean) => {
@@ -113,7 +88,6 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
 
   const handleUninstall = useCallback(
     (row: SkillRow) => {
-      if (row.source === 'factory') return
       modal.confirm({
         title: t(locale, 'skills.uninstallConfirm'),
         content: row.name,
@@ -158,22 +132,14 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
         />
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {view === 'skills' ? (
-            <>
-              <Segmented
-                size="small"
-                value={activeCategory}
-                onChange={(v) => setActiveCategory(v as UiCategory)}
-                options={categoryOptions}
-              />
-              <Button
-                type="text"
-                size="small"
-                icon={<PlusOutlined />}
-                onClick={onCreate}
-                title={t(locale, 'skills.create')}
-                aria-label={t(locale, 'skills.create')}
-              />
-            </>
+            <Button
+              type="text"
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={onCreate}
+              title={t(locale, 'skills.create')}
+              aria-label={t(locale, 'skills.create')}
+            />
           ) : (
             <WorkshopUploadButton kind="skill" items={skills} />
           )}
@@ -185,44 +151,34 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
           <WorkshopList kind="skill" onInstalled={refresh} />
         ) : loadFailed && skills.length === 0 && !loading ? (
           <Empty description={t(locale, 'skills.loadError')} style={{ marginTop: 40 }} />
-        ) : filtered.length === 0 && !loading ? (
-          <Empty
-            description={
-              skills.length === 0
-                ? t(locale, 'skills.empty')
-                : t(locale, 'skills.emptyCategory')
-            }
-            style={{ marginTop: 40 }}
-          />
+        ) : skills.length === 0 && !loading ? (
+          <Empty description={t(locale, 'skills.empty')} style={{ marginTop: 40 }} />
         ) : (
           <List
             loading={loading}
-            dataSource={filtered}
+            dataSource={skills}
             renderItem={(row) => (
               <List.Item
                 actions={[
-                  row.source === 'factory' ? (
-                    <Switch
-                      key="toggle"
-                      size="small"
-                      checked={row.enabled}
-                      loading={toggling === row.skillId}
-                      aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
-                      title={t(locale, 'skills.toggle')}
-                      onChange={(on) => void handleToggle(row, on)}
-                    />
-                  ) : (
-                    <Button
-                      key="uninstall"
-                      type="text"
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined />}
-                      aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
-                      title={t(locale, 'skills.uninstall')}
-                      onClick={() => handleUninstall(row)}
-                    />
-                  ),
+                  <Switch
+                    key="toggle"
+                    size="small"
+                    checked={row.enabled}
+                    loading={toggling === row.skillId}
+                    aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
+                    title={t(locale, 'skills.toggle')}
+                    onChange={(on) => void handleToggle(row, on)}
+                  />,
+                  <Button
+                    key="uninstall"
+                    type="text"
+                    size="small"
+                    danger
+                    icon={<DeleteOutlined />}
+                    aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
+                    title={t(locale, 'skills.uninstall')}
+                    onClick={() => handleUninstall(row)}
+                  />,
                 ]}
               >
                 <List.Item.Meta

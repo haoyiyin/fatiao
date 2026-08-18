@@ -185,7 +185,7 @@ export async function installWorkshopItem(
   if (existing && args.reinstall) {
     // Park, import, commit: never delete the old install before a good copy.
     const originalPath = isSkill
-      ? (existing as { category: string; path: string }).path
+      ? (existing as { path: string }).path
       : join(pluginsRoot(dataRoot), slug)
     const parked = parkDir(originalPath)
     try {
