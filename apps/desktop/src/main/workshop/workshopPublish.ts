@@ -1,0 +1,266 @@
+/**
+ * Steam workshop publish — create/update a workshop item for a local
+ * skill/plugin package and persist the published-file map
+ * (agent/workshop-published.json) so later runs update instead of re-create.
+ *
+ * No IPC here. Import-safe without Steam: getSteamClient is only called
+ * inside publishWorkshopItem, never at module top-level.
+ */
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, extname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { WorkshopError } from './workshopInstall'
+import {
+  findSkillDirBySlug,
+  parseFrontmatter,
+  isSafeSlug as isSafeSkillSlug,
+} from '../skillsStore'
+import {
+  resolvePluginDir,
+  parsePluginFrontmatter,
+  isSafeSlug as isSafePluginSlug,
+} from '../pluginsStore'
+import {
+  getSteamClient,
+  STEAM_APP_ID,
+  publishedFileIdToString,
+  parsePublishedFileId,
+} from './steamClient'
+
+export const WORKSHOP_AGREEMENT_URL =
+  'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
+export const UGC_VISIBILITY_PUBLIC = 0
+export const UGC_VISIBILITY_FRIENDS = 1
+export const UGC_VISIBILITY_PRIVATE = 2
+
+const PREVIEW_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif'])
+
+/** Steam-free preview check for IPC + selfcheck. */
+export function validatePreviewPath(previewPath: string): string | null {
+  try {
+    if (!existsSync(previewPath) || !lstatSync(previewPath).isFile()) return null
+    const ext = extname(previewPath).toLowerCase()
+    return PREVIEW_EXT.has(ext) ? previewPath : null
+  } catch {
+    return null
+  }
+}
+
+// ── Published-file map (SoR: agent/workshop-published.json) ──
+
+export function publishedMapPath(dataRoot: string): string {
+  return join(dataRoot, 'agent', 'workshop-published.json')
+}
+
+export function publishedMapKey(kind: 'skill' | 'plugin', slug: string): string {
+  return `${kind}:${slug}`
+}
+
+const MAP_KEY_RE = /^(skill|plugin):[a-z0-9]+(-[a-z0-9]+)*$/
+const MAP_VALUE_RE = /^\d+$/
+
+export function readPublishedMap(dataRoot: string): Record<string, string> {
+  try {
+    const raw = JSON.parse(readFileSync(publishedMapPath(dataRoot), 'utf-8')) as unknown
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw)) {
+      if (!MAP_KEY_RE.test(k) || typeof v !== 'string' || !MAP_VALUE_RE.test(v)) continue
+      out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function writePublishedId(
+  dataRoot: string,
+  kind: 'skill' | 'plugin',
+  slug: string,
+  itemId: string,
+): void {
+  parsePublishedFileId(itemId) // throws on non-digits, never writes bad ids
+  const map = readPublishedMap(dataRoot)
+  map[publishedMapKey(kind, slug)] = itemId
+  const target = publishedMapPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf-8')
+  renameSync(tmp, target)
+}
+
+// ── Publish ──
+
+/**
+ * Stage a publish tree under a fresh temp dir: `<tmp>/<slug>/` holds the
+ * package, so the UGC root has exactly one child named slug with the marker
+ * inside. Plugins never ship config.json (secrets). Returns the temp parent;
+ * caller removes it. Steam-free — safe to run in selfcheck.
+ */
+export function stageWorkshopPackage(
+  kind: 'skill' | 'plugin',
+  slug: string,
+  sourceDir: string,
+): string {
+  if (lstatSync(sourceDir).isSymbolicLink()) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `workshop source is a symlink: ${sourceDir}`)
+  }
+  const staging = mkdtempSync(join(tmpdir(), 'fatiao-workshop-'))
+  cpSync(sourceDir, join(staging, slug), { recursive: true, dereference: false })
+  if (kind === 'plugin') {
+    rmSync(join(staging, slug, 'config.json'), { force: true })
+  }
+  return staging
+}
+
+export type PublishArgs = {
+  kind: 'skill' | 'plugin' // SoR / map key; Steam tag = kind (page-fixed)
+  slug: string
+  title?: string
+  description?: string
+  changeNote?: string
+  visibility?: 0 | 1 | 2
+  previewPath?: string
+  extraTags?: string[]
+}
+
+export type PublishResult = {
+  itemId: string
+  created: boolean
+  needsToAcceptAgreement: boolean
+  agreementUrl: string
+}
+
+/** Local structural view of the steamworks.js client — do not touch steamClient.ts. */
+type PublishClient = {
+  workshop: {
+    createItem: (appId: number) => Promise<{ itemId: bigint; needsToAcceptAgreement: boolean }>
+    updateItem: (
+      itemId: bigint,
+      updateDetails: {
+        title?: string
+        description?: string
+        changeNote?: string
+        contentPath?: string
+        previewPath?: string
+        tags?: string[]
+        visibility?: number
+      },
+      appId: number,
+    ) => Promise<{ needsToAcceptAgreement?: boolean }>
+  }
+}
+
+export async function publishWorkshopItem(
+  dataRoot: string,
+  args: PublishArgs,
+): Promise<PublishResult> {
+  const client = getSteamClient()
+  if (client === null) {
+    throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
+  }
+  const steam = client as unknown as PublishClient
+
+  const { kind, slug } = args
+  const safe = kind === 'skill' ? isSafeSkillSlug(slug) : isSafePluginSlug(slug)
+  if (!safe) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', `unsafe ${kind} slug: ${JSON.stringify(slug)}`)
+  }
+
+  const marker = kind === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+  let contentPath: string
+  if (kind === 'skill') {
+    const found = findSkillDirBySlug(dataRoot, slug)
+    if (!found || !existsSync(join(found.path, marker))) {
+      throw new WorkshopError('E_WORKSHOP_INVALID', `skill not found: ${slug}`)
+    }
+    contentPath = found.path
+  } else {
+    const dir = resolvePluginDir(dataRoot, slug)
+    if (!dir || !existsSync(join(dir, marker))) {
+      throw new WorkshopError('E_WORKSHOP_INVALID', `plugin not found: ${slug}`)
+    }
+    contentPath = dir
+  }
+
+  const fm = kind === 'skill'
+    ? parseFrontmatter(readFileSync(join(contentPath, marker), 'utf-8'))
+    : parsePluginFrontmatter(readFileSync(join(contentPath, marker), 'utf-8'))
+  const title = (args.title?.trim() || fm.name || slug).slice(0, 128)
+  const description = (args.description ?? fm.description ?? '').slice(0, 8000)
+  const extraTags = (args.extraTags ?? [])
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s.length <= 255 && !s.includes(',') && s !== args.kind)
+  const tags = [args.kind, ...extraTags]
+  let previewPath: string | undefined
+  if (args.previewPath) {
+    const ok = validatePreviewPath(args.previewPath)
+    if (!ok) {
+      throw new WorkshopError('E_WORKSHOP_INVALID', 'preview must be an existing jpg/png/gif file')
+    }
+    previewPath = ok
+  }
+  const visibility =
+    args.visibility === UGC_VISIBILITY_FRIENDS || args.visibility === UGC_VISIBILITY_PRIVATE
+      ? args.visibility
+      : UGC_VISIBILITY_PUBLIC
+
+  const map = readPublishedMap(dataRoot)
+  const existingRaw = map[publishedMapKey(kind, slug)]
+  let itemId: bigint | null = null
+  if (existingRaw !== undefined) {
+    itemId = parsePublishedFileId(existingRaw) // map values are pre-filtered digits
+  }
+
+  const staging = stageWorkshopPackage(kind, slug, contentPath)
+  let created = false
+  let needsAgree = false
+  try {
+    if (itemId === null) {
+      // createItem throws → no map write, propagate untouched.
+      const createdItem = await steam.workshop.createItem(STEAM_APP_ID)
+      itemId = createdItem.itemId
+      // Persist NOW so a failed update still knows this id next run.
+      writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
+      created = true
+      needsAgree = needsAgree || createdItem.needsToAcceptAgreement
+    }
+
+    // updateItem throws → map entry already persisted, leave it.
+    const updated = await steam.workshop.updateItem(
+      itemId,
+      {
+        title,
+        description,
+        changeNote:
+          args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao'),
+        contentPath: staging,
+        tags,
+        visibility,
+        ...(previewPath ? { previewPath } : {}),
+      },
+      STEAM_APP_ID,
+    )
+    needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
+
+  return {
+    itemId: publishedFileIdToString(itemId),
+    created,
+    needsToAcceptAgreement: needsAgree,
+    agreementUrl: WORKSHOP_AGREEMENT_URL,
+  }
+}

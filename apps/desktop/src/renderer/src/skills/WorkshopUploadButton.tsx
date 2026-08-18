@@ -1,0 +1,227 @@
+import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { App, Button, Form, Input, Modal, Select, Typography } from 'antd'
+import { CloudUploadOutlined } from '@ant-design/icons'
+import { useSettings } from '../state/SettingsContext'
+import { t } from '../i18n/i18n'
+
+const { Text } = Typography
+const { TextArea } = Input
+
+type Kind = 'skill' | 'plugin'
+
+type Item = { slug: string; name: string; description?: string }
+
+type IpcResult =
+  | {
+      ok: true
+      value: {
+        itemId: string
+        created: boolean
+        needsToAcceptAgreement?: boolean
+        agreementUrl?: string
+      }
+    }
+  | { ok: false; message?: string; fatiaoCode?: string }
+
+const api = (): Window['api'] => (window as unknown as Window).api
+
+export default function WorkshopUploadButton(props: {
+  kind: Kind
+  items: Item[]
+}): JSX.Element {
+  const { message: msg } = App.useApp()
+  const { settings } = useSettings()
+  const { locale } = settings
+  const [open, setOpen] = useState(false)
+  const [slug, setSlug] = useState<string>()
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [changeNote, setChangeNote] = useState('')
+  const [visibility, setVisibility] = useState<0 | 1 | 2>(0)
+  const [extraTags, setExtraTags] = useState('')
+  const [previewPath, setPreviewPath] = useState<string>()
+  const [previewName, setPreviewName] = useState<string>()
+  const [uploading, setUploading] = useState(false)
+  const previewInput = useRef<HTMLInputElement>(null)
+
+  const selected = useMemo(
+    () => props.items.find((it) => it.slug === slug),
+    [props.items, slug],
+  )
+
+  const resetFromItem = (item: Item | undefined) => {
+    setSlug(item?.slug)
+    setTitle(item?.name ?? '')
+    setDescription(item?.description ?? '')
+    setChangeNote('')
+    setVisibility(0)
+    setExtraTags('')
+    setPreviewPath(undefined)
+    setPreviewName(undefined)
+  }
+
+  const openModal = () => {
+    resetFromItem(props.items[0])
+    setOpen(true)
+  }
+
+  const onPickItem = (next: string) => {
+    resetFromItem(props.items.find((it) => it.slug === next))
+  }
+
+  const onPickPreview = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const path = api().getPathForFile(file)
+    if (!path) {
+      msg.error(t(locale, 'workshop.previewInvalid'))
+      return
+    }
+    setPreviewPath(path)
+    setPreviewName(file.name)
+  }
+
+  const handleOk = async () => {
+    if (!slug) {
+      msg.error(t(locale, 'workshop.pickItem'))
+      return
+    }
+    setUploading(true)
+    try {
+      const extras = extraTags
+        .split(/[,，]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const res = (await api().workshopUpload({
+        kind: props.kind,
+        slug,
+        title: title.trim() || undefined,
+        description,
+        changeNote: changeNote.trim() || undefined,
+        visibility,
+        previewPath,
+        extraTags: extras.length ? extras : undefined,
+      })) as IpcResult
+      if (res?.ok) {
+        if (res.value.needsToAcceptAgreement) {
+          msg.warning(
+            `${t(locale, 'workshop.legalAgreement')} ${res.value.agreementUrl || ''}`,
+          )
+        } else {
+          msg.success(t(locale, 'workshop.uploadSuccess'))
+        }
+        setOpen(false)
+        return
+      }
+      if (res?.fatiaoCode === 'E_STEAM_UNAVAILABLE') {
+        msg.error(t(locale, 'workshop.uploadOffline'))
+      } else {
+        msg.error(res?.message || t(locale, 'workshop.uploadError'))
+      }
+    } catch {
+      msg.error(t(locale, 'workshop.uploadError'))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  return (
+    <>
+      <Button
+        type="text"
+        size="small"
+        icon={<CloudUploadOutlined />}
+        onClick={openModal}
+        title={t(locale, 'workshop.upload')}
+        aria-label={t(locale, 'workshop.upload')}
+      />
+      <Modal
+        open={open}
+        title={t(locale, 'workshop.uploadTitle')}
+        okText={uploading ? t(locale, 'workshop.uploading') : t(locale, 'common.confirm')}
+        cancelText={t(locale, 'common.cancel')}
+        okButtonProps={{ disabled: uploading || !slug, loading: uploading }}
+        onOk={() => void handleOk()}
+        onCancel={() => setOpen(false)}
+        destroyOnClose
+      >
+        <Form layout="vertical" size="small" style={{ marginTop: 8 }}>
+          <Form.Item label={t(locale, 'workshop.pickItem')} required>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              value={slug}
+              onChange={onPickItem}
+              options={props.items.map((it) => ({
+                value: it.slug,
+                label: it.name || it.slug,
+              }))}
+              placeholder={t(locale, 'workshop.pickItem')}
+              notFoundContent={t(locale, 'workshop.noItems')}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.titleField')}>
+            <Input
+              maxLength={128}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={selected?.name || selected?.slug}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.descField')}>
+            <TextArea
+              maxLength={8000}
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.changeNote')}>
+            <Input
+              maxLength={8000}
+              value={changeNote}
+              onChange={(e) => setChangeNote(e.target.value)}
+              placeholder={t(locale, 'workshop.changeNoteHint')}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.visibility')}>
+            <Select
+              value={visibility}
+              onChange={(v) => setVisibility(v as 0 | 1 | 2)}
+              options={[
+                { value: 0, label: t(locale, 'workshop.visPublic') },
+                { value: 1, label: t(locale, 'workshop.visFriends') },
+                { value: 2, label: t(locale, 'workshop.visPrivate') },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.extraTags')}>
+            <Input
+              value={extraTags}
+              onChange={(e) => setExtraTags(e.target.value)}
+              placeholder={t(locale, 'workshop.extraTagsHint')}
+            />
+          </Form.Item>
+          <Form.Item label={t(locale, 'workshop.preview')}>
+            <input
+              ref={previewInput}
+              type="file"
+              accept=".jpg,.jpeg,.png,.gif,image/jpeg,image/png,image/gif"
+              style={{ display: 'none' }}
+              onChange={onPickPreview}
+            />
+            <Button size="small" onClick={() => previewInput.current?.click()}>
+              {t(locale, 'workshop.previewPick')}
+            </Button>
+            {previewName ? (
+              <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+                {previewName}
+              </Text>
+            ) : null}
+          </Form.Item>
+        </Form>
+      </Modal>
+    </>
+  )
+}

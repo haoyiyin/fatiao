@@ -225,6 +225,23 @@ const api = {
     return () => { ipcRenderer.removeListener('plugins:changed', handler) }
   },
 
+  // ── Workshop (Steam) ──
+  workshopStatus: (): Promise<unknown> => ipcRenderer.invoke('workshop:status'),
+  workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('workshop:list', args),
+  workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('workshop:install', args),
+  workshopUpload: (args: {
+    kind: 'skill' | 'plugin'
+    slug: string
+    title?: string
+    description?: string
+    changeNote?: string
+    visibility?: 0 | 1 | 2
+    previewPath?: string
+    extraTags?: string[]
+  }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
+
   // ── Memory (hermes markdown) ──
   memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),
   memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }): Promise<unknown> =>

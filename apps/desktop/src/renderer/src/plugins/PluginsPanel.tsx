@@ -1,12 +1,16 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Switch, Space, Tag } from 'antd'
+import { Button, List, Empty, Typography, App, Switch, Space, Tag, Segmented } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import PluginConfigPage from './PluginConfigPage'
+import WorkshopList from '../skills/WorkshopList'
+import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 
 const { Text } = Typography
+
+type PluginsTab = 'installed' | 'workshop'
 
 interface PluginRow {
   pluginId: string
@@ -28,6 +32,7 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
   const [plugins, setPlugins] = useState<PluginRow[]>([])
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [activeTab, setActiveTab] = useState<PluginsTab>('installed')
   const [toggling, setToggling] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
 
@@ -131,21 +136,35 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-          {t(locale, 'plugins.title')}
-        </Text>
-        <Button
-          type="text"
+        <Segmented
           size="small"
-          icon={<PlusOutlined />}
-          onClick={onCreate}
-          title={t(locale, 'plugins.create')}
-          aria-label={t(locale, 'plugins.create')}
+          value={activeTab}
+          onChange={(v) => setActiveTab(v as PluginsTab)}
+          options={[
+            { label: t(locale, 'plugins.title'), value: 'installed' },
+            { label: t(locale, 'workshop.tab'), value: 'workshop' },
+          ]}
         />
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {activeTab === 'workshop' ? (
+            <WorkshopUploadButton kind="plugin" items={plugins} />
+          ) : (
+            <Button
+              type="text"
+              size="small"
+              icon={<PlusOutlined />}
+              onClick={onCreate}
+              title={t(locale, 'plugins.create')}
+              aria-label={t(locale, 'plugins.create')}
+            />
+          )}
+        </span>
       </div>
 
       <div className="ft-skills-body">
-        {loadFailed && plugins.length === 0 && !loading ? (
+        {activeTab === 'workshop' ? (
+          <WorkshopList kind="plugin" onInstalled={refresh} />
+        ) : loadFailed && plugins.length === 0 && !loading ? (
           <Empty description={t(locale, 'plugins.loadError')} style={{ marginTop: 40 }} />
         ) : plugins.length === 0 && !loading ? (
           <Empty

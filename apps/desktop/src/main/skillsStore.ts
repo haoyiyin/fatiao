@@ -525,7 +525,12 @@ export function importSkillDir(
     throw new Error('Skill already exists: ' + slug)
   }
 
-  copySkillTree(sourceDir, dest)
+  try {
+    copySkillTree(sourceDir, dest)
+  } catch (error) {
+    rmSync(dest, { recursive: true, force: true })
+    throw error
+  }
 
   return {
     skillId: `skill:${slug}`,

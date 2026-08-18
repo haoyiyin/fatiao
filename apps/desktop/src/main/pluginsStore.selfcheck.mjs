@@ -48,6 +48,7 @@ registerHooks({
 
 const {
   authorPlugin,
+  importPluginDir,
   listPlugins,
   listEnabledPluginMetas,
   listEnabledPluginProviders,
@@ -1068,6 +1069,7 @@ check(listPlugins(dataRoot).length === 0, 'list empty after remove')
 // ── no skillsStore import (SoR split) ──
 const src = fs.readFileSync('./apps/desktop/src/main/pluginsStore.ts', 'utf-8')
 check(!/require\(['"]skillsStore|from ['"]\.\/skillsStore/.test(src), 'does not import skillsStore')
+check(!/from ['"]electron['"]/.test(src), 'pluginsStore has no electron import')
 const ntp = fs.readFileSync('./apps/desktop/src/renderer/src/chat/NewTaskPage.tsx', 'utf-8')
 check(ntp.includes('FILL_COMPOSER_EVENT'), 'NewTaskPage listens FILL')
 const panel = fs.readFileSync('./apps/desktop/src/renderer/src/plugins/PluginsPanel.tsx', 'utf-8')
@@ -1109,6 +1111,114 @@ const composer = fs.readFileSync('./apps/desktop/src/renderer/src/chat/ChatCompo
 check(composer.includes('conversation.input.dock') && composer.includes('HostSlotOutlet'), 'ChatComposer mounts dock')
 const ntp2 = fs.readFileSync('./apps/desktop/src/renderer/src/chat/NewTaskPage.tsx', 'utf-8')
 check(ntp2.includes('conversation.input.dock'), 'NewTaskPage mounts dock')
+
+// ── importPluginDir (SoR folder import, fail-closed) ──
+const importRoot = mkdtempSync(join(tmpdir(), 'pluginsImport-'))
+const IMP_MARKER = 'IMPORT_README_MARKER_9c41'
+const DUP_MARKER = 'IMPORT_DUP_MARKER_51f2'
+
+function writeImportTree(dir, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const p = join(dir, rel)
+    fs.mkdirSync(join(p, '..'), { recursive: true })
+    fs.writeFileSync(p, content, 'utf-8')
+  }
+}
+
+const happySrc = join(importRoot, 'src', 'happy-pkg')
+writeImportTree(happySrc, {
+  'PLUGIN.md': '---\nname: Happy Import\ndescription: imported folder plugin\n---\n# Happy\n',
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+  'README.md': '# imported readme ' + IMP_MARKER + '\n',
+})
+const imported = importPluginDir(importRoot, happySrc)
+check(imported.slug === 'happy-pkg', 'importPluginDir slug from package basename')
+check(imported.name === 'Happy Import', 'importPluginDir reads frontmatter name')
+check(
+  imported.toolsCount === 1 && imported.toolNames.includes('plugin.happy-pkg.ping'),
+  'importPluginDir counts tools',
+)
+check(imported.enabled === true, 'importPluginDir row enabled')
+const importedDest = join(importRoot, 'agent', 'plugins', 'happy-pkg')
+check(fs.existsSync(join(importedDest, 'PLUGIN.md')), 'importPluginDir copies into agent/plugins/<slug>/')
+check(
+  fs.readFileSync(join(importedDest, 'README.md'), 'utf-8').includes(IMP_MARKER),
+  'importPluginDir preserves extra files (no authorPlugin rewrite)',
+)
+
+const noMdSrc = join(importRoot, 'src', 'no-md')
+fs.mkdirSync(noMdSrc, { recursive: true })
+let noMdFailed = false
+try { importPluginDir(importRoot, noMdSrc) } catch { noMdFailed = true }
+check(noMdFailed, 'importPluginDir throws when PLUGIN.md missing')
+check(
+  !fs.existsSync(join(importRoot, 'agent', 'plugins', 'no-md')),
+  'no dest dir when PLUGIN.md missing',
+)
+
+const unsafeSrc = join(importRoot, 'src', 'MySkill')
+writeImportTree(unsafeSrc, { 'PLUGIN.md': '---\nname: MySkill\ndescription: d\n---\n' })
+let unsafeFailed = false
+try { importPluginDir(importRoot, unsafeSrc, { preferredSlug: 'MySkill' }) } catch { unsafeFailed = true }
+check(unsafeFailed, 'importPluginDir throws on unsafe preferredSlug and basename')
+
+const dupSrc = join(importRoot, 'src', 'dup-pkg')
+writeImportTree(dupSrc, {
+  'PLUGIN.md': '---\nname: Dup\ndescription: dup\n---\n',
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+  'README.md': '# first import ' + DUP_MARKER + '\n',
+})
+importPluginDir(importRoot, dupSrc)
+let dupFailed = false
+try { importPluginDir(importRoot, dupSrc) } catch { dupFailed = true }
+check(dupFailed, 'importPluginDir throws when slug already exists')
+check(
+  fs.readFileSync(join(importRoot, 'agent', 'plugins', 'dup-pkg', 'README.md'), 'utf-8').includes(DUP_MARKER),
+  'existing dest untouched on duplicate import',
+)
+
+const emptySrc = join(importRoot, 'src', 'empty-pkg')
+writeImportTree(emptySrc, { 'PLUGIN.md': '---\nname: Empty\ndescription: d\n---\n' })
+let emptyFailed = false
+try { importPluginDir(importRoot, emptySrc) } catch { emptyFailed = true }
+check(emptyFailed, 'importPluginDir throws when no provider/tool/clientJs')
+check(
+  !fs.existsSync(join(importRoot, 'agent', 'plugins', 'empty-pkg')),
+  'no dest dir for empty plugin',
+)
+
+const linkSrc = join(importRoot, 'src', 'link-pkg')
+writeImportTree(linkSrc, {
+  'PLUGIN.md': '---\nname: Link\ndescription: link\n---\n',
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+})
+fs.mkdirSync(join(linkSrc, 'real-dir'), { recursive: true })
+fs.writeFileSync(join(linkSrc, 'real-dir', 'f.txt'), 'x')
+let linkMade = false
+try {
+  fs.symlinkSync(join(linkSrc, 'real-dir'), join(linkSrc, 'link-dir'), 'file')
+  linkMade = true
+} catch {
+  try {
+    fs.symlinkSync(join(linkSrc, 'real-dir'), join(linkSrc, 'link-dir'), 'junction')
+    linkMade = true
+  } catch {
+    linkMade = false
+  }
+}
+if (linkMade) {
+  let linkFailed = false
+  try { importPluginDir(importRoot, linkSrc) } catch { linkFailed = true }
+  check(linkFailed, 'importPluginDir rejects symlink inside package')
+  check(
+    !fs.existsSync(join(importRoot, 'agent', 'plugins', 'link-pkg')),
+    'no dest dir after symlink reject (copy rolled back)',
+  )
+} else {
+  console.log('SKIP: cannot create symlink/junction (no privilege) — importPluginDir symlink case untested')
+}
+
+rmSync(importRoot, { recursive: true, force: true })
 
 rmSync(dataRoot, { recursive: true, force: true })
 

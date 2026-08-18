@@ -1,4 +1,4 @@
-import { join, resolve, relative, isAbsolute } from 'path'
+import { join, resolve, relative, isAbsolute, basename } from 'path'
 import {
   existsSync,
   readdirSync,
@@ -7,6 +7,8 @@ import {
   rmSync,
   mkdirSync,
   lstatSync,
+  statSync,
+  copyFileSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
 
@@ -542,7 +544,7 @@ function parsePluginId(pluginIdOrSlug: string): string | null {
   return null
 }
 
-function resolvePluginDir(dataRoot: string, slug: string): string | null {
+export function resolvePluginDir(dataRoot: string, slug: string): string | null {
   const root = pluginsRoot(dataRoot)
   if (!existsSync(root)) return null
   try {
@@ -586,6 +588,191 @@ function readPluginRow(
     toolsCount: toolNames.length,
     toolNames: toolNames.map((t) => `plugin.${slug}.${t}`),
   }
+}
+
+// ── Import (SoR: folder → plugin brick, fail-closed) ──
+
+const MAX_IMPORT_FILES = 200
+
+function copyPluginTree(sourceDir: string, destDir: string): void {
+  mkdirSync(destDir, { recursive: true })
+  const stack: string[] = ['']
+  let fileCount = 0
+
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const srcDir = rel ? join(sourceDir, rel) : sourceDir
+
+    for (const name of readdirSync(srcDir)) {
+      const childRel = rel ? join(rel, name) : name
+      const childSrc = join(sourceDir, childRel)
+      const st = lstatSync(childSrc)
+
+      if (st.isSymbolicLink()) {
+        throw new Error('Symbolic links are not allowed in plugin packages')
+      }
+
+      const parts = childRel.split(/[/\\]/).filter(Boolean)
+      const childDest = resolveUnder(destDir, ...parts)
+
+      if (st.isDirectory()) {
+        mkdirSync(childDest, { recursive: true })
+        stack.push(childRel)
+      } else if (st.isFile()) {
+        fileCount++
+        if (fileCount > MAX_IMPORT_FILES) {
+          throw new Error(
+            `Source directory has too many files (max ${MAX_IMPORT_FILES})`,
+          )
+        }
+        mkdirSync(join(childDest, '..'), { recursive: true })
+        copyFileSync(childSrc, childDest)
+      }
+    }
+  }
+}
+
+export function importPluginDir(
+  dataRoot: string,
+  sourceDir: string,
+  opts?: { preferredSlug?: string },
+): PluginRow {
+  if (!existsSync(sourceDir)) {
+    throw new Error('Source directory does not exist: ' + sourceDir)
+  }
+  const srcStat = lstatSync(sourceDir)
+  if (srcStat.isSymbolicLink()) {
+    throw new Error('Symbolic links are not allowed in plugin packages')
+  }
+  if (!srcStat.isDirectory()) {
+    throw new Error('Source is not a directory: ' + sourceDir)
+  }
+
+  // package root: PLUGIN.md at sourceDir, or exactly one child dir holding it
+  let packageRoot = sourceDir
+  const directMd = join(sourceDir, 'PLUGIN.md')
+  if (existsSync(directMd)) {
+    if (lstatSync(directMd).isSymbolicLink() || !statSync(directMd).isFile()) {
+      throw new Error('PLUGIN.md must be a regular file')
+    }
+  } else {
+    const matches: string[] = []
+    for (const ent of readdirSync(sourceDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue
+      const childDir = join(sourceDir, ent.name)
+      const childMd = join(childDir, 'PLUGIN.md')
+      if (existsSync(childMd)) {
+        if (lstatSync(childMd).isSymbolicLink() || !statSync(childMd).isFile()) continue
+        matches.push(childDir)
+      }
+    }
+    if (matches.length === 0) {
+      throw new Error('PLUGIN.md not found in: ' + sourceDir)
+    }
+    if (matches.length > 1) {
+      throw new Error('Multiple plugin packages found in: ' + sourceDir)
+    }
+    packageRoot = matches[0]
+  }
+
+  const fm = parsePluginFrontmatter(readFileSync(join(packageRoot, 'PLUGIN.md'), 'utf-8'))
+  if (!fm.name) {
+    throw new Error('PLUGIN.md is missing a name in its frontmatter')
+  }
+
+  let slug: string | undefined
+  if (opts?.preferredSlug && isSafeSlug(opts.preferredSlug)) {
+    slug = opts.preferredSlug
+  } else {
+    const base = basename(packageRoot)
+    if (isSafeSlug(base)) slug = base
+  }
+  if (!slug) {
+    throw new Error(
+      'Cannot determine a valid plugin slug. preferredSlug or the package ' +
+        'directory name must match a-z0-9 + hyphens.',
+    )
+  }
+
+  const root = pluginsRoot(dataRoot)
+  const dest = resolveUnder(root, slug)
+  if (existsSync(dest)) {
+    throw new Error('Plugin already exists: ' + slug)
+  }
+
+  // tools.json
+  let tools: unknown[] = []
+  const toolsPath = join(packageRoot, 'tools.json')
+  if (existsSync(toolsPath)) {
+    const raw = JSON.parse(readFileSync(toolsPath, 'utf-8')) as unknown
+    const arr = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === 'object' && !Array.isArray(raw) && 'tools' in raw
+        ? (raw as { tools?: unknown }).tools
+        : undefined
+    if (arr === undefined) {
+      throw new Error('tools.json must be { tools: [...] } or an array')
+    }
+    const v = validateToolsJson(arr)
+    if (!v.ok) throw new Error(v.message || 'Invalid tools')
+    tools = arr as unknown[]
+  }
+
+  // options.json
+  let optionList: PluginOption[] = []
+  let optionsOk = false
+  const optionsPath = join(packageRoot, 'options.json')
+  if (existsSync(optionsPath)) {
+    const raw = JSON.parse(readFileSync(optionsPath, 'utf-8')) as unknown
+    const arr = Array.isArray(raw)
+      ? raw
+      : raw && typeof raw === 'object' && !Array.isArray(raw) && 'options' in raw
+        ? (raw as { options?: unknown }).options
+        : undefined
+    if (arr === undefined) {
+      throw new Error('options.json must be { options: [...] } or an array')
+    }
+    const v = validateOptionsJson(arr)
+    if (!v.ok) throw new Error(v.message || 'Invalid options')
+    optionList = v.options ?? []
+    optionsOk = true
+  }
+
+  // provider.json
+  let provider: PluginProvider | null = null
+  const providerPath = join(packageRoot, 'provider.json')
+  if (existsSync(providerPath)) {
+    const raw = JSON.parse(readFileSync(providerPath, 'utf-8')) as unknown
+    const v = validateProviderJson(
+      raw,
+      optionsOk ? new Set(optionList.map((o) => o.key)) : undefined,
+      optionsOk ? optionList : undefined,
+    )
+    if (!v.ok) throw new Error(v.message || 'Invalid provider')
+    provider = v.provider ?? null
+  }
+
+  // ui/client.js
+  let clientJs = ''
+  const clientPath = join(packageRoot, 'ui', 'client.js')
+  if (existsSync(clientPath)) {
+    clientJs = readFileSync(clientPath, 'utf-8')
+    validateClientJs(clientJs)
+  }
+
+  if (!provider && tools.length === 0 && clientJs.trim().length === 0) {
+    throw new Error('plugin must declare a provider, a tool, or clientJs')
+  }
+
+  mkdirSync(root, { recursive: true })
+  try {
+    copyPluginTree(packageRoot, dest)
+  } catch (error) {
+    rmSync(dest, { recursive: true, force: true })
+    throw error
+  }
+
+  return readPluginRow(dest, slug, readDisabled(dataRoot))!
 }
 
 // ── API ──

@@ -14,6 +14,10 @@ const piPackages = [
 ]
 
 // better-sqlite3 stays external (native .node + asarUnpack).
+// steamworks.js MUST stay external too (native .node): it loads steam_api64.dll from
+// the app/electron binary dir, which breaks inside a bundle. Do NOT add it to
+// bundleIntoMain — externalizeDepsPlugin already externalizes deps not in `exclude`,
+// and asarUnpack already covers **/*.node.
 // @ff-labs/fff-node stays EXTERNAL (not bundled): its loader locates the native DLL
 // relative to its own node_modules path (pkg.name probe + platform bin package), which
 // breaks inside a bundle. It is ESM-only, so fileSearch.ts loads it via await import()
