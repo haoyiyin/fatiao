@@ -106,6 +106,24 @@ export function writePublishedId(
   renameSync(tmp, target)
 }
 
+export function removePublishedEntryByItemId(dataRoot: string, itemIdStr: string): boolean {
+  const map = readPublishedMap(dataRoot)
+  let pruned = false
+  for (const [k, v] of Object.entries(map)) {
+    if (v === itemIdStr) {
+      delete map[k]
+      pruned = true
+    }
+  }
+  if (!pruned) return false
+  const target = publishedMapPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf-8')
+  renameSync(tmp, target)
+  return true
+}
+
 // ── Publish ──
 
 /**
@@ -250,18 +268,35 @@ export async function publishWorkshopItem(
   // Ownership gate — runs before create/update, after map lookup.
   const me = steam.localplayer.getSteamId().accountId
   if (itemId !== null) {
-    // Only the original publisher may update a mapped item. Fail-closed:
-    // getItem null/error → not ours, never silently create a new item.
-    let owner: number | null = null
+    // Only the original publisher may update a mapped item.
+    // getItem null → deleted on the web (Steam returns null for missing items);
+    // prune stale map entry and fall through to create/self-heal instead of
+    // blocking republish. Error/undefined → fail-closed (treat as not-ours).
+    let rawOwner: { owner?: { accountId: number } } | null | undefined
+    let gotError = false
     try {
-      owner = (await steam.workshop.getItem(itemId))?.owner?.accountId ?? null
+      rawOwner = (await steam.workshop.getItem(itemId)) as unknown as { owner?: { accountId: number } } | null
     } catch {
-      owner = null
+      gotError = true
+      rawOwner = null
     }
-    if (owner !== me) {
-      throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的创意工坊内容')
+    if (rawOwner === null && !gotError) {
+      // Deleted on the web — drop stale mapping; this publish becomes a create
+      try {
+        const stale = publishedFileIdToString(itemId)
+        removePublishedEntryByItemId(dataRoot, stale)
+      } catch {
+        // best-effort prune
+      }
+      itemId = null
+    } else {
+      const owner = rawOwner?.owner?.accountId ?? null
+      if (owner !== me) {
+        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的创意工坊内容')
+      }
     }
-  } else {
+  }
+  if (itemId === null) {
     // Self-heal: map lost (machine switch) — match our own published item by
     // title/slug and resume update. Best-effort: failure → plain create.
     try {

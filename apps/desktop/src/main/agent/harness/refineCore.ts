@@ -79,7 +79,6 @@ const FACTORY_SLUGS = new Set<string>([
   'architecture-diagram',
   'ascii-art',
   'ascii-video',
-  'baoyu-infographic',
   'claude-design',
   'comfyui',
   'design-md',

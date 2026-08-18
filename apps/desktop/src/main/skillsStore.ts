@@ -62,7 +62,6 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'architecture-diagram',
   'ascii-art',
   'ascii-video',
-  'baoyu-infographic',
   'claude-design',
   'comfyui',
   'design-md',

@@ -89,7 +89,6 @@ const SOURCES = [
     'architecture-diagram',
     'ascii-art',
     'ascii-video',
-    'baoyu-infographic',
     'claude-design',
     'comfyui',
     'design-md',
