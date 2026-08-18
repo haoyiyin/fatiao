@@ -231,6 +231,38 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     }
   }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions])
 
+  const handleChipSend = useCallback(async (chipText: string) => {
+    if (submittingRef.current) return
+    const trimmed = chipText.trim()
+    if (!trimmed && pendingAttachments.length === 0) return
+    submittingRef.current = true
+    setSubmitting(true)
+    try {
+      const resolved =
+        modelVal && options.some((o) => o.value === modelVal)
+          ? modelVal
+          : options.length >= 1
+            ? options[0].value
+            : undefined
+      const mo = resolved ? parseModelValue(resolved) : null
+      const ok = await onSubmit(trimmed, {
+        modelOverride: mo,
+        permissionMode,
+        attachments: pendingAttachments,
+        knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested),
+        kbSegments: chipInputRef.current?.getSegments(),
+      })
+      chipInputRef.current?.clear()
+      if (ok) setKbIds([])
+    } finally {
+      queueMicrotask(() => {
+        submittingRef.current = false
+        setSubmitting(false)
+      })
+    }
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions])
+
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
 
@@ -356,7 +388,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
                 key={key}
                 type="button"
                 className="ft-chip"
-                onClick={() => chipInputRef.current?.setText(label)}
+                onClick={() => void handleChipSend(label)}
               >
                 {label}
               </button>

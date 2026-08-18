@@ -52,7 +52,6 @@ interface FormData {
   timeZone: string
   maxRuns: string
   notes: string
-  permission: 'wsw-never' | 'wsw-ask'
 }
 
 const emptyForm: FormData = {
@@ -66,7 +65,6 @@ const emptyForm: FormData = {
   timeZone: '',
   maxRuns: '',
   notes: '',
-  permission: 'wsw-never',
 }
 
 const MIN_INTERVAL_MINUTES = 0.5
@@ -168,13 +166,6 @@ export default function AutomationPanel(props: {
       timeZone: (s.kind === 'daily' || s.kind === 'once' || s.kind === 'weekly') ? (s.timeZone ?? '') : '',
       maxRuns: item.maxRuns != null ? String(item.maxRuns) : '',
       notes: item.notes ?? '',
-      permission:
-        (item as Automation & { permissionConfig?: { sandbox?: string; approval?: string } }).permissionConfig
-          ?.sandbox === 'workspace-write' &&
-        (item as Automation & { permissionConfig?: { sandbox?: string; approval?: string } }).permissionConfig
-          ?.approval === 'ask'
-          ? 'wsw-ask'
-          : 'wsw-never',
     })
     setModalOpen(true)
   }, [])
@@ -209,20 +200,6 @@ export default function AutomationPanel(props: {
 
     const maxRuns = form.maxRuns.trim() ? Number(form.maxRuns.trim()) : null
 
-    type PermissionConfigLike = { sandbox: 'workspace-write'; approval: 'never' | 'ask' }
-    const permissionConfig: PermissionConfigLike =
-      form.permission === 'wsw-ask'
-        ? { sandbox: 'workspace-write', approval: 'ask' }
-        : { sandbox: 'workspace-write', approval: 'never' }
-    const editingItem = editingId ? items.find((it) => it.id === editingId) : undefined
-    const curPc = editingItem
-      ? (editingItem as Automation & { permissionConfig?: PermissionConfigLike }).permissionConfig
-      : undefined
-    const permissionUnchanged =
-      editingId != null &&
-      curPc?.sandbox === permissionConfig.sandbox &&
-      curPc.approval === permissionConfig.approval
-
     const result = await saveAutomation({
       id: editingId ?? undefined,
       name,
@@ -232,8 +209,7 @@ export default function AutomationPanel(props: {
       schedule,
       maxRuns,
       notes: form.notes.trim() || undefined,
-      ...(permissionUnchanged ? {} : { permissionConfig }),
-    } as Parameters<typeof saveAutomation>[0] & { permissionConfig?: PermissionConfigLike })
+    } as Parameters<typeof saveAutomation>[0])
 
     if (result) {
       setItems((prev) => {
@@ -962,27 +938,6 @@ export default function AutomationPanel(props: {
               onChange={(v) => setForm((f) => ({ ...f, maxRuns: v != null ? String(v) : '' }))}
               placeholder={t(locale, 'automation.unlimited')}
               style={{ width: 120 }}
-            />
-          </div>
-
-          <div>
-            <Text strong style={{ display: 'block', marginBottom: 4 }}>
-              {t(locale, 'approval.policyMode')}
-            </Text>
-            <Select
-              value={form.permission}
-              onChange={(v) => setForm((f) => ({ ...f, permission: v as FormData['permission'] }))}
-              style={{ width: 240 }}
-              options={[
-                {
-                  value: 'wsw-never',
-                  label: `${t(locale, 'approval.modeWorkspaceWrite')} + ${t(locale, 'approval.policyNever')}`,
-                },
-                {
-                  value: 'wsw-ask',
-                  label: `${t(locale, 'approval.modeWorkspaceWrite')} + ${t(locale, 'approval.policyAsk')}`,
-                },
-              ]}
             />
           </div>
 

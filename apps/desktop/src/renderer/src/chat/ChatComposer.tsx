@@ -18,7 +18,6 @@ import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, K
 import type { PermissionConfig } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
-  FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
 import { useConfirmFullPermission } from './permissionConfirm'
@@ -255,18 +254,7 @@ export default function ChatComposer({
     if (!running) scheduleComposerFocus(focusChipInput, { attempts: 4, gapMs: 30 })
   }, [running, focusChipInput])
 
-  // Static suggestion chip → fill input only (no auto-send).
-  useEffect(() => {
-    const onFill = (e: Event) => {
-      const detail = (e as CustomEvent<{ text: string }>).detail
-      if (detail?.text) {
-        chipInputRef.current?.setText(detail.text)
-        scheduleComposerFocus(focusChipInput)
-      }
-    }
-    window.addEventListener(FILL_COMPOSER_EVENT, onFill)
-    return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
-  }, [focusChipInput])
+  // Legacy suggestion chip fill (kept for other fillers). New hero chips auto-send via onSend.
 
   // Consume session-scoped draft attachments handed off from NewTaskPage.
   useEffect(() => {

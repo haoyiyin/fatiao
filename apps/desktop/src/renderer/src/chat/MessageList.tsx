@@ -3,7 +3,6 @@ import React from 'react'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
-import { requestComposerFill } from './composerFocus'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import MessageBubble from './MessageBubble'
 import ArtifactChatCard from './ArtifactChatCard'
@@ -122,7 +121,7 @@ export default function MessageList({
             {chipKeys.map((key) => {
               const label = t(locale, key as MessageKey)
               return (
-                <button key={key} type="button" className="ft-chip" onClick={() => requestComposerFill(label)}>
+                <button key={key} type="button" className="ft-chip" onClick={() => onSend?.(label)}>
                   {label}
                 </button>
               )
