@@ -153,6 +153,8 @@ automationPing: () => Promise<unknown>
     workshopStatus: () => Promise<unknown>
     workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }) => Promise<unknown>
     workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }) => Promise<unknown>
+    workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' }) => Promise<unknown>
+    workshopSync: () => Promise<unknown>
     workshopUpload: (args: {
       kind: 'skill' | 'plugin'
       slug: string

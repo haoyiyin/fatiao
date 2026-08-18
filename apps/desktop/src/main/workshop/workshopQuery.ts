@@ -9,18 +9,20 @@ import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   getSteamClient,
+  ITEM_STATE_SUBSCRIBED,
   publishedFileIdToString,
   STEAM_APP_ID,
 } from './steamClient'
 import { findSkillDirBySlug } from '../skillsStore'
 import { getPlugin } from '../pluginsStore'
-import { derivePackageSlug } from './workshopInstall'
+import { derivePackageSlug, hashPackageDir } from './workshopInstall'
 
 export type WorkshopItem = {
   itemId: string // String(publishedFileId)
   title: string
   description?: string
-  installed: boolean // Steam state bit 4 AND SoR slug exists
+  installed: boolean // true = Steam subscribed AND SoR copy matches content
+  subscribed: boolean // true = Steam state bit 1 (subscribed) — bit 4 (installed) clears async
   slug?: string // only when folder readable + safe slug
 }
 
@@ -30,8 +32,7 @@ export type WorkshopItem = {
 const UGC_QUERY_RANKED_BY_TOTAL_UNIQUE_SUBSCRIPTIONS = 12
 const UGC_TYPE_ITEMS = 0
 
-// EItemState.k_EItemStateInstalled = 4
-const ITEM_STATE_INSTALLED = 4
+const SUBSCRIBED_BIT = ITEM_STATE_SUBSCRIBED
 
 type WorkshopEntry = {
   publishedFileId: bigint | number | string
@@ -106,28 +107,41 @@ export async function listWorkshopItems(
     for (const raw of res.items) {
       if (!raw || raw.publishedFileId == null) continue
       const id = BigInt(raw.publishedFileId)
+      const subscribed = (steam.workshop.state(id) & SUBSCRIBED_BIT) !== 0
       const item: WorkshopItem = {
         itemId: publishedFileIdToString(id),
         title: raw.title,
         installed: false,
+        subscribed,
       }
       if (raw.description) item.description = raw.description
 
-      const state = steam.workshop.state(id)
-      if ((state & ITEM_STATE_INSTALLED) !== 0) {
+      if (subscribed) {
         const info = steam.workshop.installInfo(id)
         if (info?.folder) {
           const root = resolvePackageRoot(info.folder, marker)
           if (root) {
             const slug = derivePackageSlug(root, info.folder, marker, tag === 'skill') ?? undefined
             if (slug) {
+              item.slug = slug
               const inSor =
                 tag === 'skill'
                   ? findSkillDirBySlug(dataRoot, slug)
                   : getPlugin(dataRoot, slug)
               if (inSor) {
-                item.slug = slug
-                item.installed = true
+                // Subscribed alone is not "installed" for the button label —
+                // only mark installed when the SoR copy matches the subscribed content.
+                try {
+                  const existingRoot =
+                    tag === 'skill'
+                      ? (inSor as { path: string }).path
+                      : join(dataRoot, 'agent', 'plugins', slug)
+                  const a = hashPackageDir(root, marker)
+                  const b = hashPackageDir(existingRoot, marker)
+                  item.installed = a === b
+                } catch {
+                  item.installed = true
+                }
               }
             }
           }

@@ -9,11 +9,12 @@ import {
   copyFileSync,
   statSync,
   lstatSync,
+  renameSync,
 } from 'fs'
 
 // ── Types ──
 
-export type SkillSource = 'factory' | 'custom'
+export type SkillSource = 'custom'
 
 export type SkillRow = {
   skillId: string // skill:<slug>
@@ -21,11 +22,11 @@ export type SkillRow = {
   name: string
   description?: string
   source: SkillSource
-  /** false when user disabled (factory or custom). */
+  /** false when user disabled. */
   enabled: boolean
 }
 
-/** Single factory catalog — seed + source detection. Keep in sync with install-factory-skills.mjs. */
+/** Factory catalog kept only for seed + compatibility; no skill is privileged. */
 export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'write-a-skill',
   // work
@@ -78,7 +79,7 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
 const FACTORY_SET = new Set<string>(FACTORY_SKILLS)
 
 /** Keep export name for compatibility */
-/** @deprecated alias for FACTORY_SET — use isFactorySlug */
+/** @deprecated no skill is privileged; kept only for compat */
 export const FACTORY_BY_SLUG = FACTORY_SET
 
 // Legacy category names — kept only for one-time migration of old installs
@@ -115,8 +116,8 @@ export function isSafeSlug(s: string): boolean {
   return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)
 }
 
-export function isFactorySlug(slug: string): boolean {
-  return FACTORY_SET.has(slug)
+export function isFactorySlug(_slug: string): boolean {
+  return false
 }
 
 // ── Disabled skills (SoR: agent/skills/disabled.json) ──
@@ -248,13 +249,12 @@ function readSkillRow(
   if (!existsSync(skillMd)) return null
   const raw = readFileSync(skillMd, 'utf-8')
   const fm = parseFrontmatter(raw)
-  const factory = FACTORY_SET.has(slug)
   return {
     skillId: `skill:${slug}`,
     slug,
     name: fm.name || slug,
     description: fm.description,
-    source: factory ? 'factory' : 'custom',
+    source: 'custom',
     enabled: !disabled.has(slug),
   }
 }
@@ -536,19 +536,19 @@ export function importSkillDir(
     )
   }
 
-  if (FACTORY_SET.has(slug)) {
-    throw new Error('Cannot overwrite factory skill: ' + slug)
-  }
-
-  if (findSkillDirBySlug(dataRoot, slug)) {
-    throw new Error('Skill already exists: ' + slug)
-  }
-
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
   migrateLegacyCategoriesToFlat(dataRoot)
   const dest = resolveUnder(root, slug)
-  if (existsSync(dest)) {
+  const existing = findSkillDirBySlug(dataRoot, slug)
+  const parkedForOverwrite = existing ? existing.path + '.bak-overwrite-' + Date.now() : null
+  if (existing) {
+    try {
+      renameSync(existing.path, parkedForOverwrite!)
+    } catch {
+      throw new Error('Skill already exists: ' + slug)
+    }
+  } else if (existsSync(dest)) {
     throw new Error('Skill already exists: ' + slug)
   }
 
@@ -556,7 +556,17 @@ export function importSkillDir(
     copySkillTree(sourceDir, dest)
   } catch (error) {
     rmSync(dest, { recursive: true, force: true })
+    if (parkedForOverwrite && existsSync(parkedForOverwrite)) {
+      try {
+        renameSync(parkedForOverwrite, existing!.path)
+      } catch {
+        // best-effort restore
+      }
+    }
     throw error
+  }
+  if (parkedForOverwrite) {
+    rmSync(parkedForOverwrite, { recursive: true, force: true })
   }
 
   return {

@@ -18,6 +18,7 @@ export const WORKSHOP_TAG_SKILL = 'skill'
 export const WORKSHOP_TAG_PLUGIN = 'plugin'
 
 // EItemState bits (Valve / steamworks.js client.d.ts)
+export const ITEM_STATE_SUBSCRIBED = 1
 export const ITEM_STATE_INSTALLED = 4
 export const ITEM_STATE_NEEDS_UPDATE = 8
 export const ITEM_STATE_DOWNLOADING = 16

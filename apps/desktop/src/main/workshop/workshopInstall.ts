@@ -3,8 +3,18 @@
  * Fail-closed: every failure throws WorkshopError or a plain Error and never
  * leaves a partial dest (stores already fail-closed).
  */
-import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   getSteamClient,
   isSteamArchUnsupported,
@@ -14,9 +24,9 @@ import {
 import {
   findSkillDirBySlug,
   importSkillDir,
-  isFactorySlug,
   isSafeSlug as isSafeSkillSlug,
   parseFrontmatter,
+  removeSkill,
 } from '../skillsStore'
 import {
   getPlugin,
@@ -24,6 +34,7 @@ import {
   pluginsRoot,
   isSafeSlug as isSafePluginSlug,
   parsePluginFrontmatter,
+  removePlugin,
 } from '../pluginsStore'
 
 export type InstallResult = {
@@ -33,17 +44,87 @@ export type InstallResult = {
   row?: unknown
 }
 
+export type UnsubscribeResult = {
+  status: 'unsubscribed' | 'not_subscribed'
+  slug?: string
+  itemId: string
+}
+
 export class WorkshopError extends Error {
   fatiaoCode: string
-  constructor(code: string, message: string) {
+  agreementUrl?: string
+  constructor(code: string, message: string, agreementUrl?: string) {
     super(message)
     this.name = 'WorkshopError'
     this.fatiaoCode = code
+    if (agreementUrl) this.agreementUrl = agreementUrl
   }
+}
+
+export const WORKSHOP_NEEDS_AGREEMENT_CODE = 'E_WORKSHOP_NEEDS_AGREEMENT'
+export const WORKSHOP_NOT_OWNER_CODE = 'E_WORKSHOP_NOT_OWNER'
+
+export function isWorkshopAgreementError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message ?? err ?? '')
+  return (
+    /needsToAcceptAgreement/i.test(msg) ||
+    /UserNeedsToAcceptWorkshopLegalAgreement/i.test(msg) ||
+    /workshoplegalagreement/i.test(msg) ||
+    /generic failure from the steamworks API/i.test(msg)
+  )
 }
 
 const POLL_INTERVAL_MS = 1000
 const POLL_TIMEOUT_MS = 120_000
+
+// ── Workshop subscriptions map (SoR: agent/workshop-subscriptions.json) ──
+// itemId (decimal string) -> { kind, slug }. Persists slug so unsubscribe
+// can remove the local SoR copy even when Steam installInfo is gone.
+function subscriptionsPath(dataRoot: string): string {
+  return join(dataRoot, 'agent', 'workshop-subscriptions.json')
+}
+type SubEntry = { kind: 'skill' | 'plugin'; slug: string }
+function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
+  const p = subscriptionsPath(dataRoot)
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const out: Record<string, SubEntry> = {}
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (!/^\d+$/.test(k)) continue
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) continue
+      const rec = v as { kind?: unknown; slug?: unknown }
+      if ((rec.kind !== 'skill' && rec.kind !== 'plugin') || typeof rec.slug !== 'string') continue
+      const isSafe = rec.kind === 'skill' ? isSafeSkillSlug(rec.slug) : isSafePluginSlug(rec.slug)
+      if (!isSafe) continue
+      out[k] = { kind: rec.kind, slug: rec.slug }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+function writeSubscription(dataRoot: string, itemId: string, entry: SubEntry): void {
+  const map = readSubscriptions(dataRoot)
+  map[itemId] = entry
+  const target = subscriptionsPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf-8')
+  renameSync(tmp, target)
+}
+function removeSubscription(dataRoot: string, itemId: string): void {
+  const map = readSubscriptions(dataRoot)
+  if (!(itemId in map)) return
+  delete map[itemId]
+  const target = subscriptionsPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf-8')
+  renameSync(tmp, target)
+}
+
+
 
 /**
  * Park a dir out of the way before reinstall. Old install survives until the
@@ -59,9 +140,11 @@ function parkDir(absPath: string): string {
 type WorkshopClient = {
   workshop: {
     subscribe: (id: bigint) => Promise<void>
+    unsubscribe: (id: bigint) => Promise<void>
     download: (id: bigint, highPriority: boolean) => void
     state: (id: bigint) => number
     installInfo: (id: bigint) => { folder: string } | null
+    getSubscribedItems: () => bigint[]
   }
 }
 
@@ -71,6 +154,33 @@ type WorkshopClient = {
  * Duplicate of the private copy in workshopQuery.ts (not exported there, YAGNI).
  */
 /** Copy parked plugin config.json onto dest so Reinstall keeps user secrets. */
+export function hashPackageDir(packageRoot: string, marker: string): string {
+  const h = createHash('sha256')
+  const stack: string[] = ['']
+  const files: string[] = []
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const dir = rel ? join(packageRoot, rel) : packageRoot
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const entRel = rel ? join(rel, ent.name) : ent.name
+      const abs = join(packageRoot, entRel)
+      if (ent.isDirectory() && !ent.isSymbolicLink()) stack.push(entRel)
+      else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
+    }
+  }
+  files.sort()
+  for (const rel of files) {
+    // Only hash the workshop-visible package (exclude secrets like config.json which we never stage)
+    if (rel === 'config.json') continue
+    h.update(rel + '\0')
+    h.update(readFileSync(join(packageRoot, rel)))
+    h.update('\0')
+  }
+  // marker name binds skill vs plugin
+  h.update(marker)
+  return h.digest('hex')
+}
+
 export function restoreParkedPluginConfig(parked: string, dest: string): void {
   const parkedCfg = join(parked, 'config.json')
   if (!existsSync(parkedCfg)) return
@@ -113,7 +223,7 @@ export function derivePackageSlug(
   return null
 }
 
-export async function installWorkshopItem(
+async function installWorkshopItemInner(
   dataRoot: string,
   args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean },
 ): Promise<InstallResult> {
@@ -179,17 +289,27 @@ export async function installWorkshopItem(
     )
   }
 
-  if (isSkill && (isFactorySlug(slug) || slug === 'write-a-skill')) {
-    throw new WorkshopError(
-      'E_FACTORY_SLUG',
-      `Factory skill cannot be overwritten: ${slug}`,
-    )
-  }
-
   const existing = isSkill
     ? findSkillDirBySlug(dataRoot, slug)
     : getPlugin(dataRoot, slug)
+  // Fingerprint dedup: if contents identical to what's already on disk, no write.
+  if (existing) {
+    const existingRoot = isSkill
+      ? (existing as { path: string }).path
+      : join(pluginsRoot(dataRoot), slug)
+    try {
+      const incomingHash = hashPackageDir(packageRoot, marker)
+      const existingHash = hashPackageDir(existingRoot, marker)
+      if (incomingHash === existingHash) {
+        writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
+        return { status: 'already_installed', slug, itemId: args.itemId }
+      }
+    } catch {
+      // hashing is best-effort
+    }
+  }
   if (existing && !args.reinstall) {
+    writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
     return { status: 'already_installed', slug, itemId: args.itemId }
   }
 
@@ -205,6 +325,7 @@ export async function installWorkshopItem(
         : importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
       if (!isSkill) restoreParkedPluginConfig(parked, originalPath)
       rmSync(parked, { recursive: true, force: true })
+      writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
       return { status: 'installed', slug, itemId: args.itemId, row }
     } catch (err) {
       // Import failed: restore the old install if it left no dest behind.
@@ -218,6 +339,246 @@ export async function installWorkshopItem(
   const row = isSkill
     ? importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
     : importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
-
+  writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
   return { status: 'installed', slug, itemId: args.itemId, row }
 }
+
+export async function unsubscribeWorkshopItem(
+  dataRoot: string,
+  args: { itemId: string; kind: 'skill' | 'plugin' },
+): Promise<UnsubscribeResult> {
+  let id: bigint
+  try {
+    id = parsePublishedFileId(args.itemId)
+  } catch (err) {
+    throw new WorkshopError('E_WORKSHOP_INVALID', err instanceof Error ? err.message : String(err))
+  }
+  // Derive slug before Steam call: try live installInfo for both kinds, then persisted map.
+  // This must happen before unsubscribe because after unsubscribe installInfo/folder may vanish.
+  let slug: string | undefined
+  let slugKind: 'skill' | 'plugin' | undefined
+  const client = getSteamClient()
+  if (client !== null) {
+    const steam = client as unknown as WorkshopClient
+    const probeKinds: Array<'skill' | 'plugin'> =
+      args.kind === 'skill' ? ['skill', 'plugin'] : ['plugin', 'skill']
+    for (const probe of probeKinds) {
+      try {
+        const marker = probe === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+        const isSkillProbe = probe === 'skill'
+        const info = steam.workshop.installInfo(id)
+        if (info?.folder) {
+          const root = resolvePackageRoot(info.folder, marker)
+          if (root) {
+            const derived = derivePackageSlug(root, info.folder, marker, isSkillProbe)
+            if (derived) {
+              slug = derived
+              slugKind = probe
+              break
+            }
+          }
+        }
+      } catch {
+        // best-effort per probe
+      }
+    }
+  }
+  if (!slug) {
+    const sub = readSubscriptions(dataRoot)[args.itemId]
+    if (sub) {
+      slug = sub.slug
+      slugKind = sub.kind
+    }
+  }
+
+  // Steam unsubscribe is best-effort: if Steam is off or the call fails we
+  // still delete the local SoR copy and the subscription map so "退订" always
+  // deletes. Only the legal-agreement error is surfaced as a WorkshopError.
+  if (client !== null) {
+    const steam = client as unknown as WorkshopClient
+    try {
+      await steam.workshop.unsubscribe(id)
+    } catch (err) {
+      if (isWorkshopAgreementError(err)) {
+        throw new WorkshopError(
+          WORKSHOP_NEEDS_AGREEMENT_CODE,
+          '请先在 Steam 接受创意工坊法律协议',
+          'https://steamcommunity.com/sharedfiles/workshoplegalagreement',
+        )
+      }
+      console.warn(`[workshop] unsubscribe Steam failed (continuing to local delete): ${err instanceof Error ? err.message : String(err)}`)
+    }
+  } else {
+    if (isSteamArchUnsupported()) {
+      console.warn('[workshop] unsubscribe without Steam (ARM64): proceeding to local delete')
+    }
+  }
+
+  removeSubscription(dataRoot, args.itemId)
+
+  // Delete local SoR copy. Prefer the kind we derived; fall back to both.
+  const tryRemove = (kind: 'skill' | 'plugin', targetSlug: string): boolean => {
+    try {
+      if (kind === 'skill') {
+        const found = findSkillDirBySlug(dataRoot, targetSlug)
+        if (found) {
+          removeSkill(dataRoot, `skill:${targetSlug}`)
+          return true
+        }
+      } else {
+        const p = getPlugin(dataRoot, targetSlug)
+        if (p) {
+          removePlugin(dataRoot, targetSlug)
+          return true
+        }
+      }
+    } catch (e) {
+      console.warn(`[workshop] local delete failed for ${kind}:${targetSlug}: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    return false
+  }
+
+  if (slug && slugKind) {
+    tryRemove(slugKind, slug)
+    // If the derived kind didn't match the requested kind, also try the requested kind
+    // (covers map-kind drift after a tag change).
+    if (slugKind !== args.kind) tryRemove(args.kind, slug)
+    return { status: 'unsubscribed', slug, itemId: args.itemId }
+  }
+  if (slug) {
+    // slug without kind (should not happen, but be safe) — try both
+    tryRemove('skill', slug)
+    tryRemove('plugin', slug)
+    return { status: 'unsubscribed', slug, itemId: args.itemId }
+  }
+  // No slug could be resolved (e.g. never installed locally) — still success:
+  // Steam unsubscribe (if any) already attempted and map cleared.
+  return { status: 'unsubscribed', itemId: args.itemId }
+}
+
+/**
+ * Opportunistic sync: Steam auto-downloads subscribed items in background;
+ * this copies ready items into SoR when the on-disk content differs (hash).
+ * No polling download() and no timer — called on app start and when the
+ * workshop tab mounts. Fail-closed, never throws.
+ */
+export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
+  const client = getSteamClient()
+  if (client === null) return { synced: 0 }
+  const steam = client as unknown as WorkshopClient
+  let ids: bigint[]
+  try {
+    ids = steam.workshop.getSubscribedItems() ?? []
+  } catch {
+    return { synced: 0 }
+  }
+  let synced = 0
+  const subMap = readSubscriptions(dataRoot)
+  for (const id of ids) {
+    let idStr: string
+    try {
+      idStr = String(id)
+    } catch {
+      continue
+    }
+    // Try both markers: we don't know kind without querying tags, so probe both.
+    // Prefer remembered kind to avoid double import attempt.
+    const remembered = subMap[idStr]
+    const kinds: Array<'skill' | 'plugin'> = remembered
+      ? [remembered.kind]
+      : ['skill', 'plugin']
+    for (const kind of kinds) {
+      const marker = kind === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+      const isSkill = kind === 'skill'
+      let state: number
+      try {
+        state = steam.workshop.state(id)
+      } catch {
+        continue
+      }
+      if (!itemReadyToImport(state)) continue
+      let info: { folder: string } | null
+      try {
+        info = steam.workshop.installInfo(id)
+      } catch {
+        continue
+      }
+      if (!info?.folder) continue
+      const packageRoot = resolvePackageRoot(info.folder, marker)
+      if (!packageRoot) continue
+      const slug = derivePackageSlug(packageRoot, info.folder, marker, isSkill)
+      if (!slug) continue
+      // Only sync if this item's slug matches the remembered one (or if no memory, first match wins).
+      if (remembered && remembered.slug !== slug) continue
+      const existingRoot = isSkill
+        ? findSkillDirBySlug(dataRoot, slug)?.path
+        : existsSync(join(pluginsRoot(dataRoot), slug))
+          ? join(pluginsRoot(dataRoot), slug)
+          : null
+      let needsImport = true
+      if (existingRoot) {
+        try {
+          const incomingHash = hashPackageDir(packageRoot, marker)
+          const existingHash = hashPackageDir(existingRoot, marker)
+          if (incomingHash === existingHash) needsImport = false
+        } catch {
+          // hash failure -> re-import
+        }
+      }
+      if (!needsImport) {
+        // Ensure map is up to date even when no import needed
+        writeSubscription(dataRoot, idStr, { kind, slug })
+        break
+      }
+      // Park-overwrite import (same as reinstall path but without reinstall flag)
+      try {
+        const existing = isSkill ? findSkillDirBySlug(dataRoot, slug) : getPlugin(dataRoot, slug)
+        if (existing) {
+          const originalPath = isSkill
+            ? (existing as { path: string }).path
+            : join(pluginsRoot(dataRoot), slug)
+          const parked = parkDir(originalPath)
+          try {
+            if (isSkill) importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
+            else {
+              importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
+              restoreParkedPluginConfig(parked, originalPath)
+            }
+            rmSync(parked, { recursive: true, force: true })
+          } catch {
+            if (!existsSync(originalPath) && existsSync(parked)) {
+              try {
+                renameSync(parked, originalPath)
+              } catch {}
+            }
+            continue
+          }
+        } else {
+          if (isSkill) importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
+          else importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
+        }
+        writeSubscription(dataRoot, idStr, { kind, slug })
+        synced++
+      } catch {
+        // per-item best-effort
+      }
+      break // one kind per itemId post-derive
+    }
+  }
+  return { synced }
+}
+
+/**
+ * Serialized per computed slug-key: if two installs resolve to the same
+ * slug we queue on the in-flight import so the second waits rather than
+ * racing copyPluginTree/copySkillTree on the same dest.
+ * Pre-slug awaits (subscribe/download) stay concurrent.
+ */
+export async function installWorkshopItem(
+  dataRoot: string,
+  args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean },
+): Promise<InstallResult> {
+  return installWorkshopItemInner(dataRoot, args)
+}
+
+

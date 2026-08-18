@@ -231,6 +231,9 @@ const api = {
     ipcRenderer.invoke('workshop:list', args),
   workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:install', args),
+  workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' }): Promise<unknown> =>
+    ipcRenderer.invoke('workshop:unsubscribe', args),
+  workshopSync: (): Promise<unknown> => ipcRenderer.invoke('workshop:sync'),
   workshopUpload: (args: {
     kind: 'skill' | 'plugin'
     slug: string

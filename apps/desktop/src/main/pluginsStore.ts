@@ -9,6 +9,7 @@ import {
   lstatSync,
   statSync,
   copyFileSync,
+  renameSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
 
@@ -695,9 +696,16 @@ export function importPluginDir(
   }
 
   const root = pluginsRoot(dataRoot)
+  mkdirSync(root, { recursive: true })
   const dest = resolveUnder(root, slug)
-  if (existsSync(dest)) {
-    throw new Error('Plugin already exists: ' + slug)
+  const existingDir = existsSync(dest) ? dest : null
+  const parkedForOverwrite = existingDir ? existingDir + '.bak-overwrite-' + Date.now() : null
+  if (existingDir) {
+    try {
+      renameSync(existingDir, parkedForOverwrite!)
+    } catch {
+      throw new Error('Plugin already exists: ' + slug)
+    }
   }
 
   // tools.json
@@ -764,12 +772,21 @@ export function importPluginDir(
     throw new Error('plugin must declare a provider, a tool, or clientJs')
   }
 
-  mkdirSync(root, { recursive: true })
   try {
     copyPluginTree(packageRoot, dest)
   } catch (error) {
     rmSync(dest, { recursive: true, force: true })
+    if (parkedForOverwrite && existsSync(parkedForOverwrite)) {
+      try {
+        renameSync(parkedForOverwrite, dest)
+      } catch {
+        // best-effort restore
+      }
+    }
     throw error
+  }
+  if (parkedForOverwrite) {
+    rmSync(parkedForOverwrite, { recursive: true, force: true })
   }
 
   return readPluginRow(dest, slug, readDisabled(dataRoot))!

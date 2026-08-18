@@ -79,8 +79,15 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = NavigateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
+      const attached = browserViewHost.ensureAttached()
+      if (!attached.ok) return failure(attached.message)
+      if (attached.created) {
+        // Newly created view needs a tick to wire before navigate.
+        await new Promise((r) => setTimeout(r, 0))
+      }
       const res = browserViewHost.navigate(parsed.data.url)
       if (!res.ok) return failure(res.message)
+      browserViewHost.reveal()
       return success(undefined)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

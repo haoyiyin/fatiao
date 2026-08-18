@@ -2,7 +2,14 @@ import { ipcMain } from 'electron'
 import { z } from 'zod'
 import { isSteamAvailable, isSteamArchUnsupported } from './steamClient'
 import { listWorkshopItems, type WorkshopItem } from './workshopQuery'
-import { installWorkshopItem, WorkshopError, type InstallResult } from './workshopInstall'
+import {
+  installWorkshopItem,
+  syncWorkshopSubscriptions,
+  unsubscribeWorkshopItem,
+  WorkshopError,
+  type InstallResult,
+  type UnsubscribeResult,
+} from './workshopInstall'
 import { publishWorkshopItem, type PublishResult } from './workshopPublish'
 import { notifyPluginsChanged } from '../pluginsIpc'
 import { syncPluginProviders } from '../agent/modelAuth'
@@ -10,14 +17,14 @@ import { notifyProvidersChanged } from '../agent/modelAuthIpc'
 
 // ── Result types (copied from skillsIpc.ts — do not extract a shared helper) ──
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string; fatiaoCode?: string }
+type Err = { ok: false; message: string; fatiaoCode?: string; agreementUrl?: string }
 type Result<T> = Ok<T> | Err
 
 function success<T>(value: T): Ok<T> {
   return { ok: true, value }
 }
-function failure(message: string, fatiaoCode?: string): Err {
-  return fatiaoCode ? { ok: false, message, fatiaoCode } : { ok: false, message }
+function failure(message: string, fatiaoCode?: string, agreementUrl?: string): Err {
+  return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}), ...(agreementUrl ? { agreementUrl } : {}) }
 }
 
 function formatZodError(err: z.ZodError): string {
@@ -36,6 +43,11 @@ const InstallSchema = z.object({
   itemId: z.string().regex(/^\d+$/),
   kind: z.enum(['skill', 'plugin']),
   reinstall: z.boolean().optional(),
+})
+
+const UnsubscribeSchema = z.object({
+  itemId: z.string().regex(/^\d+$/),
+  kind: z.enum(['skill', 'plugin']),
 })
 
 const UploadSchema = z.object({
@@ -116,6 +128,43 @@ export function registerWorkshopIpc(dataRoot: string): void {
   )
 
   ipcMain.handle(
+    'workshop:unsubscribe',
+    async (_e, params: unknown): Promise<Result<UnsubscribeResult>> => {
+      try {
+        const parsed = UnsubscribeSchema.safeParse(params)
+        if (!parsed.success) {
+          return failure(formatZodError(parsed.error))
+        }
+        const result = await unsubscribeWorkshopItem(dataRoot, parsed.data)
+        if (parsed.data.kind === 'plugin') {
+          notifyPluginsChanged()
+          void syncPluginProviders(dataRoot)
+            .then(() => notifyProvidersChanged())
+            .catch(() => { /* runtime not ready */ })
+        }
+        return success(result)
+      } catch (err) {
+        if (err instanceof WorkshopError) {
+          return failure(err.message, err.fatiaoCode, err.agreementUrl)
+        }
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'workshop:sync',
+    async (): Promise<Result<{ synced: number }>> => {
+      try {
+        const result = await syncWorkshopSubscriptions(dataRoot)
+        return success(result)
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  ipcMain.handle(
     'workshop:upload',
     async (_e, params: unknown): Promise<Result<PublishResult>> => {
       try {
@@ -127,7 +176,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
         return success(result)
       } catch (err) {
         if (err instanceof WorkshopError) {
-          return failure(err.message, err.fatiaoCode)
+          return failure(err.message, err.fatiaoCode, err.agreementUrl)
         }
         return failure(err instanceof Error ? err.message : String(err))
       }

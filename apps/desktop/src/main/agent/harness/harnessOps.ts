@@ -152,8 +152,8 @@ async function upsertSkill(
 ): Promise<HarnessEntry> {
   const slug = (args.id ?? slugify(args.title)) || undefined
   if (!slug || !deps.isSafeSlug(slug)) throw new Error(`invalid skill slug: ${slug}`)
-  // Factory skills are preinstalled; custom slugs must not collide with FACTORY_SKILLS
-  if (deps.isFactorySlug(slug)) throw new Error(`cannot overwrite factory skill: ${slug}`)
+  void deps.isFactorySlug
+  // All skills share the same identity; no factory-skill reservation.
 
   const fm = deps.parseFrontmatter(args.content)
   if (fm.name !== slug) {

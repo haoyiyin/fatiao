@@ -237,6 +237,13 @@ export type MessageKey =
   | 'workshop.archUnsupported'
   | 'workshop.uploadArchUnsupported'
   | 'workshop.empty'
+  | 'workshop.subscribe'
+  | 'workshop.subscribing'
+  | 'workshop.subscribed'
+  | 'workshop.unsubscribe'
+  | 'workshop.unsubscribing'
+  | 'workshop.unsubscribed'
+  | 'workshop.unsubscribeError'
   | 'workshop.install'
   | 'workshop.installing'
   | 'workshop.installed'
@@ -250,6 +257,9 @@ export type MessageKey =
   | 'workshop.tagPlugin'
   | 'workshop.uploading'
   | 'workshop.uploadSuccess'
+  | 'workshop.uploadUpdated'
+  | 'workshop.updateTitle'
+  | 'workshop.notOwner'
   | 'workshop.legalAgreement'
   | 'workshop.uploadError'
   | 'workshop.uploadOffline'
@@ -268,6 +278,10 @@ export type MessageKey =
   | 'workshop.preview'
   | 'workshop.previewPick'
   | 'workshop.previewInvalid'
+  | 'workshop.agreementBanner'
+  | 'workshop.agreementAction'
+  | 'workshop.agreementHint'
+  | 'workshop.agreementOpenFailed'
   | 'nav.knowledge'
   | 'kb.title'
   | 'kb.empty'
@@ -692,6 +706,13 @@ const zh: Record<MessageKey, string> = {
     '当前为 ARM64 原生 Electron，创意工坊仅支持 x64。请用 pnpm dev:desktop 重启（已自动下载 x64 Electron）',
   'workshop.uploadArchUnsupported': '当前为 ARM64 原生 Electron，无法上传。请用 pnpm dev:desktop 重启',
   'workshop.empty': '暂无工坊内容',
+  'workshop.subscribe': '订阅',
+  'workshop.subscribing': '订阅中…',
+  'workshop.subscribed': '已订阅',
+  'workshop.unsubscribe': '退订',
+  'workshop.unsubscribing': '退订中…',
+  'workshop.unsubscribed': '已退订',
+  'workshop.unsubscribeError': '退订失败',
   'workshop.install': '安装',
   'workshop.installing': '安装中…',
   'workshop.installed': '已安装',
@@ -705,6 +726,9 @@ const zh: Record<MessageKey, string> = {
   'workshop.tagPlugin': '插件',
   'workshop.uploading': '上传中…',
   'workshop.uploadSuccess': '已上传到创意工坊',
+  'workshop.uploadUpdated': '已更新',
+  'workshop.updateTitle': '更新到创意工坊',
+  'workshop.notOwner': '只能更新自己发布的创意工坊内容',
   'workshop.legalAgreement': '请先在 Steam 接受创意工坊法律协议',
   'workshop.uploadError': '上传失败',
   'workshop.uploadOffline': 'Steam 未运行，无法上传',
@@ -723,6 +747,10 @@ const zh: Record<MessageKey, string> = {
   'workshop.preview': '预览图',
   'workshop.previewPick': '选择图片',
   'workshop.previewInvalid': '预览图须为 jpg / png / gif',
+  'workshop.agreementBanner': '需先同意 Steam 创意工坊法律协议才能上传',
+  'workshop.agreementAction': '去同意协议',
+  'workshop.agreementHint': '已在内置浏览器打开协议页，请点击 Agree 后返回重试',
+  'workshop.agreementOpenFailed': '打开协议页失败，请手动访问',
   'nav.knowledge': '知识库',
   'kb.title': '知识库',
   'kb.empty': '暂无知识库，点击下方创建',
@@ -1148,6 +1176,13 @@ const en: Record<MessageKey, string> = {
   'workshop.uploadArchUnsupported':
     'Running native ARM64 Electron — Workshop requires x64. Restart via pnpm dev:desktop (x64 Electron already cached).',
   'workshop.empty': 'No workshop items',
+  'workshop.subscribe': 'Subscribe',
+  'workshop.subscribing': 'Subscribing…',
+  'workshop.subscribed': 'Subscribed',
+  'workshop.unsubscribe': 'Unsubscribe',
+  'workshop.unsubscribing': 'Unsubscribing…',
+  'workshop.unsubscribed': 'Unsubscribed',
+  'workshop.unsubscribeError': 'Unsubscribe failed',
   'workshop.install': 'Install',
   'workshop.installing': 'Installing…',
   'workshop.installed': 'Installed',
@@ -1161,6 +1196,9 @@ const en: Record<MessageKey, string> = {
   'workshop.tagPlugin': 'Plugin',
   'workshop.uploading': 'Uploading…',
   'workshop.uploadSuccess': 'Uploaded to Workshop',
+  'workshop.uploadUpdated': 'Updated in Workshop',
+  'workshop.updateTitle': 'Update in Workshop',
+  'workshop.notOwner': 'You can only update your own Workshop items',
   'workshop.legalAgreement': 'Accept the Steam Workshop legal agreement first',
   'workshop.uploadError': 'Upload failed',
   'workshop.uploadOffline': 'Steam is not running',
@@ -1179,6 +1217,10 @@ const en: Record<MessageKey, string> = {
   'workshop.preview': 'Preview image',
   'workshop.previewPick': 'Choose image',
   'workshop.previewInvalid': 'Preview must be jpg / png / gif',
+  'workshop.agreementBanner': 'Accept the Steam Workshop Legal Agreement before uploading',
+  'workshop.agreementAction': 'Open Agreement',
+  'workshop.agreementHint': 'Opened in the embedded browser — click Agree, then retry',
+  'workshop.agreementOpenFailed': 'Failed to open the agreement page',
   'nav.knowledge': 'Knowledge',
   'kb.title': 'Knowledge Bases',
   'kb.empty': 'No knowledge bases yet — create one below',

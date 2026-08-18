@@ -19,7 +19,12 @@ import {
 } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { WorkshopError } from './workshopInstall'
+import {
+  WorkshopError,
+  WORKSHOP_NEEDS_AGREEMENT_CODE,
+  WORKSHOP_NOT_OWNER_CODE,
+  isWorkshopAgreementError,
+} from './workshopInstall'
 import {
   findSkillDirBySlug,
   parseFrontmatter,
@@ -145,6 +150,9 @@ export type PublishResult = {
 
 /** Local structural view of the steamworks.js client — do not touch steamClient.ts. */
 type PublishClient = {
+  localplayer: {
+    getSteamId: () => { accountId: number }
+  }
   workshop: {
     createItem: (appId: number) => Promise<{ itemId: bigint; needsToAcceptAgreement: boolean }>
     updateItem: (
@@ -160,6 +168,15 @@ type PublishClient = {
       },
       appId: number,
     ) => Promise<{ needsToAcceptAgreement?: boolean }>
+    getItem: (itemId: bigint) => Promise<{ owner: { accountId: number } } | null>
+    getUserItems: (
+      page: number,
+      accountId: number,
+      listType: number, // UserListType.Published = 0
+      itemType: number, // UGCType.Items = 0
+      sortOrder: number, // UserListOrder.CreationOrderAsc = 0
+      appIds: { creator?: number; consumer?: number },
+    ) => Promise<{ items: Array<{ publishedFileId: bigint; title: string } | null | undefined> }>
   }
 }
 
@@ -230,35 +247,92 @@ export async function publishWorkshopItem(
     itemId = parsePublishedFileId(existingRaw) // map values are pre-filtered digits
   }
 
+  // Ownership gate — runs before create/update, after map lookup.
+  const me = steam.localplayer.getSteamId().accountId
+  if (itemId !== null) {
+    // Only the original publisher may update a mapped item. Fail-closed:
+    // getItem null/error → not ours, never silently create a new item.
+    let owner: number | null = null
+    try {
+      owner = (await steam.workshop.getItem(itemId))?.owner?.accountId ?? null
+    } catch {
+      owner = null
+    }
+    if (owner !== me) {
+      throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的创意工坊内容')
+    }
+  } else {
+    // Self-heal: map lost (machine switch) — match our own published item by
+    // title/slug and resume update. Best-effort: failure → plain create.
+    try {
+      const page = await steam.workshop.getUserItems(1, me, 0, 0, 0, {
+        creator: STEAM_APP_ID,
+        consumer: STEAM_APP_ID,
+      })
+      const norm = (s: string): string => s.trim().toLowerCase()
+      const mine = (page?.items ?? []).find(
+        (it) => it != null && (norm(it.title) === norm(title) || norm(it.title) === norm(slug)),
+      )
+      if (mine) {
+        itemId = mine.publishedFileId
+        writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
+      }
+    } catch {
+      // degrade to createItem — self-heal must not break the main path
+    }
+  }
+
   const staging = stageWorkshopPackage(kind, slug, contentPath)
   let created = false
   let needsAgree = false
   try {
     if (itemId === null) {
-      // createItem throws → no map write, propagate untouched.
-      const createdItem = await steam.workshop.createItem(STEAM_APP_ID)
-      itemId = createdItem.itemId
-      // Persist NOW so a failed update still knows this id next run.
-      writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
-      created = true
-      needsAgree = needsAgree || createdItem.needsToAcceptAgreement
+      try {
+        const createdItem = await steam.workshop.createItem(STEAM_APP_ID)
+        itemId = createdItem.itemId
+        // Persist NOW so a failed update still knows this id next run.
+        writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
+        created = true
+        needsAgree = needsAgree || createdItem.needsToAcceptAgreement
+      } catch (e) {
+        if (isWorkshopAgreementError(e)) {
+          throw new WorkshopError(
+            WORKSHOP_NEEDS_AGREEMENT_CODE,
+            '请先在 Steam 接受创意工坊法律协议',
+            WORKSHOP_AGREEMENT_URL,
+          )
+        }
+        throw e
+      }
     }
 
     // updateItem throws → map entry already persisted, leave it.
-    const updated = await steam.workshop.updateItem(
-      itemId,
-      {
-        title,
-        description,
-        changeNote:
-          args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao'),
-        contentPath: staging,
-        tags,
-        visibility,
-        ...(previewPath ? { previewPath } : {}),
-      },
-      STEAM_APP_ID,
-    )
+    let updated: { needsToAcceptAgreement?: boolean }
+    try {
+      updated = await steam.workshop.updateItem(
+        itemId,
+        {
+          title,
+          description,
+          changeNote:
+            args.changeNote?.trim() || (created ? 'Initial upload' : 'Update from Fatiao'),
+          contentPath: staging,
+          tags,
+          visibility,
+          ...(previewPath ? { previewPath } : {}),
+        },
+        STEAM_APP_ID,
+      )
+    } catch (e) {
+      if (isWorkshopAgreementError(e)) {
+        throw new WorkshopError(
+          WORKSHOP_NEEDS_AGREEMENT_CODE,
+          '请先在 Steam 接受创意工坊法律协议',
+          WORKSHOP_AGREEMENT_URL,
+        )
+      }
+      throw e
+    }
     needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
   } finally {
     rmSync(staging, { recursive: true, force: true })

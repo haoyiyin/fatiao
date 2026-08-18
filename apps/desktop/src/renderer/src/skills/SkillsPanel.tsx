@@ -15,7 +15,7 @@ interface SkillRow {
   slug: string
   name: string
   description?: string
-  source: 'factory' | 'custom'
+  source: 'custom'
   enabled: boolean
 }
 
@@ -30,6 +30,8 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const [loadFailed, setLoadFailed] = useState(false)
   const [view, setView] = useState<SkillsView>('skills')
   const [toggling, setToggling] = useState<string | null>(null)
+  const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
+  const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -141,14 +143,26 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
               aria-label={t(locale, 'skills.create')}
             />
           ) : (
-            <WorkshopUploadButton kind="skill" items={skills} />
+            <WorkshopUploadButton
+              kind="skill"
+              items={skills}
+              onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
+              onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
+            />
           )}
         </span>
       </div>
 
       <div className="ft-skills-body">
         {view === 'workshop' ? (
-          <WorkshopList kind="skill" onInstalled={refresh} />
+          <WorkshopList
+            kind="skill"
+            refreshKey={workshopRefreshKey}
+            agreementNeeded={workshopAgreement.needed}
+            agreementUrl={workshopAgreement.url}
+            onAgreementHandled={() => setWorkshopAgreement({ needed: false })}
+            onInstalled={refresh}
+          />
         ) : loadFailed && skills.length === 0 && !loading ? (
           <Empty description={t(locale, 'skills.loadError')} style={{ marginTop: 40 }} />
         ) : skills.length === 0 && !loading ? (

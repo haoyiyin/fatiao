@@ -222,6 +222,13 @@ if (gotLock) {
     }, 3000)
     registerBrowserIpc(() => mainWindow)
     startScheduler()
+    // Workshop: opportunistically sync Steam-downloaded subscribed items into
+    // SoR on startup (no polling, no timer). Best-effort, fail-closed.
+    setTimeout(() => {
+      void import('./workshop/workshopInstall').then((m) =>
+        m.syncWorkshopSubscriptions(dataRoot).catch(() => {}),
+      )
+    }, 4000)
 
     createWindow()
 

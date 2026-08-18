@@ -21,13 +21,15 @@ type IpcResult =
         agreementUrl?: string
       }
     }
-  | { ok: false; message?: string; fatiaoCode?: string }
+  | { ok: false; message?: string; fatiaoCode?: string; agreementUrl?: string }
 
 const api = (): Window['api'] => (window as unknown as Window).api
 
 export default function WorkshopUploadButton(props: {
   kind: Kind
   items: Item[]
+  onUploaded?: () => void
+  onNeedAgreement?: (url: string) => void
 }): JSX.Element {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
@@ -105,11 +107,42 @@ export default function WorkshopUploadButton(props: {
       })) as IpcResult
       if (res?.ok) {
         if (res.value.needsToAcceptAgreement) {
-          msg.warning(
-            `${t(locale, 'workshop.legalAgreement')} ${res.value.agreementUrl || ''}`,
-          )
+          const url = res.value.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
+          props.onNeedAgreement?.(url)
+          try {
+            await (window as unknown as Window).api.browser.attach().catch(() => undefined)
+            const nav = (await (window as unknown as Window).api.browser.navigate(url)) as { ok: boolean }
+            if (nav?.ok) {
+              msg.info(t(locale, 'workshop.agreementHint'))
+            } else {
+              msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+            }
+          } catch {
+            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+          }
         } else {
-          msg.success(t(locale, 'workshop.uploadSuccess'))
+          msg.success(
+            t(locale, res.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+          )
+          props.onUploaded?.()
+        }
+        setOpen(false)
+        return
+      }
+      if (res?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT') {
+        const url = res.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
+        props.onNeedAgreement?.(url)
+        try {
+          await (window as unknown as Window).api.browser.attach().catch(() => undefined)
+          const nav = (await (window as unknown as Window).api.browser.navigate(url)) as { ok: boolean }
+          if (nav?.ok) {
+            msg.warning(t(locale, 'workshop.agreementBanner'))
+            msg.info(t(locale, 'workshop.agreementHint'))
+          } else {
+            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+          }
+        } catch {
+          msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
         }
         setOpen(false)
         return
@@ -118,6 +151,8 @@ export default function WorkshopUploadButton(props: {
         msg.error(t(locale, 'workshop.uploadOffline'))
       } else if (res?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED') {
         msg.error(t(locale, 'workshop.uploadArchUnsupported'))
+      } else if (res?.fatiaoCode === 'E_WORKSHOP_NOT_OWNER') {
+        msg.error(t(locale, 'workshop.notOwner'))
       } else {
         msg.error(res?.message || t(locale, 'workshop.uploadError'))
       }

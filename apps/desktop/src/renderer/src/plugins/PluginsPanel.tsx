@@ -35,6 +35,8 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
   const [activeTab, setActiveTab] = useState<PluginsTab>('installed')
   const [toggling, setToggling] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
+  const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -147,7 +149,12 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
         />
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {activeTab === 'workshop' ? (
-            <WorkshopUploadButton kind="plugin" items={plugins} />
+            <WorkshopUploadButton
+              kind="plugin"
+              items={plugins}
+              onUploaded={() => setWorkshopRefreshKey((k) => k + 1)}
+              onNeedAgreement={(url) => setWorkshopAgreement({ needed: true, url })}
+            />
           ) : (
             <Button
               type="text"
@@ -163,7 +170,14 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
 
       <div className="ft-skills-body">
         {activeTab === 'workshop' ? (
-          <WorkshopList kind="plugin" onInstalled={refresh} />
+          <WorkshopList
+            kind="plugin"
+            refreshKey={workshopRefreshKey}
+            agreementNeeded={workshopAgreement.needed}
+            agreementUrl={workshopAgreement.url}
+            onAgreementHandled={() => setWorkshopAgreement({ needed: false })}
+            onInstalled={refresh}
+          />
         ) : loadFailed && plugins.length === 0 && !loading ? (
           <Empty description={t(locale, 'plugins.loadError')} style={{ marginTop: 40 }} />
         ) : plugins.length === 0 && !loading ? (
