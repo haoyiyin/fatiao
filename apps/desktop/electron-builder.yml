@@ -35,6 +35,9 @@ win:
       arch:
         - x64
   requestedExecutionLevel: asInvoker
+  extraFiles:
+    - from: resources/steam/steam_api64.dll
+      to: steam_api64.dll
 nsis:
   oneClick: true
   perMachine: false

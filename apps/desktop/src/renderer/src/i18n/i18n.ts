@@ -237,6 +237,41 @@ export type MessageKey =
   | 'plugins.configLoadError'
   | 'plugins.configBack'
   | 'plugins.configRequired'
+  | 'workshop.tab'
+  | 'workshop.installedTab'
+  | 'workshop.steamOffline'
+  | 'workshop.empty'
+  | 'workshop.install'
+  | 'workshop.installing'
+  | 'workshop.installed'
+  | 'workshop.reinstall'
+  | 'workshop.error'
+  | 'workshop.loadError'
+  | 'workshop.upload'
+  | 'workshop.uploadTitle'
+  | 'workshop.uploadTag'
+  | 'workshop.tagSkill'
+  | 'workshop.tagPlugin'
+  | 'workshop.uploading'
+  | 'workshop.uploadSuccess'
+  | 'workshop.legalAgreement'
+  | 'workshop.uploadError'
+  | 'workshop.uploadOffline'
+  | 'workshop.pickItem'
+  | 'workshop.noItems'
+  | 'workshop.titleField'
+  | 'workshop.descField'
+  | 'workshop.changeNote'
+  | 'workshop.changeNoteHint'
+  | 'workshop.visibility'
+  | 'workshop.visPublic'
+  | 'workshop.visFriends'
+  | 'workshop.visPrivate'
+  | 'workshop.extraTags'
+  | 'workshop.extraTagsHint'
+  | 'workshop.preview'
+  | 'workshop.previewPick'
+  | 'workshop.previewInvalid'
   | 'nav.knowledge'
   | 'kb.title'
   | 'kb.empty'
@@ -660,6 +695,41 @@ const zh: Record<MessageKey, string> = {
   'plugins.configLoadError': '加载配置失败',
   'plugins.configBack': '返回',
   'plugins.configRequired': '这项是必填的',
+  'workshop.tab': '创意工坊',
+  'workshop.installedTab': '已安装',
+  'workshop.steamOffline': 'Steam 未运行，无法浏览创意工坊',
+  'workshop.empty': '暂无工坊内容',
+  'workshop.install': '安装',
+  'workshop.installing': '安装中…',
+  'workshop.installed': '已安装',
+  'workshop.reinstall': '重新安装',
+  'workshop.error': '安装失败',
+  'workshop.loadError': '加载工坊失败',
+  'workshop.upload': '上传到创意工坊',
+  'workshop.uploadTitle': '上传到 Steam 创意工坊',
+  'workshop.uploadTag': '工坊标签',
+  'workshop.tagSkill': '技能',
+  'workshop.tagPlugin': '插件',
+  'workshop.uploading': '上传中…',
+  'workshop.uploadSuccess': '已上传到创意工坊',
+  'workshop.legalAgreement': '请先在 Steam 接受创意工坊法律协议',
+  'workshop.uploadError': '上传失败',
+  'workshop.uploadOffline': 'Steam 未运行，无法上传',
+  'workshop.pickItem': '选择要上传的项目',
+  'workshop.noItems': '没有可上传的项目',
+  'workshop.titleField': '标题',
+  'workshop.descField': '简介',
+  'workshop.changeNote': '更新说明',
+  'workshop.changeNoteHint': '可选，默认自动填写',
+  'workshop.visibility': '可见性',
+  'workshop.visPublic': '公开',
+  'workshop.visFriends': '仅好友',
+  'workshop.visPrivate': '私密',
+  'workshop.extraTags': '标签',
+  'workshop.extraTagsHint': '逗号分隔，可选',
+  'workshop.preview': '预览图',
+  'workshop.previewPick': '选择图片',
+  'workshop.previewInvalid': '预览图须为 jpg / png / gif',
   'nav.knowledge': '知识库',
   'kb.title': '知识库',
   'kb.empty': '暂无知识库，点击下方创建',
@@ -1083,6 +1153,41 @@ const en: Record<MessageKey, string> = {
   'plugins.configLoadError': 'Failed to load settings',
   'plugins.configBack': 'Back',
   'plugins.configRequired': 'This field is required',
+  'workshop.tab': 'Workshop',
+  'workshop.installedTab': 'Installed',
+  'workshop.steamOffline': 'Steam is not running',
+  'workshop.empty': 'No workshop items',
+  'workshop.install': 'Install',
+  'workshop.installing': 'Installing…',
+  'workshop.installed': 'Installed',
+  'workshop.reinstall': 'Reinstall',
+  'workshop.error': 'Install failed',
+  'workshop.loadError': 'Failed to load workshop',
+  'workshop.upload': 'Upload to Workshop',
+  'workshop.uploadTitle': 'Upload to Steam Workshop',
+  'workshop.uploadTag': 'Workshop tag',
+  'workshop.tagSkill': 'Skill',
+  'workshop.tagPlugin': 'Plugin',
+  'workshop.uploading': 'Uploading…',
+  'workshop.uploadSuccess': 'Uploaded to Workshop',
+  'workshop.legalAgreement': 'Accept the Steam Workshop legal agreement first',
+  'workshop.uploadError': 'Upload failed',
+  'workshop.uploadOffline': 'Steam is not running',
+  'workshop.pickItem': 'Choose an item to upload',
+  'workshop.noItems': 'Nothing to upload',
+  'workshop.titleField': 'Title',
+  'workshop.descField': 'Description',
+  'workshop.changeNote': 'Change note',
+  'workshop.changeNoteHint': 'Optional — default is filled automatically',
+  'workshop.visibility': 'Visibility',
+  'workshop.visPublic': 'Public',
+  'workshop.visFriends': 'Friends only',
+  'workshop.visPrivate': 'Private',
+  'workshop.extraTags': 'Tags',
+  'workshop.extraTagsHint': 'Comma-separated, optional',
+  'workshop.preview': 'Preview image',
+  'workshop.previewPick': 'Choose image',
+  'workshop.previewInvalid': 'Preview must be jpg / png / gif',
   'nav.knowledge': 'Knowledge',
   'kb.title': 'Knowledge Bases',
   'kb.empty': 'No knowledge bases yet — create one below',

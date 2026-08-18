@@ -41,6 +41,7 @@ apps/desktop/out/
 apps/desktop/resources/officecli/
 apps/desktop/dist-electron/
 apps/desktop/dist/
+apps/desktop/.cache/
 apps/desktop/kb-models-bundle/
 apps/desktop/kb-runtime/
 out/

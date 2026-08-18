@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+/**
+ * workshop selfcheck — run from worktree root:
+ *   node apps/desktop/src/main/workshop/workshop.selfcheck.mjs
+ *
+ * Imports the REAL steamClient.ts + pluginsStore.ts via Node typeless ESM
+ * with the same resolve hook as pluginsStore.selfcheck.mjs. steamClient lazy-
+ * requires electron/steamworks.js inside getSteamClient, which this file
+ * never calls — no electron, no Steam init, no steamworks.js load here.
+ */
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { join as joinPath } from 'node:path'
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@fatiao/shared') {
+      return nextResolve(
+        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
+        context,
+      )
+    }
+    if (specifier === 'zod') {
+      return {
+        url: 'data:text/javascript,' + encodeURIComponent("export const z = { object: () => ({}), enum: () => ({}) }"),
+        shortCircuit: true,
+      }
+    }
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.includes('/node_modules/zod/')) {
+      return {
+        format: 'module',
+        source: 'export const z = { object: () => ({}), enum: () => ({}) }',
+        shortCircuit: true,
+      }
+    }
+    return nextLoad(url, context)
+  },
+})
+
+const {
+  STEAM_APP_ID,
+  WORKSHOP_TAG_SKILL,
+  WORKSHOP_TAG_PLUGIN,
+  publishedFileIdToString,
+  parsePublishedFileId,
+  itemReadyToImport,
+} = await import('./steamClient.ts')
+
+const { isSafeSlug } = await import('../pluginsStore.ts')
+
+const {
+  publishedMapKey,
+  readPublishedMap,
+  writePublishedId,
+  UGC_VISIBILITY_PUBLIC,
+  UGC_VISIBILITY_FRIENDS,
+  UGC_VISIBILITY_PRIVATE,
+  stageWorkshopPackage,
+  validatePreviewPath,
+} = await import('./workshopPublish.ts')
+
+const { derivePackageSlug, restoreParkedPluginConfig } = await import('./workshopInstall.ts')
+
+let failed = 0
+
+function check(cond, label) {
+  if (cond) {
+    console.log('PASS:', label)
+  } else {
+    failed++
+    console.error('FAIL:', label)
+  }
+}
+
+// ── constants ──
+check(STEAM_APP_ID === 1416190, `STEAM_APP_ID = 1416190`)
+check(WORKSHOP_TAG_SKILL === 'skill', `WORKSHOP_TAG_SKILL = 'skill'`)
+check(WORKSHOP_TAG_PLUGIN === 'plugin', `WORKSHOP_TAG_PLUGIN = 'plugin'`)
+
+// ── itemReadyToImport (EItemState bits) ──
+check(itemReadyToImport(4) === true, 'itemReadyToImport(4) true (installed)')
+check(itemReadyToImport(1 | 4) === true, 'itemReadyToImport(1|4) true (subscribed+installed)')
+check(itemReadyToImport(4 | 8) === false, 'itemReadyToImport(4|8) false (needs update)')
+check(itemReadyToImport(4 | 16) === false, 'itemReadyToImport(4|16) false (downloading)')
+check(itemReadyToImport(4 | 32) === false, 'itemReadyToImport(4|32) false (download pending)')
+check(itemReadyToImport(0) === false, 'itemReadyToImport(0) false (none)')
+check(itemReadyToImport(8) === false, 'itemReadyToImport(8) false (only needs update)')
+
+// ── published file id stringify / parse ──
+const idStr = publishedFileIdToString(14161901234567890n)
+check(idStr === '14161901234567890', 'publishedFileIdToString is stable decimal string')
+check(parsePublishedFileId(idStr) === 14161901234567890n, 'parsePublishedFileId round-trips')
+
+for (const bad of ['', 'abc', '12.3', '-1']) {
+  let threw = false
+  try {
+    parsePublishedFileId(bad)
+  } catch {
+    threw = true
+  }
+  check(threw, `parsePublishedFileId rejects ${JSON.stringify(bad)}`)
+}
+
+// ── isSafeSlug (pluginsStore) ──
+check(isSafeSlug('my-skill') === true, "isSafeSlug('my-skill') ok")
+check(isSafeSlug('MySkill') === false, "isSafeSlug('MySkill') rejected")
+check(isSafeSlug('skill_1') === false, "isSafeSlug('skill_1') rejected")
+check(isSafeSlug('') === false, "isSafeSlug('') rejected")
+
+// ── published map helpers (no Steam) ──
+check(publishedMapKey('skill', 'my-slug') === 'skill:my-slug', 'publishedMapKey skill')
+check(publishedMapKey('plugin', 'my-slug') === 'plugin:my-slug', 'publishedMapKey plugin')
+check(
+  publishedMapKey('skill', 'my-slug') === 'skill:my-slug',
+  'skill uploaded with tag plugin still keys as skill:<slug>',
+)
+check(UGC_VISIBILITY_PUBLIC === 0, 'UGC_VISIBILITY_PUBLIC = 0')
+check(UGC_VISIBILITY_FRIENDS === 1, 'UGC_VISIBILITY_FRIENDS = 1')
+check(UGC_VISIBILITY_PRIVATE === 2, 'UGC_VISIBILITY_PRIVATE = 2')
+
+const tmpRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-map-'))
+try {
+  check(Object.keys(readPublishedMap(tmpRoot)).length === 0, 'readPublishedMap missing → {}')
+  writePublishedId(tmpRoot, 'skill', 'demo-skill', '1416190999')
+  const round = readPublishedMap(tmpRoot)
+  check(round['skill:demo-skill'] === '1416190999', 'writePublishedId + readPublishedMap round-trip')
+  let badIdThrew = false
+  try {
+    writePublishedId(tmpRoot, 'skill', 'demo-skill', 'not-digits')
+  } catch {
+    badIdThrew = true
+  }
+  check(badIdThrew, 'writePublishedId rejects non-digit itemId')
+} finally {
+  rmSync(tmpRoot, { recursive: true, force: true })
+}
+
+// ── stageWorkshopPackage (no Steam) ──
+const pluginSrc = mkdtempSync(joinPath(tmpdir(), 'workshop-stage-src-'))
+let staging
+let stageError = null
+try {
+  mkdirSync(pluginSrc, { recursive: true })
+  writeFileSync(joinPath(pluginSrc, 'PLUGIN.md'), '---\nname: demo-plug\n---\n', 'utf-8')
+  writeFileSync(joinPath(pluginSrc, 'tools.json'), '{}\n', 'utf-8')
+  writeFileSync(joinPath(pluginSrc, 'config.json'), 'SECRET=1\n', 'utf-8')
+  staging = stageWorkshopPackage('plugin', 'demo-plug', pluginSrc)
+  check(
+    existsSync(joinPath(staging, 'demo-plug', 'PLUGIN.md')),
+    'stage plugin: PLUGIN.md under <tmp>/demo-plug/',
+  )
+  check(
+    !existsSync(joinPath(staging, 'demo-plug', 'config.json')),
+    'stage plugin: config.json (secrets) not in staged tree',
+  )
+  check(
+    existsSync(joinPath(staging, 'demo-plug', 'tools.json')),
+    'stage plugin: tools.json still staged',
+  )
+  const children = readdirSync(staging)
+  check(
+    children.length === 1 && children[0] === 'demo-plug',
+    'stage plugin: UGC root has exactly one child named demo-plug',
+  )
+} catch (err) {
+  stageError = err
+  console.error('FAIL: stage plugin threw:', err)
+  failed++
+} finally {
+  if (staging) rmSync(staging, { recursive: true, force: true })
+  rmSync(pluginSrc, { recursive: true, force: true })
+}
+check(stageError === null, 'stage plugin: no throw')
+
+const skillSrc = mkdtempSync(joinPath(tmpdir(), 'workshop-stage-src-'))
+staging = null
+stageError = null
+try {
+  writeFileSync(joinPath(skillSrc, 'SKILL.md'), '---\nname: my-skill\n---\n', 'utf-8')
+  staging = stageWorkshopPackage('skill', 'my-skill', skillSrc)
+  check(
+    existsSync(joinPath(staging, 'my-skill', 'SKILL.md')),
+    'stage skill: SKILL.md under <tmp>/my-skill/',
+  )
+  const children = readdirSync(staging)
+  check(
+    children.length === 1 && children[0] === 'my-skill',
+    'stage skill: UGC root has exactly one child named my-skill',
+  )
+} catch (err) {
+  stageError = err
+  console.error('FAIL: stage skill threw:', err)
+  failed++
+} finally {
+  if (staging) rmSync(staging, { recursive: true, force: true })
+  rmSync(skillSrc, { recursive: true, force: true })
+}
+check(stageError === null, 'stage skill: no throw')
+
+// ── derivePackageSlug: nested child vs Steam numeric root ──
+const slugRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-slug-'))
+try {
+  const steamFolder = joinPath(slugRoot, '1416190123')
+  const nested = joinPath(steamFolder, '42')
+  mkdirSync(nested, { recursive: true })
+  writeFileSync(joinPath(nested, 'SKILL.md'), '---\nname: display-name\n---\n', 'utf-8')
+  check(
+    derivePackageSlug(nested, steamFolder, 'SKILL.md', true) === '42',
+    'derivePackageSlug nested digit slug accepted',
+  )
+  writeFileSync(joinPath(steamFolder, 'SKILL.md'), '---\nname: my-skill\n---\n', 'utf-8')
+  check(
+    derivePackageSlug(steamFolder, steamFolder, 'SKILL.md', true) === 'my-skill',
+    'derivePackageSlug steam-root digits uses frontmatter',
+  )
+} finally {
+  rmSync(slugRoot, { recursive: true, force: true })
+}
+
+// ── restoreParkedPluginConfig keeps secrets across reinstall ──
+const reinstallRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-reinstall-'))
+try {
+  const parked = joinPath(reinstallRoot, 'parked')
+  const dest = joinPath(reinstallRoot, 'dest')
+  mkdirSync(parked, { recursive: true })
+  mkdirSync(dest, { recursive: true })
+  writeFileSync(joinPath(parked, 'config.json'), '{"api-key":"SECRET"}', 'utf-8')
+  writeFileSync(joinPath(dest, 'PLUGIN.md'), '---\nname: x\n---\n', 'utf-8')
+  restoreParkedPluginConfig(parked, dest)
+  check(
+    existsSync(joinPath(dest, 'config.json')) &&
+      readFileSync(joinPath(dest, 'config.json'), 'utf-8').includes('SECRET'),
+    'restoreParkedPluginConfig copies parked config.json',
+  )
+} finally {
+  rmSync(reinstallRoot, { recursive: true, force: true })
+}
+
+const previewRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-preview-'))
+try {
+  const jpg = joinPath(previewRoot, 'cover.jpg')
+  const txt = joinPath(previewRoot, 'notes.txt')
+  writeFileSync(jpg, 'x')
+  writeFileSync(txt, 'nope')
+  check(validatePreviewPath(jpg) === jpg, 'validatePreviewPath accepts jpg')
+  check(validatePreviewPath(txt) === null, 'validatePreviewPath rejects txt')
+  check(validatePreviewPath(joinPath(previewRoot, 'missing.png')) === null, 'validatePreviewPath rejects missing')
+} finally {
+  rmSync(previewRoot, { recursive: true, force: true })
+}
+
+console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
+if (failed > 0) process.exit(1)

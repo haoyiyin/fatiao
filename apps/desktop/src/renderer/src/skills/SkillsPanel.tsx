@@ -3,6 +3,8 @@ import { Button, List, Empty, Typography, App, Segmented, Switch, Space, Tag } f
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
+import WorkshopList from './WorkshopList'
+import WorkshopUploadButton from './WorkshopUploadButton'
 
 const { Text } = Typography
 
@@ -10,6 +12,8 @@ const { Text } = Typography
 const UI_CATEGORIES = ['work', 'creative', 'research', 'custom'] as const
 
 type UiCategory = (typeof UI_CATEGORIES)[number]
+
+type SkillsView = 'skills' | 'workshop'
 
 interface SkillRow {
   skillId: string
@@ -34,6 +38,7 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const [skills, setSkills] = useState<SkillRow[]>([])
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
+  const [view, setView] = useState<SkillsView>('skills')
   const [activeCategory, setActiveCategory] = useState<UiCategory>('work')
   const [toggling, setToggling] = useState<string | null>(null)
 
@@ -69,7 +74,7 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
     [skills, activeCategory],
   )
 
-  const tabOptions = useMemo(
+  const categoryOptions = useMemo(
     () =>
       UI_CATEGORIES.map((id) => ({
         label: t(locale, catKey(id)),
@@ -142,29 +147,43 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
-        <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-          {t(locale, 'skills.title')}
-        </Text>
+        <Segmented
+          size="small"
+          value={view}
+          onChange={(v) => setView(v as SkillsView)}
+          options={[
+            { label: t(locale, 'skills.title'), value: 'skills' },
+            { label: t(locale, 'workshop.tab'), value: 'workshop' },
+          ]}
+        />
         <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Segmented
-            size="small"
-            value={activeCategory}
-            onChange={(v) => setActiveCategory(v as UiCategory)}
-            options={tabOptions}
-          />
-          <Button
-            type="text"
-            size="small"
-            icon={<PlusOutlined />}
-            onClick={onCreate}
-            title={t(locale, 'skills.create')}
-            aria-label={t(locale, 'skills.create')}
-          />
+          {view === 'skills' ? (
+            <>
+              <Segmented
+                size="small"
+                value={activeCategory}
+                onChange={(v) => setActiveCategory(v as UiCategory)}
+                options={categoryOptions}
+              />
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={onCreate}
+                title={t(locale, 'skills.create')}
+                aria-label={t(locale, 'skills.create')}
+              />
+            </>
+          ) : (
+            <WorkshopUploadButton kind="skill" items={skills} />
+          )}
         </span>
       </div>
 
       <div className="ft-skills-body">
-        {loadFailed && skills.length === 0 && !loading ? (
+        {view === 'workshop' ? (
+          <WorkshopList kind="skill" onInstalled={refresh} />
+        ) : loadFailed && skills.length === 0 && !loading ? (
           <Empty description={t(locale, 'skills.loadError')} style={{ marginTop: 40 }} />
         ) : filtered.length === 0 && !loading ? (
           <Empty

@@ -149,6 +149,20 @@ automationPing: () => Promise<unknown>
     pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }) => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     onPluginsChanged: (cb: () => void) => (() => void)
+    // Workshop (Steam)
+    workshopStatus: () => Promise<unknown>
+    workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }) => Promise<unknown>
+    workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }) => Promise<unknown>
+    workshopUpload: (args: {
+      kind: 'skill' | 'plugin'
+      slug: string
+      title?: string
+      description?: string
+      changeNote?: string
+      visibility?: 0 | 1 | 2
+      previewPath?: string
+      extraTags?: string[]
+    }) => Promise<unknown>
     // Memory
     memoryList: () => Promise<unknown>
     memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }) => Promise<unknown>

@@ -3,6 +3,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
 import { registerCoreTools, registerFileSearchTools, registerOfficeTools, registerKnowledgeTools, setKnowledgeSidecar, registerBrowserTools } from './tools'
@@ -21,6 +22,7 @@ import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
+import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setActionsDataRoot } from './actions/actionsStore'
@@ -76,11 +78,20 @@ if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 
-// Single-instance lock: quit second instance, enter no-op mode
-const gotLock = app.requestSingleInstanceLock()
-if (!gotLock) {
+// Single-instance lock: quit second instance, enter no-op mode.
+// Packaged Steam launches may request a relaunch first — honor it BEFORE
+// taking the lock, or the relaunched second process loses the lock and the
+// first process keeps running Steam-less forever.
+let gotLock = false
+if (maybeRelaunchViaSteam()) {
   app.quit()
   // Remainder of this module must be guarded so no whenReady handler runs
+} else {
+  gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+    // Remainder of this module must be guarded so no whenReady handler runs
+  }
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -191,6 +202,7 @@ if (gotLock) {
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     registerPluginsIpc(dataRoot)
+    registerWorkshopIpc(dataRoot)
     registerMemoryIpc(dataRoot)
     registerHarnessIpc(dataRoot)
     registerActionsIpc()
