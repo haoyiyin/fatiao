@@ -32,6 +32,7 @@ import {
 } from '../pluginsStore'
 import {
   getSteamClient,
+  isSteamArchUnsupported,
   STEAM_APP_ID,
   publishedFileIdToString,
   parsePublishedFileId,
@@ -168,6 +169,12 @@ export async function publishWorkshopItem(
 ): Promise<PublishResult> {
   const client = getSteamClient()
   if (client === null) {
+    if (isSteamArchUnsupported()) {
+      throw new WorkshopError(
+        'E_STEAM_ARCH_UNSUPPORTED',
+        'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+      )
+    }
     throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
   }
   const steam = client as unknown as PublishClient

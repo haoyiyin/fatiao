@@ -28,6 +28,7 @@ export default function WorkshopList(props: {
   const [items, setItems] = useState<WorkshopItem[]>([])
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
+  const [archUnsupported, setArchUnsupported] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [localInstalled, setLocalInstalled] = useState<Record<string, boolean>>({})
@@ -36,6 +37,7 @@ export default function WorkshopList(props: {
     let cancelled = false
     setItems([])
     setOffline(false)
+    setArchUnsupported(false)
     setLoadFailed(false)
     setLocalInstalled({})
     setLoading(true)
@@ -43,7 +45,13 @@ export default function WorkshopList(props: {
       try {
         const status = (await api().workshopStatus()) as IpcResult<{ available: boolean }>
         if (!status?.ok || !status.value?.available) {
-          if (!cancelled) setOffline(true)
+          if (!cancelled) {
+            if (!status?.ok && status?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED') {
+              setArchUnsupported(true)
+            } else {
+              setOffline(true)
+            }
+          }
           return
         }
         const list = (await api().workshopList({
@@ -99,8 +107,15 @@ export default function WorkshopList(props: {
     [kind, locale, msg, onInstalled],
   )
 
-  if (offline) {
-    return <Empty description={t(locale, 'workshop.steamOffline')} style={{ marginTop: 40 }} />
+  if (offline || archUnsupported) {
+    return (
+      <Empty
+        description={
+          t(locale, archUnsupported ? 'workshop.archUnsupported' : 'workshop.steamOffline')
+        }
+        style={{ marginTop: 40 }}
+      />
+    )
   }
   if (loadFailed) {
     return <Empty description={t(locale, 'workshop.loadError')} style={{ marginTop: 40 }} />

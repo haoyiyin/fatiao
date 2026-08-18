@@ -1,3 +1,11 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+
+# ARM64 Windows dev runs x64 Electron for steamworks.js (win32-x64 only).
+# Without this pnpm only installs optional deps for the host arch (arm64),
+# so @koromix/koffi-win32-x64 is missing and x64 Electron crashes with
+# "Cannot find the native Koffi module". Keep both archs installed.
+supportedArchitectures:
+  os: [win32, darwin, linux]
+  cpu: [x64, arm64]

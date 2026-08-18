@@ -9,6 +9,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -29,7 +30,13 @@ if (process.platform === 'darwin') {
 
 // steamworks.js ships win32-x64 only. On ARM64 Windows, point Electron at a
 // cached x64 build so workshop init can load steam_api64.dll.
-if (process.platform === 'win32' && process.arch === 'arm64') {
+const isArm64Host = () =>
+  process.arch === 'arm64' ||
+  os.arch() === 'arm64' ||
+  (process.env.PROCESSOR_ARCHITECTURE || '').toUpperCase() === 'ARM64' ||
+  (process.env.PROCESSOR_ARCHITEW6432 || '').toUpperCase() === 'ARM64'
+
+if (process.platform === 'win32' && !env.ELECTRON_OVERRIDE_DIST_PATH && isArm64Host()) {
   const ensure = spawnSync(process.execPath, [join(scriptsDir, 'ensure-electron-x64.mjs')], {
     cwd: desktopRoot,
     encoding: 'utf8',
@@ -46,6 +53,8 @@ if (process.platform === 'win32' && process.arch === 'arm64') {
       .at(-1)
     if (dest && existsSync(join(dest, 'electron.exe'))) {
       env.ELECTRON_OVERRIDE_DIST_PATH = dest
+      // electron-vite reads ELECTRON_EXEC_PATH, not ELECTRON_OVERRIDE_DIST_PATH
+      env.ELECTRON_EXEC_PATH = join(dest, 'electron.exe')
       console.log('dev: using x64 Electron for Steam', dest)
     }
   }

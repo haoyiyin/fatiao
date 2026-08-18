@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-import { isSteamAvailable } from './steamClient'
+import { isSteamAvailable, isSteamArchUnsupported } from './steamClient'
 import { listWorkshopItems, type WorkshopItem } from './workshopQuery'
 import { installWorkshopItem, WorkshopError, type InstallResult } from './workshopInstall'
 import { publishWorkshopItem, type PublishResult } from './workshopPublish'
@@ -53,6 +53,12 @@ export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
     async (): Promise<Result<{ available: boolean }>> => {
+      if (isSteamArchUnsupported()) {
+        return failure(
+          'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+          'E_STEAM_ARCH_UNSUPPORTED',
+        )
+      }
       try {
         return success({ available: isSteamAvailable() })
       } catch (err) {

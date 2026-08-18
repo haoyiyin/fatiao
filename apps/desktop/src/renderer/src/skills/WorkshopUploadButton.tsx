@@ -116,6 +116,8 @@ export default function WorkshopUploadButton(props: {
       }
       if (res?.fatiaoCode === 'E_STEAM_UNAVAILABLE') {
         msg.error(t(locale, 'workshop.uploadOffline'))
+      } else if (res?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED') {
+        msg.error(t(locale, 'workshop.uploadArchUnsupported'))
       } else {
         msg.error(res?.message || t(locale, 'workshop.uploadError'))
       }

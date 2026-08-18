@@ -234,6 +234,8 @@ export type MessageKey =
   | 'workshop.tab'
   | 'workshop.installedTab'
   | 'workshop.steamOffline'
+  | 'workshop.archUnsupported'
+  | 'workshop.uploadArchUnsupported'
   | 'workshop.empty'
   | 'workshop.install'
   | 'workshop.installing'
@@ -686,6 +688,9 @@ const zh: Record<MessageKey, string> = {
   'workshop.tab': '创意工坊',
   'workshop.installedTab': '已安装',
   'workshop.steamOffline': 'Steam 未运行，无法浏览创意工坊',
+  'workshop.archUnsupported':
+    '当前为 ARM64 原生 Electron，创意工坊仅支持 x64。请用 pnpm dev:desktop 重启（已自动下载 x64 Electron）',
+  'workshop.uploadArchUnsupported': '当前为 ARM64 原生 Electron，无法上传。请用 pnpm dev:desktop 重启',
   'workshop.empty': '暂无工坊内容',
   'workshop.install': '安装',
   'workshop.installing': '安装中…',
@@ -1138,6 +1143,10 @@ const en: Record<MessageKey, string> = {
   'workshop.tab': 'Workshop',
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',
+  'workshop.archUnsupported':
+    'Running native ARM64 Electron — Workshop requires x64. Restart via pnpm dev:desktop (x64 Electron already cached).',
+  'workshop.uploadArchUnsupported':
+    'Running native ARM64 Electron — Workshop requires x64. Restart via pnpm dev:desktop (x64 Electron already cached).',
   'workshop.empty': 'No workshop items',
   'workshop.install': 'Install',
   'workshop.installing': 'Installing…',

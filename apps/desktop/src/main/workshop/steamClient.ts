@@ -44,6 +44,7 @@ type SteamworksJs = {
 }
 
 let cached: SteamClient | null = null
+let lastInitError: string | null = null
 let attempted = false
 let logged = false
 
@@ -77,15 +78,30 @@ export function getSteamClient(): SteamClient | null {
     const client = steamworks.init(STEAM_APP_ID)
     if (!client) {
       cached = null
-      logOnce('steamworks.init returned no client (Steam not running?)')
+      lastInitError = 'steamworks.init returned no client (Steam not running?)'
+      logOnce(lastInitError)
       return cached
     }
     cached = client
+    lastInitError = null
   } catch (err) {
     cached = null
-    logOnce(`steam init failed: ${err instanceof Error ? err.message : String(err)}`)
+    lastInitError = err instanceof Error ? err.message : String(err)
+    if (isSteamArchUnsupported()) {
+      logOnce(`steam init failed (ARM64): ${lastInitError} — run via x64 Electron (pnpm dev:desktop)`)
+    } else {
+      logOnce(`steam init failed: ${lastInitError}`)
+    }
   }
   return cached
+}
+
+export function getSteamInitError(): string | null {
+  return lastInitError
+}
+
+export function isSteamArchUnsupported(): boolean {
+  return lastInitError !== null && /Unsupported OS/i.test(lastInitError) && /arm64/i.test(lastInitError)
 }
 
 export function isSteamAvailable(): boolean {

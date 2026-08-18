@@ -5,7 +5,12 @@
  */
 import { copyFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { getSteamClient, parsePublishedFileId, itemReadyToImport } from './steamClient'
+import {
+  getSteamClient,
+  isSteamArchUnsupported,
+  parsePublishedFileId,
+  itemReadyToImport,
+} from './steamClient'
 import {
   findSkillDirBySlug,
   importSkillDir,
@@ -114,6 +119,12 @@ export async function installWorkshopItem(
 ): Promise<InstallResult> {
   const client = getSteamClient()
   if (client === null) {
+    if (isSteamArchUnsupported()) {
+      throw new WorkshopError(
+        'E_STEAM_ARCH_UNSUPPORTED',
+        'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+      )
+    }
     throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
   }
 
