@@ -1,7 +1,8 @@
 import { ipcMain, dialog } from 'electron'
 import { z } from 'zod'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
+import { importSessionCwdFile } from './artifact/tools'
 import {
   ensureSessionDir,
   deleteSessionDir,
@@ -104,7 +105,7 @@ const UploadFilesSchema = z.object({
   sessionId: z.string().min(1),
 })
 
-type UploadValue = { name: string; relPath: string; size: number }
+type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
 
 // ── Shared result type ──
 interface EnsureDirValue {
@@ -217,10 +218,18 @@ export function registerSessionIpc(): void {
 
         const dest = join(uploadsDir, finalName)
         copyFileSync(p, dest)
+        let artifactId: string | undefined
+        try {
+          const meta = await importSessionCwdFile({ absPath: dest, sessionCwd: abs, sessionId })
+          if (meta?.id) artifactId = meta.id
+        } catch {
+          // preview artifact is best-effort; upload still succeeds
+        }
         out.push({
           name: finalName,
           relPath: `uploads/${finalName}`,
           size,
+          ...(artifactId ? { artifactId } : {}),
         })
       }
       return success(out)

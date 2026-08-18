@@ -27,6 +27,7 @@ export interface Attachment {
   name: string
   relPath: string
   size: number
+  artifactId?: string
 }
 
 export interface Message {

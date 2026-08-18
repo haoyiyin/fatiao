@@ -521,37 +521,66 @@ export default function ChatComposer({
           className="ft-composer-attachments"
           style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}
         >
-          {pendingAttachments.map((a) => (
-            <span
-              key={a.id}
-              title={a.name}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '2px 8px',
-                borderRadius: 4,
-                background: 'rgba(0,0,0,0.04)',
-                fontSize: 12,
-              }}
-            >
-              {a.name}
-              <button
-                type="button"
-                aria-label={t(locale, 'composer.removeAttachment')}
-                onClick={() => setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+          {pendingAttachments.map((a) => {
+            const canPreview = !!a.artifactId
+            return (
+              <span
+                key={a.id}
+                title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
+                role={canPreview ? 'button' : undefined}
+                tabIndex={canPreview ? 0 : undefined}
+                onClick={
+                  canPreview
+                    ? () => {
+                        const sid = store.activeSessionId
+                        if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                      }
+                    : undefined
+                }
+                onKeyDown={
+                  canPreview
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          const sid = store.activeSessionId
+                          if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                        }
+                      }
+                    : undefined
+                }
                 style={{
-                  border: 'none',
-                  background: 'transparent',
-                  cursor: 'pointer',
-                  padding: 0,
                   display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 8px',
+                  borderRadius: 4,
+                  background: 'rgba(0,0,0,0.04)',
+                  fontSize: 12,
+                  cursor: canPreview ? 'pointer' : undefined,
                 }}
+                className={canPreview ? 'ft-composer-attachment-clickable' : undefined}
               >
-                <CloseOutlined style={{ fontSize: 10 }} />
-              </button>
-            </span>
-          ))}
+                {a.name}
+                <button
+                  type="button"
+                  aria-label={t(locale, 'composer.removeAttachment')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    cursor: 'pointer',
+                    padding: 0,
+                    display: 'inline-flex',
+                  }}
+                >
+                  <CloseOutlined style={{ fontSize: 10 }} />
+                </button>
+              </span>
+            )
+          })}
         </div>
       )}
       <HostSlotOutlet name="conversation.input.dock" />

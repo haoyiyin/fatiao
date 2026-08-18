@@ -1,8 +1,5 @@
-import {
-  useMemo,
-  type DragEvent,
-} from 'react'
-import { Button, Empty, Typography, App } from 'antd'
+import { useMemo } from 'react'
+import { Button, Empty } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -11,8 +8,6 @@ import type { Artifact } from '../types/session'
 import ArtifactEditorShell from './editors/ArtifactEditorShell'
 import BrowserPanel from './BrowserPanel'
 import { getFormatIcon } from './FormatGlyph'
-
-const { Text } = Typography
 
 interface OutputPanelProps {
   expanded: boolean
@@ -24,39 +19,8 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  const { message: msg } = App.useApp()
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
-
-  const OFFICE_DROP_EXTS = new Set(['.docx', '.xlsx', '.pptx'])
-
-  const handleDrop = async (e: DragEvent<HTMLDivElement>): Promise<void> => {
-    e.preventDefault()
-    if (!store.activeSessionId) return
-    const file = e.dataTransfer.files[0]
-    if (!file) return
-    const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
-    if (!OFFICE_DROP_EXTS.has(ext)) {
-      msg.error(t(locale, 'output.dropImportBad'))
-      return
-    }
-    const absPath = window.api.getPathForFile(file)
-    if (!absPath) {
-      msg.error(t(locale, 'output.importOfficeFail'))
-      return
-    }
-    try {
-      const res = (await window.api.officeImportFile({
-        sessionId: store.activeSessionId,
-        absPath,
-      })) as { ok?: boolean; message?: string }
-      if (!res?.ok) {
-        msg.error(res?.message || t(locale, 'output.importOfficeFail'))
-      }
-    } catch {
-      msg.error(t(locale, 'output.importOfficeFail'))
-    }
-  }
 
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
   const activeBrowserTab: boolean = session?.activeBrowserTab ?? false
@@ -78,12 +42,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
   const openedTabs = artifactList.filter((a) => (session?.openedArtifactIds ?? []).includes(a.id))
 
   return (
-    <div
-      className="ft-output"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={handleDrop}
-      title={t(locale, 'output.dropImportHint')}
-    >
+    <div className="ft-output">
       <div className="ft-output-header">
         <div className="ft-output-header-left">
           <Button

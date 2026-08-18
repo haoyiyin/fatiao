@@ -14,6 +14,7 @@ export type MessageKey =
   | 'composer.upload'
   | 'composer.removeAttachment'
   | 'attachment.label'
+  | 'attachment.openPreview'
   | 'composer.running'
   | 'composer.send'
   | 'composer.model'
@@ -471,6 +472,7 @@ const zh: Record<MessageKey, string> = {
   'composer.upload': '上传文件',
   'composer.removeAttachment': '移除附件',
   'attachment.label': '附件',
+  'attachment.openPreview': '在右侧预览',
   'composer.running': '执行中…',
   'composer.send': '发送',
   'composer.model': '模型',
@@ -929,6 +931,7 @@ const en: Record<MessageKey, string> = {
   'composer.upload': 'Upload files',
   'composer.removeAttachment': 'Remove attachment',
   'attachment.label': 'Attachment',
+  'attachment.openPreview': 'Open in preview',
   'composer.running': 'Running…',
   'composer.send': 'Send',
   'composer.model': 'Model',

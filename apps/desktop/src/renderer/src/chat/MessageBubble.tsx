@@ -530,15 +530,44 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
             </div>
             {message.attachments?.length ? (
               <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                {message.attachments.map((a) => (
-                  <div key={a.id} className="ft-attachment-card">
-                    <PaperClipOutlined />
-                    <span className="ft-attachment-name" title={a.name}>
-                      {a.name}
-                    </span>
-                    <span className="ft-attachment-size">{formatBytes(a.size)}</span>
-                  </div>
-                ))}
+                {message.attachments.map((a) => {
+                  const canPreview = !!a.artifactId
+                  return (
+                    <div
+                      key={a.id}
+                      className={`ft-attachment-card${canPreview ? ' ft-attachment-card-clickable' : ''}`}
+                      role={canPreview ? 'button' : undefined}
+                      tabIndex={canPreview ? 0 : undefined}
+                      title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
+                      aria-label={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
+                      onClick={
+                        canPreview
+                          ? () => {
+                              const sid = store.activeSessionId
+                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                            }
+                          : undefined
+                      }
+                      onKeyDown={
+                        canPreview
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                const sid = store.activeSessionId
+                                if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      <PaperClipOutlined />
+                      <span className="ft-attachment-name" title={a.name}>
+                        {a.name}
+                      </span>
+                      <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                    </div>
+                  )
+                })}
               </div>
             ) : null}
           </div>
@@ -556,15 +585,44 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
             ) : null}
             {message.attachments?.length ? (
               <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                {message.attachments.map((a) => (
-                  <div key={a.id} className="ft-attachment-card">
-                    <PaperClipOutlined />
-                    <span className="ft-attachment-name" title={a.name}>
-                      {a.name}
-                    </span>
-                    <span className="ft-attachment-size">{formatBytes(a.size)}</span>
-                  </div>
-                ))}
+                {message.attachments.map((a) => {
+                  const canPreview = !!a.artifactId
+                  return (
+                    <div
+                      key={a.id}
+                      className={`ft-attachment-card${canPreview ? ' ft-attachment-card-clickable' : ''}`}
+                      role={canPreview ? 'button' : undefined}
+                      tabIndex={canPreview ? 0 : undefined}
+                      title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
+                      aria-label={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
+                      onClick={
+                        canPreview
+                          ? () => {
+                              const sid = store.activeSessionId
+                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                            }
+                          : undefined
+                      }
+                      onKeyDown={
+                        canPreview
+                          ? (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                const sid = store.activeSessionId
+                                if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
+                              }
+                            }
+                          : undefined
+                      }
+                    >
+                      <PaperClipOutlined />
+                      <span className="ft-attachment-name" title={a.name}>
+                        {a.name}
+                      </span>
+                      <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                    </div>
+                  )
+                })}
               </div>
             ) : null}
             <div
