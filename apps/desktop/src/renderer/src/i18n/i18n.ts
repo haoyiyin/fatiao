@@ -205,7 +205,6 @@ export type MessageKey =
   | 'skills.toggleError'
   | 'skills.enabled'
   | 'skills.disabled'
-  | 'skills.factory'
   | 'skills.create'
   | 'skills.createTemplate'
   | 'nav.plugins'
@@ -222,7 +221,6 @@ export type MessageKey =
   | 'plugins.loadError'
   | 'plugins.enabled'
   | 'plugins.disabled'
-  | 'plugins.toolsCount'
   | 'plugins.create'
   | 'plugins.createTemplate'
   | 'plugins.configTitle'
@@ -659,7 +657,6 @@ const zh: Record<MessageKey, string> = {
   'skills.toggleError': '切换失败',
   'skills.enabled': '已启用',
   'skills.disabled': '已禁用',
-  'skills.factory': '出厂',
   'skills.create': '制作技能',
   'skills.createTemplate': '帮我创建一个技能：',
   'nav.plugins': '插件',
@@ -676,7 +673,6 @@ const zh: Record<MessageKey, string> = {
   'plugins.loadError': '加载插件失败',
   'plugins.enabled': '已启用',
   'plugins.disabled': '已禁用',
-  'plugins.toolsCount': '工具',
   'plugins.create': '制作插件',
   'plugins.createTemplate': '帮我做一个插件：',
   'plugins.configTitle': '插件配置',
@@ -1113,7 +1109,6 @@ const en: Record<MessageKey, string> = {
   'skills.toggleError': 'Failed to toggle',
   'skills.enabled': 'Enabled',
   'skills.disabled': 'Disabled',
-  'skills.factory': 'Built-in',
   'skills.create': 'Create skill',
   'skills.createTemplate': 'Help me create a skill: ',
   'nav.plugins': 'Plugins',
@@ -1130,7 +1125,6 @@ const en: Record<MessageKey, string> = {
   'plugins.loadError': 'Failed to load plugins',
   'plugins.enabled': 'Enabled',
   'plugins.disabled': 'Disabled',
-  'plugins.toolsCount': 'tools',
   'plugins.create': 'Create plugin',
   'plugins.createTemplate': 'Help me make a plugin: ',
   'plugins.configTitle': 'Plugin settings',

@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Segmented, Switch, Space, Tag } from 'antd'
+import { Button, List, Empty, Typography, App, Segmented, Switch } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -183,14 +183,9 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
               >
                 <List.Item.Meta
                   title={
-                    <Space size={8}>
-                      <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                        {row.name}
-                      </Text>
-                      {row.source === 'factory' ? (
-                        <Tag style={{ marginInlineEnd: 0 }}>{t(locale, 'skills.factory')}</Tag>
-                      ) : null}
-                    </Space>
+                    <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                      {row.name}
+                    </Text>
                   }
                   description={
                     <span

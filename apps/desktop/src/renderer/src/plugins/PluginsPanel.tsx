@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Switch, Space, Tag, Segmented } from 'antd'
+import { Button, List, Empty, Typography, App, Switch, Segmented } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -212,14 +212,9 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
               >
                 <List.Item.Meta
                   title={
-                    <Space size={8}>
-                      <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                        {row.name}
-                      </Text>
-                      <Tag style={{ marginInlineEnd: 0 }}>
-                        {t(locale, 'plugins.toolsCount')} {row.toolsCount}
-                      </Tag>
-                    </Space>
+                    <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                      {row.name}
+                    </Text>
                   }
                   description={
                     <span
