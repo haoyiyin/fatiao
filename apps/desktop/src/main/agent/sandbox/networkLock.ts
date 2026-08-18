@@ -11,6 +11,7 @@
 import * as net from 'node:net'
 import * as tls from 'node:tls'
 import * as http from 'node:http'
+import * as https from 'node:https'
 
 // ── State ──────────────────────────────────────────────────────────────────────
 
@@ -163,7 +164,7 @@ function fetchViaProxy(
             }
           }
 
-          const req = http.request({
+          const req = (isHttps ? https : http).request({
             method,
             hostname: host,
             port,
@@ -171,7 +172,8 @@ function fetchViaProxy(
             headers: reqHeaders,
             createConnection: () => tunnelSocket,
             agent: false as any, // No connection pooling for proxied connections
-          }, (res) => {
+            ...(isHttps ? { servername: host } : {}),
+          } as any, (res) => {
             const chunks: Buffer[] = []
             res.on('data', (chunk: Buffer) => chunks.push(chunk))
             res.on('end', () => {
