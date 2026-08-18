@@ -319,40 +319,63 @@ async function run() {
     assert((await base.readTarget('user')) === '', 'conflict-before-memory: memory file untouched')
   }
 
-  // 12. STATE_CHANGED on first save → restore called with pre files
+  // 13. refine materializes skill/subagent into agent/evolution; rollback reconciles
   {
     const root = mkRoot()
-    const st = emptyState()
-    st.entries.prompt['p1'] = mkEntry('prompt', 'p1', 'old')
-    await saveHarnessState(root, st)
-    const base = makeMemoryExec(root)
-    const restored = []
-    const mem = {
-      readTarget: base.readTarget,
-      async execute(ops) {
-        const res = await base.execute(ops)
-        // mutate harness_state.json (with explicit mtime bump to defeat coarse
-        // filesystem timestamp granularity) to trip the mtime guard on next save
-        writeFileSync(harnessFile(root), JSON.stringify(emptyState(), null, 2))
-        utimesSync(harnessFile(root), new Date(), new Date(Date.now() + 2000))
-        return res
-      },
-      async restore(files) {
-        restored.push(...Object.keys(files))
-        return base.restore(files)
-      },
-    }
     const llm = makeLLM(async () => ({
       text: proposalJSON([
-        { action: 'create', kind: 'prompt', id: 'p2', title: 'P2', content: 'C2' },
-        { action: 'create', kind: 'memory', id: '', target: 'user', content: 'Cmem' },
+        {
+          action: 'create',
+          kind: 'skill',
+          id: 'evo-skill',
+          title: 'Evo',
+          content: '---\nname: evo-skill\ndescription: d\n---\nbody',
+        },
+        { action: 'create', kind: 'subagent', id: 'evo-sub', title: 'Sub', content: 'instructions here' },
       ]),
       stopReason: 'stop',
     }))
-    const res = await refineHarnessOnce({ ...llm, memoryOps: mem }, root, { trigger: 'test' })
-    assert(res.ok === false && res.code === 'STATE_CHANGED', 'save-conflict: STATE_CHANGED')
-    assert(restored.includes('user'), 'save-conflict: restore called with pre files')
-    assert((await base.readTarget('user')) === '', 'save-conflict: memory file restored to preContent')
+    const res = await refineHarnessOnce(llm, root, { trigger: 'test' })
+    assert(res.ok === true, 'evo: refine ok')
+    const skFile = join(root, 'agent', 'evolution', 'skills', 'evo-skill', 'SKILL.md')
+    const suFile = join(root, 'agent', 'evolution', 'subagents', 'evo-sub', 'AGENT.md')
+    assert(
+      existsSync(skFile) && readFileSync(skFile, 'utf8').includes('name: evo-skill'),
+      'evo: skill SKILL.md written to evolution',
+    )
+    assert(
+      existsSync(suFile) && readFileSync(suFile, 'utf8').includes('## Instructions'),
+      'evo: subagent AGENT.md written to evolution',
+    )
+    const rb = await rollbackRefinement(root, res.id)
+    assert(rb.ok === true, 'evo: rollback ok')
+    assert(
+      !existsSync(join(root, 'agent', 'evolution', 'skills', 'evo-skill')),
+      'evo: rollback removes evolution skill dir',
+    )
+    assert(
+      !existsSync(join(root, 'agent', 'evolution', 'subagents', 'evo-sub')),
+      'evo: rollback removes evolution subagent dir',
+    )
+  }
+
+  // 14. rollback of update restores pre-edit evolution mirror content
+  {
+    const root = mkRoot()
+    const st = emptyState()
+    st.entries.subagent['su1'] = mkEntry('subagent', 'su1', 'old body')
+    await saveHarnessState(root, st)
+    const llm = makeLLM(async () => ({
+      text: proposalJSON([{ action: 'update', kind: 'subagent', id: 'su1', title: 'S1', content: 'new body' }]),
+      stopReason: 'stop',
+    }))
+    const res = await refineHarnessOnce(llm, root, { trigger: 'test' })
+    assert(res.ok === true, 'evo-update: refine ok')
+    const suFile = join(root, 'agent', 'evolution', 'subagents', 'su1', 'AGENT.md')
+    assert(readFileSync(suFile, 'utf8').includes('new body'), 'evo-update: mirror has new body')
+    const rb = await rollbackRefinement(root, res.id)
+    assert(rb.ok === true, 'evo-update: rollback ok')
+    assert(readFileSync(suFile, 'utf8').includes('old body'), 'evo-update: mirror restored to old body')
   }
 }
 

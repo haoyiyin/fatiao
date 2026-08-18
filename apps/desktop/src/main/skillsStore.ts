@@ -346,6 +346,21 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
     seen.add(dir)
   }
 
+  // evolution products: dataRoot/agent/evolution/skills/<slug>/SKILL.md.
+  // Slugs already emitted from the skills root win (no duplicate registration).
+  const evolutionRoot = join(dataRoot, 'agent', 'evolution', 'skills')
+  if (existsSync(evolutionRoot)) {
+    const emittedSlugs = new Set(paths.map((p) => basename(p)))
+    for (const ent of readdirSync(evolutionRoot, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
+      if (disabled.has(ent.name) || emittedSlugs.has(ent.name)) continue
+      const dir = join(evolutionRoot, ent.name)
+      if (!existsSync(join(dir, 'SKILL.md'))) continue
+      paths.push(dir)
+      emittedSlugs.add(ent.name)
+    }
+  }
+
   return paths
 }
 

@@ -28,7 +28,12 @@ import {
   applyRefinementProposal,
   TRUNCATED_JSON_ERROR,
 } from './refineCore'
-import type { MemoryOp } from './refineCore'
+import type { MemoryOp, AppliedEdit } from './refineCore'
+import {
+  writeEvolutionSkill,
+  writeEvolutionSubagent,
+  removeEvolutionEntry,
+} from './evolutionStore'
 
 export interface MemoryOpsExecutor {
   execute(ops: MemoryOp[]): Promise<{
@@ -96,6 +101,66 @@ function stateSummary(state: HarnessState): string {
     for (const e of entries) parts.push(`- ${e.id}: ${e.title}`)
   }
   return parts.join('\n') || '(empty)'
+}
+
+/**
+ * Best-effort mirror of applied skill/subagent edits into agent/evolution.
+ * Runs AFTER state save succeeds — state stays the source of truth, so a
+ * mirror failure is logged, never rolled back.
+ */
+async function materializeEvolutionEdits(dataRoot: string, applied: AppliedEdit[]): Promise<void> {
+  for (const a of applied) {
+    if (!a.applied) continue
+    const kind = a.edit.kind
+    if (kind !== 'skill' && kind !== 'subagent') continue
+    try {
+      if (a.after) {
+        if (kind === 'skill') await writeEvolutionSkill(dataRoot, a.after.id, a.after.content)
+        else await writeEvolutionSubagent(dataRoot, a.after.id, a.after.title, a.after.content)
+      } else if (kind === 'skill') {
+        await removeEvolutionEntry(dataRoot, 'skill', a.edit.id)
+      } else {
+        await removeEvolutionEntry(dataRoot, 'subagent', a.edit.id)
+      }
+    } catch (err) {
+      console.warn(
+        `[refineLoop] evolution mirror failed for ${kind}:${a.edit.id}:`,
+        (err as Error).message,
+      )
+    }
+  }
+}
+
+/**
+ * Rollback reconciliation for agent/evolution mirrors: snapshot entries are
+ * rewritten (update/delete-rollback), current-only ids are removed
+ * (create-rollback). Best-effort after state save succeeded.
+ */
+async function reconcileEvolutionMirrors(
+  dataRoot: string,
+  snapshot: SnapshotPayload,
+  currentState: HarnessState,
+): Promise<void> {
+  for (const kind of ['skill', 'subagent'] as const) {
+    const snapshotIds = new Set(Object.keys(snapshot.state.entries[kind]))
+    for (const id of snapshotIds) {
+      const entry = snapshot.state.entries[kind][id]
+      try {
+        if (kind === 'skill') await writeEvolutionSkill(dataRoot, id, entry.content)
+        else await writeEvolutionSubagent(dataRoot, id, entry.title, entry.content)
+      } catch (err) {
+        console.warn(`[refineLoop] evolution rollback mirror failed for ${kind}:${id}:`, (err as Error).message)
+      }
+    }
+    for (const id of Object.keys(currentState.entries[kind])) {
+      if (snapshotIds.has(id)) continue
+      try {
+        await removeEvolutionEntry(dataRoot, kind, id)
+      } catch (err) {
+        console.warn(`[refineLoop] evolution rollback remove failed for ${kind}:${id}:`, (err as Error).message)
+      }
+    }
+  }
 }
 
 /**
@@ -277,6 +342,9 @@ async function refineHarnessOnceInner(
   }
   await recordRefinement(dataRoot, result)
 
+  // 11b. materialize applied skill/subagent edits into agent/evolution (mirror)
+  await materializeEvolutionEdits(dataRoot, applied.applied)
+
   // 11. success
   return {
     ok: true,
@@ -344,6 +412,9 @@ async function rollbackRefinementInner(
   // 3. rebuild state from snapshot (pre-refine baseline) and save
   const saved = await saveHarnessState(dataRoot, structuredClone(snapshot.state))
   if (!saved.ok) return { ok: false, code: 'STATE_CHANGED', message: 'harness state changed on disk' }
+
+  // 5. reconcile evolution mirrors for rolled-back skill/subagent entries
+  await reconcileEvolutionMirrors(dataRoot, snapshot, currentState)
 
   return { ok: true, rolledBack }
 }

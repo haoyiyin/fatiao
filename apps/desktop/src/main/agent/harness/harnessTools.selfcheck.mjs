@@ -4,11 +4,18 @@
  *   node apps/desktop/src/main/agent/harness/harnessTools.selfcheck.mjs
  * (imports sibling .ts via Node typeless ESM; harnessOps gets injected deps)
  */
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore.ts'
 import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot, listSkills } from '../../skillsStore.ts'
+import {
+  writeEvolutionSkill,
+  writeEvolutionSubagent,
+  removeEvolutionEntry,
+  evolutionSkillsRoot,
+  evolutionSubagentsRoot,
+} from './evolutionStore.ts'
 import {
   listHarnessOps,
   getHarnessOp,
@@ -33,6 +40,12 @@ function makeDeps(dataRoot) {
     parseFrontmatter,
     removeSkill,
     skillsRoot,
+    evolution: {
+      writeSkill: (slug, content) => writeEvolutionSkill(dataRoot, slug, content),
+      writeSubagent: (id, title, content) => writeEvolutionSubagent(dataRoot, id, title, content),
+      removeSkill: (id) => removeEvolutionEntry(dataRoot, 'skill', id),
+      removeSubagent: (id) => removeEvolutionEntry(dataRoot, 'subagent', id),
+    },
   }
 }
 
@@ -50,16 +63,18 @@ async function run(dataRoot) {
   const list2 = await listHarnessOps(deps, 'prompt')
   assert(list2.entries.length === 0, 'remove → list empty')
 
-  // 2. skill materialization
+  // 2. skill materialization (+ evolution mirror)
   const slug = 'hello-skill'
   const content = `---\nname: ${slug}\ndescription: says hello\n---\n\n# Hello`
   await upsertHarnessOp(deps, { kind: 'skill', title: slug, content, id: slug })
-  const skillPath = join(skillsRoot(dataRoot), 'custom', slug, 'SKILL.md')
+  const skillPath = join(skillsRoot(dataRoot), slug, 'SKILL.md')
   assert(existsSync(skillPath), 'skill SKILL.md materialized')
+  const evoSkillPath = join(evolutionSkillsRoot(dataRoot), slug, 'SKILL.md')
+  assert(existsSync(evoSkillPath), 'evolution skills mirror materialized')
   const skills = listSkills(dataRoot)
   assert(skills.some((s) => s.slug === slug), 'listSkills sees custom skill')
 
-  // 3. factory slug rejected
+  // 3. factory slug is NOT privileged anymore (skillsStore.isFactorySlug === false)
   let threw = false
   try {
     await upsertHarnessOp(deps, {
@@ -71,7 +86,8 @@ async function run(dataRoot) {
   } catch {
     threw = true
   }
-  assert(threw, 'factory slug upsert throws')
+  assert(!threw, 'factory slug upsert allowed (no skill privileged)')
+  await removeHarnessOp(deps, 'skill', 'write-a-skill')
 
   // 4. malformed frontmatter rejected
   threw = false
@@ -85,11 +101,40 @@ async function run(dataRoot) {
   // 5. skill.author sugar + remove
   const authored = 'authored-skill'
   await authorSkillOp(deps, { slug: authored, description: 'authored', body: '# Authored' })
-  const authoredPath = join(skillsRoot(dataRoot), 'custom', authored, 'SKILL.md')
+  const authoredPath = join(skillsRoot(dataRoot), authored, 'SKILL.md')
   assert(existsSync(authoredPath), 'skill.author materializes SKILL.md')
+  assert(
+    existsSync(join(evolutionSkillsRoot(dataRoot), authored, 'SKILL.md')),
+    'skill.author materializes evolution mirror',
+  )
 
   await removeHarnessOp(deps, 'skill', slug)
   assert(!existsSync(skillPath), 'remove skill → dir gone')
+  assert(!existsSync(evoSkillPath), 'remove skill → evolution mirror gone')
+
+  // 5a. subagent upsert/remove mirrors agent/evolution/subagents/<id>/AGENT.md
+  await upsertHarnessOp(deps, {
+    kind: 'subagent',
+    title: 'Code Reviewer',
+    content: 'Review diffs for correctness.',
+    id: 'code-reviewer',
+  })
+  const subDir = join(evolutionSubagentsRoot(dataRoot), 'code-reviewer')
+  const agMd = readFileSync(join(subDir, 'AGENT.md'), 'utf8')
+  assert(existsSync(join(subDir, 'AGENT.md')), 'subagent AGENT.md materialized')
+  assert(agMd.includes('name: code-reviewer'), 'AGENT.md frontmatter name = id')
+  assert(agMd.includes('## Instructions'), 'AGENT.md has Instructions body')
+  await removeHarnessOp(deps, 'subagent', 'code-reviewer')
+  assert(!existsSync(subDir), 'remove subagent → evolution dir gone')
+
+  // 5b. path escape guard in evolutionStore
+  threw = false
+  try {
+    await writeEvolutionSkill(dataRoot, '../evil', 'x')
+  } catch {
+    threw = true
+  }
+  assert(threw, 'evolution skill write rejects path escape')
 
   // 5b. base_system_prompt upsert rejected
   threw = false

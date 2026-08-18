@@ -7,6 +7,11 @@ import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore'
 import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot } from '../../skillsStore'
+import {
+  writeEvolutionSkill,
+  writeEvolutionSubagent,
+  removeEvolutionEntry,
+} from './evolutionStore'
 import { REFINEMENT_MAX_OUTPUT_TOKENS } from './refineCore'
 import { getModelAuthRuntime } from '../modelAuth'
 import { resolveLlmConfig } from '../llmConfig'
@@ -44,6 +49,10 @@ function resolveDataRoot(): string {
 }
 
 function makeDeps(dataRoot: string, memoryOps?: MemoryOpsExecutor): HarnessOpsDeps {
+  const evolutionSkillId = (id: string): string => {
+    const m = /^skill:(.+)$/.exec(id)
+    return m ? m[1] : id
+  }
   return {
     dataRoot,
     loadState: () => loadHarnessState(dataRoot),
@@ -55,6 +64,12 @@ function makeDeps(dataRoot: string, memoryOps?: MemoryOpsExecutor): HarnessOpsDe
     removeSkill,
     skillsRoot,
     memoryOps,
+    evolution: {
+      writeSkill: (slug, content) => writeEvolutionSkill(dataRoot, slug, content),
+      writeSubagent: (id, title, content) => writeEvolutionSubagent(dataRoot, id, title, content),
+      removeSkill: (id) => removeEvolutionEntry(dataRoot, 'skill', evolutionSkillId(id)),
+      removeSubagent: (id) => removeEvolutionEntry(dataRoot, 'subagent', id),
+    },
   }
 }
 

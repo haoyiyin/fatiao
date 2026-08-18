@@ -1,10 +1,18 @@
 import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Space, Switch, Popconfirm } from 'antd'
-import { RollbackOutlined } from '@ant-design/icons'
+import { Button, List, Empty, Typography, App, Space, Switch, Popconfirm, Tabs, Collapse } from 'antd'
+import { RollbackOutlined, DeleteOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
 const { Text, Paragraph } = Typography
+
+type HarnessEntryKind = 'prompt' | 'skill' | 'subagent'
+
+interface HarnessEntries {
+  prompt: HarnessEntry[]
+  skill: HarnessEntry[]
+  subagent: HarnessEntry[]
+}
 
 const api = (): Window['api'] => (window as unknown as Window).api
 
@@ -20,36 +28,48 @@ export default function EvolutionSection(): JSX.Element {
   const { settings, setAgentSelfImprove } = useSettings()
   const { locale } = settings
   const [statsValue, setStatsValue] = useState<HarnessStats | null>(null)
+  const [entries, setEntries] = useState<HarnessEntries | null>(null)
   const [refinements, setRefinements] = useState<RefinementResult[]>([])
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [rollingBack, setRollingBack] = useState(false)
+  const [removing, setRemoving] = useState(false)
 
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [statsRes, refsRes] = await Promise.all([
-        api().harnessStats(),
-        api().harnessRefinements(50),
-      ])
-      if (!statsRes?.ok || !statsRes.value || !refsRes?.ok || !refsRes.value) {
+  // withRefinements=false skips the history fetch (cheap refresh after delete)
+  const refresh = useCallback(
+    async (withRefinements: boolean) => {
+      setLoading(true)
+      try {
+        const [statsRes, entriesRes, refsRes] = await Promise.all([
+          api().harnessStats(),
+          api().harnessEntries(),
+          withRefinements ? api().harnessRefinements(50) : Promise.resolve(null),
+        ])
+        if (!statsRes?.ok || !statsRes.value || !entriesRes?.ok || !entriesRes.value ||
+            (withRefinements && (!refsRes?.ok || !refsRes.value))) {
+          setLoadFailed(true)
+          msg.error(
+            statsRes?.message || entriesRes?.message || refsRes?.message ||
+              t(locale, 'settings.evolution.loadError'),
+          )
+          return
+        }
+        setLoadFailed(false)
+        setStatsValue(statsRes.value)
+        setEntries(entriesRes.value)
+        if (withRefinements && refsRes?.value) setRefinements(refsRes.value.refinements)
+      } catch {
         setLoadFailed(true)
-        msg.error(statsRes?.message || refsRes?.message || t(locale, 'settings.evolution.loadError'))
-        return
+        msg.error(t(locale, 'settings.evolution.loadError'))
+      } finally {
+        setLoading(false)
       }
-      setLoadFailed(false)
-      setStatsValue(statsRes.value)
-      setRefinements(refsRes.value.refinements)
-    } catch {
-      setLoadFailed(true)
-      msg.error(t(locale, 'settings.evolution.loadError'))
-    } finally {
-      setLoading(false)
-    }
-  }, [locale])
+    },
+    [locale],
+  )
 
   useEffect(() => {
-    void refresh()
+    void refresh(true)
   }, [refresh])
 
   const handleRollback = useCallback(
@@ -62,7 +82,7 @@ export default function EvolutionSection(): JSX.Element {
         }
         if (res?.ok) {
           msg.success(t(locale, 'settings.evolution.rollbackSuccess'))
-          await refresh()
+          await refresh(true)
         } else {
           msg.error(res?.message || t(locale, 'settings.evolution.rollbackError'))
         }
@@ -75,20 +95,104 @@ export default function EvolutionSection(): JSX.Element {
     [locale, refresh],
   )
 
+  const handleRemove = useCallback(
+    async (kind: HarnessEntryKind, id: string) => {
+      setRemoving(true)
+      try {
+        const res = (await api().harnessRemove({ kind, id })) as {
+          ok: boolean
+          message?: string
+        }
+        if (res?.ok) {
+          msg.success(t(locale, 'settings.evolution.removeSuccess'))
+          await refresh(false)
+        } else {
+          msg.error(res?.message || t(locale, 'settings.evolution.removeError'))
+        }
+      } catch {
+        msg.error(t(locale, 'settings.evolution.removeError'))
+      } finally {
+        setRemoving(false)
+      }
+    },
+    [locale, refresh],
+  )
+
   const stats =
     statsValue &&
     [
       { label: t(locale, 'settings.evolution.statPrompt'), value: statsValue.counts.prompt },
       { label: t(locale, 'settings.evolution.statSkill'), value: statsValue.counts.skill },
       { label: t(locale, 'settings.evolution.statSubagent'), value: statsValue.counts.subagent },
-      { label: t(locale, 'settings.evolution.statMemory'), value: statsValue.counts.memory },
-      { label: t(locale, 'settings.evolution.statCustomSkills'), value: statsValue.customSkills },
       { label: t(locale, 'settings.evolution.statTotalRefinements'), value: statsValue.totalRefinements },
     ]
 
+  const renderEntryRow = (kind: HarnessEntryKind, entry: HarnessEntry): JSX.Element => (
+    <List.Item
+      key={entry.id}
+      actions={[
+        <Popconfirm
+          key="remove"
+          title={t(locale, 'settings.evolution.removeConfirm')}
+          okText={t(locale, 'common.confirm')}
+          cancelText={t(locale, 'common.cancel')}
+          okType="danger"
+          onConfirm={() => void handleRemove(kind, entry.id)}
+          disabled={removing}
+        >
+          <Button
+            size="small"
+            type="text"
+            danger
+            icon={<DeleteOutlined />}
+            disabled={removing}
+            title={t(locale, 'settings.evolution.remove')}
+            aria-label={t(locale, 'settings.evolution.remove')}
+          />
+        </Popconfirm>,
+      ]}
+    >
+      <div style={{ width: '100%' }}>
+        <Space size={8} wrap>
+          <Text strong style={{ fontSize: 12 }}>
+            {entry.title || entry.id}
+          </Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {formatDate(entry.updated_at)}
+          </Text>
+        </Space>
+        <Paragraph
+          style={{ marginTop: 4, marginBottom: 0 }}
+          ellipsis={{ rows: 2, expandable: false }}
+        >
+          {entry.content}
+        </Paragraph>
+      </div>
+    </List.Item>
+  )
+
+  const tabItems = (['prompt', 'skill', 'subagent'] as const).map((kind) => {
+    const rows = entries?.[kind] ?? []
+    return {
+      key: kind,
+      label: `${t(locale, `settings.evolution.tabs.${kind}`)} (${rows.length})`,
+      children:
+        rows.length === 0 && !loading ? (
+          <Empty description={t(locale, 'settings.evolution.emptyEntries')} image={Empty.PRESENTED_IMAGE_SIMPLE} />
+        ) : (
+          <List
+            size="small"
+            loading={loading}
+            dataSource={rows}
+            renderItem={(entry) => renderEntryRow(kind, entry)}
+          />
+        ),
+    }
+  })
+
   return (
     <div>
-      <div style={{ marginBottom: 24 }}>
+      <div style={{ marginBottom: 16 }}>
         <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.evolution.desc')}
         </div>
@@ -117,75 +221,92 @@ export default function EvolutionSection(): JSX.Element {
               <div style={{ fontSize: 16, fontWeight: 500 }}>{s.value}</div>
             </div>
           ))}
-          <div>
-            <div style={{ fontSize: 12, color: 'var(--ft-text-muted)' }}>
-              {t(locale, 'settings.evolution.statLastRefinement')}
-            </div>
-            <div style={{ fontSize: 14 }}>{formatDate(statsValue.lastRefinementAt)}</div>
-          </div>
         </div>
       )}
 
-      {loadFailed && refinements.length === 0 && !loading ? (
+      <Text strong style={{ fontSize: 13 }}>
+        {t(locale, 'settings.evolution.sectionCurrent')}
+      </Text>
+      <Tabs size="small" items={tabItems} style={{ marginTop: 4 }} />
+
+      <Text strong style={{ fontSize: 13 }}>
+        {t(locale, 'settings.evolution.sectionHistory')}
+      </Text>
+      <Collapse
+        style={{ marginTop: 8 }}
+        size="small"
+        items={[
+          {
+            key: 'history',
+            label: `${t(locale, 'settings.evolution.statTotalRefinements')} (${refinements.length})`,
+            children:
+              refinements.length === 0 && !loading ? (
+                <Empty
+                  description={t(locale, 'settings.evolution.empty')}
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                />
+              ) : (
+                <List
+                  size="small"
+                  loading={loading}
+                  dataSource={refinements}
+                  renderItem={(r) => (
+                    <List.Item
+                      key={r.id}
+                      actions={[
+                        <Popconfirm
+                          key="rollback"
+                          title={t(locale, 'settings.evolution.rollbackConfirm')}
+                          okText={t(locale, 'common.confirm')}
+                          cancelText={t(locale, 'common.cancel')}
+                          okType="danger"
+                          onConfirm={() => void handleRollback(r.id)}
+                          disabled={rollingBack}
+                        >
+                          <Button
+                            size="small"
+                            type="text"
+                            danger
+                            icon={<RollbackOutlined />}
+                            disabled={rollingBack}
+                            title={t(locale, 'settings.evolution.rollback')}
+                            aria-label={t(locale, 'settings.evolution.rollback')}
+                          />
+                        </Popconfirm>,
+                      ]}
+                    >
+                      <div style={{ width: '100%' }}>
+                        <Space size={8} wrap>
+                          <Text strong style={{ fontSize: 12 }}>
+                            {r.trigger}
+                          </Text>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {formatDate(r.created_at)}
+                          </Text>
+                        </Space>
+                        {r.changes.length > 0 && (
+                          <div style={{ marginTop: 4 }}>
+                            <Text type="secondary" style={{ fontSize: 12 }}>
+                              {r.changes.join('，')}
+                            </Text>
+                          </div>
+                        )}
+                        <Paragraph
+                          style={{ marginTop: 4, marginBottom: 0 }}
+                          ellipsis={{ rows: 2, expandable: false }}
+                        >
+                          {r.evidence || r.outcome}
+                        </Paragraph>
+                      </div>
+                    </List.Item>
+                  )}
+                />
+              ),
+          },
+        ]}
+      />
+      {loadFailed && statsValue === null && entries === null && refinements.length === 0 && !loading && (
         <Empty description={t(locale, 'settings.evolution.loadError')} />
-      ) : refinements.length === 0 && !loading ? (
-        <Empty description={t(locale, 'settings.evolution.empty')} />
-      ) : (
-        <List
-          size="small"
-          loading={loading}
-          dataSource={refinements.map((r) => ({ key: r.id, kind: 'refinement' as const, r }))}
-          renderItem={(row) => (
-            <List.Item
-              key={row.key}
-              actions={[
-                <Popconfirm
-                  key="rollback"
-                  title={t(locale, 'settings.evolution.rollbackConfirm')}
-                  okText={t(locale, 'common.confirm')}
-                  cancelText={t(locale, 'common.cancel')}
-                  okType="danger"
-                  onConfirm={() => void handleRollback(row.r.id)}
-                  disabled={rollingBack}
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    danger
-                    icon={<RollbackOutlined />}
-                    disabled={rollingBack}
-                    title={t(locale, 'settings.evolution.rollback')}
-                    aria-label={t(locale, 'settings.evolution.rollback')}
-                  />
-                </Popconfirm>,
-              ]}
-            >
-              <div style={{ width: '100%' }}>
-                <Space size={8} wrap>
-                  <Text strong style={{ fontSize: 12 }}>
-                    {row.r.trigger}
-                  </Text>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    {formatDate(row.r.created_at)}
-                  </Text>
-                </Space>
-                {row.r.changes.length > 0 && (
-                  <div style={{ marginTop: 4 }}>
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {row.r.changes.join('，')}
-                    </Text>
-                  </div>
-                )}
-                <Paragraph
-                  style={{ marginTop: 4, marginBottom: 0 }}
-                  ellipsis={{ rows: 2, expandable: false }}
-                >
-                  {row.r.evidence || row.r.outcome}
-                </Paragraph>
-              </div>
-            </List.Item>
-          )}
-        />
       )}
     </div>
   )

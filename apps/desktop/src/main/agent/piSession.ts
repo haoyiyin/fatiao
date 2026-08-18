@@ -15,8 +15,8 @@ import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { getMainSettings } from '../settings/store'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
-import { harnessExtension } from './harness/harnessTools'
-import { loadHarnessState, formatPromptNotesForPrompt } from './harness/harnessStore'
+import { harnessExtension, HARNESS_TOOL_NAMES } from './harness/harnessTools'
+import { loadHarnessState, formatPromptNotesForPrompt, formatEvolutionSubagentsForPrompt } from './harness/harnessStore'
 import { buildMemoryPolicyAppendix } from './memory/memoryPolicy'
 import {
   onUserMessage,
@@ -242,6 +242,9 @@ export async function runPiGoal(
   const harnessNotes = selfImproveWanted
     ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
     : ''
+  const evolutionSubagents = selfImproveWanted
+    ? await formatEvolutionSubagentsForPrompt(dataRoot)
+    : ''
 
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
@@ -310,7 +313,7 @@ export async function runPiGoal(
     noThemes: true,
     systemPromptOverride: () => {
       const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs)
-      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
+      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
     },
   })
   await resourceLoader.reload()
@@ -364,7 +367,7 @@ export async function runPiGoal(
     shellPath: shellRuntime.shellPath ?? undefined,
   })
 
-  // Agent-first: pi coding tools + ask_user_question + subagents
+  // Agent-first: pi coding tools + ask_user_question + subagents + harness
   session.setActiveToolsByName([
     'read',
     'bash',
@@ -377,6 +380,7 @@ export async function runPiGoal(
     GET_SUBAGENT_RESULT_TOOL_NAME,
     STEER_SUBAGENT_TOOL_NAME,
     ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
+    ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
 
   // ── memory learn deps (built once model + runtime are ready) ──

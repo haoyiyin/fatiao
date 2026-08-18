@@ -42,6 +42,13 @@ export interface HarnessOpsDeps {
   removeSkill: (dataRoot: string, skillId: string) => { removed: boolean; message?: string }
   skillsRoot: (dataRoot: string) => string
   memoryOps?: MemoryOpsExecutor
+  /** Mirror writes into agent/evolution (best-effort; optional so selfchecks can omit). */
+  evolution?: {
+    writeSkill: (slug: string, content: string) => Promise<void>
+    writeSubagent: (id: string, title: string, content: string) => Promise<void>
+    removeSkill: (id: string) => Promise<void>
+    removeSubagent: (id: string) => Promise<void>
+  }
 }
 
 function slugify(s: string): string {
@@ -117,6 +124,15 @@ async function upsertEntry(
   if (kind === 'prompt' && id === 'base_system_prompt') {
     throw new Error('BASE_SYSTEM_PROMPT_IMMUTABLE: base system prompt is immutable')
   }
+  if (kind === 'subagent') {
+    // Evolution mirror: agent/evolution/subagents/<id>/AGENT.md before state
+    // commit so a retry-after-STATE_CHANGED only rewrites the file.
+    try {
+      await deps.evolution?.writeSubagent(id, args.title, args.content)
+    } catch (err) {
+      console.warn('[harnessOps] evolution subagent mirror failed:', (err as Error).message)
+    }
+  }
 
   const now = nowIso()
   let entry!: HarnessEntry
@@ -167,6 +183,12 @@ async function upsertSkill(
   const dir = join(deps.skillsRoot(deps.dataRoot), slug)
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'SKILL.md'), args.content, 'utf8')
+  // Evolution mirror: agent/evolution/skills/<slug>/SKILL.md (same pre-commit order).
+  try {
+    await deps.evolution?.writeSkill(slug, args.content)
+  } catch (err) {
+    console.warn('[harnessOps] evolution skill mirror failed:', (err as Error).message)
+  }
 
   return upsertEntry(deps, { kind: 'skill', title: slug, content: args.content, id: slug })
 }
@@ -262,8 +284,21 @@ export async function removeHarnessOp(
 
   if (k === 'skill') {
     if (deps.isFactorySlug(id)) throw new Error(`cannot remove factory skill: ${id}`)
+    // Remove evolution mirror first: an orphan mirror could resurrect the
+    // skill via resolveEnabledSkillPaths after the state entry is gone.
+    try {
+      await deps.evolution?.removeSkill(id)
+    } catch (err) {
+      console.warn('[harnessOps] evolution skill mirror remove failed:', (err as Error).message)
+    }
     const res = deps.removeSkill(deps.dataRoot, id)
     if (!res.removed) throw new Error(res.message ?? 'skill remove failed')
+  } else if (k === 'subagent') {
+    try {
+      await deps.evolution?.removeSubagent(id)
+    } catch (err) {
+      console.warn('[harnessOps] evolution subagent mirror remove failed:', (err as Error).message)
+    }
   }
 
   await mutateState(deps, (state) => {

@@ -24,8 +24,8 @@ import {
   MEMORY_TOOL_NAMES,
   isMemoryToolName,
 } from '../memory/memoryTools'
-import { harnessExtension } from '../harness/harnessTools'
-import { loadHarnessState, formatPromptNotesForPrompt } from '../harness/harnessStore'
+import { harnessExtension, HARNESS_TOOL_NAMES } from '../harness/harnessTools'
+import { loadHarnessState, formatPromptNotesForPrompt, formatEvolutionSubagentsForPrompt } from '../harness/harnessStore'
 import { buildMemoryPolicyAppendix } from '../memory/memoryPolicy'
 import {
   onUserMessage,
@@ -301,6 +301,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   const harnessNotes = selfImproveWanted
     ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
     : ''
+  const evolutionSubagents = selfImproveWanted
+    ? await formatEvolutionSubagentsForPrompt(dataRoot)
+    : ''
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
@@ -315,7 +318,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     noThemes: true,
     systemPromptOverride: () => {
       const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs)
-      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes
+      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
     },
   })
   await resourceLoader.reload()
@@ -339,7 +342,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     settingsManager,
   })
 
-  // Agent-first: pi coding tools + Fatiao desktop extensions (bridged to main)
+  // Agent-first: pi coding tools + Fatiao desktop extensions + harness
   session.setActiveToolsByName([
     'read',
     'bash',
@@ -352,6 +355,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
     GET_SUBAGENT_RESULT_TOOL_NAME,
     STEER_SUBAGENT_TOOL_NAME,
     ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
+    ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
   currentSession = session
 

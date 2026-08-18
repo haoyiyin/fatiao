@@ -338,10 +338,18 @@ export type MessageKey =
   | 'settings.evolution.statPrompt'
   | 'settings.evolution.statSkill'
   | 'settings.evolution.statSubagent'
-  | 'settings.evolution.statMemory'
-  | 'settings.evolution.statCustomSkills'
+
   | 'settings.evolution.statTotalRefinements'
-  | 'settings.evolution.statLastRefinement'
+  | 'settings.evolution.tabs.prompt'
+  | 'settings.evolution.tabs.skill'
+  | 'settings.evolution.tabs.subagent'
+  | 'settings.evolution.sectionCurrent'
+  | 'settings.evolution.sectionHistory'
+  | 'settings.evolution.emptyEntries'
+  | 'settings.evolution.remove'
+  | 'settings.evolution.removeConfirm'
+  | 'settings.evolution.removeSuccess'
+  | 'settings.evolution.removeError'
   | 'settings.evolution.rollback'
   | 'settings.evolution.rollbackConfirm'
   | 'settings.evolution.rollbackSuccess'
@@ -801,17 +809,24 @@ const zh: Record<MessageKey, string> = {
   'settings.memory.saveSuccess': '已保存',
   'settings.memory.saveError': '保存失败',
   'settings.memory.editEmpty': '内容不能为空',
-  'settings.evolution.desc': '让 Fatiao 从每次执行结果中自我改进，自动沉淀提示词、技能与记忆。',
+  'settings.evolution.desc': '让 Fatiao 从每次执行结果中自我改进，自动沉淀提示词、技能与小助理。',
   'settings.evolution.selfImprove': '自我改进',
   'settings.evolution.empty': '暂无改进记录',
   'settings.evolution.loadError': '加载改进记录失败',
   'settings.evolution.statPrompt': '提示词',
-  'settings.evolution.statMemory': '记忆',
   'settings.evolution.statSkill': '技能',
   'settings.evolution.statSubagent': '小助理',
-  'settings.evolution.statCustomSkills': '自定义技能',
   'settings.evolution.statTotalRefinements': '累计改进',
-  'settings.evolution.statLastRefinement': '最近改进',
+  'settings.evolution.tabs.prompt': '提示词',
+  'settings.evolution.tabs.skill': '技能',
+  'settings.evolution.tabs.subagent': '小助理',
+  'settings.evolution.sectionCurrent': '当前沉淀',
+  'settings.evolution.sectionHistory': '改进历史',
+  'settings.evolution.emptyEntries': '暂无沉淀',
+  'settings.evolution.remove': '删除',
+  'settings.evolution.removeConfirm': '确定删除这条沉淀？',
+  'settings.evolution.removeSuccess': '已删除',
+  'settings.evolution.removeError': '删除失败',
   'settings.evolution.rollback': '回滚',
   'settings.evolution.rollbackConfirm': '确定回滚这条改进？',
   'settings.evolution.rollbackSuccess': '已回滚',
@@ -1271,17 +1286,24 @@ const en: Record<MessageKey, string> = {
   'settings.memory.saveSuccess': 'Saved',
   'settings.memory.saveError': 'Failed to save',
   'settings.memory.editEmpty': 'Content cannot be empty',
-  'settings.evolution.desc': 'Let Fatiao self-improve from each run by refining prompts, skills, and memory.',
+  'settings.evolution.desc': 'Let Fatiao self-improve from each run by refining prompts, skills, and subagents.',
   'settings.evolution.selfImprove': 'Self-improve',
   'settings.evolution.empty': 'No refinement records yet',
   'settings.evolution.loadError': 'Failed to load refinements',
   'settings.evolution.statPrompt': 'Prompts',
-  'settings.evolution.statMemory': 'Memories',
   'settings.evolution.statSkill': 'Skills',
   'settings.evolution.statSubagent': 'Assistants',
-  'settings.evolution.statCustomSkills': 'Custom skills',
   'settings.evolution.statTotalRefinements': 'Total refinements',
-  'settings.evolution.statLastRefinement': 'Last refinement',
+  'settings.evolution.tabs.prompt': 'Prompts',
+  'settings.evolution.tabs.skill': 'Skills',
+  'settings.evolution.tabs.subagent': 'Assistants',
+  'settings.evolution.sectionCurrent': 'Current distillations',
+  'settings.evolution.sectionHistory': 'Refinement history',
+  'settings.evolution.emptyEntries': 'No distillations yet',
+  'settings.evolution.remove': 'Delete',
+  'settings.evolution.removeConfirm': 'Delete this entry?',
+  'settings.evolution.removeSuccess': 'Deleted',
+  'settings.evolution.removeError': 'Failed to delete',
   'settings.evolution.rollback': 'Rollback',
   'settings.evolution.rollbackConfirm': 'Rollback this refinement?',
   'settings.evolution.rollbackSuccess': 'Rolled back',

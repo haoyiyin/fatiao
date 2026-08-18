@@ -261,6 +261,9 @@ const api = {
     ipcRenderer.invoke('harness:refinements', { limit }),
   harnessRollback: (refinementId: string): Promise<unknown> =>
     ipcRenderer.invoke('harness:rollback', { refinementId }),
+  harnessEntries: (): Promise<unknown> => ipcRenderer.invoke('harness:entries'),
+  harnessRemove: (args: { kind: 'prompt' | 'skill' | 'subagent'; id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('harness:remove', args),
 
   // ── Artifacts ──
   artifactList: (params: { sessionId: string }): Promise<unknown> =>

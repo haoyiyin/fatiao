@@ -1,10 +1,21 @@
 /// <reference types="vite/client" />
 
 interface HarnessStats {
-  counts: { prompt: number; skill: number; subagent: number; memory: number }
-  customSkills: number
+  counts: { prompt: number; skill: number; subagent: number }
   totalRefinements: number
-  lastRefinementAt: string | null
+}
+
+interface HarnessEntry {
+  id: string
+  kind: 'prompt' | 'skill' | 'subagent'
+  title: string
+  content: string
+  path: string
+  scope: 'global'
+  source: 'refine' | 'user' | 'system'
+  created_at: string
+  updated_at: string
+  version: number
 }
 
 interface RefinementResult {
@@ -177,6 +188,17 @@ automationPing: () => Promise<unknown>
     harnessStats: () => Promise<{ ok: boolean; value?: HarnessStats; message?: string }>
     harnessRefinements: (limit?: number) => Promise<{ ok: boolean; value?: { refinements: RefinementResult[] }; message?: string; fatiaoCode?: string }>
     harnessRollback: (refinementId: string) => Promise<{ ok: boolean; value?: { rolledBack: string[] }; message?: string; fatiaoCode?: string }>
+    harnessEntries: () => Promise<{
+      ok: boolean
+      value?: { prompt: HarnessEntry[]; skill: HarnessEntry[]; subagent: HarnessEntry[] }
+      message?: string
+    }>
+    harnessRemove: (args: { kind: 'prompt' | 'skill' | 'subagent'; id: string }) => Promise<{
+      ok: boolean
+      value?: { removed: boolean }
+      message?: string
+      fatiaoCode?: string
+    }>
     // Artifacts
     artifactList: (params: { sessionId: string }) => Promise<unknown>
     artifactGet: (params: { id: string }) => Promise<unknown>

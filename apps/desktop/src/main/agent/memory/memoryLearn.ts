@@ -561,6 +561,7 @@ export function maybeBackgroundReview(
     // ── Step 4b: fail-open auto-refine review gate ──
     let gate: { shouldRefine: boolean; rationale: string; instructions: string } | null = null
     let harnessStoreMod: typeof import('../harness/harnessStore') | null = null
+    let refineDeps: { completeSimple: (systemPrompt: string, userMessages: unknown[]) => Promise<{ text: string }> } | null = null
     try {
       const selfImproveOn = getMainSettings().agentSelfImprove !== false
       if (selfImproveOn) {
@@ -568,7 +569,7 @@ export function maybeBackgroundReview(
         harnessStoreMod = await import('../harness/harnessStore')
         const state = await harnessStoreMod.loadHarnessState(deps.dataRoot)
         const stateSummary = summarizeHarnessState(state)
-        const refineDeps = {
+        refineDeps = {
           completeSimple: async (systemPrompt: string, userMessages: unknown[]) => {
             const body = userMessages
               .map((m) => (typeof m === 'string' ? m : JSON.stringify(m)))
@@ -603,11 +604,32 @@ export function maybeBackgroundReview(
         applyMemoryOps(deps.dataRoot, ops)
       }
 
-      // Gate approved: log only — harness.refine applies changes later.
-      // No evidence row here: refinements.jsonl is never read on this path
-      // (harness:refinements reads state.refinements), so it would be dead data.
-      if (gate?.shouldRefine === true) {
-        console.info(`[memoryLearn] auto-refine gate approved: ${gate.rationale || '(no rationale)'}`)
+      // Gate approved: fire-and-forget auto-refine (fail-soft, no blocking).
+      // refineHarnessOnce handles snapshot/apply/evolution mirrors/rollback.
+      if (gate?.shouldRefine === true && refineDeps) {
+        const gateSnap = gate
+        const depsSnap = refineDeps
+        console.info(`[memoryLearn] auto-refine gate approved: ${gateSnap.rationale || '(no rationale)'}`)
+        void (async () => {
+          try {
+            const { refineHarnessOnce } = await import('../harness/refineLoop')
+            const autoDeps: import('../harness/refineLoop').RefineLlmDeps = {
+              completeSimple: depsSnap.completeSimple,
+              memoryOps: createMemoryOpsExecutor(deps.dataRoot),
+            }
+            const res = await refineHarnessOnce(autoDeps, deps.dataRoot, {
+              instructions: gateSnap.instructions,
+              trigger: 'auto-refine',
+            })
+            if (res.ok) {
+              console.info(`[memoryLearn] auto-refine applied: ${res.appliedEdits?.join(', ') || res.id}`)
+            } else {
+              console.warn(`[memoryLearn] auto-refine skipped: ${res.code} ${res.message || ''}`)
+            }
+          } catch (err) {
+            console.warn('[memoryLearn] auto-refine failed:', err instanceof Error ? err.message : String(err))
+          }
+        })()
       }
     } catch (err) {
       console.warn('[memoryLearn] background review failed:', err instanceof Error ? err.message : String(err))

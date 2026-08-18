@@ -1,11 +1,16 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-import { loadHarnessState } from './harnessStore'
-import type { RefinementResult } from './harnessStore'
+import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore'
+import type { HarnessEntry, RefinementResult } from './harnessStore'
 import { rollbackRefinement } from './refineLoop'
 import { createMemoryOpsExecutor } from '../memory/memoryLearn'
-import { listSkills } from '../../skillsStore'
-import { listMemoryEntries } from '../../memoryStore'
+import { removeHarnessOp, type HarnessOpsDeps } from './harnessOps'
+import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot } from '../../skillsStore'
+import {
+  writeEvolutionSkill,
+  writeEvolutionSubagent,
+  removeEvolutionEntry,
+} from './evolutionStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -34,27 +39,34 @@ const RollbackSchema = z.object({
   refinementId: z.string().min(1),
 })
 
+const RemoveSchema = z.object({
+  kind: z.enum(['prompt', 'skill', 'subagent']),
+  id: z.string().min(1),
+})
+
 export interface HarnessStats {
-  counts: { prompt: number; skill: number; subagent: number; memory: number }
-  customSkills: number
+  counts: { prompt: number; skill: number; subagent: number }
   totalRefinements: number
-  lastRefinementAt: string | null
 }
 
-function memoryEntryCount(dataRoot: string): number {
-  try {
-    const { counts } = listMemoryEntries(dataRoot)
-    return counts.user + counts.memory + counts.failure
-  } catch {
-    return 0
-  }
-}
-
-function customSkillCount(dataRoot: string): number {
-  try {
-    return listSkills(dataRoot).filter((s) => s.source === 'custom').length
-  } catch {
-    return 0
+// same wiring as harnessTools.makeDeps; keep harnessIpc self-contained
+function makeDeps(dataRoot: string): HarnessOpsDeps {
+  return {
+    dataRoot,
+    loadState: () => loadHarnessState(dataRoot),
+    syncFromDisk: (cache) => _syncFromDisk(dataRoot, cache),
+    saveState: (state) => saveHarnessState(dataRoot, state),
+    isFactorySlug,
+    isSafeSlug,
+    parseFrontmatter,
+    removeSkill,
+    skillsRoot,
+    evolution: {
+      writeSkill: (slug, content) => writeEvolutionSkill(dataRoot, slug, content),
+      writeSubagent: (id, title, content) => writeEvolutionSubagent(dataRoot, id, title, content),
+      removeSkill: (id) => removeEvolutionEntry(dataRoot, 'skill', id),
+      removeSubagent: (id) => removeEvolutionEntry(dataRoot, 'subagent', id),
+    },
   }
 }
 
@@ -79,19 +91,55 @@ export function registerHarnessIpc(dataRoot: string): void {
           prompt: Object.keys(state.entries.prompt).length,
           skill: Object.keys(state.entries.skill).length,
           subagent: Object.keys(state.entries.subagent).length,
-          memory: memoryEntryCount(dataRoot),
         },
-        customSkills: customSkillCount(dataRoot),
         totalRefinements: refinements.length,
-        lastRefinementAt: refinements.length
-          ? refinements[refinements.length - 1].created_at
-          : null,
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       return failure(msg || 'Failed to load harness stats', 'E_IO')
     }
   })
+
+  ipcMain.handle(
+    'harness:entries',
+    async (): Promise<
+      Result<{
+        prompt: HarnessEntry[]
+        skill: HarnessEntry[]
+        subagent: HarnessEntry[]
+      }>
+    > => {
+      try {
+        const state = await loadHarnessState(dataRoot)
+        return success({
+          prompt: Object.values(state.entries.prompt),
+          skill: Object.values(state.entries.skill),
+          subagent: Object.values(state.entries.subagent),
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        return failure(msg || 'Failed to list harness entries', 'E_IO')
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'harness:remove',
+    async (_e, params: unknown): Promise<Result<{ removed: boolean }>> => {
+      try {
+        const parsed = RemoveSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')
+        await removeHarnessOp(makeDeps(dataRoot), parsed.data.kind, parsed.data.id)
+        return success({ removed: true })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (msg.includes('STATE_CHANGED')) {
+          return failure('改进状态已变化，请重试', 'E_CONFLICT')
+        }
+        return failure(msg || 'Failed to remove harness entry', 'E_IO')
+      }
+    },
+  )
 
   ipcMain.handle(
     'harness:refinements',
