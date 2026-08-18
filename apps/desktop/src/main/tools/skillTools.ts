@@ -19,12 +19,7 @@ const InstallGithubSchema = z.object({
     ),
 })
 
-const ListSchema = z.object({
-  category: z
-    .enum(['work', 'creative', 'research', 'custom', 'all'])
-    .optional()
-    .describe('Filter by category; omit or all for everything listed'),
-})
+const ListSchema = z.object({})
 
 const SetEnabledSchema = z.object({
   skillId: z
@@ -60,7 +55,7 @@ export const SKILL_TOOLS: ToolDef[] = [
   {
     name: 'skill.list',
     description:
-      '列出已安装技能（含 factory/custom、enabled）。查技能是否在、分类与是否禁用时用。',
+      '列出已安装技能（含 factory/custom、enabled）。查技能是否在与是否禁用时用。',
     schema: ListSchema,
     fn: async (args): Promise<Observation> => {
       const a = args as z.infer<typeof ListSchema>
@@ -69,10 +64,7 @@ export const SKILL_TOOLS: ToolDef[] = [
         return { ok: false, message: 'FATIAO_DATA_ROOT 未设置' }
       }
       try {
-        let rows = listSkills(root)
-        if (a.category && a.category !== 'all') {
-          rows = rows.filter((r) => r.category === a.category)
-        }
+        const rows = listSkills(root)
         return {
           ok: true,
           value: {
@@ -81,7 +73,6 @@ export const SKILL_TOOLS: ToolDef[] = [
               skillId: r.skillId,
               slug: r.slug,
               name: r.name,
-              category: r.category,
               source: r.source,
               enabled: r.enabled,
               description: r.description,
@@ -99,7 +90,7 @@ export const SKILL_TOOLS: ToolDef[] = [
   {
     name: 'skill.setEnabled',
     description:
-      '启用或禁用出厂技能（不可卸载出厂技能时用禁用）。仅 factory；custom 用卸载。',
+      '启用或禁用技能。',
     schema: SetEnabledSchema,
     fn: async (args): Promise<Observation> => {
       const a = args as z.infer<typeof SetEnabledSchema>

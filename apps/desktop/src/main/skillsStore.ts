@@ -20,82 +20,68 @@ export type SkillRow = {
   slug: string
   name: string
   description?: string
-  category: string
   source: SkillSource
-  /** Factory only: false when user disabled. Custom always true. */
+  /** false when user disabled (factory or custom). */
   enabled: boolean
 }
 
-/** Storage + UI categories. `default` is system-only (hidden). */
-export const RESERVED_CATEGORIES = [
-  'default',
-  'custom',
-  'work',
-  'creative',
-  'research',
-] as const
-
-export type ReservedCategory = (typeof RESERVED_CATEGORIES)[number]
-
-/** Skills panel tab order (no `default`). */
-export const UI_CATEGORIES = ['work', 'creative', 'research', 'custom'] as const
-
-const RESERVED_CATEGORY_SET = new Set<string>(RESERVED_CATEGORIES)
-
 /** Single factory catalog — seed + source detection. Keep in sync with install-factory-skills.mjs. */
-export const FACTORY_SKILLS: ReadonlyArray<{ category: string; slug: string }> = [
-  { category: 'default', slug: 'write-a-skill' },
+export const FACTORY_SKILLS: ReadonlyArray<string> = [
+  'write-a-skill',
   // work
-  { category: 'work', slug: 'docx' },
-  { category: 'work', slug: 'pdf' },
-  { category: 'work', slug: 'pptx' },
-  { category: 'work', slug: 'xlsx' },
-  { category: 'work', slug: 'powerpoint' },
-  { category: 'work', slug: 'nano-pdf' },
-  { category: 'work', slug: 'ocr-and-documents' },
-  { category: 'work', slug: 'smart-ocr' },
-  { category: 'work', slug: 'document-to-action-items' },
-  { category: 'work', slug: 'meeting-action-items' },
-  { category: 'work', slug: 'teams-meeting-pipeline' },
-  { category: 'work', slug: 'weekly-review-planning' },
-  { category: 'work', slug: 'product-price-monitor' },
-  { category: 'work', slug: 'maps' },
-  { category: 'work', slug: 'himalaya' },
-  { category: 'work', slug: 'email-inbox-triage' },
-  { category: 'work', slug: 'agent-browser' },
-  { category: 'work', slug: 'instant-site' },
+  'docx',
+  'pdf',
+  'pptx',
+  'xlsx',
+  'powerpoint',
+  'nano-pdf',
+  'ocr-and-documents',
+  'smart-ocr',
+  'document-to-action-items',
+  'meeting-action-items',
+  'teams-meeting-pipeline',
+  'weekly-review-planning',
+  'product-price-monitor',
+  'maps',
+  'himalaya',
+  'email-inbox-triage',
+  'agent-browser',
+  'instant-site',
   // research
-  { category: 'research', slug: 'blogwatcher' },
-  { category: 'research', slug: 'competitor-news-monitor' },
-  { category: 'research', slug: 'grounded-citations' },
-  { category: 'research', slug: 'llm-wiki' },
-  { category: 'research', slug: 'research-paper-writing' },
+  'blogwatcher',
+  'competitor-news-monitor',
+  'grounded-citations',
+  'llm-wiki',
+  'research-paper-writing',
   // creative
-  { category: 'creative', slug: 'frontend-design' },
-  { category: 'creative', slug: 'easy-subtitle' },
-  { category: 'creative', slug: 'qwen3-tts-voice-clone' },
-  { category: 'creative', slug: 'youtube-content' },
-  { category: 'creative', slug: 'architecture-diagram' },
-  { category: 'creative', slug: 'ascii-art' },
-  { category: 'creative', slug: 'ascii-video' },
-  { category: 'creative', slug: 'baoyu-infographic' },
-  { category: 'creative', slug: 'claude-design' },
-  { category: 'creative', slug: 'comfyui' },
-  { category: 'creative', slug: 'design-md' },
-  { category: 'creative', slug: 'excalidraw' },
-  { category: 'creative', slug: 'humanizer' },
-  { category: 'creative', slug: 'manim-video' },
-  { category: 'creative', slug: 'p5js' },
-  { category: 'creative', slug: 'popular-web-designs' },
-  { category: 'creative', slug: 'pretext' },
-  { category: 'creative', slug: 'sketch' },
-  { category: 'creative', slug: 'songwriting-and-ai-music' },
+  'frontend-design',
+  'easy-subtitle',
+  'qwen3-tts-voice-clone',
+  'youtube-content',
+  'architecture-diagram',
+  'ascii-art',
+  'ascii-video',
+  'baoyu-infographic',
+  'claude-design',
+  'comfyui',
+  'design-md',
+  'excalidraw',
+  'humanizer',
+  'manim-video',
+  'p5js',
+  'popular-web-designs',
+  'pretext',
+  'sketch',
+  'songwriting-and-ai-music',
 ]
 
-const FACTORY_BY_SLUG = new Map(FACTORY_SKILLS.map((e) => [e.slug, e.category]))
+const FACTORY_SET = new Set<string>(FACTORY_SKILLS)
 
-/** Built-in system skills — agent-loaded when enabled; not user-manageable in list. */
-const SYSTEM_SKILL_SLUGS = new Set(['write-a-skill'])
+/** Keep export name for compatibility */
+export const FACTORY_BY_SLUG = FACTORY_SET
+
+// Legacy category names — kept only for one-time migration of old installs
+const LEGACY_CATEGORIES = ['default', 'custom', 'work', 'creative', 'research'] as const
 
 // ── Paths ──
 
@@ -129,10 +115,10 @@ export function isSafeSlug(s: string): boolean {
 }
 
 export function isFactorySlug(slug: string): boolean {
-  return FACTORY_BY_SLUG.has(slug)
+  return FACTORY_SET.has(slug)
 }
 
-// ── Disabled factory skills (SoR: agent/skills/disabled.json) ──
+// ── Disabled skills (SoR: agent/skills/disabled.json) ──
 
 function readDisabled(dataRoot: string): Set<string> {
   const p = disabledPath(dataRoot)
@@ -140,12 +126,8 @@ function readDisabled(dataRoot: string): Set<string> {
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
     if (!Array.isArray(raw)) return new Set()
-    // System skills cannot be disabled even via hand-edited disabled.json
     return new Set(
-      raw.filter(
-        (x): x is string =>
-          typeof x === 'string' && isSafeSlug(x) && !SYSTEM_SKILL_SLUGS.has(x),
-      ),
+      raw.filter((x): x is string => typeof x === 'string' && isSafeSlug(x)),
     )
   } catch {
     return new Set()
@@ -155,9 +137,75 @@ function readDisabled(dataRoot: string): Set<string> {
 function writeDisabled(dataRoot: string, set: Set<string>): void {
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
-  for (const s of SYSTEM_SKILL_SLUGS) set.delete(s)
   const list = [...set].sort()
   writeFileSync(disabledPath(dataRoot), JSON.stringify(list, null, 2), 'utf-8')
+}
+
+// ── Migration: legacy category dirs → flat ──
+
+function migrateLegacyCategoriesToFlat(dataRoot: string): void {
+  const root = skillsRoot(dataRoot)
+  if (!existsSync(root)) return
+  try {
+    for (const cat of LEGACY_CATEGORIES) {
+      const catDir = join(root, cat)
+      if (!existsSync(catDir)) continue
+      let stat: ReturnType<typeof statSync>
+      try {
+        stat = statSync(catDir)
+      } catch {
+        continue
+      }
+      if (!stat.isDirectory()) continue
+      for (const ent of readdirSync(catDir, { withFileTypes: true })) {
+        if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
+        const slug = ent.name
+        const src = join(catDir, slug)
+        if (!existsSync(join(src, 'SKILL.md'))) continue
+        const dest = join(root, slug)
+        if (existsSync(dest)) {
+          // already migrated (flat wins); remove legacy copy
+          // keep flat, drop legacy
+          try {
+            rmSync(src, { recursive: true, force: true })
+          } catch {
+            // ignore
+          }
+          continue
+        }
+        // move legacy category/slug → flat/slug
+        try {
+          // Ensure dest parent exists (root)
+          // Use rename if possible, else copy
+          const tmpDest = dest
+          mkdirSync(root, { recursive: true })
+          // try rename (same volume)
+          try {
+            // Node fs.renameSync would work but we use rm/copy for safety across volumes
+            // Simple: copy tree then rm src
+            copySkillTree(src, tmpDest)
+            rmSync(src, { recursive: true, force: true })
+          } catch {
+            // copy already attempted partially; ensure cleanup not leaving half
+            if (existsSync(tmpDest) && !existsSync(join(tmpDest, 'SKILL.md'))) {
+              rmSync(tmpDest, { recursive: true, force: true })
+            }
+          }
+        } catch {
+          // ignore migration errors per slug
+        }
+      }
+      // remove empty category dir
+      try {
+        const remaining = readdirSync(catDir)
+        if (remaining.length === 0) rmSync(catDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // migration is best-effort
+  }
 }
 
 // ── YAML frontmatter (single-line keys only) ──
@@ -193,49 +241,44 @@ export function parseFrontmatter(content: string): {
 function readSkillRow(
   skillDir: string,
   slug: string,
-  category: string,
   disabled: Set<string>,
 ): SkillRow | null {
   const skillMd = join(skillDir, 'SKILL.md')
   if (!existsSync(skillMd)) return null
   const raw = readFileSync(skillMd, 'utf-8')
   const fm = parseFrontmatter(raw)
-  const factory = FACTORY_BY_SLUG.has(slug)
+  const factory = FACTORY_SET.has(slug)
   return {
     skillId: `skill:${slug}`,
     slug,
     name: fm.name || slug,
     description: fm.description,
-    category: FACTORY_BY_SLUG.get(slug) || category || 'custom',
     source: factory ? 'factory' : 'custom',
-    enabled: factory ? !disabled.has(slug) : true,
+    enabled: !disabled.has(slug),
   }
 }
 
-/** Find skill dir: only category/slug (no flat legacy). */
+/** Find skill dir: flat layout agent/skills/<slug> */
 export function findSkillDirBySlug(
   dataRoot: string,
   slug: string,
-): { category: string; path: string } | null {
+): { path: string } | null {
   if (!isSafeSlug(slug)) return null
   const root = skillsRoot(dataRoot)
   if (!existsSync(root)) return null
 
-  const factoryCat = FACTORY_BY_SLUG.get(slug)
-  if (factoryCat) {
-    const p = join(root, factoryCat, slug)
-    if (existsSync(join(p, 'SKILL.md'))) {
-      return { category: factoryCat, path: p }
-    }
-  }
+  // migrate legacy before lookup (best-effort, idempotent)
+  migrateLegacyCategoriesToFlat(dataRoot)
 
-  for (const ent of readdirSync(root, { withFileTypes: true })) {
-    if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
-    if (ent.name === 'custom' || RESERVED_CATEGORY_SET.has(ent.name as ReservedCategory)) {
-      const nested = join(root, ent.name, slug)
-      if (existsSync(join(nested, 'SKILL.md'))) {
-        return { category: ent.name, path: nested }
-      }
+  const flat = join(root, slug)
+  if (existsSync(join(flat, 'SKILL.md'))) {
+    return { path: flat }
+  }
+  // fallback: legacy nested location (if migration hasn't run yet due to race)
+  for (const cat of LEGACY_CATEGORIES) {
+    const p = join(root, cat, slug)
+    if (existsSync(join(p, 'SKILL.md'))) {
+      return { path: p }
     }
   }
   return null
@@ -245,36 +288,26 @@ export function listSkills(dataRoot: string): SkillRow[] {
   const root = skillsRoot(dataRoot)
   if (!existsSync(root)) return []
 
+  migrateLegacyCategoriesToFlat(dataRoot)
+
   const disabled = readDisabled(dataRoot)
   const rows: SkillRow[] = []
   const seen = new Set<string>()
 
   for (const ent of readdirSync(root, { withFileTypes: true })) {
     if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
-    // only known category containers (skip random dirs / flat leftovers)
-    if (!RESERVED_CATEGORY_SET.has(ent.name as ReservedCategory)) continue
-
-    let entryDir: string
+    // skip files like disabled.json; only dirs with SKILL.md are skills
+    if (seen.has(ent.name)) continue
+    let skillDir: string
     try {
-      entryDir = resolveUnder(root, ent.name)
+      skillDir = resolveUnder(root, ent.name)
     } catch {
       continue
     }
-
-    for (const child of readdirSync(entryDir, { withFileTypes: true })) {
-      if (!child.isDirectory() || !isSafeSlug(child.name)) continue
-      if (SYSTEM_SKILL_SLUGS.has(child.name) || seen.has(child.name)) continue
-      let skillDir: string
-      try {
-        skillDir = resolveUnder(entryDir, child.name)
-      } catch {
-        continue
-      }
-      const row = readSkillRow(skillDir, child.name, ent.name, disabled)
-      if (row) {
-        seen.add(child.name)
-        rows.push(row)
-      }
+    const row = readSkillRow(skillDir, ent.name, disabled)
+    if (row) {
+      seen.add(ent.name)
+      rows.push(row)
     }
   }
 
@@ -282,30 +315,35 @@ export function listSkills(dataRoot: string): SkillRow[] {
 }
 
 /**
- * Paths for agent additionalSkillPaths: each enabled skill dir + always-on system skills.
- * Disabled factory skills omitted so pi never loads them.
+ * Paths for agent additionalSkillPaths: each enabled skill dir.
+ * Disabled skills omitted so pi never loads them.
  */
 export function resolveEnabledSkillPaths(dataRoot: string): string[] {
   const root = skillsRoot(dataRoot)
   if (!existsSync(root)) return []
 
+  migrateLegacyCategoriesToFlat(dataRoot)
+
   const disabled = readDisabled(dataRoot)
   const paths: string[] = []
 
-  for (const { category, slug } of FACTORY_SKILLS) {
-    // System skills always load; other factory respect disabled.json
-    if (!SYSTEM_SKILL_SLUGS.has(slug) && disabled.has(slug)) continue
-    const dir = join(root, category, slug)
+  for (const slug of FACTORY_SKILLS) {
+    if (disabled.has(slug)) continue
+    const dir = join(root, slug)
     if (existsSync(join(dir, 'SKILL.md'))) paths.push(dir)
   }
 
-  const customRoot = join(root, 'custom')
-  if (existsSync(customRoot)) {
-    for (const ent of readdirSync(customRoot, { withFileTypes: true })) {
-      if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
-      const dir = join(customRoot, ent.name)
-      if (existsSync(join(dir, 'SKILL.md'))) paths.push(dir)
-    }
+  // custom + any other flat skills (including factory already covered, but dedupe)
+  const seen = new Set(paths)
+  for (const ent of readdirSync(root, { withFileTypes: true })) {
+    if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue
+    const dir = join(root, ent.name)
+    if (!existsSync(join(dir, 'SKILL.md'))) continue
+    if (disabled.has(ent.name)) continue
+    if (seen.has(dir)) continue
+    // FACTORY_SKILLS already added; custom and any other
+    paths.push(dir)
+    seen.add(dir)
   }
 
   return paths
@@ -322,13 +360,6 @@ export function setSkillEnabled(
   else if (isSafeSlug(skillId)) slug = skillId
   else return { ok: false, message: 'Invalid skill id' }
 
-  if (!FACTORY_BY_SLUG.has(slug)) {
-    return { ok: false, message: 'Only factory skills can be enabled/disabled' }
-  }
-  if (SYSTEM_SKILL_SLUGS.has(slug)) {
-    return { ok: false, message: 'System skill cannot be disabled' }
-  }
-
   const found = findSkillDirBySlug(dataRoot, slug)
   if (!found) return { ok: false, message: 'Skill not found' }
 
@@ -337,7 +368,7 @@ export function setSkillEnabled(
   else disabled.add(slug)
   writeDisabled(dataRoot, disabled)
 
-  const row = readSkillRow(found.path, slug, found.category, disabled)
+  const row = readSkillRow(found.path, slug, disabled)
   return row ? { ok: true, row } : { ok: false, message: 'Skill not found' }
 }
 
@@ -351,17 +382,13 @@ export function removeSkill(
   else if (isSafeSlug(skillId)) slug = skillId
   else return { removed: false, message: 'Invalid skill id' }
 
-  if (SYSTEM_SKILL_SLUGS.has(slug) || FACTORY_BY_SLUG.has(slug)) {
-    return {
-      removed: false,
-      message: 'Factory skill cannot be removed; disable it instead',
-    }
-  }
-
   const found = findSkillDirBySlug(dataRoot, slug)
   if (!found) return { removed: false, message: 'Skill not found' }
 
   rmSync(found.path, { recursive: true, force: true })
+  // also clean disabled entry if present
+  const disabled = readDisabled(dataRoot)
+  if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
   return { removed: true }
 }
 
@@ -369,11 +396,12 @@ export function removeSkill(
 
 function isSkillsBundleDir(p: string): boolean {
   try {
-    return (
-      existsSync(p) &&
-      statSync(p).isDirectory() &&
-      existsSync(join(p, 'default', 'write-a-skill', 'SKILL.md'))
-    )
+    if (!existsSync(p) || !statSync(p).isDirectory()) return false
+    // flat layout: p/<slug>/SKILL.md (check write-a-skill)
+    if (existsSync(join(p, 'write-a-skill', 'SKILL.md'))) return true
+    // legacy nested: p/default/write-a-skill/SKILL.md
+    if (existsSync(join(p, 'default', 'write-a-skill', 'SKILL.md'))) return true
+    return false
   } catch {
     return false
   }
@@ -507,11 +535,8 @@ export function importSkillDir(
     )
   }
 
-  if (SYSTEM_SKILL_SLUGS.has(slug) || FACTORY_BY_SLUG.has(slug)) {
+  if (FACTORY_SET.has(slug)) {
     throw new Error('Cannot overwrite factory skill: ' + slug)
-  }
-  if (RESERVED_CATEGORY_SET.has(slug)) {
-    throw new Error('Slug conflicts with reserved category: ' + slug)
   }
 
   if (findSkillDirBySlug(dataRoot, slug)) {
@@ -520,7 +545,8 @@ export function importSkillDir(
 
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
-  const dest = resolveUnder(root, 'custom', slug)
+  migrateLegacyCategoriesToFlat(dataRoot)
+  const dest = resolveUnder(root, slug)
   if (existsSync(dest)) {
     throw new Error('Skill already exists: ' + slug)
   }
@@ -537,7 +563,6 @@ export function importSkillDir(
     slug,
     name: fm.name || slug,
     description: fm.description,
-    category: 'custom',
     source: 'custom',
     enabled: true,
   }
@@ -546,6 +571,7 @@ export function importSkillDir(
 export function seedDefaultSkills(dataRoot: string): void {
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
+  migrateLegacyCategoriesToFlat(dataRoot)
 
   const source = findSeedSource()
   if (!source) {
@@ -553,12 +579,36 @@ export function seedDefaultSkills(dataRoot: string): void {
     return
   }
 
-  for (const { category, slug } of FACTORY_SKILLS) {
-    const destDir = join(root, category, slug)
+  for (const slug of FACTORY_SKILLS) {
+    const destDir = join(root, slug)
     if (existsSync(join(destDir, 'SKILL.md'))) continue
 
-    const srcDir = join(source, category, slug)
-    const srcSkillMd = join(srcDir, 'SKILL.md')
+    // Try flat bundle first: source/<slug>/SKILL.md
+    let srcDir = join(source, slug)
+    let srcSkillMd = join(srcDir, 'SKILL.md')
+    if (!existsSync(srcSkillMd)) {
+      // Fallback: legacy nested categories — search one level deep
+      srcDir = ''
+      // Find slug under any legacy category subdir
+      try {
+        for (const ent of readdirSync(source, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue
+          const cand = join(source, ent.name, slug)
+          if (existsSync(join(cand, 'SKILL.md'))) {
+            srcDir = cand
+            srcSkillMd = join(cand, 'SKILL.md')
+            break
+          }
+        }
+      } catch {
+        // ignore
+      }
+      if (!srcDir) {
+        console.warn('[skills] seed: missing', slug)
+        continue
+      }
+    }
+
     if (!existsSync(srcSkillMd)) {
       console.warn('[skills] seed: missing', srcSkillMd)
       continue

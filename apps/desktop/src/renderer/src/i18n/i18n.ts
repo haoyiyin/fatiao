@@ -200,11 +200,6 @@ export type MessageKey =
   | 'skills.loadError'
   | 'skills.uninstallSuccess'
   | 'skills.uninstallError'
-  | 'skills.cat.work'
-  | 'skills.cat.creative'
-  | 'skills.cat.research'
-  | 'skills.cat.custom'
-  | 'skills.emptyCategory'
   | 'skills.toggle'
   | 'skills.toggleError'
   | 'skills.enabled'
@@ -658,11 +653,6 @@ const zh: Record<MessageKey, string> = {
   'skills.loadError': '加载失败',
   'skills.uninstallSuccess': '已卸载',
   'skills.uninstallError': '卸载失败',
-  'skills.cat.work': '工作',
-  'skills.cat.creative': '创作',
-  'skills.cat.research': '研究',
-  'skills.cat.custom': '自定义',
-  'skills.emptyCategory': '该分类暂无技能',
   'skills.toggle': '启用/禁用',
   'skills.toggleError': '切换失败',
   'skills.enabled': '已启用',
@@ -1116,11 +1106,6 @@ const en: Record<MessageKey, string> = {
   'skills.loadError': 'Failed to load',
   'skills.uninstallSuccess': 'Uninstalled',
   'skills.uninstallError': 'Uninstall failed',
-  'skills.cat.work': 'Work',
-  'skills.cat.creative': 'Creative',
-  'skills.cat.research': 'Research',
-  'skills.cat.custom': 'Custom',
-  'skills.emptyCategory': 'No skills in this category',
   'skills.toggle': 'Enable/disable',
   'skills.toggleError': 'Failed to toggle',
   'skills.enabled': 'Enabled',

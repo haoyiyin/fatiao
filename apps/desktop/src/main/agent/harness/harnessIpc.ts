@@ -52,7 +52,7 @@ function memoryEntryCount(dataRoot: string): number {
 
 function customSkillCount(dataRoot: string): number {
   try {
-    return listSkills(dataRoot).filter((s) => s.category === 'custom').length
+    return listSkills(dataRoot).filter((s) => s.source === 'custom').length
   } catch {
     return 0
   }
