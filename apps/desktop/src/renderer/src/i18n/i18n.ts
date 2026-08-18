@@ -966,7 +966,7 @@ const en: Record<MessageKey, string> = {
   'composer.kbLabel': 'KB',
   'composer.kbButton': '@ KB',
   'hero.noSelection.title': 'New Task',
-  'hero.noSelection.sub': 'Describe your goal in one sentence — Fatiao will drive desktop & browser and deliver artifacts',
+  'hero.noSelection.sub': 'Describe your goal in one sentence — Fatiao will drive desktop & browser, read/write Office, search knowledge bases and deliver artifacts',
   'hero.emptyTask.title': 'Fatiao Ready',
   'hero.chips.1': 'Open the browser, gather info and draft a doc',
   'hero.chips.2': 'Batch-process files in a folder into a sheet',
