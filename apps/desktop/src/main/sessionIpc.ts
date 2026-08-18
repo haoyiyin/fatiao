@@ -1,6 +1,6 @@
 import { ipcMain, dialog } from 'electron'
 import { z } from 'zod'
-import { basename, extname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
 import { importSessionCwdFile } from './artifact/tools'
 import {

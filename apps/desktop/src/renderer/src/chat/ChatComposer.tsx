@@ -317,7 +317,7 @@ export default function ChatComposer({
     }
     type UploadResult = {
       ok: boolean
-      value?: { name: string; relPath: string; size: number }[]
+      value?: { name: string; relPath: string; size: number; artifactId?: string }[]
       message?: string
     }
     const r = (await window.api.uploadFiles({ sessionId: store.activeSessionId })) as UploadResult

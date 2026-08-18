@@ -1693,6 +1693,21 @@ body,
   flex-shrink: 0;
   font-size: 12px;
   color: var(--ft-text-secondary);
+}
+.ft-attachment-card-clickable {
+  cursor: pointer;
+}
+.ft-attachment-card-clickable:hover {
+  border-color: var(--ft-border-strong, #d0d7de);
+  background: var(--ft-bg-hover, rgba(0,0,0,0.03));
+}
+.ft-attachment-card-clickable:focus-visible {
+  outline: 2px solid var(--ft-focus, #0969da);
+  outline-offset: 1px;
+}
+.ft-composer-attachment-clickable:focus-visible {
+  outline: 2px solid var(--ft-focus, #0969da);
+  outline-offset: 1px;
 }
 /* ── Artifact Tray (unlinked artifacts) ── */
 .ft-artifact-tray {
