@@ -152,7 +152,7 @@ async function upsertSkill(
 ): Promise<HarnessEntry> {
   const slug = (args.id ?? slugify(args.title)) || undefined
   if (!slug || !deps.isSafeSlug(slug)) throw new Error(`invalid skill slug: ${slug}`)
-  // write-a-skill (and all factory skills) rejected here — SYSTEM_SKILL_SLUGS ⊆ FACTORY_SKILLS
+  // Factory skills are preinstalled; custom slugs must not collide with FACTORY_SKILLS
   if (deps.isFactorySlug(slug)) throw new Error(`cannot overwrite factory skill: ${slug}`)
 
   const fm = deps.parseFrontmatter(args.content)
@@ -164,7 +164,7 @@ async function upsertSkill(
   }
 
   // Materialize dir before state so a retry-after-STATE_CHANGED only rewrites the file.
-  const dir = join(deps.skillsRoot(deps.dataRoot), 'custom', slug)
+  const dir = join(deps.skillsRoot(deps.dataRoot), slug)
   await mkdir(dir, { recursive: true })
   await writeFile(join(dir, 'SKILL.md'), args.content, 'utf8')
 

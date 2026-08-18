@@ -78,6 +78,7 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
 const FACTORY_SET = new Set<string>(FACTORY_SKILLS)
 
 /** Keep export name for compatibility */
+/** @deprecated alias for FACTORY_SET — use isFactorySlug */
 export const FACTORY_BY_SLUG = FACTORY_SET
 
 // Legacy category names — kept only for one-time migration of old installs
