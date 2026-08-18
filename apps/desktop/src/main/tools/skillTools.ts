@@ -33,7 +33,7 @@ export const SKILL_TOOLS: ToolDef[] = [
   {
     name: 'skill.installGithub',
     description:
-      '从 GitHub 安装技能到 custom/（用户用自然语言要求安装技能时调用）。URL 须指向含 SKILL.md 的目录。',
+      '从 GitHub 安装技能到 agent/skills/<slug>（source=custom）。URL 须指向含 SKILL.md 的目录。',
     schema: InstallGithubSchema,
     fn: async (args): Promise<Observation> => {
       const a = args as z.infer<typeof InstallGithubSchema>

@@ -130,7 +130,7 @@ async function upsertEntry(
       content: args.content,
       path:
         kind === 'skill'
-          ? `custom/${id}`
+          ? id
           : kind === 'prompt'
             ? 'behavior'
             : args.title,

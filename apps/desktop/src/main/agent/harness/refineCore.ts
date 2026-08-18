@@ -324,7 +324,7 @@ export function applyRefinementProposal(
         content: edit.content ?? '',
         path:
           edit.path ??
-          (edit.kind === 'skill' ? `custom/${entryId}` : edit.kind === 'prompt' ? 'behavior' : (edit.title ?? entryId)),
+          (edit.kind === 'skill' ? entryId : edit.kind === 'prompt' ? 'behavior' : (edit.title ?? entryId)),
         scope: 'global',
         source: 'refine',
         created_at: now,
@@ -407,7 +407,7 @@ history.
 
 Continual harness components:
 - prompt: supplemental prompt notes only. The base system prompt is immutable and MUST NOT be rewritten.
-- skill: a markdown SKILL.md under agent/skills/custom/<slug>, with YAML frontmatter (name, description) and a markdown body describing when to use it and how.
+- skill: a markdown SKILL.md under agent/skills/<slug>, with YAML frontmatter (name, description) and a markdown body describing when to use it and how.
 - subagent: a reusable delegation spec entry (purpose, instructions, and when to invoke).
 - memory: durable facts, decisions, failures, and preferences live in the markdown memory store; memory edits are allowed via refinement (action/target/content/old_text) with trajectory evidence.
 
