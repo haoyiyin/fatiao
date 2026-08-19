@@ -8,5 +8,8 @@
     "typecheck:desktop": "pnpm --filter fatiao-desktop typecheck",
     "package:desktop": "pnpm --filter fatiao-desktop package",
     "fetch:officecli": "node ./scripts/fetch-officecli.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.84.2"
   }
 }

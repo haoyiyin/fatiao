@@ -1,8 +1,11 @@
-// Resolves @earendil-works/pi-coding-agent's rpc-entry path for rpcHost.
-// pi-coding-agent is ESM-only and its exports map has no `require` condition,
-// so require.resolve() cannot reach dist/rpc-entry.js in dev — fall back to
-// walking module.paths. module.paths covers dev layouts (node_modules under
-// app root) and pnpm (symlink in apps/desktop/node_modules → .pnpm store).
+// Resolves @earendil-works/pi-coding-agent paths for rpcHost:
+// - resolvePiEntry() → dist/rpc-entry.js (legacy hand-written client fallback)
+// - resolvePiCliPath() → dist/cli.js (official RpcClient `cliPath` option)
+// pi-coding-agent is ESM-only and its exports map has no `require` condition
+// and no ./dist/* subpath export, so require.resolve() cannot reach either
+// entry in dev — fall back to walking module.paths. module.paths covers dev
+// layouts (node_modules under app root) and pnpm (symlink in
+// apps/desktop/node_modules → .pnpm store).
 //
 // asar caveat: a packaged Electron app runs inside app.asar, where
 // module.paths does NOT reach node_modules. The packaged layout (unpacked
@@ -52,6 +55,23 @@ export function resolvePiEntry(): string | null {
   } catch {
     const dir = findPiPackageDir()
     return dir ? join(dir, 'dist', 'rpc-entry.js') : null
+  }
+}
+
+/**
+ * Absolute path to dist/cli.js for RpcClient({ cliPath }). RpcClient spawns
+ * `node <cliPath> --mode rpc <args...>` — cli.js is the canonical entry
+ * (rpc-entry.js only wraps main(["--mode","rpc",...argv]) and would
+ * duplicate the flag).
+ */
+export function resolvePiCliPath(): string | null {
+  try {
+    return require.resolve(`${PI_PKG}/dist/cli.js`)
+  } catch {
+    const dir = findPiPackageDir()
+    if (!dir) return null
+    const cli = join(dir, 'dist', 'cli.js')
+    return existsSync(cli) ? cli : null
   }
 }
 
