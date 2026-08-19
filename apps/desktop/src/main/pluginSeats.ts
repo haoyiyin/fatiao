@@ -60,8 +60,8 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
   {
     name: 'conversation.input.left',
     kind: 'list',
-    where: '输入框左列空白（回形针/@ 与权限之间）',
-    aliases: ['艾特旁', '附件旁', '@ 按钮旁', '左列空白', '输入框左侧'],
+    where: '输入框左列上部（仅插件）',
+    aliases: ['左列空白', '输入框左侧', '左上空白', '左列上', '艾特旁', '附件旁', '@ 按钮旁'],
   },
   {
     name: 'conversation.input.model',

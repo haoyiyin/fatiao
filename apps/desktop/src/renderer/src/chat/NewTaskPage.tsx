@@ -273,51 +273,15 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const card = (
         <div className="ft-composer-card">
         <div className="ft-composer-left-rail">
-            <div className="ft-composer-left-rail-top">
-              <Button
-                type="text"
-                className="ft-composer-send"
-                icon={<PaperClipOutlined />}
-                onClick={handleAttach}
-                title={t(locale, 'composer.upload')}
-                aria-label={t(locale, 'composer.upload')}
-              />
-              <Dropdown
-                trigger={['click']}
-                onOpenChange={(open) => {
-                  if (open) void loadKbs()
-                }}
-                menu={{
-                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
-                  selectable: true,
-                  multiple: true,
-                  selectedKeys: kbIds,
-                  onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                  onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                }}
-              >
-                <Button
-                  type="text"
-                  className="ft-composer-send"
-                  title={t(locale, 'composer.kbButton')}
-                  aria-label={t(locale, 'composer.kbButton')}
-                >
-                  <span className="ft-at-glyph">@</span>
-                </Button>
-              </Dropdown>
-            </div>
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet name="conversation.input.left" />
             </div>
-            <div className="ft-composer-rail-perm">
-            <PermissionControls
-              value={permissionMode}
-              locale={locale}
-              onChange={(cfg) => {
-                setPermissionMode(cfg)
-                setLastPermissionMode(cfg)
-              }}
-            />
+            <div className="ft-composer-left-rail-bottom">
+              <div className="ft-composer-left-rail-actions">
+                <Button type="text" className="ft-composer-send" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
+                <Dropdown trigger={['click']} onOpenChange={(open) => { if (open) void loadKbs() }} menu={{ items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })), selectable: true, multiple: true, selectedKeys: kbIds, onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys), onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys), }}><Button type="text" className="ft-composer-send" title={t(locale, 'composer.kbButton')} aria-label={t(locale, 'composer.kbButton')}><span className="ft-at-glyph">@</span></Button></Dropdown>
+              </div>
+              <PermissionControls value={permissionMode} locale={locale} onChange={(cfg) => { setPermissionMode(cfg); setLastPermissionMode(cfg) }} />
             </div>
         </div>
         <div className="ft-composer-main">
@@ -333,6 +297,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             />
           </div>
         <div className="ft-composer-model-row">
+        <div className="ft-composer-bottom-right">
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
@@ -378,6 +343,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             title={t(locale, 'composer.send')}
             aria-label={t(locale, 'composer.send')}
           />
+        </div>
         </div>
         </div>
       </div>
