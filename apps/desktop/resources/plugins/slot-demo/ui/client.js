@@ -1,5 +1,6 @@
 return function apply(ctx) {
-  function chip(label) {
+  function chip(en, zh) {
+    var label = en + ' / ' + zh
     return React.createElement(
       'span',
       {
@@ -12,9 +13,10 @@ return function apply(ctx) {
           padding: '0 4px',
           fontSize: 10,
           lineHeight: '16px',
-          border: '1px dashed rgba(250, 204, 21, 0.75)',
+          border: '1px dashed rgba(59, 130, 246, 0.85)',
           borderRadius: 4,
-          color: 'rgba(250, 204, 21, 0.95)',
+          background: 'rgba(59, 130, 246, 0.08)',
+          color: 'rgba(59, 130, 246, 1)',
           whiteSpace: 'nowrap',
           maxWidth: '100%',
           overflow: 'hidden',
@@ -26,28 +28,29 @@ return function apply(ctx) {
   }
 
   var lists = [
-    ['conversation.session.header', 'header'],
-    ['conversation.chat.assistant-actions', 'actions'],
-    ['sidebar.footer.action', 'sidebar'],
-    ['conversation.input.dock', 'dock↑'],
-    ['conversation.input.overlay', 'overlay'],
-    ['conversation.composer.bar', 'bar'],
-    ['conversation.input.left', 'left'],
-    ['conversation.input.right', 'right'],
-    ['conversation.composer.dock', 'dock↓'],
+    ['conversation.session.header', 'Header', '顶栏'],
+    ['conversation.chat.assistant-actions', 'Actions', '气泡旁'],
+    ['sidebar.footer.action', 'Sidebar', '侧边栏'],
+    ['conversation.input.dock', 'Dock ↑', '上方'],
+    ['conversation.input.overlay', 'Overlay', '角标'],
+    ['conversation.composer.bar', 'Bar', '工具条'],
+    ['conversation.input.left', 'Left', '左侧'],
+    ['conversation.input.right', 'Right', '右侧'],
+    ['conversation.composer.dock', 'Dock ↓', '下方'],
   ]
-  lists.forEach(function (pair, i) {
-    var label = pair[1]
-    ctx.slots.register({ name: pair[0], id: 'slot-demo-' + i }, function Chip() {
-      return chip(label)
+  lists.forEach(function (triple, i) {
+    var en = triple[1]
+    var zh = triple[2]
+    ctx.slots.register({ name: triple[0], id: 'slot-demo-' + i }, function Chip() {
+      return chip(en, zh)
     })
   })
 
   ctx.slots.register({ name: 'conversation.input.plan' }, function PlanChip() {
-    return chip('plan')
+    return chip('Plan', '计划')
   })
   ctx.slots.register({ name: 'conversation.input.model' }, function ModelChip() {
-    return chip('model')
+    return chip('Model', '模型')
   })
   ctx.slots.register(
     {
@@ -62,7 +65,7 @@ return function apply(ctx) {
         'div',
         {
           style: {
-            outline: '1px dashed rgba(250, 204, 21, 0.55)',
+            outline: '1px dashed rgba(59, 130, 246, 0.6)',
             outlineOffset: 2,
             borderRadius: 16,
           },
@@ -73,11 +76,11 @@ return function apply(ctx) {
             style: {
               fontSize: 10,
               lineHeight: '14px',
-              color: 'rgba(250, 204, 21, 0.85)',
+              color: 'rgba(59, 130, 246, 0.95)',
               padding: '0 8px 2px',
             },
           },
-          'composer',
+          'Composer / 输入框',
         ),
         props.children,
       )

@@ -22,7 +22,7 @@ import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
-import { seedSlotDemoPlugin } from './seedPlugins'
+import { seedBundledPlugins } from './seedPlugins'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
@@ -204,7 +204,7 @@ if (gotLock) {
     registerOfficeIpc(() => mainWindow)
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
-    seedSlotDemoPlugin(dataRoot)
+    seedBundledPlugins(dataRoot)
     registerPluginsIpc(dataRoot)
     registerWorkshopIpc(dataRoot)
     registerMemoryIpc(dataRoot)

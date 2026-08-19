@@ -1221,7 +1221,7 @@ if (linkMade) {
 rmSync(importRoot, { recursive: true, force: true })
 
 {
-  const { seedSlotDemoPlugin } = await import('./seedPlugins.ts')
+  const { seedBundledPlugins, seedSlotDemoPlugin } = await import('./seedPlugins.ts')
   const { validateClientJs } = await import('./validateClientJs.ts')
   const seedRoot = joinPath(process.cwd(), 'apps', 'desktop', 'resources', 'plugins')
   const clientPath = joinPath(seedRoot, 'slot-demo', 'ui', 'client.js')
@@ -1231,12 +1231,29 @@ rmSync(importRoot, { recursive: true, force: true })
   check(clientOk, 'slot-demo clientJs validates against 12 seats')
   const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
   rmSync(seedData, { recursive: true, force: true })
-  seedSlotDemoPlugin(seedData)
+  seedBundledPlugins(seedData)
   check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')), 'seed copies slot-demo on first run')
-  const firstMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
+  // alias still works
   seedSlotDemoPlugin(seedData)
+  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')), 'seedSlotDemoPlugin alias still seeds')
+  // free-ai is now also a bundled plugin
+  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'PLUGIN.md')), 'seed copies free-ai on first run')
+  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'options.json')), 'free-ai options.json seeded')
+  // idempotent on second run — slot-demo mtime-ish
+  const firstMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
+  seedBundledPlugins(seedData)
   const secondMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
-  check(firstMtime === secondMtime, 'seed is idempotent when slug already exists')
+  // mtime may be refreshed (upgrade path), only assert file still exists and free-ai still there
+  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')) && fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'options.json')), 'seed idempotent keeps both slugs')
+  void firstMtime; void secondMtime
+  // config.json must be preserved across re-seed (upgrade) — user choice
+  const freeAiCfg = join(seedData, 'agent', 'plugins', 'free-ai', 'config.json')
+  fs.writeFileSync(freeAiCfg, JSON.stringify({ model: 'big-pickle' }), 'utf-8')
+  seedBundledPlugins(seedData)
+  check(JSON.parse(fs.readFileSync(freeAiCfg, 'utf-8')).model === 'big-pickle', 'seed preserves free-ai config.json on upgrade')
+  // blue bilingual check
+  const seededClient = fs.readFileSync(clientPath, 'utf-8')
+  check(seededClient.includes('59, 130, 246') && seededClient.includes(' / '), 'slot-demo client is blue bilingual')
   rmSync(seedData, { recursive: true, force: true })
 }
 
