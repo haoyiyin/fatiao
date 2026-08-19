@@ -63,7 +63,6 @@ export function PermissionControls({
       size="small"
       variant="borderless"
       popupMatchSelectWidth={false}
-      style={{ maxWidth: 96, flexShrink: 0 }}
       value={cfg.approval}
       onChange={handleApproval}
       options={[
@@ -381,9 +380,8 @@ export default function ChatComposer({
 
   const card = (
       <div className="ft-composer-card">
-        <div className="ft-composer-input-wrap">
-          <div className="ft-composer-left-col">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div className="ft-composer-left-rail">
+            <div className="ft-composer-left-rail-top">
               <Button
                 type="text"
                 className="ft-composer-send"
@@ -416,8 +414,11 @@ export default function ChatComposer({
                   <span className="ft-at-glyph">@</span>
                 </Button>
               </Dropdown>
+            </div>
+            <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet name="conversation.input.left" />
             </div>
+            <div className="ft-composer-rail-perm">
             <PermissionControls
               value={activeSession?.permissionMode}
               locale={locale}
@@ -431,7 +432,10 @@ export default function ChatComposer({
                 setLastPermissionMode(cfg)
               }}
             />
-          </div>
+            </div>
+        </div>
+        <div className="ft-composer-main">
+        <div className="ft-composer-input-wrap">
           <KbChipInput
             ref={chipInputRef}
             kbIds={kbIds}
@@ -442,6 +446,7 @@ export default function ChatComposer({
             onSubmitKey={send}
           />
         </div>
+        <div className="ft-composer-model-row">
         {modelTaken ? (
           <HostSlotOutlet name="conversation.input.model" />
         ) : (
@@ -470,7 +475,7 @@ export default function ChatComposer({
           popupClassName="ft-composer-model-dropdown"
         />
         )}
-        <HostSlotOutlet name="conversation.input.right" />
+          <HostSlotOutlet name="conversation.input.right" />
         {running ? (
           <Button
             type="text"
@@ -491,6 +496,8 @@ export default function ChatComposer({
             aria-label={t(locale, 'composer.send')}
           />
         )}
+        </div>
+        </div>
       </div>
   )
 

@@ -1050,7 +1050,8 @@ body,
 }
 .ft-composer-card {
   display: flex;
-  align-items: flex-end;
+  flex-direction: row;
+  align-items: stretch;
   gap: 10px;
   padding: 12px 12px 12px 14px;
   background: var(--ft-bg-surface);
@@ -1066,12 +1067,77 @@ body,
   border-color: var(--ft-focus);
   box-shadow: var(--ft-focus-ring);
 }
+.ft-composer-left-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  flex: 0 0 72px;
+  width: 72px;
+  max-width: 72px;
+  min-width: 72px;
+  align-self: stretch;
+  min-height: 0;
+  gap: 4px;
+}
+.ft-composer-left-rail-top {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+  width: 100%;
+}
+.ft-composer-left-rail-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+.ft-composer-left-rail .ft-composer-rail-perm {
+  width: 100%;
+  min-width: 0;
+  max-width: 72px;
+  flex-shrink: 0;
+}
+.ft-composer-left-rail .ft-composer-permission.ant-select {
+  width: 72px !important;
+  max-width: 72px !important;
+  min-width: 0 !important;
+}
+.ft-composer-left-rail .ft-composer-permission .ant-select-selection-item {
+  max-width: 64px;
+}
+.ft-composer-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+.ft-composer-main .ft-composer-input-wrap {
+  flex: 1 1 auto;
+}
+.ft-composer-main .ft-composer-model-row {
+  margin-top: auto;
+}
 .ft-composer-card .ft-composer-input-wrap {
   display: flex;
   align-items: flex-end;
   gap: 6px;
   flex: 1 1 auto;
   min-width: 0;
+}
+.ft-composer-model-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .ft-composer-left-col {
   display: flex;

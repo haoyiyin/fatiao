@@ -1220,6 +1220,26 @@ if (linkMade) {
 
 rmSync(importRoot, { recursive: true, force: true })
 
+{
+  const { seedSlotDemoPlugin } = await import('./seedPlugins.ts')
+  const { validateClientJs } = await import('./validateClientJs.ts')
+  const seedRoot = joinPath(process.cwd(), 'apps', 'desktop', 'resources', 'plugins')
+  const clientPath = joinPath(seedRoot, 'slot-demo', 'ui', 'client.js')
+  check(fs.existsSync(clientPath), 'slot-demo client.js exists in resources')
+  let clientOk = true
+  try { validateClientJs(fs.readFileSync(clientPath, 'utf-8')) } catch { clientOk = false }
+  check(clientOk, 'slot-demo clientJs validates against 12 seats')
+  const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
+  rmSync(seedData, { recursive: true, force: true })
+  seedSlotDemoPlugin(seedData)
+  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')), 'seed copies slot-demo on first run')
+  const firstMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
+  seedSlotDemoPlugin(seedData)
+  const secondMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
+  check(firstMtime === secondMtime, 'seed is idempotent when slug already exists')
+  rmSync(seedData, { recursive: true, force: true })
+}
+
 rmSync(dataRoot, { recursive: true, force: true })
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

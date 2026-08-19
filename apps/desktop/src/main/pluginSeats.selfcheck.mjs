@@ -33,6 +33,8 @@ check('12 open seats', PLUGIN_SEATS.length === 12)
 check('顶栏 alias', resolvePluginSeat('聊天区顶部')?.name === 'conversation.session.header')
 check('输入框上方', resolvePluginSeat('输入框上方')?.name === 'conversation.input.dock')
 check('聊天框顶部 → dock not header', resolvePluginSeat('聊天框顶部')?.name === 'conversation.input.dock')
+check('左列空白 → input.left', resolvePluginSeat('左列空白')?.name === 'conversation.input.left')
+check('@ 按钮旁 alias → input.left', resolvePluginSeat('@ 按钮旁')?.name === 'conversation.input.left')
 check('unknown phrase no seat', resolvePluginSeat('系统托盘') === undefined)
 
 const right = matchUnopenedHint('钉在右栏产物顶')

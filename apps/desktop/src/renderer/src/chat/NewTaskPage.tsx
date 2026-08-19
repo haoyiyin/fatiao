@@ -272,51 +272,56 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   const card = (
         <div className="ft-composer-card">
-          <div className="ft-composer-input-wrap">
-            <div className="ft-composer-left-col">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <div className="ft-composer-left-rail">
+            <div className="ft-composer-left-rail-top">
+              <Button
+                type="text"
+                className="ft-composer-send"
+                icon={<PaperClipOutlined />}
+                onClick={handleAttach}
+                title={t(locale, 'composer.upload')}
+                aria-label={t(locale, 'composer.upload')}
+              />
+              <Dropdown
+                trigger={['click']}
+                onOpenChange={(open) => {
+                  if (open) void loadKbs()
+                }}
+                menu={{
+                  items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
+                  selectable: true,
+                  multiple: true,
+                  selectedKeys: kbIds,
+                  onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                  onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
+                }}
+              >
                 <Button
                   type="text"
                   className="ft-composer-send"
-                  icon={<PaperClipOutlined />}
-                  onClick={handleAttach}
-                  title={t(locale, 'composer.upload')}
-                  aria-label={t(locale, 'composer.upload')}
-                />
-                <Dropdown
-                  trigger={['click']}
-                  onOpenChange={(open) => {
-                    if (open) void loadKbs()
-                  }}
-                  menu={{
-                    items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
-                    selectable: true,
-                    multiple: true,
-                    selectedKeys: kbIds,
-                    onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                    onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                  }}
+                  title={t(locale, 'composer.kbButton')}
+                  aria-label={t(locale, 'composer.kbButton')}
                 >
-                  <Button
-                    type="text"
-                    className="ft-composer-send"
-                    title={t(locale, 'composer.kbButton')}
-                    aria-label={t(locale, 'composer.kbButton')}
-                  >
-                    <span className="ft-at-glyph">@</span>
-                  </Button>
-                </Dropdown>
-                <HostSlotOutlet name="conversation.input.left" />
-              </div>
-              <PermissionControls
-                value={permissionMode}
-                locale={locale}
-                onChange={(cfg) => {
-                  setPermissionMode(cfg)
-                  setLastPermissionMode(cfg)
-                }}
-              />
+                  <span className="ft-at-glyph">@</span>
+                </Button>
+              </Dropdown>
             </div>
+            <div className="ft-composer-left-rail-slot">
+              <HostSlotOutlet name="conversation.input.left" />
+            </div>
+            <div className="ft-composer-rail-perm">
+            <PermissionControls
+              value={permissionMode}
+              locale={locale}
+              onChange={(cfg) => {
+                setPermissionMode(cfg)
+                setLastPermissionMode(cfg)
+              }}
+            />
+            </div>
+        </div>
+        <div className="ft-composer-main">
+          <div className="ft-composer-input-wrap">
             <KbChipInput
               ref={chipInputRef}
               kbIds={kbIds}
@@ -327,6 +332,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               onSubmitKey={send}
             />
           </div>
+        <div className="ft-composer-model-row">
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
@@ -373,6 +379,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             aria-label={t(locale, 'composer.send')}
           />
         </div>
+        </div>
+      </div>
   )
 
   return (
