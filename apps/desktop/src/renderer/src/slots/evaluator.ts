@@ -158,9 +158,10 @@ export async function evaluateClientHalf(
   clientCode: string,
   env: { React: unknown; noteError?: (message: string) => void },
   styles: PluginStyles,
+  fatiao?: unknown,
 ): Promise<EvaluatedHalf> {
   const traps = closureTraps()
-  const parameters = ['React', 'console', 'styles', 'host', 'harness', ...Object.keys(traps), 'process', 'Buffer']
+  const parameters = ['React', 'console', 'styles', 'host', 'harness', ...Object.keys(traps), 'process', 'Buffer', 'fatiao']
   let closure: (...args: unknown[]) => Promise<unknown>
   try {
     const factory = new Function(...parameters, `return (async () => {\n${clientCode}\n})()`)
@@ -187,6 +188,7 @@ export async function evaluateClientHalf(
     ...Object.values(traps),
     undefined,
     undefined,
+    fatiao,
   )
 
   if (!isDynamicPlugin(returned)) {

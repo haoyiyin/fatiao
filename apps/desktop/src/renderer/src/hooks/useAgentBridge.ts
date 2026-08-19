@@ -236,6 +236,13 @@ function applyAgentEvent(
         silent,
         ...patch
       } as SessionAction)
+    } else if (!opts?.skipIfReplay) {
+      const messageId = uuid()
+      // Synthetic empty bubble only guards the re-typewriter path (durationMs 0).
+      // Both dispatches stay silent so it never bumps updatedAt / pollutes
+      // persistence or the knowledge index.
+      dispatch({ type: 'message/append', sessionId: sid, silent: true, message: { id: messageId, role: 'assistant', content: '', createdAt: event.ts || Date.now(), runId: event.runId } })
+      dispatch({ type: 'message/update', sessionId: sid, messageId, silent: true, durationMs: 0 } as SessionAction)
     }
     streamMsg.delete(key)
     // no status bubble — agent text/tools already in chat

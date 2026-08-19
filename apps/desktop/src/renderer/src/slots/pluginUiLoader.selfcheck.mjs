@@ -20,7 +20,7 @@ registerHooks({
   },
 })
 
-const { applyHalf } = await import(
+const { applyHalf, createFatiao } = await import(
   pathToFileURL(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/slots/pluginUiLoader.ts')).href
 )
 
@@ -97,6 +97,54 @@ function check(name, cond) {
     'utf8',
   )
   check('loader source contains .bind(core)', src.includes('.bind(core)'))
+}
+
+{
+  // fatiao namespace: signature resolution, envelope filter, opts forwarding, dispose
+  const listeners = []
+  const subs = []
+  globalThis.window = {
+    __fatiaoSessionId: 's1',
+    api: {
+      pluginSubscribe(args) {
+        subs.push(args)
+        return Promise.resolve({})
+      },
+      onPluginEvent(cb) {
+        listeners.push(cb)
+        return () => {
+          cb.detached = true
+        }
+      },
+      toolsInvoke: () => Promise.resolve({}),
+      systemPlaySound: () => Promise.resolve({}),
+      systemNotify: () => Promise.resolve({}),
+    },
+  }
+  const f = createFatiao('t')
+  let got = null
+  f.on('agent:done', (p) => {
+    got = p
+  })
+  f.on('todo:updated', { sessionId: 's9', excludeSubagent: true }, () => {})
+  check('fatiao.on subscribes twice', subs.length === 2)
+  listeners[0]({ event: 'agent:done', payload: { ok: true } })
+  listeners[0]({ event: 'agent:error', payload: {} })
+  listeners[1]({ event: 'todo:updated', payload: { tasks: [] } })
+  check('fatiao.on dispatches only matching event', got !== null && got.ok === true)
+  check(
+    'fatiao.on forwards sessionId/excludeSubagent to pluginSubscribe',
+    subs[0].sessionId === 's1' &&
+      subs[1].sessionId === 's9' &&
+      subs[1].excludeSubagent === true,
+  )
+  f.dispose()
+  check('fatiao dispose detaches all listeners', listeners.every((cb) => cb.detached))
+  globalThis.window = { api: {} } // no __fatiaoSessionId → dead handle, no crash
+  const f2 = createFatiao('t2')
+  const h = f2.on('agent:done', () => {})
+  check('fatiao.on without sessionId returns dead handle', typeof h.off === 'function')
+  delete globalThis.window
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

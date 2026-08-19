@@ -19,6 +19,8 @@ import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
 import { SUBAGENT_STATE_FILE } from './agent/subagent/subagentPaths'
+import { pluginEvents } from './agent/pluginEvents'
+import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, setAskUserWindowGetter } from './agent/askUserUi'
 import {
   beginApprovalRunContext,
@@ -315,6 +317,63 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         })
       }
       win?.webContents.send('agent:log', event)
+      // ── Plugin bus mirrors — reuse event fields, bus filters by payload.sessionId ──
+      if (event.kind === 'done') {
+        pluginEvents.emit('agent:done', {
+          sessionId,
+          runId: event.runId,
+          ok: event.ok === true,
+          ts: event.ts,
+          kind: 'done',
+          isSubagent: false,
+        })
+      } else if (event.kind === 'error') {
+        pluginEvents.emit('agent:error', {
+          sessionId,
+          runId: event.runId,
+          message: event.message,
+          ts: event.ts,
+          kind: 'error',
+          isSubagent: false,
+        })
+      } else if (event.kind === 'todo' && Array.isArray(event.tasks)) {
+        pluginEvents.emit('todo:updated', {
+          sessionId,
+          runId: event.runId,
+          tasks: event.tasks,
+          nextId: event.nextId,
+          ts: event.ts,
+        })
+      } else if (event.kind === 'tool_start' && event.call) {
+        pluginEvents.emit('tool:call', {
+          sessionId,
+          runId: event.runId,
+          name: event.call.name,
+          args: event.call.args,
+          ts: event.ts,
+        })
+      } else if (event.kind === 'tool_end' && event.call) {
+        pluginEvents.emit('tool:result', {
+          sessionId,
+          runId: event.runId,
+          name: event.call.name,
+          ok: event.ok,
+          result: event.result,
+          ts: event.ts,
+        })
+        // Fake artifact.create tool_end (piSession emitFakeCreateCard / hostRunner) = artifact created.
+        if (event.ok === true && event.call.name === 'artifact.create') {
+          const meta = event.result as { id?: unknown; format?: unknown; title?: unknown } | undefined
+          pluginEvents.emit('artifact:created', {
+            sessionId,
+            runId: event.runId,
+            artifactId: meta?.id,
+            format: meta?.format,
+            title: meta?.title,
+            ts: event.ts,
+          })
+        }
+      }
     }
 
     try {
@@ -470,6 +529,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   // wrongly clears running (Stop button) while the next queued goal is about
   // to start.
   const drainingSessions = new Set<string>()
+  // Last sessionId seen by agent:subscribe (reattach) — diff = session switch.
+  let lastPluginSessionId: string | null = null
   async function tryDrainQueue(sessionId: string): Promise<void> {
     if (drainingSessions.has(sessionId)) return
     drainingSessions.add(sessionId)
@@ -647,13 +708,32 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
     const { sessionId } = parsed.data
+    // Renderer reattaches (agent:subscribe) on every active-session change, so
+    // the subscribe is the main-side session switch signal — sessionIpc has no
+    // switch hook. Reload re-subscribes the same id → no spurious emit.
+    if (lastPluginSessionId !== null && lastPluginSessionId !== sessionId) {
+      pluginEvents.emit('session:switched', {
+        from: lastPluginSessionId,
+        to: sessionId,
+        ts: Date.now(),
+        sessionId,
+      })
+    }
+    lastPluginSessionId = sessionId
     const run = runRegistry.getRun(sessionId)
     const rehydrated: AgentEvent[] = []
     const subState = readSessionState<{ agents?: unknown; ts?: number; runId?: string }>(
       sessionId,
       SUBAGENT_STATE_FILE,
     )
-    if (subState && Array.isArray(subState.agents)) {
+    // Persisted snapshots are only valid for the run the registry currently
+    // tracks: a stale snapshot from an older run must never replay on
+    // re-subscribe / session switch.
+    if (
+      subState &&
+      Array.isArray(subState.agents) &&
+      !(subState.runId && subState.runId !== run?.runId)
+    ) {
       rehydrated.push({
         sessionId,
         runId: subState.runId ?? run?.runId ?? '',
@@ -666,7 +746,11 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       sessionId,
       TODO_STATE_FILE,
     )
-    if (todoState && Array.isArray(todoState.tasks)) {
+    if (
+      todoState &&
+      Array.isArray(todoState.tasks) &&
+      !(todoState.runId && todoState.runId !== run?.runId)
+    ) {
       rehydrated.push({
         sessionId,
         runId: todoState.runId ?? run?.runId ?? '',
@@ -692,5 +776,46 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           drainingSessions.has(sessionId),
       },
     }
+  })
+
+  // ── Plugin event bus subscriptions ──
+  const PluginEventSubSchema = z.object({
+    sessionId: z.string().min(1),
+    events: z.array(z.string().min(1)).min(1).max(20),
+    excludeSubagent: z.boolean().optional(),
+  })
+
+  ipcMain.handle('plugin:subscribe', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = PluginEventSubSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId, events, excludeSubagent } = parsed.data
+    const denied = events.find((name) => !isAllowedPluginEvent(name))
+    if (denied) {
+      return { ok: false, message: `未授权的插件事件：${denied}`, fatiaoCode: 'E_DENIED' }
+    }
+    pluginEvents.subscribe(sessionId, e.sender, events, excludeSubagent === true)
+    return { ok: true, value: { subscribed: events } }
+  })
+
+  ipcMain.handle('plugin:unsubscribe', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = PluginEventSubSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId, events } = parsed.data
+    const denied = events.find((name) => !isAllowedPluginEvent(name))
+    if (denied) {
+      return { ok: false, message: `未授权的插件事件：${denied}`, fatiaoCode: 'E_DENIED' }
+    }
+    pluginEvents.unsubscribe(sessionId, e.sender, events)
+    return { ok: true }
   })
 }

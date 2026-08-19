@@ -94,6 +94,12 @@ const api = {
   toolsInvoke: (name: string, args?: unknown): Promise<unknown> =>
     ipcRenderer.invoke('tools:invoke', { name, args: args ?? {} }),
 
+  // ── System feedback (typed allowlist → tools:invoke, no generic invoke) ──
+  systemPlaySound: (args: { name?: 'done' | 'error' | 'notify'; volume?: number }): Promise<unknown> =>
+    ipcRenderer.invoke('tools:invoke', { name: 'system.playSound', args: args ?? {} }),
+  systemNotify: (args: { title: string; body?: string; silent?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('tools:invoke', { name: 'system.notify', args: args ?? {} }),
+
   // ── Agent ──
   agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: 'default' | 'full'; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<unknown> =>
     ipcRenderer.invoke('agent:run', params),
@@ -219,6 +225,15 @@ const api = {
     ipcRenderer.invoke('plugins:setEnabled', args),
   pluginsRemove: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:remove', args),
+  pluginSubscribe: (args: { sessionId: string; events: string[]; excludeSubagent?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('plugin:subscribe', args),
+  pluginUnsubscribe: (args: { sessionId: string; events: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('plugin:unsubscribe', args),
+  onPluginEvent: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload)
+    ipcRenderer.on('plugin:event', handler)
+    return () => { ipcRenderer.removeListener('plugin:event', handler) }
+  },
   onPluginsChanged: (cb: () => void): (() => void) => {
     const handler = (): void => cb()
     ipcRenderer.on('plugins:changed', handler)

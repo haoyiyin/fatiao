@@ -1,5 +1,8 @@
 import type { BrowserWindow } from 'electron'
-import { clipboard } from 'electron'
+import { app, clipboard, Notification } from 'electron'
+import { existsSync } from 'fs'
+import { dirname, join, resolve, sep } from 'path'
+import koffi from 'koffi'
 import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
@@ -16,6 +19,49 @@ import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 /** Backend numeric: 1 → ok, 0 → fail */
 function numResult(n: number): Observation {
   return n === 1 ? { ok: true } : { ok: false, message: 'operation failed' }
+}
+
+// ── System feedback ──
+function findSoundFile(name: string): string | null {
+  // Trust-boundary guard: `name` is tool input joined into paths. Allow only a
+  // plain basename, and re-verify the resolved path stays inside the sounds
+  // dir before touching the filesystem.
+  if (!/^[a-z0-9_-]+\.wav$/.test(name)) return null
+  const candidates: string[] = []
+  try {
+    if (app?.isPackaged && typeof process.resourcesPath === 'string') candidates.push(join(process.resourcesPath, 'sounds', name))
+    if (typeof app?.getAppPath === 'function') {
+      const appPath = app.getAppPath()
+      candidates.push(join(appPath, 'resources', 'sounds', name))
+      candidates.push(join(appPath, '..', 'resources', 'sounds', name))
+      candidates.push(join(appPath, '..', '..', 'resources', 'sounds', name))
+    }
+  } catch { /* electron app not available */ }
+  const cwd = process.cwd()
+  candidates.push(join(cwd, 'resources', 'sounds', name))
+  candidates.push(join(cwd, 'apps', 'desktop', 'resources', 'sounds', name))
+  for (const p of candidates) {
+    try {
+      const full = resolve(p)
+      if (!full.startsWith(resolve(dirname(p)) + sep)) continue
+      if (existsSync(full)) return full
+    } catch { /* ignore */ }
+  }
+  return null
+}
+const SND_ASYNC = 0x0001
+const SND_FILENAME = 0x00020000
+// Cached winmm handle: PlaySoundW with SND_ASYNC returns immediately, so one
+// module-level koffi.load beats a DLL reload per beep and never blocks the
+// event loop waiting for playback.
+let cachedWinmm: ReturnType<typeof koffi.load> | null = null
+function winPlaySound(path: string): boolean {
+  if (process.platform !== 'win32') return false
+  try {
+    cachedWinmm ??= koffi.load('winmm.dll')
+    const fn = cachedWinmm.stdcall('PlaySoundW', 'bool', ['str16', 'void *', 'uint32']) as (p: string, hmod: null, flags: number) => boolean
+    return fn(path, null, SND_FILENAME | SND_ASYNC)
+  } catch { return false }
 }
 
 /** findPicOp/findColorOp: ret=0 → found, ret=-1 → miss */
@@ -445,6 +491,31 @@ export const CORE_TOOLS: ToolDef[] = [
         if (i < n - 1) await new Promise((r) => setTimeout(r, 150))
       }
       return { ok: true as const }
+    }
+  },
+  {
+    name: 'system.playSound',
+    description: '播放提示音（done/error/notify，三连音，间隔 150ms）',
+    // `volume` is best-effort: PlaySoundW ignores it. Schema kept for API stability.
+    schema: z.object({ name: z.enum(['done', 'error', 'notify']).optional().default('done'), volume: z.number().min(0).max(1).optional() }),
+    fn: async (args) => {
+      const a = args as { name?: 'done' | 'error' | 'notify'; volume?: number }
+      const wav = a.name === 'done' ? findSoundFile('done.wav') : null
+      for (let i = 0; i < 3; i++) {
+        if (!wav || !winPlaySound(wav)) (messageBeep as unknown as (t: number) => boolean)(0)
+        if (i < 2) await new Promise((r) => setTimeout(r, 150))
+      }
+      return { ok: true as const }
+    }
+  },
+  {
+    name: 'system.notify',
+    description: '发送系统通知',
+    schema: z.object({ title: z.string().min(1).max(200), body: z.string().max(1000).optional(), silent: z.boolean().optional() }),
+    fn: (args) => {
+      const a = args as { title: string; body?: string; silent?: boolean }
+      try { if (Notification.isSupported()) { new Notification({ title: a.title, body: a.body, silent: a.silent }).show(); return { ok: true as const, value: { delivered: true } } } } catch { /* fall through */ }
+      return { ok: true as const, value: { delivered: false } }
     }
   },
   {

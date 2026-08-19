@@ -78,6 +78,8 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.author',
   'plugin.setEnabled',
   'plugin.remove',
+  'system.playSound',
+  'system.notify',
 ] as const
 
 /** Stage-2: mutators — need user approval. */
@@ -127,6 +129,32 @@ export const STAGE3_GATED_TOOLS = [
   'key.getState',
   'key.sendText',
 ] as const
+
+// ── Plugin events ──
+
+/** Plugin event names the plugin host may subscribe to. Fail-closed: unlisted names are denied. */
+export const PLUGIN_EVENT_ALLOWLIST = [
+  'agent:done',
+  'agent:error',
+  'todo:updated',
+  'session:switched',
+  'artifact:created',
+  'tool:call',
+  'tool:result',
+] as const
+
+const pluginEventSet = new Set<string>(PLUGIN_EVENT_ALLOWLIST)
+
+export function isAllowedPluginEvent(name: string): boolean {
+  return pluginEventSet.has(name)
+}
+
+export type PluginEventDecision = 'allow' | 'deny'
+
+/** Fail-closed gate: unlisted plugin event names never reach subscribers. */
+export function evaluatePluginEvent(name: string): PluginEventDecision {
+  return isAllowedPluginEvent(name) ? 'allow' : 'deny'
+}
 
 // ── Helpers ──
 

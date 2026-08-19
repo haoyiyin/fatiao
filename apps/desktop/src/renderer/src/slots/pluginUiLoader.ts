@@ -23,8 +23,109 @@ type Live = {
 
 const live = new Map<string, Live>()
 
-export function applyHalf(core: SlotCore, half: EvaluatedHalf): () => void {
+// ── fatiao namespace ──
+// Injected as a closure symbol of the client half (peer of `React`) and
+// mirrored on ctx, so plugins reach host events without raw window.api.
+// sessionId resolution: opts.sessionId wins, else window.__fatiaoSessionId
+// (host must set it on active-session change — not wired yet, so explicit
+// opts.sessionId is required until then).
+
+type FatiaoEventOpts = { sessionId?: string; excludeSubagent?: boolean }
+type FatiaoHandle = { event: string; off: () => void }
+
+type FatiaoApi = {
+  pluginSubscribe?: (args: {
+    sessionId: string
+    events: string[]
+    excludeSubagent?: boolean
+  }) => Promise<unknown>
+  onPluginEvent?: (cb: (payload: unknown) => void) => (() => void)
+  toolsInvoke?: (name: string, args?: unknown) => Promise<unknown>
+  systemPlaySound?: (args: {
+    name?: 'done' | 'error' | 'notify'
+    volume?: number
+  }) => Promise<unknown>
+  systemNotify?: (args: { title: string; body?: string; silent?: boolean }) => Promise<unknown>
+}
+
+export type FatiaoNamespace = {
+  on: (
+    event: string,
+    optsOrHandler: FatiaoEventOpts | ((payload: unknown) => void),
+    handler?: (payload: unknown) => void,
+  ) => FatiaoHandle
+  off: (handle: FatiaoHandle) => void
+  system: {
+    beep: (o?: unknown) => Promise<unknown>
+    playSound: (o: { name?: 'done' | 'error' | 'notify'; volume?: number }) => Promise<unknown>
+    notify: (o: { title: string; body?: string; silent?: boolean }) => Promise<unknown>
+  }
+}
+
+type FatiaoWithDispose = FatiaoNamespace & { dispose: () => void }
+
+export function createFatiao(slug: string): FatiaoWithDispose {
+  const w = window as unknown as Window & { __fatiaoSessionId?: string }
+  const api = (w.api as unknown as FatiaoApi | undefined) ?? {}
+  const unsubs: Array<() => void> = []
+  const on = (
+    event: string,
+    optsOrHandler: FatiaoEventOpts | ((payload: unknown) => void),
+    handler?: (payload: unknown) => void,
+  ): FatiaoHandle => {
+    const opts: FatiaoEventOpts = typeof optsOrHandler === 'function' ? {} : (optsOrHandler ?? {})
+    const cb = typeof optsOrHandler === 'function' ? optsOrHandler : handler
+    if (!event || typeof cb !== 'function') {
+      console.error(`[plugin:${slug}] fatiao.on needs (event, cb) or (event, {sessionId}, cb)`)
+      return { event: String(event), off: () => {} }
+    }
+    const sessionId = opts.sessionId ?? w.__fatiaoSessionId
+    if (!sessionId) {
+      console.error(
+        `[plugin:${slug}] fatiao.on('${event}') missing sessionId — pass {sessionId} explicitly`,
+      )
+      return { event, off: () => {} }
+    }
+    // Listener first so events racing the subscribe IPC still arrive once the
+    // bus accepts the sub. off() drops only this listener: the bus sub is
+    // per-WebContents and shared with sibling plugins, so a single handle must
+    // never tear it down (bus self-cleans on window destroy).
+    const unsub = api.onPluginEvent?.((payload) => {
+      const envelope = payload as { event?: unknown; payload?: unknown }
+      if (envelope.event === event) cb(envelope.payload)
+    })
+    void api.pluginSubscribe?.({
+      sessionId,
+      events: [event],
+      excludeSubagent: opts.excludeSubagent === true,
+    }).catch((err) => console.error(`[plugin:${slug}] pluginSubscribe ${event}`, err))
+    const off = (): void => {
+      unsub?.()
+    }
+    unsubs.push(off)
+    return { event, off }
+  }
+  return {
+    on,
+    off: (handle) => handle.off(),
+    system: {
+      beep: (o) => api.toolsInvoke?.('system.beep', o) ?? Promise.resolve(undefined),
+      playSound: (o) => api.systemPlaySound?.(o) ?? Promise.resolve(undefined),
+      notify: (o) => api.systemNotify?.(o) ?? Promise.resolve(undefined),
+    },
+    dispose: () => {
+      for (const u of unsubs.splice(0)) u()
+    },
+  }
+}
+
+export function applyHalf(
+  core: SlotCore,
+  half: EvaluatedHalf,
+  fatiao?: FatiaoWithDispose,
+): () => void {
   const collected: Array<() => void> = []
+  if (fatiao) collected.push(fatiao.dispose)
   // Bind so `register` cannot lose its receiver through the ctx.slots hand-off.
   const register = (core.register as (o: object, c: unknown) => () => void).bind(core)
   const slots = {
@@ -40,7 +141,7 @@ export function applyHalf(core: SlotCore, half: EvaluatedHalf): () => void {
       return d
     },
   }
-  const ctx = { slots }
+  const ctx = { slots, fatiao }
   let extra: unknown
   try {
     extra = typeof half === 'function' ? half(ctx) : half.apply(ctx)
@@ -81,13 +182,15 @@ async function mountOne(
 ): Promise<void> {
   const styles = new PluginStyles(row.slug)
   try {
+    const fatiao = createFatiao(row.slug)
     const half = await evaluateClientHalf(
       row.slug,
       row.clientJs,
       { React, noteError: (m) => console.error(`[plugin:${row.slug}]`, m) },
       styles,
+      fatiao,
     )
-    const dispose = applyHalf(core, half)
+    const dispose = applyHalf(core, half, fatiao)
     live.set(row.slug, { source: row.clientJs, dispose, styles })
   } catch (err) {
     styles.dispose()
