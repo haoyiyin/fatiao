@@ -27,12 +27,15 @@ const piPackages = [
 // web.search/web.fetch in dev. External → runtime Node ESM import → linkedom's own
 // require('canvas') try/catch falls back to its canvas-shim. webTools/webSearch load it via
 // await import() so external is fine.
-const bundleIntoMain = ['zod', '@fatiao/shared', ...piPackages, 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
+// Phase 1 peel: piPackages are NO LONGER bundled — they stay external (in-process
+// via dynamic import). ESM-only ("type": "module", exports have no require
+// condition), so any runtime load from CJS main MUST use await import(); static
+// imports would compile to require() and fail at boot.
+const bundleIntoMain = ['zod', '@fatiao/shared', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
 
 export default defineConfig({
   main: {
-    // Bundle ESM-only pi packages into CJS main; require() of package exports fails (import-only).
-  // pi-hermes-memory removed — native memory tools under agent/memory/*.
+    // pi-hermes-memory removed — native memory tools under agent/memory/*.
     plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain })],
     build: {
       outDir: resolve(outDir, 'main'),
@@ -41,7 +44,10 @@ export default defineConfig({
         // photon-node ships a .wasm asset next to its CJS entry; bundling it into
         // out/main breaks the wasm read (bundle __dirname ≠ package dir) and read
         // tool image resize silently fails (loadPhoton → null). Keep it external.
-        external: ['@silvia-odwyer/photon-node'],
+        // piPackages: only @earendil-works/pi-coding-agent is a direct dep, so
+        // externalizeDepsPlugin would NOT externalize the transitive ones
+        // (pi-ai, pi-agent-core, pi-tui). List them explicitly.
+        external: ['@silvia-odwyer/photon-node', ...piPackages],
         input: {
           index: resolve('src/main/index.ts'),
           agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),

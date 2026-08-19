@@ -1,4 +1,4 @@
-import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
   AGENT_TOOL_NAME,
   GET_SUBAGENT_RESULT_TOOL_NAME,
@@ -17,6 +17,26 @@ export {
   STEER_SUBAGENT_TOOL_NAME,
   isSubagentToolName,
 }
+
+type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so registerSubagentTools stays sync — extension factories must
+// remain sync for pi's extensionFactories contract.
+let defineToolImpl: DefineTool | null = null;
+void import("@earendil-works/pi-coding-agent").then((m) => {
+  defineToolImpl = m.defineTool;
+});
+
+function getDefineTool(): DefineTool {
+  if (!defineToolImpl) {
+    throw new Error(
+      "pi-coding-agent not loaded yet — subagentExtension ran before module init",
+    );
+  }
+  return defineToolImpl;
+}
+
 export {
   beginSubagentRunContext,
   endSubagentRunContext,
@@ -38,6 +58,7 @@ function errorResult(message: string) {
 }
 
 export function registerSubagentTools(pi: ExtensionAPI): void {
+  const defineTool = getDefineTool()
   pi.registerTool(
     defineTool({
       name: AGENT_TOOL_NAME,

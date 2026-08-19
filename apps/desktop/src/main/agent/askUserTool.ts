@@ -3,7 +3,7 @@
  * Schema: up to 4 questions × 2–4 options; reserved labels Other / Type something. / Next.
  * Hosts select/input via IPC Modal (no pi-tui).
  */
-import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { createFatiaoExtensionUIContext, getCurrentAskUserSessionId } from './askUserUi'
 import {
@@ -18,6 +18,25 @@ export const ASK_USER_QUESTION_TOOL_NAME = 'ask_user_question'
 
 /** HITL 问卷上限（systemPrompt 同源引用，勿手写数字）。 */
 export { ASK_MAX_QUESTIONS, ASK_OPTIONS_MIN, ASK_OPTIONS_MAX }
+
+type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so registerAskUserQuestionTool stays sync — extension factories
+// must remain sync for pi's extensionFactories contract.
+let defineToolImpl: DefineTool | null = null;
+void import("@earendil-works/pi-coding-agent").then((m) => {
+  defineToolImpl = m.defineTool;
+});
+
+function getDefineTool(): DefineTool {
+  if (!defineToolImpl) {
+    throw new Error(
+      "pi-coding-agent not loaded yet — askUserQuestionExtension ran before module init",
+    );
+  }
+  return defineToolImpl;
+}
 
 const OptionSchema = Type.Object({
   label: Type.String({ minLength: 1, maxLength: 60 }),
@@ -209,7 +228,7 @@ export async function executeAskUserQuestion(
 
 export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
   pi.registerTool(
-    defineTool({
+    getDefineTool()({
       name: ASK_USER_QUESTION_TOOL_NAME,
       label: 'Ask user',
       description:

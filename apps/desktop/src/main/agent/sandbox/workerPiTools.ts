@@ -1,5 +1,24 @@
-import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { randomUUID } from 'crypto'
+
+type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so createWorkerToolsExtension stays sync — extension factories
+// must remain sync for pi's extensionFactories contract.
+let defineToolImpl: DefineTool | null = null;
+void import("@earendil-works/pi-coding-agent").then((m) => {
+  defineToolImpl = m.defineTool;
+});
+
+function getDefineTool(): DefineTool {
+  if (!defineToolImpl) {
+    throw new Error(
+      "pi-coding-agent not loaded yet — createWorkerToolsExtension ran before module init",
+    );
+  }
+  return defineToolImpl;
+}
 import type { WorkerToHost } from './protocol'
 
 export class PendingToolBridge {
@@ -102,7 +121,7 @@ export function createWorkerToolsExtension(
       const description = toolDescriptions?.[name] ?? `Fatiao tool: ${name}`
 
       pi.registerTool(
-        defineTool({
+        getDefineTool()({
           name,
           label: name,
           description,

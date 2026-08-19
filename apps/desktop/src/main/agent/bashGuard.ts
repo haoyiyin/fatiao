@@ -1,9 +1,23 @@
-import {
-  createBashTool,
-  createLocalBashOperations,
-  type BashOperations,
-} from '@earendil-works/pi-coding-agent'
+import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so createBashWithHardTimeout stays sync — it is called inline in
+// extension factories, and every call site (piSession / agentWorker /
+// childSession) primes the pi module before running its factories.
+let piBashTools: typeof import('@earendil-works/pi-coding-agent') | null = null
+void import('@earendil-works/pi-coding-agent').then((m) => {
+  piBashTools = m
+})
+
+function getPiBashTools() {
+  if (!piBashTools) {
+    throw new Error(
+      'pi-coding-agent not loaded yet — createBashWithHardTimeout ran before module init',
+    )
+  }
+  return piBashTools
+}
 
 /**
  * Hard ceiling for any agent shell command — pi's bash tool has NO default
@@ -35,6 +49,7 @@ export function detectSandboxDenial(output: string): boolean {
 }
 
 export function createBashWithHardTimeout(cwd: string, shellPath?: string) {
+  const { createBashTool, createLocalBashOperations } = getPiBashTools()
   const base = createLocalBashOperations(shellPath ? { shellPath } : undefined)
   const gate = createBashFailGate()
   const operations: BashOperations = {

@@ -12,9 +12,6 @@ import { app } from 'electron'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import {
-  DefaultResourceLoader,
-} from '@earendil-works/pi-coding-agent'
 import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, registerOfficeTools, listTools, invokeTool } from './tools'
 import { getTool } from './tools/registry'
 import { allBridgedRegistryNames, isDeniedTool } from './agent/bridgePolicy'
@@ -117,6 +114,8 @@ async function main(): Promise<number> {
   const skillDir = join(skillsPath, 'face-e2e-skill')
   mkdirSync(skillDir, { recursive: true })
   writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: face-e2e-skill\ndescription: E2E marker skill for agent face testing.\n---\n\nE2E marker skill body.\n')
+  // Phase 1 peel: pi is ESM-only — load via dynamic import inside async main()
+  const { DefaultResourceLoader } = await import('@earendil-works/pi-coding-agent')
   const resourceLoader = new DefaultResourceLoader({
     cwd: dataRoot,
     agentDir,

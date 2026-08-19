@@ -3,7 +3,7 @@
  * harness_upsert, harness_remove, skill_author.
  * Thin pi wrapper over harnessOps.ts (node-safe pure core, injected deps).
  */
-import { defineTool, type ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore'
 import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot } from '../../skillsStore'
@@ -31,6 +31,25 @@ import {
   type RefineLlmDeps,
   type MemoryOpsExecutor,
 } from './refineLoop'
+
+type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so registerHarnessTools stays sync — extension factories must
+// remain sync for pi's extensionFactories contract.
+let defineToolImpl: DefineTool | null = null;
+void import("@earendil-works/pi-coding-agent").then((m) => {
+  defineToolImpl = m.defineTool;
+});
+
+function getDefineTool(): DefineTool {
+  if (!defineToolImpl) {
+    throw new Error(
+      "pi-coding-agent not loaded yet — harnessExtension ran before module init",
+    );
+  }
+  return defineToolImpl;
+}
 
 export const HARNESS_TOOL_NAMES = [
   'harness_list',
@@ -161,6 +180,7 @@ const RollbackParamsSchema = Type.Object({
 })
 
 export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExecutor): void {
+  const defineTool = getDefineTool()
   pi.registerTool(
     defineTool({
       name: 'harness_list',

@@ -1,10 +1,4 @@
 import * as readline from 'readline'
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SettingsManager,
-  ModelRuntime,
-} from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
@@ -61,7 +55,6 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
 
-import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
 import { ASK_USER_QUESTION_TOOL_NAME } from '../askUserTool'
@@ -117,7 +110,11 @@ function send(msg: WorkerToHost): void {
 // ─── globals for the running session ──────────────────────────────────────────
 
 let bridge: PendingToolBridge | null = null
-let currentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | null = null
+// Phase 1 peel: pi is ESM-only — type-only reference to the dynamically imported module.
+type PiSessionHandle = Awaited<
+  ReturnType<typeof import('@earendil-works/pi-coding-agent')['createAgentSession']>
+>['session']
+let currentSession: PiSessionHandle | null = null
 let aborted = false
 let activeSessionId: string | null = null
 let activeParentAbort: AbortController | null = null
@@ -138,6 +135,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
 
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
+
+  // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+  const { createAgentSession, DefaultResourceLoader, SettingsManager, ModelRuntime, defineTool } =
+    await import('@earendil-works/pi-coding-agent')
 
   const sessionCwd = start.sessionCwd || (() => {
     // legacy: sandbox worker started without sessionCwd (shouldn't happen after protocol update)
@@ -323,7 +324,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<void> {
   })
   await resourceLoader.reload()
 
-  const sessionManager = openPiSessionManager(sessionCwd, start.piSessionDir)
+  const sessionManager = await openPiSessionManager(sessionCwd, start.piSessionDir)
   if (start.editLastUser) {
     const lastUser = findLastUserEntryParentId(sessionManager)
     if (lastUser.kind === 'root') {

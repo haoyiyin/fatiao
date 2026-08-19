@@ -35,6 +35,13 @@ const MainSettingsSchema = z.object({
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
   customModels: z.array(CustomModelMetaSchema).default([]),
+  /** Phase 2 RPC switch flag — inert schema + persist only; agentIpc dual-path reads it. */
+  agentRpc: z
+    .object({
+      enabled: z.boolean().default(false),
+      useOfficialClient: z.boolean().default(false),
+    })
+    .default({ enabled: false, useOfficialClient: false }),
 })
 
 export type MainSettings = z.infer<typeof MainSettingsSchema>
@@ -43,7 +50,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [] })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], agentRpc: Object.freeze({ enabled: false, useOfficialClient: false }) })
 
 // ── Internal state ──
 
@@ -123,9 +130,14 @@ export function setMainSettings(partial: {
   llmProvider?: string
   llmModel?: string
   customModels?: CustomModelMeta[]
+  agentRpc?: { enabled?: boolean; useOfficialClient?: boolean }
 }): MainSettings {
   const current = getMainSettings()
-  const merged: MainSettings = { ...current, ...partial }
+  // Deep-merge agentRpc so a partial update never wipes the sibling flag.
+  const agentRpc: MainSettings['agentRpc'] = partial.agentRpc
+    ? { ...current.agentRpc, ...partial.agentRpc }
+    : current.agentRpc
+  const merged: MainSettings = { ...current, ...partial, agentRpc }
   saveToDisk(merged)
   cache = merged
   return merged

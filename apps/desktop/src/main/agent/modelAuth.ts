@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
-import { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { agentDir, authPath, modelsPath } from './agentPaths'
 import type { CredentialInfo } from '@earendil-works/pi-ai'
 import { resolveLlmConfig, resolveLlmDataRoot } from './llmConfig'
@@ -276,10 +276,13 @@ export function getModelAuthRuntime(): Promise<ModelRuntime> {
   if (runtimePromise) return runtimePromise
   const root = getModelAuthDataRoot()
   mkdirSync(agentDir(root), { recursive: true })
-  runtimePromise = ModelRuntime.create({ authPath: authPath(root), modelsPath: modelsPath(root) }).then(async (rt) => {
+  // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+  runtimePromise = (async () => {
+    const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
+    const rt = await ModelRuntime.create({ authPath: authPath(root), modelsPath: modelsPath(root) })
     await ensureCustomProvidersRegistered(rt)
     return rt
-  })
+  })()
   return runtimePromise
 }
 
@@ -288,6 +291,8 @@ export function invalidateModelAuthRuntime(): void { runtimePromise = null }
 /** Per-run isolated runtime: fresh credentials/models from disk; no shared mutation. */
 export async function createRunModelRuntime(root: string): Promise<ModelRuntime> {
   mkdirSync(agentDir(root), { recursive: true })
+  // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+  const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const rt = await ModelRuntime.create({
     authPath: authPath(root),
     modelsPath: modelsPath(root),
