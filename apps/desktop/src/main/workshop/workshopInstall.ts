@@ -402,7 +402,7 @@ export async function unsubscribeWorkshopItem(
       if (isWorkshopAgreementError(err)) {
         throw new WorkshopError(
           WORKSHOP_NEEDS_AGREEMENT_CODE,
-          '请先在 Steam 接受创意工坊法律协议',
+          '请先在 Steam 接受工坊法律协议',
           'https://steamcommunity.com/sharedfiles/workshoplegalagreement',
         )
       }

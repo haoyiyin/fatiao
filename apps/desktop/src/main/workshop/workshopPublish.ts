@@ -292,7 +292,7 @@ export async function publishWorkshopItem(
     } else {
       const owner = rawOwner?.owner?.accountId ?? null
       if (owner !== me) {
-        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的创意工坊内容')
+        throw new WorkshopError(WORKSHOP_NOT_OWNER_CODE, '只能更新自己发布的工坊内容')
       }
     }
   }
@@ -333,7 +333,7 @@ export async function publishWorkshopItem(
         if (isWorkshopAgreementError(e)) {
           throw new WorkshopError(
             WORKSHOP_NEEDS_AGREEMENT_CODE,
-            '请先在 Steam 接受创意工坊法律协议',
+            '请先在 Steam 接受工坊法律协议',
             WORKSHOP_AGREEMENT_URL,
           )
         }
@@ -362,7 +362,7 @@ export async function publishWorkshopItem(
       if (isWorkshopAgreementError(e)) {
         throw new WorkshopError(
           WORKSHOP_NEEDS_AGREEMENT_CODE,
-          '请先在 Steam 接受创意工坊法律协议',
+          '请先在 Steam 接受工坊法律协议',
           WORKSHOP_AGREEMENT_URL,
         )
       }

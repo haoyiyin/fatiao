@@ -115,8 +115,8 @@ export default function MessageList({
     return (
       <div className="ft-chat-messages" ref={listRef}>
         <div className="ft-hero">
-          <h2 className="ft-hero-title">{t(locale, 'hero.emptyTask.title')}</h2>
-          <p className="ft-hero-sub">{t(locale, 'hero.emptyTask.sub')}</p>
+          <h2 className="ft-hero-title">{t(locale, 'hero.noSelection.title')}</h2>
+          <p className="ft-hero-sub">{t(locale, 'hero.noSelection.sub')}</p>
           <div className="ft-hero-chips">
             {chipKeys.map((key) => {
               const label = t(locale, key as MessageKey)
