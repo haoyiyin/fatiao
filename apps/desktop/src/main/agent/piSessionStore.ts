@@ -1,6 +1,6 @@
 import { mkdirSync, readdirSync, renameSync } from 'fs'
 import { join, relative, resolve, basename } from 'path'
-import { SessionManager } from '@earendil-works/pi-coding-agent'
+import type { SessionManager } from '@earendil-works/pi-coding-agent'
 
 export function resolvePiSessionDir(sessionCwd: string): string {
   return join(sessionCwd, 'pi-sessions')
@@ -41,7 +41,9 @@ export function findLastUserEntryParentId(manager: SessionManager): LastUserEntr
   return { kind: 'none' }
 }
 
-export function openPiSessionManager(sessionCwd: string, piSessionDir?: string): SessionManager {
+export async function openPiSessionManager(sessionCwd: string, piSessionDir?: string): Promise<SessionManager> {
+  // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent')
   const dir = piSessionDir ?? resolvePiSessionDir(sessionCwd)
 
   // ponytail: skip containment check when sessionCwd is empty/root; 
@@ -51,7 +53,7 @@ export function openPiSessionManager(sessionCwd: string, piSessionDir?: string):
     if (rel.startsWith('..')) {
       // not under sessionCwd — log and fall back to default
       console.warn(`[fatiao] piSessionDir ${piSessionDir} not under sessionCwd ${sessionCwd}, falling back`)
-      return openPiSessionManager(sessionCwd)
+      return await openPiSessionManager(sessionCwd)
     }
   }
 

@@ -1,8 +1,3 @@
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SettingsManager,
-} from '@earendil-works/pi-coding-agent'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
@@ -211,14 +206,6 @@ export async function runPiGoal(
 
   // ── gate: native memory (tools + policy appendix + learn hooks) ──
   const agentMemoryWanted = getMainSettings().agentMemory !== false
-  // P5.1: mode-aware read/write/edit. In-process runs are always
-  // danger-full-access (P4.3); wire the resolved mode for correctness.
-  const fileTools = wrapFileToolDefinitions({
-    // ponytail: sandbox mode is token-constant; PermissionConfig no longer
-    // carries it, so pin danger-full-access here (in-proc = full access).
-    sandboxMode: 'danger-full-access',
-    cwd: sessionCwd,
-  })
   const factories: any[] = [
     fatiaoToolsExtension,
     (pi: any) => pi.registerTool(fileTools.read),
@@ -293,6 +280,26 @@ export async function runPiGoal(
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
+  // Phase 1 peel: pi packages are externalized (ESM-only) — load via dynamic
+  // import; native import() works from CJS main, require() would fail.
+  const { createAgentSession, DefaultResourceLoader, SettingsManager } = await import(
+    '@earendil-works/pi-coding-agent'
+  )
+
+  // File tools must be constructed AFTER the dynamic import so the ESM
+  // preload (sandboxToolGuards side-effect) has settled. Creating them
+  // before the await import races the `void import(...).then(m=>impl=m)`
+  // bootstrap and throws "wrapFileToolDefinitions ran before module init"
+  // on cold start (first run <50ms after main loads). See reviewer R1.
+  // P5.1: mode-aware read/write/edit. In-process runs are always
+  // danger-full-access (P4.3).
+  const fileTools = wrapFileToolDefinitions({
+    // ponytail: sandbox mode is token-constant; PermissionConfig no longer
+    // carries it, so pin danger-full-access here (in-proc = full access).
+    sandboxMode: 'danger-full-access',
+    cwd: sessionCwd,
+  })
+
   // Auto-compact when context near window; silent — no AgentEvent kind for UI.
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true },
@@ -318,7 +325,7 @@ export async function runPiGoal(
   })
   await resourceLoader.reload()
 
-  const sessionManager = openPiSessionManager(sessionCwd)
+  const sessionManager = await openPiSessionManager(sessionCwd)
 
   // edit-last-user: abandon the stale original user turn by moving the leaf to
   // its parent, so the edited goal below becomes the original's sibling (the

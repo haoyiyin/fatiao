@@ -380,6 +380,62 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return await withAgentSessionId(sessionId, async () => {
         setCurrentAgentRunId(handle.runId)
         if (mode === 'pi') {
+          // Phase 2 dual-path: agentRpc.enabled → rpcHost per-run
+          if (getMainSettings().agentRpc?.enabled) {
+            const { runViaRpc } = await import('./agent/rpc/rpcHost')
+            const result = await runViaRpc({
+              sessionId,
+              runId: handle.runId,
+              goal: goalStr,
+              signal: handle.controller.signal,
+              modelOverride: effectiveOverride ?? undefined,
+              permissionMode,
+              editLastUser,
+              kbs,
+              onEvent: (frame) => {
+                // Forward frames already shaped like AgentEvent (host shape);
+                // raw pi session frames are not translated in the RPC slice.
+                const f = frame as { kind?: unknown; sessionId?: unknown; runId?: unknown } | null
+                if (
+                  f &&
+                  typeof f === 'object' &&
+                  typeof f.kind === 'string' &&
+                  f.sessionId === sessionId &&
+                  f.runId === handle.runId
+                ) {
+                  emit(frame as AgentEvent)
+                }
+              },
+            })
+            const kind: AgentEventKind = handle.controller.signal.aborted
+              ? 'cancelled'
+              : result.ok
+                ? 'done'
+                : 'error'
+            emit({
+              sessionId,
+              runId: handle.runId,
+              kind,
+              ts: Date.now(),
+              ok: result.ok,
+              message: result.message,
+            })
+            runRegistry.finishRun(sessionId, kind, handle.runId)
+            if (result.ok && !handle.controller.signal.aborted) {
+              const { scheduleHostFollowUps } = await import('./agent/followUps')
+              scheduleHostFollowUps({
+                sessionId,
+                runId: handle.runId,
+                goal: goalStr,
+                events: runRegistry.getEvents(sessionId),
+                signal: handle.controller.signal,
+                modelOverride: effectiveOverride ?? undefined,
+                emit,
+              })
+            }
+            return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
+          }
+
           const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
           let elevated: boolean | null = null
           if (process.platform === 'win32') {

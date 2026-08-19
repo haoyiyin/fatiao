@@ -14,7 +14,6 @@ import { clearSubagentSession } from './agent/subagent/subagentStore'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
-import { SessionManager, buildSessionContext } from '@earendil-works/pi-coding-agent'
 
 // Windows reserved device names — cannot be written to disk even with an extension.
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
@@ -248,6 +247,8 @@ export function registerSessionIpc(): void {
       if (!abs) return success({ messages: [] })
 
       const piDir = resolvePiSessionDir(abs)
+      // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+      const { SessionManager, buildSessionContext } = await import('@earendil-works/pi-coding-agent')
       const infos = await SessionManager.list(abs, piDir)
       if (!infos.length) return success({ messages: [] })
 

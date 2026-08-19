@@ -1,4 +1,4 @@
-import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { invokeTool, listToolDefs } from "../tools/registry";
 import { parametersForRegistry } from "./toolTypebox";
 import { checkCircuit, recordResult } from "./toolCircuitBreaker";
@@ -38,9 +38,29 @@ export function fromApiToolName(apiName: string): string {
   return apiName.replace(/_/, ".");
 }
 
+type DefineTool = typeof import("@earendil-works/pi-coding-agent")["defineTool"];
+
+// Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
+// module init so bridgeTool/bridgePluginTool stay sync — ExtensionAPI factory
+// fatiaoToolsExtension must remain sync for pi's extensionFactories contract.
+// By the time factories run, createRunModelRuntime has awaited the same module.
+let defineToolImpl: DefineTool | null = null;
+void import("@earendil-works/pi-coding-agent").then((m) => {
+  defineToolImpl = m.defineTool;
+});
+
+function getDefineTool(): DefineTool {
+  if (!defineToolImpl) {
+    throw new Error(
+      "pi-coding-agent not loaded yet — fatiaoToolsExtension ran before module init",
+    );
+  }
+  return defineToolImpl;
+}
+
 function bridgePluginTool(def: { name: string; description: string; parameters: Record<string, unknown> }) {
   const apiName = toApiToolName(def.name);
-  return defineTool({
+  return getDefineTool()({
     name: apiName,
     label: def.name,
     description: def.description,
@@ -101,7 +121,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
 
 function bridgeTool(def: { name: string; description: string }) {
   const apiName = toApiToolName(def.name);
-  return defineTool({
+  return getDefineTool()({
     name: apiName,
     label: def.name,
     description: def.description,

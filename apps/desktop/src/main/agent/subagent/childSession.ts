@@ -2,14 +2,7 @@
  * Child AgentSession for fatiao subagents.
  * Depth=1: no Agent/ask_user/todo tools. Bridged desktop tools + read/bash/edit/write.
  */
-import {
-  createAgentSession,
-  DefaultResourceLoader,
-  SettingsManager,
-  SessionManager,
-  ModelRuntime,
-  type AgentSessionEvent,
-} from '@earendil-works/pi-coding-agent'
+import type { AgentSessionEvent, ModelRuntime } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { mkdirSync } from 'fs'
 import { homedir } from 'os'
@@ -66,6 +59,9 @@ async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): P
   model: Model<any>
 }> {
   const dataRoot = resolveDataRoot()
+  // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM) — load
+  // lazily inside the async fn.
+  const { ModelRuntime } = await import('@earendil-works/pi-coding-agent')
   const rt = await ModelRuntime.create({
     authPath: authPath(dataRoot),
     modelsPath: modelsPath(dataRoot),
@@ -86,13 +82,17 @@ async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): P
 }
 
 export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSessionHandle> {
+  // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Prime the
+  // module before SettingsManager.inMemory / wrapFileToolDefinitions /
+  // createBashWithHardTimeout run (all sync, below).
+  const pi = await import('@earendil-works/pi-coding-agent')
   // Isolate child workdir so parallel edit/write/bash do not stomp parent tree.
   // Parent sessionCwd is still reachable via relative paths if brief says so.
   const childDir = join(opts.sessionCwd, 'pi-subagents', opts.agentId)
   mkdirSync(childDir, { recursive: true })
   const workCwd = childDir
 
-  const settingsManager = SettingsManager.inMemory({
+  const settingsManager = pi.SettingsManager.inMemory({
     compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
     ...(opts.shellPath ? { shellPath: opts.shellPath } : {}),
@@ -127,7 +127,7 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   const resolvedAgentDir =
     process.env['PI_CODING_AGENT_DIR'] || resolveAgentDir(resolveDataRoot())
 
-  const resourceLoader = new DefaultResourceLoader({
+  const resourceLoader = new pi.DefaultResourceLoader({
     cwd: workCwd,
     agentDir: resolvedAgentDir,
     extensionFactories: factories,
@@ -144,13 +144,13 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
   })
   await resourceLoader.reload()
 
-  const sessionManager = SessionManager.inMemory(workCwd)
+  const sessionManager = pi.SessionManager.inMemory(workCwd)
 
   const created = await createChildModelRuntime(opts)
   let childRuntime: ModelRuntime | null = created.runtime
   const childModel = created.model
 
-  const { session } = await createAgentSession({
+  const { session } = await pi.createAgentSession({
     cwd: workCwd,
     model: childModel,
     modelRuntime: childRuntime,
