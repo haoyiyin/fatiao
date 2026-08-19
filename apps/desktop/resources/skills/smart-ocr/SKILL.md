@@ -11,7 +11,6 @@ author: claude-office-skills
 license: MIT
 
 # Categorization
-category: parsing
 tags:
   - ocr
   - extraction

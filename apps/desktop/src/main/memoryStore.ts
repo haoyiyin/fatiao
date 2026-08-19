@@ -335,25 +335,43 @@ export function atomicWriteTarget(file: string, target: MemoryTarget, contentOut
     resolve(file, '..'),
     `.${TARGET_FILE[target]}.tmp-${Math.random().toString(36).slice(2)}`,
   )
-  try {
-    writeFileSync(tmp, contentOut, 'utf8')
+  let lastErr: unknown = null
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      renameSync(tmp, file)
-    } catch {
+      writeFileSync(tmp, contentOut, 'utf8')
       try {
-        unlinkSync(file)
+        renameSync(tmp, file)
+      } catch {
+        try {
+          unlinkSync(file)
+        } catch {
+          /* ok */
+        }
+        renameSync(tmp, file)
+      }
+      return
+    } catch (e: unknown) {
+      lastErr = e
+      const code = (e as NodeJS.ErrnoException)?.code
+      const isTransient = code === 'EPERM' || code === 'EBUSY'
+      // Only retry transient Windows file locks; other errors fail fast
+      if (!isTransient || attempt === 3) break
+      // Sync busy-wait ~50ms (avoid async propagation from sync call sites).
+      // Main-thread block is bounded to transient EPERM/EBUSY retries only.
+      const until = Date.now() + 50
+      while (Date.now() < until) {
+        // spin
+      }
+      console.warn(`[memoryStore] atomicWrite retry ${attempt + 1}/4 for ${target} (${code})`)
+    } finally {
+      try {
+        unlinkSync(tmp)
       } catch {
         /* ok */
       }
-      renameSync(tmp, file)
-    }
-  } finally {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      /* ok */
     }
   }
+  throw lastErr
 }
 
 /**

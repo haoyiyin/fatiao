@@ -44,7 +44,7 @@ const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_M
 const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写入 custom/：
 - slug：kebab-case，≤3 词
 - description：一行「何时用」
-- body：具体步骤 + 坑 + 验证（参照出厂 default/write-a-skill 的结构）
+- body：具体步骤 + 坑 + 验证（参照出厂 write-a-skill 的结构）
 写完后回复用户**一句话**：技能已保存为 <slug>。/ 英文 "Skill saved as <slug>."
 无草稿档：custom/ 落盘即正式技能，下次会话加载。**禁止**说「草稿/未确认/不能用」。
 琐碎/一次性/单步任务：**禁止**写技能。`
@@ -93,7 +93,7 @@ app_start 白名单仅 notepad/explorer/calc/mspaint。
 - **danger-full-access（完全访问）**：无文件限制。
 - 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。
 
-技能（skills）：出厂在 agent/skills/{work,creative,research,default}/；用户安装在 custom/。
+技能（skills）：出厂技能在 agent/skills/<slug>/ 扁平存放；用户安装在 custom/<slug>/。无分类目录。
 - 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。
 - 列出/查启用状态 → skill_list；禁用出厂技能 → skill_setEnabled（出厂不可卸，只能禁）。
 - 用 read 读某技能的 SKILL.md；勿写 ~/.pi。

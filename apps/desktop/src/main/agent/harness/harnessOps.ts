@@ -15,6 +15,9 @@ import type {
 } from './harnessStore'
 import type { MemoryOpsExecutor } from './refineLoop'
 
+// memory = 4th kind: routed to the memory panel (MEMORY.md/USER.md/failures.md),
+// never materialized under agent/evolution/ nor counted in evolution stats
+// (harness:stats counts only prompt/skill/subagent).
 export type HarnessKind = 'prompt' | 'skill' | 'subagent' | 'memory'
 
 export interface HarnessUpsertArgs {

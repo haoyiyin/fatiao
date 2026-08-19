@@ -17,6 +17,7 @@ import {
   recordRefinement,
   writeSnapshot,
   readSnapshot,
+  deleteSnapshot,
   sha256Hex,
 } from './harnessStore'
 import {
@@ -202,6 +203,18 @@ export async function reviewAutoRefine(
 }
 
 /**
+ * Best-effort discard of this pass's snapshot on abort paths.
+ * gcOrphanSnapshots is the safety net when the unlink fails.
+ */
+async function discardSnapshot(dataRoot: string, id: string): Promise<void> {
+  try {
+    await deleteSnapshot(dataRoot, id)
+  } catch {
+    // leave orphan for gcOrphanSnapshots
+  }
+}
+
+/**
  * One /refine pass: load baseline → propose → validate → snapshot → apply → persist.
  * All-or-nothing: any invalid edit aborts before apply (no partial state).
  */
@@ -279,7 +292,8 @@ async function refineHarnessOnceInner(
   // 7. apply (pure) → conflict detection BEFORE any memory execute.
   const applied = applyRefinementProposal(parsed.proposal, baseline, currentState)
   if (applied.baselineConflict) {
-    // orphan snapshot may remain on abort paths — acceptable, cleaned later.
+    // abort path: drop this pass's snapshot, it is never referenced by state
+    await discardSnapshot(dataRoot, id)
     return { ok: false, code: 'BASELINE_CONFLICT', message: 'entry changed during planning' }
   }
 
@@ -289,6 +303,7 @@ async function refineHarnessOnceInner(
   const memoryOps = applied.memoryOps
   if (memoryOps.length > 0) {
     if (!deps.memoryOps) {
+      await discardSnapshot(dataRoot, id)
       return { ok: false, code: 'E_NOT_WIRED', message: 'memory executor not wired' }
     }
     const exec = await deps.memoryOps.execute(memoryOps)
@@ -298,6 +313,7 @@ async function refineHarnessOnceInner(
         restoreFiles[target] = { preContent: f.preContent }
       }
       await deps.memoryOps.restore(restoreFiles)
+      await discardSnapshot(dataRoot, id)
       return { ok: false, code: 'MEMORY_OP_FAILED', message: exec.errors.join('; ') }
     }
     appliedMemoryOps = exec.applied
@@ -315,6 +331,7 @@ async function refineHarnessOnceInner(
   const saved = await saveHarnessState(dataRoot, applied.state)
   if (!saved.ok) {
     await restoreMemoryFromSnapshot()
+    await discardSnapshot(dataRoot, id)
     return { ok: false, code: 'STATE_CHANGED', message: 'harness state changed on disk' }
   }
 
@@ -338,6 +355,7 @@ async function refineHarnessOnceInner(
   const saved2 = await saveHarnessState(dataRoot, withRefinement)
   if (!saved2.ok) {
     await restoreMemoryFromSnapshot()
+    await discardSnapshot(dataRoot, id)
     return { ok: false, code: 'STATE_CHANGED', message: 'harness state changed on disk' }
   }
   await recordRefinement(dataRoot, result)

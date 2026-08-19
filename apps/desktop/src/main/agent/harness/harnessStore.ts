@@ -5,7 +5,7 @@
  * Electron-independent (node:fs/promises only) so harnessStore.selfcheck.mjs
  * runs on host node. Paths live under dataRoot/agent/harness.
  */
-import { mkdir, readFile, writeFile, rename, stat, appendFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rename, stat, appendFile, readdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 
@@ -336,6 +336,50 @@ export async function writeSnapshot(
   const d = join(dir(dataRoot), 'snapshots')
   await mkdir(d, { recursive: true })
   await writeFile(join(d, `${refineId}.json`), JSON.stringify(payload), 'utf8')
+}
+
+export async function deleteSnapshot(dataRoot: string, refineId: string): Promise<void> {
+  try {
+    await unlink(join(dir(dataRoot), 'snapshots', `${refineId}.json`))
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+  }
+}
+
+// Conservative GC for orphan snapshots: a snapshot is dropped only when its
+// refine id is absent from harness_state.json refinements, or the matching
+// refinement recorded no changes and the snapshot is older than 7 days.
+export async function gcOrphanSnapshots(dataRoot: string): Promise<void> {
+  const d = join(dir(dataRoot), 'snapshots')
+  let names: string[]
+  try {
+    names = await readdir(d)
+  } catch {
+    return // no snapshots dir — nothing to collect
+  }
+  if (names.length === 0) return
+  const state = await loadHarnessState(dataRoot)
+  const STALE_MS = 7 * 24 * 60 * 60 * 1000
+  const now = Date.now()
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const id = name.slice(0, -'.json'.length)
+    const refinement = state.refinements.find((r) => r.id === id)
+    if (!refinement) {
+      try {
+        if (now - (await stat(join(d, name))).mtimeMs > STALE_MS) await deleteSnapshot(dataRoot, id)
+      } catch {
+        // stat race — leave it; next gc pass retries
+      }
+      continue
+    }
+    if (refinement.changes.length > 0) continue
+    try {
+      if (now - (await stat(join(d, name))).mtimeMs > STALE_MS) await deleteSnapshot(dataRoot, id)
+    } catch {
+      // stat/unlink race — leave it; next gc pass retries
+    }
+  }
 }
 
 export async function readSnapshot(

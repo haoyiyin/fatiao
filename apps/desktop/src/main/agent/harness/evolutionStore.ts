@@ -4,6 +4,9 @@
  * dataRoot/agent/evolution/skills/<slug>/SKILL.md      (loaded as real skills)
  * dataRoot/agent/evolution/subagents/<name>/AGENT.md   (appended to system prompt)
  *
+ * memory refinements are NOT materialized here: their SoR is MEMORY.md/USER.md/
+ * failures.md (memory panel), outside this dir and outside evolution counts.
+ *
  * Node-safe (node:fs/promises + node:path only, no relative imports) so both
  * bundled Electron code and host-node selfchecks can load it. dataRoot is
  * always injected — no hardcoded paths.

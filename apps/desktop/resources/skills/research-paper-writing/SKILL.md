@@ -10,7 +10,6 @@ platforms: [linux, macos]
 metadata:
   hermes:
     tags: [Research, Paper Writing, Experiments, ML, AI, NeurIPS, ICML, ICLR, ACL, AAAI, COLM, LaTeX, Citations, Statistical Analysis]
-    category: research
     related_skills: [arxiv, subagent-driven-development, plan]
     requires_toolsets: [terminal, files]
 
