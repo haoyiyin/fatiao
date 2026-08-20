@@ -196,11 +196,6 @@ export default function EvolutionSection(): JSX.Element {
         <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
           {t(locale, 'settings.evolution.desc')}
         </div>
-        <div style={{ marginBottom: 8, fontSize: 12, color: 'var(--ft-text-muted)' }}>
-          {locale === 'zh'
-            ? '记忆类改进归属「记忆」面板（MEMORY.md / USER.md / failures.md），不计入本页提示词/技能/小助理统计。'
-            : 'Memory refinements belong to the Memory panel (MEMORY.md / USER.md / failures.md) and are not counted in the prompt/skill/subagent stats on this page.'}
-        </div>
         <Space>
           <Switch
             checked={settings.agentSelfImprove === true}

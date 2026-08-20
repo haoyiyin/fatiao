@@ -238,7 +238,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       if (type === 'manual_code') {
         let inputVal = ''
         modal.confirm({
-          title: messageText,
+          title: t(locale, 'settings.model.oauthWaitingTitle'),
           content: (
             <Input
               placeholder={t(locale, 'settings.model.deviceCodePlaceholder')}
