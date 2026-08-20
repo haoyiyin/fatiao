@@ -25,6 +25,7 @@ import { memoryExtension, MEMORY_TOOL_NAMES } from './agent/memory/memoryTools'
 import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setDataRoot } from './automation/backend'
 import { setActionsDataRoot } from './actions/actionsStore'
+import { setSettingsDataRoot } from './settings/store'
 
 type Case = { name: string; pass: boolean; detail: string }
 const results: Case[] = []
@@ -43,6 +44,7 @@ async function main(): Promise<number> {
   process.env['FATIAO_DATA_ROOT'] = dataRoot
   setDataRoot(dataRoot)
   setActionsDataRoot(dataRoot)
+  setSettingsDataRoot(dataRoot)
   const agentDir = join(dataRoot, 'agent')
   mkdirSync(agentDir, { recursive: true })
   process.env['PI_CODING_AGENT_DIR'] = agentDir
@@ -202,10 +204,11 @@ async function main(): Promise<number> {
     })
     if (!spawned.ok) {
       const msg = spawned.message ?? ''
+      const harnessBug = /Settings dataRoot not initialized|dataRoot not initialized/i.test(msg)
       const hookMissing = /hook not on disk|sandbox hook missing|rpcSandboxHook/i.test(msg) && /not on disk|missing/i.test(msg)
-      check('sandbox.spawn', !hookMissing, hookMissing ? `hook missing: ${msg}` : msg.slice(0, 160))
-      // fail-closed spawn (ok:false) is PASS unless the hook itself is missing
-      check('sandbox.spawn.failClosed', true, msg.slice(0, 160))
+      check('sandbox.spawn', !hookMissing && !harnessBug, hookMissing ? `hook missing: ${msg}` : harnessBug ? `harness: ${msg}` : msg.slice(0, 160))
+      // fail-closed spawn (ok:false) is PASS unless hook missing or this harness forgot settings root
+      check('sandbox.spawn.failClosed', !harnessBug, msg.slice(0, 160))
     } else {
       // Child spawned. Without credentials get_state / run should fail or exit.
       const child = spawned.child
@@ -231,6 +234,9 @@ async function main(): Promise<number> {
   for (const r of results.filter((x) => !x.pass)) console.log(` - ${r.name}: ${r.detail}`)
   return failed === 0 ? 0 : 1
 }
+
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err))
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason))
 
 app.whenReady().then(async () => {
   let code = 1

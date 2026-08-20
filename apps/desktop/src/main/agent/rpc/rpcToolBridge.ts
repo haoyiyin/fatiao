@@ -109,6 +109,10 @@ export async function startRpcToolBridge(opts: {
     resolveReady = resolve
     rejectReady = reject
   })
+  // close() may reject before anyone awaits waitToolsReady (e2e dispose, abort).
+  toolsReady.catch(() => {
+    /* expected when bridge closes first */
+  })
   const tools = listBridgedToolNames().map((apiName) => {
     const registryName = fromApiToolName(apiName)
     if (isPluginInstanceTool(registryName)) {

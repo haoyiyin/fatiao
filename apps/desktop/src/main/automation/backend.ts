@@ -155,6 +155,9 @@ export function leftClick(): number {
     postMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, 0)
     return postMessageW(h, WM_LBUTTONUP, 0, 0) ? 1 : 0
   }
+  // SendInput is ignored unless this process just owned foreground.
+  const bound = checkWindowHwnd()
+  if (bound) setForegroundWindow(bound)
   return sendTwo(mi(MOUSEEVENTF_LEFTDOWN), mi(MOUSEEVENTF_LEFTUP))
 }
 

@@ -6,7 +6,7 @@
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
-export type ShellSource = 'settings' | 'git-bash' | 'path' | 'unix-bash' | 'sh' | 'none'
+export type ShellSource = 'settings' | 'git-bash' | 'path' | 'unix-bash' | 'sh' | 'cmd' | 'none'
 
 export type ShellRuntime = {
   platform: NodeJS.Platform
@@ -16,8 +16,15 @@ export type ShellRuntime = {
   note: string
 }
 
+function isCmdExe(p: string | null): boolean {
+  return !!p && /(?:^|[\\/])cmd\.exe$/i.test(p)
+}
+
 function noteFor(platform: NodeJS.Platform, shellPath: string | null, source: ShellSource): string {
   if (platform === 'win32') {
+    if (source === 'cmd' || isCmdExe(shellPath)) {
+      return 'bash tool host=cmd.exe /d /s /c (restricted-token sandbox; Git Bash/MSYS blocked). Use cmd syntax (echo, dir, type). PowerShell: powershell.exe -NoProfile -Command "..."'
+    }
     if (shellPath) {
       return 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe -NoProfile -Command ... inside bash'
     }
@@ -59,22 +66,39 @@ function findBashOnPathUnix(): string | null {
   return null
 }
 
-/**
- * Detect shell the pi bash tool is likely to use.
- * Never throws. Optional override must exist on disk.
- */
+/** Restricted-token Git Bash/MSYS cannot create \\BaseNamedObjects (0xC0000022). */
+export function resolveSandboxCmdPath(): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  if (!process.env.FATIAO_FS_ROOTS) return undefined
+  const comspec = process.env.ComSpec || process.env.COMSPEC
+  if (comspec && existsSync(comspec)) return comspec
+  const fallback = 'C:\\Windows\\System32\\cmd.exe'
+  return existsSync(fallback) ? fallback : undefined
+}
+
 export function detectShellRuntime(opts?: { shellPathOverride?: string }): ShellRuntime {
   const platform = process.platform
   const arch = process.arch
+  const sandboxCmd = resolveSandboxCmdPath()
+  if (sandboxCmd) {
+    return {
+      platform,
+      arch,
+      shellPath: sandboxCmd,
+      shellSource: 'cmd',
+      note: noteFor(platform, sandboxCmd, 'cmd'),
+    }
+  }
   const override = opts?.shellPathOverride?.trim()
 
   if (override && existsSync(override)) {
+    const source: ShellSource = isCmdExe(override) ? 'cmd' : 'settings'
     return {
       platform,
       arch,
       shellPath: override,
-      shellSource: 'settings',
-      note: noteFor(platform, override, 'settings'),
+      shellSource: source,
+      note: noteFor(platform, override, source),
     }
   }
 

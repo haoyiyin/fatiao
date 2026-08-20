@@ -3,7 +3,7 @@
  * Run: node apps/desktop/scripts/run-tools-e2e.mjs
  * Does NOT create BrowserWindow. Uses temp dataRoot under os.tmpdir().
  */
-import { app, clipboard } from 'electron'
+import { app, clipboard, BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -83,6 +83,20 @@ async function main(): Promise<number> {
 
   registerCoreTools(() => null)
 
+  // Headless Electron has no HWND: clipboard.writeText + SendInput both flake.
+  const hostWin = new BrowserWindow({
+    show: false,
+    width: 8,
+    height: 8,
+    skipTaskbar: true,
+    webPreferences: { sandbox: true },
+  })
+  try {
+    hostWin.setSkipTaskbar(true)
+  } catch {
+    /* ignore */
+  }
+
   const listed = listTools().map((t) => t.name).sort()
   console.log(`dataRoot=${dataRoot}`)
   console.log(`tools.list count=${listed.length}`)
@@ -148,15 +162,23 @@ async function main(): Promise<number> {
     'search returns results or classified failure',
   )
 
-  // clipboard roundtrip
+  // clipboard roundtrip (retry: other processes steal the clipboard)
   const marker = `fatiao-e2e-${Date.now()}`
   await runCase('clipboard.set', { text: marker }, okTrue, 'set text')
-  await runCase(
-    'clipboard.get',
-    {},
-    (o) => o.ok === true && o.value === marker,
-    'get matches set',
-  )
+  let clipObs: Observation = { ok: false, message: 'clipboard.get not run' }
+  for (let i = 0; i < 5; i++) {
+    if (i > 0) {
+      await sleep(40)
+      await invokeTool('clipboard.set', { text: marker })
+    }
+    clipObs = await invokeTool('clipboard.get', {})
+    if (clipObs.ok && clipObs.value === marker) break
+  }
+  {
+    const pass = clipObs.ok === true && clipObs.value === marker
+    results.push({ name: 'clipboard.get', pass, expect: 'get matches set', observation: clipObs, ms: 0 })
+    console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.get (retry) expect=get matches set | ok value=${JSON.stringify(clipObs.value ?? null).slice(0, 120)}`)
+  }
 
   // system
   await runCase('system.beep', { times: 1 }, okTrue, 'beep once')
@@ -294,12 +316,30 @@ async function main(): Promise<number> {
     await runCase('window.setState', { hwnd, state: 'show' }, okTrue, 'setState show')
     await runCase('window.getMousePointWindow', {}, (o) => o.ok === true && typeof o.value === 'number', 'mouse point hwnd')
     await runCase('key.sendText', { text: 'e2e', hwnd }, okTrue, 'sendText to notepad')
-    await runCase(
-      'window.clickClient',
-      { hwnd, percentX: 50, percentY: 50, button: 'left' },
-      okTrue,
-      'clickClient center',
-    )
+    {
+      let clickObs: Observation = { ok: false, message: 'clickClient not run' }
+      for (let i = 0; i < 3; i++) {
+        if (i > 0) await sleep(50)
+        clickObs = await invokeTool('window.clickClient', {
+          hwnd,
+          percentX: 50,
+          percentY: 50,
+          button: 'left',
+        })
+        if (clickObs.ok) break
+      }
+      const pass = clickObs.ok === true
+      results.push({
+        name: 'window.clickClient',
+        pass,
+        expect: 'clickClient center',
+        observation: clickObs,
+        ms: 0,
+      })
+      console.log(
+        `${pass ? 'PASS' : 'FAIL'} window.clickClient (retry) expect=clickClient center | ${clickObs.ok ? 'ok' : `fail ${clickObs.message ?? ''}`}`,
+      )
+    }
     await runCase('window.unbind', {}, okTrue, 'unbind')
     await runCase('window.isBind', { hwnd }, (o) => o.ok === true && o.value === false, 'isBind false after unbind')
     // close notepad via setState close
@@ -475,6 +515,11 @@ async function main(): Promise<number> {
   // restore clipboard noise
   try {
     clipboard.writeText('')
+  } catch {
+    /* ignore */
+  }
+  try {
+    hostWin.destroy()
   } catch {
     /* ignore */
   }

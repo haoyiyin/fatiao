@@ -40,8 +40,8 @@ export type RpcSessionOpts = {
   onToolActivity: (toolName: string | undefined) => void
 }
 
-/** get_state liveness gate timeout (same as rpcHost). */
-const STATE_PROBE_TIMEOUT_MS = 8000
+/** get_state liveness gate timeout (same as rpcHost). Sandboxed jiti + restricted-token cold start can exceed 30s. */
+const STATE_PROBE_TIMEOUT_MS = 60000
 /** Grace between SIGTERM and SIGKILL during teardown (same as rpcHost). */
 const KILL_GRACE_MS = 3000
 
@@ -289,7 +289,7 @@ export async function spawnRpcSession(opts: RpcSessionOpts): Promise<RpcSessionH
 
       if (opts.signal.aborted) throw new Error('aborted')
 
-      if (child.waitToolsReady) await child.waitToolsReady(8000)
+      if (child.waitToolsReady) await child.waitToolsReady(20000)
       if (opts.signal.aborted) throw new Error('aborted')
 
       if (opts.modelOverride) {

@@ -163,11 +163,16 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
               return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
             })
           }
+          const opened = s.openedArtifactIds ?? []
+          const autoOpen = Boolean(a.format) && !opened.includes(a.id)
           return {
             ...s,
             updatedAt: action.silent ? s.updatedAt : now,
             artifacts: [...s.artifacts, a],
             messages: nextMessages,
+            openedArtifactIds: autoOpen ? [...opened, a.id] : opened,
+            activeArtifactId: autoOpen ? a.id : s.activeArtifactId,
+            activeBrowserTab: autoOpen ? false : s.activeBrowserTab,
           }
         })
       }

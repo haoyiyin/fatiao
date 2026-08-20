@@ -192,16 +192,33 @@ function formatRuntimeEnv(runtime: ShellRuntime): string {
   ].join('\n')
 }
 
-const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
+const SHELL_PROBE_COMMON = `## Shell / command probe (hard rules)
 - bash 在工具列表中；一次性命令优先 bash。
 - **先探测再断言：** 路径/命令不明 → 先小 read/bash，看 stderr/exit 再改。**禁止**在未失败的 tool 调用前声称「机器没有 shell/bash/PowerShell/命令行」。
-- **试错：** tool 报错 → 按错误改命令（拼写/路径/flag）。同一命令连续失败 8 次会被系统硬性停止（此时必须换方案或报告，勿重试）。
+- **试错：** tool 报错 → 按错误改命令（拼写/路径/flag）。同一命令连续失败 8 次会被系统硬性停止（此时必须换方案或报告，勿重试）。`
+
+const SHELL_PROBE_FULL = `${SHELL_PROBE_COMMON}
 - **Windows (platform=win32)：** 外层是 bash（Git Bash/MSYS）。要 PowerShell/cmd 原生能力时在 bash 内显式调用，例如：
   powershell.exe -NoProfile -Command "..."
   cmd.exe /c "..."
   勿默认用户只有 Unix 工具，也勿把 bash tool 当成 cmd。
 - 非 Windows：优先 POSIX；bash 缺失时 pi 可能用 sh — 仍先探测。
 - 命令勿写密钥。`
+
+const SHELL_PROBE_CMD = `${SHELL_PROBE_COMMON}
+- **Windows sandbox (platform=win32, bash tool = cmd.exe)：** 外层是 cmd.exe /d /s /c，不是 Git Bash。用 cmd 语法：
+  echo hello
+  dir
+  type file.txt
+  powershell.exe -NoProfile -Command "..."
+  禁止 bash 操作符（&& 、; 、tail）当外层语法。禁止再包一层 cmd.exe /c（已经是 cmd）。
+- 命令勿写密钥。`
+
+function shellProbeFor(runtime: ShellRuntime): string {
+  return runtime.platform === 'win32' && runtime.shellSource === 'cmd'
+    ? SHELL_PROBE_CMD
+    : SHELL_PROBE_FULL
+}
 
 /** KB appendix used by in-process systemPrompt and RPC prompt prefix. */
 export function formatKbSection(kbs?: Array<{ id: string; name: string }>): string {
@@ -222,5 +239,5 @@ export function buildSystemPrompt(
     : SYSTEM_PROMPT.replace(INTENT_D_SELF_IMPROVE, INTENT_D_ASK).replace(INTENT_D_HEADING, INTENT_D_HEADING_ASK)
   const kbSection = formatKbSection(kbs)
   if (!runtime) return base + kbSection
-  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n${kbSection}`
+  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${kbSection}`
 }

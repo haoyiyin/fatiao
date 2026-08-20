@@ -35,6 +35,10 @@ export function classifyAgentError(raw: string | undefined | null): {
   if (/not found in pi registry/i.test(msg) || /找不到.*模型/.test(msg)) {
     return { code: 'E_MODEL_NOT_FOUND', message: FRIENDLY_ZH.E_MODEL_NOT_FOUND }
   }
+  // Host JSONL probe timeout is a spawn/handshake miss, not a silent model.
+  if (/pi rpc: no response/i.test(msg)) {
+    return { code: 'E_MODEL_ERROR', message: FRIENDLY_ZH.E_MODEL_ERROR }
+  }
   if (/模型无响应|no response/i.test(msg)) {
     return { code: 'E_NO_RESPONSE', message: FRIENDLY_ZH.E_NO_RESPONSE }
   }

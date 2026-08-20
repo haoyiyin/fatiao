@@ -62,8 +62,8 @@ export type RpcRunResult = {
   errorMessage?: string
 }
 
-/** get_state liveness gate timeout. Probe measured ~5s cold start on 0.84.2. */
-const STATE_PROBE_TIMEOUT_MS = 8000
+/** get_state liveness gate timeout. Sandboxed jiti + restricted-token cold start can exceed 30s. */
+const STATE_PROBE_TIMEOUT_MS = 60000
 /** Grace between SIGTERM and SIGKILL during teardown (win32: TerminateProcess). */
 const KILL_GRACE_MS = 3000
 
@@ -240,7 +240,21 @@ function attachAndRun(
       if (raw.message.errorMessage) lastErrorMessage = raw.message.errorMessage
     }
     if (raw?.type === 'agent_settled') {
-      finish({ ok: true, stopReason: lastStopReason, errorMessage: lastErrorMessage })
+      // Cards must land before done: renderer seals the run and drops late tool_end.
+      void cards.flush().finally(() => {
+        if (opts.signal.aborted || lastStopReason === 'aborted' || lastStopReason === 'aborting') {
+          finish({ ok: false, message: 'cancelled', stopReason: lastStopReason ?? 'aborted' })
+        } else if (lastStopReason === 'error') {
+          finish({
+            ok: false,
+            message: lastErrorMessage || 'model error',
+            stopReason: 'error',
+            errorMessage: lastErrorMessage,
+          })
+        } else {
+          finish({ ok: true, stopReason: lastStopReason, errorMessage: lastErrorMessage })
+        }
+      })
     }
   }
 
@@ -294,7 +308,7 @@ function attachAndRun(
       if (opts.signal.aborted) throw new Error('aborted')
       // Extension load is fail-soft inside pi; wait for tools_ready so the
       // first prompt sees Fatiao desktop tools (and ask_user_question).
-      if (waitToolsReady) await waitToolsReady(8000)
+      if (waitToolsReady) await waitToolsReady(20000)
       if (opts.signal.aborted) throw new Error('aborted')
       if (opts.editLastUser) {
         // RPC child's SessionManager owns the leaf. fork(entryId) defaults to
@@ -359,7 +373,9 @@ function attachAndRun(
       if (promptFailed) throw promptFailed
       return await finished
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) }
+      const tail = stderrTail.trim()
+      const msg = err instanceof Error ? err.message : String(err)
+      return { ok: false, message: tail ? `${msg}: ${tail.slice(-800)}` : msg }
     } finally {
       opts.signal.removeEventListener('abort', onAbort)
       if (learn) await learn.finish()

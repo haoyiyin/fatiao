@@ -110,7 +110,7 @@ export function adaptSandboxChildIo(child: SandboxChild): RpcChildIo {
 
 /** Shared argv for both spawn arms: tools ext + per-dir skills, extensions off. */
 function rpcCliFlags(toolsExtJs: string, skillDirs: string[]): string[] {
-  return ['-ne', '-e', toolsExtJs, '--no-skills', ...skillDirs.flatMap((d) => ['--skills', d])]
+  return ['-ne', '-e', toolsExtJs, '--no-skills', ...skillDirs.flatMap((d) => ['--skill', d])]
 }
 
 /**
@@ -290,20 +290,25 @@ export async function spawnRpcChild(opts: SpawnRpcChildOpts): Promise<
         }
       }
 
+      // spawnSandboxedWorker creates this same private tmp path before spawn.
+      const privateTmp = join(tmpdir(), `fatiao-sandbox-${wrapRunId}`)
+      mkdirSync(privateTmp, { recursive: true })
+
       // ── 3. win32: low-IL labels (policy copied from hostRunner) ──
       if (process.platform === 'win32') {
         mkdirSync(piSessionDir, { recursive: true })
-        // custom/ is created host-side then Low-labeled; icacls is non-recursive.
         mkdirSync(customSkillsDir, { recursive: true })
-        // Evolution skills nest under agentDir/evolution/skills — the agentDirPath
-        // label is non-recursive, so create + label the nested dir explicitly.
         const evolutionSkillsDir = join(agentDirPath, 'evolution', 'skills')
         mkdirSync(evolutionSkillsDir, { recursive: true })
-        // spawnSandboxedWorker creates this same private tmp path before spawn;
-        // create + label it here so the low-IL token can write from t=0.
-        const privateTmp = join(tmpdir(), `fatiao-sandbox-${wrapRunId}`)
-        mkdirSync(privateTmp, { recursive: true })
-        for (const dir of [agentDirPath, evolutionSkillsDir, customSkillsDir, opts.cwd, piSessionDir, privateTmp]) {
+        // pi JSONL lives under PI_CODING_AGENT_DIR/sessions (encoded cwd).
+        // Existing Medium-IL dirs deny Low-IL writes (EPERM) unless labeled /T.
+        const agentSessionsDir = join(agentDirPath, 'sessions')
+        const memoryDir = join(agentDirPath, 'memory')
+        const harnessDir = join(agentDirPath, 'harness')
+        mkdirSync(agentSessionsDir, { recursive: true })
+        mkdirSync(memoryDir, { recursive: true })
+        mkdirSync(harnessDir, { recursive: true })
+        for (const dir of [agentDirPath, evolutionSkillsDir, customSkillsDir, opts.cwd, piSessionDir, privateTmp, agentSessionsDir, memoryDir, harnessDir]) {
           await applyLowIntegrityLabel(opts.dataRoot, dir)
         }
       }
@@ -328,6 +333,7 @@ export async function spawnRpcChild(opts: SpawnRpcChildOpts): Promise<
           join(agentDirPath, 'skills'),
           customSkillsDir,
           join(agentDirPath, 'evolution', 'skills'),
+          privateTmp,
         ]),
         FATIAO_RPC_CATALOG: opts.catalog ?? 'parent',
         FATIAO_AGENT_MEMORY: settings.agentMemory !== false ? '1' : '0',

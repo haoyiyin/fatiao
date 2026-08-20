@@ -46,12 +46,33 @@ export function createRpcHostCards(opts: {
   runId: string
   cwd: string
   onEvent: (e: AgentEvent) => void
-}): { onFrame: (frame: unknown) => void } {
+}): { onFrame: (frame: unknown) => void; flush: () => Promise<void> } {
   const writeArgsByCallId = new Map<string, { path?: string }>()
   const bashSnapByCallId = new Map<string, Set<string>>()
+  const pending: Promise<void>[] = []
 
   function toolName(frame: { toolName?: unknown }): string {
     return typeof frame.toolName === 'string' ? frame.toolName : ''
+  }
+
+  function queueCard(n: string): void {
+    const ext = extname(n).toLowerCase()
+    if (!AUTO_CARD_EXT.has(ext)) return
+    pending.push(
+      importSessionCwdFile({
+        absPath: join(opts.cwd, n),
+        sessionCwd: opts.cwd,
+        sessionId: opts.sessionId,
+      }).then((meta) => {
+        if (!meta) return
+        emitFakeCreateCard(opts.onEvent, opts.sessionId, opts.runId, {
+          id: meta.id,
+          format: meta.format,
+          title: meta.title,
+          status: meta.status,
+        })
+      }).catch(() => { /* fail-open */ }),
+    )
   }
 
   return {
@@ -74,39 +95,24 @@ export function createRpcHostCards(opts: {
         return
       }
       if (f.type !== 'tool_execution_end' || !id || f.isError) return
-      void (async () => {
-        try {
-          const names: string[] = []
-          if (isWrite) {
-            const path = writeArgsByCallId.get(id)?.path
-            writeArgsByCallId.delete(id)
-            if (typeof path === 'string' && path) names.push(basename(path))
-          } else if (isBash) {
-            const before = bashSnapByCallId.get(id) ?? new Set()
-            bashSnapByCallId.delete(id)
-            const after = snapshotSessionCwd(opts.cwd)
-            for (const n of after) if (!before.has(n)) names.push(n)
-          } else return
-          for (const n of names) {
-            const ext = extname(n).toLowerCase()
-            if (!AUTO_CARD_EXT.has(ext)) continue
-            const meta = await importSessionCwdFile({
-              absPath: join(opts.cwd, n),
-              sessionCwd: opts.cwd,
-              sessionId: opts.sessionId,
-            })
-            if (!meta) continue
-            emitFakeCreateCard(opts.onEvent, opts.sessionId, opts.runId, {
-              id: meta.id,
-              format: meta.format,
-              title: meta.title,
-              status: meta.status,
-            })
-          }
-        } catch {
-          /* fail-open */
+      try {
+        if (isWrite) {
+          const path = writeArgsByCallId.get(id)?.path
+          writeArgsByCallId.delete(id)
+          if (typeof path === 'string' && path) queueCard(basename(path))
+        } else if (isBash) {
+          const before = bashSnapByCallId.get(id) ?? new Set()
+          bashSnapByCallId.delete(id)
+          const after = snapshotSessionCwd(opts.cwd)
+          for (const n of after) if (!before.has(n)) queueCard(n)
         }
-      })()
+      } catch {
+        /* fail-open */
+      }
+    },
+    async flush() {
+      if (pending.length === 0) return
+      await Promise.all(pending.splice(0))
     },
   }
 }

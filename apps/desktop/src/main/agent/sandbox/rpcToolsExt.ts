@@ -16,7 +16,7 @@
 import { connect } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { createBashWithHardTimeout, ensurePiBashTools } from '../bashGuard'
+import { createBashWithHardTimeout, type PiBashFns } from '../bashGuard'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime, type ShellRuntime } from '../shellDetect'
 import { buildMemoryPolicyAppendix } from '../memory/memoryPolicy'
@@ -38,8 +38,10 @@ type BridgeToolDef = {
   ) => Promise<{ content: Array<{ type: 'text'; text: string }>; details?: unknown }>
 }
 
-const { defineTool } = require('@earendil-works/pi-coding-agent') as {
+const { defineTool, createBashTool, createLocalBashOperations } = require('@earendil-works/pi-coding-agent') as {
   defineTool: (tool: BridgeToolDef) => BridgeToolDef
+  createBashTool: (cwd: string, opts: { operations: import('@earendil-works/pi-coding-agent').BashOperations }) => unknown
+  createLocalBashOperations: (opts?: { shellPath?: string }) => import('@earendil-works/pi-coding-agent').BashOperations
 }
 
 /** Minimal clone of workerPiTools.PendingToolBridge — same shape, no host imports. */
@@ -214,9 +216,20 @@ export default async function rpcToolsExtension(pi: ExtensionAPI): Promise<void>
       }) as unknown as AnyToolDef,
     )
   }
-  socket!.write(JSON.stringify({ type: 'tools_ready', count: tools.length }) + '\n')
 
-  await ensurePiBashTools()
-  pi.registerTool(createBashWithHardTimeout(process.cwd()))
+  // Reuse jiti-aliased require(pi) — do NOT import(pi) here (deadlocks get_state).
+  pi.registerTool(
+    createBashWithHardTimeout(process.cwd(), undefined, {
+      createBashTool: createBashTool as PiBashFns['createBashTool'],
+      createLocalBashOperations,
+    }) as Parameters<ExtensionAPI['registerTool']>[0],
+  )
   pi.on('before_agent_start', async () => ({ systemPrompt: await buildRpcSystemPrompt() }))
+  // Defer past this factory's return: bindExtensions awaits us, then refreshTools.
+  // Writing ready before return lets the host prompt against an empty catalog.
+  setImmediate(() => {
+    if (!socket!.destroyed) {
+      socket!.write(JSON.stringify({ type: 'tools_ready', count: tools.length }) + '\n')
+    }
+  })
 }

@@ -115,6 +115,19 @@ console.log(`  base=${SYSTEM_PROMPT.length} chars, built=${built.length} chars`)
 assert(/platform: win32/.test(built), 'built has platform: win32')
 assert(/Runtime env/.test(built), 'built has Runtime env')
 assert(/powershell\.exe/i.test(built), 'built mentions powershell.exe')
+assert(/外层是 bash/.test(built), 'git-bash fixture keeps Git Bash outer-shell rule')
+
+const cmdFixture: ShellRuntime = {
+  platform: 'win32',
+  arch: 'x64',
+  shellPath: 'C:\\Windows\\System32\\cmd.exe',
+  shellSource: 'cmd',
+  note: 'bash tool host=cmd.exe /d /s /c (restricted-token sandbox)',
+}
+const builtCmd = buildSystemPrompt(cmdFixture, true)
+assert(/cmd\.exe \/d \/s \/c/.test(builtCmd), 'cmd fixture names cmd.exe /d /s /c')
+assert(!/外层是 bash/.test(builtCmd), 'cmd fixture does not claim Git Bash outer shell')
+assert(/powershell\.exe/i.test(builtCmd), 'cmd fixture still mentions powershell.exe')
 
 // 3b. Intent D branches on agentSelfImprove flag
 assert(/skill_author/.test(built), 'selfImproveOn: skill_author intent-D guidance present')

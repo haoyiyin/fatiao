@@ -165,11 +165,15 @@ check(!/name:\s*'todo'/.test(outside) && !/name:\s*'memory'/.test(outside) && !/
 
 // Slice: skill parity + env stamping in both spawn arms
 check(/\[--no-skills\]|'--no-skills'/.test(spawn), 'spawn passes --no-skills as real argv')
+check(/\[--skill\]|'--skill'/.test(spawn), 'spawn passes --skill (singular) as real argv')
+check(!/'--skills'/.test(spawn), 'spawn does not pass unknown --skills flag')
 check(/resolveEnabledSkillPaths/.test(spawn), 'rpcSpawn imports/calls resolveEnabledSkillPaths')
 check(/FATIAO_FS_ROOTS[\s\S]{0,400}?evolution', 'skills'/.test(spawn),
   'evolution/skills inside FATIAO_FS_ROOTS')
 check(/for\s*\(\s*const\s+dir\s+of\s+\[[^\]]*evolutionSkillsDir/.test(spawn),
   'evolution skills dir low-IL labeled')
+check(/agentSessionsDir/.test(spawn) && /join\(agentDirPath, 'sessions'\)/.test(spawn),
+  'agent/sessions Low-IL labeled so sandboxed JSONL writes succeed')
 check(/FATIAO_RPC_CATALOG:\s*opts\.catalog/.test(spawn), 'FATIAO_RPC_CATALOG stamped in both spawn arms')
 check(/FATIAO_AGENT_MEMORY:\s*settings\.agentMemory/.test(spawn), 'FATIAO_AGENT_MEMORY stamped')
 check(/FATIAO_AGENT_SELF_IMPROVE:\s*settings\.agentSelfImprove/.test(spawn), 'FATIAO_AGENT_SELF_IMPROVE stamped')

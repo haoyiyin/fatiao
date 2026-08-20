@@ -20,7 +20,7 @@ import { invokePluginTool } from '../../pluginRuntime'
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
   return new Promise((resolve) => {
     try {
-      execFile('icacls', [dir, '/setintegritylevel', 'L'], { windowsHide: true }, (err) => {
+      execFile('icacls', [dir, '/T', '/C', '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true }, (err) => {
         if (err) {
           appendDiag(dr, {
             phase: 'sandbox.lowIl',

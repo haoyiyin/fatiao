@@ -131,20 +131,28 @@ function makeBiHeader(w: number, h: number) {
   }
 }
 
-/** Extract raw BGR pixels from a GDI bitmap via GetDIBits. */
+/** Extract raw BGR pixels from a GDI bitmap via GetDIBits.
+ * Caller MUST deselect `hBmp` from `hdcMem` first — MSDN: hbmp must not be selected into a DC. */
 function extractPixels(hdcMem: number, hBmp: number, w: number, h: number): Buffer | null {
   const rowSize = Math.floor((w * 3 + 3) / 4) * 4
   const bufSize = rowSize * h
   const buf = Buffer.alloc(bufSize)
   const bi = makeBiHeader(w, h)
 
-  const lines = getDIBits(hdcMem, hBmp, 0, h, buf, bi, DIB_RGB_COLORS)
-  if (lines === 0 || lines !== h) return null
+  let lines = getDIBits(hdcMem, hBmp, 0, h, buf, bi, DIB_RGB_COLORS)
+  let topDown = true
+  if (lines === 0 || lines !== h) {
+    // Some GDI paths reject top-down (negative biHeight). Retry bottom-up.
+    bi.biHeight = h
+    lines = getDIBits(hdcMem, hBmp, 0, h, buf, bi, DIB_RGB_COLORS)
+    topDown = false
+    if (lines === 0 || lines !== h) return null
+  }
 
-  // Strip row padding
   const packed = Buffer.alloc(w * h * 3)
   for (let y = 0; y < h; y++) {
-    buf.copy(packed, y * w * 3, y * rowSize, y * rowSize + w * 3)
+    const srcY = topDown ? y : h - 1 - y
+    buf.copy(packed, y * w * 3, srcY * rowSize, srcY * rowSize + w * 3)
   }
   return packed
 }
@@ -185,13 +193,13 @@ function captureScreenRoi(x1: number, y1: number, x2: number, y2: number): RawIm
   const hOld = selectObject(hdcMem, hBmp)
 
   const ok = bitBlt(hdcMem, 0, 0, w, h, hdcScreen, x1, y1, SRCCOPY)
+  selectObject(hdcMem, hOld)
 
   let data: Buffer | null = null
   if (ok) {
     data = extractPixels(hdcMem, hBmp, w, h)
   }
 
-  selectObject(hdcMem, hOld)
   deleteObject(hBmp)
   deleteDC(hdcMem)
   releaseDC(0, hdcScreen)
@@ -218,9 +226,9 @@ function captureWindowFull(hwnd: number, w: number, h: number): RawImage | null 
   let pwOk = printWindow(hwnd, hdcMem, PW_RENDERFULLCONTENT)
   if (!pwOk) printWindow(hwnd, hdcMem, 0)
 
-  let data = extractPixels(hdcMem, hBmp, w, h)
-
   selectObject(hdcMem, hOld)
+  const data = extractPixels(hdcMem, hBmp, w, h)
+
   deleteObject(hBmp)
   deleteDC(hdcMem)
   releaseDC(0, hdcScreen)
@@ -245,10 +253,10 @@ function captureWindowGdiFallback(hwnd: number, w: number, h: number): RawImage 
 
   const hOld = selectObject(hdcMem, hBmp)
   bitBlt(hdcMem, 0, 0, w, h, hdcWin, 0, 0, SRCCOPY)
+  selectObject(hdcMem, hOld)
 
   const data = extractPixels(hdcMem, hBmp, w, h)
 
-  selectObject(hdcMem, hOld)
   deleteObject(hBmp)
   deleteDC(hdcMem)
   releaseDC(hwnd, hdcWin)
@@ -344,7 +352,8 @@ export function captureToFile(
     const bmp = writeBmp(img)
     writeFileSync(abs, bmp)
     return 1
-  } catch {
+  } catch (err) {
+    console.warn('captureToFile', err instanceof Error ? err.message : err)
     return 0
   }
 }

@@ -85,6 +85,16 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
 
   const onEvent = (e: AgentEvent) => {
     events.push(e)
+    const raw = e as { type?: unknown; kind?: unknown; text?: unknown }
+    if (typeof raw.type === 'string' && !raw.kind) {
+      if (raw.type === 'tool_execution_start' || raw.type === 'tool_execution_end' || raw.type === 'agent_error' || raw.type === 'message_end' || raw.type === 'agent_settled') {
+        console.log(`  [${mode}] frame ${raw.type} ${JSON.stringify(e).slice(0, 180)}`)
+      }
+    }
+    if (e.kind === 'assistant_text' && typeof (e as { text?: string }).text === 'string') {
+      const t = (e as { text: string }).text
+      if (t) console.log(`  [${mode}] text ${t.slice(0, 120).replace(/\n/g, ' ')}`)
+    }
     if (e.kind === 'tool_start') {
       const name = (e as any).call?.name ?? ''
       // Preserve ok/err across retries: pass if ANY attempt succeeded.
@@ -161,6 +171,18 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     clearTimeout(timer)
   }
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
+  // runViaRpc does not emit kind:done (agentIpc synthesizes it). Mirror that here.
+  if (!terminal) {
+    const aborted = ac.signal.aborted || result.stopReason === 'aborted' || result.stopReason === 'aborting'
+    terminal = aborted
+      ? { kind: 'cancelled', message: result.message }
+      : result.stopReason === 'error'
+        ? { kind: 'error', message: result.errorMessage || result.message }
+        : result.ok
+          ? { kind: 'done' }
+          : { kind: 'error', message: result.message }
+  }
+  console.log(`  [${mode}] rpcResult ok=${result.ok} stop=${result.stopReason ?? ''} msg=${(result.message ?? '').slice(0, 120)}`)
 
   // ── assertions ──
   const toolNames = Object.keys(toolCalls)
@@ -248,18 +270,28 @@ async function main(): Promise<number> {
   // model id the provider actually registers, falling back to llmModel.
   // E2E_PROVIDER / E2E_MODEL envs force a specific provider (default settings may point
   // at an offline endpoint).
-  const meta = (rawSettings.customModels ?? []).find((m: any) => m.id === rawSettings.llmProvider)
+  const customs = rawSettings.customModels ?? []
+  const meta =
+    customs.find((m: any) => m.id === rawSettings.llmProvider) ??
+    (customs.length === 1 ? customs[0] : undefined)
   const override = process.env['E2E_PROVIDER']
     ? { providerId: process.env['E2E_PROVIDER'], modelId: process.env['E2E_MODEL'] ?? meta?.modelId ?? '' }
-    : { providerId: rawSettings.llmProvider, modelId: meta?.modelId || rawSettings.llmModel }
+    : {
+        providerId: rawSettings.llmProvider ?? meta?.id,
+        modelId: meta?.modelId || rawSettings.llmModel,
+      }
   console.log(`model override: ${override.providerId} / ${override.modelId}`)
+  if (!override.providerId || !override.modelId) {
+    console.error('no model override — set llmProvider in settings.json or E2E_PROVIDER/E2E_MODEL')
+    return 1
+  }
   // pre-flight: prove the credential path the agent will use
   try {
-    const { getModelAuthRuntime } = await import('./agent/modelAuth')
+    const { getModelAuthRuntime, hasStoredApiKey } = await import('./agent/modelAuth')
     const { resolveLlmConfig } = await import('./agent/llmConfig')
     const rt = await getModelAuthRuntime()
-    const llm = resolveLlmConfig({ dataRoot: dr })
-    console.log(`preflight: provider=${llm.provider} apiKey=${llm.apiKey ? 'set' : 'none'} hasAuth=${rt.hasConfiguredAuth(llm.provider)} catalogCustom=${rt.getProviders().filter((p: any) => p.id.includes('custom')).length}`)
+    resolveLlmConfig({ dataRoot: dr, override })
+    console.log(`preflight: provider=${override.providerId} apiKey=${hasStoredApiKey(override.providerId) ? 'set' : 'none'} hasAuth=${rt.hasConfiguredAuth(override.providerId)} catalogCustom=${rt.getProviders().filter((p: any) => p.id.includes('custom')).length}`)
   } catch (e) {
     console.log(`preflight FAILED: ${e instanceof Error ? e.message : String(e)}`)
   }
