@@ -24,6 +24,7 @@ export type RestrictedChild = {
   stderr: NodeJS.ReadableStream
   kill: () => void
   onExit: (cb: (code: number | null, signal: string | null) => void) => void
+  offExit: (cb: (code: number | null, signal: string | null) => void) => void
   dispose: () => void
 }
 
@@ -1252,6 +1253,10 @@ export function spawnRestrictedWorker(opts: {
     },
     onExit(cb) {
       exitCallbacks.push(cb)
+    },
+    offExit(cb) {
+      const i = exitCallbacks.indexOf(cb)
+      if (i >= 0) exitCallbacks.splice(i, 1)
     },
     dispose() {
       if (disposed) return

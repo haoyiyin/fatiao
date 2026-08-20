@@ -38,6 +38,7 @@ const host = read('rpcHost.ts')
 const memoryLearn = read('rpcMemoryLearn.ts')
 const cards = read('rpcHostCards.ts')
 const spawn = read('rpcSpawn.ts')
+const pool = read('parentRpcPool.ts')
 const childSession = read(join('..', 'subagent', 'childSession.ts'))
 const hostRunner = read(join('..', 'sandbox', 'hostRunner.ts'))
 const agentIpc = read(join('..', '..', 'agentIpc.ts'))
@@ -100,12 +101,33 @@ const finallyBlock = agentIpc.match(/await cancelAndDrainSubagents[\s\S]*?endApp
 check(!!finallyBlock, 'cancelAndDrainSubagents appears before endApprovalRunContext')
 check(/endSubagentRunContext/.test(agentIpc), 'agentIpc ends subagent run context')
 
-// 6. rpcHost parent still fire-and-forget kill after attachAndRun
+// 6. rpcHost pools all children (sandboxed + unsandboxed) via parentRpcPool
 check(/attachAndRun/.test(host), 'rpcHost still has attachAndRun')
-check(/terminateIo/.test(host), 'rpcHost still terminates after run')
+check(/parentRpcPool/.test(host), 'rpcHost imports/uses parentRpcPool')
+check(/sandbox:\s*opts\.sandbox\s*===\s*true/.test(pool) && /live\.sandbox\s*===\s*id\.sandbox/.test(pool),
+  'pool identity includes sandbox')
+const rvStart = host.indexOf('function runViaRpc')
+const rvEnd = host.indexOf('function attachAndRun', rvStart)
+const rvBody = rvStart > -1 && rvEnd > rvStart ? host.slice(rvStart, rvEnd) : ''
+check(!!rvBody, 'runViaRpc body found')
+check(!/if\s*\(\s*opts\.sandbox\s*===\s*true\s*\)/.test(rvBody), 'runViaRpc has no sandbox one-shot block')
+const rvG = rvBody.indexOf('get(')
+const rvB = rvBody.indexOf('bindRun')
+const rvA = rvBody.indexOf('attachAndRun')
+const rvR = rvBody.indexOf('release(')
+const rvD = rvBody.indexOf('dispose(')
+check(rvG > -1 && rvB > rvG && rvA > rvB && rvR > rvA && rvD > rvA,
+  'runViaRpc: get( then bindRun then attachAndRun then release(/dispose(')
+check(!/terminateIo/.test(rvBody), 'terminateIo NOT in runViaRpc body')
+check(/bindRun/.test(rvBody), 'runViaRpc rebinds bridge via bindRun')
+check(/terminateIo/.test(pool), 'terminateIo still in parentRpcPool dispose')
+check(/8 \* 60 \* 1000|8 \* 60/.test(pool), 'parentRpcPool has 8min idle TTL')
+check(/resolveEnabledSkillPaths/.test(pool), 'parentRpcPool keys identity on enabled skill paths')
+check(/getMainSettings/.test(pool) && /agentMemory/.test(pool) && /agentSelfImprove/.test(pool),
+  'parentRpcPool keys identity on agentMemory/agentSelfImprove')
 const hostLines = host.split(/\r?\n/).length
 check(hostLines < 800, `rpcHost.ts < 800 LoC (got ${hostLines})`)
-check(/spawnRpcChild/.test(host), 'rpcHost uses spawnRpcChild')
+check(/spawnRpcChild/.test(pool), 'parentRpcPool spawnFresh uses spawnRpcChild')
 
 // 7. hostRunner Agent trio gated
 check(/allowSubagentTools/.test(hostRunner), 'handleHostToolCall accepts allowSubagentTools')
@@ -137,8 +159,10 @@ check(/endTodoRunContext/.test(agentIpc), 'agentIpc ends todo run context')
 
 // 8. no rollback flag / no RpcClient.start / no workflow resurrection
 check(!/agentRpc/.test(host + spawn + session + agentIpc), 'no agentRpc flag in rpc/agentIpc')
-check(!/\bnew RpcClient\b/.test(host + spawn + session) && !/import\s*\{[^}]*RpcClient/.test(host + spawn + session),
+check(!/\bnew RpcClient\b/.test(host + spawn + session + pool) && !/import\s*\{[^}]*RpcClient/.test(host + spawn + session + pool),
   'no RpcClient import/construct in rpc layer')
+const hostPoolNoComments = (host + pool).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+check(!/createAgentSession/.test(hostPoolNoComments), 'no createAgentSession in rpcHost/pool')
 check(!/FlowEditor|@xyflow|workflow\.apply/.test(host + spawn + session + agentIpc),
   'no workflow/FlowEditor resurrection')
 

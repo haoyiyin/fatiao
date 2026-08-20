@@ -17,7 +17,7 @@ const FRIENDLY_ZH: Record<AgentErrorCode, string> = {
   E_MODEL_AUTH: '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
   E_MODEL_RATE: '模型请求过于频繁。请稍后再试。',
   E_MODEL_NETWORK: '无法连接模型服务。请检查网络后重试。',
-  E_MODEL_ERROR: '模型调用失败。请检查设置中的模型与密钥后重试。',
+  E_MODEL_ERROR: '模型调用失败。请稍后重试；若持续失败再检查设置中的模型与密钥。',
   E_CANCELLED: '已取消',
 }
 
@@ -35,9 +35,10 @@ export function classifyAgentError(raw: string | undefined | null): {
   if (/not found in pi registry/i.test(msg) || /找不到.*模型/.test(msg)) {
     return { code: 'E_MODEL_NOT_FOUND', message: FRIENDLY_ZH.E_MODEL_NOT_FOUND }
   }
-  // Host JSONL probe timeout is a spawn/handshake miss, not a silent model.
+  // Host JSONL response timeouts are transport/start misses, never a bad key:
+  // probe-* = spawn/handshake miss; prompt/setmodel = slow ACK. Never 密钥 copy.
   if (/pi rpc: no response/i.test(msg)) {
-    return { code: 'E_MODEL_ERROR', message: FRIENDLY_ZH.E_MODEL_ERROR }
+    return { code: 'E_NO_RESPONSE', message: FRIENDLY_ZH.E_NO_RESPONSE }
   }
   if (/模型无响应|no response/i.test(msg)) {
     return { code: 'E_NO_RESPONSE', message: FRIENDLY_ZH.E_NO_RESPONSE }

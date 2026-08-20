@@ -29,6 +29,8 @@ export type SkillRow = {
 /** Factory catalog kept only for seed + compatibility; no skill is privileged. */
 export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'write-a-skill',
+  'caveman',
+  'ponytail',
   // work
   'docx',
   'pdf',

@@ -147,6 +147,11 @@ export function registerSessionIpc(): void {
       clearSubagentSession(sessionId)
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
+      try {
+        await import('./agent/rpc/parentRpcPool').then((m) => m.dispose(sessionId))
+      } catch {
+        // pool miss / teardown error — never block session delete
+      }
       const result = deleteSessionDir(sessionId)
       return success(result)
     } catch (err) {

@@ -13,9 +13,8 @@ import { buildAttachmentContext } from './agent/attachmentContext'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
-import { resolveSessionCwd } from './session/store'
-import { withAgentSessionId } from './agent/runContext'
-import { setCurrentAgentRunId, getCurrentAgentRunId } from './agent/runContext'
+import { resolveSessionCwd, ensureSessionDir } from './session/store'
+import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
 import { SUBAGENT_STATE_FILE } from './agent/subagent/subagentPaths'
@@ -98,6 +97,10 @@ export const RunSchema = z.object({
     )
     .max(20)
     .default([]),
+})
+
+export const WarmupSchema = z.object({
+  sessionId: z.string().min(1),
 })
 
 /**
@@ -377,8 +380,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     try {
-      return await withAgentSessionId(sessionId, async () => {
-        setCurrentAgentRunId(handle.runId)
+      return await withAgentSessionId(sessionId, () =>
+        withAgentRunId(handle.runId, async () => {
         if (mode === 'pi') {
           // One runViaRpc call for both arms. sandboxed-rpc wraps the RPC
           // child in the restricted token + egress proxy + rpcSandboxHook.
@@ -537,7 +540,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         } finally {
           endApprovalRunContext(handle.runId)
         }
-      })
+        }),
+      )
     } catch (err) {
       const kind: AgentEventKind = handle.controller.signal.aborted ? 'cancelled' : 'error'
       const raw = err instanceof Error ? err.message : String(err)
@@ -554,7 +558,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
-      setCurrentAgentRunId(null);
       clearRun(sessionId, handle.runId);
       clearKnowledgeScope(sessionId);
     }
@@ -677,6 +680,57 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       knowledgeBaseIds,
       attachments,
     )
+  })
+
+  ipcMain.handle('agent:warmup', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = WarmupSchema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+
+    // Fail-open by design: warmup is best-effort and must never throw to the
+    // renderer, so a racing agent:run is never blocked or errored by it.
+    const { sessionId } = parsed.data
+    const dataRoot = resolveLlmDataRoot()
+    try {
+      // FIRST: real session folder must exist so cwd is a session dir, not workspace.
+      ensureSessionDir(sessionId)
+    } catch (err) {
+      appendDiag(dataRoot, {
+        scope: 'agentWarmup',
+        level: 'warn',
+        message: `ensureSessionDir failed: ${err instanceof Error ? err.message : String(err)}`,
+      })
+      return { ok: true }
+    }
+    // Same sandbox formula as runViaRpc so the warmed child's identity matches.
+    const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
+    let elevated: boolean | null = null
+    if (process.platform === 'win32') {
+      const { queryProcessElevation } = await import('./agent/sandbox/winToken')
+      elevated = queryProcessElevation()
+    }
+    const { warmup } = await import('./agent/rpc/parentRpcPool')
+    const result = await warmup({
+      sessionId,
+      runId: `warm-${sessionId}`,
+      cwd: resolveSessionCwd(sessionId, dataRoot),
+      sandbox: resolveRunPath(agentSandbox, elevated) === 'sandboxed-rpc',
+      dataRoot,
+      onEvent: () => {},
+      signal: new AbortController().signal,
+    })
+    if (!result.ok) {
+      appendDiag(dataRoot, {
+        scope: 'agentWarmup',
+        level: 'warn',
+        message: result.message ?? 'warmup failed',
+      })
+    }
+    return { ok: true }
   })
 
   // ── Approval ──

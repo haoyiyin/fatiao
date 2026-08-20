@@ -25,7 +25,7 @@ import { getModelAuthRuntime, syncCustomModelsToModelsJson } from '../modelAuth'
 import { resolveWorkerScriptPath, spawnSandboxedWorker, type SandboxChild } from '../sandbox/spawnSandboxedWorker'
 import { startEgressProxy, type EgressProxyHandle } from '../sandbox/egressProxy'
 import { applyLowIntegrityLabel } from '../sandbox/hostRunner'
-import { startRpcToolBridge } from './rpcToolBridge'
+import { startRpcToolBridge, type RpcBridgeBindRun } from './rpcToolBridge'
 
 export type RpcCatalog = 'parent' | 'child'
 
@@ -52,6 +52,10 @@ export type RpcChildIo = {
   onStderr: (cb: (buf: Buffer) => void) => void
   onError: (cb: (err: Error) => void) => void
   onExit: (cb: (code: number | null, signal: string | null) => void) => void
+  offStdout: (cb: (buf: Buffer) => void) => void
+  offStderr: (cb: (buf: Buffer) => void) => void
+  offError: (cb: (err: Error) => void) => void
+  offExit: (cb: (code: number | null, signal: string | null) => void) => void
   kill: () => void
   endStdin: () => void
   destroyStreams: () => void
@@ -63,6 +67,8 @@ export type SpawnedRpcChild = {
   isExited: () => boolean
   killFinal?: () => void
   waitToolsReady?: (ms?: number) => Promise<void>
+  /** Rebinds the live tool bridge for a later run on the same child. */
+  bindRun?: RpcBridgeBindRun
   disposeSpawn: () => void
 }
 
@@ -76,6 +82,10 @@ export function adaptChildProcessIo(child: ChildProcess): RpcChildIo {
     onStderr: (cb) => child.stderr!.on('data', cb),
     onError: (cb) => child.on('error', cb),
     onExit: (cb) => child.on('exit', cb),
+    offStdout: (cb) => child.stdout!.off('data', cb),
+    offStderr: (cb) => child.stderr!.off('data', cb),
+    offError: (cb) => child.off('error', cb),
+    offExit: (cb) => child.off('exit', cb),
     kill: () => {
       child.kill('SIGTERM')
     },
@@ -98,6 +108,13 @@ export function adaptSandboxChildIo(child: SandboxChild): RpcChildIo {
     onStderr: (cb) => child.stderr?.on('data', cb),
     onError: (cb) => child.onError(cb),
     onExit: (cb) => child.onExit(cb),
+    // Sandbox streams are NodeJS.ReadableStream in type but real EventEmitters
+    // at runtime (PassThrough) — cast through the shared interface.
+    offStdout: (cb) => (child.stdout as unknown as NodeJS.EventEmitter).off('data', cb),
+    offStderr: (cb) =>
+      child.stderr ? (child.stderr as unknown as NodeJS.EventEmitter).off('data', cb) : undefined,
+    offError: (cb) => child.offError(cb),
+    offExit: (cb) => child.offExit(cb),
     kill: () => {
       child.kill()
     },
@@ -166,7 +183,14 @@ export async function spawnRpcChild(opts: SpawnRpcChildOpts): Promise<
   let killFinal: (() => void) | undefined
   let sandboxCleanup: (() => void) | undefined
   let egressHandle: EgressProxyHandle | undefined
-  let bridge: { port: number; close: () => void; waitToolsReady: (ms?: number) => Promise<void> } | undefined
+  let bridge:
+    | {
+        port: number
+        close: () => void
+        waitToolsReady: (ms?: number) => Promise<void>
+        bindRun: RpcBridgeBindRun
+      }
+    | undefined
   const closeEgress = (): void => {
     if (!egressHandle) return
     const h = egressHandle
@@ -406,6 +430,7 @@ export async function spawnRpcChild(opts: SpawnRpcChildOpts): Promise<
       isExited,
       killFinal,
       waitToolsReady: bridge?.waitToolsReady,
+      bindRun: bridge?.bindRun,
       disposeSpawn: () => {
         sandboxCleanup?.()
         io.endStdin()

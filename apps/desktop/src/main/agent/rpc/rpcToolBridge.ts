@@ -92,6 +92,13 @@ const STEER_SUBAGENT_PARAMETERS = {
   },
 } as const
 
+/** Rebinds runId/onEvent/signal on a live bridge — pool reuse without respawn. */
+export type RpcBridgeBindRun = (next: {
+  runId: string
+  onEvent: (e: unknown) => void
+  signal: AbortSignal
+}) => void
+
 export async function startRpcToolBridge(opts: {
   sessionId: string
   runId: string
@@ -101,7 +108,12 @@ export async function startRpcToolBridge(opts: {
   catalog?: 'parent' | 'child' // default 'parent' = today's behavior
   includeMemory?: boolean
   includeHarness?: boolean
-}): Promise<{ port: number; close: () => void; waitToolsReady: (ms?: number) => Promise<void> }> {
+}): Promise<{
+  port: number
+  close: () => void
+  waitToolsReady: (ms?: number) => Promise<void>
+  bindRun: RpcBridgeBindRun
+}> {
   let resolveReady: (() => void) | undefined
   let rejectReady: ((err: Error) => void) | undefined
   let readySettled = false
@@ -167,6 +179,19 @@ export async function startRpcToolBridge(opts: {
 
   const sockets = new Set<Socket>()
 
+  // Live run binding: rebindable per run without respawning the bridge.
+  // handleHostToolCall must read these — spawn-time opts go stale on reuse.
+  const live: { runId: string; onEvent: (e: unknown) => void; signal: AbortSignal } = {
+    runId: opts.runId,
+    onEvent: (e) => opts.onEvent(e as AgentEvent),
+    signal: opts.signal,
+  }
+  const bindRun: RpcBridgeBindRun = (next) => {
+    live.runId = next.runId
+    live.onEvent = next.onEvent
+    live.signal = next.signal
+  }
+
   const server = createServer((socket) => {
     sockets.add(socket)
     socket.on('close', () => sockets.delete(socket))
@@ -205,13 +230,13 @@ export async function startRpcToolBridge(opts: {
           name: m.name,
           args: m.args,
           sessionId: opts.sessionId,
-          runId: opts.runId,
+          runId: live.runId,
           dataRoot: opts.dataRoot,
           allowSubagentTools: opts.catalog !== 'child',
           allowAskUser: opts.catalog !== 'child',
           allowHostExt: opts.catalog !== 'child',
-          settled: () => opts.signal.aborted,
-          onEvent: opts.onEvent,
+          settled: () => live.signal.aborted,
+          onEvent: live.onEvent,
           reply: (r) => {
             if (!socket.destroyed) socket.write(JSON.stringify(r) + '\n')
           },
@@ -227,6 +252,7 @@ export async function startRpcToolBridge(opts: {
 
   return {
     port: (server.address() as AddressInfo).port,
+    bindRun,
     waitToolsReady: (ms = 8000) =>
       new Promise<void>((resolve, reject) => {
         const t = setTimeout(() => reject(new Error(`tools_ready timed out after ${ms}ms`)), ms)
