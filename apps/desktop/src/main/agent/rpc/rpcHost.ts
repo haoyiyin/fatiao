@@ -2,8 +2,15 @@
 // is unused (hardcoded `spawn("node")` cannot take the restricted token, and
 // ELECTRON_RUN_AS_NODE pins our process.execPath as the node runtime).
 // JSONL framing (encodeLine/parseLine/isResponse) is first-class here, not a
-// legacy fallback. One child per agent:run: get_state gates liveness, events
-// stream until agent_settled / exit / abort, then SIGTERM→SIGKILL teardown.
+// legacy fallback. get_state gates liveness, events stream until
+// agent_settled / exit / abort.
+//
+// Slice 4a — every parent run pools one live child per sessionId
+// (parentRpcPool), sandboxed and unsandboxed alike: a healthy same-identity
+// child is reused on the next run, skipping spawn + tool bridge +
+// get_state cold start; abort or child death disposes instead of releasing.
+// Spawn (cli.js --mode rpc) lives in parentRpcPool spawnFresh; still no
+// RpcClient.start / createAgentSession.
 // Command map from 0.84.2 rpc-client.d.ts: prompt, get_state, set_model.
 //
 // Slice 4 — sandbox:true wraps the same child with Fatiao OS isolation:
@@ -30,9 +37,11 @@ import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
 type JsonAgentSessionEvent = AgentSessionEvent
 import { resolveSessionCwd } from '../../session/store'
 import { resolveLlmDataRoot } from '../llmConfig'
+import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { encodeLine, parseLine, isResponse } from './protocol'
-import { spawnRpcChild, terminateIo, type RpcChildIo } from './rpcSpawn'
+import type { RpcChildIo } from './rpcSpawn'
+import { get, release, dispose } from './parentRpcPool'
 import { createRpcMemoryLearn } from './rpcMemoryLearn'
 import { createRpcHostCards } from './rpcHostCards'
 import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piTools'
@@ -64,8 +73,6 @@ export type RpcRunResult = {
 
 /** get_state liveness gate timeout. Sandboxed jiti + restricted-token cold start can exceed 30s. */
 const STATE_PROBE_TIMEOUT_MS = 60000
-/** Grace between SIGTERM and SIGKILL during teardown (win32: TerminateProcess). */
-const KILL_GRACE_MS = 3000
 
 // Translate pi frames to Fatiao AgentEvent: skip host-bridged + HITL/host-ext
 // frames (hostRunner already synthesizes them or they early-return); map
@@ -119,15 +126,16 @@ function toAgentEvent(sessionId: string, runId: string, evt: JsonAgentSessionEve
 }
 
 /**
- * Spawn (rpcSpawn) + run one pi RPC child over first-class JSONL. Parent
- * remains fire-and-forget: rpcSpawn resolves the child, this function attaches
- * the run loop, tears the child down, and disposes spawn resources.
+ * Run one pi RPC turn over first-class JSONL. All runs go through
+ * parentRpcPool: a live healthy child with the same identity (sandbox flag
+ * included) is reused, skipping spawn + tool bridge + get_state cold start;
+ * abort or child death disposes instead of releasing.
  */
 export async function runViaRpc(opts: RpcRunOpts): Promise<RpcRunResult> {
   const dataRoot = resolveLlmDataRoot()
   const cwd = resolveSessionCwd(opts.sessionId, dataRoot)
 
-  const spawned = await spawnRpcChild({
+  const got = await get({
     sessionId: opts.sessionId,
     runId: opts.runId,
     cwd,
@@ -138,15 +146,30 @@ export async function runViaRpc(opts: RpcRunOpts): Promise<RpcRunResult> {
     onEvent: opts.onEvent,
     signal: opts.signal,
   })
-  if (!spawned.ok) return { ok: false, message: spawned.message }
+  if (!got.ok) return { ok: false, message: got.message }
 
-  const child = spawned.child
+  const child = got.child
+  // Rebind the bridge to this run even on first attach — one code path for
+  // spawn-time and pooled reuse.
+  child.bindRun?.({
+    runId: opts.runId,
+    onEvent: opts.onEvent,
+    signal: opts.signal,
+  })
   try {
     const result = await attachAndRun(child.io, opts, child.waitToolsReady)
-    await terminateIo(child.io, KILL_GRACE_MS, child.isExited, child.killFinal)
+    const dead = child.isExited() || !child.io.isStdinWritable()
+    const abortish =
+      opts.signal.aborted || result.stopReason === 'aborted' || result.stopReason === 'aborting'
+    // Abort / handshake miss leave a bad child. Settled model error (stopReason
+    // error after agent_settled) is a healthy child — release like success.
+    const handshakeMiss = result.ok === false && result.stopReason !== 'error'
+    if (dead || abortish || handshakeMiss) await dispose(opts.sessionId)
+    else release(opts.sessionId)
     return result
-  } finally {
-    child.disposeSpawn()
+  } catch (e) {
+    await dispose(opts.sessionId)
+    throw e
   }
 }
 
@@ -169,7 +192,8 @@ function attachAndRun(
   })
   // Slice 5 — fake artifact.create cards for session-cwd files written by
   // write/bash. Parent attach only; child RPC not wired (see rpcHostCards.ts).
-  const cwd = resolveSessionCwd(opts.sessionId, resolveLlmDataRoot())
+  const dataRoot = resolveLlmDataRoot()
+  const cwd = resolveSessionCwd(opts.sessionId, dataRoot)
   const cards = createRpcHostCards({
     sessionId: opts.sessionId,
     runId: opts.runId,
@@ -276,7 +300,7 @@ function attachAndRun(
 
   // LF-only manual scan — do NOT use node:readline (U+2028/U+2029 split risk).
   let stdoutBuf = ''
-  io.onStdout((chunk: Buffer) => {
+  const onStdout = (chunk: Buffer): void => {
     stdoutBuf += chunk.toString('utf8')
     let nl: number
     while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
@@ -285,30 +309,50 @@ function attachAndRun(
       stdoutBuf = stdoutBuf.slice(nl + 1)
       routeLine(line)
     }
-  })
-  io.onStderr((chunk: Buffer) => {
+  }
+  const onStderr = (chunk: Buffer): void => {
     stderrTail = (stderrTail + chunk.toString()).slice(-2000)
-  })
-  io.onError((err) => finish({ ok: false, message: `spawn failed: ${err.message}` }))
-  io.onExit((code, signal) => {
+  }
+  const onError = (err: Error): void => finish({ ok: false, message: `spawn failed: ${err.message}` })
+  const onExit = (code: number | null, signal: string | null): void => {
     if (finishedLocked) return
     const tail = stderrTail.trim()
     finish({
       ok: false,
       message: `pi rpc exited code=${code} signal=${signal ?? 'none'}${tail ? `: ${tail}` : ''}`,
     })
-  })
+  }
+  io.onStdout(onStdout)
+  io.onStderr(onStderr)
+  io.onError(onError)
+  io.onExit(onExit)
 
   const onAbort = (): void => finish({ ok: false, message: 'aborted', stopReason: 'aborted' })
   opts.signal.addEventListener('abort', onAbort, { once: true })
 
   return (async () => {
     try {
+      const tState = Date.now()
       await waitForGetState(send, waitResponse)
+      appendDiag(dataRoot, {
+        phase: 'get_state_ok',
+        sessionId: opts.sessionId,
+        runId: opts.runId,
+        durationMs: Date.now() - tState,
+      })
       if (opts.signal.aborted) throw new Error('aborted')
       // Extension load is fail-soft inside pi; wait for tools_ready so the
       // first prompt sees Fatiao desktop tools (and ask_user_question).
-      if (waitToolsReady) await waitToolsReady(20000)
+      if (waitToolsReady) {
+        const tTools = Date.now()
+        await waitToolsReady(20000)
+        appendDiag(dataRoot, {
+          phase: 'tools_ready_ok',
+          sessionId: opts.sessionId,
+          runId: opts.runId,
+          durationMs: Date.now() - tTools,
+        })
+      }
       if (opts.signal.aborted) throw new Error('aborted')
       if (opts.editLastUser) {
         // RPC child's SessionManager owns the leaf. fork(entryId) defaults to
@@ -354,12 +398,32 @@ function attachAndRun(
         throw new Error('pi rpc child stdin closed before prompt')
       }
       // Race prompt response vs finished vs abort: prompt success:false must
-      // not hang until agent_settled.
+      // not hang until agent_settled. pi 0.84.2 ACKs prompt only after the
+      // first LLM round-trip (preflight), so a slow model can miss the 10s
+      // window — that is NOT a failure; keep waiting on finished.
+      const promptStart = Date.now()
       let promptFailed: Error | null = null
       const promptWait = waitResponse(promptId, 10000).then(
-        () => {},
+        () => {
+          appendDiag(dataRoot, {
+            phase: 'prompt_ack',
+            sessionId: opts.sessionId,
+            runId: opts.runId,
+            durationMs: Date.now() - promptStart,
+          })
+        },
         (err: Error) => {
-          promptFailed = err
+          if (/pi rpc: no response for/.test(err.message)) {
+            appendDiag(dataRoot, {
+              phase: 'prompt_ack_timeout',
+              sessionId: opts.sessionId,
+              runId: opts.runId,
+              durationMs: Date.now() - promptStart,
+            })
+            // Swallow: ACK just arrived late, run continues via finished.
+          } else {
+            promptFailed = err
+          }
         },
       )
       await Promise.race([
@@ -378,6 +442,11 @@ function attachAndRun(
       return { ok: false, message: tail ? `${msg}: ${tail.slice(-800)}` : msg }
     } finally {
       opts.signal.removeEventListener('abort', onAbort)
+      // Detach so a later run on this child does not stack handlers (pool reuse).
+      io.offStdout(onStdout)
+      io.offStderr(onStderr)
+      io.offError(onError)
+      io.offExit(onExit)
       if (learn) await learn.finish()
     }
   })()

@@ -17,6 +17,7 @@ import { join } from 'node:path'
 
 import { encodeLine, parseLine, isResponse } from './protocol'
 import { spawnRpcChild, terminateIo } from './rpcSpawn'
+import { appendDiag } from '../agentDiag'
 
 export type RpcSessionHandle = {
   abort: () => Promise<void>
@@ -314,13 +315,33 @@ ${opts.prompt}`
         throw new Error('pi rpc child stdin closed before prompt')
       }
 
-      // Race prompt response vs settled vs abort (prompt success:false must not
-      // hang until agent_settled).
+      // Race prompt response vs settled vs abort (prompt success:false must
+      // not hang until agent_settled). pi 0.84.2 ACKs prompt only after the
+      // first LLM round-trip, so a slow model can miss the 10s window — that
+      // is NOT a failure; keep waiting on done. Only success:false aborts.
+      const promptStart = Date.now()
       let promptFailed: Error | null = null
       const promptWait = waitResponse(promptId, 10000).then(
-        () => {},
+        () => {
+          appendDiag(opts.dataRoot, {
+            phase: 'prompt_ack',
+            sessionId: opts.parentSessionId,
+            runId: opts.parentRunId,
+            durationMs: Date.now() - promptStart,
+          })
+        },
         (err: Error) => {
-          promptFailed = err
+          if (/pi rpc: no response for/.test(err.message)) {
+            appendDiag(opts.dataRoot, {
+              phase: 'prompt_ack_timeout',
+              sessionId: opts.parentSessionId,
+              runId: opts.parentRunId,
+              durationMs: Date.now() - promptStart,
+            })
+            // Swallow: ACK just arrived late, run continues via done.
+          } else {
+            promptFailed = err
+          }
         },
       )
       await Promise.race([

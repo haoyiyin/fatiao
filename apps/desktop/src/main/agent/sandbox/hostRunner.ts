@@ -16,6 +16,7 @@ import { isHostExtToolName, executeHostExtTool } from '../rpc/rpcHostExt'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { invokePluginTool } from '../../pluginRuntime'
+import { withAgentSessionId, withAgentRunId } from '../runContext'
 
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
   return new Promise((resolve) => {
@@ -77,6 +78,10 @@ export function handleHostToolCall(opts: {
 }): void {
   const { callId, name, args, sessionId, runId, dataRoot, onEvent, reply } = opts
 
+  // Socket 'data' callbacks lose executeGoal's ALS store — re-enter per call.
+  const runBound = <T>(fn: () => Promise<T>): Promise<T> =>
+    withAgentSessionId(sessionId, () => withAgentRunId(runId, fn))
+
   // ── ask_user_question: host-only HITL, not in bridged list ──
   if (name === ASK_USER_QUESTION_TOOL_NAME) {
     if (opts.allowAskUser === false) {
@@ -86,7 +91,7 @@ export function handleHostToolCall(opts: {
       }
       return
     }
-    void (async () => {
+    void runBound(async () => {
       try {
         const result = await runWithAskUserContext(sessionId, () =>
           executeAskUserQuestion(args, sessionId),
@@ -99,7 +104,7 @@ export function handleHostToolCall(opts: {
         const errMsg = err instanceof Error ? err.message : String(err)
         reply({ type: 'tool_result', callId, ok: false, message: errMsg })
       }
-    })()
+    })
     return
   }
 
@@ -116,7 +121,7 @@ export function handleHostToolCall(opts: {
       }
       return
     }
-    void (async () => {
+    void runBound(async () => {
       try {
         const { executeAgent, executeGetResult, executeSteer } = await import(
           '../subagent/subagentTool'
@@ -136,7 +141,7 @@ export function handleHostToolCall(opts: {
         const errMsg = err instanceof Error ? err.message : String(err)
         reply({ type: 'tool_result', callId, ok: false, message: errMsg })
       }
-    })()
+    })
     return
   }
 
@@ -149,7 +154,7 @@ export function handleHostToolCall(opts: {
       }
       return
     }
-    void (async () => {
+    void runBound(async () => {
       try {
         const result = await executeHostExtTool(name, args, { sessionId, dataRoot })
         if (opts.settled()) return
@@ -163,7 +168,7 @@ export function handleHostToolCall(opts: {
         const errMsg = err instanceof Error ? err.message : String(err)
         reply({ type: 'tool_result', callId, ok: false, message: errMsg })
       }
-    })()
+    })
     return
   }
 
@@ -213,7 +218,7 @@ export function handleHostToolCall(opts: {
     return
   }
 
-  void (async () => {
+  void runBound(async () => {
     try {
       // Phase 2: mode-aware gate — denyList already excluded from allowlist.
       const gate = evaluateTool(registryName, getRunApproval(runId) ?? 'ask')
@@ -308,5 +313,5 @@ export function handleHostToolCall(opts: {
 
       reply({ type: 'tool_result', callId, ok: false, message: errMsg })
     }
-  })()
+  })
 }

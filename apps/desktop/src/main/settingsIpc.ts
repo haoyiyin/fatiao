@@ -71,7 +71,22 @@ export function registerSettingsIpc(): void {
       }
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
+        const prev = getMainSettings()
         setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
+        const next = parsed.data
+        const poolAffectingChanged =
+          (next.agentSandbox !== undefined && next.agentSandbox !== prev.agentSandbox) ||
+          (next.sandboxNetwork !== undefined && next.sandboxNetwork !== prev.sandboxNetwork) ||
+          (next.sandboxHardening !== undefined && next.sandboxHardening !== prev.sandboxHardening) ||
+          (next.agentMemory !== undefined && next.agentMemory !== prev.agentMemory) ||
+          (next.agentSelfImprove !== undefined && next.agentSelfImprove !== prev.agentSelfImprove)
+        if (poolAffectingChanged) {
+          try {
+            await import('./agent/rpc/parentRpcPool').then((m) => m.disposeAll('sandbox-setting'))
+          } catch {
+            // pool teardown is best-effort; setting write already applied
+          }
+        }
       }
       return success(buildSettingsValue())
     } catch (err) {

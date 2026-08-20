@@ -16,6 +16,8 @@ export interface SandboxChild {
   kill: () => void
   onError: (cb: (err: Error) => void) => void
   onExit: (cb: (code: number | null, signal: string | null) => void) => void
+  offError: (cb: (err: Error) => void) => void
+  offExit: (cb: (code: number | null, signal: string | null) => void) => void
   dispose: () => void
   /** Whether exit has been observed (for abort path). */
   exited: () => boolean
@@ -32,6 +34,8 @@ function adaptChildProcess(child: ChildProcess): SandboxChild {
     kill: () => child.kill(),
     onError: (cb) => child.on('error', cb),
     onExit: (cb) => child.on('exit', cb),
+    offError: (cb) => child.off('error', cb),
+    offExit: (cb) => child.off('exit', cb),
     dispose: () => {},
     exited: () => child.exitCode !== null || child.killed,
   }
@@ -39,14 +43,34 @@ function adaptChildProcess(child: ChildProcess): SandboxChild {
 
 function adaptRestrictedChild(rc: RestrictedChild): SandboxChild {
   let _exited = false
+  const exitWrappers = new Map<
+    (code: number | null, signal: string | null) => void,
+    (code: number | null, signal: string | null) => void
+  >()
   return {
     pid: rc.pid,
     stdin: { write: (data: string) => { rc.writeStdin(data); return true } },
     stdout: rc.stdout,
     stderr: rc.stderr,
     kill: () => rc.kill(),
-    onError: (_cb) => { /* spawnRestrictedWorker catches spawn failures */ },
-    onExit: (cb) => rc.onExit((code, signal) => { _exited = true; cb(code, signal) }),
+    onError: () => { /* spawnRestrictedWorker catches spawn failures; never registered */ },
+    onExit: (cb) => {
+      if (exitWrappers.has(cb)) return
+      const wrapper = (code: number | null, signal: string | null): void => {
+        _exited = true
+        cb(code, signal)
+      }
+      exitWrappers.set(cb, wrapper)
+      rc.onExit(wrapper)
+    },
+    offError: () => { /* spawnRestrictedWorker catches spawn failures; onError never registers */ },
+    offExit: (cb) => {
+      const wrapper = exitWrappers.get(cb)
+      if (wrapper) {
+        rc.offExit(wrapper)
+        exitWrappers.delete(cb)
+      }
+    },
     dispose: () => rc.dispose(),
     exited: () => _exited,
   }

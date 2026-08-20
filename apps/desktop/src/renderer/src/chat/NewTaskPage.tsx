@@ -13,6 +13,7 @@ import {
   requestComposerFill,
 } from './composerFocus'
 import { shuffleSuggestionKeys } from './suggestionChips'
+import { requestComposerWarmup } from './composerWarmup'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
@@ -56,7 +57,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(v.trim().length > 0)
-  }, [])
+    void requestComposerWarmup({ activeSessionId: store.activeSessionId, dispatch })
+  }, [store.activeSessionId, dispatch])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
@@ -271,7 +273,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
   const card = (
-        <div className="ft-composer-card">
+        <div className="ft-composer-card" onFocusCapture={() => void requestComposerWarmup({ activeSessionId: store.activeSessionId, dispatch })}>
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet name="conversation.input.left" />

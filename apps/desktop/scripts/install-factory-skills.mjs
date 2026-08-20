@@ -6,7 +6,7 @@
 // (bundled via electron-builder extraResources) and, if absent, into the runtime
 // dataRoot agent/skills/<slug>/ (mirrors seedDefaultSkills "never overwrite").
 // Keep the slug list in sync with FACTORY_SKILLS in src/main/skillsStore.ts.
-// Local-only (vendored in resources, not in SOURCES): write-a-skill, smart-ocr.
+// Local-only (vendored in resources, not in SOURCES): write-a-skill, smart-ocr, caveman, ponytail.
 // Flat layout: no category subdirs.
 import { join, dirname, resolve } from 'path'
 import { mkdirSync, writeFileSync, existsSync } from 'fs'
