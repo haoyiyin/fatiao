@@ -7,11 +7,14 @@ import type { PermissionMode } from '../approvalQueue'
 export type SubagentRunDeps = {
   sessionCwd: string
   dataRoot: string
-  model: Model<any>
+  /** RPC path uses `modelOverride`; in-process path uses `model`+`modelRuntime`. */
+  model?: Model<any>
   /** Parent runtime reference; children create their own in runChildSession. */
-  modelRuntime: ModelRuntime
+  modelRuntime?: ModelRuntime
   permissionMode: PermissionMode
   shellPath?: string
+  sandbox?: boolean
+  modelOverride?: { providerId: string; modelId: string }
   /** Sandbox: same bridge factories/tools as parent worker session */
   childExtensionFactories?: Array<(pi: any) => void>
   childActiveToolNames?: string[]

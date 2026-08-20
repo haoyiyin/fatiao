@@ -4,6 +4,9 @@
  * extensions, once in-process (系统) and once sandboxed (沙箱). Collects every
  * tool_start/tool_end and terminal event to surface mode-specific bugs.
  *
+ * Both arms run via runViaRpc: 'inproc' is the unsandboxed RPC child,
+ * 'sandbox' wraps the RPC child in OS isolation.
+ *
  * Real data root is used on purpose: credentials, seeded skills and the action
  * library all live there. Uses a throwaway sessionId (legacy workspace cwd)
  * and cleans its artifacts up afterwards.
@@ -17,12 +20,15 @@ import { homedir } from 'os'
 import { setModelAuthDataRoot } from './agent/modelAuth'
 import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
-import { setSessionsDataRoot } from './session/store'
+import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setActionsDataRoot } from './actions/actionsStore'
 import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, registerOfficeTools } from './tools'
-import { runPiGoal } from './agent/piSession'
-import { runPiGoalSandboxed } from './agent/sandbox/hostRunner'
+import { runViaRpc } from './agent/rpc/rpcHost'
+import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
+import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
+import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
+import { beginSubagentRunContext, endSubagentRunContext, cancelAndDrainSubagents } from './agent/subagent/subagentStore'
 import type { AgentEvent } from './agent/types'
 
 function realDataRoot(): string {
@@ -114,16 +120,40 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   }
 
   const startedAt = Date.now()
-  let result: { ok: boolean; message: string }
+  let result: { ok: boolean; message?: string }
   try {
     // Mirror agentIpc: the agent bridge binds tools to the current session via
     // withAgentSessionId — without it artifact.* see no active session.
     result = await withAgentSessionId(sessionId, async () => {
       setCurrentAgentRunId(runId)
-      if (mode === 'inproc') {
-        return runPiGoal(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { approval: 'never' }, modelOverride: override })
+      beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
+      beginAskUserRunContext(sessionId, runId, onEvent)
+      beginTodoRunContext(sessionId, runId, onEvent)
+      beginSubagentRunContext(sessionId, runId, onEvent, ac.signal, {
+        sessionCwd: resolveSessionCwd(sessionId, realDataRoot()),
+        dataRoot: realDataRoot(),
+        sandbox: mode === 'sandbox',
+        modelOverride: override,
+        permissionMode: 'full', // approval never
+      })
+      try {
+        return await runViaRpc({
+          sessionId,
+          runId,
+          goal,
+          signal: ac.signal,
+          onEvent: (e) => onEvent(e as AgentEvent),
+          permissionMode: { approval: 'never' },
+          modelOverride: override,
+          sandbox: mode === 'sandbox',
+        })
+      } finally {
+        await cancelAndDrainSubagents(sessionId, 'parent_end')
+        endSubagentRunContext(sessionId)
+        endTodoRunContext(sessionId)
+        endApprovalRunContext(runId)
+        endAskUserRunContext(sessionId)
       }
-      return runPiGoalSandboxed(goal, { sessionId, runId, signal: ac.signal, onEvent, permissionMode: { approval: 'never' }, modelOverride: override })
     })
   } catch (e) {
     result = { ok: false, message: e instanceof Error ? e.message : String(e) }
@@ -138,7 +168,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   const failedTools = Object.entries(toolCalls).filter(([, v]) => v.ok === false).map(([n, v]) => `${n}(${v.err})`)
 
   check(`${mode}.run.terminal`, terminal?.kind === 'done', `terminal=${terminal?.kind} msg=${terminal?.message?.slice(0, 80) ?? ''} elapsed=${elapsed}s`)
-  check(`${mode}.run.result`, result.ok === true, `result.ok=${result.ok} ${result.message.slice(0, 80)}`)
+  check(`${mode}.run.result`, result.ok === true, `result.ok=${result.ok} ${(result.message ?? '').slice(0, 80)}`)
   check(`${mode}.tools.anyCalled`, toolNames.length > 0, `called: ${toolNames.join(', ')}`)
   check(`${mode}.tools.fileSearch`, succeeded.includes('file.search'), failedTools.filter((f) => f.startsWith('file.search')).join('|') || `called=${toolNames.includes('file.search')}`)
   check(`${mode}.tools.fileGrep`, succeeded.includes('file.grep'), failedTools.filter((f) => f.startsWith('file.grep')).join('|') || `called=${toolNames.includes('file.grep')}`)
@@ -240,7 +270,7 @@ async function main(): Promise<number> {
   await runOne('inproc', E2E_GOAL, override)
   }
   if (process.env['RUN_MODE'] !== 'inproc') {
-    console.log('\n─── RUN 2: sandboxed worker (沙箱) ───')
+    console.log('\n─── RUN 2: sandboxed RPC (沙箱) ───')
     const shortGoal = `请依次执行以下 5 个任务，每步必须用指定工具并汇报结果（不许跳过、不许只用文字回答）：1) 用 bash 执行 echo sandbox-ok 2) 用 clipboard.set 写入 "e2e-clip-check-42" 再用 clipboard.get 读回 3) 用 file.search 搜索含 "workflow" 的文件 4) 用 window.getState 获取当前窗口状态 5) 用 system.beep 响一声。最后逐项总结。`
     // Full goal so every assertion in runOne is applicable (same coverage as inproc).
     await runOne('sandbox', E2E_GOAL, override)

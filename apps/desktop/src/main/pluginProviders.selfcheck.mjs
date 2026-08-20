@@ -196,13 +196,10 @@ grepCheck('llmConfig isolates plugin_', 'apps/desktop/src/main/agent/llmConfig.t
   'plugin_',
   'resolvePluginChatModel',
 ])
-grepCheck('agentWorker passes dataRoot', 'apps/desktop/src/main/agent/sandbox/agentWorker.ts', [
-  'ensureCustomProvidersRegistered(modelRuntime, dataRoot)',
-])
 grepCheck('childSession passes dataRoot', 'apps/desktop/src/main/agent/subagent/childSession.ts', [
   'ensureCustomProvidersRegistered(rt, dataRoot)',
 ])
-grepCheck('hostRunner wires plugins + isolates key', 'apps/desktop/src/main/agent/sandbox/hostRunner.ts', [
+grepCheck('rpcSpawn wires plugins + isolates key', 'apps/desktop/src/main/agent/rpc/rpcSpawn.ts', [
   'listEnabledPluginProviders',
   'plugin_',
   'interpolateProviderBaseUrl',

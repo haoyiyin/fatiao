@@ -79,6 +79,61 @@ export function listCustomModelMetas(): CustomModelMeta[] {
 
 export function saveCustomModelMetas(list: CustomModelMeta[]): void {
   setMainSettings({ customModels: list })
+  try {
+    syncCustomModelsToModelsJson()
+  } catch {
+    /* fail-open — RPC child will surface Model not found if disk missed */
+  }
+}
+
+/**
+ * Mirror settings.json customModels into agent/models.json so a fresh RPC
+ * child (PI_CODING_AGENT_DIR only — no registerProvider) can resolve custom_*.
+ * Credential-blind: keys stay in auth.json. Preserves non-custom providers.
+ */
+export function syncCustomModelsToModelsJson(dataRootOverride?: string): void {
+  let root = dataRootOverride
+  if (!root) {
+    try {
+      root = getModelAuthDataRoot()
+    } catch {
+      root = resolveLlmDataRoot()
+    }
+  }
+  const mp = modelsPath(root)
+  mkdirSync(agentDir(root), { recursive: true })
+
+  let existing: Record<string, unknown> = {}
+  let rawProviders: Record<string, unknown> = {}
+  try {
+    if (existsSync(mp)) {
+      const parsed = JSON.parse(readFileSync(mp, 'utf8')) as Record<string, unknown>
+      existing = parsed
+      const prov = parsed['providers']
+      if (prov && typeof prov === 'object' && !Array.isArray(prov)) {
+        rawProviders = prov as Record<string, unknown>
+      }
+    }
+  } catch {
+    rawProviders = {}
+  }
+
+  const nextProviders: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(rawProviders)) {
+    if (!k.startsWith('custom_')) nextProviders[k] = v
+  }
+  for (const entry of listCustomModelMetas()) {
+    nextProviders[entry.id] = toProviderConfig(entry)
+  }
+
+  const next = { ...existing, providers: nextProviders }
+  const nextStr = JSON.stringify(next, null, 2)
+  try {
+    const prev = existsSync(mp) ? readFileSync(mp, 'utf8') : ''
+    if (prev !== nextStr) writeFileSync(mp, nextStr, 'utf8')
+  } catch {
+    /* fail-open */
+  }
 }
 
 /** Register all custom model providers with the runtime. Idempotent-ish — re-registration overwrites. */
@@ -91,6 +146,11 @@ export async function ensureCustomProvidersRegistered(
   // ── custom_* providers (existing behavior) ──
   for (const entry of listCustomModelMetas()) {
     rt.registerProvider(entry.id, toProviderConfig(entry) as any)
+  }
+  try {
+    syncCustomModelsToModelsJson(dataRootOverride)
+  } catch {
+    /* fail-open — in-process registerProvider still works */
   }
 
   // ── plugin_* providers ──
@@ -342,6 +402,21 @@ export async function persistApiKey(providerId: string, apiKey: string): Promise
 
   data[providerId] = { type: 'api_key', key: apiKey }
   writeFileSync(authFile, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
+}
+
+/** True if auth.json already has an api_key for this provider. Snapshot-independent. */
+export function hasStoredApiKey(providerId: string): boolean {
+  try {
+    const authFile = authPath(getModelAuthDataRoot())
+    if (!existsSync(authFile)) return false
+    const data = JSON.parse(readFileSync(authFile, 'utf-8')) as Record<string, unknown>
+    const rec = data[providerId]
+    if (!rec || typeof rec !== 'object') return false
+    const key = (rec as { key?: unknown }).key
+    return typeof key === 'string' && key.length > 0
+  } catch {
+    return false
+  }
 }
 
 // ─── URL guard ────────────────────────────────────────────────────────────────

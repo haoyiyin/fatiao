@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+/**
+ * Restricted-spawn argv plumbing — run:
+ *   node apps/desktop/src/main/agent/sandbox/spawnSandboxedWorker.args.selfcheck.mjs
+ *
+ * Exercises quoteWinArg / buildRestrictedCmdLine via Node typeless ESM.
+ * koffi is stubbed (same pattern as winToken.flags.selfcheck.mjs).
+ */
+import { registerHooks } from 'node:module'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
+      context.parentURL?.includes('/apps/desktop/')
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.includes('/node_modules/koffi/')) {
+      return {
+        format: 'module',
+        source: `
+          const stub = new Proxy(function () {}, {
+            get(_target, prop) {
+              if (prop === 'decode') return { string16: () => '' }
+              return function () { return {} }
+            },
+            apply() { return {} }
+          })
+          export default stub
+        `,
+        shortCircuit: true,
+      }
+    }
+    return nextLoad(url, context)
+  },
+})
+
+const { quoteWinArg, buildRestrictedCmdLine } = await import('./winToken.ts')
+
+let failed = 0
+
+function check(cond, label) {
+  if (cond) {
+    console.log('PASS:', label)
+  } else {
+    failed++
+    console.error('FAIL:', label)
+  }
+}
+
+const exec = 'C:\\\\App\\\\electron.exe'
+const script = 'C:\\\\App\\\\rpcToolsExt.js'
+
+check(quoteWinArg('rpc') === '"rpc"', 'quoteWinArg wraps a simple token')
+check(quoteWinArg('a b') === '"a b"', 'quoteWinArg wraps spaces')
+check(quoteWinArg('say "hi"') === '"say \\"hi\\""', 'quoteWinArg doubles-escapes inner quotes')
+
+check(
+  buildRestrictedCmdLine(exec, script) === `"${exec}" "${script}"`,
+  'empty args === "exec" "script"',
+)
+check(
+  buildRestrictedCmdLine(exec, script, []) === `"${exec}" "${script}"`,
+  'explicit [] args === "exec" "script"',
+)
+
+const withRpc = buildRestrictedCmdLine(exec, script, ['--mode', 'rpc', '-ne'])
+check(withRpc.includes('"--mode"'), 'cmdLine contains quoted --mode')
+check(withRpc.includes('"rpc"'), 'cmdLine contains quoted rpc')
+check(withRpc.includes('"-ne"'), 'cmdLine contains quoted -ne')
+check(
+  withRpc === `"${exec}" "${script}" "--mode" "rpc" "-ne"`,
+  'cmdLine token order exec script --mode rpc -ne',
+)
+
+if (failed) {
+  console.error(`spawnSandboxedWorker.args.selfcheck FAILED (${failed})`)
+  process.exit(1)
+}
+console.log('spawnSandboxedWorker.args.selfcheck PASSED')

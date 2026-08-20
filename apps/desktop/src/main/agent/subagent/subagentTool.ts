@@ -57,6 +57,103 @@ function errorResult(message: string) {
   return textResult(`Error: ${message}`, { error: message })
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function minLengthError(field: string): string {
+  return `${field} must be a non-empty string`
+}
+
+export async function executeAgent(params: unknown, sessionId?: string | null) {
+  const manager = getSubagentManager(sessionId ?? getCurrentSubagentSessionId())
+  if (!manager) return errorResult('no active subagent run context')
+  const p = (isRecord(params) ? params : {}) as {
+    name?: unknown
+    prompt?: unknown
+    description?: unknown
+    run_in_background?: unknown
+  }
+  if (typeof p.name !== 'string' || p.name.length === 0) {
+    return errorResult(minLengthError('name'))
+  }
+  if (typeof p.prompt !== 'string' || p.prompt.length === 0) {
+    return errorResult(minLengthError('prompt'))
+  }
+  if (typeof p.description !== 'string' || p.description.length === 0) {
+    return errorResult(minLengthError('description'))
+  }
+  try {
+    const bg = p.run_in_background !== false
+    const spawned = manager.spawnWithPrompt({
+      name: p.name,
+      prompt: p.prompt,
+      description: p.description,
+      runInBackground: bg,
+    })
+    if (!bg && spawned.done) {
+      const final = await spawned.done
+      const err = friendlySubagentError(final.error)
+      const view = { ...final, ...(err ? { error: err } : { error: undefined }) }
+      return textResult(
+        JSON.stringify({
+          agent_id: view.id,
+          name: view.name,
+          status: view.status,
+          text: view.text,
+          error: view.error,
+        }),
+        view,
+      )
+    }
+    return textResult(
+      JSON.stringify({
+        agent_id: spawned.agent_id,
+        name: spawned.name,
+        status: spawned.status,
+      }),
+      spawned,
+    )
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err))
+  }
+}
+
+export async function executeGetResult(params: unknown, sessionId?: string | null) {
+  const manager = getSubagentManager(sessionId ?? getCurrentSubagentSessionId())
+  if (!manager) return errorResult('no active subagent run context')
+  const p = (isRecord(params) ? params : {}) as { agent_id?: unknown; wait?: unknown }
+  if (typeof p.agent_id !== 'string' || p.agent_id.length === 0) {
+    return errorResult(minLengthError('agent_id'))
+  }
+  try {
+    const raw = await manager.getResult(p.agent_id, !!p.wait)
+    const err = friendlySubagentError(raw.error)
+    const view = { ...raw, ...(err !== undefined ? { error: err } : {}) }
+    return textResult(JSON.stringify(view), view)
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err))
+  }
+}
+
+export async function executeSteer(params: unknown, sessionId?: string | null) {
+  const manager = getSubagentManager(sessionId ?? getCurrentSubagentSessionId())
+  if (!manager) return errorResult('no active subagent run context')
+  const p = (isRecord(params) ? params : {}) as { agent_id?: unknown; message?: unknown }
+  if (typeof p.agent_id !== 'string' || p.agent_id.length === 0) {
+    return errorResult(minLengthError('agent_id'))
+  }
+  if (typeof p.message !== 'string' || p.message.length === 0) {
+    return errorResult(minLengthError('message'))
+  }
+  try {
+    await manager.steer(p.agent_id, p.message)
+    return textResult(JSON.stringify({ ok: true, agent_id: p.agent_id }), { ok: true })
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err))
+  }
+}
+
 export function registerSubagentTools(pi: ExtensionAPI): void {
   const defineTool = getDefineTool()
   pi.registerTool(
@@ -75,48 +172,7 @@ export function registerSubagentTools(pi: ExtensionAPI): void {
       ],
       parameters: AgentParamsSchema,
       async execute(_id, params) {
-        const manager = getSubagentManager(getCurrentSubagentSessionId())
-        if (!manager) return errorResult('no active subagent run context')
-        const p = params as {
-          name: string
-          prompt: string
-          description: string
-          run_in_background?: boolean
-        }
-        try {
-          const bg = p.run_in_background !== false
-          const spawned = manager.spawnWithPrompt({
-            name: p.name,
-            prompt: p.prompt,
-            description: p.description,
-            runInBackground: bg,
-          })
-          if (!bg && spawned.done) {
-            const final = await spawned.done
-            const err = friendlySubagentError(final.error)
-            const view = { ...final, ...(err ? { error: err } : { error: undefined }) }
-            return textResult(
-              JSON.stringify({
-                agent_id: view.id,
-                name: view.name,
-                status: view.status,
-                text: view.text,
-                error: view.error,
-              }),
-              view,
-            )
-          }
-          return textResult(
-            JSON.stringify({
-              agent_id: spawned.agent_id,
-              name: spawned.name,
-              status: spawned.status,
-            }),
-            spawned,
-          )
-        } catch (err) {
-          return errorResult(err instanceof Error ? err.message : String(err))
-        }
+        return executeAgent(params, getCurrentSubagentSessionId())
       },
     }),
   )
@@ -129,17 +185,7 @@ export function registerSubagentTools(pi: ExtensionAPI): void {
         'Get status/output of a subagent. Set wait=true to block until queued or running agents finish.',
       parameters: GetResultParamsSchema,
       async execute(_id, params) {
-        const manager = getSubagentManager(getCurrentSubagentSessionId())
-        if (!manager) return errorResult('no active subagent run context')
-        const p = params as { agent_id: string; wait?: boolean }
-        try {
-          const raw = await manager.getResult(p.agent_id, !!p.wait)
-          const err = friendlySubagentError(raw.error)
-          const view = { ...raw, ...(err !== undefined ? { error: err } : {}) }
-          return textResult(JSON.stringify(view), view)
-        } catch (err) {
-          return errorResult(err instanceof Error ? err.message : String(err))
-        }
+        return executeGetResult(params, getCurrentSubagentSessionId())
       },
     }),
   )
@@ -151,15 +197,7 @@ export function registerSubagentTools(pi: ExtensionAPI): void {
       description: 'Inject a mid-run message into a still-running subagent to redirect work.',
       parameters: SteerParamsSchema,
       async execute(_id, params) {
-        const manager = getSubagentManager(getCurrentSubagentSessionId())
-        if (!manager) return errorResult('no active subagent run context')
-        const p = params as { agent_id: string; message: string }
-        try {
-          await manager.steer(p.agent_id, p.message)
-          return textResult(JSON.stringify({ ok: true, agent_id: p.agent_id }), { ok: true })
-        } catch (err) {
-          return errorResult(err instanceof Error ? err.message : String(err))
-        }
+        return executeSteer(params, getCurrentSubagentSessionId())
       },
     }),
   )

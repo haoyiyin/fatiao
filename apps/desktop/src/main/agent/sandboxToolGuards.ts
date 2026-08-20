@@ -1,6 +1,6 @@
 // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
 // module init so wrapFileToolDefinitions stays sync — call sites live inside
-// async run fns (piSession / agentWorker / childSession) that prime the pi
+// async run fns (rpc child / host-bridged tools / childSession) that prime the pi
 // module first, and in sandboxToolGuards.selfcheck.mjs.
 type PiModule = typeof import('@earendil-works/pi-coding-agent')
 let piToolsImpl: PiModule | null = null

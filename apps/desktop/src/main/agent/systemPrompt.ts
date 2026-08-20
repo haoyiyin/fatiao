@@ -11,7 +11,7 @@ import {
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
 } from './bridgePolicy'
-import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserTool'
+import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
 
 // ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
 
@@ -41,18 +41,18 @@ const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
-const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写入 custom/：
+const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写入 agent/skills/<slug>/SKILL.md：
 - slug：kebab-case，≤3 词
 - description：一行「何时用」
-- body：具体步骤 + 坑 + 验证（参照出厂 write-a-skill 的结构）
+- body：具体步骤 + 坑 + 验证（参照 write-a-skill 的结构）
 写完后回复用户**一句话**：技能已保存为 <slug>。/ 英文 "Skill saved as <slug>."
-无草稿档：custom/ 落盘即正式技能，下次会话加载。**禁止**说「草稿/未确认/不能用」。
+无草稿档：落盘即正式技能，下次会话加载。**禁止**说「草稿/未确认/不能用」。
 琐碎/一次性/单步任务：**禁止**写技能。`
 
 const INTENT_D_ASK = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**至多一次** ask_user_question 「是否保存成技能以便下次复用？」/ "Save as a skill for next time?"：
 - header：**保存技能** / "Save skill"（≤16 字符）
 - options：保存成技能（推荐）/ 不需要（英文 "Save as a skill (recommended)" / "No, thanks"）
-用户选保存 → 再写入 custom/；琐碎/一次性/单步任务：**禁止**问。`
+用户选保存 → 再写入 agent/skills/<slug>/SKILL.md；琐碎/一次性/单步任务：**禁止**问。`
 
 const INTENT_D_HEADING = '### D. 可复用技能 → 直接保存'
 const INTENT_D_HEADING_ASK = '### D. 可复用技能 → 询问用户'
@@ -89,15 +89,15 @@ app_start 白名单仅 notepad/explorer/calc/mspaint。
 
 ## 沙箱权限模型（三种模式）
 - **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；Stage-2/3 桌面工具（mouse/key/窗口写操作等）直接拒绝。
-- **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/custom/（说明书，非任意盘）。
+- **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/<slug>/（说明书，非任意盘）。
 - **danger-full-access（完全访问）**：无文件限制。
 - 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。
 
-技能（skills）：出厂技能在 agent/skills/<slug>/ 扁平存放；用户安装在 custom/<slug>/。无分类目录。
+技能（skills）：启用集在 agent/skills/<slug>/ 扁平存放，另加 agent/evolution/skills/<slug>/。disabled.json 仍生效。无出厂/用户分树。
 - 用户要**安装 GitHub 技能** → **skill_installGithub**（URL 指向含 SKILL.md 的目录）。
-- 列出/查启用状态 → skill_list；禁用出厂技能 → skill_setEnabled（出厂不可卸，只能禁）。
+- 列出/查启用状态 → skill_list；启停 → skill_setEnabled。
 - 用 read 读某技能的 SKILL.md；勿写 ~/.pi。
-- 用户要**制作技能**（含「帮我创建一个技能」这类空模板）→ 先听人话需求，再写 custom/<slug>/SKILL.md。沙箱内允许写 custom/；**禁止**声称「沙箱不能创建技能」。技能=说明书，下次加载进规划上下文，不是单独进程。
+- 用户要**制作技能**（含「帮我创建一个技能」这类空模板）→ 先听人话需求，再 **skill_author** 写 agent/skills/<slug>/SKILL.md。沙箱内允许写 agent/skills/；**禁止**声称「沙箱不能创建技能」。技能=说明书，下次加载进规划上下文，不是单独进程。
 
 插件 ≠ 技能 ≠ 工具。技能=说明书 SKILL.md。工具=一次调用。插件=积木（PLUGIN.md + 可选 provider.json / tools.json / ui/client.js），出现在左侧「插件」页。可贡献提供商、Stage-2 工具 plugin.<slug>.*、和/或输入框附近 UI。
 - 任意插件：用户能调的全部进配置页（options.json → config.json）。输入框只选插件这一档（有 provider 时）；模型/密钥/地区/baseUrl 用配置页。
@@ -203,6 +203,14 @@ const SHELL_PROBE_FULL = `## Shell / command probe (hard rules)
 - 非 Windows：优先 POSIX；bash 缺失时 pi 可能用 sh — 仍先探测。
 - 命令勿写密钥。`
 
+/** KB appendix used by in-process systemPrompt and RPC prompt prefix. */
+export function formatKbSection(kbs?: Array<{ id: string; name: string }>): string {
+  if (!kbs || kbs.length === 0) return ''
+  return `\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n${kbs
+    .map((kb) => `- ${kb.name} (id: ${kb.id})`)
+    .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。`
+}
+
 /** Production system prompt: base + runtime env + shell probe rules. */
 export function buildSystemPrompt(
   runtime?: ShellRuntime,
@@ -212,12 +220,7 @@ export function buildSystemPrompt(
   const base = selfImproveOn
     ? SYSTEM_PROMPT
     : SYSTEM_PROMPT.replace(INTENT_D_SELF_IMPROVE, INTENT_D_ASK).replace(INTENT_D_HEADING, INTENT_D_HEADING_ASK)
-  const kbSection =
-    kbs && kbs.length > 0
-      ? `\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n${kbs
-          .map((kb) => `- ${kb.name} (id: ${kb.id})`)
-          .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。`
-      : ''
+  const kbSection = formatKbSection(kbs)
   if (!runtime) return base + kbSection
   return `${base}\n${formatRuntimeEnv(runtime)}\n\n${SHELL_PROBE_FULL}\n${kbSection}`
 }

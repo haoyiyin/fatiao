@@ -14,6 +14,7 @@ import { withAgentSessionId } from '../runContext'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { resolveLlmConfig } from '../llmConfig'
 import { resolveModel } from '../resolveModel'
+import { CHILD_SYSTEM_PROMPT } from './childPrompt'
 
 export type ChildSessionHandle = {
   abort: () => Promise<void>
@@ -28,8 +29,12 @@ export type ChildSessionOpts = {
   name: string
   description: string
   sessionCwd: string
-  model: Model<any>
-  modelRuntime: ModelRuntime
+  parentRunId: string
+  dataRoot?: string
+  sandbox?: boolean
+  modelOverride?: { providerId: string; modelId: string }
+  model?: Model<any>
+  modelRuntime?: ModelRuntime
   shellPath?: string
   signal: AbortSignal
   parentSessionId: string
@@ -40,12 +45,6 @@ export type ChildSessionOpts = {
   activeToolNames?: string[]
 }
 
-const CHILD_SYSTEM_PROMPT = `You are a focused subagent worker inside fatiao (发条).
-Execute the assigned task thoroughly. Use tools as needed.
-Do not ask the user questions. Do not spawn further subagents.
-When done, state a concise final answer and stop calling tools.
-Match the language of the task brief for user-visible text.`
-
 function resolveDataRoot(): string {
   if (process.env['FATIAO_DATA_ROOT']) return process.env['FATIAO_DATA_ROOT']
   if (process.platform === 'win32') {
@@ -54,7 +53,7 @@ function resolveDataRoot(): string {
   return join(homedir(), '.fatiao')
 }
 
-async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): Promise<{
+async function createChildModelRuntime(opts: Required<Pick<ChildSessionOpts, 'model'>>): Promise<{
   runtime: ModelRuntime
   model: Model<any>
 }> {
@@ -82,6 +81,30 @@ async function createChildModelRuntime(opts: Pick<ChildSessionOpts, 'model'>): P
 }
 
 export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSessionHandle> {
+  if (!opts.extensionFactories) {
+    const { spawnRpcSession } = await import('../rpc/rpcSession')
+    const dataRoot = opts.dataRoot ?? resolveDataRoot()
+    return spawnRpcSession({
+      agentId: opts.agentId,
+      prompt: opts.prompt,
+      name: opts.name,
+      sessionCwd: opts.sessionCwd,
+      parentSessionId: opts.parentSessionId,
+      parentRunId: opts.parentRunId,
+      dataRoot,
+      sandbox: opts.sandbox === true,
+      modelOverride: opts.modelOverride,
+      signal: opts.signal,
+      onTextDelta: opts.onTextDelta,
+      onToolActivity: opts.onToolActivity,
+    })
+  }
+
+  if (!opts.model || !opts.modelRuntime) {
+    throw new Error('runChildSession in-process path requires model and modelRuntime')
+  }
+  const model = opts.model
+
   // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Prime the
   // module before SettingsManager.inMemory / wrapFileToolDefinitions /
   // createBashWithHardTimeout run (all sync, below).
@@ -146,7 +169,7 @@ Parent workspace (read via relative paths if needed): ${opts.sessionCwd}`,
 
   const sessionManager = pi.SessionManager.inMemory(workCwd)
 
-  const created = await createChildModelRuntime(opts)
+  const created = await createChildModelRuntime({ model })
   let childRuntime: ModelRuntime | null = created.runtime
   const childModel = created.model
 

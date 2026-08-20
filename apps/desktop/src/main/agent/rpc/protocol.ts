@@ -1,6 +1,6 @@
-// pi rpc-entry JSONL protocol (Phase 2b: RpcClient@0.84.2).
-// Framing is now owned by RpcClient (serializeJsonLine / attachJsonlLineReader);
-// this module is legacy-only (runViaRpcLegacy fallback). Keep for fallback + probe.
+// pi rpc-entry JSONL protocol — first-class framing for the host-spawned
+// `cli.js --mode rpc` child (rpcHost spawns, frames, and teardown itself;
+// official RpcClient is gone).
 //
 // Observed behavior on pi 0.80.10 AND 0.84.2 (probe: rpc/__probe__/rpcProbe.mjs):
 // - No `ready` frame, no negotiate_protocol, no maxFrameBytes announcement.

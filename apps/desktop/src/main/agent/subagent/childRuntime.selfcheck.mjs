@@ -19,9 +19,27 @@ function assert(cond, label) {
   console.log('PASS:', label)
 }
 
+// Product branch (factories missing) → spawnRpcSession; no fallthrough to
+// createAgentSession when factories is missing.
+assert(/if\s*\(\s*!opts\.extensionFactories\s*\)\s*\{[\s\S]*?spawnRpcSession/.test(childSession),
+  'product branch includes spawnRpcSession')
+
+// Extract the product branch body (first `if (!opts.extensionFactories)` block)
+// and assert it does NOT contain createAgentSession.
+const productBranch = childSession.match(/if\s*\(\s*!opts\.extensionFactories\s*\)\s*\{[\s\S]*?\n  \}/)
+assert(!!productBranch, 'product branch block found')
+assert(!productBranch[0].includes('createAgentSession'), 'product branch does not contain createAgentSession')
+
+// Factories branch (in-process arm) still contains createAgentSession.
+assert(childSession.includes('createAgentSession'), 'factories branch still contains createAgentSession')
+
+// ModelRuntime.create / setRuntimeApiKey / resolveModel remain inside
+// createChildModelRuntime / in-process arm only.
 assert(childSession.includes('ModelRuntime.create'), 'childSession creates ModelRuntime')
 assert(childSession.includes('setRuntimeApiKey'), 'childSession re-applies api key')
 assert(childSession.includes('resolveModel'), 'childSession resolveModel on child runtime')
+assert(/async function createChildModelRuntime\([\s\S]*?\n\}/.test(childSession), 'createChildModelRuntime present')
+assert(!productBranch[0].includes('ModelRuntime.create'), 'product branch does not create ModelRuntime')
 
 const createCall = childSession.match(/createAgentSession\(\{[\s\S]*?\}\)/)
 assert(!!createCall, 'createAgentSession call found')
@@ -37,5 +55,9 @@ assert(!/isLoopback|localInference/.test(childSession + manager + types), 'no lo
 
 assert(/MAX_CONCURRENT\s*=\s*10/.test(types), 'MAX_CONCURRENT = 10')
 assert(/this\.running\s*<\s*MAX_CONCURRENT/.test(manager), 'pump uses MAX_CONCURRENT only')
+
+// RPC transport invariants.
+assert(!/RpcClient\.start/.test(childSession), 'childSession has no RpcClient.start')
+assert(!/runViaRpc\(/.test(childSession), 'childSession has no runViaRpc(')
 
 console.log('\nchildRuntime.selfcheck: all passed')

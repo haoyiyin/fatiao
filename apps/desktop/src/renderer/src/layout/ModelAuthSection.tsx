@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Button, Input, InputNumber, List, Modal, App, Popconfirm, Radio, Segmented, Select, Space, Tag, Tooltip
 } from 'antd'
@@ -109,6 +109,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   const [loginProviderId, setLoginProviderId] = useState<string | null>(null)
   const [authType, setAuthType] = useState<'api_key' | 'oauth'>('api_key')
   const [apiKey, setApiKey] = useState('')
+  const apiKeyRef = useRef('')
   const [loggingIn, setLoggingIn] = useState(false)
 
   const [promptModal, setPromptModal] = useState<{
@@ -255,6 +256,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
       } else if (type === 'select' && options.length > 0) {
         setPromptValue(options[0].value)
         setPromptModal({ requestId, message: messageText, options })
+      } else if (type === 'secret') {
+        // envApiKeyAuth.login prompts type:'secret'. Main patches the first
+        // prompt with the typed key; if that patch misses, empty answer used
+        // to look like a dead Login button. Prefer the field the user typed.
+        window.api.modelAuthAnswer(requestId, apiKeyRef.current.trim())
       } else {
         window.api.modelAuthAnswer(requestId, '')
       }
@@ -276,6 +282,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     else if (p.supportsOauth) setAuthType('oauth')
     else setAuthType('api_key')
     setApiKey('')
+    apiKeyRef.current = ''
   }
 
   async function handleLogin(providerId: string): Promise<boolean> {
@@ -289,22 +296,30 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     }
     setLoggingIn(true)
     try {
+      const typedKey = apiKey.trim()
+      apiKeyRef.current = typedKey
       const res = asResult<unknown>(await window.api.modelAuthLogin({
         providerId,
         type: authType,
-        apiKey: authType === 'api_key' ? apiKey : undefined
+        apiKey: authType === 'api_key' ? typedKey : undefined
       }))
       if (!res.ok) {
         msg.error(t(locale, 'settings.model.loginFail', { message: res.message }))
         return false
       }
       setApiKey('')
+      apiKeyRef.current = ''
       setLoginProviderId(null)
       msg.success(t(locale, 'settings.model.loginOk'))
       await loadStatus()
       await loadModels()
       await loadProviders(searchQuery || undefined)
       return true
+    } catch (err) {
+      msg.error(t(locale, 'settings.model.loginFail', {
+        message: err instanceof Error ? err.message : String(err),
+      }))
+      return false
     } finally {
       setLoggingIn(false)
     }
@@ -315,6 +330,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     setLoggingIn(false)
     setLoginProviderId(null)
     setApiKey('')
+    apiKeyRef.current = ''
   }
 
   async function handleLogout(providerId: string) {
@@ -335,6 +351,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     setAddMode('custom')
     setLoginProviderId(null)
     setApiKey('')
+    apiKeyRef.current = ''
     setSearchQuery('')
     setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: undefined, maxTokens: undefined })
     setCtxMode('default')
@@ -544,6 +561,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
           setCustomModalOpen(false)
           setLoginProviderId(null)
           setApiKey('')
+          apiKeyRef.current = ''
           setLoggingIn(false)
         }}
         okText={customEditingId || addMode === 'custom' ? t(locale, 'common.save') : undefined}
@@ -564,6 +582,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                 setAddMode(mode)
                 setLoginProviderId(null)
                 setApiKey('')
+                apiKeyRef.current = ''
                 setLoggingIn(false)
                 if (mode === 'builtin') {
                   setSearchQuery('')
@@ -645,7 +664,11 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                       <Input.Password
                         placeholder="sk-…"
                         value={apiKey}
-                        onChange={(e) => setApiKey(e.target.value)}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          apiKeyRef.current = v
+                          setApiKey(v)
+                        }}
                         style={{ marginBottom: 4 }}
                       />
                       <div style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>

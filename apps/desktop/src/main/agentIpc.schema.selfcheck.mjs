@@ -21,7 +21,7 @@ export const providerHasPiAuth = () => Promise.resolve(false);
 export const resolveAutoModelOverride = () => undefined;
 export const listRunnableChatOptions = () => Promise.resolve([]);`,
   './agent/subagent/subagentStore': 'export const cancelAllSubagents = () => {};',
-  './agent/askUserUi': 'export const answerAskUser = () => {}; export const setAskUserWindowGetter = () => {};',
+  './agent/askUserUi': 'export const answerAskUser = () => {}; export const beginAskUserRunContext = () => {}; export const endAskUserRunContext = () => {}; export const setAskUserWindowGetter = () => {};',
 }
 
 registerHooks({
@@ -106,12 +106,12 @@ async function run_() {
     'RunSchema default is ask',
   )
 
-  // ── resolveRunPath: elevated → worker / sandbox worker / in-process ──
-  check(resolveRunPath(false, true) === 'worker', 'elevated → worker')
-  check(resolveRunPath(true, false) === 'worker', 'sandbox enabled → worker')
-  check(resolveRunPath(false, false) === 'in-process', 'sandbox disabled → in-process')
-  check(resolveRunPath(true, null) === 'worker', 'elevated unknown + sandbox → worker')
-  check(resolveRunPath(false, null) === 'in-process', 'elevated unknown + no sandbox → in-process')
+  // ── resolveRunPath: elevated/sandbox → sandboxed rpc; else unsandboxed rpc ──
+  check(resolveRunPath(false, true) === 'sandboxed-rpc', 'elevated → sandboxed-rpc')
+  check(resolveRunPath(true, false) === 'sandboxed-rpc', 'sandbox enabled → sandboxed-rpc')
+  check(resolveRunPath(false, false) === 'rpc', 'sandbox disabled → rpc')
+  check(resolveRunPath(true, null) === 'sandboxed-rpc', 'elevated unknown + sandbox → sandboxed-rpc')
+  check(resolveRunPath(false, null) === 'rpc', 'elevated unknown + no sandbox → rpc')
 
   // ── requestApproval: approval 'never' → deterministic reject, no emit ──
   const emitted = []

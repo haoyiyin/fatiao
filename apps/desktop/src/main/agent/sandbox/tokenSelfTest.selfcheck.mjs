@@ -147,11 +147,11 @@ const noAdmin = verifyTokenHardening({
 check(noAdmin.ok, 'full-access token without Admins group passes')
 
 // ── run-path policy ──────────────────────────────────────────────────────
-check(resolveRunPath(false, true) === 'worker', 'elevated → worker')
-check(resolveRunPath(true, false) === 'worker', 'sandbox enabled → worker')
-check(resolveRunPath(false, false) === 'in-process', 'sandbox disabled → in-process')
-check(resolveRunPath(true, null) === 'worker', 'elevated unknown + sandbox → worker')
-check(resolveRunPath(false, null) === 'in-process', 'elevated unknown + no sandbox → in-process')
+check(resolveRunPath(false, true) === 'sandboxed-rpc', 'elevated → sandboxed-rpc')
+check(resolveRunPath(true, false) === 'sandboxed-rpc', 'sandbox enabled → sandboxed-rpc')
+check(resolveRunPath(false, false) === 'rpc', 'sandbox disabled → rpc')
+check(resolveRunPath(true, null) === 'sandboxed-rpc', 'elevated unknown + sandbox → sandboxed-rpc')
+check(resolveRunPath(false, null) === 'rpc', 'elevated unknown + no sandbox → rpc')
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

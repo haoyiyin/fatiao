@@ -113,10 +113,10 @@ Classification result (28 statements in agent/, 4 more in
 
 | Symbol(s) | Sites |
 |---|---|
-| `defineTool` | askUserTool, harnessTools, memoryTools, piTools, workerPiTools, subagentTool, todoTool, agentWorker (8) |
-| `createAgentSession` | piSession, childSession, agentWorker (3) |
-| `DefaultResourceLoader` | piSession, childSession, agentWorker, agentFaceE2e (4) |
-| `SettingsManager` | piSession, childSession, agentWorker (3) |
+| `defineTool` | askUserTool, harnessTools, memoryTools, piTools, subagentTool, todoTool (6) |
+| `createAgentSession` | childSession factories arm (1; product path is spawnRpcSession) |
+| `DefaultResourceLoader` | childSession factories arm, agentFaceE2e |
+| `SettingsManager` | childSession factories arm |
 | `SessionManager` | piSessionStore, sessionIpc, childSession (3) |
 | `ModelRuntime` | modelAuth, childSession (2) |
 | `createBashTool`, `createLocalBashOperations` | bashGuard (1) |
@@ -128,7 +128,7 @@ Classification result (28 statements in agent/, 4 more in
 | Symbol(s) | Sites |
 |---|---|
 | `ExtensionAPI` | 8 (inline `type` in defineTool imports) |
-| `AgentSessionEvent` | piSession, agentWorker, childSession (3) |
+| `AgentSessionEvent` | childSession factories arm, rpcHost (mapped) |
 | `BashOperations` | bashGuard (1) |
 | `Model` (`@earendil-works/pi-ai/compat`) | followUps, piSession, childSession, resolveModel, subagent/types (5) |
 | `ModelRuntime` (type) | modelAuthIpc, resolveModel, subagent/types (3) |

@@ -7,10 +7,10 @@
 // layouts (node_modules under app root) and pnpm (symlink in
 // apps/desktop/node_modules → .pnpm store).
 //
-// asar caveat: a packaged Electron app runs inside app.asar, where
-// module.paths does NOT reach node_modules. The packaged layout (unpacked
-// node_modules / extraResources) is unverified — re-check resolvePiEntry
-// against a packaged build before shipping.
+// asar: a packaged Electron app runs inside app.asar. When app.getAppPath()
+// is asar-internal, prefer app.asar.unpacked/node_modules so dist/cli.js is
+// a real disk path spawn can exec (existsSync lies inside asar).
+// Packaged smoke test still required.
 import { createRequire } from 'module'
 import { join, dirname } from 'path'
 import { existsSync, readFileSync } from 'fs'
@@ -20,11 +20,16 @@ const require = createRequire(__filename)
 
 const PI_PKG = '@earendil-works/pi-coding-agent'
 
+function isAsarInternal(p: string): boolean {
+  return p.includes('.asar') && !p.includes('.asar.unpacked')
+}
+
 function findPiPackageDir(): string | null {
   // 1) Dev / pnpm: module.paths walk (node_modules under app root + symlink
   //    in apps/desktop/node_modules → .pnpm store).
   for (const base of module.paths) {
     const dir = join(base, PI_PKG)
+    if (isAsarInternal(dir)) continue
     if (existsSync(join(dir, 'package.json'))) return dir
   }
   // 2) Packaged Electron: app.asar + unpacked node_modules / extraResources.
@@ -33,12 +38,20 @@ function findPiPackageDir(): string | null {
   try {
     const appPath = app?.getAppPath?.()
     if (appPath) {
-      const candidates = [
-        join(appPath, 'node_modules', PI_PKG),
-        join(dirname(appPath), 'node_modules', PI_PKG),
-        join(process.resourcesPath ?? '', 'app.asar.unpacked', 'node_modules', PI_PKG),
-        join(process.resourcesPath ?? '', 'node_modules', PI_PKG),
-      ]
+      const candidates = isAsarInternal(appPath)
+        ? [
+            // omit the appPath join — existsSync lies inside asar and
+            // spawn cannot exec such a path
+            join(process.resourcesPath ?? '', 'app.asar.unpacked', 'node_modules', PI_PKG),
+            join(process.resourcesPath ?? '', 'node_modules', PI_PKG),
+            join(dirname(appPath), 'node_modules', PI_PKG),
+          ]
+        : [
+            join(appPath, 'node_modules', PI_PKG),
+            join(dirname(appPath), 'node_modules', PI_PKG),
+            join(process.resourcesPath ?? '', 'app.asar.unpacked', 'node_modules', PI_PKG),
+            join(process.resourcesPath ?? '', 'node_modules', PI_PKG),
+          ]
       for (const dir of candidates) {
         if (dir && existsSync(join(dir, 'package.json'))) return dir
       }
@@ -51,11 +64,13 @@ function findPiPackageDir(): string | null {
 
 export function resolvePiEntry(): string | null {
   try {
-    return require.resolve(`${PI_PKG}/dist/rpc-entry.js`)
+    const resolved = require.resolve(`${PI_PKG}/dist/rpc-entry.js`)
+    if (!isAsarInternal(resolved)) return resolved
   } catch {
-    const dir = findPiPackageDir()
-    return dir ? join(dir, 'dist', 'rpc-entry.js') : null
+    /* fall through */
   }
+  const dir = findPiPackageDir()
+  return dir ? join(dir, 'dist', 'rpc-entry.js') : null
 }
 
 /**
@@ -66,13 +81,15 @@ export function resolvePiEntry(): string | null {
  */
 export function resolvePiCliPath(): string | null {
   try {
-    return require.resolve(`${PI_PKG}/dist/cli.js`)
+    const resolved = require.resolve(`${PI_PKG}/dist/cli.js`)
+    if (!isAsarInternal(resolved)) return resolved
   } catch {
-    const dir = findPiPackageDir()
-    if (!dir) return null
-    const cli = join(dir, 'dist', 'cli.js')
-    return existsSync(cli) ? cli : null
+    /* fall through */
   }
+  const dir = findPiPackageDir()
+  if (!dir) return null
+  const cli = join(dir, 'dist', 'cli.js')
+  return existsSync(cli) ? cli : null
 }
 
 export function getPiPackageVersion(): string | null {

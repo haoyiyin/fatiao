@@ -13,6 +13,7 @@ import {
   unregisterCustomProvider,
   hasCustomKey,
   persistApiKey,
+  hasStoredApiKey,
   invalidateModelAuthRuntime,
   type ProviderAuthRow,
   type ModelRow,
@@ -444,13 +445,14 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         const interaction = createAuthInteraction(getMainWindow, abortController.signal)
 
         if (type === 'api_key' && apiKey) {
-          // Patch prompt to return the provided apiKey on first call
+          // Durable-write first (same as storeCustomApiKey) so a hung/throwing
+          // provider.login still leaves auth.json usable after restart.
+          await persistApiKey(providerId, apiKey)
           const originalPrompt = interaction.prompt.bind(interaction)
           let firstPrompt = true
           interaction.prompt = (p: AuthPrompt): Promise<string> => {
             if (firstPrompt && apiKey) {
               firstPrompt = false
-              // Notify info event
               interaction.notify({ type: 'info', message: 'Validating API key...' })
               return Promise.resolve(apiKey)
             }
@@ -458,19 +460,55 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
           }
         }
 
-        await runtime.login(providerId, type, interaction)
+        try {
+          const loginP = runtime.login(providerId, type, interaction)
+          if (type === 'api_key' && apiKey) {
+            // provider.login may hang on catalog/network (looks like a dead
+            // Login button). Key is already on disk — 8s then treat as saved.
+            // Do not abort(): an in-flight login abort can race the durable write.
+            const timeoutMs = 8000
+            await Promise.race([
+              loginP.catch((err: unknown) => {
+                if (!hasStoredApiKey(providerId)) throw err
+              }),
+              new Promise<void>((resolve, reject) => {
+                const t = setTimeout(() => {
+                  if (hasStoredApiKey(providerId)) resolve()
+                  else reject(new Error(`Login timed out after ${timeoutMs}ms`))
+                }, timeoutMs)
+                void loginP.finally(() => clearTimeout(t))
+              }),
+            ])
+          } else {
+            await loginP
+          }
+        } catch (loginErr) {
+          if (type === 'api_key' && apiKey && hasStoredApiKey(providerId)) {
+            /* login threw after durable write — still usable */
+          } else {
+            throw loginErr
+          }
+        }
+        invalidateModelAuthRuntime()
 
-        // Notify UI of login success
+        // Notify UI of login success. Do NOT await buildModelAuthStatus() here:
+        // that recreates ModelRuntime and refresh() hits every provider catalog
+        // (looks like a dead Login button). Disk is already the SoR.
         const win = getMainWindow()
         win?.webContents.send('modelAuth:event', { type: 'login_done', providerId })
+        void buildModelAuthStatus().catch(() => {})
 
-        // Build provider row from updated status
-        const status = await buildModelAuthStatus()
-        const row = status.credentials.find((c) => c.providerId === providerId)
-        if (!row) return failure('Login succeeded but credential not found')
-
-        // Never echo apiKey — ProviderAuthRow has no secret fields
-        return success(row)
+        const existing = runtime.getProvider(providerId)
+        return success({
+          providerId,
+          name: existing?.name,
+          configured: true,
+          type,
+          source: 'stored',
+          canLogout: true,
+          supportsApiKey: !!existing?.auth?.apiKey,
+          supportsOauth: !!existing?.auth?.oauth,
+        })
       } finally {
         loginInProgress = false
         activeAbortController = null

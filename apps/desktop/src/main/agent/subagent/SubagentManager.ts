@@ -294,6 +294,10 @@ export class SubagentManager {
         name: rec.name,
         description: rec.description,
         sessionCwd: deps.sessionCwd,
+        parentRunId: this.opts.parentRunId,
+        dataRoot: deps.dataRoot,
+        sandbox: deps.sandbox,
+        modelOverride: deps.modelOverride,
         model: deps.model,
         modelRuntime: deps.modelRuntime,
         shellPath: deps.shellPath,
@@ -310,7 +314,7 @@ export class SubagentManager {
           this.emitSnapshot(false)
         },
       })
-      // Stop may have fired while createAgentSession was in flight
+      // Stop may have fired while spawn was in flight
       if (signal.aborted || this.closed || rec.status === 'cancelled') {
         try {
           await handle.abort()

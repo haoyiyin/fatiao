@@ -82,7 +82,7 @@ const MemoryParamsSchema = Type.Object({
   ),
 })
 
-type MemoryParams = Static<typeof MemoryParamsSchema>
+export type MemoryParams = Static<typeof MemoryParamsSchema>
 
 // ── memory_search tool schema ──────────────────────────────────────
 
@@ -97,7 +97,7 @@ const MemorySearchParamsSchema = Type.Object({
   category: Type.Optional(Type.String()),
 })
 
-type MemorySearchParams = Static<typeof MemorySearchParamsSchema>
+export type MemorySearchParams = Static<typeof MemorySearchParamsSchema>
 
 // ── session_search tool schema ─────────────────────────────────────
 
@@ -111,7 +111,7 @@ const SessionSearchParamsSchema = Type.Object({
   snippetChars: Type.Optional(Type.Number({ minimum: 100, maximum: 4000 })),
 })
 
-type SessionSearchParams = Static<typeof SessionSearchParamsSchema>
+export type SessionSearchParams = Static<typeof SessionSearchParamsSchema>
 
 // ── Execute helpers ────────────────────────────────────────────────
 
@@ -138,16 +138,15 @@ function escapeMd(s: string): string {
   return s.replace(/([*_`\[\]()])/g, '\\$1')
 }
 
-async function executeMemory(params: MemoryParams): Promise<ReturnType<typeof textOk>> {
+export async function executeMemory(params: MemoryParams, dataRoot?: string): Promise<ReturnType<typeof textOk>> {
   const { action, target } = params
 
   if (!isValidTarget(target)) {
     return textErr(`invalid target: ${target}`)
   }
 
-  let dataRoot: string
   try {
-    dataRoot = resolveDataRoot()
+    dataRoot = dataRoot ?? resolveDataRoot()
   } catch (e) {
     return textErr('FATIAO_DATA_ROOT is not set')
   }
@@ -274,14 +273,14 @@ function simpleScore(query: string, text: string): number {
   return hits / words.length
 }
 
-async function executeMemorySearch(params: MemorySearchParams): Promise<ReturnType<typeof textOk>> {
-  const dataRoot = resolveDataRootOrNull()
-  if (!dataRoot) return textErr('FATIAO_DATA_ROOT is not set')
+export async function executeMemorySearch(params: MemorySearchParams, dataRoot?: string): Promise<ReturnType<typeof textOk>> {
+  const dr = dataRoot ?? resolveDataRootOrNull()
+  if (!dr) return textErr('FATIAO_DATA_ROOT is not set')
 
   const limit = params.limit ?? 10
 
   // Try FTS first
-  const ftsResult = searchMemories(dataRoot, {
+  const ftsResult = searchMemories(dr, {
     query: params.query,
     target: params.target,
     category: params.category,
@@ -301,7 +300,7 @@ async function executeMemorySearch(params: MemorySearchParams): Promise<ReturnTy
 
   // Markdown-scan fallback
   try {
-    const { entries } = listMemoryEntries(dataRoot)
+    const { entries } = listMemoryEntries(dr)
 
     // Apply target filter
     let filtered = entries
@@ -332,14 +331,14 @@ async function executeMemorySearch(params: MemorySearchParams): Promise<ReturnTy
   }
 }
 
-async function executeSessionSearch(params: SessionSearchParams): Promise<ReturnType<typeof textOk>> {
-  const dataRoot = resolveDataRootOrNull()
-  if (!dataRoot) return textErr('FATIAO_DATA_ROOT is not set')
+export async function executeSessionSearch(params: SessionSearchParams, dataRoot?: string): Promise<ReturnType<typeof textOk>> {
+  const dr = dataRoot ?? resolveDataRootOrNull()
+  if (!dr) return textErr('FATIAO_DATA_ROOT is not set')
 
   const limit = params.limit ?? 10
   const snippetChars = params.snippetChars ?? 1200
 
-  const result = searchSessions(dataRoot, {
+  const result = searchSessions(dr, {
     query: params.query,
     role: params.role,
     limit,

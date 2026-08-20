@@ -179,6 +179,70 @@ const RollbackParamsSchema = Type.Object({
   refinementId: Type.String({ minLength: 1 }),
 })
 
+export async function executeHarnessTool(
+  name: string,
+  args: unknown,
+  dataRoot: string,
+  memoryOps?: MemoryOpsExecutor,
+): Promise<{ content: Array<{ type: 'text'; text: string }>; details: unknown }> {
+  switch (name) {
+    case 'harness_list': {
+      const { kind } = args as { kind?: HarnessKind }
+      const result = await listHarnessOps(makeDeps(dataRoot, memoryOps), kind)
+      return textOk(JSON.stringify(result))
+    }
+    case 'harness_get': {
+      const { kind, id } = args as { kind: HarnessKind; id: string }
+      const entry = await getHarnessOp(makeDeps(dataRoot, memoryOps), kind, id)
+      return textOk(entry ? JSON.stringify(entry) : 'not found')
+    }
+    case 'harness_upsert': {
+      const entry = await upsertHarnessOp(makeDeps(dataRoot, memoryOps), args as {
+        kind: HarnessKind
+        title: string
+        content: string
+        id?: string
+        target?: string
+      })
+      return textOk(JSON.stringify(entry))
+    }
+    case 'harness_remove': {
+      const { kind, id, target } = args as { kind: HarnessKind; id: string; target?: string }
+      await removeHarnessOp(makeDeps(dataRoot, memoryOps), kind, id, target)
+      return textOk(`removed ${kind}:${id}`)
+    }
+    case 'skill_author': {
+      const { slug, description, body } = args as {
+        slug: string
+        description: string
+        body: string
+      }
+      const entry = await authorSkillOp(makeDeps(dataRoot), { slug, description, body })
+      return textOk(JSON.stringify(entry))
+    }
+    case 'harness_refine': {
+      const deps = await makeRefineDeps(dataRoot, memoryOps)
+      const res = await refineHarnessOnce(deps, dataRoot, {
+        instructions: (args as { instructions?: string }).instructions,
+        trigger: 'harness.refine',
+      })
+      if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
+      return textOk(JSON.stringify(res))
+    }
+    case 'harness_rollback': {
+      const { refinementId } = args as { refinementId: string }
+      const res = await rollbackRefinement(dataRoot, refinementId, memoryOps)
+      if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
+      return textOk(JSON.stringify(res))
+    }
+    default:
+      return {
+        content: [{ type: 'text', text: `Error: unknown tool: ${name}` }],
+        details: { error: `unknown tool: ${name}` },
+      }
+  }
+}
+
 export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExecutor): void {
   const defineTool = getDefineTool()
   pi.registerTool(
@@ -189,9 +253,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'List harness entries (prompts, skills, subagents) and recent self-improvement refinements. Optional kind filter.',
       parameters: ListParamsSchema,
       async execute(_id, params) {
-        const { kind } = params as { kind?: HarnessKind }
-        const result = await listHarnessOps(makeDeps(resolveDataRoot(), memoryOps), kind)
-        return textOk(JSON.stringify(result))
+        return executeHarnessTool('harness_list', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -203,9 +265,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
       description: 'Get a single harness entry by kind and id.',
       parameters: GetParamsSchema,
       async execute(_id, params) {
-        const { kind, id } = params as { kind: HarnessKind; id: string }
-        const entry = await getHarnessOp(makeDeps(resolveDataRoot(), memoryOps), kind, id)
-        return textOk(entry ? JSON.stringify(entry) : 'not found')
+        return executeHarnessTool('harness_get', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -218,14 +278,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'Create or update a harness entry. kind: prompt|skill|subagent|memory. For skill, content must include frontmatter whose name equals the slug (id or slugified title) and a non-empty description.',
       parameters: UpsertParamsSchema,
       async execute(_id, params) {
-        const entry = await upsertHarnessOp(makeDeps(resolveDataRoot(), memoryOps), params as {
-          kind: HarnessKind
-          title: string
-          content: string
-          id?: string
-          target?: string
-        })
-        return textOk(JSON.stringify(entry))
+        return executeHarnessTool('harness_upsert', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -238,9 +291,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'Remove a harness entry by kind and id. For skill, also deletes the agent/skills/<slug> directory.',
       parameters: RemoveParamsSchema,
       async execute(_id, params) {
-        const { kind, id, target } = params as { kind: HarnessKind; id: string; target?: string }
-        await removeHarnessOp(makeDeps(resolveDataRoot(), memoryOps), kind, id, target)
-        return textOk(`removed ${kind}:${id}`)
+        return executeHarnessTool('harness_remove', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -253,13 +304,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/<slug>/SKILL.md.',
       parameters: AuthorParamsSchema,
       async execute(_id, params) {
-        const { slug, description, body } = params as {
-          slug: string
-          description: string
-          body: string
-        }
-        const entry = await authorSkillOp(makeDeps(resolveDataRoot()), { slug, description, body })
-        return textOk(JSON.stringify(entry))
+        return executeHarnessTool('skill_author', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -272,14 +317,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'Run one /refine pass over the current trajectory: propose prompt/skill/subagent edits via the model, validate, snapshot, and apply them to the harness state.',
       parameters: RefineParamsSchema,
       async execute(_id, params) {
-        const dataRoot = resolveDataRoot()
-        const deps = await makeRefineDeps(dataRoot, memoryOps)
-        const res = await refineHarnessOnce(deps, dataRoot, {
-          instructions: (params as { instructions?: string }).instructions,
-          trigger: 'harness.refine',
-        })
-        if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
-        return textOk(JSON.stringify(res))
+        return executeHarnessTool('harness_refine', params, resolveDataRoot(), memoryOps)
       },
     }),
   )
@@ -292,10 +330,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
         'Roll back a prior refinement to its pre-apply snapshot, restoring the harness state.',
       parameters: RollbackParamsSchema,
       async execute(_id, params) {
-        const { refinementId } = params as { refinementId: string }
-        const res = await rollbackRefinement(resolveDataRoot(), refinementId, memoryOps)
-        if (!res.ok) throw new Error(`${res.code}: ${res.message ?? ''}`)
-        return textOk(JSON.stringify(res))
+        return executeHarnessTool('harness_rollback', params, resolveDataRoot(), memoryOps)
       },
     }),
   )

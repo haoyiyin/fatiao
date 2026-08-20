@@ -1,5 +1,5 @@
 /**
- * Windows restricted-token sandbox for agentWorker.
+ * Windows restricted-token sandbox for RPC child / restricted workers.
  *
  * Creates a restricted primary token from the current process token, then
  * spawns the worker via CreateProcessAsUserW with anonymous pipes for stdio.
@@ -922,14 +922,30 @@ export function verifyTokenHardening(
 // ── Main export ───────────────────────────────────────────────────────────
 
 /**
- * Spawn electron-as-node agentWorker under a restricted access token.
+ * Spawn electron-as-node RPC child / restricted worker under a restricted access token.
  *
  * Token creation: OpenProcessToken → CreateRestrictedToken(flags, restricting SIDs).
  * Then hardening: low integrity level (fail-closed) + default DACL (best-effort).
  *
  * Spawn: CreateProcessAsUserW with anonymous pipes for stdio.
  * Parent pipe ends → Node streams via PeekNamedPipe/ReadFile/WriteFile (not CRT fd).
- *
+ */
+
+/** Always-quote a CreateProcessAsUserW token. Inner `"` → `\"`. */
+export function quoteWinArg(arg: string): string {
+  return `"${arg.replace(/"/g, '\\"')}"`
+}
+
+/** Build `"exec" "script" ["arg" ...]` for lpCommandLine. */
+export function buildRestrictedCmdLine(
+  execPath: string,
+  scriptPath: string,
+  args: string[] = [],
+): string {
+  return [execPath, scriptPath, ...args].map(quoteWinArg).join(' ')
+}
+
+/**
  * @returns { ok: true, child, tokenHardening } on success, or { ok: false, message }.
  */
 export function spawnRestrictedWorker(opts: {
@@ -937,6 +953,7 @@ export function spawnRestrictedWorker(opts: {
   workerPath: string
   env: Record<string, string | undefined>
   cwd?: string
+  args?: string[]
 }):
   | { ok: true; child: RestrictedChild; tokenHardening: TokenHardeningStatus }
   | { ok: false; message: string } {
@@ -944,7 +961,7 @@ export function spawnRestrictedWorker(opts: {
     return { ok: false, message: 'spawnRestrictedWorker: Windows only' }
   }
 
-  const { execPath, workerPath, env, cwd } = opts
+  const { execPath, workerPath, env, cwd, args = [] } = opts
   const api = win32()
 
   // ── 1. Open current process token ──────────────────────────────────────
@@ -1136,7 +1153,7 @@ export function spawnRestrictedWorker(opts: {
   // ── 6. Build command line ──────────────────────────────────────────────
   // CreateProcessAsUserW: lpCommandLine is modifiable (LPWSTR not LPCWSTR),
   // but koffi passes str16 as const. Should still work in practice for simple paths.
-  const cmdLine = `"${execPath}" "${workerPath}"`
+  const cmdLine = buildRestrictedCmdLine(execPath, workerPath, args)
 
   // ── 7. CreateProcessAsUserW ────────────────────────────────────────────
   const procInfo: Record<string, unknown> = {}

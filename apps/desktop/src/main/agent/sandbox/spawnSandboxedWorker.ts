@@ -60,7 +60,7 @@ function adaptRestrictedChild(rc: RestrictedChild): SandboxChild {
  * Packaged: looks under app.asar.unpacked (never app.asar).
  * Dev: looks relative to __dirname (same dir and parent dir, for bundler chunk layouts).
  *
- * @param workerFileName e.g. 'agentWorker.js'
+ * @param workerFileName e.g. 'rpcToolsExt.js' / 'rpcSandboxHook.js'
  */
 export function resolveWorkerScriptPath(workerFileName: string): string {
   const candidates: string[] = []
@@ -136,8 +136,10 @@ export function spawnSandboxedWorker(opts: {
   workerPath: string
   envExtra: Record<string, string>
   runId: string
+  args?: string[]
+  cwd?: string
 }): SpawnSandboxedWorkerResult {
-  const { workerPath, envExtra, runId } = opts
+  const { workerPath, envExtra, runId, args = [], cwd = process.cwd() } = opts
 
   // Private per-run temp dir (same formula hostRunner uses for its jail roots).
   const privateTmp = join(tmpdir(), `fatiao-sandbox-${runId}`)
@@ -158,15 +160,17 @@ export function spawnSandboxedWorker(opts: {
       execPath: process.execPath,
       workerPath,
       env: childEnv,
-      cwd: process.cwd(),
+      cwd,
+      args,
     })
     if (!spawned.ok) {
       return { ok: false, phase: 'sandbox.spawn', failRank: 2, message: spawned.message }
     }
     child = adaptRestrictedChild(spawned.child)
   } else {
-    const cp = spawn(process.execPath, [workerPath], {
+    const cp = spawn(process.execPath, [workerPath, ...args], {
       env: childEnv,
+      cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     })

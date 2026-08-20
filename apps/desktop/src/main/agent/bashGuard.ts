@@ -3,12 +3,18 @@ import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
 
 // Phase 1 peel: pi is ESM-only (require() throws ERR_REQUIRE_ESM). Preload at
 // module init so createBashWithHardTimeout stays sync — it is called inline in
-// extension factories, and every call site (piSession / agentWorker /
-// childSession) primes the pi module before running its factories.
+// extension factories, and every call site (rpc child / host-bridged tools /
+// childSession factories arm) primes the pi module before running its factories.
 let piBashTools: typeof import('@earendil-works/pi-coding-agent') | null = null
 void import('@earendil-works/pi-coding-agent').then((m) => {
   piBashTools = m
 })
+
+/** Explicit await for callers that must guarantee pi is loaded before first use. */
+export async function ensurePiBashTools(): Promise<void> {
+  if (piBashTools) return
+  piBashTools = await import('@earendil-works/pi-coding-agent')
+}
 
 function getPiBashTools() {
   if (!piBashTools) {

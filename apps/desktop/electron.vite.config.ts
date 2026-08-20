@@ -50,7 +50,8 @@ export default defineConfig({
         external: ['@silvia-odwyer/photon-node', ...piPackages],
         input: {
           index: resolve('src/main/index.ts'),
-          agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
+          rpcSandboxHook: resolve('src/main/agent/sandbox/rpcSandboxHook.ts'),
+          rpcToolsExt: resolve('src/main/agent/sandbox/rpcToolsExt.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),

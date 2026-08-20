@@ -37,7 +37,7 @@ export const DEFAULT_CONSOLIDATE_ENTRY_CAP = 80
 // ── Deps type ──────────────────────────────────────────────────────
 
 /**
- * Dependencies injected by the wire layer (piSession or agentWorker).
+ * Dependencies injected by the wire layer (rpcMemoryLearn / rpcHost).
  *
  * `completeSimple` — fire-and-forget LLM call (same signature as ModelRuntime.completeSimple):
  *     (prompt: string) => Promise<string>
@@ -1017,7 +1017,7 @@ export function onRunEnd(
  * Drains pending corrections, flushes memories (await), consolidates (await),
  * and ensures the session index is built — all before resolving.
  *
- * Call this from agentWorker finally BEFORE parentAbort.abort() so the
+ * Call this from rpcHost attachAndRun finally BEFORE terminateIo so the
  * completeSimple side-channel is not killed mid-flight.
  */
 export async function runEndLearn(

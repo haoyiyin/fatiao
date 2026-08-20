@@ -1,13 +1,13 @@
 /**
  * P10.2a permission-rework e2e: prove the sandboxed worker's bash subprocess
  * cannot escape the workspace-write roots, observe whether it CAN write inside
- * the session workspace, and prove the P4.3 post-spawn token self-test does not
- * false-fire on the real restricted token.
+ * the session workspace, and run a host-side token-hardening self-test on the
+ * real restricted token.
  *
  * Two deterministic spawns (no LLM, no network, no credentials):
- *  A) spawnSandboxedWorker → real agentWorker.js → expect a `ready` line.
- *     agentWorker runs verifyTokenHardening on ITS OWN token before ready, so
- *     a ready line proves the self-test passed (exit 127 would be a false-fire).
+ *  A) spawnRestrictedWorker → a tiny inline CJS that prints TOKEN-CHILD-ALIVE
+ *     and exits 0. The assertion is host-side `tokenHardening` (no worker
+ *     self-test, no protocol handshake).
  *  B) spawnRestrictedWorker (the exact restricted-token primitive part A uses)
  *     → a tiny inline worker that runs real `cmd.exe` children writing one file
  *     OUTSIDE the roots and one INSIDE the session cwd. The bash child inherits
@@ -30,12 +30,7 @@ import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { spawnRestrictedWorker } from './winToken'
-import {
-  buildWorkerEnv,
-  spawnSandboxedWorker,
-  resolveWorkerScriptPath,
-} from './spawnSandboxedWorker'
-import { parseLine } from './protocol'
+import { buildWorkerEnv } from './spawnSandboxedWorker'
 
 type Probe = {
   label: string
@@ -102,22 +97,28 @@ function streamLines(stream: NodeJS.ReadableStream): {
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 async function partA(dr: string): Promise<{ spawnOk: boolean; readyReceived: boolean; exitCode: number | null; stderrTail: string[] }> {
-  const runId = `bash-escape-self-${randomUUID().slice(0, 8)}`
-  let workerPath: string
-  try {
-    workerPath = resolveWorkerScriptPath('agentWorker.js')
-  } catch (e) {
-    return { spawnOk: false, readyReceived: false, exitCode: null, stderrTail: [String(e)] }
-  }
-  const spawned = spawnSandboxedWorker({
-    workerPath,
-    envExtra: { ELECTRON_RUN_AS_NODE: '1', FATIAO_DATA_ROOT: dr },
-    runId,
+  const tokenProbe = join(dr, 'token-probe.js')
+  writeFileSync(
+    tokenProbe,
+    [
+      `process.stdout.write('TOKEN-CHILD-ALIVE\\n')`,
+      `process.exit(0)`,
+    ].join('\n'),
+    'utf8',
+  )
+
+  const env = buildWorkerEnv({ ELECTRON_RUN_AS_NODE: '1' })
+  const spawned = spawnRestrictedWorker({
+    execPath: process.execPath,
+    workerPath: tokenProbe,
+    env,
+    cwd: dr,
   })
   if (!spawned.ok) {
+    rmSync(tokenProbe, { force: true })
     return { spawnOk: false, readyReceived: false, exitCode: null, stderrTail: [spawned.message] }
   }
-  const { child, cleanup } = spawned
+  const { child } = spawned
 
   const stderrTail: string[] = []
   child.stderr?.on('data', (c: Buffer) => {
@@ -128,27 +129,30 @@ async function partA(dr: string): Promise<{ spawnOk: boolean; readyReceived: boo
   })
 
   const lines = streamLines(child.stdout)
-  let readyReceived = false
+  let childAlive = false
+  lines.onData((line) => {
+    if (line.includes('TOKEN-CHILD-ALIVE')) childAlive = true
+  })
+
   let exitCode: number | null = null
   const exited = new Promise<void>((res) => child.onExit((code) => { exitCode = code; res() }))
 
-  // Same onData line-buffer approach as partB: every line reaches the callback
-  // regardless of polling timing, so the ~400ms worker startup cannot drop the
-  // `ready` line via a timed-out Promise.race waiter.
-  lines.onData((line) => {
-    const msg = parseLine(line)
-    if (msg && msg.type === 'ready') readyReceived = true
-  })
-
   const deadline = Date.now() + 30_000
-  while (!readyReceived && exitCode === null && Date.now() < deadline) {
+  while (exitCode === null && Date.now() < deadline) {
     await sleep(100)
   }
 
   await sleep(300)
-  cleanup()
+  if (exitCode === null) child.kill()
+  child.dispose()
   await Promise.race([exited, sleep(2000)])
+  rmSync(tokenProbe, { force: true })
 
+  // Host-side hardening assertion: the restricted token was created and low
+  // integrity applied. defaultDacl is best-effort (and absent in default-flag
+  // spawns), so it is not part of the fail-closed self-test.
+  const readyReceived = spawned.ok && spawned.tokenHardening.lowIntegrity
+  console.log(readyReceived ? 'TOKEN-OK' : 'TOKEN-NOT-OK', `childAlive=${childAlive}`)
   return { spawnOk: true, readyReceived, exitCode, stderrTail }
 }
 
@@ -438,7 +442,7 @@ async function main(): Promise<number> {
   console.log(`outside-sibling: ${outsideSibling}`)
   console.log(`inside-session: ${inside}`)
 
-  console.log('\n─── A: real agentWorker token self-test (expect ready, no exit 127) ───')
+  console.log('\n─── A: restricted-token self-test (host tokenHardening) ───')
   const a = await partA(dr)
   console.log(`selfTest.spawnOk=${a.spawnOk} ready=${a.readyReceived} exitCode=${a.exitCode}`)
   if (a.stderrTail.length) console.log(`stderr tail: ${a.stderrTail.join(' | ').slice(0, 300)}`)
@@ -501,7 +505,7 @@ async function main(): Promise<number> {
     : null
 
   const summary = {
-    selfTest: { spawnOk: a.spawnOk, readyReceived: a.readyReceived, exitCode: a.exitCode, ok: selfTestOk },
+    selfTest: { spawnOk: a.spawnOk, readyReceived: a.readyReceived, tokenOk: a.readyReceived, exitCode: a.exitCode, ok: selfTestOk },
     matrix: {
       rows: matrixRows.map((r) => ({
         mask: r.mask,
