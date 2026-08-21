@@ -175,9 +175,7 @@ export default function KnowledgeDetail(props: {
             disabled={saving}
             title={t(locale, 'kb.upload')}
             aria-label={t(locale, 'kb.upload')}
-          >
-            {t(locale, 'kb.upload')}
-          </Button>
+          />
           <Button
             size="small"
             type="primary"

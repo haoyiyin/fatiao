@@ -11,8 +11,6 @@ asar: true
 extraResources:
   - from: resources/skills
     to: skills
-  - from: resources/plugins
-    to: plugins
   - from: resources/officecli
     to: officecli
   - from: kb-service
