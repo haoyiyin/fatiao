@@ -1,6 +1,7 @@
 import { join } from 'path'
 import { homedir, tmpdir } from 'os'
 import { mkdirSync, readdirSync, statSync } from 'fs'
+import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
@@ -19,7 +20,7 @@ import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { startEgressProxy } from './egressProxy'
-import { applyLowIntegrityLabel, handleHostToolCall } from './hostRunner'
+import { applyLowIntegrityLabel, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { listEnabledPluginProviders } from '../../pluginsStore'
@@ -112,9 +113,62 @@ interface PoolEntry {
   run: RunContext | null
   lastStderr: string[]
   lastStderrBytes: number
+  /** Resolves once the worker emits its boot 'ready' (consumed by warmup pool). */
+  ready: Promise<void>
+  resolveReady: (() => void) | null
+  /** Rejects ready if the worker dies/closes before emitting 'ready'. */
+  rejectReady: ((err: Error) => void) | null
 }
 
 const workerPool = new Map<string, PoolEntry>()
+
+// Warmup pool (P0): pre-spawn idle workers so the first real Send reuses a
+// pooled process instead of paying the cold spawn cost. Capped at 3 LRU by
+// sessionId — dispose oldest warm (idle) entry past the cap.
+const MAX_WARMUP_POOL = 3
+const warmupPromises = new Map<string, Promise<PoolEntry>>()
+const warmupQueue: string[] = []
+
+// Race a promise against a timeout (timer unref'd so it never keeps the
+// process alive). Rejects with `message` on timeout; propagates the source
+// rejection otherwise.
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms)
+    if (typeof timer.unref === 'function') timer.unref()
+    p.then(
+      (v) => {
+        clearTimeout(timer)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(timer)
+        reject(e)
+      },
+    )
+  })
+}
+
+// LRU bookkeeping shared by warm + cold spawns: cap the worker pool at
+// MAX_WARMUP_POOL by disposing the oldest idle (not-in-use) entry when over.
+function trackWarmupWorker(sessionId: string): void {
+  const qi = warmupQueue.indexOf(sessionId)
+  if (qi !== -1) warmupQueue.splice(qi, 1)
+  warmupQueue.unshift(sessionId)
+  while (warmupQueue.length > MAX_WARMUP_POOL) {
+    const old = warmupQueue.pop()
+    if (!old || old === sessionId) continue
+    const oe = workerPool.get(old)
+    if (!oe) continue
+    if (oe.inUse) {
+      // Don't evict an active run; push it back to the front and stop
+      // reducing this cycle (avoids queue/pool divergence).
+      warmupQueue.unshift(old)
+      break
+    }
+    disposeEntry(old)
+  }
+}
 
 const POOL_IDLE_MS = 8 * 60 * 1000
 
@@ -177,7 +231,12 @@ async function startSandboxEgress(
   return { egressHandle, proxyPort: egressHandle.port, networkAllowlist }
 }
 
-async function computeWorkerIdentity(dr: string, opts: RunSandboxedWorkerOpts): Promise<string> {
+// pool-affecting identity only depends on kbs (narrowed off RunSandboxedWorkerOpts
+// so the warmup path can compute it without a live run context).
+async function computeWorkerIdentity(
+  dr: string,
+  opts: { kbs?: Array<{ id: string; name: string }> },
+): Promise<string> {
   let enabledSkillPaths: string[] = []
   try {
     const { resolveEnabledSkillPaths } = await import('../../skillsStore')
@@ -205,6 +264,11 @@ function disposeEntry(sessionId: string): void {
   const e = workerPool.get(sessionId)
   if (!e) return
   workerPool.delete(sessionId)
+  const qi = warmupQueue.indexOf(sessionId)
+  if (qi !== -1) warmupQueue.splice(qi, 1)
+  // Drop any in-flight warmup for this session so a later warmup re-spawns
+  // instead of awaiting a promise whose worker is now gone.
+  warmupPromises.delete(sessionId)
   const c = e.run
   e.run = null
   if (c && !c.settled) {
@@ -244,6 +308,12 @@ function makeEntry(
   networkAllowlist: string[] | undefined,
   privateTmp: string,
 ): PoolEntry {
+  let resolveReady: (() => void) | null = null
+  let rejectReady: ((err: Error) => void) | null = null
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve
+    rejectReady = reject
+  })
   const entry: PoolEntry = {
     sessionId,
     dr,
@@ -260,9 +330,24 @@ function makeEntry(
     run: null,
     lastStderr: [],
     lastStderrBytes: 0,
+    ready,
+    resolveReady,
+    rejectReady,
   }
-  entry.rl.on('error', () => {
-    /* closed during cleanup */
+  // Reject `ready` at most once — if the worker dies/closes before booting it
+  // would otherwise hang forever (warmupPool awaits it without a timeout).
+  const rejectReadyOnce = (err: Error): void => {
+    if (!entry.resolveReady) return
+    entry.resolveReady = null
+    entry.rejectReady?.(err)
+    entry.rejectReady = null
+  }
+
+  entry.rl.on('error', (err) => {
+    rejectReadyOnce(err instanceof Error ? err : new Error(String(err)))
+  })
+  entry.rl.on('close', () => {
+    rejectReadyOnce(new Error('agentWorker stdout closed before ready'))
   })
   child.stdout.on('error', () => {
     /* pipe already closed */
@@ -301,6 +386,7 @@ function makeEntry(
       c.onEvent({ sessionId: c.sessionId, runId: c.runId, kind: 'error', ts: Date.now(), message: zh })
       c.finalize(false, zh)
     }
+    rejectReadyOnce(err)
     disposeEntry(sessionId)
   })
 
@@ -332,6 +418,7 @@ function makeEntry(
         c.finalize(false, zh)
       }
     }
+    rejectReadyOnce(new Error(`agentWorker exited before ready (code ${code ?? 'unknown'}${sig ? `, signal ${sig}` : ''})`))
     disposeEntry(sessionId)
   })
 
@@ -341,6 +428,11 @@ function makeEntry(
     if (!msg) return
 
     if (msg.type === 'ready') {
+      // warmup waiters unblock the moment the worker is booted (no run yet).
+      if (entry.resolveReady) {
+        entry.resolveReady()
+        entry.resolveReady = null
+      }
       // 'ready' fires once at process boot — start the run waiting on it.
       if (!c || c.started || c.settled) return
       c.sendStart()
@@ -690,6 +782,24 @@ export async function runSandboxedWorker(
   mkdirSync(sessionCwd, { recursive: true })
   mkdirSync(piSessionDir, { recursive: true })
 
+  // 1c. Warmup pool (P0): the first Send should reuse a pooled worker, not
+  // cold-spawn. Join any in-flight warmup for this sessionId — the caller's
+  // abort only short-circuits THIS run's wait; it never kills the warmup.
+  const warmupPromise = warmupPromises.get(sessionId)
+  if (warmupPromise) {
+    if (!signal.aborted) {
+      try {
+        await warmupPromise
+      } catch {
+        // warmup failed — fall through to a cold spawn below
+      }
+    }
+  }
+  if (signal.aborted) {
+    onEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+    return { ok: false, message: 'cancelled' }
+  }
+
   // 2. Pool first. Reuse keeps the existing egress proxy + privateTmp — the
   // worker's installNetworkLock / installFsJail are process-global and
   // idempotent, so a new proxyPort or tmp dir would black-hole the 2nd run.
@@ -716,7 +826,66 @@ export async function runSandboxedWorker(
   }
   if (pooled) disposeEntry(sessionId)
 
-  // 3. Fresh spawn: egress + Low-IL labels + restricted worker.
+  // 3. Fresh spawn via the shared path (also used by the warmup pool).
+  const entry = await spawnFreshWorker({
+    workerPath,
+    dr,
+    llm,
+    identity,
+    runId,
+    sessionCwd,
+    piSessionDir,
+    sessionId,
+  })
+  entry.inUse = true
+  return runOnEntry(entry, {
+    goal,
+    opts,
+    dr,
+    llm,
+    sessionCwd,
+    piSessionDir,
+    privateTmp: entry.privateTmp,
+    networkAllowlist: entry.networkAllowlist,
+    proxyPort: entry.proxyPort,
+    reuse: false,
+  })
+}
+
+/** Legacy alias — keeps old importers working while agentIpc migrates. */
+export const runPiGoalSandboxed = runSandboxedWorker
+
+/** Kill the pooled worker for a session (session delete / identity mismatch). */
+export function dispose(sessionId: string): void {
+  disposeEntry(sessionId)
+}
+
+/** Kill every pooled worker (pool-affecting settings change, app teardown). */
+export function disposeAll(_reason?: string): void {
+  for (const sessionId of [...workerPool.keys()]) disposeEntry(sessionId)
+  // Drop in-flight warmups + LRU bookkeeping so a settings change can't leave a
+  // half-spawned worker orphaned (spawnFreshWorker already wrote it to the pool,
+  // so the loop above still tears it down).
+  warmupPromises.clear()
+  warmupQueue.length = 0
+}
+
+/**
+ * Fresh cold spawn shared by runSandboxedWorker and the warmup pool. Does NOT
+ * start a run or arm the idle timer — the caller decides inUse/idle. Throws on
+ * spawn failure (after closing the egress proxy) so callers can surface/swallow.
+ */
+async function spawnFreshWorker(args: {
+  workerPath: string
+  dr: string
+  llm: ReturnType<typeof resolveLlmConfig>
+  identity: string
+  runId: string
+  sessionCwd: string
+  piSessionDir: string
+  sessionId: string
+}): Promise<PoolEntry> {
+  const { workerPath, dr, llm, identity, runId, sessionCwd, piSessionDir, sessionId } = args
   let egressHandle: { port: number; close: () => Promise<void> } | undefined
   let proxyPort: number | undefined
   let networkAllowlist: string[] | undefined
@@ -744,21 +913,21 @@ export async function runSandboxedWorker(
     const harnessDir = join(agentDirPath, 'harness')
     const agentSessionsDir = join(agentDirPath, 'sessions')
     const evolutionSkillsDir = join(agentDirPath, 'evolution', 'skills')
-    const labelDirs = [
+    const globalStampDirs = [
       agentDirPath,
       customSkillsDir,
-      sessionCwd,
-      piSessionDir,
-      privateTmp,
       memoryDir,
       harnessDir,
       agentSessionsDir,
       evolutionSkillsDir,
     ]
-    for (const dir of labelDirs) mkdirSync(dir, { recursive: true })
-    for (const dir of labelDirs) {
-      await applyLowIntegrityLabel(dr, dir)
-    }
+    for (const dir of [...globalStampDirs, sessionCwd, piSessionDir]) mkdirSync(dir, { recursive: true })
+    // privateTmp + session dirs are per-run/per-session: label them per-spawn,
+    // never part of the pay-once global stamp (see ensureLowIlLabels).
+    await applyLowIntegrityLabel(dr, privateTmp)
+    await applyLowIntegrityLabel(dr, sessionCwd)
+    await applyLowIntegrityLabel(dr, piSessionDir)
+    await ensureLowIlLabels(globalStampDirs, dr)
   }
 
   const envExtra: Record<string, string> = {
@@ -772,13 +941,7 @@ export async function runSandboxedWorker(
     envExtra['FATIAO_LLM_API_KEY'] = llm.apiKey
   }
 
-  const spawned = spawnSandboxedWorker({
-    workerPath,
-    envExtra,
-    runId,
-    cwd: sessionCwd,
-  })
-
+  const spawned = spawnSandboxedWorker({ workerPath, envExtra, runId, cwd: sessionCwd })
   appendDiag(dr, {
     phase: spawned.ok ? 'sandbox.spawn' : spawned.phase,
     ok: spawned.ok,
@@ -787,12 +950,9 @@ export async function runSandboxedWorker(
     message: spawned.ok ? undefined : spawned.message,
     pid: spawned.ok ? spawned.child.pid : undefined,
   })
-
   if (!spawned.ok) {
-    const zh = mapSandboxError(spawned.message)
-    onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh })
     await egressHandle?.close()
-    return { ok: false, message: zh }
+    throw new Error(spawned.message)
   }
 
   const entry = makeEntry(
@@ -807,30 +967,103 @@ export async function runSandboxedWorker(
     privateTmp,
   )
   workerPool.set(sessionId, entry)
-  entry.inUse = true
-  return runOnEntry(entry, {
-    goal,
-    opts,
-    dr,
-    llm,
-    sessionCwd,
-    piSessionDir,
-    privateTmp,
-    networkAllowlist,
-    proxyPort,
-    reuse: false,
-  })
+  // Cap the whole pool (warm + cold) at MAX_WARMUP_POOL via the same LRU.
+  trackWarmupWorker(sessionId)
+  return entry
 }
 
-/** Legacy alias — keeps old importers working while agentIpc migrates. */
-export const runPiGoalSandboxed = runSandboxedWorker
-
-/** Kill the pooled worker for a session (session delete / identity mismatch). */
-export function dispose(sessionId: string): void {
-  disposeEntry(sessionId)
+/** Returns the in-flight warmup promise for a sessionId, if any (idempotency check). */
+export function getWarmupPromise(sessionId: string): Promise<PoolEntry> | undefined {
+  return warmupPromises.get(sessionId)
 }
 
-/** Kill every pooled worker (pool-affecting settings change, app teardown). */
-export function disposeAll(_reason?: string): void {
-  for (const sessionId of [...workerPool.keys()]) disposeEntry(sessionId)
+/** Warmup request options (subset of a run — no goal/runId/signal/onEvent). */
+export type WarmupPoolOpts = {
+  sessionId: string
+  dataRoot?: string
+  modelOverride?: { providerId: string; modelId: string }
+  permissionMode?: PermissionConfig | 'default' | 'full'
+  kbs?: Array<{ id: string; name: string }>
+}
+
+/**
+ * Pre-spawn an idle worker so the first real Send reuses a pooled process
+ * instead of paying cold-start. Idempotent: returns a matching pooled worker,
+ * an in-flight warmup, or joins the in-flight one. Failures are logged and
+ * swallowed by the caller (agent:warmup) — a failed warmup just means the next
+ * Send cold-spawns as before.
+ */
+export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
+  const { sessionId } = opts
+  const dr = resolveDataRoot(opts.dataRoot)
+  const llm = resolveLlmConfig({ dataRoot: dr, override: opts.modelOverride })
+  const identity = await computeWorkerIdentity(dr, { kbs: opts.kbs })
+
+  // Idempotent: an existing worker with a matching identity is already warm
+  // enough (idle or in use by an active run — never clobber an active run).
+  const existing = workerPool.get(sessionId)
+  if (existing) {
+    if (existing.identity === identity) return existing
+    if (existing.inUse) return existing
+    disposeEntry(sessionId) // idle but stale identity → replace
+  }
+  const inflight = warmupPromises.get(sessionId)
+  if (inflight) return inflight
+
+  const promise = (async (): Promise<PoolEntry> => {
+    let workerPath: string
+    try {
+      workerPath = resolveWorkerScriptPath('agentWorker.js')
+    } catch (err) {
+      appendDiag(dr, {
+        phase: 'sandbox.warmup',
+        ok: false,
+        step: 'workerPath',
+        failRank: 1,
+        message: err instanceof Error ? err.message : String(err),
+      })
+      throw err
+    }
+    const warmRunId = randomUUID()
+    const sessionCwd = resolveSessionCwd(sessionId, dr)
+    const piSessionDir = resolvePiSessionDir(sessionCwd)
+    mkdirSync(sessionCwd, { recursive: true })
+    mkdirSync(piSessionDir, { recursive: true })
+
+    const entry = await spawnFreshWorker({
+      workerPath,
+      dr,
+      llm,
+      identity,
+      runId: warmRunId,
+      sessionCwd,
+      piSessionDir,
+      sessionId,
+    })
+    // Wait for worker boot ('ready') before treating it as warm. Leaves the
+    // worker idle (no start message written) and arms the 8min idle timer.
+    await withTimeout(entry.ready, 15000, 'agentWorker ready timed out')
+    entry.inUse = false
+    entry.idleTimer = setTimeout(() => disposeEntry(sessionId), POOL_IDLE_MS)
+    entry.idleTimer.unref()
+
+    appendDiag(dr, { phase: 'sandbox.warmup', ok: true, pid: entry.child.pid, poolSize: warmupQueue.length })
+    return entry
+  })()
+
+  warmupPromises.set(sessionId, promise)
+  try {
+    return await promise
+  } catch (err) {
+    appendDiag(dr, {
+      phase: 'sandbox.warmup',
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    })
+    throw err
+  } finally {
+    // Drop the in-flight promise once settled (success or failure) so a later
+    // warmup re-spawns instead of reusing a resolved/evicted promise forever.
+    warmupPromises.delete(sessionId)
+  }
 }

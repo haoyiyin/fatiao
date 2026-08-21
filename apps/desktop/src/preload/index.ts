@@ -109,6 +109,8 @@ const api = {
     ipcRenderer.invoke('agent:subscribe', params),
   agentAnswer: (params: { requestId: string; value?: string | boolean | null }): Promise<unknown> =>
     ipcRenderer.invoke('agent:answer', params),
+  agentWarmup: (params: { sessionId: string; modelOverride?: { providerId: string; modelId: string }; knowledgeBaseIds?: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:warmup', params),
   agentApprove: (params: {
     requestId?: string
     approved: boolean

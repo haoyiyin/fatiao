@@ -17,6 +17,7 @@ import { openSettingsModelPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
+import { warmupOnce } from './composerWarmup'
 
 interface NewTaskPageProps {
   onSubmit: (
@@ -142,6 +143,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     window.addEventListener(FILL_COMPOSER_EVENT, onFill)
     return () => window.removeEventListener(FILL_COMPOSER_EVENT, onFill)
   }, [focusChipInput])
+
+  // Warmup the agent sandbox as soon as a session exists so the pool is ready
+  // before the first Send. Silent, throttled, fire-and-forget — never blocks mount.
+  useEffect(() => {
+    if (!store.activeSessionId) return
+    // Match the run's warmup identity (KB ids + model) so a KB session's pooled
+    // worker is reused instead of disposed + cold-spawned. Best-effort: fired
+    // once per sessionId, so the first warmup with the mount-time selection wins.
+    const mo = modelVal ? parseModelValue(modelVal) : null
+    warmupOnce(store.activeSessionId, {
+      knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+      modelOverride: mo ?? undefined,
+    })
+  }, [store.activeSessionId, modelVal, kbIds, kbOptions])
 
   // After options load: prefer lastChatModel, else auto-select single option.
   useEffect(() => {

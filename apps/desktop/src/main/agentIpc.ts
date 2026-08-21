@@ -673,6 +673,41 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     )
   })
 
+  // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──
+  ipcMain.handle('agent:warmup', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const Schema = z.object({
+      sessionId: z.string().min(1),
+      modelOverride: z
+        .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
+        .optional(),
+      knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
+    })
+    const parsed = Schema.safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId, modelOverride, knowledgeBaseIds } = parsed.data
+    const dr = resolveLlmDataRoot()
+    // Mirror agent:run's KB resolution so the warm identity matches a real run.
+    let kbs: Array<{ id: string; name: string }> | undefined
+    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+      const names = getNames(knowledgeBaseIds)
+      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
+    }
+    const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')
+    // Idempotent: skip if a warmup is already in flight for this sessionId.
+    if (getWarmupPromise(sessionId)) return { ok: true }
+    // Fire-and-forget: warmupPool is idempotent (returns a pooled worker on hit)
+    // and swallows its own failures — first Send cold-spawns if warmup fails.
+    void warmupPool({ sessionId, dataRoot: dr, modelOverride, kbs }).catch(() => {
+      /* non-fatal: warmup failure falls back to cold spawn */
+    })
+    return { ok: true }
+  })
+
   // ── Approval ──
   ipcMain.handle('agent:approve', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {

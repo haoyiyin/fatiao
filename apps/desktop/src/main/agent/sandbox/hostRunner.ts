@@ -1,4 +1,7 @@
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
+import { dirname, join } from 'path'
+import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { checkCircuit, recordResult } from '../toolCircuitBreaker'
@@ -18,7 +21,105 @@ import type { AgentEvent } from '../types'
 import { invokePluginTool } from '../../pluginRuntime'
 import { withAgentSessionId, withAgentRunId } from '../runContext'
 
-export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
+/**
+ * P1: pay-once Low-IL labeling.
+ *
+ * workerHost previously ran applyLowIntegrityLabel serially over 9 dirs on
+ * every cold spawn — paying icacls /T 9 times per cold start. This batches
+ * the persistent dirs into one parallel Promise.all and writes a stamp file
+ * (Content = sha256(version + dirs)). On a later cold start the stamp is
+ * read first: if it matches, every icacls call is skipped (fast path).
+ *
+ * privateTmp is intentionally NOT part of the stamped set (it is per-run tmp,
+ * see workerHost). Only the persistent dirs are cached here.
+ *
+ * Concurrent cold spawns share a single in-flight Promise per dataRoot to
+ * avoid an icacls storm; late callers await it then hit the fast path.
+ * Failures stay non-fatal (fail-open), matching applyLowIntegrityLabel.
+ */
+const LOWIL_VERSION = 1
+
+// keyed by marker path so different dataRoots don't block each other
+const inFlight = new Map<string, Promise<void>>()
+
+function lowIlHash(dirs: string[]): string {
+  const h = createHash('sha256')
+  h.update(String(LOWIL_VERSION))
+  h.update('\0')
+  h.update(dirs.join('\0'))
+  return h.digest('hex')
+}
+
+function markerValid(markerPath: string, hash: string): boolean {
+  try {
+    return readFileSync(markerPath, 'utf8').trim() === hash
+  } catch {
+    return false
+  }
+}
+
+function writeMarker(markerPath: string, hash: string): void {
+  try {
+    mkdirSync(dirname(markerPath), { recursive: true })
+    writeFileSync(markerPath, hash, 'utf8')
+  } catch {
+    // non-fatal: fail-open, labels still applied this run
+  }
+}
+
+export async function ensureLowIlLabels(dirs: string[], dataRoot: string): Promise<void> {
+  const markerPath = join(dataRoot, 'agent', '.lowil.stamp')
+  const hash = lowIlHash(dirs)
+
+  if (markerValid(markerPath, hash)) {
+    appendDiag(dataRoot, { phase: 'sandbox.lowIl', cached: true, parallel: dirs.length })
+    return
+  }
+
+  const existing = inFlight.get(markerPath)
+  if (existing) {
+    await existing
+    return
+  }
+
+  const run = (async () => {
+    const t0 = Date.now()
+    const results = await Promise.all(
+      dirs.map(async (d) => {
+        const dt = Date.now()
+        const ok = await applyLowIntegrityLabel(dataRoot, d)
+        return { dir: d, ok, ms: Date.now() - dt }
+      }),
+    )
+    const elapsed = Date.now() - t0
+    const failed = results.filter((r) => !r.ok)
+    appendDiag(dataRoot, {
+      phase: 'sandbox.lowIl',
+      cached: false,
+      parallel: dirs.length,
+      timingMs: elapsed,
+      perDir: results,
+      failedCount: failed.length,
+      ...(failed.length > 0 ? { failedDirs: failed.map((f) => f.dir) } : {}),
+    })
+    // Only stamp when every icacls succeeded. applyLowIntegrityLabel is
+    // fail-open (never rejects), so a flaky apply that resolves(false) would
+    // otherwise be cached as success and skipped on the next cold start —
+    // poisoning the cache. Skip the marker so the next cold start retries.
+    if (failed.length === 0) {
+      writeMarker(markerPath, hash)
+    }
+  })()
+
+  inFlight.set(markerPath, run)
+  try {
+    await run
+  } finally {
+    inFlight.delete(markerPath)
+  }
+}
+
+export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
       execFile('icacls', [dir, '/T', '/C', '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true }, (err) => {
@@ -29,8 +130,10 @@ export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
             path: dir,
             message: err.message,
           })
+          resolve(false)
+          return
         }
-        resolve()
+        resolve(true)
       })
     } catch (err) {
       appendDiag(dr, {
@@ -39,7 +142,7 @@ export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
         path: dir,
         message: err instanceof Error ? err.message : String(err),
       })
-      resolve()
+      resolve(false)
     }
   })
 }

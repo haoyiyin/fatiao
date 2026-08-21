@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
 import { Button, Select, Dropdown, App } from 'antd'
 import {
   SendOutlined,
@@ -25,6 +25,7 @@ import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
+import { warmupOnce } from './composerWarmup'
 
 const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
@@ -378,6 +379,28 @@ export default function ChatComposer({
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
+  // Warmup the agent sandbox on focus or first printable key while empty.
+  // Silent, throttled once-per-sessionId, fire-and-forget.
+  const warmup = useCallback(() => {
+    if (!store.activeSessionId) return
+    // Match the run's warmup identity so a KB session's pooled worker is reused
+    // instead of disposed + cold-spawned. Filter to ingested KBs (same set the
+    // run actually sends).
+    warmupOnce(store.activeSessionId, {
+      knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+      modelOverride: modelOverride ?? undefined,
+    })
+  }, [store.activeSessionId, modelOverride, kbIds, kbOptions])
+
+  const handleComposerKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (textRef.current) return
+      if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return
+      warmup()
+    },
+    [warmup],
+  )
+
   const card = (
       <div className="ft-composer-card">
         <div className="ft-composer-left-rail">
@@ -490,7 +513,7 @@ export default function ChatComposer({
   )
 
   return (
-    <div className="ft-composer">
+    <div className="ft-composer" onFocus={warmup} onKeyDown={handleComposerKeyDown}>
       {messageQueue && messageQueue.length > 0 && onQueueUpdate && onQueueCancel && (
         <QueueStrip
           items={messageQueue}

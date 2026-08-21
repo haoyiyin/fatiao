@@ -119,6 +119,35 @@ let aborted = false
 let activeSessionId: string | null = null
 let activeParentAbort: AbortController | null = null
 
+// ─── P2 preload: eagerly import the heavy pi module off the first-start path ──
+// Started at boot in main() so the dynamic import overlaps with host-side spawn
+// overhead (process wiring, message routing) while the worker is idle waiting for
+// the first 'start'. The module is kept in memory; first 'start' awaits it.
+type PiModule = typeof import('@earendil-works/pi-coding-agent')
+let piImportPromise: Promise<PiModule> | null = null
+let piImportStartedAt = 0
+function startPiImport(): Promise<PiModule> {
+  if (piImportPromise) return piImportPromise
+  piImportStartedAt = Date.now()
+  sandboxDebug('piImport:start')
+  piImportPromise = import('@earendil-works/pi-coding-agent').then(
+    (mod) => {
+      const dur = Date.now() - piImportStartedAt
+      sandboxDebug(`piImport:cached dur=${dur}`)
+      log(`[sandbox.worker] piImport cached (${dur}ms)`)
+      return mod
+    },
+    (err) => {
+      sandboxDebug('piImport:fail')
+      log('[sandbox.worker] piImport FAILED:', err instanceof Error ? err.message : String(err))
+      // Reset so the next start re-arms a fresh attempt (retry on next start).
+      piImportPromise = null
+      throw err
+    },
+  )
+  return piImportPromise
+}
+
 // ─── run pi goal ──────────────────────────────────────────────────────────────
 
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEvent | void> {
@@ -138,9 +167,13 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const llm = resolveLlmConfig()
   const dataRoot = resolveDataRoot()
 
-  // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
+  // P2 preload: reuse the eagerly-started pi import (kicked off at boot in main(),
+  // overlapping host-side spawn overhead). The module is kept in memory; awaiting
+  // it is ~free if it already resolved, or waits if the host sent 'start' first.
+  // If the boot import rejected earlier, startPiImport() re-arms a fresh attempt
+  // (retry on next start — see the reset in the rejection handler).
   const { createAgentSession, DefaultResourceLoader, SettingsManager, ModelRuntime, defineTool } =
-    await import('@earendil-works/pi-coding-agent')
+    await (piImportPromise ?? startPiImport())
 
   const sessionCwd = start.sessionCwd || (() => {
     // legacy: sandbox worker started without sessionCwd (shouldn't happen after protocol update)
@@ -616,6 +649,18 @@ function main(): void {
   }
 
   sandboxDebug('main:self-test:after')
+
+  // ── P2 preload: start the heavy pi import NOW, before ready ──
+  // Tradeoff: we start piImportPromise eagerly here and send 'ready' immediately
+  // after (NOT awaiting the import). This lets the host send 'start' as soon as
+  // it can, while the dynamic import runs concurrently with host-side spawn
+  // overhead. The 'start' handler awaits the shared promise, so by the time
+  // runGoal reaches it the module is usually already cached. Awaiting here
+  // instead would delay 'ready' and remove the overlap, so eager + early-ready
+  // is the faster choice for first-start latency. (FS jail / network lock stay
+  // per-start in runGoal — they depend on the 'start' message's roots/allowlist
+  // — so they are intentionally NOT moved to boot.)
+  startPiImport()
 
   sandboxDebug('main:ready:before')
   send({ type: 'ready' })
