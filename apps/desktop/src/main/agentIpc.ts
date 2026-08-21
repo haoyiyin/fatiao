@@ -13,7 +13,7 @@ import { buildAttachmentContext } from './agent/attachmentContext'
 import { getMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
-import { resolveSessionCwd, ensureSessionDir } from './session/store'
+import { resolveSessionCwd } from './session/store'
 import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
@@ -99,10 +99,6 @@ export const RunSchema = z.object({
     .default([]),
 })
 
-export const WarmupSchema = z.object({
-  sessionId: z.string().min(1),
-})
-
 /**
  * Rollback-window shim: accept legacy 'default'|'full' strings and the new
  * PermissionConfig object, always returning PermissionConfig.
@@ -117,18 +113,18 @@ export function normalizePermissionConfig(
   return { approval: 'ask' }
 }
 
-export type ResolvedRunPath = 'rpc' | 'sandboxed-rpc'
+export type ResolvedRunPath = 'inproc' | 'sandboxed-worker'
 
 /**
  * Run-path policy. Pure + exported for the plain-node selfcheck.
- * - elevated or sandbox → sandboxed rpc spawn (restricted token + egress + hook).
- * - otherwise → unsandboxed rpc child.
+ * - elevated or sandbox → sandboxed worker spawn (restricted token + egress + hook).
+ * - otherwise → in-process pi session.
  */
 export function resolveRunPath(
   agentSandbox: boolean,
   elevated: boolean | null,
 ): ResolvedRunPath {
-  return agentSandbox || elevated === true ? 'sandboxed-rpc' : 'rpc'
+  return agentSandbox || elevated === true ? 'sandboxed-worker' : 'inproc'
 }
 
 /**
@@ -383,87 +379,78 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return await withAgentSessionId(sessionId, () =>
         withAgentRunId(handle.runId, async () => {
         if (mode === 'pi') {
-          // One runViaRpc call for both arms. sandboxed-rpc wraps the RPC
-          // child in the restricted token + egress proxy + rpcSandboxHook.
           const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
           let elevated: boolean | null = null
           if (process.platform === 'win32') {
             const { queryProcessElevation } = await import('./agent/sandbox/winToken')
             elevated = queryProcessElevation()
           }
-          // Product pi path must advertise both HITL contexts too — Stage-2
-          // tools (approval queue / ask-user questionnaire) reject runs
-          // without them. steps/mock below begin their own contexts.
+          const path = resolveRunPath(agentSandbox, elevated)
+
+          // Stage-2 tools (approval queue / ask-user questionnaire) reject
+          // runs without these host contexts, on BOTH paths.
           beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
           beginAskUserRunContext(sessionId, handle.runId, emit)
-          beginTodoRunContext(sessionId, handle.runId, emit)
+          const inproc = path === 'inproc'
+          if (inproc) {
+            beginTodoRunContext(sessionId, handle.runId, emit)
+          }
           try {
-            // Subagent context must be live BEFORE runViaRpc so parent RPC
-            // child Agent/get_subagent_result/steer_subagent tool calls can
-            // resolve the host-side SubagentManager. Dynamic import keeps the
-            // selfcheck stubs working (they only stub cancelAllSubagents).
-            const { beginSubagentRunContext } = await import(
-              './agent/subagent/subagentStore'
-            )
-            beginSubagentRunContext(sessionId, handle.runId, emit, handle.controller.signal, {
-              sessionCwd: resolveSessionCwd(sessionId, resolveLlmDataRoot()),
-              dataRoot: resolveLlmDataRoot(),
-              sandbox: resolveRunPath(agentSandbox, elevated) === 'sandboxed-rpc',
-              modelOverride: effectiveOverride ?? undefined,
-              // SubagentRunDeps.permissionMode is the dead 'default'|'full' shim.
-              permissionMode: permissionMode.approval === 'never' ? 'full' : 'default',
-            })
-            const { runViaRpc } = await import('./agent/rpc/rpcHost')
-            const result = await runViaRpc({
-              sessionId,
-              runId: handle.runId,
-              goal: goalStr,
-              signal: handle.controller.signal,
-              modelOverride: effectiveOverride ?? undefined,
-              permissionMode,
-              editLastUser,
-              kbs,
-              sandbox: resolveRunPath(agentSandbox, elevated) === 'sandboxed-rpc',
-              onEvent: (frame) => {
-                // rpcHost already maps pi frames into AgentEvent shape
-                // (`kind` + sessionId + runId); raw pi frames are dropped.
-                const f = frame as { kind?: unknown; sessionId?: unknown; runId?: unknown } | null
-                if (
-                  f &&
-                  typeof f === 'object' &&
-                  typeof f.kind === 'string' &&
-                  f.sessionId === sessionId &&
-                  f.runId === handle.runId
-                ) {
-                  emit(frame as AgentEvent)
-                }
-              },
-            })
-            const kind: AgentEventKind =
-              handle.controller.signal.aborted || result.stopReason === 'aborted'
-                ? 'cancelled'
-                : result.stopReason === 'error'
-                  ? 'error'
-                  : result.ok
-                    ? 'done'
-                    : 'error'
-            let emitMessage = result.message
-            let fatiaoCode: string | undefined
-            if (kind === 'error') {
-              const { classifyAgentError } = await import('./agent/agentErrors')
-              const c = classifyAgentError(result.errorMessage || result.message)
-              emitMessage = c.message
-              fatiaoCode = c.code
+            if (inproc) {
+              // Subagent context must be live BEFORE runPiGoal so in-proc pi
+              // tool calls can resolve the host-side SubagentManager. Dynamic
+              // import keeps the selfcheck stubs working (they only stub
+              // cancelAllSubagents).
+              const { beginSubagentRunContext } = await import(
+                './agent/subagent/subagentStore'
+              )
+              beginSubagentRunContext(sessionId, handle.runId, emit, handle.controller.signal, {
+                sessionCwd: resolveSessionCwd(sessionId, resolveLlmDataRoot()),
+                dataRoot: resolveLlmDataRoot(),
+                sandbox: false,
+                modelOverride: effectiveOverride ?? undefined,
+                // SubagentRunDeps.permissionMode is the dead 'default'|'full' shim.
+                permissionMode: permissionMode.approval === 'never' ? 'full' : 'default',
+              })
             }
-            emit({
-              sessionId,
-              runId: handle.runId,
-              kind,
-              ts: Date.now(),
-              ok: result.ok,
-              message: emitMessage,
-              fatiaoCode,
-            })
+
+            // sandboxed-worker forwards worker terminal events via onEvent;
+            // inproc runPiGoal emits done/error/cancelled itself. Both already
+            // attach sessionId + runId, so pass emit straight through.
+            let result: { ok: boolean; message: string; fatiaoCode?: string }
+            if (path === 'sandboxed-worker') {
+              const { runSandboxedWorker } = await import('./agent/sandbox/workerHost')
+              result = await runSandboxedWorker(goalStr, {
+                sessionId,
+                runId: handle.runId,
+                signal: handle.controller.signal,
+                onEvent: emit,
+                modelOverride: effectiveOverride ?? undefined,
+                permissionMode,
+                editLastUser,
+                kbs,
+              })
+            } else {
+              const { runPiGoal } = await import('./agent/piSession')
+              result = await runPiGoal(goalStr, {
+                sessionId,
+                runId: handle.runId,
+                signal: handle.controller.signal,
+                onEvent: emit,
+                modelOverride: effectiveOverride ?? undefined,
+                permissionMode,
+                editLastUser,
+                kbs,
+              })
+            }
+
+            const kind: AgentEventKind = handle.controller.signal.aborted
+              ? 'cancelled'
+              : result.ok
+                ? 'done'
+                : result.message === 'cancelled'
+                  ? 'cancelled'
+                  : 'error'
             runRegistry.finishRun(sessionId, kind, handle.runId)
             if (result.ok && !handle.controller.signal.aborted) {
               const { scheduleHostFollowUps } = await import('./agent/followUps')
@@ -480,13 +467,17 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
           } finally {
             // Order matters: drain children BEFORE approval context is dropped
-            // so gated child tools can still park while aborting.
+            // so gated child tools can still park while aborting. On
+            // sandboxed-worker this drain is a no-op on the host (the worker
+            // drains its own children).
             const { cancelAndDrainSubagents, endSubagentRunContext } = await import(
               './agent/subagent/subagentStore'
             )
             await cancelAndDrainSubagents(sessionId, 'parent_end')
-            endSubagentRunContext(sessionId)
-            endTodoRunContext(sessionId)
+            if (inproc) {
+              endSubagentRunContext(sessionId)
+              endTodoRunContext(sessionId)
+            }
             endApprovalRunContext(handle.runId)
             endAskUserRunContext(sessionId)
           }
@@ -680,57 +671,6 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       knowledgeBaseIds,
       attachments,
     )
-  })
-
-  ipcMain.handle('agent:warmup', async (e, params: unknown) => {
-    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
-      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
-    }
-    const parsed = WarmupSchema.safeParse(params)
-    if (!parsed.success) {
-      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
-    }
-
-    // Fail-open by design: warmup is best-effort and must never throw to the
-    // renderer, so a racing agent:run is never blocked or errored by it.
-    const { sessionId } = parsed.data
-    const dataRoot = resolveLlmDataRoot()
-    try {
-      // FIRST: real session folder must exist so cwd is a session dir, not workspace.
-      ensureSessionDir(sessionId)
-    } catch (err) {
-      appendDiag(dataRoot, {
-        scope: 'agentWarmup',
-        level: 'warn',
-        message: `ensureSessionDir failed: ${err instanceof Error ? err.message : String(err)}`,
-      })
-      return { ok: true }
-    }
-    // Same sandbox formula as runViaRpc so the warmed child's identity matches.
-    const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
-    let elevated: boolean | null = null
-    if (process.platform === 'win32') {
-      const { queryProcessElevation } = await import('./agent/sandbox/winToken')
-      elevated = queryProcessElevation()
-    }
-    const { warmup } = await import('./agent/rpc/parentRpcPool')
-    const result = await warmup({
-      sessionId,
-      runId: `warm-${sessionId}`,
-      cwd: resolveSessionCwd(sessionId, dataRoot),
-      sandbox: resolveRunPath(agentSandbox, elevated) === 'sandboxed-rpc',
-      dataRoot,
-      onEvent: () => {},
-      signal: new AbortController().signal,
-    })
-    if (!result.ok) {
-      appendDiag(dataRoot, {
-        scope: 'agentWarmup',
-        level: 'warn',
-        message: result.message ?? 'warmup failed',
-      })
-    }
-    return { ok: true }
   })
 
   // ── Approval ──

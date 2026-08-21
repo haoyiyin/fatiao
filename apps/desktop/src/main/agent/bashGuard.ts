@@ -72,10 +72,8 @@ function createCmdOperations(cmdPath: string): BashOperations {
   }
 }
 
-// Host (Electron CJS): pi is ESM-only — require() throws, so preload via import().
-// RPC child (jiti aliases the package): require() works. Do NOT import() there —
-// jiti is already loading this extension from inside pi, and import(pi) deadlocks
-// get_state (probe timeout, empty stderr).
+// Electron CJS extra entries (main + agentWorker) are CJS; pi is ESM-only
+// so preload via import(). CJS host AND agentWorker extra entry both need await import().
 let piBashTools: typeof import('@earendil-works/pi-coding-agent') | null = null
 const nodeRequire = createRequire(__filename)
 function tryRequirePi(): typeof import('@earendil-works/pi-coding-agent') | null {
@@ -85,11 +83,9 @@ function tryRequirePi(): typeof import('@earendil-works/pi-coding-agent') | null
     return null
   }
 }
-if (!process.env.FATIAO_TOOL_BRIDGE_PORT) {
-  void import('@earendil-works/pi-coding-agent').then((m) => {
-    piBashTools = m
-  })
-}
+void import('@earendil-works/pi-coding-agent').then((m) => {
+  piBashTools = m
+})
 
 /** Explicit await for callers that must guarantee pi is loaded before first use. */
 export async function ensurePiBashTools(): Promise<void> {

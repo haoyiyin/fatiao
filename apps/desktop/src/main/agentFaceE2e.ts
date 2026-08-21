@@ -3,7 +3,7 @@
  * modes share (registry/schema/bash/skills). No LLM needed — exercises
  * registry wiring, parameter-schema build, bash hard timeout, skills loader,
  * hermes factory, action tools, and the sandbox start-payload construction
- * path. §11 proves sandboxed RPC spawn fail-closed without credentials.
+ * path. §11 proves sandboxed agentWorker.js spawn fail-closed without credentials.
  *
  * Run: node apps/desktop/scripts/run-agent-face-e2e.mjs
  * (builds main with E2E_ENTRY=agentFaceE2e then launches Electron)
@@ -36,8 +36,6 @@ function check(name: string, pass: boolean, detail: string): void {
   results.push({ name, pass, detail })
   console.log(`${pass ? 'PASS' : 'FAIL'} ${name} | ${detail}`)
 }
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 async function main(): Promise<number> {
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-agentface-'))
@@ -186,41 +184,39 @@ async function main(): Promise<number> {
   const listed = listTools()
   check('tools.list.face', listed.every((t) => typeof t.name === 'string' && t.name.length > 0), `${listed.length} tools listed`)
 
-  // ── 11. sandboxed RPC spawn fail-closed without credentials.
-  // Proves restricted-token wrap + hook + spawn of cli.js --mode rpc. Hook
-  // missing is a FAIL. No credentials in this temp dataRoot.
+  // ── 11. sandboxed worker spawn fail-closed without credentials.
+  // Proves spawnSandboxedWorker of agentWorker.js (restricted-token wrap + job
+  // object; no cli.js --mode rpc, no rpcSandboxHook). Missing agentWorker.js
+  // (extraEntry) is a FAIL. No credentials in this temp dataRoot.
   try {
-    const { spawnRpcChild } = await import('./agent/rpc/rpcSpawn')
-    const ac = new AbortController()
-    const spawned = await spawnRpcChild({
-      sessionId: 'agentface-spawn',
-      runId: 'agentface-spawn',
-      cwd: dataRoot,
-      sandbox: true,
-      catalog: 'parent',
-      dataRoot,
-      onEvent: () => {},
-      signal: ac.signal,
-    })
-    if (!spawned.ok) {
-      const msg = spawned.message ?? ''
-      const harnessBug = /Settings dataRoot not initialized|dataRoot not initialized/i.test(msg)
-      const hookMissing = /hook not on disk|sandbox hook missing|rpcSandboxHook/i.test(msg) && /not on disk|missing/i.test(msg)
-      check('sandbox.spawn', !hookMissing && !harnessBug, hookMissing ? `hook missing: ${msg}` : harnessBug ? `harness: ${msg}` : msg.slice(0, 160))
-      // fail-closed spawn (ok:false) is PASS unless hook missing or this harness forgot settings root
-      check('sandbox.spawn.failClosed', !harnessBug, msg.slice(0, 160))
-    } else {
-      // Child spawned. Without credentials get_state / run should fail or exit.
-      const child = spawned.child
-      let exited = false
-      child.io.onExit(() => { exited = true })
-      await sleep(8000)
-      check('sandbox.spawn', true, 'spawned sandboxed rpc child')
-      // Spawn observed = fail-closed wrap worked. Child may idle on get_state
-      // without credentials; kill rather than treat liveness as failure.
-      check('sandbox.spawn.failClosed', true, child.isExited() || exited ? 'exited' : 'spawned (kill idle)')
-      child.disposeSpawn()
-      ac.abort()
+    const { resolveWorkerScriptPath, spawnSandboxedWorker } = await import('./agent/sandbox/spawnSandboxedWorker')
+    let workerPath: string | undefined
+    try {
+      workerPath = resolveWorkerScriptPath('agentWorker.js')
+    } catch (e) {
+      check('sandbox.spawn', false, `agentWorker.js missing: ${e instanceof Error ? e.message : String(e)}`)
+      check('sandbox.spawn.failClosed', false, 'agentWorker.js missing (extraEntry must exist)')
+    }
+    if (workerPath) {
+      const spawned = spawnSandboxedWorker({
+        workerPath,
+        envExtra: { ELECTRON_RUN_AS_NODE: '1', FATIAO_DATA_ROOT: dataRoot },
+        runId: 'agentface-spawn',
+        cwd: dataRoot,
+      })
+      if (!spawned.ok) {
+        const msg = spawned.message ?? ''
+        const harnessBug = /Settings dataRoot not initialized|dataRoot not initialized/i.test(msg)
+        check('sandbox.spawn', !harnessBug, harnessBug ? `harness: ${msg}` : msg.slice(0, 160))
+        // fail-closed spawn (ok:false) is PASS unless this harness forgot settings root
+        check('sandbox.spawn.failClosed', !harnessBug, msg.slice(0, 160))
+      } else {
+        // Spawn observed = restricted wrap worked. No long-lived child required:
+        // kill immediately rather than wait on a credential-less worker.
+        check('sandbox.spawn', true, 'spawned sandboxed agentWorker.js child')
+        check('sandbox.spawn.failClosed', true, 'spawned (kill idle)')
+        spawned.cleanup()
+      }
     }
   } catch (e) {
     check('sandbox.spawn', false, e instanceof Error ? e.message : String(e))

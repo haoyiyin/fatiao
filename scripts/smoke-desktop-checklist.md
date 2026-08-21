@@ -65,7 +65,7 @@ AppData root (after first launch): `%AppData%\Fatiao`
 
 - [ ] **7.1** 设置页可见「沙箱模式」开关；非 Windows 系统开关禁用，显示提示「当前系统不支持」
 - [ ] **7.2** 默认关闭；关闭时 pi 行为与旧版一致（进程内 plan → execute）
-- [ ] **7.3** Windows + 开沙箱 + `FATIAO_LLM_API_KEY` 有值：跑任务时 Task Manager 可见额外 Electron/node 子进程（`cli.js --mode rpc` / `rpcToolsExt.js`）；任务结束后退出
+- [ ] **7.3** Windows + 开沙箱 + `FATIAO_LLM_API_KEY` 有值：跑任务时 Task Manager 可见额外 Electron/node 子进程（`agentWorker.js`）；任务结束后退出
 - [ ] **7.4** 沙箱开：`mouse.moveTo` 等 tool 正常执行（主进程 koffi；worker 仅规划不接触 automation）
 - [ ] **7.5** 沙箱开：取消任务 → 子进程结束（abort + 2s kill；job 亦杀树）
 - [ ] **7.6** 沙箱开 + worker 缺失 / token 或 CreateProcessAsUser 失败：聊天明确错误，不静默退回进程内

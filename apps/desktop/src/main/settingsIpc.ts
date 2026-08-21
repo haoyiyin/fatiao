@@ -82,7 +82,7 @@ export function registerSettingsIpc(): void {
           (next.agentSelfImprove !== undefined && next.agentSelfImprove !== prev.agentSelfImprove)
         if (poolAffectingChanged) {
           try {
-            await import('./agent/rpc/parentRpcPool').then((m) => m.disposeAll('sandbox-setting'))
+            await import('./agent/sandbox/workerHost').then((m) => m.disposeAll('sandbox-setting'))
           } catch {
             // pool teardown is best-effort; setting write already applied
           }

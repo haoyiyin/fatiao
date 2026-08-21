@@ -199,7 +199,7 @@ grepCheck('llmConfig isolates plugin_', 'apps/desktop/src/main/agent/llmConfig.t
 grepCheck('childSession passes dataRoot', 'apps/desktop/src/main/agent/subagent/childSession.ts', [
   'ensureCustomProvidersRegistered(rt, dataRoot)',
 ])
-grepCheck('rpcSpawn wires plugins + isolates key', 'apps/desktop/src/main/agent/rpc/rpcSpawn.ts', [
+grepCheck('workerHost wires plugins + isolates key', 'apps/desktop/src/main/agent/sandbox/workerHost.ts', [
   'listEnabledPluginProviders',
   'plugin_',
   'interpolateProviderBaseUrl',

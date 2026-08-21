@@ -148,7 +148,7 @@ export function registerSessionIpc(): void {
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       try {
-        await import('./agent/rpc/parentRpcPool').then((m) => m.dispose(sessionId))
+        await import('./agent/sandbox/workerHost').then((m) => m.dispose(sessionId))
       } catch {
         // pool miss / teardown error — never block session delete
       }

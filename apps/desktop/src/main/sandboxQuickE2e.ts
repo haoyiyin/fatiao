@@ -1,5 +1,5 @@
-// sandbox quick e2e: probe runViaRpc({ sandbox:true }) end to end.
-// rpcSpawn owns egress — no manual egress proxy here.
+// sandbox quick e2e: probe runSandboxedWorker end to end.
+// workerHost owns egress — no manual egress proxy here.
 import { app } from 'electron'
 import { join } from 'path'
 import { mkdirSync, readFileSync, existsSync } from 'fs'
@@ -30,18 +30,28 @@ app.whenReady().then(async () => {
       override = { providerId: raw.llmProvider, modelId: meta?.modelId || raw.llmModel }
     } catch { /* probe without override */ }
 
-    const { runViaRpc } = await import('./agent/rpc/rpcHost')
+    const { runSandboxedWorker } = await import('./agent/sandbox/workerHost')
+    // HITL mirror: approval + ask-user host contexts on every path; no
+    // todo/subagent contexts on the host (the worker runs its own).
+    const { beginApprovalRunContext, endApprovalRunContext } = await import('./agent/approvalQueue')
+    const { beginAskUserRunContext, endAskUserRunContext } = await import('./agent/askUserUi')
+    const onEvent = (e: unknown) => console.log('EVENT', JSON.stringify(e).slice(0, 300))
+    const sessionId = 'e2e-sbx-probe'
+    const runId = 'e2e-sbx-probe'
     const ac = new AbortController()
     const hardStop = setTimeout(() => { console.log('PROBE TIMEOUT'); ac.abort(); app.exit(1) }, 9 * 60 * 1000)
-    const result = await runViaRpc({
-      sessionId: 'e2e-sbx-probe',
-      runId: 'e2e-sbx-probe',
-      goal: '用 bash 执行 echo sandbox-link-ok 并汇报输出（只做这一步，然后结束）。',
+    beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
+    beginAskUserRunContext(sessionId, runId, onEvent)
+    const result = await runSandboxedWorker('用 bash 执行 echo sandbox-link-ok 并汇报输出（只做这一步，然后结束）。', {
+      sessionId,
+      runId,
       signal: ac.signal,
-      sandbox: true,
       modelOverride: override,
-      onEvent: (e) => console.log('EVENT', JSON.stringify(e).slice(0, 300)),
+      permissionMode: { approval: 'never' },
+      onEvent,
     })
+    endApprovalRunContext(runId)
+    endAskUserRunContext(sessionId)
     clearTimeout(hardStop)
     console.log('RESULT', result)
     app.exit(result.ok ? 0 : 1)

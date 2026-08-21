@@ -84,7 +84,7 @@ function adaptRestrictedChild(rc: RestrictedChild): SandboxChild {
  * Packaged: looks under app.asar.unpacked (never app.asar).
  * Dev: looks relative to __dirname (same dir and parent dir, for bundler chunk layouts).
  *
- * @param workerFileName e.g. 'rpcToolsExt.js' / 'rpcSandboxHook.js'
+ * @param workerFileName e.g. 'agentWorker.js'
  */
 export function resolveWorkerScriptPath(workerFileName: string): string {
   const candidates: string[] = []

@@ -21,7 +21,6 @@ import {
   scheduleComposerFocus,
 } from './composerFocus'
 import { useConfirmFullPermission } from './permissionConfirm'
-import { requestComposerWarmup } from './composerWarmup'
 import QueueStrip from './QueueStrip'
 import { openSettingsModelPage } from '../layout/settingsNav'
 import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
@@ -118,7 +117,6 @@ export default function ChatComposer({
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(v.trim().length > 0)
-    void requestComposerWarmup({ activeSessionId: store.activeSessionId, dispatch })
   }, [store.activeSessionId, dispatch])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
@@ -381,7 +379,7 @@ export default function ChatComposer({
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
   const card = (
-      <div className="ft-composer-card" onFocusCapture={() => void requestComposerWarmup({ activeSessionId: store.activeSessionId, dispatch })}>
+      <div className="ft-composer-card">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet name="conversation.input.left" />

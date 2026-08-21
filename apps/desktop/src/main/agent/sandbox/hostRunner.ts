@@ -45,8 +45,8 @@ export function applyLowIntegrityLabel(dr: string, dir: string): Promise<void> {
 }
 
 /**
- * Host side of one bridged desktop tool_call. Shared by the loopback TCP
- * bridge (rpcToolBridge) so the policy — allowlist, ask_user_question HITL,
+ * Host side of one bridged desktop tool_call. Shared by the sandboxed
+ * worker JSONL loop (workerHost) so the policy — allowlist, ask_user_question HITL,
  * approval gate, circuit breaker, invocation, vision.capture rewrite,
  * tool_start/tool_end synthesis — exists exactly once.
  */

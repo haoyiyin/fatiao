@@ -1,5 +1,6 @@
 /**
  * Source invariant: per-child ModelRuntime, no local/cloud split.
+ * Product path (factories missing) is createAgentSession — never spawnRpcSession.
  * Run: node apps/desktop/src/main/agent/subagent/childRuntime.selfcheck.mjs
  */
 import { readFileSync } from 'fs'
@@ -19,19 +20,18 @@ function assert(cond, label) {
   console.log('PASS:', label)
 }
 
-// Product branch (factories missing) → spawnRpcSession; no fallthrough to
-// createAgentSession when factories is missing.
-assert(/if\s*\(\s*!opts\.extensionFactories\s*\)\s*\{[\s\S]*?spawnRpcSession/.test(childSession),
-  'product branch includes spawnRpcSession')
+// RPC transport is gone — childSession must never mention spawnRpcSession.
+assert(!childSession.includes('spawnRpcSession'), 'childSession has no spawnRpcSession')
 
-// Extract the product branch body (first `if (!opts.extensionFactories)` block)
-// and assert it does NOT contain createAgentSession.
-const productBranch = childSession.match(/if\s*\(\s*!opts\.extensionFactories\s*\)\s*\{[\s\S]*?\n  \}/)
-assert(!!productBranch, 'product branch block found')
-assert(!productBranch[0].includes('createAgentSession'), 'product branch does not contain createAgentSession')
+// Product path is createAgentSession.
+assert(childSession.includes('createAgentSession'), 'childSession contains createAgentSession')
+assert(!/if\s*\(\s*!opts\.extensionFactories\s*\)\s*\{[\s\S]*?spawnRpcSession/.test(childSession),
+  'no spawnRpcSession product branch')
 
-// Factories branch (in-process arm) still contains createAgentSession.
-assert(childSession.includes('createAgentSession'), 'factories branch still contains createAgentSession')
+// The in-process arm no longer throws when model/modelRuntime are missing;
+// it resolves them via createChildModelRuntime.
+assert(!/runChildSession in-process path requires model and modelRuntime/.test(childSession),
+  'in-process arm does not require model and modelRuntime')
 
 // ModelRuntime.create / setRuntimeApiKey / resolveModel remain inside
 // createChildModelRuntime / in-process arm only.
@@ -39,7 +39,10 @@ assert(childSession.includes('ModelRuntime.create'), 'childSession creates Model
 assert(childSession.includes('setRuntimeApiKey'), 'childSession re-applies api key')
 assert(childSession.includes('resolveModel'), 'childSession resolveModel on child runtime')
 assert(/async function createChildModelRuntime\([\s\S]*?\n\}/.test(childSession), 'createChildModelRuntime present')
-assert(!productBranch[0].includes('ModelRuntime.create'), 'product branch does not create ModelRuntime')
+
+// Missing model → resolve from dataRoot + modelOverride via resolveLlmConfig.
+assert(/resolveLlmConfig\(\{\s*dataRoot,\s*override:\s*opts\.modelOverride\s*\}\)/.test(childSession),
+  'createChildModelRuntime resolves llm config with modelOverride')
 
 const createCall = childSession.match(/createAgentSession\(\{[\s\S]*?\}\)/)
 assert(!!createCall, 'createAgentSession call found')

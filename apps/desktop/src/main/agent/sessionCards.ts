@@ -1,7 +1,8 @@
 // Slice 5 — top-level session-cwd files created by write/bash become artifact
 // cards via a fake `artifact.create` tool_end (mapped AgentEvent shape, so the
-// agentIpc kind+sessionId+runId filter accepts it). Parent rpcHost only; child
-// RPC intentionally not wired. Fail-open everywhere: card import is cosmetic.
+// agentIpc kind+sessionId+runId filter accepts it). Shared by the inproc parent
+// (runPiGoal) and the sandboxed agent worker. Fail-open everywhere: card import is
+// cosmetic.
 import { readdirSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { AUTO_CARD_EXT, importSessionCwdFile } from '../../artifact/tools'
@@ -41,7 +42,7 @@ function emitFakeCreateCard(
   })
 }
 
-export function createRpcHostCards(opts: {
+export function createSessionCards(opts: {
   sessionId: string
   runId: string
   cwd: string

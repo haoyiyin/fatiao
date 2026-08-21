@@ -106,12 +106,12 @@ async function run_() {
     'RunSchema default is ask',
   )
 
-  // ── resolveRunPath: elevated/sandbox → sandboxed rpc; else unsandboxed rpc ──
-  check(resolveRunPath(false, true) === 'sandboxed-rpc', 'elevated → sandboxed-rpc')
-  check(resolveRunPath(true, false) === 'sandboxed-rpc', 'sandbox enabled → sandboxed-rpc')
-  check(resolveRunPath(false, false) === 'rpc', 'sandbox disabled → rpc')
-  check(resolveRunPath(true, null) === 'sandboxed-rpc', 'elevated unknown + sandbox → sandboxed-rpc')
-  check(resolveRunPath(false, null) === 'rpc', 'elevated unknown + no sandbox → rpc')
+  // ── resolveRunPath: elevated/sandbox → sandboxed worker; else inproc ──
+  check(resolveRunPath(false, true) === 'sandboxed-worker', 'elevated → sandboxed-worker')
+  check(resolveRunPath(true, false) === 'sandboxed-worker', 'sandbox enabled → sandboxed-worker')
+  check(resolveRunPath(false, false) === 'inproc', 'sandbox disabled → inproc')
+  check(resolveRunPath(true, null) === 'sandboxed-worker', 'elevated unknown + sandbox → sandboxed-worker')
+  check(resolveRunPath(false, null) === 'inproc', 'elevated unknown + no sandbox → inproc')
 
   // ── requestApproval: approval 'never' → deterministic reject, no emit ──
   const emitted = []

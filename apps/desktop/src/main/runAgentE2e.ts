@@ -4,8 +4,8 @@
  * extensions, once in-process (系统) and once sandboxed (沙箱). Collects every
  * tool_start/tool_end and terminal event to surface mode-specific bugs.
  *
- * Both arms run via runViaRpc: 'inproc' is the unsandboxed RPC child,
- * 'sandbox' wraps the RPC child in OS isolation.
+ * 'inproc' runs runPiGoal directly in the Electron main process; 'sandbox'
+ * runs runSandboxedWorker (OS-isolated agentWorker.js child).
  *
  * Real data root is used on purpose: credentials, seeded skills and the action
  * library all live there. Uses a throwaway sessionId (legacy workspace cwd)
@@ -24,7 +24,8 @@ import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setActionsDataRoot } from './actions/actionsStore'
 import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, registerOfficeTools } from './tools'
-import { runViaRpc } from './agent/rpc/rpcHost'
+import { runPiGoal } from './agent/piSession'
+import { runSandboxedWorker } from './agent/sandbox/workerHost'
 import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
@@ -138,29 +139,38 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
       setCurrentAgentRunId(runId)
       beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
       beginAskUserRunContext(sessionId, runId, onEvent)
-      beginTodoRunContext(sessionId, runId, onEvent)
-      beginSubagentRunContext(sessionId, runId, onEvent, ac.signal, {
-        sessionCwd: resolveSessionCwd(sessionId, realDataRoot()),
-        dataRoot: realDataRoot(),
-        sandbox: mode === 'sandbox',
-        modelOverride: override,
-        permissionMode: 'full', // approval never
-      })
-      try {
-        return await runViaRpc({
-          sessionId,
-          runId,
-          goal,
-          signal: ac.signal,
-          onEvent: (e) => onEvent(e as AgentEvent),
-          permissionMode: { approval: 'never' },
+      // Mirrors agentIpc: todo/subagent host contexts exist on the inproc path
+      // only — the sandboxed worker runs its own subagents inside the worker.
+      if (mode === 'inproc') {
+        beginTodoRunContext(sessionId, runId, onEvent)
+        beginSubagentRunContext(sessionId, runId, onEvent, ac.signal, {
+          sessionCwd: resolveSessionCwd(sessionId, realDataRoot()),
+          dataRoot: realDataRoot(),
+          sandbox: false,
           modelOverride: override,
-          sandbox: mode === 'sandbox',
+          permissionMode: 'full', // approval never
         })
+      }
+      const runOpts = {
+        sessionId,
+        runId,
+        signal: ac.signal,
+        onEvent,
+        permissionMode: { approval: 'never' } as const,
+        modelOverride: override,
+      }
+      try {
+        return mode === 'sandbox'
+          ? await runSandboxedWorker(goal, runOpts)
+          : await runPiGoal(goal, runOpts)
       } finally {
+        // Drain before approval context drops; host drain is a no-op on the
+        // sandbox path (the worker drains its own children).
         await cancelAndDrainSubagents(sessionId, 'parent_end')
-        endSubagentRunContext(sessionId)
-        endTodoRunContext(sessionId)
+        if (mode === 'inproc') {
+          endSubagentRunContext(sessionId)
+          endTodoRunContext(sessionId)
+        }
         endApprovalRunContext(runId)
         endAskUserRunContext(sessionId)
       }
@@ -171,18 +181,12 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
     clearTimeout(timer)
   }
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(0)
-  // runViaRpc does not emit kind:done (agentIpc synthesizes it). Mirror that here.
+  // runPiGoal / runSandboxedWorker emit kind:done themselves. No terminal after
+  // return is a product bug — surface it as an error, not a synthesized done.
   if (!terminal) {
-    const aborted = ac.signal.aborted || result.stopReason === 'aborted' || result.stopReason === 'aborting'
-    terminal = aborted
-      ? { kind: 'cancelled', message: result.message }
-      : result.stopReason === 'error'
-        ? { kind: 'error', message: result.errorMessage || result.message }
-        : result.ok
-          ? { kind: 'done' }
-          : { kind: 'error', message: result.message }
+    terminal = { kind: 'error', message: `no terminal event after return (ok=${result.ok})` }
   }
-  console.log(`  [${mode}] rpcResult ok=${result.ok} stop=${result.stopReason ?? ''} msg=${(result.message ?? '').slice(0, 120)}`)
+  console.log(`  [${mode}] goalResult ok=${result.ok} msg=${(result.message ?? '').slice(0, 120)}`)
 
   // ── assertions ──
   const toolNames = Object.keys(toolCalls)
@@ -302,7 +306,7 @@ async function main(): Promise<number> {
   await runOne('inproc', E2E_GOAL, override)
   }
   if (process.env['RUN_MODE'] !== 'inproc') {
-    console.log('\n─── RUN 2: sandboxed RPC (沙箱) ───')
+    console.log('\n─── RUN 2: sandboxed worker (沙箱) ───')
     const shortGoal = `请依次执行以下 5 个任务，每步必须用指定工具并汇报结果（不许跳过、不许只用文字回答）：1) 用 bash 执行 echo sandbox-ok 2) 用 clipboard.set 写入 "e2e-clip-check-42" 再用 clipboard.get 读回 3) 用 file.search 搜索含 "workflow" 的文件 4) 用 window.getState 获取当前窗口状态 5) 用 system.beep 响一声。最后逐项总结。`
     // Full goal so every assertion in runOne is applicable (same coverage as inproc).
     await runOne('sandbox', E2E_GOAL, override)
