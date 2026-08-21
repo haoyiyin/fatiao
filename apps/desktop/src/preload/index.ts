@@ -128,10 +128,18 @@ const api = {
     ipcRenderer.invoke('knowledge:create', { name }),
   kbRemove: (kbId: string): Promise<unknown> =>
     ipcRenderer.invoke('knowledge:remove', { kbId }),
-  kbAddFiles: (kbId: string): Promise<unknown> =>
-    ipcRenderer.invoke('knowledge:addFiles', { kbId }),
-  kbRemoveFile: (kbId: string, fileId: string): Promise<unknown> =>
-    ipcRenderer.invoke('knowledge:removeFile', { kbId, fileId }),
+  kbRename: (kbId: string, name: string): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:rename', { kbId, name }),
+  kbPickFiles: (kbId: string, __testPaths?: string[]): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:pickFiles', { kbId, __testPaths }),
+  kbCommitFiles: (
+    kbId: string,
+    addPickIds: string[],
+    removeFileIds: string[],
+  ): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:commitFiles', { kbId, addPickIds, removeFileIds }),
+  kbDropPicks: (kbId: string, pickIds?: string[]): Promise<unknown> =>
+    ipcRenderer.invoke('knowledge:dropPicks', { kbId, pickIds }),
   kbStatus: (): Promise<unknown> => ipcRenderer.invoke('knowledge:status'),
   onKbProgress: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

@@ -308,6 +308,15 @@ export type MessageKey =
   | 'kb.uploadDone'
   | 'kb.uploadFailed'
   | 'kb.uploadHint'
+  | 'kb.back'
+  | 'kb.save'
+  | 'kb.saveSuccess'
+  | 'kb.rename'
+  | 'kb.renamePlaceholder'
+  | 'kb.unsavedTitle'
+  | 'kb.unsavedBody'
+  | 'kb.draftAdded'
+  | 'kb.commitFailed'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
@@ -785,6 +794,15 @@ const zh: Record<MessageKey, string> = {
   'kb.uploadFailed': '失败',
   'kb.uploadHint':
     '支持 txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/图片/音频，单文件 ≤5MB',
+  'kb.back': '返回',
+  'kb.save': '保存',
+  'kb.saveSuccess': '已保存',
+  'kb.rename': '重命名',
+  'kb.renamePlaceholder': '知识库名称',
+  'kb.unsavedTitle': '丢弃未保存的更改？',
+  'kb.unsavedBody': '加入或删除的文件尚未入库。离开后草稿丢弃。',
+  'kb.draftAdded': '待保存',
+  'kb.commitFailed': '保存失败',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -1261,6 +1279,15 @@ const en: Record<MessageKey, string> = {
   'kb.uploadFailed': 'failed',
   'kb.uploadHint':
     'Supports txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/images/audio, ≤5MB each',
+  'kb.back': 'Back',
+  'kb.save': 'Save',
+  'kb.saveSuccess': 'Saved',
+  'kb.rename': 'Rename',
+  'kb.renamePlaceholder': 'KB name',
+  'kb.unsavedTitle': 'Discard unsaved changes?',
+  'kb.unsavedBody': 'Added or removed files are not indexed yet. Leaving discards the draft.',
+  'kb.draftAdded': 'unsaved',
+  'kb.commitFailed': 'Save failed',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',

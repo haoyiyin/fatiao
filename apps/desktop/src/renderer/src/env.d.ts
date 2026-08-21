@@ -105,8 +105,10 @@ automationPing: () => Promise<unknown>
     kbList: () => Promise<unknown>
     kbCreate: (name: string) => Promise<unknown>
     kbRemove: (kbId: string) => Promise<unknown>
-    kbAddFiles: (kbId: string) => Promise<unknown>
-    kbRemoveFile: (kbId: string, fileId: string) => Promise<unknown>
+    kbRename: (kbId: string, name: string) => Promise<unknown>
+    kbPickFiles: (kbId: string, __testPaths?: string[]) => Promise<unknown>
+    kbCommitFiles: (kbId: string, addPickIds: string[], removeFileIds: string[]) => Promise<unknown>
+    kbDropPicks: (kbId: string, pickIds?: string[]) => Promise<unknown>
     kbStatus: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings

@@ -79,6 +79,14 @@ if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('disable-gpu-compositing')
 }
 
+// Isolated profile (QA / second instance): honor FATIAO_DATA_ROOT as userData
+// BEFORE the single-instance lock, or Electron keys the lock on the default
+// AppData\Fatiao path and the second process just quits.
+{
+  const isolated = process.env['FATIAO_DATA_ROOT']?.trim()
+  if (isolated) app.setPath('userData', isolated)
+}
+
 // Single-instance lock: quit second instance, enter no-op mode.
 // Packaged Steam launches may request a relaunch first — honor it BEFORE
 // taking the lock, or the relaunched second process loses the lock and the
@@ -175,7 +183,8 @@ if (gotLock) {
       optimizer.watchWindowShortcuts(window)
     })
 
-    const dataRoot = join(app.getPath('appData'), 'Fatiao')
+    const dataRoot =
+      process.env['FATIAO_DATA_ROOT']?.trim() || join(app.getPath('appData'), 'Fatiao')
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     migrateAgentLayoutIfNeeded(dataRoot)
     AutomationBackend.setDataRoot(dataRoot)

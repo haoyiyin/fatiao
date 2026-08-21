@@ -177,6 +177,20 @@ export function create(name: string): KB {
   return kb
 }
 
+export function rename(id: string, name: string): KB {
+  const trimmed = name.trim()
+  if (!trimmed) throw new Error('知识库名称不能为空')
+  const idx = load()
+  const kb = idx.kbs.find((k) => k.id === id)
+  if (!kb) throw kbErr('知识库不存在', FatiaoErrorCode.KB_NOT_FOUND)
+  if (idx.kbs.some((k) => k.id !== id && k.name === trimmed)) {
+    throw kbErr('知识库名称已存在', FatiaoErrorCode.KB_DUPLICATE_NAME)
+  }
+  kb.name = trimmed
+  save(idx)
+  return kb
+}
+
 export function remove(id: string): boolean {
   const idx = load()
   const before = idx.kbs.length

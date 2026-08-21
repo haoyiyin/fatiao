@@ -5,8 +5,8 @@
 // cosmetic.
 import { readdirSync, statSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import { AUTO_CARD_EXT, importSessionCwdFile } from '../../artifact/tools'
-import type { AgentEvent } from '../types'
+import { AUTO_CARD_EXT, importSessionCwdFile } from '../artifact/tools'
+import type { AgentEvent } from './types'
 
 const SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
 
