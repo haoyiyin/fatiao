@@ -980,6 +980,30 @@ export function useAgentBridge() {
         })
       }
       const goal = text
+      // Warm the sandbox worker pool BEFORE agent:run so the first reply reuses
+      // a pre-spawned worker instead of paying the full cold-start (spawn +
+      // icacls + egress + pi import) on the critical path. agent:warmup now
+      // resolves when the pooled worker is ready (or fails open). Fire-and-forget
+      // callers (composer focus) still just pre-warm; this await guarantees the
+      // pool is ready exactly when Send needs it. No-op on non-Windows / non-sandbox.
+      try {
+        const api = (window.api as {
+          agentWarmup?: (p: {
+            sessionId: string
+            knowledgeBaseIds?: string[]
+            modelOverride?: { providerId: string; modelId: string }
+          }) => Promise<{ ok?: boolean; ready?: boolean }>
+        })?.agentWarmup
+        if (typeof api === 'function') {
+          await api({
+            sessionId: sid,
+            ...(mo?.providerId && mo?.modelId ? { modelOverride: mo } : {}),
+            ...(knowledgeBaseIds.length > 0 ? { knowledgeBaseIds } : {}),
+          })
+        }
+      } catch {
+        // warmup is best-effort — never block Send on a warmup failure
+      }
       const res = (await window.api.agentRun({
         sessionId: sid,
         goal,

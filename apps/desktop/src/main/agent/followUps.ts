@@ -128,7 +128,8 @@ export async function generateFollowUpsDetailed(opts: {
         signal,
         // Enough for 3–5 short JSON strings (open-webui has no hard cap here; keep modest).
         maxTokens: 512,
-        temperature: 0.7,
+        // No temperature: several providers (openai-codex / custom routers) reject
+        // the temperature param outright — omitting it is portable across all of them.
       },
     )
 

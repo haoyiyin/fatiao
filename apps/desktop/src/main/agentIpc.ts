@@ -699,13 +699,25 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')
     // Idempotent: skip if a warmup is already in flight for this sessionId.
-    if (getWarmupPromise(sessionId)) return { ok: true }
-    // Fire-and-forget: warmupPool is idempotent (returns a pooled worker on hit)
-    // and swallows its own failures — first Send cold-spawns if warmup fails.
-    void warmupPool({ sessionId, dataRoot: dr, modelOverride, kbs }).catch(() => {
-      /* non-fatal: warmup failure falls back to cold spawn */
-    })
-    return { ok: true }
+    const inflight = getWarmupPromise(sessionId)
+    if (inflight) {
+      // Wait for the in-flight warmup to reach ready so a racing Send can reuse
+      // the pooled worker instead of cold-spawning. Fail-open on error.
+      try {
+        await inflight
+      } catch {
+        /* non-fatal */
+      }
+      return { ok: true, ready: true }
+    }
+    // Await ready so callers (Send path) can rely on a pooled worker existing
+    // when agent:run arrives. Failure falls back to cold spawn (non-fatal).
+    try {
+      const entry = await warmupPool({ sessionId, dataRoot: dr, modelOverride, kbs })
+      return { ok: true, ready: true, pid: entry.child.pid }
+    } catch {
+      return { ok: true, ready: false }
+    }
   })
 
   // ── Approval ──
