@@ -1,6 +1,6 @@
-import { BrowserWindow, WebContentsView, dialog } from 'electron'
+import { BrowserWindow, WebContentsView } from 'electron'
 import { pathToFileURL } from 'url'
-import { basename, isAbsolute } from 'path'
+import { isAbsolute } from 'path'
 import { writeFileSync } from 'fs'
 import { completeNavigateUrl } from './completeNavigateUrl'
 import { getLastUrl, setLastUrl, upsert } from './browserHistory'
@@ -22,9 +22,8 @@ export interface BrowserState {
 }
 
 type NavigateResult = { ok: true } | { ok: false; message: string }
-type OpenLocalFileResult =
-  | { ok: true; value: { canceled: true } | { url: string; fileName: string } }
-  | { ok: false; message: string }
+
+const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
 
 let view: WebContentsView | null = null
 let win: BrowserWindow | null = null
@@ -158,6 +157,8 @@ function attachToWindow(w: BrowserWindow | null): BrowserState {
     const last = getLastUrl()
     if (!currentUrl && last && /^https?:\/\//i.test(last)) {
       navigate(last)
+    } else if (!currentUrl) {
+      navigate(DEFAULT_HOME_URL)
     }
   }
   return getState()
@@ -169,16 +170,17 @@ function setBounds(rect: BrowserBounds): BrowserState {
   if (!v || !w || w.isDestroyed()) return getState()
 
   if (rect.width <= 0 || rect.height <= 0) {
-    // Tab closed/hidden: blank the page so it stops executing, then detach.
-    blank()
+    // Hidden (collapse / tab close): keep the page alive. Just detach from
+    // the window — do NOT loadURL('about:blank'). Remount sends real bounds
+    // and the page (history, scroll, JS state) is exactly as it was.
     if (attached) {
       try {
         w.contentView.removeChildView(v)
       } catch {
         // ignore — window may already be tearing down
       }
-      attached = false
     }
+    attached = false
     broadcast()
     return getState()
   }
@@ -242,29 +244,6 @@ function reload(): void {
 
 function stop(): void {
   view?.webContents.stop()
-}
-
-function blank(): void {
-  const wc = view?.webContents
-  if (!wc || wc.isDestroyed()) return
-  approvedUrls = new Set(['about:blank'])
-  void wc.loadURL('about:blank').catch(() => undefined)
-}
-
-async function openLocalFile(): Promise<OpenLocalFileResult> {
-  const w = win
-  if (!w || w.isDestroyed()) {
-    return { ok: false, message: 'No window available' }
-  }
-  const { canceled, filePaths } = await dialog.showOpenDialog(w, {
-    properties: ['openFile'],
-    filters: [{ name: 'Web pages', extensions: ['html', 'htm', 'pdf'] }],
-  })
-  if (canceled || filePaths.length === 0) {
-    return { ok: true, value: { canceled: true } }
-  }
-  const filePath = filePaths[0]
-  return { ok: true, value: { url: pathToFileURL(filePath).href, fileName: basename(filePath) } }
 }
 
 // ── CDP serialization ──
@@ -386,7 +365,6 @@ export const browserViewHost = {
   reload,
   stop,
   getState,
-  openLocalFile,
   ensureDebugger,
   detachDebugger,
   cdpSend,

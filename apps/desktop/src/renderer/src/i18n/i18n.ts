@@ -53,7 +53,7 @@ export type MessageKey =
   | 'output.browserBack'
   | 'output.browserForward'
   | 'output.browserReload'
-  | 'output.browserOpenLocal'
+  | 'output.browserReopen'
   | 'output.browserAddressPlaceholder'
   | 'output.browserClose'
 
@@ -536,7 +536,7 @@ const zh: Record<MessageKey, string> = {
   'output.browserBack': '后退',
   'output.browserForward': '前进',
   'output.browserReload': '刷新',
-  'output.browserOpenLocal': '打开本地文件',
+  'output.browserReopen': '打开浏览器',
   'output.browserAddressPlaceholder': '输入网址或本地文件路径，回车访问',
   'output.browserClose': '关闭浏览器',
 
@@ -1020,7 +1020,7 @@ const en: Record<MessageKey, string> = {
   'output.browserBack': 'Back',
   'output.browserForward': 'Forward',
   'output.browserReload': 'Reload',
-  'output.browserOpenLocal': 'Open local file',
+  'output.browserReopen': 'Open browser',
   'output.browserAddressPlaceholder': 'Enter a URL or local file path, then press Enter',
   'output.browserClose': 'Close browser',
 

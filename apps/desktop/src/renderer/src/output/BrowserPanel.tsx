@@ -4,7 +4,6 @@ import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   ReloadOutlined,
-  FolderOpenOutlined,
   CloseOutlined,
   EnterOutlined,
 } from '@ant-design/icons'
@@ -152,20 +151,6 @@ export default function BrowserPanel(): JSX.Element {
     if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
   }
 
-  const doOpenLocal = async () => {
-    const res = await window.api.browser.openLocalFile()
-    if (!res.ok) {
-      msg.warning(res.message || t(locale, 'chat.unknownError'))
-      return
-    }
-    if ('canceled' in res.value) return
-    urlRef.current = res.value.url
-    addressRef.current = res.value.url
-    setAddress(res.value.url)
-    editingRef.current = false
-    await doNavigate(res.value.url)
-  }
-
   const onAddressEnter = () => {
     const url = addressRef.current.trim()
     if (!url) return
@@ -213,14 +198,6 @@ export default function BrowserPanel(): JSX.Element {
             />
           </Space>
           <span style={{ flex: 1 }} />
-          <Button
-            size="small"
-            type="text"
-            icon={<FolderOpenOutlined />}
-            onClick={() => void doOpenLocal()}
-            title={t(locale, 'output.browserOpenLocal')}
-            aria-label={t(locale, 'output.browserOpenLocal')}
-          />
           <Button
             size="small"
             type="text"

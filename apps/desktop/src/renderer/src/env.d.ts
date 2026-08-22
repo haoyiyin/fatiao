@@ -264,10 +264,6 @@ automationPing: () => Promise<unknown>
       forward: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
       reload: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
       stop: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      openLocalFile: () => Promise<
-        | { ok: true; value: { canceled: true } | { url: string; fileName: string } }
-        | { ok: false; message: string; fatiaoCode?: string }
-      >
       getState: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
       onState: (cb: (state: BrowserState) => void) => (() => void)
       onReveal: (cb: () => void) => (() => void)

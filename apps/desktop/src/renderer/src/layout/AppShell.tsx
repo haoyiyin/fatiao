@@ -1,5 +1,6 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
-import { Layout } from 'antd'
+import { FloatButton, Layout } from 'antd'
+import { GlobalOutlined } from '@ant-design/icons'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
@@ -61,10 +62,11 @@ export default function AppShell(): JSX.Element {
 
   const hasActiveTask = Boolean(store.activeSessionId)
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
-  // Panel opens when the user explicitly opened it (openedMap) OR clicked an artifact
-  // card (activeArtifactId). It never auto-opens just because an artifact/workflow exists.
+  // Panel opens when the user explicitly opened it (openedMap), clicked an artifact
+  // card (activeArtifactId), or the browser was revealed. A live browser tab alone
+  // no longer forces the panel open — collapse keeps the tab alive in background.
   const isOpened = store.activeSessionId
-    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId || !!activeSession?.activeBrowserTab
+    ? !!openedMap[store.activeSessionId] || !!activeSession?.activeArtifactId
     : false
 
   const outputVisible = hasActiveTask && isOpened
@@ -137,12 +139,10 @@ export default function AppShell(): JSX.Element {
 
   const handleCollapseOutput = useCallback(() => {
     if (!store.activeSessionId) return
-    // Collapse must also drop the selected artifact so the panel stays closed until the user re-opens.
+    // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
+    // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
     if (activeSession?.activeArtifactId) {
       dispatch({ type: 'ui/closeArtifact', sessionId: store.activeSessionId })
-    }
-    if (activeSession?.activeBrowserTab) {
-      dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId })
     }
     setOpenedMap((m) => {
       const { [store.activeSessionId!]: _, ...rest } = m
@@ -156,7 +156,7 @@ export default function AppShell(): JSX.Element {
         return next
       })
     }
-  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, activeSession?.activeBrowserTab, dispatch])
+  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, dispatch])
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return
@@ -299,6 +299,19 @@ export default function AppShell(): JSX.Element {
                   onCollapse={handleCollapseOutput}
                 />
               </div>
+            ) : null}
+            {!showOverlay && mainView === 'chat' && activeSession?.activeBrowserTab ? (
+              <FloatButton
+                className="ft-browser-reopen"
+                icon={<GlobalOutlined />}
+                tooltip={t(settings.locale, 'output.browserReopen')}
+                onClick={() => {
+                  handleShowOutput()
+                  if (store.activeSessionId) {
+                    dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
+                  }
+                }}
+              />
             ) : null}
           </div>
         )}

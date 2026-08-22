@@ -14,7 +14,7 @@ import { completeNavigateUrl } from '../browser/completeNavigateUrl'
 // ── URL guard ──
 // Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
 // https (incl. file:// and http://), and assertResolvedIp closes DNS-rebinding.
-// Local files stay a UI concern (browser:openLocalFile), never an agent tool.
+// Local file opening stays a renderer UI concern, never an agent tool.
 
 type GuardResult =
   | { ok: true; url: URL }
@@ -37,7 +37,7 @@ async function guardUrl(raw: string): Promise<GuardResult> {
 function ensureBrowser(): { ok: true; created: boolean } {
   const attach = browserViewHost.ensureAttached()
   if (!attach.ok) throw new Error(attach.message)
-  // Always reveal: collapse blanks+hides the view; later click/read must reopen preview.
+  // Always reveal: collapse only hides (detaches) the view; later click/read must reopen preview.
   browserViewHost.reveal()
   return attach
 }

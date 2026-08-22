@@ -134,18 +134,6 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle(
-    'browser:openLocalFile',
-    async (e): Promise<Result<{ canceled: true } | { url: string; fileName: string }>> => {
-      if (!trusted(e)) return failure('Untrusted sender')
-      try {
-        return await browserViewHost.openLocalFile()
-      } catch (err) {
-        return failure(err instanceof Error ? err.message : String(err))
-      }
-    }
-  )
-
   ipcMain.handle('browser:getState', async (e): Promise<Result<BrowserState>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {

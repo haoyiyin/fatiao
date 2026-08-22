@@ -383,7 +383,6 @@ const api = {
     forward: (): Promise<unknown> => ipcRenderer.invoke('browser:forward'),
     reload: (): Promise<unknown> => ipcRenderer.invoke('browser:reload'),
     stop: (): Promise<unknown> => ipcRenderer.invoke('browser:stop'),
-    openLocalFile: (): Promise<unknown> => ipcRenderer.invoke('browser:openLocalFile'),
     getState: (): Promise<unknown> => ipcRenderer.invoke('browser:getState'),
     onState: (cb: (state: unknown) => void): (() => void) => {
       const handler = (_e: unknown, state: unknown) => cb(state)
