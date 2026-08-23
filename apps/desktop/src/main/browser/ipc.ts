@@ -31,10 +31,11 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
   getMainWindow = getWin
 
   browserViewHost.setGetWindow(getWin)
-  browserViewHost.setReveal(() => {
+  browserViewHost.setReveal((tabId?: string) => {
+    if (!tabId) return
     const wnd = getMainWindow?.()
     if (wnd && !wnd.isDestroyed()) {
-      wnd.webContents.send('browser:reveal')
+      wnd.webContents.send('browser:reveal', { tabId })
     }
   })
 
@@ -45,20 +46,68 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('browser:attach', async (e): Promise<Result<BrowserState>> => {
+  const TabIdParams = z.object({ tabId: z.string().min(1) })
+  const CreateParams = z.object({ url: z.string().min(1).optional() })
+  const BoundsParams = z.object({
+    tabId: z.string().min(1),
+    x: z.number(),
+    y: z.number(),
+    width: z.number(),
+    height: z.number(),
+  })
+  const NavigateParams = z.object({ tabId: z.string().min(1), url: z.string().min(1) })
+
+  ipcMain.handle('browser:create', async (e, params: unknown): Promise<Result<{ tabId: string; state: BrowserState }>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
-      return success(browserViewHost.attachToWindow(getMainWindow?.() ?? null))
+      const parsed = CreateParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const res = browserViewHost.createTab(parsed.data.url)
+      if (!res.ok) return failure(res.message)
+      return success({ tabId: res.tabId, state: res.state })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  const BoundsParams = z.object({
-    x: z.number(),
-    y: z.number(),
-    width: z.number(),
-    height: z.number(),
+  ipcMain.handle('browser:close', async (e, params: unknown): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      browserViewHost.destroyTab(parsed.data.tabId)
+      return success(undefined)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('browser:focus', async (e, params: unknown): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const res = browserViewHost.focusTab(parsed.data.tabId)
+      if (!res.ok) return failure(res.message)
+      return success(undefined)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('browser:attach', async (e, params: unknown): Promise<Result<BrowserState>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      // Attach does NOT create. setGetWindow already set above; the pool
+      // uses getWindowFn for later setBounds, so no attachToWindow call.
+      const state = browserViewHost.getState(parsed.data.tabId)
+      if (state.tabId !== parsed.data.tabId) return failure('Unknown tab')
+      return success(state)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
   })
 
   ipcMain.handle('browser:setBounds', async (e, params: unknown): Promise<Result<BrowserState>> => {
@@ -66,78 +115,95 @@ export function registerBrowserIpc(getWin: () => BrowserWindow | null): void {
     try {
       const parsed = BoundsParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      return success(browserViewHost.setBounds(parsed.data))
+      const { tabId, x, y, width, height } = parsed.data
+      const state = browserViewHost.setBoundsTab(tabId, { x, y, width, height })
+      return success(state)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
-
-  const NavigateParams = z.object({ url: z.string() })
 
   ipcMain.handle('browser:navigate', async (e, params: unknown): Promise<Result<undefined>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
       const parsed = NavigateParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-      const attached = browserViewHost.ensureAttached()
-      if (!attached.ok) return failure(attached.message)
-      if (attached.created) {
-        // Newly created view needs a tick to wire before navigate.
-        await new Promise((r) => setTimeout(r, 0))
+      const res = browserViewHost.navigateTab(parsed.data.tabId, parsed.data.url)
+      if (!res.ok) return failure(res.message || 'Browser not attached')
+      return success(undefined)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('browser:back', async (e, params: unknown): Promise<Result<undefined>> => {
+    if (!trusted(e)) return failure('Untrusted sender')
+    try {
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      if (browserViewHost.getState(parsed.data.tabId).tabId !== parsed.data.tabId) {
+        return failure('Unknown tab')
       }
-      const res = browserViewHost.navigate(parsed.data.url)
-      if (!res.ok) return failure(res.message)
-      browserViewHost.reveal()
+      browserViewHost.goBackTab(parsed.data.tabId)
       return success(undefined)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  ipcMain.handle('browser:back', async (e): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:forward', async (e, params: unknown): Promise<Result<undefined>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
-      browserViewHost.goBack()
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      if (browserViewHost.getState(parsed.data.tabId).tabId !== parsed.data.tabId) {
+        return failure('Unknown tab')
+      }
+      browserViewHost.goForwardTab(parsed.data.tabId)
       return success(undefined)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  ipcMain.handle('browser:forward', async (e): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:reload', async (e, params: unknown): Promise<Result<undefined>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
-      browserViewHost.goForward()
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      if (browserViewHost.getState(parsed.data.tabId).tabId !== parsed.data.tabId) {
+        return failure('Unknown tab')
+      }
+      browserViewHost.reloadTab(parsed.data.tabId)
       return success(undefined)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  ipcMain.handle('browser:reload', async (e): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:stop', async (e, params: unknown): Promise<Result<undefined>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
-      browserViewHost.reload()
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      if (browserViewHost.getState(parsed.data.tabId).tabId !== parsed.data.tabId) {
+        return failure('Unknown tab')
+      }
+      browserViewHost.stopTab(parsed.data.tabId)
       return success(undefined)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
 
-  ipcMain.handle('browser:stop', async (e): Promise<Result<undefined>> => {
+  ipcMain.handle('browser:getState', async (e, params: unknown): Promise<Result<BrowserState>> => {
     if (!trusted(e)) return failure('Untrusted sender')
     try {
-      browserViewHost.stop()
-      return success(undefined)
-    } catch (err) {
-      return failure(err instanceof Error ? err.message : String(err))
-    }
-  })
-
-  ipcMain.handle('browser:getState', async (e): Promise<Result<BrowserState>> => {
-    if (!trusted(e)) return failure('Untrusted sender')
-    try {
-      return success(browserViewHost.getState())
+      const parsed = TabIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const state = browserViewHost.getState(parsed.data.tabId)
+      if (state.tabId !== parsed.data.tabId) return failure('Unknown tab')
+      return success(state)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

@@ -1,264 +1,79 @@
-import { BrowserWindow, WebContentsView } from 'electron'
-import { pathToFileURL } from 'url'
-import { isAbsolute } from 'path'
 import { writeFileSync } from 'fs'
-import { completeNavigateUrl } from './completeNavigateUrl'
-import { getLastUrl, setLastUrl, upsert } from './browserHistory'
+import type { WebContents } from 'electron'
+import {
+  createTab as poolCreateTab,
+  destroyTab as poolDestroyTab,
+  focusTab as poolFocusTab,
+  getActiveTabId as poolGetActiveTabId,
+  getTabIds as poolGetTabIds,
+  getWebContents,
+  setBounds as poolSetBounds,
+  setBoundsTab,
+  navigate as poolNavigate,
+  navigateTab,
+  goBack,
+  goBackTab,
+  goForward,
+  goForwardTab,
+  reload,
+  reloadTab,
+  stop,
+  stopTab,
+  getState,
+  attachToWindow,
+  ensureAttached,
+  setBroadcast,
+  setGetWindow,
+  destroyAll,
+} from './browserTabPool'
 
-export interface BrowserBounds {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export type { BrowserBounds, BrowserState } from './browserTabPool'
 
-export interface BrowserState {
-  attached: boolean
-  url: string
-  title: string
-  loading: boolean
-  canGoBack: boolean
-  canGoForward: boolean
-}
+let revealFn: ((tabId?: string) => void) | null = null
 
-type NavigateResult = { ok: true } | { ok: false; message: string }
-
-const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
-
-let view: WebContentsView | null = null
-let win: BrowserWindow | null = null
-let getWindowFn: (() => BrowserWindow | null) | null = null
-let revealFn: (() => void) | null = null
-let attached = false
-let currentUrl = ''
-let title = ''
-let loading = false
-let wired = false
-let approvedUrls = new Set<string>()
-let broadcastFn: ((state: BrowserState) => void) | null = null
-
-function getState(): BrowserState {
-  const wc = view?.webContents
-  return {
-    attached,
-    url: currentUrl,
-    title,
-    loading,
-    canGoBack: wc ? wc.navigationHistory.canGoBack() : false,
-    canGoForward: wc ? wc.navigationHistory.canGoForward() : false,
-  }
-}
-
-function broadcast(): void {
-  if (!broadcastFn) return
-  broadcastFn(getState())
-}
-
-function setBroadcast(fn: ((state: BrowserState) => void) | null): void {
-  broadcastFn = fn
-}
-
-function recordVisit(url: string): void {
-  if (!/^https?:\/\//i.test(url)) return
-  upsert({ url, title, ts: Date.now() })
-  setLastUrl(url)
-}
-
-function wireEvents(): void {
-  if (wired || !view) return
-  wired = true
-  const wc = view.webContents
-
-  // Security: the embedded view runs arbitrary remote pages. Deny every
-  // permission prompt, block window.open, and restrict main-frame navigation
-  // to http(s) plus the URL the user/agent explicitly approved (about:blank
-  // for the initial load and tab close). Downloads are denied outright.
-  wc.session.setPermissionRequestHandler((_wc, _permission, callback) => {
-    callback(false)
-  })
-  wc.setWindowOpenHandler(() => ({ action: 'deny' as const }))
-  wc.on('will-navigate', (e, url) => {
-    if (url === 'about:blank' || approvedUrls.has(url) || /^https?:\/\//i.test(url)) return
-    e.preventDefault()
-  })
-  wc.session.on('will-download', (e) => {
-    e.preventDefault()
-  })
-
-  wc.on('did-navigate', (_e, url) => {
-    currentUrl = url
-    recordVisit(url)
-    broadcast()
-  })
-  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
-    if (!isMainFrame) return
-    currentUrl = url
-    recordVisit(url)
-    broadcast()
-  })
-  wc.on('page-title-updated', (_e, t) => {
-    title = t
-    if (/^https?:\/\//i.test(currentUrl)) {
-      upsert({ url: currentUrl, title: t, ts: Date.now() })
-    }
-    broadcast()
-  })
-  wc.on('did-start-loading', () => {
-    loading = true
-    broadcast()
-  })
-  wc.on('did-stop-loading', () => {
-    loading = false
-    broadcast()
-  })
-  wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
-    if (!isMainFrame) return
-    loading = false
-    // ERR_ABORTED (-3) fires on every prevented navigation — don't show the denied URL
-    if (url && code !== -3) currentUrl = url
-    broadcast()
-  })
-}
-
-function setGetWindow(fn: (() => BrowserWindow | null) | null): void {
-  getWindowFn = fn
-}
-
-function setReveal(fn: (() => void) | null): void {
+function setReveal(fn: ((tabId?: string) => void) | null): void {
   revealFn = fn
 }
 
-function ensureAttached(): { ok: true; created: boolean } | { ok: false; message: string } {
-  if (view) return { ok: true, created: false }
-  attachToWindow(getWindowFn?.() ?? null)
-  if (!view) return { ok: false, message: 'Browser not attached' }
-  return { ok: true, created: true }
-}
-
-function reveal(): void {
-  revealFn?.()
-}
-
-function attachToWindow(w: BrowserWindow | null): BrowserState {
-  win = w
-  if (!w) return getState()
-  if (!view) {
-    view = new WebContentsView({
-      webPreferences: {
-        partition: 'persist:fatiao-browser',
-        backgroundThrottling: false,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    })
-    wireEvents()
-    // First view create: restore the last visited http(s) URL once.
-    const last = getLastUrl()
-    if (!currentUrl && last && /^https?:\/\//i.test(last)) {
-      navigate(last)
-    } else if (!currentUrl) {
-      navigate(DEFAULT_HOME_URL)
-    }
-  }
-  return getState()
-}
-
-function setBounds(rect: BrowserBounds): BrowserState {
-  const v = view
-  const w = win
-  if (!v || !w || w.isDestroyed()) return getState()
-
-  if (rect.width <= 0 || rect.height <= 0) {
-    // Hidden (collapse / tab close): keep the page alive. Just detach from
-    // the window — do NOT loadURL('about:blank'). Remount sends real bounds
-    // and the page (history, scroll, JS state) is exactly as it was.
-    if (attached) {
-      try {
-        w.contentView.removeChildView(v)
-      } catch {
-        // ignore — window may already be tearing down
-      }
-    }
-    attached = false
-    broadcast()
-    return getState()
-  }
-
-  if (!attached) {
-    w.contentView.addChildView(v)
-    attached = true
-  }
-  v.setBounds(rect)
-  broadcast()
-  return getState()
-}
-
-function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: false; message: string } {
-  const c = completeNavigateUrl(raw)
-  if (!c.ok) return c
-  if (/^https?:\/\//i.test(c.url) || /^file:\/\//i.test(c.url)) {
-    return { ok: true, url: c.url }
-  }
-  // Absolute Windows drive path (C:\... or C:/...) or rooted path → file:// URL.
-  if (/^[a-zA-Z]:[\\/]/.test(c.url) || isAbsolute(c.url)) {
-    return { ok: true, url: pathToFileURL(c.url).href }
-  }
-  return { ok: false, message: 'Only http://, https://, file:// or absolute paths are allowed' }
-}
-
-function navigate(rawUrl: string): NavigateResult {
-  const v = view
-  if (!v) return { ok: false, message: 'Browser not attached' }
-  const s = sanitizeNavigateUrl(rawUrl)
-  if (!s.ok) return { ok: false, message: s.message }
-  approvedUrls.add(s.url)
-  if (approvedUrls.size > 16) {
-    const first = approvedUrls.values().next().value
-    if (first !== undefined) approvedUrls.delete(first)
-  }
-  currentUrl = s.url
-  try {
-    void v.webContents.loadURL(s.url).catch((err) => {
-      console.warn('[browser] loadURL failed:', err)
-    })
-    return { ok: true }
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
-  }
-}
-
-function goBack(): void {
-  const wc = view?.webContents
-  if (wc && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
-}
-
-function goForward(): void {
-  const wc = view?.webContents
-  if (wc && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
-}
-
-function reload(): void {
-  view?.webContents.reload()
-}
-
-function stop(): void {
-  view?.webContents.stop()
+function reveal(tabId?: string): void {
+  const id = tabId ?? getActiveTabId()
+  if (id) revealFn?.(id)
 }
 
 // ── CDP serialization ──
 // Single shared page + single debugger: serialize CDP sessions across
 // concurrent agent runs (attach→run→detach must not interleave).
+// Pin the WebContents at lock start so destroy/focus of another tab cannot
+// retarget in-flight click/read/screenshot onto a neighbor.
 let cdpChain: Promise<unknown> = Promise.resolve()
+let cdpWc: WebContents | null = null
+
+function debuggerWc(): WebContents | null {
+  return cdpWc ?? getWebContents(getActiveTabId())
+}
 
 function withDebuggerLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = cdpChain.then(fn, fn)
+  const run = cdpChain.then(
+    () => runLocked(fn),
+    () => runLocked(fn),
+  )
   cdpChain = run.catch(() => undefined)
   return run
 }
 
+async function runLocked<T>(fn: () => Promise<T>): Promise<T> {
+  const wc = getWebContents(getActiveTabId())
+  if (!wc) throw new Error('Browser not attached')
+  cdpWc = wc
+  try {
+    return await fn()
+  } finally {
+    cdpWc = null
+  }
+}
+
 function ensureDebugger(): { ok: true } | { ok: false; message: string } {
-  const wc = view?.webContents
+  const wc = debuggerWc()
   if (!wc) return { ok: false, message: 'Browser not attached' }
   try {
     if (!wc.debugger.isAttached()) wc.debugger.attach('1.1')
@@ -269,7 +84,7 @@ function ensureDebugger(): { ok: true } | { ok: false; message: string } {
 }
 
 function detachDebugger(): void {
-  const wc = view?.webContents
+  const wc = debuggerWc()
   if (!wc) return
   try {
     if (wc.debugger.isAttached()) wc.debugger.detach()
@@ -279,7 +94,7 @@ function detachDebugger(): void {
 }
 
 async function cdpSend<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
-  const wc = view?.webContents
+  const wc = debuggerWc()
   if (!wc) throw new Error('Browser not attached')
   if (!wc.debugger.isAttached()) throw new Error('Debugger not attached')
   return (await wc.debugger.sendCommand(method, params)) as T
@@ -331,25 +146,33 @@ function destroy(): void {
   } catch {
     // ignore
   }
-  const v = view
-  const w = win
-  if (v && w && !w.isDestroyed() && attached) {
+  destroyAll()
+}
+
+function destroyTab(tabId: string): { ok: true } {
+  const wc = getWebContents(tabId)
+  if (wc && wc.debugger.isAttached()) {
     try {
-      w.contentView.removeChildView(v)
+      wc.debugger.detach()
     } catch {
       // ignore
     }
   }
-  attached = false
-  if (v) {
-    try {
-      v.webContents.close()
-    } catch {
-      // ignore
-    }
-  }
-  view = null
-  wired = false
+  return poolDestroyTab(tabId)
+}
+
+// Re-export new slice API (wrappers where needed)
+export function createTab(url?: string) {
+  return poolCreateTab(url)
+}
+export function focusTab(tabId: string) {
+  return poolFocusTab(tabId)
+}
+export function getActiveTabId(): string | null {
+  return poolGetActiveTabId()
+}
+export function getTabIds(): string[] {
+  return poolGetTabIds()
 }
 
 export const browserViewHost = {
@@ -358,12 +181,18 @@ export const browserViewHost = {
   ensureAttached,
   reveal,
   attachToWindow,
-  setBounds,
-  navigate,
+  setBounds: poolSetBounds,
+  setBoundsTab,
+  navigate: poolNavigate,
+  navigateTab,
   goBack,
+  goBackTab,
   goForward,
+  goForwardTab,
   reload,
+  reloadTab,
   stop,
+  stopTab,
   getState,
   ensureDebugger,
   detachDebugger,
@@ -375,4 +204,10 @@ export const browserViewHost = {
   destroy,
   setBroadcast,
   withDebuggerLock,
+  // new slice API
+  createTab,
+  destroyTab,
+  focusTab,
+  getActiveTabId,
+  getTabIds,
 }

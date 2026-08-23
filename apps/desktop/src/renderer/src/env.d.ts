@@ -28,6 +28,7 @@ interface RefinementResult {
 }
 
 interface BrowserState {
+  tabId: string
   attached: boolean
   url: string
   title: string
@@ -257,16 +258,19 @@ automationPing: () => Promise<unknown>
     automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
     // Browser
     browser: {
-      attach: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
-      setBounds: (r: { x: number; y: number; width: number; height: number }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
-      navigate: (url: string) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      back: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      forward: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      reload: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      stop: () => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
-      getState: () => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>
+      close: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      focus: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      attach: (params: { tabId: string }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      setBounds: (r: { tabId: string; x: number; y: number; width: number; height: number }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
+      navigate: (params: { tabId: string; url: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      back: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      forward: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      reload: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      stop: (params: { tabId: string }) => Promise<{ ok: boolean; message?: string; fatiaoCode?: string }>
+      getState: (params: { tabId: string }) => Promise<{ ok: boolean; value?: BrowserState; message?: string; fatiaoCode?: string }>
       onState: (cb: (state: BrowserState) => void) => (() => void)
-      onReveal: (cb: () => void) => (() => void)
+      onReveal: (cb: (payload: { tabId: string }) => void) => (() => void)
     }
   }
 }

@@ -702,6 +702,7 @@ export default function AutomationPanel(props: {
                     expanded={historyOutputExpanded}
                     onToggleExpand={handleHistoryToggleExpand}
                     onCollapse={handleHistoryCollapseOutput}
+                    onEnsureOpen={() => {}}
                   />
                 </Splitter.Panel>
               </Splitter>

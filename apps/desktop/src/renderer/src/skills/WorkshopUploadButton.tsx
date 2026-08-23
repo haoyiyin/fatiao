@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { App, Button, Form, Input, Modal, Select, Typography } from 'antd'
 import { CloudUploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
+import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 
 const { Text } = Typography
@@ -34,6 +35,24 @@ export default function WorkshopUploadButton(props: {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
+  const { store, dispatch } = useSession()
+
+  const openAgreementInBrowser = async (url: string): Promise<boolean> => {
+    const sid = store.activeSessionId
+    if (!sid) return false
+    const created = await api().browser.create({ url })
+    if (!created.ok || !created.value?.tabId) return false
+    dispatch({
+      type: 'ui/openBrowserTab',
+      sessionId: sid,
+      tab: {
+        id: created.value.tabId,
+        title: created.value.state?.title ?? '',
+        url: created.value.state?.url ?? url,
+      },
+    })
+    return true
+  }
   const [open, setOpen] = useState(false)
   const [slug, setSlug] = useState<string>()
   const [title, setTitle] = useState('')
@@ -110,9 +129,8 @@ export default function WorkshopUploadButton(props: {
           const url = res.value.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
           props.onNeedAgreement?.(url)
           try {
-            await (window as unknown as Window).api.browser.attach().catch(() => undefined)
-            const nav = (await (window as unknown as Window).api.browser.navigate(url)) as { ok: boolean }
-            if (nav?.ok) {
+            const ok = await openAgreementInBrowser(url)
+            if (ok) {
               msg.info(t(locale, 'workshop.agreementHint'))
             } else {
               msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
@@ -133,9 +151,8 @@ export default function WorkshopUploadButton(props: {
         const url = res.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
         props.onNeedAgreement?.(url)
         try {
-          await (window as unknown as Window).api.browser.attach().catch(() => undefined)
-          const nav = (await (window as unknown as Window).api.browser.navigate(url)) as { ok: boolean }
-          if (nav?.ok) {
+          const ok = await openAgreementInBrowser(url)
+          if (ok) {
             msg.warning(t(locale, 'workshop.agreementBanner'))
             msg.info(t(locale, 'workshop.agreementHint'))
           } else {

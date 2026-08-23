@@ -31,15 +31,19 @@ async function guardUrl(raw: string): Promise<GuardResult> {
 }
 
 // ── View attach / reveal ──
-// Agent tools auto-create the embedded view when needed and reveal it so the
-// UI can open the preview panel.
+// Reuse the last-focused tab. Create one (Bing) only when the pool is empty.
+// Always reveal: collapse only hides (detaches) the view; later click/read must reopen preview.
 
-function ensureBrowser(): { ok: true; created: boolean } {
-  const attach = browserViewHost.ensureAttached()
-  if (!attach.ok) throw new Error(attach.message)
-  // Always reveal: collapse only hides (detaches) the view; later click/read must reopen preview.
-  browserViewHost.reveal()
-  return attach
+function ensureBrowser(): { tabId: string; created: boolean } {
+  const existing = browserViewHost.getActiveTabId()
+  if (existing) {
+    browserViewHost.reveal(existing)
+    return { tabId: existing, created: false }
+  }
+  const created = browserViewHost.createTab()
+  if (!created.ok) throw new Error(created.message)
+  browserViewHost.reveal(created.tabId)
+  return { tabId: created.tabId, created: true }
 }
 
 // ── Debugger lifecycle ──
@@ -114,13 +118,13 @@ const TypeSchema = z.object({
 
 async function open(args: unknown): Promise<Observation> {
   const { url } = args as { url: string }
-  ensureBrowser()
+  const { tabId } = ensureBrowser()
   const guarded = await guardUrl(url)
   if (!guarded.ok) return guarded
-  const res = browserViewHost.navigate(guarded.url.href)
+  const res = browserViewHost.navigateTab(tabId, guarded.url.href)
   if (!res.ok) throw new Error(res.message)
-  browserViewHost.reveal()
-  return { ok: true, value: browserViewHost.getState() }
+  browserViewHost.reveal(tabId)
+  return { ok: true, value: browserViewHost.getState(tabId) }
 }
 
 async function read(args: unknown): Promise<Observation> {

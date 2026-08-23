@@ -50,6 +50,8 @@ export type MessageKey =
   | 'output.pdfZoomIn'
   | 'output.pdfPageOf'
   | 'output.browserTab'
+  | 'output.browserTabCap'
+  | 'output.browserNewTab'
   | 'output.browserBack'
   | 'output.browserForward'
   | 'output.browserReload'
@@ -533,6 +535,8 @@ const zh: Record<MessageKey, string> = {
   'output.pdfZoomIn': '放大',
   'output.pdfPageOf': '第 {cur} / {total} 页',
   'output.browserTab': '浏览器',
+  'output.browserTabCap': '最多 8 个浏览器标签',
+  'output.browserNewTab': '新建浏览器标签',
   'output.browserBack': '后退',
   'output.browserForward': '前进',
   'output.browserReload': '刷新',
@@ -1017,6 +1021,8 @@ const en: Record<MessageKey, string> = {
   'output.pdfZoomIn': 'Zoom in',
   'output.pdfPageOf': 'Page {cur} / {total}',
   'output.browserTab': 'Browser',
+  'output.browserTabCap': 'Maximum 8 browser tabs',
+  'output.browserNewTab': 'New browser tab',
   'output.browserBack': 'Back',
   'output.browserForward': 'Forward',
   'output.browserReload': 'Reload',

@@ -374,23 +374,44 @@ const api = {
 
   // ── Browser ──
   browser: {
-    attach: (): Promise<unknown> => ipcRenderer.invoke('browser:attach'),
-    setBounds: (r: { x: number; y: number; width: number; height: number }): Promise<unknown> =>
+    create: (params?: { url?: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:create', params ?? {}),
+    close: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:close', params),
+    focus: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:focus', params),
+    attach: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:attach', params),
+    setBounds: (r: { tabId: string; x: number; y: number; width: number; height: number }): Promise<unknown> =>
       ipcRenderer.invoke('browser:setBounds', r),
-    navigate: (url: string): Promise<unknown> =>
-      ipcRenderer.invoke('browser:navigate', { url }),
-    back: (): Promise<unknown> => ipcRenderer.invoke('browser:back'),
-    forward: (): Promise<unknown> => ipcRenderer.invoke('browser:forward'),
-    reload: (): Promise<unknown> => ipcRenderer.invoke('browser:reload'),
-    stop: (): Promise<unknown> => ipcRenderer.invoke('browser:stop'),
-    getState: (): Promise<unknown> => ipcRenderer.invoke('browser:getState'),
+    navigate: (params: { tabId: string; url: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:navigate', params),
+    back: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:back', params),
+    forward: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:forward', params),
+    reload: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:reload', params),
+    stop: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:stop', params),
+    getState: (params: { tabId: string }): Promise<unknown> =>
+      ipcRenderer.invoke('browser:getState', params),
     onState: (cb: (state: unknown) => void): (() => void) => {
       const handler = (_e: unknown, state: unknown) => cb(state)
       ipcRenderer.on('browser:state', handler)
       return () => { ipcRenderer.removeListener('browser:state', handler) }
     },
-    onReveal: (cb: () => void): (() => void) => {
-      const handler = () => cb()
+    onReveal: (cb: (payload: { tabId: string }) => void): (() => void) => {
+      const handler = (_e: unknown, payload: unknown) => {
+        if (
+          payload &&
+          typeof payload === 'object' &&
+          typeof (payload as { tabId?: unknown }).tabId === 'string' &&
+          (payload as { tabId?: string }).tabId
+        ) {
+          cb(payload as { tabId: string })
+        }
+      }
       ipcRenderer.on('browser:reveal', handler)
       return () => { ipcRenderer.removeListener('browser:reveal', handler) }
     },

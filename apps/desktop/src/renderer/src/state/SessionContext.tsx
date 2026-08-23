@@ -172,7 +172,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             messages: nextMessages,
             openedArtifactIds: autoOpen ? [...opened, a.id] : opened,
             activeArtifactId: autoOpen ? a.id : s.activeArtifactId,
-            activeBrowserTab: autoOpen ? false : s.activeBrowserTab,
+            activeBrowserTabId: autoOpen ? null : s.activeBrowserTabId,
           }
         })
       }
@@ -229,26 +229,106 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           return {
             ...s,
             activeArtifactId: action.artifactId,
-            activeBrowserTab: false,
+            activeBrowserTabId: null,
             openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
+          }
+        }),
+      }
+    case 'ui/openBrowserTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          const steal = (s.openedBrowserTabs ?? []).some((t) => t.id === action.tab.id)
+          if (s.id !== action.sessionId) {
+            if (!steal) return s
+            const remaining = (s.openedBrowserTabs ?? []).filter((t) => t.id !== action.tab.id)
+            return {
+              ...s,
+              openedBrowserTabs: remaining,
+              activeBrowserTabId:
+                s.activeBrowserTabId === action.tab.id
+                  ? remaining[0]?.id ?? null
+                  : s.activeBrowserTabId,
+            }
+          }
+          const tabs = s.openedBrowserTabs ?? []
+          const existingIdx = tabs.findIndex((t) => t.id === action.tab.id)
+          const nextTabs =
+            existingIdx >= 0
+              ? tabs.map((t) =>
+                  t.id === action.tab.id
+                    ? {
+                        ...t,
+                        title: action.tab.title || t.title,
+                        url: action.tab.url || t.url,
+                      }
+                    : t,
+                )
+              : [...tabs, action.tab]
+          return {
+            ...s,
+            openedBrowserTabs: nextTabs,
+            activeBrowserTabId: action.tab.id,
+            activeArtifactId: null,
           }
         }),
       }
     case 'ui/selectBrowserTab':
       return {
         ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId
-            ? { ...s, activeBrowserTab: true, activeArtifactId: null }
-            : s
-        ),
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const tabs = s.openedBrowserTabs ?? []
+          if (!tabs.some((t) => t.id === action.tabId)) return s
+          return { ...s, activeBrowserTabId: action.tabId, activeArtifactId: null }
+        }),
       }
     case 'ui/closeBrowserTab':
       return {
         ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, activeBrowserTab: false } : s
-        ),
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const tabs = s.openedBrowserTabs ?? []
+          const idx = tabs.findIndex((t) => t.id === action.tabId)
+          if (idx < 0) return s
+          const remaining = tabs.filter((t) => t.id !== action.tabId)
+          let activeBrowserTabId = s.activeBrowserTabId
+          let activeArtifactId = s.activeArtifactId
+          if (s.activeBrowserTabId === action.tabId) {
+            if (remaining.length > 0) {
+              const neighborIdx = Math.min(idx, remaining.length - 1)
+              activeBrowserTabId = remaining[neighborIdx].id
+            } else if ((s.openedArtifactIds ?? []).length > 0) {
+              activeBrowserTabId = null
+              activeArtifactId = (s.openedArtifactIds as string[])[0]
+            } else {
+              activeBrowserTabId = null
+              activeArtifactId = null
+            }
+          }
+          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId }
+        }),
+      }
+    case 'ui/updateBrowserTab':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          const tabs = s.openedBrowserTabs ?? []
+          if (!tabs.some((t) => t.id === action.tabId)) return s
+          return {
+            ...s,
+            openedBrowserTabs: tabs.map((t) =>
+              t.id === action.tabId
+                ? {
+                    ...t,
+                    ...(action.title !== undefined ? { title: action.title } : {}),
+                    ...(action.url !== undefined ? { url: action.url } : {}),
+                  }
+                : t
+            ),
+          }
+        }),
       }
     case 'ui/closeArtifact': {
       // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则退回工作流 tab
@@ -262,14 +342,19 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             return { ...s, activeArtifactId: null }
           }
           const next = ids.filter((id) => id !== action.artifactId)
-          // 关闭激活 tab → 切到剩余第一个；一个不剩 → 退回工作流 tab（面板由 AppShell openedMap 决定显隐）
-          const active =
+          // 关闭激活 tab → 切到剩余第一个；一个不剩 → 浏览器芯片，否则 Empty（面板由 AppShell openedMap 决定显隐）
+          let active =
             s.activeArtifactId === action.artifactId
               ? next.length > 0
                 ? next[0]
                 : null
               : s.activeArtifactId
-          return { ...s, openedArtifactIds: next, activeArtifactId: active }
+          let activeBrowserTabId = s.activeBrowserTabId
+          if (s.activeArtifactId === action.artifactId && next.length === 0 && !activeBrowserTabId) {
+            const bt = s.openedBrowserTabs ?? []
+            if (bt.length > 0) activeBrowserTabId = bt[bt.length - 1]!.id
+          }
+          return { ...s, openedArtifactIds: next, activeArtifactId: active, activeBrowserTabId }
         }),
       }
     }
@@ -334,7 +419,17 @@ interface SessionContextValue {
 const SessionContext = createContext<SessionContextValue | null>(null)
 
 export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
-  const [store, dispatch] = useReducer(reducer, null, createInitialState)
+  const [store, rawDispatch] = useReducer(reducer, null, createInitialState)
+
+  const dispatch: Dispatch<SessionAction> = (action) => {
+    if (action.type === 'session/delete') {
+      const sess = store.sessions.find((s) => s.id === action.sessionId)
+      for (const tab of sess?.openedBrowserTabs ?? []) {
+        void window.api.browser.close({ tabId: tab.id })
+      }
+    }
+    rawDispatch(action)
+  }
 
   // Debounce persist — stream tokens would otherwise JSON.stringify+localStorage every delta (jank).
   useEffect(() => {

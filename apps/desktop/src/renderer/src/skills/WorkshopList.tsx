@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Empty, List, Space, Tag, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
+import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 
 const { Text } = Typography
@@ -19,6 +20,7 @@ type IpcResult<T> = { ok: true; value: T } | { ok: false; message?: string; fati
 const api = (): Window['api'] => (window as unknown as Window).api
 
 const AGREEMENT_URL = 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
+const autoOpenedAgreementUrls = new Set<string>()
 
 // Optimistic overrides that survive WorkshopList remount (Segmented tab switch / sidebar nav).
 // WorkshopList is conditionally mounted, so per-instance state is lost on switch.
@@ -38,6 +40,7 @@ export default function WorkshopList(props: {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
+  const { store, dispatch } = useSession()
   const [items, setItems] = useState<WorkshopItem[]>([])
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -69,18 +72,31 @@ export default function WorkshopList(props: {
 
   const openAgreement = useCallback(async () => {
     const url = activeAgreementUrl
+    const sid = store.activeSessionId
+    if (!sid) {
+      msg.error(t(locale, 'workshop.agreementOpenFailed'))
+      return
+    }
     try {
-      await api().browser.attach().catch(() => undefined)
-      const res = (await api().browser.navigate(url)) as { ok: boolean; message?: string }
-      if (!res?.ok) {
+      const created = await api().browser.create({ url })
+      if (!created.ok || !created.value?.tabId) {
         msg.error(t(locale, 'workshop.agreementOpenFailed'))
         return
       }
+      dispatch({
+        type: 'ui/openBrowserTab',
+        sessionId: sid,
+        tab: {
+          id: created.value.tabId,
+          title: created.value.state?.title ?? '',
+          url: created.value.state?.url ?? url,
+        },
+      })
       msg.info(t(locale, 'workshop.agreementHint'))
     } catch {
       msg.error(t(locale, 'workshop.agreementOpenFailed'))
     }
-  }, [activeAgreementUrl, locale, msg])
+  }, [activeAgreementUrl, locale, msg, store.activeSessionId, dispatch])
 
   useEffect(() => {
     if (!showAgreement) {
@@ -88,9 +104,11 @@ export default function WorkshopList(props: {
       return
     }
     if (autoOpenedRef.current) return
+    if (autoOpenedAgreementUrls.has(activeAgreementUrl)) return
     autoOpenedRef.current = true
+    autoOpenedAgreementUrls.add(activeAgreementUrl)
     void openAgreement()
-  }, [showAgreement, openAgreement])
+  }, [showAgreement, openAgreement, activeAgreementUrl])
 
   const handleAgreementClose = useCallback(() => {
     setLocalAgreement(false)

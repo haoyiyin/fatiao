@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { Button, Empty } from 'antd'
+import { App, Button, Empty } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -13,17 +13,20 @@ interface OutputPanelProps {
   expanded: boolean
   onToggleExpand: () => void
   onCollapse: () => void
+  onEnsureOpen: () => void
 }
 
-export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: OutputPanelProps): JSX.Element {
+export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEnsureOpen }: OutputPanelProps): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+  const { message } = App.useApp()
 
   const session = store.sessions.find((s) => s.id === store.activeSessionId)
 
   const activeArtifactId: string | null = session?.activeArtifactId ?? null
-  const activeBrowserTab: boolean = session?.activeBrowserTab ?? false
+  const activeBrowserTabId: string | null = session?.activeBrowserTabId ?? null
+  const browserTabs = session?.openedBrowserTabs ?? []
   const setActiveArtifactId = (id: string | null) => {
     if (!store.activeSessionId) return
     if (id) {
@@ -47,15 +50,37 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
         <div className="ft-output-header-left">
           <Button
             size="small"
-            type={activeBrowserTab ? 'primary' : 'text'}
+            type="text"
             icon={<GlobalOutlined />}
-            onClick={() => {
-              if (store.activeSessionId) {
-                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId })
+            onClick={async () => {
+              if (!store.activeSessionId) return
+              // Overlay must stay open even if this click would have cleared activeArtifactId
+              onEnsureOpen()
+              if (browserTabs.length >= 8) {
+                message.warning(t(locale, 'output.browserTabCap'))
+                const last = browserTabs[browserTabs.length - 1]
+                if (last) {
+                  dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId, tabId: last.id })
+                  void window.api.browser.focus({ tabId: last.id })
+                }
+                return
               }
+              const sid = store.activeSessionId
+              const res = await window.api.browser.create()
+              if (!res.ok) {
+                message.warning(res.message || t(locale, 'chat.unknownError'))
+                return
+              }
+              const tabId = res.value?.tabId
+              if (!tabId) return
+              dispatch({
+                type: 'ui/openBrowserTab',
+                sessionId: sid,
+                tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
+              })
             }}
-            title={t(locale, 'output.browserTab')}
-            aria-label={t(locale, 'output.browserTab')}
+            title={t(locale, 'output.browserNewTab')}
+            aria-label={t(locale, 'output.browserNewTab')}
           />
         </div>
         <div className="ft-output-header-right">
@@ -77,7 +102,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
           />
         </div>
       </div>
-      {openedTabs.length > 0 && (
+      {(openedTabs.length > 0 || browserTabs.length > 0) && (
       <div className="ft-output-tab-bar">
         {openedTabs.map((a) => (
             <button
@@ -105,11 +130,34 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse }: Ou
               </span>
             </button>
           ))}
+        {browserTabs.map((tab) => (
+          <button
+            key={tab.id}
+            className={`ft-output-tab${activeBrowserTabId === tab.id ? ' ft-output-tab-active' : ''}`}
+            onClick={() => {
+              onEnsureOpen()
+              dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
+              void window.api.browser.focus({ tabId: tab.id })
+            }}
+          >
+            <span className="ft-output-tab-icon"><GlobalOutlined /></span>
+            <span className="ft-output-tab-label">{tab.title || t(locale, 'output.browserTab')}</span>
+            <span className="ft-output-tab-close" role="button"
+              title={t(locale, 'output.browserClose')}
+              aria-label={t(locale, 'output.browserClose')}
+              onClick={(e) => {
+                e.stopPropagation()
+                void window.api.browser.close({ tabId: tab.id })
+                dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
+              }}
+            >×</span>
+          </button>
+        ))}
       </div>
       )}
       <div className="ft-output-body">
-        {activeBrowserTab ? (
-          <BrowserPanel />
+        {activeBrowserTabId ? (
+          <BrowserPanel key={activeBrowserTabId} tabId={activeBrowserTabId} />
         ) : activeArtifactId ? (
           <ArtifactEditorShell
             artifactId={activeArtifactId}

@@ -90,7 +90,8 @@ export interface Session {
   // ephemeral — never persisted (stripped before storage)
   activeArtifactId?: string | null
   openedArtifactIds?: string[]
-  activeBrowserTab?: boolean
+  openedBrowserTabs?: { id: string; title: string; url: string }[]
+  activeBrowserTabId?: string | null
 }
 
 export interface LayoutState {
@@ -131,7 +132,9 @@ export type SessionAction =
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[] }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
-  | { type: 'ui/selectBrowserTab'; sessionId: string }
-  | { type: 'ui/closeBrowserTab'; sessionId: string }
+  | { type: 'ui/openBrowserTab'; sessionId: string; tab: { id: string; title: string; url: string } }
+  | { type: 'ui/selectBrowserTab'; sessionId: string; tabId: string }
+  | { type: 'ui/closeBrowserTab'; sessionId: string; tabId: string }
+  | { type: 'ui/updateBrowserTab'; sessionId: string; tabId: string; title?: string; url?: string }
   | { type: 'session/clearActive' }
   | { type: 'hydrate'; store: SessionsStore }

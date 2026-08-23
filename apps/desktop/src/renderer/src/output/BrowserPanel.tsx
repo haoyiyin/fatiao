@@ -12,6 +12,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 
 const EMPTY_STATE: BrowserState = {
+  tabId: '',
   attached: false,
   url: '',
   title: '',
@@ -65,9 +66,12 @@ const containerStyle: CSSProperties = {
   minHeight: 0,
   overflow: 'hidden',
   background: '#fff',
+  // Native WebContentsView sits in this rect. If the HTML layer is on top,
+  // clicks must fall through to the view (toolbar above stays clickable).
+  pointerEvents: 'none',
 }
 
-export default function BrowserPanel(): JSX.Element {
+export default function BrowserPanel({ tabId }: { tabId: string }): JSX.Element {
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -79,19 +83,37 @@ export default function BrowserPanel(): JSX.Element {
   const urlRef = useRef('')
   const addressRef = useRef('')
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const sessionIdRef = useRef(store.activeSessionId)
+  sessionIdRef.current = store.activeSessionId
+  const lastTitleUrlRef = useRef({ title: '', url: '' })
 
   useEffect(() => {
     let active = true
+    lastTitleUrlRef.current = { title: '', url: '' }
     const unsub = window.api.browser.onState((next) => {
       if (!active) return
+      if (next.tabId !== tabId) return
       setState(next)
       urlRef.current = next.url
+      if (next.title !== lastTitleUrlRef.current.title || next.url !== lastTitleUrlRef.current.url) {
+        lastTitleUrlRef.current = { title: next.title, url: next.url }
+        const sid = sessionIdRef.current
+        if (sid) {
+          dispatch({
+            type: 'ui/updateBrowserTab',
+            sessionId: sid,
+            tabId,
+            title: next.title,
+            url: next.url,
+          })
+        }
+      }
       if (!editingRef.current) {
         addressRef.current = next.url
         setAddress(next.url)
       }
     })
-    void window.api.browser.attach().then((res) => {
+    void window.api.browser.attach({ tabId }).then((res) => {
       if (!active) return
       if (!res.ok) {
         msg.warning(res.message || t(locale, 'chat.unknownError'))
@@ -112,6 +134,7 @@ export default function BrowserPanel(): JSX.Element {
       if (!el) return
       const r = el.getBoundingClientRect()
       void window.api.browser.setBounds({
+        tabId,
         x: Math.round(r.x),
         y: Math.round(r.y),
         width: Math.round(r.width),
@@ -122,32 +145,33 @@ export default function BrowserPanel(): JSX.Element {
     if (el) ro.observe(el)
     report()
 
+    void window.api.browser.focus({ tabId })
+
     return () => {
       active = false
       unsub()
       ro.disconnect()
-      void window.api.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      void window.api.browser.setBounds({ tabId, x: 0, y: 0, width: 0, height: 0 })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [tabId])
 
   const doNavigate = async (url: string) => {
-    const res = await window.api.browser.navigate(url)
+    const res = await window.api.browser.navigate({ tabId, url })
     if (!res.ok) msg.error(res.message || t(locale, 'chat.unknownError'))
   }
 
   const doBack = async () => {
-    const res = await window.api.browser.back()
+    const res = await window.api.browser.back({ tabId })
     if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
   }
 
   const doForward = async () => {
-    const res = await window.api.browser.forward()
+    const res = await window.api.browser.forward({ tabId })
     if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
   }
 
   const doReload = async () => {
-    const res = await window.api.browser.reload()
+    const res = await window.api.browser.reload({ tabId })
     if (!res.ok) msg.warning(res.message || t(locale, 'chat.unknownError'))
   }
 
@@ -159,8 +183,9 @@ export default function BrowserPanel(): JSX.Element {
   }
 
   const close = () => {
+    void window.api.browser.close({ tabId })
     if (store.activeSessionId) {
-      dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId })
+      dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId, tabId })
     }
   }
 

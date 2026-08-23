@@ -1,0 +1,415 @@
+import { pathToFileURL } from 'url'
+import { isAbsolute } from 'path'
+import { randomUUID } from 'crypto'
+import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
+import { completeNavigateUrl } from './completeNavigateUrl'
+import { setLastUrl, upsert } from './browserHistory'
+import { canCreateTab, pickNextActiveTabId } from './browserTabPoolHelpers'
+
+export const DEFAULT_HOME_URL = 'https://www.bing.com/?mkt=en-US'
+export { canCreateTab, pickNextActiveTabId, GLOBAL_TAB_CAP } from './browserTabPoolHelpers'
+
+export interface BrowserBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface BrowserState {
+  tabId: string
+  attached: boolean
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+}
+
+type TabEntry = {
+  tabId: string
+  view: WebContentsView
+  attached: boolean
+  currentUrl: string
+  title: string
+  loading: boolean
+  approvedUrls: Set<string> // cap 16 FIFO
+}
+
+// ── Pool state ──
+
+const tabs = new Map<string, TabEntry>()
+let activeTabId: string | null = null
+let visibleTabId: string | null = null
+let win: BrowserWindow | null = null
+let getWindowFn: (() => BrowserWindow | null) | null = null
+let broadcastFn: ((state: BrowserState) => void) | null = null
+let sessionHandlersWired = false
+
+const EMPTY_STATE: BrowserState = {
+  tabId: '',
+  attached: false,
+  url: '',
+  title: '',
+  loading: false,
+  canGoBack: false,
+  canGoForward: false,
+}
+
+// ── Session-level handlers (wired ONCE, not per tab) ──
+
+function wireSessionHandlers(): void {
+  if (sessionHandlersWired) return
+  sessionHandlersWired = true
+  const s = session.fromPartition('persist:fatiao-browser')
+  s.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false)
+  })
+  s.on('will-download', (e) => {
+    e.preventDefault()
+  })
+}
+
+// ── History ──
+
+function recordVisit(entry: TabEntry, url: string): void {
+  if (!/^https?:\/\//i.test(url)) return
+  upsert({ url, title: entry.title, ts: Date.now() })
+  setLastUrl(url)
+}
+
+// ── State / broadcast ──
+
+export function getState(tabId?: string | null): BrowserState {
+  const id = tabId ?? activeTabId
+  const entry = id ? tabs.get(id) : undefined
+  if (!entry) return EMPTY_STATE
+  const wc = entry.view.webContents
+  return {
+    tabId: entry.tabId,
+    attached: entry.attached,
+    url: entry.currentUrl,
+    title: entry.title,
+    loading: entry.loading,
+    canGoBack: wc ? wc.navigationHistory.canGoBack() : false,
+    canGoForward: wc ? wc.navigationHistory.canGoForward() : false,
+  }
+}
+
+function broadcast(tabId?: string | null): void {
+  if (!broadcastFn) return
+  broadcastFn(getState(tabId))
+}
+
+export function setBroadcast(fn: ((state: BrowserState) => void) | null): void {
+  broadcastFn = fn
+}
+
+export function setGetWindow(fn: (() => BrowserWindow | null) | null): void {
+  getWindowFn = fn
+}
+
+// ── Per-wc event wiring ──
+
+function wireEvents(entry: TabEntry): void {
+  const wc = entry.view.webContents
+
+  // No popup windows. target=_blank / window.open → same tab (Bing search results).
+  wc.setWindowOpenHandler(({ url }) => {
+    const s = sanitizeNavigateUrl(url)
+    if (s.ok) void navigateTab(entry.tabId, s.url)
+    return { action: 'deny' as const }
+  })
+  wc.on('will-navigate', (e, url) => {
+    if (url === 'about:blank' || entry.approvedUrls.has(url) || /^https?:\/\//i.test(url)) return
+    e.preventDefault()
+  })
+
+  wc.on('did-navigate', (_e, url) => {
+    entry.currentUrl = url
+    recordVisit(entry, url)
+    broadcast(entry.tabId)
+  })
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return
+    entry.currentUrl = url
+    recordVisit(entry, url)
+    broadcast(entry.tabId)
+  })
+  wc.on('page-title-updated', (_e, t) => {
+    entry.title = t
+    if (/^https?:\/\//i.test(entry.currentUrl)) {
+      upsert({ url: entry.currentUrl, title: t, ts: Date.now() })
+    }
+    broadcast(entry.tabId)
+  })
+  wc.on('did-start-loading', () => {
+    entry.loading = true
+    broadcast(entry.tabId)
+  })
+  wc.on('did-stop-loading', () => {
+    entry.loading = false
+    broadcast(entry.tabId)
+  })
+  wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+    if (!isMainFrame) return
+    entry.loading = false
+    // ERR_ABORTED (-3) fires on every prevented navigation — don't show the denied URL
+    if (url && code !== -3) entry.currentUrl = url
+    broadcast(entry.tabId)
+  })
+}
+
+// ── Navigation sanitizer ──
+
+function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: false; message: string } {
+  const c = completeNavigateUrl(raw)
+  if (!c.ok) return c
+  if (/^https?:\/\//i.test(c.url) || /^file:\/\//i.test(c.url)) {
+    return { ok: true, url: c.url }
+  }
+  // Absolute Windows drive path (C:\... or C:/...) or rooted path → file:// URL.
+  if (/^[a-zA-Z]:[\\/]/.test(c.url) || isAbsolute(c.url)) {
+    return { ok: true, url: pathToFileURL(c.url).href }
+  }
+  return { ok: false, message: 'Only http://, https://, file:// or absolute paths are allowed' }
+}
+
+// ── Tab lifecycle ──
+
+export function createTab(url?: string): { ok: true; tabId: string; state: BrowserState } | { ok: false; message: string } {
+  if (!canCreateTab(tabs.size)) {
+    return { ok: false, message: 'Too many browser tabs' }
+  }
+  wireSessionHandlers()
+
+  const tabId = randomUUID()
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: 'persist:fatiao-browser',
+      backgroundThrottling: false,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+
+  const entry: TabEntry = {
+    tabId,
+    view,
+    attached: false,
+    currentUrl: '',
+    title: '',
+    loading: false,
+    approvedUrls: new Set<string>(),
+  }
+
+  wireEvents(entry)
+  tabs.set(tabId, entry)
+  activeTabId = tabId
+  // Do NOT addChildView here — the renderer attaches via setBounds.
+
+  const res = navigateTab(tabId, url ?? DEFAULT_HOME_URL)
+  if (!res.ok) {
+    destroyTab(tabId)
+    return { ok: false, message: res.message }
+  }
+
+  return { ok: true, tabId, state: getState(tabId) }
+}
+
+export function destroyTab(tabId: string): { ok: true } {
+  const entry = tabs.get(tabId)
+  if (!entry) {
+    return { ok: true } // no-op success
+  }
+  const ids = [...tabs.keys()]
+  const oldActive = activeTabId
+  const w = getWindowFn?.() ?? win
+  if (entry.attached && w && !w.isDestroyed()) {
+    try {
+      w.contentView.removeChildView(entry.view)
+    } catch {
+      // ignore — window may already be tearing down
+    }
+  }
+  try {
+    entry.view.webContents.close()
+  } catch {
+    // ignore
+  }
+  tabs.delete(tabId)
+  if (visibleTabId === tabId) visibleTabId = null
+  if (oldActive === tabId) {
+    activeTabId = pickNextActiveTabId(ids, tabId, oldActive)
+  }
+  return { ok: true }
+}
+
+export function focusTab(tabId: string): { ok: true } | { ok: false; message: string } {
+  if (!tabs.has(tabId)) return { ok: false, message: 'Unknown tab' }
+  activeTabId = tabId
+  return { ok: true }
+}
+
+export function getWebContents(tabId: string | null): WebContents | null {
+  if (!tabId) return null
+  const entry = tabs.get(tabId)
+  return entry ? entry.view.webContents : null
+}
+
+export function getActiveTabId(): string | null {
+  return activeTabId
+}
+
+export function getTabIds(): string[] {
+  return [...tabs.keys()]
+}
+
+// ── Per-tab bounds ──
+
+export function setBoundsTab(tabId: string, rect: BrowserBounds): BrowserState {
+  const entry = tabs.get(tabId)
+  const w = getWindowFn?.() ?? win
+  if (!entry || !w || w.isDestroyed()) return getState(tabId)
+
+  if (rect.width <= 0 || rect.height <= 0) {
+    // Hidden (collapse / tab close): keep the page alive. Just detach from
+    // the window — do NOT loadURL('about:blank').
+    if (entry.attached) {
+      try {
+        w.contentView.removeChildView(entry.view)
+      } catch {
+        // ignore — window may already be tearing down
+      }
+    }
+    entry.attached = false
+    if (visibleTabId === tabId) visibleTabId = null
+    broadcast(tabId)
+    return getState(tabId)
+  }
+
+  // Only one child view visible at a time: detach any other visible tab first.
+  if (visibleTabId && visibleTabId !== tabId) {
+    const other = tabs.get(visibleTabId)
+    if (other && other.attached) {
+      if (w && !w.isDestroyed()) {
+        try {
+          w.contentView.removeChildView(other.view)
+        } catch {
+          // ignore
+        }
+      }
+      other.attached = false
+    }
+  }
+  if (!entry.attached && w && !w.isDestroyed()) {
+    w.contentView.addChildView(entry.view)
+  }
+  entry.view.setBounds(rect)
+  entry.attached = true
+  visibleTabId = tabId
+  activeTabId = tabId // showing focuses
+  broadcast(tabId)
+  return getState(tabId)
+}
+
+// ── Per-tab navigation ──
+
+export function navigateTab(tabId: string, rawUrl: string): { ok: true } | { ok: false; message: string } {
+  const entry = tabs.get(tabId)
+  if (!entry) return { ok: false, message: 'Browser not attached' }
+  const s = sanitizeNavigateUrl(rawUrl)
+  if (!s.ok) return { ok: false, message: s.message }
+  entry.approvedUrls.add(s.url)
+  if (entry.approvedUrls.size > 16) {
+    const first = entry.approvedUrls.values().next().value
+    if (first !== undefined) entry.approvedUrls.delete(first)
+  }
+  entry.currentUrl = s.url
+  try {
+    void entry.view.webContents.loadURL(s.url).catch((err) => {
+      console.warn('[browser] loadURL failed:', err)
+    })
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+// ── Per-tab back/forward/reload/stop ──
+
+export function goBackTab(tabId: string): void {
+  const entry = tabs.get(tabId)
+  const wc = entry?.view.webContents
+  if (wc && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
+}
+
+export function goForwardTab(tabId: string): void {
+  const entry = tabs.get(tabId)
+  const wc = entry?.view.webContents
+  if (wc && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
+}
+
+export function reloadTab(tabId: string): void {
+  const entry = tabs.get(tabId)
+  entry?.view.webContents.reload()
+}
+
+export function stopTab(tabId: string): void {
+  const entry = tabs.get(tabId)
+  entry?.view.webContents.stop()
+}
+
+// ── Compat unparameterized (pool) ──
+
+export function attachToWindow(w: BrowserWindow | null): BrowserState {
+  win = w
+  if (w && tabs.size === 0) {
+    createTab()
+  }
+  return getState()
+}
+
+export function ensureAttached(): { ok: true; created: boolean } | { ok: false; message: string } {
+  if (tabs.size > 0) return { ok: true, created: false }
+  const res = createTab()
+  if (!res.ok) return { ok: false, message: res.message }
+  return { ok: true, created: true }
+}
+
+export function setBounds(rect: BrowserBounds): BrowserState {
+  if (activeTabId) return setBoundsTab(activeTabId, rect)
+  return EMPTY_STATE
+}
+
+export function navigate(url: string): { ok: true } | { ok: false; message: string } {
+  if (!activeTabId) return { ok: false, message: 'Browser not attached' }
+  return navigateTab(activeTabId, url)
+}
+
+export function goBack(): void {
+  if (activeTabId) goBackTab(activeTabId)
+}
+
+export function goForward(): void {
+  if (activeTabId) goForwardTab(activeTabId)
+}
+
+export function reload(): void {
+  if (activeTabId) reloadTab(activeTabId)
+}
+
+export function stop(): void {
+  if (activeTabId) stopTab(activeTabId)
+}
+
+export function destroyAll(): { ok: true } {
+  const ids = [...tabs.keys()]
+  for (const id of ids) destroyTab(id)
+  tabs.clear()
+  activeTabId = null
+  visibleTabId = null
+  // Do not unset getWindowFn.
+  return { ok: true }
+}
