@@ -5,7 +5,8 @@ import {
   pdfPath,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { getArtifactChangeNotifier } from './ipc'
+import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
+import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync } from 'fs'
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep } from 'path'
 import { resolveSessionCwd } from '../session/store'
@@ -76,11 +77,14 @@ function validateFileContent(
 
 // ── Session-cwd file auto-card ──
 
-export const AUTO_CARD_EXT = new Set([
-  '.md', '.mdx', '.html', '.htm', '.pdf',
-  '.png', '.jpg', '.jpeg', '.gif', '.webp',
-  '.pptx', '.docx', '.xlsx', '.mp4', '.mp3', '.wav', '.srt',
-])
+const AUTO_CARD_SKIP_NAMES = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
+
+/** Basename skip only — any ext (incl. none) can card. */
+export function shouldAutoCard(name: string): boolean {
+  if (!name || name.startsWith('.') || name.startsWith('~$')) return false
+  if (AUTO_CARD_SKIP_NAMES.has(name)) return false
+  return true
+}
 
 const IGNORED_DIR_SEGMENTS = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
 export const FILE_IMPORT_MAX = 24 * 1024 * 1024
@@ -106,6 +110,20 @@ function relToDataRoot(absPath: string): string | null {
 
 function pathHasIgnoredSegment(relFromCwd: string): boolean {
   return relFromCwd.split(/[\\/]/).some((seg) => !seg || IGNORED_DIR_SEGMENTS.has(seg) || seg.startsWith('.'))
+}
+
+function fileFallback(
+  relFromCwd: string,
+  sessionId: string,
+): { content: ArtifactContent; format: 'file' } | null {
+  let stamped
+  try {
+    stamped = validateFileContent({ path: relFromCwd }, sessionId)
+  } catch {
+    return null
+  }
+  if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+  return { content: { format: 'file', ...stamped }, format: 'file' }
 }
 
 /** Build artifact content for an imported session-cwd file. Null = skip. */
@@ -159,6 +177,27 @@ async function buildImportedContent(
     }
     return { content: { format: 'image', path: rel }, format: 'image' }
   }
+  if (ext === '.txt' || ext === '.json') {
+    let text: string
+    try {
+      text = readFileSync(abs, 'utf8')
+    } catch {
+      return fileFallback(relFromCwd, sessionId)
+    }
+    if (text.length === 0 || text.length > MD_MAX) return fileFallback(relFromCwd, sessionId)
+    return { content: { format: 'document', markdown: text }, format: 'document' }
+  }
+  if (ext === '.csv') {
+    const parsed = await parseCsvSheet(abs)
+    if (!parsed) return fileFallback(relFromCwd, sessionId)
+    if (parsed.colCount > SHEET_MAX_COLS || parsed.rowCount > SHEET_MAX_ROWS) {
+      return fileFallback(relFromCwd, sessionId)
+    }
+    return {
+      content: { format: 'spreadsheet', columns: parsed.columns, rows: parsed.rows },
+      format: 'spreadsheet',
+    }
+  }
   if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx') {
     let stamped
     try {
@@ -167,25 +206,30 @@ async function buildImportedContent(
       return null
     }
     if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
-    return {
-      content: {
-        format: 'office',
+    try {
+      const dataRoot = process.env['FATIAO_DATA_ROOT']
+      const cwd = dataRoot ? resolveSessionCwd(sessionId, dataRoot) : dirname(abs)
+      const ingested = await ingestOffice({
+        abs,
+        ext: ext as OfficeExt,
+        cwd,
+        relPath: stamped.path,
+        name: stamped.name,
+        size: stamped.size,
+        mime: stamped.mime,
+      })
+      return ingested
+    } catch {
+      return officeFileContent({
         path: stamped.path,
-        ...(stamped.name !== undefined ? { name: stamped.name } : {}),
-        ...(stamped.size !== undefined ? { size: stamped.size } : {}),
-        sub: ext.slice(1) as 'docx' | 'xlsx' | 'pptx',
-      },
-      format: 'office',
+        ext: ext as OfficeExt,
+        name: stamped.name,
+        size: stamped.size,
+        mime: stamped.mime,
+      })
     }
   }
-  let stamped
-  try {
-    stamped = validateFileContent({ path: relFromCwd }, sessionId)
-  } catch {
-    return null
-  }
-  if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
-  return { content: { format: 'file', ...stamped }, format: 'file' }
+  return fileFallback(relFromCwd, sessionId)
 }
 
 /** Import a user-facing session-cwd file as a chat card. Null = skip / jail / bad ext. */
@@ -204,7 +248,7 @@ export async function importSessionCwdFile(opts: {
     const relFromCwd = relative(cwd, abs)
     if (pathHasIgnoredSegment(relFromCwd)) return null
     const ext = extname(abs).toLowerCase()
-    if (!AUTO_CARD_EXT.has(ext)) return null
+    if (!shouldAutoCard(base)) return null
     let st
     try {
       st = statSync(abs)
@@ -234,8 +278,14 @@ export async function importSessionCwdFile(opts: {
     }
     const meta = await saveArtifact(doc)
     importIndex.set(key, artifactId)
-    const notifier = getArtifactChangeNotifier()
-    if (notifier) notifier({ artifactId, sessionId: opts.sessionId })
+    void import('./ipc')
+      .then((m) => {
+        const notifier = m.getArtifactChangeNotifier()
+        if (notifier) notifier({ artifactId, sessionId: opts.sessionId })
+      })
+      .catch(() => {
+        /* fail-open: node selfcheck has no electron ipc */
+      })
     return meta
   } catch {
     return null

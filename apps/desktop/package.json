@@ -10,8 +10,8 @@
     "typecheck:node": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json",
     "typecheck:web": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
     "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.node.json && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json",
-    "package": "node ../../scripts/fetch-officecli.mjs && node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch x64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win nsis",
-    "package:dir": "node ../../scripts/fetch-officecli.mjs && node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch x64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win dir",
+    "package": "node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch x64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win nsis",
+    "package:dir": "node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch x64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --win dir",
     "rebuild:native": "node ./scripts/rebuild-native.mjs",
     "check:native-abi": "node ./scripts/check-native-abi.mjs",
     "rebuild:native:package": "node ./scripts/rebuild-native.mjs --arch x64"
@@ -29,6 +29,7 @@
     "docx": "^9.7.1",
     "exceljs": "^4.4.0",
     "imapflow": "^1.0.0",
+    "jszip": "^3.10.1",
     "koffi": "^3.1.2",
     "linkedom": "^0.18.9",
     "pdfjs-dist": "^4.10.38",

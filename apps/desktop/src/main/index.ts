@@ -6,7 +6,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools, registerFileSearchTools, registerOfficeTools, registerKnowledgeTools, setKnowledgeSidecar, registerBrowserTools } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerKnowledgeTools, setKnowledgeSidecar, registerBrowserTools } from './tools'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -16,8 +16,6 @@ import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
-import { registerOfficeIpc } from './office/ipc'
-import { registerOfficecliLifecycle } from './office/officecli'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
@@ -194,7 +192,6 @@ if (gotLock) {
     setModelAuthDataRoot(dataRoot)
     setActionsDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
-    registerOfficecliLifecycle()
     KBStore.init(dataRoot)
     KBService.initSidecarManager({ dataRoot })
     setKnowledgeSidecar(KBService)
@@ -202,7 +199,6 @@ if (gotLock) {
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
     registerFileSearchTools()
-    registerOfficeTools()
     registerKnowledgeTools()
     registerBrowserTools()
     registerToolsIpc()
@@ -210,7 +206,6 @@ if (gotLock) {
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
-    registerOfficeIpc(() => mainWindow)
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     seedBundledPlugins(dataRoot)

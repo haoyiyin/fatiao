@@ -31,7 +31,7 @@ const piPackages = [
 // via dynamic import). ESM-only ("type": "module", exports have no require
 // condition), so any runtime load from CJS main MUST use await import(); static
 // imports would compile to require() and fail at boot.
-const bundleIntoMain = ['zod', '@fatiao/shared', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs']
+const bundleIntoMain = ['zod', '@fatiao/shared', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs', 'jszip']
 
 export default defineConfig({
   main: {

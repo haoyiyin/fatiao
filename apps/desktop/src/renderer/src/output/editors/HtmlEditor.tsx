@@ -1,7 +1,12 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import { useSplitPane } from './useSplitPane'
-import { isHtmlDeck } from './deckHtml'
+import {
+  isHtmlDeck,
+  persistHtmlFromLiveDoc,
+  prepareOfficeHtmlSrcDoc,
+  stripUnsafeOfficeHtml,
+} from './deckHtml'
 import PresentationEditor from './PresentationEditor'
 
 interface HtmlEditorProps {
@@ -26,7 +31,6 @@ export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEd
     [draft, setDraft],
   )
 
-  // Deck (section.slide) → filmstrip + stage, no source pane
   if (isHtmlContent(draft) && isHtmlDeck(draft.html)) {
     return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
   }
@@ -42,11 +46,7 @@ export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEd
   }
 
   if (!showCode) {
-    return (
-      <div className="ft-artifact-html">
-        <iframe className="ft-html-preview" sandbox="" srcDoc={draft.html} title="HTML preview" />
-      </div>
-    )
+    return <InPlaceHtmlCanvas html={draft.html} setDraft={setDraft} locale={locale} />
   }
 
   const placeholder = locale === 'zh' ? '输入 HTML…' : 'Type HTML…'
@@ -65,14 +65,116 @@ export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEd
       </div>
       <div className="ft-split-handle" onMouseDown={onDrag} title={locale === 'zh' ? '拖动调整' : 'Drag to resize'} />
       <div className="ft-split-right" style={{ width: `${(1 - ratio) * 100}%` }}>
-        {/* sandbox="" blocks scripts/forms/popups — safe HTML preview without dangerouslySetInnerHTML */}
         <iframe
           className="ft-html-preview"
           sandbox=""
-          srcDoc={draft.html}
+          srcDoc={prepareOfficeHtmlSrcDoc(draft.html)}
           title="HTML preview"
         />
       </div>
+    </div>
+  )
+}
+
+function InPlaceHtmlCanvas({
+  html,
+  setDraft,
+  locale,
+}: {
+  html: string
+  setDraft: (next: ArtifactContent) => void
+  locale: 'zh' | 'en'
+}): JSX.Element {
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const editingRef = useRef(false)
+  const seededRef = useRef<string | null>(null)
+  const lastHtmlRef = useRef<string | null>(null)
+  const setDraftRef = useRef(setDraft)
+  const [srcDoc, setSrcDoc] = useState(() => prepareOfficeHtmlSrcDoc(html))
+  useEffect(() => {
+    setDraftRef.current = setDraft
+  }, [setDraft])
+  // Undo/agent html reseeds. Own persist must not remount (cursor jump).
+  useEffect(() => {
+    if (html === lastHtmlRef.current) return
+    lastHtmlRef.current = html
+    const next = prepareOfficeHtmlSrcDoc(html)
+    seededRef.current = next
+    editingRef.current = false
+    setSrcDoc(next)
+  }, [html])
+
+  const commit = useCallback(() => {
+    const doc = iframeRef.current?.contentDocument
+    if (!doc) return
+    const next = persistHtmlFromLiveDoc(doc)
+    if (next === seededRef.current) return
+    seededRef.current = next
+    lastHtmlRef.current = next
+    setDraftRef.current({ type: 'html', html: next })
+  }, [])
+
+  const handleLoad = useCallback(() => {
+    const doc = iframeRef.current?.contentDocument
+    if (!doc || !doc.body) return
+    stripUnsafeOfficeHtml(doc)
+    doc.body.contentEditable = 'true'
+    const onInput = (): void => {
+      editingRef.current = true
+      commit()
+    }
+    const onBlur = (): void => {
+      editingRef.current = false
+      commit()
+    }
+    doc.body.addEventListener('input', onInput)
+    doc.body.addEventListener('blur', onBlur)
+  }, [commit])
+
+  const exec = useCallback((cmd: string, value?: string) => {
+    const doc = iframeRef.current?.contentDocument
+    if (!doc) return
+    doc.body?.focus()
+    doc.execCommand(cmd, false, value)
+    commit()
+  }, [commit])
+
+  const btn = (label: string, cmd: string, value?: string, title?: string): JSX.Element => (
+    <button
+      type="button"
+      className="ft-word-toolbar-btn"
+      title={title ?? label}
+      onMouseDown={(e) => {
+        e.preventDefault()
+        exec(cmd, value)
+      }}
+    >
+      {label}
+    </button>
+  )
+
+  return (
+    <div className="ft-html-editor">
+      <div className="ft-word-toolbar">
+        {btn('B', 'bold', undefined, locale === 'zh' ? '加粗' : 'Bold')}
+        {btn('I', 'italic', undefined, locale === 'zh' ? '斜体' : 'Italic')}
+        {btn('U', 'underline', undefined, locale === 'zh' ? '下划线' : 'Underline')}
+        <span className="ft-word-toolbar-sep" />
+        {btn('H1', 'formatBlock', 'H1', 'Heading 1')}
+        {btn('H2', 'formatBlock', 'H2', 'Heading 2')}
+        {btn('H3', 'formatBlock', 'H3', 'Heading 3')}
+        <span className="ft-word-toolbar-sep" />
+        {btn('•', 'insertUnorderedList', undefined, locale === 'zh' ? '项目符号' : 'Bullet list')}
+        {btn('1.', 'insertOrderedList', undefined, locale === 'zh' ? '编号列表' : 'Numbered list')}
+      </div>
+      <iframe
+        ref={iframeRef}
+        className="ft-html-preview ft-html-editor-frame"
+        sandbox="allow-same-origin"
+        srcDoc={srcDoc}
+        title="HTML editor"
+        onLoad={handleLoad}
+      />
     </div>
   )
 }

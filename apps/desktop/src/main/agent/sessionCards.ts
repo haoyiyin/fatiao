@@ -4,8 +4,8 @@
 // (runPiGoal) and the sandboxed agent worker. Fail-open everywhere: card import is
 // cosmetic.
 import { readdirSync, statSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
-import { AUTO_CARD_EXT, importSessionCwdFile } from '../artifact/tools'
+import { basename, join } from 'node:path'
+import { shouldAutoCard, importSessionCwdFile } from '../artifact/tools'
 import type { AgentEvent } from './types'
 
 const SKIP = new Set(['pi-sessions', 'pi-subagents', 'node_modules', '.git'])
@@ -57,8 +57,7 @@ export function createSessionCards(opts: {
   }
 
   function queueCard(n: string): void {
-    const ext = extname(n).toLowerCase()
-    if (!AUTO_CARD_EXT.has(ext)) return
+    if (!shouldAutoCard(n)) return
     pending.push(
       importSessionCwdFile({
         absPath: join(opts.cwd, n),

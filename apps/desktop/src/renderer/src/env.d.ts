@@ -219,12 +219,14 @@ automationPing: () => Promise<unknown>
       status?: 'draft' | 'final'
     }) => Promise<unknown>
     artifactDelete: (params: { id: string }) => Promise<unknown>
-    artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' }) => Promise<unknown>
+    artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' }) => Promise<unknown>
     artifactGetImage: (params: { id: string }) => Promise<unknown>
     artifactGetPdf: (params: { id: string }) => Promise<unknown>
     artifactOpenFile: (params: { id: string }) => Promise<unknown>
     artifactSaveFile: (params: { id: string }) => Promise<unknown>
+    // deprecated: leftover OfficeEditorShell; preload no longer implements
     officePreview: (params: { id: string }) => Promise<unknown>
+    officeScreenshot: (params: { id: string; page: number }) => Promise<unknown>
     officeRead: (params: { id: string; path: string; depth?: number }) => Promise<unknown>
     officeBatch: (params: {
       id: string
@@ -233,6 +235,10 @@ automationPing: () => Promise<unknown>
         path?: string
         parent?: string
         type?: string
+        from?: string
+        before?: string
+        after?: string
+        index?: number
         props?: Record<string, string>
       }[]
     }) => Promise<unknown>
@@ -241,6 +247,10 @@ automationPing: () => Promise<unknown>
       op: 'add' | 'remove'
       path: string
       type?: string
+      from?: string
+      before?: string
+      after?: string
+      index?: number
       props?: Record<string, string>
     }) => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>

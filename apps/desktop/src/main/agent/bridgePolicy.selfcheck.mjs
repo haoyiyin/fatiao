@@ -71,20 +71,8 @@ check(STAGE2_GATED_TOOLS.includes('skill.installGithub'), 'skill.installGithub i
 check(evaluateTool('skill.installGithub', 'ask') === 'ask', 'ask × skill.installGithub → ask')
 check(evaluateTool('skill.installGithub', 'never') === 'allow', 'never × skill.installGithub → allow')
 
-// ── office.* tools bridged ──
-check(STAGE1_FREE_TOOLS.includes('office.get'), 'office.get is Stage-1 free')
-check(STAGE1_FREE_TOOLS.includes('office.view'), 'office.view is Stage-1 free')
-check(STAGE2_GATED_TOOLS.includes('office.create'), 'office.create is Stage-2 gated')
-check(STAGE2_GATED_TOOLS.includes('office.set'), 'office.set is Stage-2 gated')
-check(STAGE2_GATED_TOOLS.includes('office.add'), 'office.add is Stage-2 gated')
-check(STAGE2_GATED_TOOLS.includes('office.remove'), 'office.remove is Stage-2 gated')
-check(STAGE2_GATED_TOOLS.includes('office.batch'), 'office.batch is Stage-2 gated')
-check(evaluateTool('office.get', 'ask') === 'allow', 'office.get ask → allow')
-check(evaluateTool('office.view', 'ask') === 'allow', 'office.view ask → allow')
-check(evaluateTool('office.create', 'ask') === 'ask', 'office.create ask → ask')
-check(evaluateTool('office.set', 'ask') === 'ask', 'office.set ask → ask')
-
-// ── unlisted names fail closed ──
+// ── office.* unlisted fail-closed ──
+check(evaluateTool('office.get', 'ask') === 'deny', 'unlisted office.get ask → deny')
 check(evaluateTool('office.unknown', 'ask') === 'deny', 'unlisted office.unknown ask → deny')
 check(evaluateTool('totally.unknown.tool', 'never') === 'deny', 'unlisted tool never → deny')
 

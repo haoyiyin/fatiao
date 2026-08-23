@@ -69,8 +69,6 @@ export const STAGE1_FREE_TOOLS = [
   'browser.getState',
   'file.search',
   'file.grep',
-  'office.get',
-  'office.view',
   'knowledge.ask',
   'skill.list',
   'skill.setEnabled',
@@ -101,11 +99,6 @@ export const STAGE2_GATED_TOOLS = [
   'browser.reload',
   'browser.click',
   'browser.type',
-  'office.create',
-  'office.set',
-  'office.add',
-  'office.remove',
-  'office.batch',
   'skill.installGithub',
 ] as const
 

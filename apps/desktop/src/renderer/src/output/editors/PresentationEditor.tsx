@@ -1,6 +1,6 @@
 /**
  * PresentationEditor — filmstrip + stage for html decks (section.slide).
- * No source pane. Dblclick text on stage → contentEditable → blur saves draft.
+ * No source pane. Click text on stage → contentEditable → blur saves draft.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
@@ -11,6 +11,7 @@ import {
   serializeIframeDocument,
   stripScripts,
   stripEditorChrome,
+  stripUnsafeOfficeHtml,
 } from './deckHtml'
 
 interface PresentationEditorProps {
@@ -191,6 +192,7 @@ export default function PresentationEditor({
     if (!doc) return
 
     stripScripts(doc)
+    stripUnsafeOfficeHtml(doc)
 
     if (!doc.getElementById('ft-pres-editor-style')) {
       const style = doc.createElement('style')
@@ -236,17 +238,17 @@ export default function PresentationEditor({
       el.addEventListener('keydown', onKeyDown)
     }
 
-    const handleDblClick = (e: MouseEvent) => {
+    const handleClick = (e: MouseEvent) => {
       if (editingRef.current) return
       const el = findEditableElement(e.target)
       if (el) startEditing(el)
     }
 
     if (dblClickRef.current) {
-      doc.removeEventListener('dblclick', dblClickRef.current)
+      doc.removeEventListener('click', dblClickRef.current)
     }
-    dblClickRef.current = handleDblClick
-    doc.addEventListener('dblclick', handleDblClick)
+    dblClickRef.current = handleClick
+    doc.addEventListener('click', handleClick)
   }, [forceReseed])
 
   if (!isHtmlContent(draft) || n === 0) {

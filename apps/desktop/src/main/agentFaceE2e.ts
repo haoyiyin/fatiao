@@ -12,7 +12,7 @@ import { app } from 'electron'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, registerOfficeTools, listTools, invokeTool } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, listTools, invokeTool } from './tools'
 import { getTool } from './tools/registry'
 import { allBridgedRegistryNames, isDeniedTool } from './agent/bridgePolicy'
 import { listBridgedToolNames } from './agent/piTools'
@@ -52,7 +52,6 @@ async function main(): Promise<number> {
   registerFileSearchTools()
   registerBrowserTools()
   registerKnowledgeTools()
-  registerOfficeTools()
 
   // ── 1. bridged tool face: every name resolves in registry, none denied ──
   // listBridgedToolNames() returns API-safe names (action_get); registry uses

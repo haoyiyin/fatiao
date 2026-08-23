@@ -11,8 +11,6 @@ asar: true
 extraResources:
   - from: resources/skills
     to: skills
-  - from: resources/officecli
-    to: officecli
   - from: kb-service
     to: kb-service
   - from: kb-models-bundle

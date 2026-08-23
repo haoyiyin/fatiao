@@ -42,7 +42,26 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
     return session.artifacts.filter((a) => a.format != null)
   }, [session])
 
-  const openedTabs = artifactList.filter((a) => (session?.openedArtifactIds ?? []).includes(a.id))
+  // Single ordered tab list (left-to-right by open order). Reconstruct artifacts-then-
+  // browsers if workspaceTabOrder is missing (legacy mid-run state). Stale ids skipped at render.
+  const tabOrder: { kind: 'artifact' | 'browser'; id: string }[] =
+    session?.workspaceTabOrder && session.workspaceTabOrder.length > 0
+      ? session.workspaceTabOrder
+      : [
+          ...(session?.openedArtifactIds ?? []).map((id) => ({ kind: 'artifact' as const, id })),
+          ...(session?.openedBrowserTabs ?? []).map((t) => ({ kind: 'browser' as const, id: t.id })),
+        ]
+  const artifactById = useMemo(() => {
+    const m = new Map<string, Artifact>()
+    for (const a of artifactList) m.set(a.id, a)
+    return m
+  }, [artifactList])
+  const browserById = useMemo(() => {
+    const m = new Map<string, (typeof browserTabs)[number]>()
+    for (const t of browserTabs) m.set(t.id, t)
+    return m
+  }, [browserTabs])
+  const hasTabs = tabOrder.length > 0
 
   return (
     <div className="ft-output">
@@ -102,57 +121,65 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
           />
         </div>
       </div>
-      {(openedTabs.length > 0 || browserTabs.length > 0) && (
+      {hasTabs && (
       <div className="ft-output-tab-bar">
-        {openedTabs.map((a) => (
+        {tabOrder.map((entry) => {
+          if (entry.kind === 'artifact') {
+            const a = artifactById.get(entry.id)
+            if (!a) return null
+            return (
+              <button
+                key={a.id}
+                className={`ft-output-tab${activeArtifactId === a.id ? ' ft-output-tab-active' : ''}`}
+                onClick={() => setActiveArtifactId(a.id)}
+              >
+                <span className="ft-output-tab-icon">{getFormatIcon(a.format)}</span>
+                <span className="ft-output-tab-label">{a.title}</span>
+                <span
+                  className="ft-output-tab-close"
+                  role="button"
+                  title={t(locale, 'output.tabArtifactClose')}
+                  aria-label={t(locale, 'output.tabArtifactClose')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    dispatch({
+                      type: 'ui/closeArtifact',
+                      sessionId: store.activeSessionId as string,
+                      artifactId: a.id,
+                    })
+                  }}
+                >
+                  ×
+                </span>
+              </button>
+            )
+          }
+          const tab = browserById.get(entry.id)
+          if (!tab) return null
+          return (
             <button
-              key={a.id}
-              className={`ft-output-tab${activeArtifactId === a.id ? ' ft-output-tab-active' : ''}`}
-              onClick={() => setActiveArtifactId(a.id)}
+              key={tab.id}
+              className={`ft-output-tab${activeBrowserTabId === tab.id ? ' ft-output-tab-active' : ''}`}
+              onClick={() => {
+                onEnsureOpen()
+                dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
+                void window.api.browser.focus({ tabId: tab.id })
+              }}
             >
-              <span className="ft-output-tab-icon">{getFormatIcon(a.format)}</span>
-              <span className="ft-output-tab-label">{a.title}</span>
-              <span
-                className="ft-output-tab-close"
-                role="button"
-                title={t(locale, 'output.tabArtifactClose')}
-                aria-label={t(locale, 'output.tabArtifactClose')}
+              <span className="ft-output-tab-icon"><GlobalOutlined /></span>
+              <span className="ft-output-tab-label">{tab.title || t(locale, 'output.browserTab')}</span>
+              <span className="ft-output-tab-close" role="button"
+                title={t(locale, 'output.browserClose')}
+                aria-label={t(locale, 'output.browserClose')}
                 onClick={(e) => {
                   e.stopPropagation()
-                  dispatch({
-                    type: 'ui/closeArtifact',
-                    sessionId: store.activeSessionId as string,
-                    artifactId: a.id,
-                  })
+                  void window.api.browser.close({ tabId: tab.id })
+                  dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
                 }}
-              >
-                ×
-              </span>
+              >×</span>
             </button>
-          ))}
-        {browserTabs.map((tab) => (
-          <button
-            key={tab.id}
-            className={`ft-output-tab${activeBrowserTabId === tab.id ? ' ft-output-tab-active' : ''}`}
-            onClick={() => {
-              onEnsureOpen()
-              dispatch({ type: 'ui/selectBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
-              void window.api.browser.focus({ tabId: tab.id })
-            }}
-          >
-            <span className="ft-output-tab-icon"><GlobalOutlined /></span>
-            <span className="ft-output-tab-label">{tab.title || t(locale, 'output.browserTab')}</span>
-            <span className="ft-output-tab-close" role="button"
-              title={t(locale, 'output.browserClose')}
-              aria-label={t(locale, 'output.browserClose')}
-              onClick={(e) => {
-                e.stopPropagation()
-                void window.api.browser.close({ tabId: tab.id })
-                dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId as string, tabId: tab.id })
-              }}
-            >×</span>
-          </button>
-        ))}
+          )
+        })}
       </div>
       )}
       <div className="ft-output-body">

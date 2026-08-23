@@ -312,7 +312,7 @@ const api = {
     ipcRenderer.invoke('artifact:create', params),
   artifactDelete: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:delete', params),
-  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' }): Promise<unknown> =>
+  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:export', params),
   artifactGetImage: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getImage', params),
@@ -322,31 +322,6 @@ const api = {
     ipcRenderer.invoke('artifact:openFile', params),
   artifactSaveFile: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:saveFile', params),
-  officePreview: (params: { id: string }): Promise<unknown> =>
-    ipcRenderer.invoke('office:preview', params),
-  officeRead: (params: { id: string; path: string; depth?: number }): Promise<unknown> =>
-    ipcRenderer.invoke('office:read', params),
-  officeBatch: (params: {
-    id: string
-    commands: {
-      op: 'set' | 'add' | 'remove'
-      path?: string
-      parent?: string
-      type?: string
-      props?: Record<string, string>
-    }[]
-  }): Promise<unknown> =>
-    ipcRenderer.invoke('office:batch', params),
-  officeWrite: (params: {
-    id: string
-    op: 'add' | 'remove'
-    path: string
-    type?: string
-    props?: Record<string, string>
-  }): Promise<unknown> =>
-    ipcRenderer.invoke('office:write', params),
-  officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }): Promise<unknown> =>
-    ipcRenderer.invoke('office:importFile', params),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

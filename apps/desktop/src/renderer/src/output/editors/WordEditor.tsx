@@ -95,12 +95,12 @@ export default function WordEditor({ draft, setDraft, locale }: WordEditorProps)
 
   const markdown = isWordContent(draft) ? draft.markdown : null
 
-  // Seed contenteditable when external content arrives and user isn't mid-edit
+  // Undo/agent reseeds. Own persist must not wipe the live canvas.
   useEffect(() => {
     if (markdown === null) return
-    if (editingRef.current) return
     if (seededRef.current === markdown) return
     seededRef.current = markdown
+    editingRef.current = false
     if (ref.current) ref.current.innerHTML = mdToHtml(markdown)
   }, [markdown])
 

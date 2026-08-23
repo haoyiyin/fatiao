@@ -23,7 +23,7 @@ import { setSettingsDataRoot } from './settings/store'
 import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setActionsDataRoot } from './actions/actionsStore'
-import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, registerOfficeTools } from './tools'
+import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools } from './tools'
 import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
 import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
@@ -267,7 +267,6 @@ async function main(): Promise<number> {
   registerFileSearchTools()
   registerBrowserTools()
   registerKnowledgeTools()
-  registerOfficeTools()
   // UI sends the per-task model override; reproduce it from settings.json
   const rawSettings = JSON.parse(readFileSync(join(dr, 'settings.json'), 'utf8'))
   // llmModel can drift from customModels[].modelId (user switched models) — resolve the

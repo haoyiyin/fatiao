@@ -74,8 +74,8 @@ function stripRunning(store: SessionsStore): SessionsStore {
     sessions: store.sessions.map((s) => {
       // Drop ephemeral runtime fields; also strip legacy agentStatus if present.
       const cast = s as typeof s & { agentStatus?: unknown; activeBrowserTab?: boolean }
-      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, ...rest } = cast
-      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null
+      const { agentStatus: _drop, running: _r, activeArtifactId: _aa, openedArtifactIds: _oi, activeBrowserTab: _ab, openedBrowserTabs: _ob, activeBrowserTabId: _abi, workspaceTabOrder: _wto, ...rest } = cast
+      return cast.running || 'agentStatus' in cast || cast.activeArtifactId != null || cast.openedArtifactIds != null || cast.activeBrowserTab != null || cast.openedBrowserTabs != null || cast.activeBrowserTabId != null || cast.workspaceTabOrder != null
         ? { ...rest, running: false }
         : rest
     })

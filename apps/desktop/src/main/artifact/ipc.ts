@@ -17,12 +17,12 @@ import {
   resolveArtifactPath,
 } from './store'
 import { exportArtifactFile, resolveExportFormat } from './export'
+import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
 import { extname, basename, sep } from 'path'
 import { resolveSessionCwd } from '../session/store'
-import { runOfficecli } from '../office/officecli'
-import { officeSourceAbs } from '../office/preview'
+
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -42,14 +42,6 @@ function formatZodError(err: z.ZodError): string {
     .join('; ')
 }
 
-/** Best-effort flush an office resident so pending edits hit the source bytes. */
-async function flushOfficeResident(abs: string): Promise<void> {
-  try {
-    await runOfficecli(['close', abs], { timeoutMs: 5000 })
-  } catch {
-    // close is best-effort: resident may not be up, or the file may already be closed.
-  }
-}
 
 // ── Notify / broadcast ──
 
@@ -150,6 +142,42 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           '产物不存在或已被删除。',
           FatiaoErrorCode.ARTIFACT_NOT_FOUND,
         )
+      }
+      if (doc.content.format === 'office') {
+        const persist = async (ingested: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] }) => {
+          const next: ArtifactDocumentType = {
+            ...doc,
+            format: ingested.format,
+            content: ingested.content,
+            updatedAt: Date.now(),
+            sourcePath: doc.sourcePath ?? doc.content.path,
+          }
+          await saveArtifact(next)
+          const notifier = getArtifactChangeNotifier()
+          if (notifier) notifier({ artifactId: next.id, sessionId: next.sessionId })
+          return next
+        }
+        try {
+          const abs = resolveArtifactPath(doc.content.path)
+          const ingested = await ingestOffice({
+            abs,
+            ext: ('.' + doc.content.sub) as OfficeExt,
+            relPath: doc.content.path,
+            name: doc.content.name,
+            size: doc.content.size,
+            mime: doc.content.mime,
+          })
+          return success(await persist(ingested))
+        } catch {
+          const fallback = officeFileContent({
+            path: doc.content.path,
+            ext: ('.' + doc.content.sub) as OfficeExt,
+            name: doc.content.name,
+            size: doc.content.size,
+            mime: doc.content.mime,
+          })
+          return success(await persist(fallback))
+        }
       }
       return success(doc)
     } catch (err) {
@@ -445,7 +473,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   const ExportParams = z.object({
     id: z.string().min(1),
     binary: z.boolean().optional(),
-    ext: z.enum(['pdf', 'pptx']).optional(),
+    ext: z.enum(['pdf', 'pptx', 'docx']).optional(),
   })
 
   ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {
@@ -469,13 +497,10 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       }
 
       if (doc.content.format === 'office') {
-        const dataRoot = process.env['FATIAO_DATA_ROOT']
-        if (!dataRoot) {
-          return failure('data root not initialized', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+        const abs = resolveArtifactPath(doc.content.path)
+        if (!existsSync(abs)) {
+          return failure('源文件不存在。', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
         }
-        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-        const abs = officeSourceAbs(doc, sessionCwd)
-        await flushOfficeResident(abs)
 
         const sub = doc.content.sub
         const win = getMainWindow?.()
@@ -555,11 +580,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
       let abs: string
       if (doc.content.format === 'office') {
-        const dataRoot = process.env['FATIAO_DATA_ROOT']
-        if (!dataRoot) return failure('data root not initialized')
-        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-        abs = officeSourceAbs(doc, sessionCwd)
-        await flushOfficeResident(abs)
+        abs = resolveArtifactPath(doc.content.path)
       } else {
         abs = resolveFileArtifactAbs(doc)
       }
@@ -582,11 +603,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       let abs: string
       let defaultName: string
       if (doc.content.format === 'office') {
-        const dataRoot = process.env['FATIAO_DATA_ROOT']
-        if (!dataRoot) return failure('data root not initialized')
-        const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
-        abs = officeSourceAbs(doc, sessionCwd)
-        await flushOfficeResident(abs)
+        abs = resolveArtifactPath(doc.content.path)
         defaultName = `${doc.title || 'artifact'}.${doc.content.sub}`
       } else {
         abs = resolveFileArtifactAbs(doc)

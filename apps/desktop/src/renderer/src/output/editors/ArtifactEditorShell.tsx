@@ -12,7 +12,6 @@ import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
-import OfficeEditorShell from '../office/OfficeEditorShell'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 
@@ -52,13 +51,13 @@ function EditableEditor({
   artifactId: string
   locale: 'zh' | 'en'
 }): JSX.Element {
-  const { draft, title, format, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
+  const { draft, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
     useArtifactDraft(artifactId)
 
   const [showCode, setShowCode] = useState(false)
   useEffect(() => {
-    setShowCode(false)
-  }, [artifactId])
+    setShowCode(/\.(txt|json)$/i.test(sourcePath ?? ''))
+  }, [artifactId, sourcePath])
 
   const [exportState, setExportState] = useState<
     'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
@@ -66,11 +65,15 @@ function EditableEditor({
 
   const downloadable = format !== 'app' && format !== 'image'
 
+  const fromDocx =
+    typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
   const showCodeToggle =
     format === 'document' ||
-    (format === 'html' && !(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)))
+    (format === 'html' &&
+      !fromDocx &&
+      !(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)))
 
-  const handleExport = async (ext?: 'pdf' | 'pptx') => {
+  const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
@@ -182,11 +185,21 @@ function EditableEditor({
                       label: t(locale, 'output.exportPdf'),
                       onClick: () => handleExport('pdf'),
                     },
-                    {
-                      key: 'pptx',
-                      label: t(locale, 'output.exportPptx'),
-                      onClick: () => handleExport('pptx'),
-                    },
+                    ...(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)
+                      ? [
+                          {
+                            key: 'pptx',
+                            label: t(locale, 'output.exportPptx'),
+                            onClick: () => handleExport('pptx' as const),
+                          },
+                        ]
+                      : [
+                          {
+                            key: 'docx',
+                            label: locale === 'zh' ? '导出 Word' : 'Export Word',
+                            onClick: () => handleExport('docx' as const),
+                          },
+                        ]),
                   ],
                 }}
                 trigger={['click']}
@@ -261,10 +274,7 @@ function EditorBody({
       return (
         <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
       )
-    case 'office': {
-      const sub = draft?.type === 'office' ? draft.sub : undefined
-      return <OfficeEditorShell artifactId={artifactId} sub={sub} />
-    }
+    case 'office':
     case 'app':
       // App format stays read-only
       return (

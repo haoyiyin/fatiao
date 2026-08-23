@@ -106,6 +106,14 @@ section.slide{
 </html>`
 }
 
+/** Persist HTML from a live iframe without mutating it (keeps contenteditable). */
+export function persistHtmlFromLiveDoc(doc: Document): string {
+  const clone = new DOMParser().parseFromString(serializeIframeDocument(doc), 'text/html')
+  stripEditorChrome(clone)
+  stripUnsafeOfficeHtml(clone)
+  return serializeIframeDocument(clone)
+}
+
 /** Drop presentation-editor chrome before persist/export. Mutates doc. */
 export function stripEditorChrome(doc: Document): void {
   doc.getElementById('ft-pres-editor-style')?.remove()
@@ -142,6 +150,61 @@ export function stripScripts(doc: Document | HTMLElement): void {
   for (const s of scripts) {
     s.remove()
   }
+}
+
+const DROP_TAGS = new Set(['script', 'noscript', 'iframe', 'object', 'embed', 'applet'])
+
+function scrubUnsafeAttrs(el: Element): void {
+  for (const a of Array.from(el.attributes)) {
+    const name = a.name.toLowerCase()
+    const val = (a.value ?? '').trim().toLowerCase()
+    if (name.startsWith('on')) {
+      el.removeAttribute(a.name)
+      continue
+    }
+    if (
+      (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') &&
+      (val.startsWith('javascript:') || val.startsWith('data:text/html'))
+    ) {
+      el.removeAttribute(a.name)
+    }
+  }
+}
+
+/** Defense in depth before srcDoc. Mutates. Keeps style/table. */
+export function stripUnsafeOfficeHtml(doc: Document | HTMLElement): void {
+  const root: ParentNode = doc
+  const walk = (node: ParentNode): void => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType !== 1) continue
+      const el = child as Element
+      const tag = el.tagName.toLowerCase()
+      if (DROP_TAGS.has(tag)) {
+        el.remove()
+        continue
+      }
+      if (tag === 'meta' && (el.getAttribute('http-equiv') ?? '').toLowerCase() === 'refresh') {
+        el.remove()
+        continue
+      }
+      if (tag === 'link') {
+        const rel = (el.getAttribute('rel') ?? '').toLowerCase()
+        if (rel.includes('stylesheet') || rel.includes('preload') || rel.includes('modulepreload')) {
+          el.remove()
+          continue
+        }
+      }
+      scrubUnsafeAttrs(el)
+      walk(el)
+    }
+  }
+  walk(root)
+}
+
+export function prepareOfficeHtmlSrcDoc(html: string): string {
+  const d = new DOMParser().parseFromString(html, 'text/html')
+  stripUnsafeOfficeHtml(d)
+  return serializeIframeDocument(d)
 }
 
 // ── Self-check (runs only in dev, import.meta.env?.DEV) ──
@@ -219,6 +282,32 @@ export function _selfCheck(): boolean {
     if (d.getElementById('ft-pres-editor-style')) return false
     if (d.querySelector('.ft-slide-active')) return false
     if (d.querySelector('[contenteditable]')) return false
+  }
+
+  // persist clone must not strip live contenteditable
+  {
+    const live = new DOMParser().parseFromString(
+      '<!DOCTYPE html><html><body contenteditable="true"><p>hi</p></body></html>',
+      'text/html',
+    )
+    const persisted = persistHtmlFromLiveDoc(live)
+    if (live.body.getAttribute('contenteditable') !== 'true') return false
+    if (persisted.includes('contenteditable')) return false
+    if (!persisted.includes('<p>hi</p>')) return false
+  }
+
+  // stripUnsafeOfficeHtml
+  {
+    const d = new DOMParser().parseFromString(
+      '<html><head><script type="importmap">{}</script><style>.x{}</style></head><body><table><tr><td onclick="x">a</td></tr></table><img src="x" onerror="y"><iframe></iframe></body></html>',
+      'text/html',
+    )
+    stripUnsafeOfficeHtml(d)
+    if (d.querySelector('script')) return false
+    if (d.querySelector('iframe')) return false
+    if (d.querySelector('[onclick],[onerror]')) return false
+    if (!d.querySelector('style')) return false
+    if (!d.querySelector('table')) return false
   }
 
   return true

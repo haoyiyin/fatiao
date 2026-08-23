@@ -55,6 +55,7 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     size: z.number().int().nonnegative().optional(),
   }),
   z.object({
+    // legacy on-disk JSON until lazy convert; do not emit
     format: z.literal('office'),
     /** dataRoot-relative path. */
     path: z.string().max(2048),

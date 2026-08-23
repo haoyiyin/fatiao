@@ -2,8 +2,6 @@ import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 import ExcelJS from 'exceljs'
 import type { ArtifactDocumentType } from './schema'
 import { resolveArtifactPath } from './store'
-import { ensurePdfGenerated, ensureHtmlPdfGenerated } from './pdf/generate'
-import { htmlToPptxBuffer } from './htmlToPptx'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
 
@@ -40,18 +38,21 @@ export function resolveExportFormat(
   ext?: string,
 ): ExportFormat {
   switch (doc.content.format) {
-    case 'document':
-      // md 文档 → 导出 .md（用户要求：md 文件导出即 md 格式）
+    case 'document': {
+      const src = typeof doc.sourcePath === 'string' ? extname(doc.sourcePath).replace(/^\./, '').toLowerCase() : ''
+      if (src === 'txt' || src === 'json') return { ext: src, binary: false }
       return { ext: 'md', binary: false }
+    }
     case 'word':
       // Word 文档 → 导出 .docx（所见即所得编辑，内容内部存 markdown）
       return { ext: 'docx', binary: true }
     case 'spreadsheet':
       return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
     case 'html':
-      // HTML artifacts can export as .html, .pdf, or .pptx
+      // HTML artifacts: deck → pptx/pdf/html; converted Word → docx/pdf/html
       if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'pptx') return { ext: 'pptx', binary: true }
+      if (ext === 'docx') return { ext: 'docx', binary: true }
       return { ext: 'html', binary: false }
     case 'pdf':
       return { ext: 'pdf', binary: true }
@@ -218,14 +219,26 @@ export async function exportArtifactFile(
   switch (format.ext) {
     // ── DOCX ──
     case 'docx': {
-      if (doc.content.format !== 'word' && doc.content.format !== 'document') {
+      let markdown: string
+      if (doc.content.format === 'html') {
+        const TurndownService = (await import('turndown')).default
+        const td = new TurndownService({
+          headingStyle: 'atx',
+          bulletListMarker: '-',
+          codeBlockStyle: 'fenced',
+          emDelimiter: '*',
+        })
+        markdown = td.turndown(doc.content.html)
+      } else if (doc.content.format === 'word' || doc.content.format === 'document') {
+        markdown = doc.content.markdown
+      } else {
         throw new Error('Content format mismatch for docx export')
       }
       const docxDoc = new Document({
         sections: [
           {
             properties: {},
-            children: markdownToDocxChildren(doc.content.markdown),
+            children: markdownToDocxChildren(markdown),
           },
         ],
       })
@@ -250,13 +263,15 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: Buffer.from(buf) }
     }
 
-    // ── MD (plain markdown, non-binary) ──
-    case 'md': {
+    // ── MD / TXT / JSON (document markdown bytes, original ext) ──
+    case 'md':
+    case 'txt':
+    case 'json': {
       if (doc.content.format !== 'document') {
-        throw new Error('Content format mismatch for md export')
+        throw new Error(`Content format mismatch for ${format.ext} export`)
       }
       const buf = Buffer.from(doc.content.markdown, 'utf-8')
-      return { filename: `${safeName}.md`, ext: 'md', buffer: buf }
+      return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer: buf }
     }
 
     // ── CSV ──
@@ -289,6 +304,7 @@ export async function exportArtifactFile(
       if (doc.content.format !== 'html') {
         throw new Error('Content format mismatch for pptx export')
       }
+      const { htmlToPptxBuffer } = await import('./htmlToPptx')
       const pptxBuf = await htmlToPptxBuffer(doc.content.html)
       return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
     }
@@ -297,6 +313,7 @@ export async function exportArtifactFile(
     case 'pdf': {
       if (doc.content.format === 'html') {
         // HTML artifact → PDF via hidden BrowserWindow printToPDF
+        const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated({
           id: doc.id,
           html: doc.content.html,
@@ -317,6 +334,7 @@ export async function exportArtifactFile(
       }
       if (!pdfFileRel) {
         // Regenerate PDF from markdown
+        const { ensurePdfGenerated } = await import('./pdf/generate')
         const result = await ensurePdfGenerated({
           id: doc.id,
           markdown: doc.content.markdown,

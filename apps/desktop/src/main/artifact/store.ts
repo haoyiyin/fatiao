@@ -1,5 +1,14 @@
 import { join, resolve, basename, normalize, isAbsolute, sep } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync, statSync } from 'fs'
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  unlinkSync,
+  renameSync,
+  statSync,
+  readdirSync,
+} from 'fs'
 import {
   ArtifactDocument,
   ArtifactMeta,
@@ -158,19 +167,49 @@ function tryUnlinkPdfFiles(id: string): void {
 }
 
 /** Absolute filesystem paths for an office artifact's preview cache files. */
-export function officePreviewPaths(id: string): { html: string; srchash: string } {
+export function officePreviewPaths(id: string): {
+  html: string
+  srchash: string
+  thumb: (n: number) => string
+  thumbHash: string
+} {
   const safe = assertSafeArtifactId(id)
   return {
     html: join(artifactsDir(), `${safe}.html`),
     srchash: join(artifactsDir(), `${safe}.html.srchash`),
+    // Slide 缩略图缓存：独立 hash 文件，避免污染 html.srchash 的 HTML 缓存键。
+    thumb: (n: number) => {
+      if (!Number.isInteger(n) || n < 1 || n > 50) {
+        throw new Error('Invalid slide page')
+      }
+      return join(artifactsDir(), `${safe}.slide-${n}.png`)
+    },
+    thumbHash: join(artifactsDir(), `${safe}.thumbs.srchash`),
   }
 }
 
-/** Unlink an office artifact's preview cache files together. */
+/** Unlink slide PNG thumbs + thumbs.srchash for one artifact (HTML cache untouched). */
+export function tryUnlinkOfficeThumbs(id: string): void {
+  const safe = assertSafeArtifactId(id)
+  const { thumbHash } = officePreviewPaths(id)
+  tryUnlinkSync(thumbHash)
+  // 批量删除 `<id>.slide-N.png` 缩略图（含历史页码），逐个吞错。
+  try {
+    const slideRe = new RegExp(`^${safe.replace(/\./g, '\\.')}\\.slide-\\d+\\.png$`)
+    for (const name of readdirSync(artifactsDir())) {
+      if (slideRe.test(name)) tryUnlinkSync(join(artifactsDir(), name))
+    }
+  } catch {
+    // swallow — artifacts dir may be missing
+  }
+}
+
+/** Unlink an office artifact's preview cache files together (html, hashes, slide thumbs). */
 export function tryUnlinkOfficeFiles(id: string): void {
   const { html, srchash } = officePreviewPaths(id)
   tryUnlinkSync(html)
   tryUnlinkSync(srchash)
+  tryUnlinkOfficeThumbs(id)
 }
 
 /** Absolute filesystem path for a PDF artifact file. */

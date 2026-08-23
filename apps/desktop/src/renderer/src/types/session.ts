@@ -92,6 +92,8 @@ export interface Session {
   openedArtifactIds?: string[]
   openedBrowserTabs?: { id: string; title: string; url: string }[]
   activeBrowserTabId?: string | null
+  // ephemeral, never persisted: display + activation order of workspace tabs
+  workspaceTabOrder?: { kind: 'artifact' | 'browser'; id: string }[]
 }
 
 export interface LayoutState {
@@ -121,7 +123,7 @@ export type SessionAction =
   | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; silent?: boolean }
   | { type: 'message/truncateAfter'; sessionId: string; id: string }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
-  | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; editable?: boolean; downloadable?: boolean; silent?: boolean }
+  | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; format?: ArtifactFormat; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }
   | { type: 'session/rename'; sessionId: string; title: string }

@@ -8,6 +8,46 @@ const uuid = (): string => {
   return `${Date.now()}-${Math.random()}`
 }
 
+// --- workspaceTabOrder helpers (display + activation order only) ---
+
+type TabEntry = { kind: 'artifact' | 'browser'; id: string }
+
+function appendTab(order: TabEntry[] | undefined, entry: TabEntry): TabEntry[] {
+  const list = order ?? []
+  // Selecting an already-open tab does NOT move it.
+  if (list.some((e) => e.kind === entry.kind && e.id === entry.id)) return list
+  return [...list, entry]
+}
+
+function removeTab(order: TabEntry[] | undefined, kind: 'artifact' | 'browser', id: string): TabEntry[] {
+  const list = order ?? []
+  return list.filter((e) => !(e.kind === kind && e.id === id))
+}
+
+/** Previous entry, else the one that slides into this index after removal. */
+function neighborAfterRemove(
+  before: TabEntry[],
+  kind: 'artifact' | 'browser',
+  id: string,
+): TabEntry | null {
+  const idx = before.findIndex((e) => e.kind === kind && e.id === id)
+  const next = before.filter((e) => !(e.kind === kind && e.id === id))
+  if (next.length === 0) return null
+  if (idx <= 0) return next[0] ?? null
+  return next[idx - 1] ?? next[0] ?? null
+}
+
+// Reconstruct artifacts-then-browsers from membership/metadata SoR (legacy mid-run state).
+function ensureOrder(s: Session): TabEntry[] {
+  if (s.workspaceTabOrder && s.workspaceTabOrder.length > 0) return s.workspaceTabOrder
+  const artifactIds = s.openedArtifactIds ?? []
+  const browserIds = (s.openedBrowserTabs ?? []).map((t) => t.id)
+  return [
+    ...artifactIds.map((id) => ({ kind: 'artifact' as const, id })),
+    ...browserIds.map((id) => ({ kind: 'browser' as const, id })),
+  ]
+}
+
 const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session => ({
   id: id ?? uuid(),
   title: t(loadSettings().locale, 'task.defaultTitle'),
@@ -173,6 +213,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             openedArtifactIds: autoOpen ? [...opened, a.id] : opened,
             activeArtifactId: autoOpen ? a.id : s.activeArtifactId,
             activeBrowserTabId: autoOpen ? null : s.activeBrowserTabId,
+            workspaceTabOrder: autoOpen
+              ? appendTab(ensureOrder(s), { kind: 'artifact', id: a.id })
+              : s.workspaceTabOrder,
           }
         })
       }
@@ -192,6 +235,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
                         ...a,
                         ...(action.status !== undefined ? { status: action.status } : {}),
                         ...(action.title !== undefined ? { title: action.title } : {}),
+                        ...(action.format !== undefined ? { format: action.format } : {}),
                         ...(action.editable !== undefined ? { editable: action.editable } : {}),
                         ...(action.downloadable !== undefined ? { downloadable: action.downloadable } : {}),
                       }
@@ -231,6 +275,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             activeArtifactId: action.artifactId,
             activeBrowserTabId: null,
             openedArtifactIds: ids.includes(action.artifactId) ? ids : [...ids, action.artifactId],
+            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'artifact', id: action.artifactId }),
           }
         }),
       }
@@ -245,6 +290,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             return {
               ...s,
               openedBrowserTabs: remaining,
+              workspaceTabOrder: removeTab(ensureOrder(s), 'browser', action.tab.id),
               activeBrowserTabId:
                 s.activeBrowserTabId === action.tab.id
                   ? remaining[0]?.id ?? null
@@ -270,6 +316,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             openedBrowserTabs: nextTabs,
             activeBrowserTabId: action.tab.id,
             activeArtifactId: null,
+            workspaceTabOrder: appendTab(ensureOrder(s), { kind: 'browser', id: action.tab.id }),
           }
         }),
       }
@@ -292,21 +339,25 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           const idx = tabs.findIndex((t) => t.id === action.tabId)
           if (idx < 0) return s
           const remaining = tabs.filter((t) => t.id !== action.tabId)
+          const before = ensureOrder(s)
+          const neighbor = s.activeBrowserTabId === action.tabId
+            ? neighborAfterRemove(before, 'browser', action.tabId)
+            : null
+          const order = removeTab(before, 'browser', action.tabId)
           let activeBrowserTabId = s.activeBrowserTabId
           let activeArtifactId = s.activeArtifactId
           if (s.activeBrowserTabId === action.tabId) {
-            if (remaining.length > 0) {
-              const neighborIdx = Math.min(idx, remaining.length - 1)
-              activeBrowserTabId = remaining[neighborIdx].id
-            } else if ((s.openedArtifactIds ?? []).length > 0) {
+            if (neighbor && neighbor.kind === 'browser') {
+              activeBrowserTabId = neighbor.id
+            } else if (neighbor && neighbor.kind === 'artifact') {
               activeBrowserTabId = null
-              activeArtifactId = (s.openedArtifactIds as string[])[0]
+              activeArtifactId = neighbor.id
             } else {
               activeBrowserTabId = null
               activeArtifactId = null
             }
           }
-          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId }
+          return { ...s, openedBrowserTabs: remaining, activeBrowserTabId, activeArtifactId, workspaceTabOrder: order }
         }),
       }
     case 'ui/updateBrowserTab':
@@ -331,7 +382,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         }),
       }
     case 'ui/closeArtifact': {
-      // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则退回工作流 tab
+      // 关闭 tab：从 openedArtifactIds 移除；若是当前激活项则按 workspaceTabOrder 切到相邻项
       return {
         ...state,
         sessions: state.sessions.map((s) => {
@@ -342,19 +393,27 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             return { ...s, activeArtifactId: null }
           }
           const next = ids.filter((id) => id !== action.artifactId)
-          // 关闭激活 tab → 切到剩余第一个；一个不剩 → 浏览器芯片，否则 Empty（面板由 AppShell openedMap 决定显隐）
-          let active =
-            s.activeArtifactId === action.artifactId
-              ? next.length > 0
-                ? next[0]
-                : null
-              : s.activeArtifactId
+          const wasActive = s.activeArtifactId === action.artifactId
+          const before = ensureOrder(s)
+          const neighbor = wasActive
+            ? neighborAfterRemove(before, 'artifact', action.artifactId)
+            : null
+          const order = removeTab(before, 'artifact', action.artifactId)
+          let activeArtifactId = s.activeArtifactId
           let activeBrowserTabId = s.activeBrowserTabId
-          if (s.activeArtifactId === action.artifactId && next.length === 0 && !activeBrowserTabId) {
-            const bt = s.openedBrowserTabs ?? []
-            if (bt.length > 0) activeBrowserTabId = bt[bt.length - 1]!.id
+          if (wasActive) {
+            if (neighbor && neighbor.kind === 'artifact') {
+              activeArtifactId = neighbor.id
+              activeBrowserTabId = null
+            } else if (neighbor && neighbor.kind === 'browser') {
+              activeArtifactId = null
+              activeBrowserTabId = neighbor.id
+            } else {
+              activeArtifactId = null
+              activeBrowserTabId = null
+            }
           }
-          return { ...s, openedArtifactIds: next, activeArtifactId: active, activeBrowserTabId }
+          return { ...s, openedArtifactIds: next, activeArtifactId, activeBrowserTabId, workspaceTabOrder: order }
         }),
       }
     }
@@ -436,6 +495,26 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     const id = window.setTimeout(() => saveSessions(store), 400)
     return () => window.clearTimeout(id)
   }, [store])
+
+  useEffect(() => {
+    const unsub = window.api.onArtifactChanged((payload: unknown) => {
+      const p = payload as {
+        sessionId?: string
+        artifactId?: string
+        meta?: { format?: Artifact['format']; title?: string }
+      }
+      if (!p.sessionId || !p.artifactId || !p.meta?.format) return
+      rawDispatch({
+        type: 'artifact/update',
+        sessionId: p.sessionId,
+        artifactId: p.artifactId,
+        format: p.meta.format,
+        ...(p.meta.title ? { title: p.meta.title } : {}),
+        silent: true,
+      })
+    })
+    return unsub
+  }, [])
 
   return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
 }

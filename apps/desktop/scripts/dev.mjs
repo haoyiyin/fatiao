@@ -60,21 +60,6 @@ if (process.platform === 'win32' && !env.ELECTRON_OVERRIDE_DIST_PATH && isArm64H
   }
 }
 
-const fetchOfficecli = join(desktopRoot, '../../scripts/fetch-officecli.mjs')
-const fetched = spawnSync(process.execPath, [fetchOfficecli], {
-  cwd: join(desktopRoot, '../..'),
-  env: process.env,
-  stdio: 'inherit',
-  windowsHide: false,
-})
-if (fetched.error) {
-  console.error('dev: fetch-officecli failed to start:', fetched.error.message)
-  process.exit(1)
-}
-if (fetched.status !== 0) {
-  process.exit(fetched.status ?? 1)
-}
-
 // Steam dev prep: steam_appid.txt next to the app + steam_api64.dll on the Steam
 // search path (next to the app and next to electron.exe on win32). Skip silently
 // when pieces are missing so plain dev keeps working.

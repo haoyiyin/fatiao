@@ -18,6 +18,7 @@ export interface DraftState {
   lastSaved: EditorContent | null
   title: string
   format: ArtifactFormat
+  sourcePath?: string
   status: 'draft' | 'final' | undefined
   dirty: boolean
   saving: boolean
@@ -38,6 +39,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
   const [lastSaved, setLastSaved] = useState<EditorContent | null>(null)
   const [title, setTitle] = useState('')
   const [format, setFormat] = useState<ArtifactFormat>('app')
+  const [sourcePath, setSourcePath] = useState<string | undefined>(undefined)
   const [status, setStatus] = useState<'draft' | 'final' | undefined>(undefined)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -61,18 +63,34 @@ export function useArtifactDraft(artifactId: string): DraftState {
     try {
       const res = (await window.api.artifactGet({ id: artifactId })) as {
         ok?: boolean
-        value?: { title?: string; format?: ArtifactFormat; status?: 'draft' | 'final'; content?: unknown }
+        value?: {
+          title?: string
+          format?: ArtifactFormat
+          sourcePath?: string
+          status?: 'draft' | 'final'
+          content?: unknown
+        }
       }
       if (!mountedRef.current) return
       if (res?.ok && res.value) {
         const v = res.value
         if (v.title != null) setTitle(String(v.title))
         if (v.format) setFormat(v.format)
+        if (typeof v.sourcePath === 'string') setSourcePath(v.sourcePath)
         if (v.status) setStatus(v.status)
         if (v.content) {
           const c = toEditorContent(v.content)
-          setDraftState(c)
-          setLastSaved(c)
+          // Own autosave echo: skip setDraft so undo stack + iframe stay.
+          if (contentEqual(c, draftRef.current)) {
+            setLastSaved(c)
+          } else {
+            historyRef.current = []
+            futureRef.current = []
+            setPastLen(0)
+            setFutureLen(0)
+            setDraftState(c)
+            setLastSaved(c)
+          }
         }
       }
     } catch {
@@ -203,6 +221,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     lastSaved,
     title,
     format,
+    sourcePath,
     status,
     dirty,
     saving,

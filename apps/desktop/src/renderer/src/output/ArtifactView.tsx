@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Empty, Spin, Tag, Typography } from 'antd'
+import { Button, Empty, Spin, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
 import { PdfViewer } from './pdf/PdfViewer'
-import { OfficePreview } from './office/OfficePreview'
 
 const { Text } = Typography
 
@@ -183,35 +182,32 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
       case 'pdf': {
         return <PdfViewer artifactId={artifactId} />
       }
-      case 'office': {
-        return <OfficePreview id={artifactId} sub={c.sub} />
-      }
-      case 'app': {
-        return (
-          <div className="ft-artifact-app">
-            <pre className="ft-artifact-pre">
-              {typeof c.payload === 'string'
-                ? c.payload
-                : JSON.stringify(c.payload, null, 2)}
-            </pre>
-          </div>
-        )
-      }
+      case 'office':
       case 'file': {
         const name = c.name || c.path.split(/[/\\]/).pop() || data.title
         const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
           .filter(Boolean)
           .join(' · ')
+        const DANGEROUS_EXTS = ['.exe', '.bat', '.cmd', '.msi', '.ps1', '.com', '.scr']
+        const isDangerous = DANGEROUS_EXTS.some((ext) =>
+          (c.name || c.path).toLowerCase().endsWith(ext)
+        )
+        const handleOpen = (): void => {
+          if (isDangerous) {
+            const ok = window.confirm(
+              locale === 'zh'
+                ? `即将打开可执行文件“${name}”，该文件可能会在您的电脑上运行程序。确定要继续吗？`
+                : `You are about to open the executable file "${name}", which may run a program on your computer. Continue?`
+            )
+            if (!ok) return
+          }
+          void window.api.artifactOpenFile({ id: artifactId })
+        }
         return (
           <div className="ft-artifact-file">
             <Text>{meta}</Text>
             <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
-              <Button
-                type="primary"
-                onClick={() => {
-                  void window.api.artifactOpenFile({ id: artifactId })
-                }}
-              >
+              <Button type="primary" onClick={handleOpen}>
                 {locale === 'zh' ? '打开' : 'Open'}
               </Button>
               <Button
@@ -219,7 +215,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                   void window.api.artifactSaveFile({ id: artifactId })
                 }}
               >
-                {locale === 'zh' ? '另存' : 'Save'}
+                {locale === 'zh' ? '另存为' : 'Save as'}
               </Button>
             </div>
           </div>
@@ -234,11 +230,6 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
 
   return (
     <div className="ft-artifact-view">
-      {data.status === 'draft' && (
-        <Tag color="orange" style={{ marginBottom: 8 }}>
-          {t(locale, 'artifact.draft')}
-        </Tag>
-      )}
       {renderContent()}
     </div>
   )

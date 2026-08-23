@@ -80,8 +80,7 @@ export type MessageKey =
   | 'output.sheet.addCol'
   | 'output.sheet.delRow'
   | 'output.sheet.delCol'
-  | 'output.pptx.note'
-  | 'output.pptx.findPlaceholder'
+   | 'output.pptx.findPlaceholder'
   | 'output.pptx.replacePlaceholder'
   | 'output.pptx.replaceBtn'
   | 'output.pptx.replaceSuccess'
@@ -565,7 +564,6 @@ const zh: Record<MessageKey, string> = {
   'output.sheet.addCol': '加列',
   'output.sheet.delRow': '删行',
   'output.sheet.delCol': '删列',
-  'output.pptx.note': 'v1 仅支持全文档文本替换，形状级编辑后续支持',
   'output.pptx.findPlaceholder': '查找文本',
   'output.pptx.replacePlaceholder': '替换为',
   'output.pptx.replaceBtn': '全部替换',
@@ -1051,7 +1049,6 @@ const en: Record<MessageKey, string> = {
   'output.sheet.addCol': 'Add column',
   'output.sheet.delRow': 'Delete row',
   'output.sheet.delCol': 'Delete column',
-  'output.pptx.note': 'v1 supports full-document text replacement only; shape-level editing comes later',
   'output.pptx.findPlaceholder': 'Find text',
   'output.pptx.replacePlaceholder': 'Replace with',
   'output.pptx.replaceBtn': 'Replace all',
