@@ -2,6 +2,7 @@ import { ArrowRightOutlined } from '@ant-design/icons'
 import { useEffect, useState } from 'react'
 import type { Artifact } from '../types/session'
 import FormatGlyph from '../output/FormatGlyph'
+import { displayArtifactTitle } from '../output/formats'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 
@@ -72,6 +73,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
   const [preview, setPreview] = useState<string | null>(null)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
   const [pdfSrc, setPdfSrc] = useState<string | null>(null)
+  const [sourcePath, setSourcePath] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     let cancelled = false
@@ -106,10 +108,25 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     void (async () => {
       const res = (await window.api.artifactGet({ id: artifact.id })) as {
         ok?: boolean
-        value?: { content?: unknown }
+        value?: { content?: unknown; sourcePath?: string }
       }
-      if (!cancelled && res?.ok && res.value?.content) {
-        setPreview(previewSnippet(res.value.content))
+      if (!cancelled && res?.ok && res.value) {
+        const v = res.value
+        if (typeof v.sourcePath === 'string') {
+          setSourcePath(v.sourcePath)
+        } else {
+          const c = v.content as { format?: string; path?: string } | undefined
+          if (
+            c &&
+            (c.format === 'file' || c.format === 'office') &&
+            typeof c.path === 'string'
+          ) {
+            setSourcePath(c.path)
+          }
+        }
+        if (v.content) {
+          setPreview(previewSnippet(v.content))
+        }
       }
     })()
     return () => {
@@ -117,21 +134,23 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
     }
   }, [artifact.id, artifact.format])
 
+  const displayTitle = displayArtifactTitle(artifact.title, sourcePath)
+
   return (
     <button
       className="ft-artifact-card"
       onClick={onOpen}
       disabled={!artifact.format}
-      aria-label={artifact.title}
-      title={artifact.title}
+      aria-label={displayTitle}
+      title={displayTitle}
     >
       {pdfSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
-          <PdfThumb dataUrl={pdfSrc} title={artifact.title} />
+          <PdfThumb dataUrl={pdfSrc} title={displayTitle} />
         </span>
       ) : imageSrc ? (
         <span className="ft-artifact-card-thumb ft-artifact-card-thumb-img">
-          <img src={imageSrc} alt={artifact.title} />
+          <img src={imageSrc} alt={displayTitle} />
         </span>
       ) : (
         <span className="ft-artifact-card-thumb">
@@ -139,7 +158,7 @@ export default function ArtifactChatCard({ artifact, onOpen }: ArtifactChatCardP
         </span>
       )}
       <span className="ft-artifact-card-body">
-        <span className="ft-artifact-card-title">{artifact.title}</span>
+        <span className="ft-artifact-card-title">{displayTitle}</span>
         {preview && <span className="ft-artifact-card-preview">{preview}</span>}
       </span>
       <span className="ft-artifact-card-arrow">

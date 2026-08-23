@@ -32,6 +32,25 @@ export function formatOf(format?: ArtifactFormat): FormatMeta {
   return FORMAT_META.app
 }
 
+/**
+ * Display title for an artifact: if the stored title already ends with a file
+ * extension, use it as-is. Otherwise fall back to the basename of `sourcePath`
+ * (which keeps its extension) when one is available. Falls back to `title`.
+ * Pure — performs no I/O.
+ */
+export function displayArtifactTitle(title: string, sourcePath?: string): string {
+  if (hasExtension(title)) return title
+  if (sourcePath) {
+    const base = sourcePath.split(/[\\/]/).pop()
+    if (base && hasExtension(base)) return base
+  }
+  return title
+}
+
+function hasExtension(s: string): boolean {
+  return /\.([^./\\])+$/.test(s)
+}
+
 /** Map an OutputIcon to its canonical wireframe shape. */
 export function wireframeOf(icon: OutputIcon): WireframeKind {
   switch (icon) {

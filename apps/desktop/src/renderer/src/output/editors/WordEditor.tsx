@@ -6,6 +6,7 @@ interface WordEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
+  applyEpoch: number
 }
 
 function isWordContent(c: ArtifactContent | null): c is WordContent {
@@ -88,21 +89,31 @@ function mdToHtml(md: string): string {
   return out.join('')
 }
 
-export default function WordEditor({ draft, setDraft, locale }: WordEditorProps): JSX.Element {
+export default function WordEditor({ draft, setDraft, locale, applyEpoch }: WordEditorProps): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   const editingRef = useRef(false)
   const seededRef = useRef<string | null>(null)
+  const lastEpochRef = useRef<number | null>(null)
 
   const markdown = isWordContent(draft) ? draft.markdown : null
 
   // Undo/agent reseeds. Own persist must not wipe the live canvas.
   useEffect(() => {
     if (markdown === null) return
-    if (seededRef.current === markdown) return
+    const epochChanged = lastEpochRef.current !== null && applyEpoch !== lastEpochRef.current
+    lastEpochRef.current = applyEpoch
+    if (!epochChanged && seededRef.current === markdown) return
+    const el = ref.current
+    const scrollTop = epochChanged && el ? el.scrollTop : undefined
     seededRef.current = markdown
     editingRef.current = false
-    if (ref.current) ref.current.innerHTML = mdToHtml(markdown)
-  }, [markdown])
+    if (el) {
+      el.innerHTML = mdToHtml(markdown)
+      if (scrollTop !== undefined) {
+        el.scrollTop = scrollTop
+      }
+    }
+  }, [markdown, applyEpoch])
 
   const handleInput = useCallback(() => {
     if (!ref.current || markdown === null) return

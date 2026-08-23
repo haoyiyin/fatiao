@@ -40,7 +40,7 @@ export function resolveExportFormat(
   switch (doc.content.format) {
     case 'document': {
       const src = typeof doc.sourcePath === 'string' ? extname(doc.sourcePath).replace(/^\./, '').toLowerCase() : ''
-      if (src === 'txt' || src === 'json') return { ext: src, binary: false }
+      if (src === 'txt' || src === 'json' || src === 'js') return { ext: src, binary: false }
       return { ext: 'md', binary: false }
     }
     case 'word':

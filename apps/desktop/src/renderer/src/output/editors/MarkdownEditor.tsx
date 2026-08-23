@@ -8,6 +8,7 @@ interface MarkdownEditorProps {
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
   showCode: boolean
+  plainText?: boolean
 }
 
 function isDocContent(c: ArtifactContent | null): c is DocContent {
@@ -19,6 +20,7 @@ export default function MarkdownEditor({
   setDraft,
   locale,
   showCode,
+  plainText = false,
 }: MarkdownEditorProps): JSX.Element {
   const [ratio, onDrag] = useSplitPane()
 
@@ -36,6 +38,20 @@ export default function MarkdownEditor({
         <span className="ft-editor-md-empty-text">
           {locale === 'zh' ? '无法加载文档内容' : 'Cannot load document content'}
         </span>
+      </div>
+    )
+  }
+
+  if (plainText) {
+    return (
+      <div className="ft-editor-md-preview" style={{ padding: 0 }}>
+        <textarea
+          className="ft-editor-md-textarea"
+          value={draft.markdown}
+          onChange={handleChange}
+          placeholder={locale === 'zh' ? '输入文本…' : 'Type text…'}
+          spellCheck={false}
+        />
       </div>
     )
   }

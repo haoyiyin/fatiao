@@ -75,6 +75,7 @@ try {
   mkdirSync(join(cwd, 'subdir'))
   write('notes.txt', 'hello txt')
   write('data.json', '{"a":1}')
+  write('app.js', 'console.log(1)\n')
   write('bad.json', '{')
   write('table.csv', 'Name,Age\nAda,3\n')
   write('wide.csv', Array.from({ length: 65 }, (_, i) => `c${i}`).join(',') + '\n1\n')
@@ -82,6 +83,7 @@ try {
 
   const md = await card('note.md')
   assert(md && md.format === 'document', `md → document (got ${md && md.format})`)
+  assert(md && md.title === 'note.md', `md title keeps ext (got ${md && md.title})`)
 
   const zip = await card('blob.zip')
   assert(zip && zip.format === 'file', `zip → file (got ${zip && zip.format})`)
@@ -91,6 +93,7 @@ try {
 
   const noext = await card('LICENSE')
   assert(noext && noext.format === 'file', `LICENSE → file (got ${noext && noext.format})`)
+  assert(noext && noext.title === 'LICENSE', `LICENSE keeps bare name (got ${noext && noext.title})`)
 
   assert((await card('.hidden.txt')) == null, 'dotfile → null')
   assert((await card('~$foo.xlsx')) == null, '~$ lock → null')
@@ -99,10 +102,15 @@ try {
 
   const txt = await card('notes.txt')
   assert(txt && txt.format === 'document', `txt → document (got ${txt && txt.format})`)
+  assert(txt && txt.title === 'notes.txt', `txt title keeps ext (got ${txt && txt.title})`)
   const json = await card('data.json')
   assert(json && json.format === 'document', `json → document (got ${json && json.format})`)
+  assert(json && json.title === 'data.json', `json title keeps ext (got ${json && json.title})`)
   const badJson = await card('bad.json')
   assert(badJson && badJson.format === 'document', `invalid json → document (got ${badJson && badJson.format})`)
+  const js = await card('app.js')
+  assert(js && js.format === 'document', `js → document (got ${js && js.format})`)
+  assert(js && js.title === 'app.js', `js title keeps ext (got ${js && js.title})`)
   const csv = await card('table.csv')
   assert(csv && csv.format === 'spreadsheet', `csv → spreadsheet (got ${csv && csv.format})`)
   const wide = await card('wide.csv')

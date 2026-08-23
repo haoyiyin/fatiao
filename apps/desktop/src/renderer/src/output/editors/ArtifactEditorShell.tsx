@@ -1,9 +1,9 @@
 import { Typography, Button, Dropdown } from 'antd'
 import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, CodeOutlined, EyeOutlined } from '@ant-design/icons'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useSettings } from '../../state/SettingsContext'
 import { t } from '../../i18n/i18n'
-import { formatOf } from '../formats'
+import { formatOf, displayArtifactTitle } from '../formats'
 import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
 import { useArtifactDraft } from './useArtifactDraft'
@@ -16,6 +16,10 @@ import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 
 const { Text } = Typography
+
+function isPlainTextSource(sourcePath: string | undefined): boolean {
+  return /\.(txt|json|js)$/i.test(sourcePath ?? '')
+}
 
 interface ArtifactEditorShellProps {
   artifactId: string
@@ -51,13 +55,10 @@ function EditableEditor({
   artifactId: string
   locale: 'zh' | 'en'
 }): JSX.Element {
-  const { draft, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
+  const { draft, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   const [showCode, setShowCode] = useState(false)
-  useEffect(() => {
-    setShowCode(/\.(txt|json)$/i.test(sourcePath ?? ''))
-  }, [artifactId, sourcePath])
 
   const [exportState, setExportState] = useState<
     'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
@@ -68,7 +69,7 @@ function EditableEditor({
   const fromDocx =
     typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
   const showCodeToggle =
-    format === 'document' ||
+    (format === 'document' && !isPlainTextSource(sourcePath)) ||
     (format === 'html' &&
       !fromDocx &&
       !(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)))
@@ -96,7 +97,9 @@ function EditableEditor({
     <div className="ft-artifact-editor">
       <div className="ft-artifact-editor-header">
         <span className="ft-artifact-editor-glyph">{getFormatIcon(format)}</span>
-        <span className="ft-artifact-editor-title">{title || artifactId}</span>
+        <span className="ft-artifact-editor-title">
+          {displayArtifactTitle(title, sourcePath) || artifactId}
+        </span>
         <span className="ft-artifact-editor-status">
           {saving && (
             <Text type="secondary" style={{ fontSize: 11 }}>
@@ -236,6 +239,8 @@ function EditableEditor({
           draft={draft}
           setDraft={setDraft}
           showCode={showCode}
+          sourcePath={sourcePath}
+          applyEpoch={applyEpoch}
         />
       </div>
     </div>
@@ -249,6 +254,8 @@ function EditorBody({
   draft,
   setDraft,
   showCode,
+  sourcePath,
+  applyEpoch,
 }: {
   artifactId: string
   format: ArtifactFormat
@@ -256,19 +263,27 @@ function EditorBody({
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   showCode: boolean
+  sourcePath: string | undefined
+  applyEpoch: number
 }): JSX.Element {
   switch (format) {
     case 'document':
       return (
-        <MarkdownEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} />
+        <MarkdownEditor
+          draft={draft}
+          setDraft={setDraft}
+          locale={locale}
+          showCode={showCode}
+          plainText={isPlainTextSource(sourcePath)}
+        />
       )
     case 'word':
       return (
-        <WordEditor draft={draft} setDraft={setDraft} locale={locale} />
+        <WordEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
       )
     case 'html':
       return (
-        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} />
+        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
       )
     case 'spreadsheet':
       return (

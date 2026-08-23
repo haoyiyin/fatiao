@@ -28,6 +28,7 @@ export interface DraftState {
   setDraft: (next: EditorContent) => void
   undo: () => void
   redo: () => void
+  applyEpoch: number
 }
 
 function contentEqual(a: EditorContent | null, b: EditorContent | null): boolean {
@@ -53,6 +54,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
   const lockRef = useRef(false) // suppress history push while undoing/redoing
   const [pastLen, setPastLen] = useState(0)
   const [futureLen, setFutureLen] = useState(0)
+  const [applyEpoch, setApplyEpoch] = useState(0)
 
   const dirty = !contentEqual(draft, lastSaved)
   dirtyRef.current = dirty
@@ -177,6 +179,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     setDraftState(prev)
     scheduleSave(prev)
     lockRef.current = false
+    setApplyEpoch((n) => n + 1)
   }, [scheduleSave])
 
   const redo = useCallback(() => {
@@ -191,6 +194,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     setDraftState(next)
     scheduleSave(next)
     lockRef.current = false
+    setApplyEpoch((n) => n + 1)
   }, [scheduleSave])
 
   // ── Mount: load + subscribe ──
@@ -231,5 +235,6 @@ export function useArtifactDraft(artifactId: string): DraftState {
     setDraft,
     undo,
     redo,
+    applyEpoch,
   }
 }

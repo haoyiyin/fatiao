@@ -14,13 +14,14 @@ interface HtmlEditorProps {
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
   showCode: boolean
+  applyEpoch: number
 }
 
 function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
   return c != null && c.type === 'html' && typeof (c as HtmlContent).html === 'string'
 }
 
-export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEditorProps): JSX.Element {
+export default function HtmlEditor({ draft, setDraft, locale, showCode, applyEpoch }: HtmlEditorProps): JSX.Element {
   const [ratio, onDrag] = useSplitPane()
 
   const handleChange = useCallback(
@@ -46,7 +47,14 @@ export default function HtmlEditor({ draft, setDraft, locale, showCode }: HtmlEd
   }
 
   if (!showCode) {
-    return <InPlaceHtmlCanvas html={draft.html} setDraft={setDraft} locale={locale} />
+    return (
+      <InPlaceHtmlCanvas
+        html={draft.html}
+        setDraft={setDraft}
+        locale={locale}
+        applyEpoch={applyEpoch}
+      />
+    )
   }
 
   const placeholder = locale === 'zh' ? '输入 HTML…' : 'Type HTML…'
@@ -80,15 +88,19 @@ function InPlaceHtmlCanvas({
   html,
   setDraft,
   locale,
+  applyEpoch,
 }: {
   html: string
   setDraft: (next: ArtifactContent) => void
   locale: 'zh' | 'en'
+  applyEpoch: number
 }): JSX.Element {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
   const editingRef = useRef(false)
   const seededRef = useRef<string | null>(null)
   const lastHtmlRef = useRef<string | null>(null)
+  const lastEpochRef = useRef<number | null>(null)
+  const pendingScrollRef = useRef<{ x: number; y: number } | null>(null)
   const setDraftRef = useRef(setDraft)
   const [srcDoc, setSrcDoc] = useState(() => prepareOfficeHtmlSrcDoc(html))
   useEffect(() => {
@@ -96,13 +108,26 @@ function InPlaceHtmlCanvas({
   }, [setDraft])
   // Undo/agent html reseeds. Own persist must not remount (cursor jump).
   useEffect(() => {
-    if (html === lastHtmlRef.current) return
+    const epochChanged = lastEpochRef.current !== null && applyEpoch !== lastEpochRef.current
+    const epochApplied = lastEpochRef.current !== null
+    if (!epochChanged && html === lastHtmlRef.current) return
+    lastEpochRef.current = applyEpoch
+    // On an epoch-forced reseed (undo/redo), remember scroll so we can restore it.
+    if (epochChanged) {
+      const win = iframeRef.current?.contentWindow
+      if (win) {
+        pendingScrollRef.current = { x: win.scrollX, y: win.scrollY }
+      }
+    } else if (!epochApplied) {
+      // First mount / agent load: do not restore scroll.
+      pendingScrollRef.current = null
+    }
     lastHtmlRef.current = html
     const next = prepareOfficeHtmlSrcDoc(html)
     seededRef.current = next
     editingRef.current = false
     setSrcDoc(next)
-  }, [html])
+  }, [html, applyEpoch])
 
   const commit = useCallback(() => {
     const doc = iframeRef.current?.contentDocument
@@ -117,6 +142,16 @@ function InPlaceHtmlCanvas({
   const handleLoad = useCallback(() => {
     const doc = iframeRef.current?.contentDocument
     if (!doc || !doc.body) return
+    // Restore pending scroll captured before an epoch-forced reseed.
+    if (pendingScrollRef.current) {
+      const { x, y } = pendingScrollRef.current
+      pendingScrollRef.current = null
+      try {
+        iframeRef.current?.contentWindow?.scrollTo(x, y)
+      } catch {
+        // ignore cross-origin / scroll restore failures
+      }
+    }
     stripUnsafeOfficeHtml(doc)
     doc.body.contentEditable = 'true'
     const onInput = (): void => {

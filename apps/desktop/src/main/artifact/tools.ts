@@ -97,7 +97,10 @@ const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const importIndex = new Map<string, string>()
 
 function titleFromAbs(absPath: string): string {
-  return basename(absPath).replace(/\.[^.]+$/, '')
+  // Keep the full basename (including extension) so imported file titles carry
+  // their original extension. Empty/dotfile/lock guards are enforced separately
+  // in importSessionCwdFile before this is reached.
+  return basename(absPath)
 }
 
 function relToDataRoot(absPath: string): string | null {
@@ -177,7 +180,7 @@ async function buildImportedContent(
     }
     return { content: { format: 'image', path: rel }, format: 'image' }
   }
-  if (ext === '.txt' || ext === '.json') {
+  if (ext === '.txt' || ext === '.json' || ext === '.js') {
     let text: string
     try {
       text = readFileSync(abs, 'utf8')
