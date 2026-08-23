@@ -52,3 +52,17 @@ pnpm-lock.yaml
 
 # Windows NUL device artifact
 nul
+
+# QA / dev debris (fatiao)
+.qa/
+.playwright-cli/
+_invest/
+_qa_tmp/
+tmp/
+tmp-qa/
+qa-*.png
+qa_*.py
+qa_*.txt
+shot*.png
+ab_*.txt
+ab_*.md
