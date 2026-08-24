@@ -92,7 +92,7 @@ function InPlaceHtmlCanvas({
 }: {
   html: string
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
   applyEpoch: number
 }): JSX.Element {
   const iframeRef = useRef<HTMLIFrameElement | null>(null)
