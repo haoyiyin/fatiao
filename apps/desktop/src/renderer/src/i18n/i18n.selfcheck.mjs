@@ -1,0 +1,139 @@
+#!/usr/bin/env node
+/**
+ * i18n selfcheck — run:
+ *   node apps/desktop/src/renderer/src/i18n/i18n.selfcheck.mjs
+ *
+ * Imports the REAL i18n.ts via Node typeless ESM with a resolve hook mapping
+ * extensionless relative specifiers to `.ts`. i18n.ts is pure TS (no react /
+ * electron), so it runs directly in node.
+ */
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { join as joinPath } from 'node:path'
+import { readFileSync } from 'node:fs'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@fatiao/shared') {
+      return nextResolve(
+        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
+        context,
+      )
+    }
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const {
+  registerLocaleStrings,
+  resetLocaleOverlays,
+  listLocales,
+  subscribeLocales,
+  t,
+  MESSAGE_KEYS,
+  localeDisplayName,
+} = await import('./i18n.ts')
+
+let failed = 0
+function check(name, cond) {
+  if (cond) console.log(`PASS  ${name}`)
+  else {
+    failed++
+    console.log(`FAIL  ${name}`)
+  }
+}
+
+// baseline: built-in zh, en only
+check('baseline listLocales = [zh, en]', JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en']))
+
+// register runtime overlay locale 'ja'
+registerLocaleStrings('ja', { a: 'あ' })
+check(
+  'listLocales has zh,en,ja in order',
+  JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en', 'ja']),
+)
+
+check("t('ja','a') = 'あ'", t('ja', 'a') === 'あ')
+check("t('ja','missing') = 'missing'", t('ja', 'missing') === 'missing')
+
+// override a built-in host key via overlay
+registerLocaleStrings('zh', { 'nav.settings': '自定义设置' })
+check("t('zh','nav.settings') = registered overlay", t('zh', 'nav.settings') === '自定义设置')
+
+// reset only 'ja' → ja gone, zh overlay preserved
+resetLocaleOverlays(['ja'])
+check('resetLocaleOverlays([ja]) removes ja', !listLocales().includes('ja'))
+check("zh overlay preserved after reset", t('zh', 'nav.settings') === '自定义设置')
+
+check("t('en','unknown') = 'unknown'", t('en', 'unknown') === 'unknown')
+
+// ── MESSAGE_KEYS whitelist: the no-cheat boundary for host-locale overrides ──
+check('MESSAGE_KEYS is a Set', MESSAGE_KEYS instanceof Set)
+check("MESSAGE_KEYS contains valid host key 'nav.settings'", MESSAGE_KEYS.has('nav.settings'))
+check(
+  "MESSAGE_KEYS rejects unknown host key 'zzz.not.a.real.key'",
+  !MESSAGE_KEYS.has('zzz.not.a.real.key'),
+)
+
+// simulate the renderer host-locale filter using the REAL whitelist set
+function applyHostFilter(row) {
+  const filtered = {}
+  for (const [k, v] of Object.entries(row)) if (MESSAGE_KEYS.has(k)) filtered[k] = v
+  return filtered
+}
+const kept = applyHostFilter({ 'nav.settings': '設定', 'zzz.not.a.real.key': 'BAD' })
+check('unknown host key dropped by MESSAGE_KEYS filter', !('zzz.not.a.real.key' in kept))
+check('valid host key kept by MESSAGE_KEYS filter', kept['nav.settings'] === '設定')
+
+// a valid host key registers as an overlay locale entry
+resetLocaleOverlays()
+registerLocaleStrings('ja', { 'nav.settings': '設定' })
+check("listLocales includes new overlay locale 'ja'", listLocales().includes('ja'))
+check("t('ja','nav.settings') = registered host overlay", t('ja', 'nav.settings') === '設定')
+resetLocaleOverlays(['ja'])
+
+// ── localeDisplayName: self-name for unknown locale codes ──
+resetLocaleOverlays()
+check("localeDisplayName('zh') = '中文'", localeDisplayName('zh') === '中文')
+check("localeDisplayName('en') = 'English'", localeDisplayName('en') === 'English')
+// unknown code without overlay → raw code fallback
+check("localeDisplayName('xx') = 'xx' (fallback)", localeDisplayName('xx') === 'xx')
+// ja overlay provides its own translation of settings.langZh (self-name)
+registerLocaleStrings('ja', { 'settings.langZh': '日本語' })
+check("localeDisplayName('ja') = '日本語' (ja overlay)", localeDisplayName('ja') === '日本語')
+resetLocaleOverlays(['ja'])
+// ja pack hostLocales.json contains settings.langZh (real file)
+const jaPack = JSON.parse(
+  readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/plugins/locale-ja/hostLocales.json'), 'utf8'),
+)
+check("ja hostLocales.json contains settings.langZh", 'settings.langZh' in (jaPack.ja || {}))
+
+// subscribeLocales fires on register, and unsub stops it
+let fired = 0
+const unsub = subscribeLocales(() => {
+  fired++
+})
+registerLocaleStrings('fr', { b: 'b' })
+check('subscribeLocales fires on register', fired === 1)
+unsub()
+registerLocaleStrings('de', { c: 'c' })
+check('unsubscribe stops firing', fired === 1)
+
+// ── plugin-namespace fallback: locale without plugin zh/en overlay falls back zh overlay ──
+resetLocaleOverlays()
+registerLocaleStrings('zh', { 'plugin.fatiao-knowledge.nav.label': '知识库' })
+registerLocaleStrings('en', { 'plugin.fatiao-knowledge.nav.label': 'Knowledge Base' })
+check("t('ja', plugin key) falls back to zh overlay", t('ja', 'plugin.fatiao-knowledge.nav.label') === '知识库')
+check("t('en', plugin key) uses en overlay", t('en', 'plugin.fatiao-knowledge.nav.label') === 'Knowledge Base')
+// host key missing in ja overlay still falls back to zh dict (existing behavior)
+check("t('ja', 'nav.settings') falls back en dict (legacy behavior kept)", t('ja', 'nav.settings') === t('en', 'nav.settings'))
+resetLocaleOverlays()
+
+console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
+if (failed) process.exit(1)

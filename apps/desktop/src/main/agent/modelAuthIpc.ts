@@ -15,11 +15,22 @@ import {
   persistApiKey,
   hasStoredApiKey,
   invalidateModelAuthRuntime,
+  tryModelAuthDataRoot,
   type ProviderAuthRow,
   type ModelRow,
   type ModelAuthStatus,
 } from './modelAuth'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
+import { customModelsAllowed } from '../pluginHost/modelPort'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
+
+function denyCustomModels(): { ok: false; message: string; fatiaoCode: string } {
+  return {
+    ok: false,
+    message: PLUGIN_ERR_ZH.E_PLUGIN_DISABLED,
+    fatiaoCode: PLUGIN_ERR.DISABLED,
+  }
+}
 
 /** Persist custom API key: login → auth.json dual-write → recreate runtime → verify. */
 async function storeCustomApiKey(
@@ -581,6 +592,9 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // ── listCustomModels ──
   ipcMain.handle('modelAuth:listCustomModels', async (): Promise<Result<{ models: CustomModelRow[] }>> => {
     try {
+      if (!customModelsAllowed(tryModelAuthDataRoot())) {
+        return success({ models: [] })
+      }
       const runtime = await getModelAuthRuntime()
       const metas = listCustomModelMetas()
       const rows = await Promise.all(metas.map(async (m) =>
@@ -595,6 +609,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // ── upsertCustomModel ──
   ipcMain.handle('modelAuth:upsertCustomModel', async (_e, params: unknown): Promise<Result<CustomModelRow>> => {
     try {
+      if (!customModelsAllowed(tryModelAuthDataRoot())) return denyCustomModels()
       const parsed = UpsertCustomModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
@@ -668,6 +683,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // ── removeCustomModel ──
   ipcMain.handle('modelAuth:removeCustomModel', async (_e, params: unknown): Promise<Result<{ id: string }>> => {
     try {
+      if (!customModelsAllowed(tryModelAuthDataRoot())) return denyCustomModels()
       const parsed = RemoveCustomModelSchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 
@@ -713,6 +729,7 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
   // ── setCustomModelKey ──
   ipcMain.handle('modelAuth:setCustomModelKey', async (_e, params: unknown): Promise<Result<{ id: string }>> => {
     try {
+      if (!customModelsAllowed(tryModelAuthDataRoot())) return denyCustomModels()
       const parsed = SetCustomModelKeySchema.safeParse(params)
       if (!parsed.success) return failure(parsed.error.issues.map((i) => i.message).join('; '))
 

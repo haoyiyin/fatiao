@@ -12,10 +12,22 @@ import { ensureSessionDir } from '../session/store'
 import { runAgentGoal, type RunAgentGoalOpts } from '../agent/runAgentGoal'
 import { runGatedGoal } from '../agent/autonomousGate'
 import { isSafeSlug } from '../skillsStore'
+import { getPluginToolDef, invokePluginTool } from '../pluginRuntime'
+import { getAutomationsDataRoot } from './automationsStore'
+import {
+  listPluginJobs,
+  getPluginJob,
+  recordPluginRun,
+  patchPluginJob,
+  healStalePluginRuns,
+  type PluginJobStatus,
+} from './schema'
 
 let timer: ReturnType<typeof setInterval> | null = null
 /** Skip re-fire while a run for this autoId is in flight. */
 const inFlight = new Set<string>()
+/** Skip re-fire while a plugin job is in flight. */
+const inFlightPlugin = new Set<string>()
 
 // ── Unattended permission (P1.4) ──
 
@@ -56,8 +68,17 @@ export function startScheduler(): void {
   } catch {
     // ignore heal errors
   }
+  try {
+    healStalePluginRuns()
+  } catch {
+    // ignore heal errors
+  }
   tick()
   timer = setInterval(tick, 15_000)
+}
+
+export function isSchedulerRunning(): boolean {
+  return timer !== null
 }
 
 export function stopScheduler(): void {
@@ -79,6 +100,14 @@ function tick(): void {
     if (auto.maxRuns != null && auto.runCount >= auto.maxRuns) continue
     if (!isAutomationDue(auto.schedule, now, auto.lastRunAt)) continue
     fires.push(fireAutomation(auto.id))
+  }
+
+  // ── Plugin jobs (C3 schedule capability) ──
+  for (const job of listPluginJobs()) {
+    if (!job.enabled) continue
+    if (inFlightPlugin.has(job.id)) continue
+    if (!isAutomationDue(job.schedule, now, job.lastRunAt)) continue
+    fires.push(firePluginJob(job.id))
   }
 
   if (fires.length > 0) {
@@ -219,5 +248,68 @@ async function fireAutomation(autoId: string): Promise<void> {
     }
   } finally {
     inFlight.delete(autoId)
+  }
+}
+
+// ── Plugin job fire (C3 schedule capability) ──
+
+/**
+ * Fire one plugin job: validate the tool still exists in the pack, invoke it
+ * under a synthetic session. Plugin tools are direct host invocations (full
+ * trust — no agent sandbox/permission gate), so this is the "permissionMode
+ * full" execution path. A missing/expired tool is warned and skipped (never
+ * crashes the tick). ponytail: artifact/retrieval tools need a session cwd, so
+ * we always create a synthetic session like agent automations do.
+ */
+export async function firePluginJob(jobId: string): Promise<void> {
+  if (inFlightPlugin.has(jobId)) return
+  inFlightPlugin.add(jobId)
+  const dataRoot = getAutomationsDataRoot()
+  try {
+    const job = getPluginJob(jobId)
+    if (!job || !job.enabled) return
+
+    const fullName = `plugin.${job.pluginSlug}.${job.toolName}`
+    // Validate tool still exists in the pack — else warn + skip (no crash).
+    const def = getPluginToolDef(dataRoot, fullName)
+    if (!def) {
+      console.warn(`[scheduler] plugin job ${job.id}: tool not found (${fullName}); skipping`)
+      const at = Date.now()
+      recordPluginRun(jobId, { at, status: 'skipped', tool: fullName, message: 'tool not found' })
+      patchPluginJob(jobId, { lastRunAt: at })
+      return
+    }
+
+    // Claim stamp BEFORE await so interval isDue cannot re-fire every 15s.
+    const at = Date.now()
+    const ts = at.toString(36)
+    const prefix = 'plugin_sess_'
+    const maxIdLen = Math.max(4, 128 - prefix.length - 1 - ts.length)
+    const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
+    const sessionId = `${prefix}${shortJobId}_${ts}`
+    ensureSessionDir(sessionId)
+    recordPluginRun(jobId, { at, status: 'running', tool: fullName })
+    patchPluginJob(jobId, { lastRunAt: at })
+    if (job.schedule.kind === 'once') {
+      patchPluginJob(jobId, { enabled: false })
+    }
+
+    const result = await invokePluginTool(dataRoot, fullName, job.args ?? {}, { id: sessionId, runId: '' })
+    const status: PluginJobStatus = result.ok ? 'ok' : 'fail'
+    recordPluginRun(jobId, {
+      at,
+      status,
+      tool: fullName,
+      message: result.ok ? undefined : result.message,
+    })
+  } catch {
+    const latest = getPluginJob(jobId)
+    if (latest && latest.lastRunAt != null) {
+      recordPluginRun(jobId, { at: latest.lastRunAt, status: 'fail', message: 'unexpected error' })
+    } else {
+      recordPluginRun(jobId, { at: Date.now(), status: 'fail', message: 'unexpected error' })
+    }
+  } finally {
+    inFlightPlugin.delete(jobId)
   }
 }

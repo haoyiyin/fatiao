@@ -90,7 +90,7 @@ automationPing: () => Promise<unknown>
     toolsList: () => Promise<unknown>
     toolsInvoke: (name: string, args?: unknown) => Promise<unknown>
     // Agent
-    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: import('./types/session').SessionPermissionMode; editLastUser?: boolean; knowledgeBaseIds?: string[]; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<unknown>
+    agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: import('./types/session').SessionPermissionMode; editLastUser?: boolean; mounts?: Record<string, unknown>; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
@@ -155,6 +155,7 @@ automationPing: () => Promise<unknown>
     // Plugins
     pluginsList: () => Promise<unknown>
     pluginsListUi: () => Promise<unknown>
+    pluginsListLocales: () => Promise<unknown>
     pluginsGet: (args: { pluginId: string }) => Promise<unknown>
     pluginsSetConfig: (args: {
       pluginId: string
@@ -162,7 +163,46 @@ automationPing: () => Promise<unknown>
     }) => Promise<unknown>
     pluginsSetEnabled: (args: { pluginId: string; enabled: boolean }) => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
+    pluginsGetChrome: () => Promise<unknown>
+    pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }) => Promise<unknown>
     onPluginsChanged: (cb: () => void) => (() => void)
+    // Plugin Composer (capability-gated: composer)
+    pluginComposerGetDraft: () => Promise<unknown>
+    pluginComposerSetDraft: (text: string) => Promise<unknown>
+    pluginComposerPushAttachment: (attachment: unknown) => Promise<unknown>
+    pluginComposerReportDraft: (text: string) => Promise<unknown>
+    onPluginComposerSetDraft: (cb: (text: string) => void) => (() => void)
+    onPluginComposerPushAttachment: (cb: (attachment: unknown) => void) => (() => void)
+    // Plugin Message Stream (capability-gated: messageStream)
+    pluginMessagePush: (card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }) => Promise<unknown>
+    onPluginMessagePush: (cb: (payload: { card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }; at: number }) => void) => (() => void)
+    // Plugin Todo (capability-gated: todo)
+    pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
+    pluginTodoAdd: (params: {
+      subject: string
+      description?: string
+      activeForm?: string
+      blockedBy?: number[]
+      owner?: string
+      metadata?: Record<string, unknown>
+    }) => Promise<unknown>
+    pluginTodoUpdate: (params: {
+      id: number
+      subject?: string
+      description?: string
+      activeForm?: string
+      status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
+      owner?: string
+      metadata?: Record<string, unknown>
+      addBlockedBy?: number[]
+      removeBlockedBy?: number[]
+    }) => Promise<unknown>
+    pluginTodoRemove: (params: { id: number }) => Promise<unknown>
+    // Plugin Ask (capability-gated: askUser)
+    pluginAskRaise: (params: { title: string; message?: string; options: string[]; multiSelect?: boolean; timeoutMs?: number }) => Promise<unknown>
+    pluginAskAnswer: (params: { askId: string; indices: number[] }) => Promise<unknown>
+    pluginAskResult: (askId: string) => Promise<unknown>
+    onPluginAskShow: (cb: (payload: { askId: string; title: string; message?: string; options: string[]; multiSelect: boolean }) => void) => (() => void)
     // Workshop (Steam)
     workshopStatus: () => Promise<unknown>
     workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }) => Promise<unknown>

@@ -2084,70 +2084,6 @@ body,
   min-height: 200px;
 }
 
-/* ── Office panels (Word / Sheet) ── */
-.ft-office-docx {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.ft-office-docx-preview {
-  height: 280px;
-  flex-shrink: 0;
-  overflow: hidden;
-  border-bottom: var(--ft-border, 1px solid #e5e5e5);
-}
-.ft-office-docx-preview .ft-artifact-html {
-  height: 100%;
-  min-height: 0;
-}
-.ft-office-docx-add {
-  display: flex;
-  gap: 8px;
-  margin-top: 8px;
-}
-.ft-office-docx-runs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-.ft-office-docx-run {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.ft-office-docx-run-text {
-  min-width: 140px;
-}
-.ft-office-docx-run-btn {
-  min-width: 28px;
-}
-.ft-office-docx-run-size {
-  width: 64px;
-}
-.ft-office-docx-run-color {
-  width: 96px;
-}
-.ft-office-docx-table {
-  margin: 8px 0;
-  overflow-x: auto;
-}
-.ft-office-docx-table-grid {
-  width: 100%;
-  border-collapse: collapse;
-}
-.ft-office-docx-table-grid td {
-  border: 1px solid #e5e5e5;
-  padding: 2px;
-  min-width: 80px;
-}
-.ft-office-sheet-actions {
-  display: flex;
-  align-items: center;
-  padding: 8px 0;
-}
-
 /* ── Word (WYSIWYG) editor ── */
 .ft-word-editor {
   display: flex;
@@ -2155,7 +2091,21 @@ body,
   height: 100%;
   min-height: 0;
 }
-.ft-word-toolbar {
+
+.ft-html-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.ft-html-editor-frame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+.ft-word-canvas:empty::before {.ft-word-toolbar {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -2195,19 +2145,6 @@ body,
   font-size: 14px;
   line-height: 1.7;
   color: var(--ft-text);
-}
-.ft-html-editor {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-.ft-html-editor-frame {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  border: 0;
-  background: #fff;
 }
 .ft-word-canvas:empty::before {
   content: attr(data-placeholder);
@@ -2904,7 +2841,7 @@ body,
   pointer-events: none;
 }
 
-.ft-composer-kb-chip {
+.ft-composer-ref-chip {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -2918,7 +2855,7 @@ body,
   cursor: default;
 }
 
-.ft-composer-kb-chip-x {
+.ft-composer-ref-chip-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2931,19 +2868,19 @@ body,
   cursor: pointer;
 }
 
-.ft-composer-kb-chip-x:hover {
+.ft-composer-ref-chip-x:hover {
   background: rgba(0, 0, 0, 0.12);
   color: #000;
 }
 
-.ft-bubble-kb-chips {
+.ft-bubble-ref-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 4px;
 }
 
-.ft-bubble-kb-seg-text {
+.ft-bubble-ref-seg-text {
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -2969,17 +2906,3 @@ body,
 .ft-bubble-action:hover {
   color: var(--ft-text-title, #000);
 }
-
-.ft-office-pptx { display:flex; flex-direction:column; height:100%; min-height:0; }
-.ft-office-pptx-body { display:flex; flex:1; min-height:0; gap:8px; }
-.ft-office-pptx-rail { width:120px; flex-shrink:0; overflow:auto; }
-.ft-office-pptx-thumb { display:block; width:100%; cursor:pointer; border:2px solid transparent; margin-bottom:8px; background:#f5f5f5; }
-.ft-office-pptx-thumb.is-active { border-color: var(--ant-color-primary, #1677ff); }
-.ft-office-pptx-thumb img { width:100%; display:block; }
-.ft-office-pptx-stage-wrap { display:flex; flex:1; min-width:0; min-height:0; }
-.ft-office-pptx-stage { flex:1; min-width:0; display:flex; align-items:center; justify-content:center; overflow:hidden; background:#fafafa; }
-.ft-office-pptx-stage img { max-width:100%; max-height:100%; object-fit:contain; }
-.ft-office-pptx-inspector { width:220px; flex-shrink:0; overflow:auto; padding:8px; }
-.ft-office-pptx-shape { cursor:pointer; padding:4px 6px; font-size:12px; border-radius:4px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ft-office-pptx-shape.is-active { background:#e6f4ff; }
-.ft-office-pptx-replace { display:flex; gap:8px; margin-top:12px; flex-shrink:0; }

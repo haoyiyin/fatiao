@@ -37,8 +37,7 @@ _git_debug.txt
 node_modules/
 apps/desktop/out/
 
-# leftover officecli dir (no longer fetched)
-apps/desktop/resources/plugins/
+# OfficeCLI pinned binary — fetched by scripts/fetch-officecli.mjs, never committed
 apps/desktop/resources/officecli/
 apps/desktop/dist-electron/
 apps/desktop/dist/

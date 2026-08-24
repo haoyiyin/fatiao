@@ -7,7 +7,8 @@ import { validateClientJs } from './validateClientJs'
 function isPluginBundleRoot(p: string): boolean {
   try {
     const ents = readdirSync(p, { withFileTypes: true })
-    return ents.some((e) => e.isDirectory() && existsSync(join(p, e.name, 'PLUGIN.md')))
+    // plugin.json is the load SoR; a bundled plugin dir is one that has plugin.json.
+    return ents.some((e) => e.isDirectory() && existsSync(join(p, e.name, 'plugin.json')))
   } catch {
     return false
   }
@@ -61,7 +62,7 @@ function findPluginSeedRoot(): string | null {
 function listBundledSlugs(seedRoot: string): string[] {
   try {
     return readdirSync(seedRoot, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && existsSync(join(seedRoot, e.name, 'PLUGIN.md')))
+      .filter((e) => e.isDirectory() && existsSync(join(seedRoot, e.name, 'plugin.json')))
       .map((e) => e.name)
   } catch {
     return []
@@ -111,14 +112,27 @@ export function seedBundledPlugins(dataRoot: string): void {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
   const slugs = listBundledSlugs(seedRoot)
+  // Tombstoned slugs (user-uninstalled factory packs → uninstalled.json) are
+  // never re-seeded, so an uninstall survives re-runs.
+  const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
+  let tombstoned: string[] = []
+  try {
+    tombstoned = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown as string[]
+    if (!Array.isArray(tombstoned)) tombstoned = []
+  } catch {
+    tombstoned = []
+  }
+  const tombstoneSet = new Set(tombstoned)
   for (const slug of slugs) {
+    if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     const dest = join(pluginsRoot(dataRoot), slug)
-    const isFirstInstall = !existsSync(join(dest, 'PLUGIN.md'))
+    const isFirstInstall = !existsSync(join(dest, 'plugin.json'))
     if (isFirstInstall) {
       mkdirSync(dest, { recursive: true })
     }
-    // For both first install and upgrades, copy filtered tree (PLUGIN.md, options.json, provider.json, tools.json, ui/** etc.)
+    // For both first install and upgrades, copy filtered tree (plugin.json, PLUGIN.md,
+    // options.json, provider.json, tools.json, ui/** etc.). PLUGIN.md is optional.
     // Preserve config.json; for first install there is none to preserve.
     copyTreeFiltered(src, dest)
     // Ensure ui/client.js etc were validated above; provider/options are plain JSON so no extra gate.

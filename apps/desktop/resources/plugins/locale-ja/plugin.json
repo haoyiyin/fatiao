@@ -1,0 +1,10 @@
+{
+  "id": "locale-ja",
+  "name": "日本語パック",
+  "nameEn": "Japanese Pack",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "i18n"
+  ]
+}

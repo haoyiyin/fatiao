@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain } from 'electron'
 import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync } from 'fs'
@@ -20,7 +20,12 @@ import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
+import { registerComposerIpc } from './pluginHost/composerIpc'
+import { registerMessageIpc } from './pluginHost/messageIpc'
+import { registerTodoIpc } from './pluginHost/todoIpc'
+import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
 import { seedBundledPlugins } from './seedPlugins'
+import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
@@ -32,6 +37,7 @@ import { startScheduler, stopScheduler } from './automations/scheduler'
 import * as KBStore from './knowledge/kbStore'
 import * as KBService from './knowledge/sidecarManager'
 import { registerKnowledgeIpc } from './knowledge/kbIpc'
+import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
 import { browserViewHost } from './browser/browserViewHost'
 import './automation/native/input' // fires INPUT size assert at startup
@@ -192,14 +198,32 @@ if (gotLock) {
     setModelAuthDataRoot(dataRoot)
     setActionsDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
-    KBStore.init(dataRoot)
-    KBService.initSidecarManager({ dataRoot })
-    setKnowledgeSidecar(KBService)
+    // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
+    // the fatiao-knowledge pack off disk before the knowledge gate below.
+    seedBundledPlugins(dataRoot)
+    if (knowledgeWanted(dataRoot)) {
+      KBStore.init(dataRoot)
+      KBService.initSidecarManager({ dataRoot })
+      setKnowledgeSidecar(KBService)
+      registerKnowledgeTools()
+      registerKnowledgeIpc({
+        getMainWindow: () => mainWindow,
+        dataRoot,
+        kbStore: KBStore,
+        sidecar: KBService
+      })
+      // Prewarm the KB sidecar in the background so knowledge calls never wait
+      // on a cold start (first-ever boot may download models — async, non-blocking).
+      setTimeout(() => {
+        void KBService.ensureReady().catch(() => {
+          // silent — on-demand ensureReady retries on the next real call
+        })
+      }, 3000)
+    }
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
     registerCoreTools(() => mainWindow)
     registerFileSearchTools()
-    registerKnowledgeTools()
     registerBrowserTools()
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
@@ -208,26 +232,17 @@ if (gotLock) {
     registerArtifactIpc(() => mainWindow)
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
-    seedBundledPlugins(dataRoot)
+    startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot)
+    registerComposerIpc(dataRoot, ipcMain)
+    registerMessageIpc(dataRoot, ipcMain)
+    registerTodoIpc(dataRoot, ipcMain)
+    registerPluginAskIpc(dataRoot, ipcMain)
     registerWorkshopIpc(dataRoot)
     registerMemoryIpc(dataRoot)
     registerHarnessIpc(dataRoot)
     registerActionsIpc()
     registerAutomationsIpc()
-    registerKnowledgeIpc({
-      getMainWindow: () => mainWindow,
-      dataRoot,
-      kbStore: KBStore,
-      sidecar: KBService
-    })
-    // Prewarm the KB sidecar in the background so knowledge calls never wait
-    // on a cold start (first-ever boot may download models — async, non-blocking).
-    setTimeout(() => {
-      void KBService.ensureReady().catch(() => {
-        // silent — on-demand ensureReady retries on the next real call
-      })
-    }, 3000)
     registerBrowserIpc(() => mainWindow)
     startScheduler()
     // Workshop: opportunistically sync Steam-downloaded subscribed items into
@@ -249,6 +264,7 @@ if (gotLock) {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     stopScheduler()
+    stopPluginHost()
     app.quit()
   }
 })

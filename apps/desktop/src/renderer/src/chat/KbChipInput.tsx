@@ -7,31 +7,37 @@ import {
 } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
 
-import type { KBTextSegment } from '../types/session'
+import type { RefSegment } from '../types/session'
 
-export interface KbChip {
+export interface RefChip {
   id: string
   name: string
 }
 
-export interface KbChipInputHandle {
+/** @deprecated use RefChip */
+export type KbChip = RefChip
+
+export interface RefChipInputHandle {
   focus: () => boolean
-  insertChip: (kb: KbChip) => void
+  insertChip: (chip: RefChip) => void
   removeChip: (id: string) => void
   setText: (text: string) => void
   /** Wipe chips + text. Prefer this after send — setText keeps chips. */
   clear: () => void
   getText: () => string
   getKbIds: () => string[]
-  getSegments: () => KBTextSegment[]
+  getSegments: () => RefSegment[]
 }
 
-interface KbChipInputProps {
+/** @deprecated use RefChipInputHandle */
+export type KbChipInputHandle = RefChipInputHandle
+
+interface RefChipInputProps {
   initialText?: string
   /** When set, rebuild DOM interleaving chips at their original positions. */
-  initialSegments?: KBTextSegment[]
+  initialSegments?: RefSegment[]
   kbIds: string[]
-  kbOptions: KbChip[]
+  kbOptions: RefChip[]
   placeholder?: string
   onTextChange?: (text: string) => void
   onKbIdsChange?: (ids: string[]) => void
@@ -92,8 +98,8 @@ function appendText(parent: Node, text: string): void {
   })
 }
 
-export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
-  function KbChipInput(
+export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
+  function RefChipInput(
     { initialText = '', initialSegments, kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey, onEscapeKey },
     ref,
   ) {
@@ -141,12 +147,13 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
     const makeChip = useCallback(
       (id: string, name: string, onRemove: (id: string) => void) => {
         const span = document.createElement('span')
-        span.className = 'ft-composer-kb-chip'
+        span.className = 'ft-composer-ref-chip'
         span.setAttribute('contenteditable', 'false')
+        // Generic ref id attribute (DOM contract; persisted fields unaffected).
         span.dataset.kbId = id
         span.appendChild(document.createTextNode(name))
         const x = document.createElement('span')
-        x.className = 'ft-composer-kb-chip-x'
+        x.className = 'ft-composer-ref-chip-x'
         x.setAttribute('contenteditable', 'false')
         x.setAttribute('role', 'button')
         x.setAttribute('aria-label', 'remove')
@@ -198,14 +205,16 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
 
     // Interleave chips at their original positions (edit mode).
     const rebuildFromSegments = useCallback(
-      (root: HTMLElement, segments: KBTextSegment[]) => {
+      (root: HTMLElement, segments: RefSegment[]) => {
         root.textContent = ''
         for (const seg of segments) {
-          if (seg.t === 'kb') {
-            root.appendChild(makeChip(seg.id, nameOf(seg.id), removeChip))
+          const s = seg as { t: string; id?: string; v?: string }
+          // Handle both new `ref` segments and legacy persisted `kb` segments.
+          if (s.t === 'ref' || s.t === 'kb') {
+            root.appendChild(makeChip(s.id ?? '', nameOf(s.id ?? ''), removeChip))
             root.appendChild(document.createTextNode(' '))
           } else {
-            appendText(root, seg.v)
+            appendText(root, s.v ?? '')
           }
         }
         placeCaretEnd(root)
@@ -279,12 +288,12 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
       }
     }, [])
 
-    const insertChip = useCallback((kb: KbChip) => {
+    const insertChip = useCallback((chip: RefChip) => {
       const root = rootRef.current
       if (!root) return
-      if (getDomIds(root).includes(kb.id)) return
+      if (getDomIds(root).includes(chip.id)) return
 
-      const span = makeChip(kb.id, kb.name, removeChip)
+      const span = makeChip(chip.id, chip.name, removeChip)
       const space = document.createTextNode(' ')
 
       const sel = window.getSelection()
@@ -342,10 +351,10 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
         clear,
         getText: () => readText(rootRef.current as HTMLElement),
         getKbIds: () => getDomIds(rootRef.current as HTMLElement),
-        getSegments: (): KBTextSegment[] => {
+        getSegments: (): RefSegment[] => {
           const root = rootRef.current
           if (!root) return []
-          const out: KBTextSegment[] = []
+          const out: RefSegment[] = []
           let text = ''
           const flush = () => {
             if (text) {
@@ -367,7 +376,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
             const el = n as HTMLElement
             if (el.dataset.kbId !== undefined) {
               flush()
-              out.push({ t: 'kb', id: el.dataset.kbId })
+              out.push({ t: 'ref', id: el.dataset.kbId, kind: 'kb' })
               continue
             }
             if (el.tagName === 'BR') {
@@ -464,4 +473,7 @@ export const KbChipInput = forwardRef<KbChipInputHandle, KbChipInputProps>(
   },
 )
 
-export default KbChipInput
+export default RefChipInput
+
+// Deprecated alias kept for import compatibility (component rename).
+export { RefChipInput as KbChipInput }

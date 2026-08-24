@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { Button, Select, Dropdown, App } from 'antd'
+import { Button, Select, App } from 'antd'
 import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -13,9 +13,9 @@ import {
   requestComposerFill,
 } from './composerFocus'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { openSettingsModelPage } from '../layout/settingsNav'
+import { openPluginConfigPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
-import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
+import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 
@@ -26,9 +26,9 @@ interface NewTaskPageProps {
       modelOverride?: ModelOverride | null
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
-      knowledgeBaseIds?: string[]
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
+      mounts?: Record<string, unknown>
     },
   ) => void | boolean | Promise<void | boolean>
 }
@@ -46,13 +46,16 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     modelValueFromOverride(lastChatModel ?? null),
   )
   const submittingRef = useRef(false)
-  const chipInputRef = useRef<KbChipInputHandle>(null)
+  const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const [kbIds, setKbIds] = useState<string[]>([])
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
+  const [kbFactoryOn, setKbFactoryOn] = useState(true)
+  const [modelsFactoryOn, setModelsFactoryOn] = useState(false)
+  const [modelsFactorySlug, setModelsFactorySlug] = useState<string | null>(null)
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
@@ -83,8 +86,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const loadKbs = useCallback(async () => {
     const res = (await window.api.kbList()) as {
       ok?: boolean
+      fatiaoCode?: string
       value?: { id: string; name: string; files?: { status?: string }[] }[]
     }
+    if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
+      setKbFactoryOn(false)
+      setKbOptions([])
+      setKbIds((prev) => {
+        for (const id of prev) chipInputRef.current?.removeChip(id)
+        return []
+      })
+      return
+    }
+    if (res?.ok === false) return
+    setKbFactoryOn(true)
     const kbs = Array.isArray(res?.value) ? res.value : []
     const ingestedIds = new Set(
       kbs
@@ -110,6 +125,18 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     void loadKbs()
   }, [loadKbs])
 
+  useEffect(() => {
+    const off =
+      typeof window.api.onPluginsChanged === 'function'
+        ? window.api.onPluginsChanged(() => {
+            void loadKbs()
+          })
+        : undefined
+    return () => {
+      off?.()
+    }
+  }, [loadKbs])
+
   // KB upload progress (any phase) → refresh so disabled state stays current.
   useEffect(() => {
     const off = window.api.onKbProgress(() => {
@@ -117,6 +144,35 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     })
     return off
   }, [loadKbs])
+
+  // "Add custom model" option is gated by an enabled pack that declares the
+  // 'model' runtime port (not by a hardcoded slug). Off until a load confirms.
+  const loadModelsFactory = useCallback(async () => {
+    try {
+      const res = (await window.api.pluginsList()) as {
+        ok?: boolean
+        value?: { slug?: string; enabled?: boolean; ports?: string[] }[]
+      }
+      if (res?.ok === false) return
+      const rows = Array.isArray(res?.value) ? res.value : []
+      const modelRow = rows.find((r) => r.enabled && (r.ports?.includes('model') ?? false)) ?? null
+      setModelsFactoryOn(modelRow !== null)
+      setModelsFactorySlug(modelRow?.slug ?? null)
+    } catch {
+      // keep conservative default (off) until a load succeeds
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadModelsFactory()
+    const off =
+      typeof window.api.onPluginsChanged === 'function'
+        ? window.api.onPluginsChanged(() => void loadModelsFactory())
+        : undefined
+    return () => {
+      off?.()
+    }
+  }, [loadModelsFactory])
 
   // Mount + explicit requestComposerFocus (new task when already on hero).
   useEffect(() => {
@@ -153,10 +209,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     // once per sessionId, so the first warmup with the mount-time selection wins.
     const mo = modelVal ? parseModelValue(modelVal) : null
     warmupOnce(store.activeSessionId, {
-      knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+      mounts: kbFactoryOn
+        ? { kb: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested) }
+        : {},
       modelOverride: mo ?? undefined,
     })
-  }, [store.activeSessionId, modelVal, kbIds, kbOptions])
+  }, [store.activeSessionId, modelVal, kbIds, kbOptions, kbFactoryOn])
 
   // After options load: prefer lastChatModel, else auto-select single option.
   useEffect(() => {
@@ -207,12 +265,16 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     if (store.activeSessionId !== sid) {
       // session created fresh above → hand off to ChatComposer
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files })
-      dispatch({ type: 'session/setKnowledgeBaseIds', sessionId: sid, knowledgeBaseIds: kbIds })
+      dispatch({
+        type: 'session/setMounts',
+        sessionId: sid,
+        mounts: { ...(store.sessions.find((s) => s.id === sid)?.mounts ?? {}), kb: kbFactoryOn ? kbIds : [] },
+      })
       requestComposerFill(textRef.current)
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
     }
-  }, [store.activeSessionId, dispatch, permissionMode, kbIds, locale, msg])
+  }, [store.activeSessionId, dispatch, permissionMode, kbIds, kbFactoryOn, locale, msg])
 
   const send = useCallback(async () => {
     if (submittingRef.current) return
@@ -228,13 +290,18 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
+      const sentIds = kbFactoryOn
+        ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+        : []
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
         permissionMode,
         attachments: pendingAttachments,
-        knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
-        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested),
-        kbSegments: chipInputRef.current?.getSegments(),
+        knowledgeBases: kbFactoryOn
+          ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
+          : [],
+        kbSegments: kbFactoryOn ? chipInputRef.current?.getSegments() : undefined,
+        mounts: { kb: sentIds },
       })
       chipInputRef.current?.clear()
       if (ok) setKbIds([])
@@ -244,7 +311,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions])
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
   const handleChipSend = useCallback(async (chipText: string) => {
     if (submittingRef.current) return
@@ -260,13 +327,18 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
+      const sentIds = kbFactoryOn
+        ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+        : []
       const ok = await onSubmit(trimmed, {
         modelOverride: mo,
         permissionMode,
         attachments: pendingAttachments,
-        knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
-        knowledgeBases: kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested),
-        kbSegments: chipInputRef.current?.getSegments(),
+        knowledgeBases: kbFactoryOn
+          ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
+          : [],
+        kbSegments: kbFactoryOn ? chipInputRef.current?.getSegments() : undefined,
+        mounts: { kb: sentIds },
       })
       chipInputRef.current?.clear()
       if (ok) setKbIds([])
@@ -276,7 +348,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions])
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
@@ -289,19 +361,21 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         <div className="ft-composer-card">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
-              <HostSlotOutlet name="conversation.input.left" />
+              <HostSlotOutlet
+                name="conversation.input.left"
+                owner={{ kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
+              />
             </div>
             <div className="ft-composer-left-rail-bottom">
               <div className="ft-composer-left-rail-actions">
                 <Button type="text" className="ft-composer-send" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
-                <Dropdown trigger={['click']} onOpenChange={(open) => { if (open) void loadKbs() }} menu={{ items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })), selectable: true, multiple: true, selectedKeys: kbIds, onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys), onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys), }}><Button type="text" className="ft-composer-send" title={t(locale, 'composer.kbButton')} aria-label={t(locale, 'composer.kbButton')}><span className="ft-at-glyph">@</span></Button></Dropdown>
               </div>
               <PermissionControls value={permissionMode} locale={locale} onChange={(cfg) => { setPermissionMode(cfg); setLastPermissionMode(cfg) }} />
             </div>
         </div>
         <div className="ft-composer-main">
           <div className="ft-composer-input-wrap">
-            <KbChipInput
+            <RefChipInput
               ref={chipInputRef}
               kbIds={kbIds}
               kbOptions={kbOptions}
@@ -322,17 +396,19 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             value={resolved}
             onChange={(val) => {
               if (val === '__add_custom_model__') {
-                openSettingsModelPage()
+                if (modelsFactorySlug) openPluginConfigPage('plugin:' + modelsFactorySlug)
                 return
               }
               setModelVal(val)
             }}
             options={[
               ...options.map((o) => ({ label: o.label, value: o.value })),
-              {
-                label: t(locale, 'composer.model.addCustom'),
-                value: '__add_custom_model__',
-              },
+              ...(modelsFactoryOn
+                ? [{
+                    label: t(locale, 'composer.model.addCustom'),
+                    value: '__add_custom_model__',
+                  }]
+                : []),
             ]}
             placeholder={
               options.length === 0

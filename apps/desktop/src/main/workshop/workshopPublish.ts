@@ -32,7 +32,6 @@ import {
 } from '../skillsStore'
 import {
   resolvePluginDir,
-  parsePluginFrontmatter,
   isSafeSlug as isSafePluginSlug,
 } from '../pluginsStore'
 import {
@@ -220,7 +219,7 @@ export async function publishWorkshopItem(
     throw new WorkshopError('E_WORKSHOP_INVALID', `unsafe ${kind} slug: ${JSON.stringify(slug)}`)
   }
 
-  const marker = kind === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+  const marker = kind === 'skill' ? 'SKILL.md' : 'plugin.json'
   let contentPath: string
   if (kind === 'skill') {
     const found = findSkillDirBySlug(dataRoot, slug)
@@ -236,9 +235,23 @@ export async function publishWorkshopItem(
     contentPath = dir
   }
 
+  // plugin.json is the load SoR; read its name/description, not markdown frontmatter.
   const fm = kind === 'skill'
     ? parseFrontmatter(readFileSync(join(contentPath, marker), 'utf-8'))
-    : parsePluginFrontmatter(readFileSync(join(contentPath, marker), 'utf-8'))
+    : (() => {
+        try {
+          const m = JSON.parse(readFileSync(join(contentPath, marker), 'utf-8')) as {
+            name?: unknown
+            description?: unknown
+          }
+          return {
+            name: typeof m.name === 'string' ? m.name : undefined,
+            description: typeof m.description === 'string' ? m.description : undefined,
+          }
+        } catch {
+          return { name: undefined, description: undefined }
+        }
+      })()
   const title = (args.title?.trim() || fm.name || slug).slice(0, 128)
   const description = (args.description ?? fm.description ?? '').slice(0, 8000)
   const extraTags = (args.extraTags ?? [])

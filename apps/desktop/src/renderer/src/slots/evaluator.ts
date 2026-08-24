@@ -156,12 +156,12 @@ export function isDynamicPlugin(value: unknown): value is EvaluatedHalf {
 export async function evaluateClientHalf(
   pluginId: string,
   clientCode: string,
-  env: { React: unknown; noteError?: (message: string) => void },
+  env: { React: unknown; antd?: unknown; noteError?: (message: string) => void },
   styles: PluginStyles,
   fatiao?: unknown,
 ): Promise<EvaluatedHalf> {
   const traps = closureTraps()
-  const parameters = ['React', 'console', 'styles', 'host', 'harness', ...Object.keys(traps), 'process', 'Buffer', 'fatiao']
+  const parameters = ['React', 'antd', 'console', 'styles', 'host', 'harness', ...Object.keys(traps), 'process', 'Buffer', 'fatiao']
   let closure: (...args: unknown[]) => Promise<unknown>
   try {
     const factory = new Function(...parameters, `return (async () => {\n${clientCode}\n})()`)
@@ -181,6 +181,7 @@ export async function evaluateClientHalf(
   const pluginReact = env.React ? instrumentReact(env.React, env.noteError) : env.React
   const returned = await closure(
     pluginReact,
+    env.antd,
     taggedConsole(pluginId, env.noteError),
     styles,
     host,

@@ -95,7 +95,8 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
       }
 
       const dataRoot = process.env.FATIAO_DATA_ROOT ?? '';
-      const observation = await invokePluginTool(dataRoot, def.name, params);
+      const session = sid ? { id: sid, runId: rid ?? undefined } : undefined
+      const observation = await invokePluginTool(dataRoot, def.name, params, session);
       const failMsg = observation.ok ? undefined : observation.message
 
       // Record result for circuit breaker.

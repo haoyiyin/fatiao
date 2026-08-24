@@ -5,13 +5,13 @@ const warmed = new Set<string>()
 const pending = new Map<string, ReturnType<typeof setTimeout>>()
 
 export type WarmupOpts = {
-  knowledgeBaseIds?: string[]
+  mounts?: Record<string, unknown>
   modelOverride?: { providerId: string; modelId: string }
 }
 
 // Silent renderer warmup: fire agent:warmup once per sessionId, debounced 800ms.
 // Fire-and-forget; no UI state, no secrets. No-op outside Electron (api missing).
-// Passes the session's KB ids + model override so the warmup identity matches a
+// Passes the session's mounts + model override so the warmup identity matches a
 // real run (otherwise a KB session's pooled worker is disposed and cold-spawned).
 export function warmupOnce(
   sessionId: string | undefined | null,
@@ -22,7 +22,7 @@ export function warmupOnce(
     window.api as {
       agentWarmup?: (p: {
         sessionId: string
-        knowledgeBaseIds?: string[]
+        mounts?: Record<string, unknown>
         modelOverride?: { providerId: string; modelId: string }
       }) => Promise<unknown>
     } | undefined
@@ -38,13 +38,13 @@ export function warmupOnce(
       warmed.add(sessionId)
       const payload: {
         sessionId: string
-        knowledgeBaseIds?: string[]
+        mounts?: Record<string, unknown>
         modelOverride?: { providerId: string; modelId: string }
       } = { sessionId }
       // Best-effort: only include when present so a KB-less session still hits
-      // the no-KB warm path (warmup without kbs may match a run without kbs).
-      if (opts?.knowledgeBaseIds && opts.knowledgeBaseIds.length > 0) {
-        payload.knowledgeBaseIds = opts.knowledgeBaseIds
+      // the no-KB warm path (warmup without mounts may match a run without mounts).
+      if (opts?.mounts && Object.keys(opts.mounts).length > 0) {
+        payload.mounts = opts.mounts
       }
       if (opts?.modelOverride) {
         payload.modelOverride = opts.modelOverride

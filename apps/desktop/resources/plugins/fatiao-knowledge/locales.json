@@ -1,0 +1,24 @@
+{
+  "zh": {
+    "nav.label": "知识库",
+    "nav.knowledge": "知识库",
+    "composer.kbButton": "@ 知识库",
+    "kb.title": "知识库",
+    "kb.create": "新建知识库",
+    "kb.delete": "删除",
+    "kb.hint": "管理文件请从左侧知识库入口进入",
+    "kb.empty": "暂无知识库",
+    "kb.loadError": "知识库加载失败"
+  },
+  "en": {
+    "nav.label": "Knowledge Base",
+    "nav.knowledge": "Knowledge",
+    "composer.kbButton": "@ KB",
+    "kb.title": "Knowledge Bases",
+    "kb.create": "New Knowledge Base",
+    "kb.delete": "Delete",
+    "kb.hint": "Manage files from the Knowledge entry on the left sidebar",
+    "kb.empty": "No knowledge bases yet",
+    "kb.loadError": "Failed to load knowledge bases"
+  }
+}

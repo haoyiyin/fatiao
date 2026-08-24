@@ -9,6 +9,7 @@
 
 import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
+import { getPluginToolStage } from '../pluginRuntime'
 import type { ToolRisk } from './types'
 import type { ApprovalPolicy } from '@fatiao/shared'
 
@@ -134,6 +135,9 @@ export const PLUGIN_EVENT_ALLOWLIST = [
   'artifact:created',
   'tool:call',
   'tool:result',
+  'plugin:enabled',
+  'plugin:disabled',
+  'pane:replaced',
 ] as const
 
 const pluginEventSet = new Set<string>(PLUGIN_EVENT_ALLOWLIST)
@@ -218,9 +222,12 @@ export function requiresApproval(name: string): boolean {
  */
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
-export function evaluateTool(name: string, approval: ApprovalPolicy): ToolGateDecision {
+export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): ToolGateDecision {
   const instance = isPluginInstanceTool(name)
-  const gated = stage2Set.has(name) || stage3Set.has(name) || instance
+  // Plugin instance tools default to Stage-2; a manifest declaring
+  // approval.stage===1 downgrades ONLY its text/artifact kinds to Stage-1.
+  const stage = instance ? getPluginToolStage(name, dataRoot) : 2
+  const gated = stage2Set.has(name) || stage3Set.has(name) || (instance && stage === 2)
   const known = stage1Set.has(name) || gated
   // Fail closed: unlisted tool names never bridge (approval-bypass guard).
   if (!known) return 'deny'

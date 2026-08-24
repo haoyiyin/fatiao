@@ -1,0 +1,10 @@
+{
+  "id": "locale-ko",
+  "name": "한국어 팩",
+  "nameEn": "Korean Pack",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "i18n"
+  ]
+}

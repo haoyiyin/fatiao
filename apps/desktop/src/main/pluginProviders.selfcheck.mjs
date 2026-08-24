@@ -20,12 +20,6 @@ registerHooks({
         context,
       )
     }
-    if (specifier === 'zod') {
-      return {
-        url: 'data:text/javascript,' + encodeURIComponent("export const z = { object: () => ({}), enum: () => ({}) }"),
-        shortCircuit: true,
-      }
-    }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
@@ -33,16 +27,6 @@ registerHooks({
       return nextResolve(specifier + '.ts', context)
     }
     return nextResolve(specifier, context)
-  },
-  load(url, context, nextLoad) {
-    if (url.includes('/node_modules/zod/')) {
-      return {
-        format: 'module',
-        source: 'export const z = { object: () => ({}), enum: () => ({}) }',
-        shortCircuit: true,
-      }
-    }
-    return nextLoad(url, context)
   },
 })
 
@@ -191,6 +175,11 @@ grepCheck('modelAuth ensure wires plugins', 'apps/desktop/src/main/agent/modelAu
 ])
 grepCheck('modelAuth persistApiKey guards plugin_', 'apps/desktop/src/main/agent/modelAuth.ts', [
   "startsWith('plugin_')",
+])
+grepCheck('modelAuth custom_* gated by ModelPort', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'customModelsAllowed',
+  'registerModelProvider',
+  "startsWith('custom_')",
 ])
 grepCheck('llmConfig isolates plugin_', 'apps/desktop/src/main/agent/llmConfig.ts', [
   'plugin_',

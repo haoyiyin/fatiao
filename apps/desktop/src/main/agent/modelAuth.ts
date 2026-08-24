@@ -21,6 +21,11 @@ import {
   assertPluginProviderUrl,
 } from '../pluginProviders'
 import { assertResolvedIp } from '../tools/urlGuard'
+import {
+  customModelsAllowed,
+  registerModelProvider,
+  unregisterModelProvider,
+} from '../pluginHost/modelPort'
 
 // ─── custom model helpers ────────────────────────────────────────────────────
 
@@ -143,9 +148,21 @@ export async function ensureCustomProvidersRegistered(
 ): Promise<void> {
   const rt = runtime ?? (await getModelAuthRuntime())
 
-  // ── custom_* providers (existing behavior) ──
-  for (const entry of listCustomModelMetas()) {
-    rt.registerProvider(entry.id, toProviderConfig(entry) as any)
+  // ── custom_* providers (gated by fatiao.models factory) ──
+  const allowCustom = customModelsAllowed(dataRootOverride ?? tryModelAuthDataRoot())
+  if (allowCustom) {
+    for (const entry of listCustomModelMetas()) {
+      registerModelProvider(rt, entry.id, toProviderConfig(entry) as any)
+    }
+  } else {
+    try {
+      for (const p of rt.getProviders()) {
+        if (!p.id.startsWith('custom_')) continue
+        unregisterModelProvider(rt, p.id)
+      }
+    } catch {
+      /* getProviders missing */
+    }
   }
   try {
     syncCustomModelsToModelsJson(dataRootOverride)
@@ -326,6 +343,14 @@ export function setModelAuthDataRoot(root: string): void {
 function getModelAuthDataRoot(): string {
   if (!dataRoot) throw new Error('modelAuth data root not set — call setModelAuthDataRoot first')
   return dataRoot
+}
+
+export function tryModelAuthDataRoot(): string | undefined {
+  try {
+    return getModelAuthDataRoot()
+  } catch {
+    return undefined
+  }
 }
 
 // ─── runtime singleton ────────────────────────────────────────────────────────

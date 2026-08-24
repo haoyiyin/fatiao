@@ -378,7 +378,7 @@ export function handleHostToolCall(opts: {
         args2.file = resolveSessionCaptureFile(args2.file, sessionId, dataRoot)
       }
       const result = isPluginInstanceTool(registryName)
-        ? await invokePluginTool(dataRoot, registryName, args)
+        ? await invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId })
         : await invokeTool(registryName, args, { runId })
       const failMsg = result.ok ? undefined : result.message
       recordResult(sessionId, runId, registryName, result.ok, failMsg)

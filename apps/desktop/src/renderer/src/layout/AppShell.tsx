@@ -8,7 +8,7 @@ import PluginsPanel from '../plugins/PluginsPanel'
 import AutomationPanel from '../automation/AutomationPanel'
 import KnowledgePanel from '../knowledge/KnowledgePanel'
 import SettingsPanel from './SettingsPanel'
-import { OPEN_SETTINGS_MODEL_EVENT, type SettingsTabKey } from './settingsNav'
+import { OPEN_PLUGIN_CONFIG_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -18,6 +18,7 @@ import { loadLayout, saveLayout } from '../state/storage'
 import type { LayoutState } from '../types/session'
 import { requestComposerFill } from '../chat/composerFocus'
 import { t } from '../i18n/i18n'
+import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 
 type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'knowledge'
 
@@ -50,6 +51,9 @@ export default function AppShell(): JSX.Element {
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
+  /** Plugin config jump target + remount key so PluginsPanel applies initialSelectedId per event. */
+  const [pluginConfigTarget, setPluginConfigTarget] = useState<string | null>(null)
+  const [pluginsPanelKey, setPluginsPanelKey] = useState(0)
   const [layout, setLayout] = useState<LayoutState>(() => loadLayout() ?? defaultLayout)
   const [rightExpanded, setRightExpanded] = useState(layout.rightExpanded)
   const prevSizesRef = useRef<[number, number]>(
@@ -77,6 +81,39 @@ export default function AppShell(): JSX.Element {
   const outputVisible = hasActiveTask && isOpened
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
+  const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
+  const automationTaken = useSlotHasOccupant('shell.main.automation')
+  const [kbFactoryOn, setKbFactoryOn] = useState(true)
+  useEffect(() => {
+    const read = async (): Promise<void> => {
+      try {
+        const res = (await window.api.pluginsList()) as {
+          ok?: boolean
+          value?: Array<{ slug?: string; enabled?: boolean; ports?: string[] }>
+        }
+        const rows = res?.value ?? []
+        const kbPresent = rows.some(
+          (r) => r.enabled && (r.ports?.includes('knowledge') ?? false),
+        )
+        setKbFactoryOn(kbPresent)
+      } catch {
+        /* keep */
+      }
+    }
+    void read()
+    const off =
+      typeof window.api.onPluginsChanged === 'function'
+        ? window.api.onPluginsChanged(() => {
+            void read()
+          })
+        : undefined
+    return () => {
+      off?.()
+    }
+  }, [])
+  useEffect(() => {
+    if (!kbFactoryOn && mainView === 'knowledge') setMainView('chat')
+  }, [kbFactoryOn, mainView])
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -200,15 +237,17 @@ export default function AppShell(): JSX.Element {
     }
   }, [activeSession?.activeBrowserTabId, activeSession?.activeArtifactId])
 
-  // Composer "add custom model" → Settings Model tab (tab state owned here, not pending consume)
+  // Composer "add custom model" → Plugins panel with the target plugin's config selected
   useEffect(() => {
-    const onOpenModel = () => {
-      setSettingsTab('model')
-      setMainView('settings')
+    const onOpenPluginConfig = (e: Event) => {
+      const pluginId = (e as CustomEvent<{ pluginId: string }>).detail?.pluginId
+      setPluginConfigTarget(pluginId)
+      setPluginsPanelKey((k) => k + 1)
+      setMainView('plugins')
       setRightExpanded(false)
     }
-    window.addEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenModel)
-    return () => window.removeEventListener(OPEN_SETTINGS_MODEL_EVENT, onOpenModel)
+    window.addEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
+    return () => window.removeEventListener(OPEN_PLUGIN_CONFIG_EVENT, onOpenPluginConfig)
   }, [])
 
   const handleCreatePlugin = useCallback(() => {
@@ -288,19 +327,31 @@ export default function AppShell(): JSX.Element {
         {mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'plugins' ? (
-          <PluginsPanel onCreate={handleCreatePlugin} />
-        ) : mainView === 'knowledge' ? (
-          <KnowledgePanel />
-        ) : mainView === 'automation' ? (
-          <AutomationPanel
-            onSend={onSend}
-            onStop={onStop}
-            running={running}
-            todoSnapshot={todoSnapshot}
-            messageQueue={messageQueue}
-            updateQueuedMessage={updateQueuedMessage}
-            cancelQueuedMessage={cancelQueuedMessage}
+          <PluginsPanel
+            key={pluginsPanelKey}
+            initialSelectedId={pluginConfigTarget ?? undefined}
+            onCreate={handleCreatePlugin}
           />
+        ) : mainView === 'knowledge' ? (
+          knowledgeTaken ? (
+            <HostSlotOutlet name="shell.main.knowledge" />
+          ) : (
+            <KnowledgePanel />
+          )
+        ) : mainView === 'automation' ? (
+          automationTaken ? (
+            <HostSlotOutlet name="shell.main.automation" />
+          ) : (
+            <AutomationPanel
+              onSend={onSend}
+              onStop={onStop}
+              running={running}
+              todoSnapshot={todoSnapshot}
+              messageQueue={messageQueue}
+              updateQueuedMessage={updateQueuedMessage}
+              cancelQueuedMessage={cancelQueuedMessage}
+            />
+          )
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : (

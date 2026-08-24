@@ -5,7 +5,7 @@ import type { ArtifactContent, WordContent } from './useArtifactDraft'
 interface WordEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
   applyEpoch: number
 }
 

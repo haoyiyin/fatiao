@@ -55,7 +55,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   updatedAt: Date.now(),
   modelOverride: modelOverride ?? null,
   permissionMode: { approval: 'ask' },
-  knowledgeBaseIds: [],
+  mounts: {},
   draftAttachments: [],
   messages: [],
   artifacts: []
@@ -440,11 +440,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId ? { ...s, permissionMode: action.permissionMode } : s
         )
       }
-    case 'session/setKnowledgeBaseIds':
+    case 'session/setMounts':
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, knowledgeBaseIds: action.knowledgeBaseIds } : s
+          s.id === action.sessionId
+            ? { ...s, mounts: { ...(s.mounts ?? {}), ...action.mounts } }
+            : s
         )
       }
     case 'session/setDraftAttachments':

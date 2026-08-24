@@ -13,7 +13,7 @@ import type { ArtifactContent, SheetContent } from './useArtifactDraft'
 interface SpreadsheetEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
 }
 
 function isSheet(c: ArtifactContent | null): c is SheetContent {

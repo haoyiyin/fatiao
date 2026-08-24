@@ -1,0 +1,95 @@
+/**
+ * Plugin registry. Disk SoR stays in pluginsStore; this file tags disk rows
+ * with kind ('factory' for fatiao-* packs) for IPC. Dispose stack is LIFO.
+ */
+import { emitPluginLifecycle } from './events'
+import {
+  getPlugin,
+  getPluginDetail,
+  listPlugins,
+  removePlugin,
+  setPluginEnabled,
+  type PluginDetail,
+  type PluginRow,
+} from '../pluginsStore'
+
+export type Disposer = () => void
+
+const disposers = new Map<string, Disposer[]>()
+let started = false
+
+export function startPluginHost(_dataRoot: string): void {
+  started = true
+}
+
+export function stopPluginHost(): void {
+  for (const slug of [...disposers.keys()]) runDispose(slug)
+  started = false
+}
+
+export function isPluginHostStarted(): boolean {
+  return started
+}
+
+function tagKind(row: PluginRow): PluginRow {
+  return { ...row, kind: row.kind ?? (row.slug.startsWith('fatiao-') ? 'factory' : 'user') }
+}
+
+export function listAllPlugins(dataRoot: string): PluginRow[] {
+  return listPlugins(dataRoot).map(tagKind)
+}
+
+export function getAnyPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow | null {
+  const row = getPlugin(dataRoot, pluginIdOrSlug)
+  return row ? tagKind(row) : null
+}
+
+export function getAnyPluginDetail(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+): PluginDetail | null {
+  const row = getPluginDetail(dataRoot, pluginIdOrSlug)
+  return row ? tagKind(row) : null
+}
+
+export function setAnyPluginEnabled(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+  enabled: boolean,
+): PluginRow {
+  const row = setPluginEnabled(dataRoot, pluginIdOrSlug, enabled)
+  if (!enabled) runDispose(row.slug)
+  emitPluginLifecycle(enabled ? 'plugin:enabled' : 'plugin:disabled', {
+    slug: row.slug,
+  })
+  if (row.slug === 'fatiao-models') {
+    void import('../agent/modelAuth').then((m) => m.ensureCustomProvidersRegistered())
+  }
+  return tagKind(row)
+}
+
+export function removeAnyPlugin(dataRoot: string, pluginIdOrSlug: string): void {
+  removePlugin(dataRoot, pluginIdOrSlug)
+}
+
+export function pushDisposer(slug: string, d: Disposer): void {
+  const list = disposers.get(slug)
+  if (list) list.push(d)
+  else disposers.set(slug, [d])
+}
+
+export function runDispose(slug: string): void {
+  const list = disposers.get(slug)
+  if (!list || list.length === 0) {
+    disposers.delete(slug)
+    return
+  }
+  for (let i = list.length - 1; i >= 0; i--) {
+    try {
+      list[i]()
+    } catch {
+      // swallow one disposer so the rest still unwind
+    }
+  }
+  disposers.delete(slug)
+}

@@ -15,6 +15,7 @@ import type { SlotCore, StoredEntry } from './vendor/index.ts'
 export type SlotRenderOpts = {
   fallback?: ReactNode
   overlay?: boolean
+  filterId?: string
 }
 
 function entryReactKey(entry: StoredEntry): string {
@@ -133,11 +134,15 @@ export function SlotOutlet(props: {
     const head = winners[0]
     return head ? renderOne(head) : (opts?.fallback ?? null)
   }
+  const filtered =
+    opts?.filterId === undefined
+      ? winners
+      : winners.filter((e) => (e.options.id ?? e.registrant) === opts.filterId)
   if (spec.kind === 'list') {
-    return <>{sortList(winners).map((e) => renderOne(e))}</>
+    return <>{sortList(filtered).map((e) => renderOne(e))}</>
   }
   // keyed
-  return <>{winners.map((e) => renderOne(e))}</>
+  return <>{filtered.map((e) => renderOne(e))}</>
 }
 
 export function renderRoot(core: SlotCore, ownerProps: object): ReactNode {

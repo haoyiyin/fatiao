@@ -30,6 +30,8 @@ const {
   STAGE1_FREE_TOOLS,
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
+  PLUGIN_EVENT_ALLOWLIST,
+  evaluatePluginEvent,
 } = await import('./bridgePolicy.ts')
 const {
   beginApprovalRunContext,
@@ -129,6 +131,13 @@ check(getRunApproval('runLegacy') === undefined, 'legacy branch returns undefine
 endApprovalRunContext('runLegacy')
 if (prevLegacy === undefined) delete process.env.FATIAO_LEGACY_PERMISSIONS
 else process.env.FATIAO_LEGACY_PERMISSIONS = prevLegacy
+
+check(PLUGIN_EVENT_ALLOWLIST.includes('plugin:enabled'), 'allowlist has plugin:enabled')
+check(PLUGIN_EVENT_ALLOWLIST.includes('plugin:disabled'), 'allowlist has plugin:disabled')
+check(evaluatePluginEvent('plugin:enabled') === 'allow', 'plugin:enabled allow')
+check(evaluatePluginEvent('plugin:disabled') === 'allow', 'plugin:disabled allow')
+check(PLUGIN_EVENT_ALLOWLIST.includes('pane:replaced'), 'allowlist has pane:replaced')
+check(evaluatePluginEvent('pane:replaced') === 'allow', 'pane:replaced allow')
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

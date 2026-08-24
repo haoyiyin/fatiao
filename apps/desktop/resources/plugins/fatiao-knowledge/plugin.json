@@ -1,0 +1,16 @@
+{
+  "id": "fatiao.knowledge",
+  "name": "知识库",
+  "nameEn": "Knowledge Base",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui", "tools"],
+  "ports": ["knowledge"],
+  "pins": { "shell.nav.item": true, "conversation.input.left": true },
+  "capabilities": {
+    "retrieval": true,
+    "promptAppendix": {
+      "template": "\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n{{kbs}}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 plugin.fatiao-knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。"
+    }
+  }
+}

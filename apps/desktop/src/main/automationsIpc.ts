@@ -15,7 +15,7 @@ import { PermissionConfigSchema } from '@fatiao/shared'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string }
+type Err = { ok: false; message: string; fatiaoCode?: string }
 type Result<T> = Ok<T> | Err
 
 function success<T>(value: T): Ok<T> {
