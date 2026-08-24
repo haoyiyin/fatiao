@@ -9,6 +9,15 @@ import { join as joinPath } from 'node:path'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    // antd is a bundler (Vite) dependency whose es build uses extensionless
+    // relative imports raw Node ESM cannot resolve. The node selfcheck only
+    // exercises applyHalf and never touches antd, so map it to a no-op stub.
+    if (specifier === 'antd') {
+      const stub =
+        'data:text/javascript,' +
+        encodeURIComponent('export default new Proxy(function(){},{get:()=>null,apply:()=>null})')
+      return { url: stub, shortCircuit: true }
+    }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json|tsx)$/.test(specifier)
@@ -21,6 +30,10 @@ registerHooks({
 
 const { evaluateClientHalf, PluginStyles, instrumentReact } = await import(
   pathToFileURL(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/slots/evaluator.ts')).href
+)
+
+const { applyHalf: loaderApplyHalf } = await import(
+  pathToFileURL(joinPath(process.cwd(), 'apps/desktop/src/renderer/src/slots/pluginUiLoader.ts')).href
 )
 
 const ReactStub = { createElement: () => null }
@@ -150,6 +163,32 @@ async function run(code) {
     throw new Error('noted boom')
   })
   check('effect throw reaches noteError', noted === 'noted boom')
+}
+
+{
+  // Slice 1.1 cross-check: the user-half ctx gains chrome + settings, and
+  // slots.register still preserves `this` (the .bind(core) contract is intact).
+  const core = {
+    register(options) {
+      if (this !== core) throw new Error('lost this')
+      return () => {}
+    },
+  }
+  let ctxShape = null
+  let threw = ''
+  try {
+    loaderApplyHalf(core, {
+      apply(ctx) {
+        ctxShape = ctx
+        ctx.slots.register({})
+      },
+    })
+  } catch (e) {
+    threw = e instanceof Error ? e.message : String(e)
+  }
+  check('user ctx gains chrome helper (cross-check)', !!ctxShape && typeof ctxShape.chrome?.get === 'function')
+  check('user ctx gains settings.locale (cross-check)', !!ctxShape && typeof ctxShape.settings?.locale === 'string')
+  check('user ctx slots.register preserves this (cross-check)', threw === '')
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

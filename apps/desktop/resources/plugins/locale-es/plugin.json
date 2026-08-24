@@ -1,0 +1,10 @@
+{
+  "id": "locale-es",
+  "name": "Paquete de español",
+  "nameEn": "Spanish Pack",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "i18n"
+  ]
+}

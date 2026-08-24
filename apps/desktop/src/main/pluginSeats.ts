@@ -87,14 +87,78 @@ export const PLUGIN_SEATS: readonly PluginSeat[] = [
     where: '输入框下方',
     aliases: ['输入框下面', '输入区下方'],
   },
+  {
+    name: 'shell.nav.item',
+    kind: 'list',
+    where: '左侧栏导航项',
+    aliases: ['侧栏导航', '左栏按钮', '导航项'],
+  },
+  {
+    name: 'shell.main.knowledge',
+    kind: 'single',
+    where: '知识库整页',
+    aliases: ['知识库页', '知识库面板'],
+  },
+  {
+    name: 'shell.main.automation',
+    kind: 'single',
+    where: '自动化整页',
+    aliases: ['自动化页', '定时任务页'],
+  },
+  {
+    name: 'shell.main.evolution',
+    kind: 'single',
+    where: '设置里进化页',
+    aliases: ['进化页', '自改进页'],
+  },
+  {
+    name: 'shell.output',
+    kind: 'single',
+    where: '右栏工作区整页',
+    aliases: ['右栏', '产物区', '工作区'],
+  },
+  {
+    name: 'shell.output.header',
+    kind: 'list',
+    where: '工作区顶栏',
+    aliases: ['产物顶栏', '右栏顶'],
+  },
+  {
+    name: 'shell.output.body',
+    kind: 'single',
+    where: '工作区内容',
+    aliases: ['产物内容', '预览区'],
+  },
+  {
+    name: 'settings.model',
+    kind: 'single',
+    where: '设置模型页',
+    aliases: ['模型设置', '自定义模型页'],
+  },
+  {
+    name: 'settings.tab',
+    kind: 'list',
+    where: '设置里额外页签',
+    aliases: ['设置页签', '记忆页', '进化页签'],
+  },
+  {
+    name: 'plugin.config',
+    kind: 'list',
+    where: '插件自己的配置页',
+    aliases: ['插件配置页', '配置页', '插件设置页'],
+  },
+  {
+    name: 'conversation.approval.dialog',
+    kind: 'single',
+    where: '审批弹窗',
+    aliases: ['approval.dialog'],
+  },
 ]
 
 /** Common asks that are NOT open. nearest = open seat names (0 = UI impossible). */
 export const UNOPENED_LOCATION_HINTS: readonly { say: string; nearest: readonly string[] }[] = [
-  { say: '右栏/产物/工作区顶', nearest: ['conversation.session.header', 'conversation.input.dock'] },
   { say: '消息列表中间/聊天记录里', nearest: ['conversation.chat.assistant-actions', 'conversation.session.header'] },
-  { say: '整条侧栏/导航/任务列表', nearest: ['sidebar.footer.action'] },
-  { say: '设置页整页', nearest: ['sidebar.footer.action'] },
+  { say: '设置页整页', nearest: ['sidebar.footer.action', 'settings.model', 'settings.tab'] },
   { say: '标题栏/窗口最顶', nearest: ['conversation.session.header'] },
   { say: '托盘/桌面/系统通知', nearest: [] },
 ]
@@ -117,9 +181,20 @@ export function resolvePluginSeat(phrase: string): PluginSeat | undefined {
   if (!q) return undefined
   for (const seat of PLUGIN_SEATS) {
     if (norm(seat.name) === q || norm(seat.where) === q) return seat
-    if (seat.aliases.some((a) => q.includes(norm(a)) || norm(a).includes(q))) return seat
+    if (seat.aliases.some((a) => norm(a) === q)) return seat
   }
-  return undefined
+  let best: PluginSeat | undefined
+  let bestLen = -1
+  for (const seat of PLUGIN_SEATS) {
+    for (const label of [seat.where, ...seat.aliases]) {
+      const an = norm(label)
+      if (an && q.includes(an) && an.length > bestLen) {
+        best = seat
+        bestLen = an.length
+      }
+    }
+  }
+  return best
 }
 
 export function seatsByName(names: readonly string[]): PluginSeat[] {

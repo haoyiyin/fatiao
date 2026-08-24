@@ -12,6 +12,14 @@ import {
   renameSync,
 } from 'fs'
 import { validateClientJs } from './validateClientJs'
+import {
+  readUserPluginRow,
+  parsePluginManifest,
+  readPluginManifestFile,
+  isReservedPluginSlug,
+  SEMVER,
+} from './pluginManifest'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 
 // ── Types ──
 
@@ -31,6 +39,7 @@ export type PluginOption = {
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
+  labelEn?: string
 }
 
 export type PluginConfig = Record<string, string | number | boolean>
@@ -40,6 +49,7 @@ export type PluginProviderAuth = 'public' | 'config-key'
 export type PluginProviderModel = {
   id: string
   name?: string
+  nameEn?: string
   contextWindow?: number
   maxTokens?: number
 }
@@ -57,11 +67,15 @@ export type PluginRow = {
   pluginId: string // plugin:<slug>
   slug: string
   name: string
+  nameEn?: string
   description?: string
+  descriptionEn?: string
   version?: string
   enabled: boolean
   toolsCount: number
   toolNames: string[] // plugin.<slug>.<tool>
+  ports?: string[] // manifest-declared runtime ports (e.g. 'model')
+  kind?: 'user' | 'factory'
 }
 
 export type PluginDetail = PluginRow & {
@@ -125,6 +139,23 @@ function writeDisabled(dataRoot: string, set: Set<string>): void {
   const root = pluginsRoot(dataRoot)
   mkdirSync(root, { recursive: true })
   writeFileSync(disabledPath(dataRoot), JSON.stringify([...set].sort(), null, 2), 'utf-8')
+}
+
+export function isPluginDisabled(dataRoot: string, slug: string): boolean {
+  if (!isSafeSlug(slug)) return false
+  return readDisabled(dataRoot).has(slug)
+}
+
+export function setPluginDisabledKey(
+  dataRoot: string,
+  slug: string,
+  disabled: boolean,
+): void {
+  if (!isSafeSlug(slug)) throw new Error('Invalid plugin slug')
+  const set = readDisabled(dataRoot)
+  if (disabled) set.add(slug)
+  else set.delete(slug)
+  writeDisabled(dataRoot, set)
 }
 
 // ── YAML frontmatter (single-line keys only) ──
@@ -282,6 +313,9 @@ export function validateOptionsJson(options: unknown): {
     if (typeof o.label !== 'string' || o.label.trim().length === 0) {
       return { ok: false, message: 'option label is required' }
     }
+    if (o.labelEn !== undefined && (typeof o.labelEn !== 'string' || o.labelEn.trim().length === 0 || o.labelEn.length > 80)) {
+      return { ok: false, message: 'option labelEn must be a string of 1 to 80 chars' }
+    }
     if (typeof o.type !== 'string' || !OPTION_TYPES.has(o.type as PluginOptionType)) {
       return { ok: false, message: 'option type must be string, password, number, boolean, or select' }
     }
@@ -340,6 +374,7 @@ export function validateOptionsJson(options: unknown): {
       label: o.label.trim(),
       type,
     }
+    if (typeof o.labelEn === 'string') item.labelEn = o.labelEn.trim()
     if (typeof o.description === 'string') item.description = o.description
     if (typeof o.required === 'boolean') item.required = o.required
     if (o.default !== undefined) item.default = o.default as string | number | boolean
@@ -418,6 +453,12 @@ export function validateProviderJson(
         return { ok: false, message: 'provider model name must be a string' }
       }
       model.name = m.name
+    }
+    if (m.nameEn !== undefined) {
+      if (typeof m.nameEn !== 'string') {
+        return { ok: false, message: 'provider model nameEn must be a string' }
+      }
+      model.nameEn = m.nameEn
     }
     if (m.contextWindow !== undefined) {
       if (typeof m.contextWindow !== 'number' || !Number.isFinite(m.contextWindow)) {
@@ -566,28 +607,102 @@ function filterConfig(options: PluginOption[], config: PluginConfig): PluginConf
   return out
 }
 
+// ── Legacy migration (non-destructive) ──
+
+/**
+ * Parses the leading `name:`/`version:` lines from a PLUGIN.md. Returns null
+ * when PLUGIN.md is absent or unreadable. Missing version falls back to
+ * '1.0.0'; a non-semver version is also treated as '1.0.0' (the migrator must
+ * emit a schema-valid version or the synthesized manifest won't load).
+ */
+function parseLegacyPluginMd(
+  pluginDir: string,
+): { name: string; version: string } | null {
+  const pluginMd = join(pluginDir, 'PLUGIN.md')
+  if (!existsSync(pluginMd)) return null
+  let raw: string
+  try {
+    raw = readFileSync(pluginMd, 'utf-8')
+  } catch {
+    return null
+  }
+  const nameMatch = /^name:\s*(.+)$/m.exec(raw)
+  const versionMatch = /^version:\s*(.+)$/m.exec(raw)
+  const name = nameMatch ? nameMatch[1].trim() : ''
+  const versionRaw = versionMatch ? versionMatch[1].trim() : ''
+  return {
+    name,
+    version: SEMVER.test(versionRaw) ? versionRaw : '1.0.0',
+  }
+}
+
+/**
+ * Non-destructive legacy→plugin.json migrator. A legacy pack is a plugin dir
+ * with brick files + PLUGIN.md but NO plugin.json — these previously did NOT
+ * load. We synthesize a minimal `api:2` plugin.json so the pack loads as a
+ * user pack. Original legacy files are NEVER touched; only a fresh plugin.json
+ * is written.
+ *
+ * Idempotent: returns false when plugin.json already exists (no rewrite), when
+ * PLUGIN.md is missing (not a legacy pack), or when no bricks can be inferred
+ * (empty pack). Returns true only when a NEW plugin.json was generated.
+ */
+export function migrateLegacyPlugin(pluginDir: string, slug: string): boolean {
+  if (!isSafeSlug(slug)) return false
+  if (existsSync(join(pluginDir, 'plugin.json'))) return false
+  const meta = parseLegacyPluginMd(pluginDir)
+  if (!meta) return false
+  const bricks: string[] = []
+  if (existsSync(join(pluginDir, 'provider.json'))) bricks.push('provider')
+  if (existsSync(join(pluginDir, 'tools.json'))) bricks.push('tools')
+  if (existsSync(join(pluginDir, 'ui', 'client.js'))) bricks.push('ui')
+  if (existsSync(join(pluginDir, 'locales.json'))) bricks.push('i18n')
+  if (bricks.length === 0) return false
+  const manifest = {
+    id: slug,
+    name: meta.name || slug,
+    version: meta.version,
+    api: 2,
+    bricks,
+  }
+  writeFileSync(
+    join(pluginDir, 'plugin.json'),
+    JSON.stringify(manifest, null, 2) + '\n',
+    'utf-8',
+  )
+  return true
+}
+
 // ── Rows ──
 
 function readPluginRow(
   pluginDir: string,
   slug: string,
   disabled: Set<string>,
+  allowFactory = false,
 ): PluginRow | null {
-  const pluginMd = join(pluginDir, 'PLUGIN.md')
-  if (!existsSync(pluginMd)) return null
-  const raw = readFileSync(pluginMd, 'utf-8')
-  const fm = parsePluginFrontmatter(raw)
-  if (!fm.name) return null
+  // Load SoR is plugin.json (api:2). PLUGIN.md is NOT consulted for load —
+  // but a legacy pack (PLUGIN.md + bricks, no plugin.json) is migrated
+  // non-destructively into a plugin.json once, then retried. Migration failure
+  // leaves manifest null (same as today).
+  let manifest = readUserPluginRow(pluginDir, slug, { allowFactory })
+  if (!manifest && migrateLegacyPlugin(pluginDir, slug)) {
+    manifest = readUserPluginRow(pluginDir, slug, { allowFactory })
+  }
+  if (!manifest) return null
   const toolNames = readToolNames(pluginDir)
   return {
     pluginId: `plugin:${slug}`,
     slug,
-    name: fm.name,
-    description: fm.description,
-    version: fm.version,
+    name: manifest.name,
+    nameEn: manifest.nameEn,
+    description: undefined,
+    descriptionEn: manifest.descriptionEn,
+    version: manifest.version,
     enabled: !disabled.has(slug),
     toolsCount: toolNames.length,
     toolNames: toolNames.map((t) => `plugin.${slug}.${t}`),
+    ports: manifest.ports,
   }
 }
 
@@ -649,26 +764,28 @@ export function importPluginDir(
     throw new Error('Source is not a directory: ' + sourceDir)
   }
 
-  // package root: PLUGIN.md at sourceDir, or exactly one child dir holding it
+  // package root: plugin.json at sourceDir, or exactly one child dir holding it
   let packageRoot = sourceDir
-  const directMd = join(sourceDir, 'PLUGIN.md')
-  if (existsSync(directMd)) {
-    if (lstatSync(directMd).isSymbolicLink() || !statSync(directMd).isFile()) {
-      throw new Error('PLUGIN.md must be a regular file')
+  const directManifest = join(sourceDir, 'plugin.json')
+  if (existsSync(directManifest)) {
+    if (lstatSync(directManifest).isSymbolicLink() || !statSync(directManifest).isFile()) {
+      throw new Error('plugin.json must be a regular file')
     }
   } else {
     const matches: string[] = []
     for (const ent of readdirSync(sourceDir, { withFileTypes: true })) {
       if (!ent.isDirectory()) continue
       const childDir = join(sourceDir, ent.name)
-      const childMd = join(childDir, 'PLUGIN.md')
-      if (existsSync(childMd)) {
-        if (lstatSync(childMd).isSymbolicLink() || !statSync(childMd).isFile()) continue
+      const childManifest = join(childDir, 'plugin.json')
+      if (existsSync(childManifest)) {
+        if (lstatSync(childManifest).isSymbolicLink() || !statSync(childManifest).isFile()) continue
         matches.push(childDir)
       }
     }
     if (matches.length === 0) {
-      throw new Error('PLUGIN.md not found in: ' + sourceDir)
+      throw new Error(
+        `${PLUGIN_ERR.NEEDS_MANIFEST}: ${PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST}`,
+      )
     }
     if (matches.length > 1) {
       throw new Error('Multiple plugin packages found in: ' + sourceDir)
@@ -676,9 +793,19 @@ export function importPluginDir(
     packageRoot = matches[0]
   }
 
-  const fm = parsePluginFrontmatter(readFileSync(join(packageRoot, 'PLUGIN.md'), 'utf-8'))
-  if (!fm.name) {
-    throw new Error('PLUGIN.md is missing a name in its frontmatter')
+  // Parse + validate the manifest (fail-closed: invalid schema throws).
+  const manifest = readPluginManifestFile(packageRoot)
+  if (!manifest) {
+    try {
+      parsePluginManifest(JSON.parse(readFileSync(join(packageRoot, 'plugin.json'), 'utf-8')))
+    } catch (e) {
+      throw new Error(
+        `${PLUGIN_ERR.NEEDS_MANIFEST}: ${PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST} (${e instanceof Error ? e.message : String(e)})`,
+      )
+    }
+    throw new Error(
+      `${PLUGIN_ERR.NEEDS_MANIFEST}: ${PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST}`,
+    )
   }
 
   let slug: string | undefined
@@ -694,21 +821,18 @@ export function importPluginDir(
         'directory name must match a-z0-9 + hyphens.',
     )
   }
-
-  const root = pluginsRoot(dataRoot)
-  mkdirSync(root, { recursive: true })
-  const dest = resolveUnder(root, slug)
-  const existingDir = existsSync(dest) ? dest : null
-  const parkedForOverwrite = existingDir ? existingDir + '.bak-overwrite-' + Date.now() : null
-  if (existingDir) {
-    try {
-      renameSync(existingDir, parkedForOverwrite!)
-    } catch {
-      throw new Error('Plugin already exists: ' + slug)
-    }
+  if (slug !== manifest.id) {
+    throw new Error(
+      `Plugin directory slug '${slug}' does not match manifest.id '${manifest.id}'`,
+    )
+  }
+  if (isReservedPluginSlug(slug)) {
+    throw new Error(
+      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`,
+    )
   }
 
-  // tools.json
+  // Validate bricks BEFORE parking dest so a bad pack cannot delete a live plugin.
   let tools: unknown[] = []
   const toolsPath = join(packageRoot, 'tools.json')
   if (existsSync(toolsPath)) {
@@ -771,6 +895,24 @@ export function importPluginDir(
   if (!provider && tools.length === 0 && clientJs.trim().length === 0) {
     throw new Error('plugin must declare a provider, a tool, or clientJs')
   }
+  if (!readUserPluginRow(packageRoot, slug)) {
+    throw new Error(
+      `${PLUGIN_ERR.NEEDS_MANIFEST}: ${PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST}`,
+    )
+  }
+
+  const root = pluginsRoot(dataRoot)
+  mkdirSync(root, { recursive: true })
+  const dest = resolveUnder(root, slug)
+  const existingDir = existsSync(dest) ? dest : null
+  const parkedForOverwrite = existingDir ? existingDir + '.bak-overwrite-' + Date.now() : null
+  if (existingDir) {
+    try {
+      renameSync(existingDir, parkedForOverwrite!)
+    } catch {
+      throw new Error('Plugin already exists: ' + slug)
+    }
+  }
 
   try {
     copyPluginTree(packageRoot, dest)
@@ -785,11 +927,25 @@ export function importPluginDir(
     }
     throw error
   }
+
+  const row = readPluginRow(dest, slug, readDisabled(dataRoot))
+  if (!row) {
+    rmSync(dest, { recursive: true, force: true })
+    if (parkedForOverwrite && existsSync(parkedForOverwrite)) {
+      try {
+        renameSync(parkedForOverwrite, dest)
+      } catch {
+        // best-effort restore
+      }
+    }
+    throw new Error(
+      `${PLUGIN_ERR.NEEDS_MANIFEST}: ${PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST}`,
+    )
+  }
   if (parkedForOverwrite) {
     rmSync(parkedForOverwrite, { recursive: true, force: true })
   }
-
-  return readPluginRow(dest, slug, readDisabled(dataRoot))!
+  return row
 }
 
 // ── API ──
@@ -807,7 +963,7 @@ export function listPlugins(dataRoot: string): PluginRow[] {
     } catch {
       continue
     }
-    const row = readPluginRow(pluginDir, ent.name, disabled)
+    const row = readPluginRow(pluginDir, ent.name, disabled, true)
     if (row) rows.push(row)
   }
   return rows
@@ -818,7 +974,7 @@ export function getPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow |
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  return readPluginRow(pluginDir, slug, readDisabled(dataRoot))
+  return readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
 }
 
 export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): PluginDetail | null {
@@ -826,7 +982,7 @@ export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): Plugi
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot))
+  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
   if (!row) return null
   const options = readPluginOptions(pluginDir)
   return {
@@ -853,6 +1009,11 @@ export function authorPlugin(
 ): PluginRow {
   const slug = input.slug.trim()
   if (!isSafeSlug(slug)) throw new Error('Invalid plugin slug')
+  if (isReservedPluginSlug(slug)) {
+    throw new Error(
+      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`,
+    )
+  }
   const name = input.name.trim()
   const description = input.description.trim()
   if (!name) throw new Error('Plugin name is required')
@@ -918,6 +1079,23 @@ export function authorPlugin(
   writeFileSync(join(pluginDir, 'tools.json'), JSON.stringify({ tools }, null, 2), 'utf-8')
   writeFileSync(join(pluginDir, 'options.json'), JSON.stringify({ options }, null, 2), 'utf-8')
 
+  // plugin.json is the load SoR (api:2). Coerce non-semver version to 0.0.1
+  // so old callers that omit version still author successfully.
+  const rawVersion = input.version?.trim() || '0.0.1'
+  const version = SEMVER.test(rawVersion) ? rawVersion : '0.0.1'
+  const bricks: string[] = []
+  if (provider) bricks.push('provider')
+  if (tools.length > 0) bricks.push('tools')
+  if (hasClientJs || existingUi) bricks.push('ui')
+  const manifest = {
+    id: slug,
+    name,
+    version,
+    api: 2,
+    bricks,
+  }
+  writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf-8')
+
   const providerPath = join(pluginDir, 'provider.json')
   if (provider) {
     writeFileSync(providerPath, JSON.stringify(provider, null, 2), 'utf-8')
@@ -968,7 +1146,7 @@ export function setPluginConfig(
   if (!slug) throw new Error('Invalid plugin id')
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) throw new Error('Plugin not found')
-  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot))
+  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
   if (!row) throw new Error('Plugin not found')
   const options = readPluginOptions(pluginDir)
   const prev = readPluginConfig(pluginDir)
@@ -1038,6 +1216,23 @@ export function removePlugin(dataRoot: string, pluginIdOrSlug: string): void {
 
   const disabled = readDisabled(dataRoot)
   if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
+
+  // Factory disk packs (fatiao-*) are seeded by seedBundledPlugins on every
+  // run; tombstone the slug so a user uninstall persists across re-seeds.
+  if (/^fatiao-/.test(slug)) {
+    const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
+    let slugs: string[] = []
+    try {
+      slugs = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown as string[]
+      if (!Array.isArray(slugs)) slugs = []
+    } catch {
+      slugs = []
+    }
+    if (!slugs.includes(slug)) {
+      slugs.push(slug)
+      writeFileSync(tombPath, JSON.stringify(slugs, null, 2), 'utf-8')
+    }
+  }
 }
 
 export function listEnabledPluginMetas(dataRoot: string): PluginRow[] {
@@ -1069,12 +1264,9 @@ export function listEnabledPluginProviders(dataRoot: string): EnabledPluginProvi
     const provider = readPluginProvider(pluginDir)
     if (!provider) continue
     const options = readPluginOptions(pluginDir)
-    let name = ent.name
-    const pluginMd = join(pluginDir, 'PLUGIN.md')
-    if (existsSync(pluginMd)) {
-      const fm = parsePluginFrontmatter(readFileSync(pluginMd, 'utf-8'))
-      if (fm.name) name = fm.name
-    }
+    const manifest = readUserPluginRow(pluginDir, ent.name, { allowFactory: true })
+    if (!manifest) continue
+    const name = manifest.name
     out.push({ slug: ent.name, name, provider, options, config: readPluginConfig(pluginDir) })
   }
   return out
@@ -1109,12 +1301,9 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
     if (!existsSync(clientPath)) continue
     const clientJs = readFileSync(clientPath, 'utf-8')
     if (!clientJs.trim()) continue
-    let name = ent.name
-    const pluginMd = join(pluginDir, 'PLUGIN.md')
-    if (existsSync(pluginMd)) {
-      const fm = parsePluginFrontmatter(readFileSync(pluginMd, 'utf-8'))
-      if (fm.name) name = fm.name
-    }
+    const manifest = readUserPluginRow(pluginDir, ent.name, { allowFactory: true })
+    if (!manifest) continue
+    const name = manifest.name
     out.push({ slug: ent.name, name, clientJs })
   }
   return out

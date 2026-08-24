@@ -6,6 +6,8 @@ import { createReadStream } from 'fs'
 import { stat } from 'fs/promises'
 import { request as httpRequest } from 'http'
 import { FatiaoErrorCode } from '@fatiao/shared'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
+import { knowledgeWanted } from '../pluginHost/knowledgePort'
 
 type KBStore = typeof import('./kbStore')
 type SidecarManager = typeof import('./sidecarManager')
@@ -280,7 +282,9 @@ function registerJob(
 }
 
 export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
-  const { getMainWindow, kbStore, sidecar } = deps
+  const { getMainWindow, dataRoot, kbStore, sidecar } = deps
+  const denyKb = (): Err =>
+    failure(PLUGIN_ERR_ZH.E_PLUGIN_DISABLED, PLUGIN_ERR.DISABLED)
 
   const push = (payload: Record<string, unknown>): void => {
     getMainWindow()?.webContents.send('knowledge:progress', payload)
@@ -407,6 +411,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:list', async (): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       return success(kbStore.list())
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err), errCode(err))
@@ -415,6 +420,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:create', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = CreateSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       return success(kbStore.create(parsed.data.name))
@@ -425,6 +431,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:rename', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = RenameSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       return success(kbStore.rename(parsed.data.kbId, parsed.data.name))
@@ -435,6 +442,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:remove', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = RemoveSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const kbId = parsed.data.kbId
@@ -460,6 +468,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:removeFile', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = RemoveFileSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const del = await deleteCommittedFile(parsed.data.kbId, parsed.data.fileId)
@@ -472,6 +481,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:pickFiles', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = PickFilesSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const kbId = parsed.data.kbId
@@ -538,6 +548,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:commitFiles', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = CommitFilesSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const kbId = parsed.data.kbId
@@ -627,6 +638,7 @@ export function registerKnowledgeIpc(deps: KnowledgeIpcDeps): void {
 
   ipcMain.handle('knowledge:dropPicks', async (_e, params: unknown): Promise<Result<unknown>> => {
     try {
+      if (!knowledgeWanted(dataRoot)) return denyKb()
       const parsed = DropPicksSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const { kbId, pickIds } = parsed.data

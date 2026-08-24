@@ -44,6 +44,8 @@ function fakeWc() {
 // ── allowlist gate ──
 check(evaluatePluginEvent('agent:done') === 'allow', 'agent:done allow')
 check(evaluatePluginEvent('todo:updated') === 'allow', 'todo:updated allow')
+check(evaluatePluginEvent('plugin:enabled') === 'allow', 'plugin:enabled allow')
+check(evaluatePluginEvent('plugin:disabled') === 'allow', 'plugin:disabled allow')
 check(evaluatePluginEvent('agent:secret') === 'deny', 'unlisted event deny')
 check(evaluatePluginEvent('') === 'deny', 'empty event deny')
 

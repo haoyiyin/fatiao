@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import React from 'react'
+import { Alert } from 'antd'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
@@ -23,7 +24,7 @@ export default function MessageList({
     sessionId: string,
     messageId: string,
     content: string,
-    knowledgeBaseIds?: string[],
+    kbIds?: string[],
     kbSegments?: KBTextSegment[],
     knowledgeBases?: { id: string; name: string }[],
   ) => void
@@ -38,6 +39,35 @@ export default function MessageList({
   const listRef = useRef<HTMLDivElement>(null)
   // open-webui: shuffle suggestion order each empty-state mount
   const chipKeys = useMemo(() => shuffleSuggestionKeys(), [])
+
+  // Ephemeral plugin message stream (capability-gated messageStream, main→renderer).
+  // Per-mount local state — never persisted to pi-sessions. Card model:
+  // { title?: string; body: string; level: 'info'|'warn'|'error' }. Dismissible.
+  const [pluginCards, setPluginCards] = useState<
+    Array<{ id: string; title?: string; body: string; level: 'info' | 'warn' | 'error'; at: number }>
+  >([])
+  useEffect(() => {
+    const api = (window as unknown as Window).api
+    if (typeof api?.onPluginMessagePush !== 'function') return
+    const off = api.onPluginMessagePush((payload) => {
+      const card = payload.card
+      const level = card.level ?? 'info'
+      setPluginCards((prev) => [
+        ...prev,
+        {
+          id:
+            typeof crypto !== 'undefined' && 'randomUUID' in crypto
+              ? crypto.randomUUID()
+              : String(Date.now()) + Math.random(),
+          title: card.title,
+          body: card.body,
+          level: level === 'warn' ? 'warn' : level,
+          at: payload.at,
+        },
+      ])
+    })
+    return () => off?.()
+  }, [])
 
   const visible = active
     ? active.messages.filter(
@@ -132,8 +162,23 @@ export default function MessageList({
     )
   }
 
+  const dismissPluginCard = (id: string): void =>
+    setPluginCards((prev) => prev.filter((c) => c.id !== id))
+
   return (
     <div className="ft-chat-messages" ref={listRef}>
+      {pluginCards.map((c) => (
+        <Alert
+          key={c.id}
+          className="ft-plugin-message"
+          type={c.level === 'warn' ? 'warning' : c.level}
+          showIcon
+          closable
+          onClose={() => dismissPluginCard(c.id)}
+          message={c.title ?? c.body}
+          description={c.title ? c.body : undefined}
+        />
+      ))}
       {visible.map((m, i) => (
         <React.Fragment key={m.id}>
           <MessageBubble

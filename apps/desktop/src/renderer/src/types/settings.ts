@@ -1,4 +1,5 @@
 import type { AppLocale } from '../i18n/i18n'
+import { detectLocale } from '../i18n/i18n'
 import type { SessionPermissionMode } from './session'
 
 export type ThemeMode = 'light' | 'dark'
@@ -24,7 +25,7 @@ export interface AppSettings {
 export const defaultSettings: AppSettings = {
   version: 1,
   theme: 'dark',
-  locale: 'zh',
+  locale: detectLocale(),
   agentSandbox: false,
   agentMemory: true,
   agentSelfImprove: true,

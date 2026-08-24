@@ -1,20 +1,31 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { z } from 'zod'
 import {
-  listPlugins,
-  getPlugin,
-  getPluginDetail,
-  setPluginEnabled,
   setPluginConfig,
-  removePlugin,
   listEnabledPluginUi,
+  listEnabledPluginMetas,
   PluginRow,
   PluginDetail,
   PluginConfig,
   EnabledPluginUi,
 } from './pluginsStore'
+import { collectEnabledPluginLocales } from './pluginLocales'
+import {
+  getAnyPlugin,
+  getAnyPluginDetail,
+  listAllPlugins,
+  removeAnyPlugin,
+  setAnyPluginEnabled,
+} from './pluginHost/registry'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { syncPluginProviders } from './agent/modelAuth'
 import { notifyProvidersChanged } from './agent/modelAuthIpc'
+import {
+  PIN_SEATS,
+  readChrome,
+  setPin,
+  defaultPinsFromManifests,
+} from './pluginHost/chromeStore'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -60,6 +71,12 @@ const SetConfigSchema = z.object({
   config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 })
 
+const SetPinSchema = z.object({
+  storageKey: z.string().min(1).max(64),
+  seat: z.enum(PIN_SEATS),
+  pinned: z.boolean(),
+})
+
 export function notifyPluginsChanged(): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send('plugins:changed')
@@ -69,7 +86,7 @@ export function notifyPluginsChanged(): void {
 export function registerPluginsIpc(dataRoot: string): void {
   ipcMain.handle('plugins:list', async (): Promise<Result<PluginRow[]>> => {
     try {
-      return success(listPlugins(dataRoot))
+      return success(listAllPlugins(dataRoot))
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
@@ -91,7 +108,7 @@ export function registerPluginsIpc(dataRoot: string): void {
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
         }
-        const row = getPluginDetail(dataRoot, parsed.data.pluginId)
+        const row = getAnyPluginDetail(dataRoot, parsed.data.pluginId)
         if (!row) {
           return failure('Plugin not found')
         }
@@ -110,7 +127,7 @@ export function registerPluginsIpc(dataRoot: string): void {
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
         }
-        const row = setPluginEnabled(
+        const row = setAnyPluginEnabled(
           dataRoot,
           parsed.data.pluginId,
           parsed.data.enabled,
@@ -134,17 +151,61 @@ export function registerPluginsIpc(dataRoot: string): void {
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
         }
-        // fail-closed: refuse to remove a plugin that isn't there
-        const row = getPlugin(dataRoot, parsed.data.pluginId)
+        const row = getAnyPlugin(dataRoot, parsed.data.pluginId)
         if (!row) {
           return failure('Plugin not found')
         }
-        removePlugin(dataRoot, parsed.data.pluginId)
+        if (row.kind === 'factory') {
+          return failure(
+            PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG,
+            PLUGIN_ERR.RESERVED_SLUG,
+          )
+        }
+        removeAnyPlugin(dataRoot, parsed.data.pluginId)
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())
           .catch(() => { /* runtime not ready */ })
         notifyPluginsChanged()
         return success({ removed: true })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:getChrome',
+    async (): Promise<Result<{ defaults: Record<string, Record<string, boolean>>; pins: Record<string, Record<string, boolean>> }>> => {
+      try {
+        const slugs = listEnabledPluginMetas(dataRoot).map((r) => r.slug)
+        const defaults = defaultPinsFromManifests(dataRoot, slugs)
+        return success({ defaults, pins: readChrome(dataRoot) })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:setPin',
+    async (_e, params: unknown): Promise<Result<{ storageKey: string; seat: string; pinned: boolean }>> => {
+      try {
+        const parsed = SetPinSchema.safeParse(params)
+        if (!parsed.success) {
+          return failure(formatZodError(parsed.error))
+        }
+        setPin(
+          dataRoot,
+          parsed.data.storageKey,
+          parsed.data.seat,
+          parsed.data.pinned,
+        )
+        notifyPluginsChanged()
+        return success({
+          storageKey: parsed.data.storageKey,
+          seat: parsed.data.seat,
+          pinned: parsed.data.pinned,
+        })
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }
@@ -173,4 +234,12 @@ export function registerPluginsIpc(dataRoot: string): void {
       }
     },
   )
+
+  ipcMain.handle('plugins:listLocales', async (): Promise<Result<unknown>> => {
+    try {
+      return success(collectEnabledPluginLocales(dataRoot))
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
 }

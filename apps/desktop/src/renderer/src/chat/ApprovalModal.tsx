@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { App, Button, Modal, Space, Tag, Typography } from 'antd'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
+import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 
 export type ApprovalPrompt = {
   requestId: string
@@ -59,6 +60,8 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
   const [remainingMs, setRemainingMs] = useState(0)
   const notifiedRef = useRef<string | null>(null)
 
+  const approvalDialogTaken = useSlotHasOccupant('conversation.approval.dialog')
+
   useEffect(() => {
     if (!prompt || notifiedRef.current === prompt.requestId) return
     const deadline = prompt.createdAt + APPROVAL_TTL_MS
@@ -111,6 +114,10 @@ export default function ApprovalModal({ prompt, locale, onResolve }: Props): JSX
   }
 
   const argsStr = safeTruncatedArgs(prompt.args)
+
+  if (approvalDialogTaken) {
+    return <HostSlotOutlet name="conversation.approval.dialog" owner={{ prompt }} />
+  }
 
   return (
     <Modal

@@ -9,38 +9,44 @@ import {
 } from 'react'
 import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
-import type { Message, Session, KBTextSegment } from '../types/session'
+import type { Message, Session, KBTextSegment, RefSegment } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 import { Markdown } from './Markdown'
-import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
+import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
-/** Render user body with KB chips interleaved at their sent positions. */
-function UserBodySegments({
+/** Render user body with ref chips interleaved at their sent positions. */
+function UserRefSegments({
   segments,
-  kbNames,
+  names,
   className,
 }: {
-  segments: KBTextSegment[]
-  kbNames: Map<string, string>
+  segments: RefSegment[]
+  names: Map<string, string>
   className: string
 }): JSX.Element {
   return (
     <div className={className}>
-      {segments.map((seg, i) =>
-        seg.t === 'kb' ? (
-          <span key={i} className="ft-composer-kb-chip">
-            {kbNames.get(seg.id) ?? seg.id}
+      {segments.map((seg, i) => {
+        // Normalize legacy persisted `kb` segments to the generic `ref` shape.
+        const s = seg as { t: string; id?: string; v?: string }
+        if (s.t === 'ref' || s.t === 'kb') {
+          const id = s.id ?? ''
+          return (
+            <span key={i} className="ft-composer-ref-chip">
+              {names.get(id) ?? id}
+            </span>
+          )
+        }
+        return (
+          <span key={i} className="ft-bubble-ref-seg-text">
+            {s.v ?? ''}
           </span>
-        ) : (
-          <span key={i} className="ft-bubble-kb-seg-text">
-            {seg.v}
-          </span>
-        ),
-      )}
+        )
+      })}
     </div>
   )
 }
@@ -257,7 +263,7 @@ interface MessageBubbleProps {
   onEditSave?: (
     messageId: string,
     content: string,
-    knowledgeBaseIds?: string[],
+    kbIds?: string[],
     kbSegments?: KBTextSegment[],
     knowledgeBases?: { id: string; name: string }[],
   ) => void
@@ -277,7 +283,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const actionsRef = useRef<HTMLDivElement>(null)
-  const editChipRef = useRef<KbChipInputHandle>(null)
+  const editChipRef = useRef<RefChipInputHandle>(null)
 
   // Focus the edit input once it mounts (contentEditable has no autoFocus).
   useEffect(() => {
@@ -427,7 +433,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
       hasContent && !holdAnswer ? (
         isUser ? (
           kbSegments && kbSegments.length > 0 ? (
-            <UserBodySegments segments={kbSegments} kbNames={kbNames} className={roleClass(message.role)} />
+            <UserRefSegments segments={kbSegments} names={kbNames} className={roleClass(message.role)} />
           ) : (
             <div className={roleClass(message.role)}>
               <MdSafe text={body} />
@@ -512,7 +518,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
         <div className="ft-bubble-name">{name}</div>
         {editing ? (
           <div className="ft-bubble-edit">
-            <KbChipInput
+            <RefChipInput
               ref={editChipRef}
               initialText={body}
               initialSegments={message.kbSegments}
@@ -575,9 +581,9 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
           <>
             {bodyBlock}
             {!kbSegments?.length && message.knowledgeBases?.length ? (
-              <div className="ft-bubble-kb-chips" aria-label={t(locale, 'composer.kbLabel')}>
+              <div className="ft-bubble-ref-chips" aria-label={t(locale, 'composer.kbLabel')}>
                 {message.knowledgeBases.map((kb) => (
-                  <span key={kb.id} className="ft-composer-kb-chip">
+                  <span key={kb.id} className="ft-composer-ref-chip">
                     {kb.name}
                   </span>
                 ))}

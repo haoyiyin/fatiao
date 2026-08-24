@@ -1,8 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
-  Button, Input, InputNumber, List, Modal, App, Popconfirm, Radio, Segmented, Select, Space, Tag, Tooltip
+  Button, Input, List, Modal, App, Popconfirm, Radio, Select, Space, Tag, Tooltip
 } from 'antd'
-import { DeleteOutlined, EditOutlined } from '@ant-design/icons'
 import { t } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 
@@ -52,19 +51,6 @@ interface AuthEventPayload {
   verificationUrl?: string
   verificationUri?: string
   message?: string
-}
-
-interface CustomModelRow {
-  id: string
-  name: string
-  baseUrl: string
-  modelId: string
-  headers?: Record<string, string>
-  hasKey: boolean
-  createdAt?: string
-  updatedAt?: string
-  contextWindow?: number
-  maxTokens?: number
 }
 
 // ---- helpers ----
@@ -119,23 +105,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
   } | null>(null)
   const [promptValue, setPromptValue] = useState('')
 
-  // custom models
-  const [customModels, setCustomModels] = useState<CustomModelRow[]>([])
-  const [customModalOpen, setCustomModalOpen] = useState(false)
-  const [customEditingId, setCustomEditingId] = useState<string | null>(null)
-  const [customForm, setCustomForm] = useState<{
-    name: string
-    baseUrl: string
-    modelId: string
-    apiKey: string
-    contextWindow: number | undefined
-    maxTokens: number | undefined
-  }>({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: undefined, maxTokens: undefined })
-  const [ctxMode, setCtxMode] = useState<'default' | 'custom'>('default')
-  const [maxMode, setMaxMode] = useState<'default' | 'custom'>('default')
-
-  // add modal mode (builtin|custom), only used when !customEditingId
-  const [addMode, setAddMode] = useState<'builtin' | 'custom'>('custom')
+  const [addProviderOpen, setAddProviderOpen] = useState(false)
 
   // ---- data loading ----
 
@@ -160,18 +130,10 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     } catch { /* ignore */ }
   }, [])
 
-  const loadCustomModels = useCallback(async () => {
-    try {
-      const res = asResult<{ models: CustomModelRow[] }>(await window.api.modelAuthListCustomModels())
-      if (res.ok && Array.isArray(res.value.models)) setCustomModels(res.value.models)
-    } catch { /* ignore */ }
-  }, [])
-
   // hydrate on mount (SettingsPanel Model tab mount / page remount)
   useEffect(() => {
     loadStatus()
     loadModels()
-    loadCustomModels()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -210,13 +172,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         case 'login_done':
           loadStatus()
           loadModels()
-          loadCustomModels()
           loadProviders(searchQuery || undefined)
-          break
-        case 'custom_models_changed':
-          loadStatus()
-          loadModels()
-          loadCustomModels()
           break
         case 'error':
           msg.error(t(locale, 'settings.model.loginFail', { message: ev.message ?? '' }))
@@ -344,89 +300,22 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
     }
   }
 
-  // ---- custom model actions ----
-
-  function openCustomAdd() {
-    setCustomEditingId(null)
-    setAddMode('custom')
+  function openAddProvider() {
+    setAddProviderOpen(true)
     setLoginProviderId(null)
     setApiKey('')
     apiKeyRef.current = ''
+    setLoggingIn(false)
     setSearchQuery('')
-    setCustomForm({ name: '', baseUrl: '', modelId: '', apiKey: '', contextWindow: undefined, maxTokens: undefined })
-    setCtxMode('default')
-    setMaxMode('default')
-    setCustomModalOpen(true)
     void loadProviders()
-  }
-
-  function openCustomEdit(m: CustomModelRow) {
-    setCustomEditingId(m.id)
-    setCtxMode(m.contextWindow != null ? 'custom' : 'default')
-    setMaxMode(m.maxTokens != null ? 'custom' : 'default')
-    setCustomForm({ name: m.name, baseUrl: m.baseUrl, modelId: m.modelId, apiKey: '', contextWindow: m.contextWindow, maxTokens: m.maxTokens })
-    setCustomModalOpen(true)
-  }
-
-  async function handleCustomSave() {
-    const { name, baseUrl, modelId, apiKey } = customForm
-    if (!name.trim() || !baseUrl.trim() || !modelId.trim()) return
-    try {
-      const url = new URL(baseUrl)
-      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-        msg.error(t(locale, 'settings.model.custom.invalidUrl'))
-        return
-      }
-    } catch {
-      msg.error(t(locale, 'settings.model.custom.invalidUrl'))
-      return
-    }
-    const input: Parameters<typeof window.api.modelAuthUpsertCustomModel>[0] = {
-      name: name.trim(),
-      baseUrl: baseUrl.trim(),
-      modelId: modelId.trim(),
-      contextWindow: ctxMode === 'custom' ? customForm.contextWindow : undefined,
-      maxTokens: maxMode === 'custom' ? customForm.maxTokens : undefined,
-    }
-    if (customEditingId) input.id = customEditingId
-    if (apiKey.trim()) input.apiKey = apiKey.trim()
-
-    const res = asResult<unknown>(await window.api.modelAuthUpsertCustomModel(input as { id: string; name: string; baseUrl: string; modelId: string; apiKey?: string }))
-    if (res.ok) {
-      msg.success(t(locale, 'settings.model.custom.saveOk'))
-      setCustomModalOpen(false)
-      await loadCustomModels()
-      await loadModels()
-      await loadStatus()
-    } else {
-      const errText = res.message || ''
-      msg.error(
-        /already exists|name already/i.test(errText)
-          ? t(locale, 'settings.model.custom.duplicateName')
-          : errText,
-      )
-    }
-  }
-
-  async function handleCustomRemove(id: string) {
-    const res = asResult<unknown>(await window.api.modelAuthRemoveCustomModel(id))
-    if (res.ok) {
-      msg.success(t(locale, 'settings.model.custom.removeOk'))
-      await loadCustomModels()
-      await loadModels()
-    } else {
-      msg.error(res.message)
-    }
   }
 
   // ---- derived ----
 
-  const customNameById = new Map(customModels.map((c) => [c.id, c.name]))
-
-  // built-in credentials only (exclude custom_)
+  // built-in credentials only (exclude custom_ + plugin_)
   const builtinCredentials = (status?.credentials ?? []).filter(c => !c.providerId.startsWith('custom_') && !c.providerId.startsWith('plugin_'))
   const hasBuiltinCredentials = builtinCredentials.length > 0
-  const noModelsConfigured = customModels.length === 0 && !hasBuiltinCredentials
+  const noModelsConfigured = !hasBuiltinCredentials
 
   return (
     <div>
@@ -476,62 +365,6 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </>
       )}
 
-      {/* custom models list */}
-      {customModels.length > 0 && (
-        <>
-          <div style={{ marginBottom: 4, marginTop: hasBuiltinCredentials ? 12 : 0, fontSize: 13, fontWeight: 500 }}>
-            {t(locale, 'settings.model.custom')}
-          </div>
-          <List
-            size="small"
-            dataSource={customModels}
-            style={{ marginBottom: 8 }}
-            renderItem={(m) => (
-              <List.Item
-                actions={[
-                  <Tooltip key="edit" title={t(locale, 'settings.model.custom.edit')}>
-                    <Button size="small" type="text" icon={<EditOutlined />} aria-label={t(locale, 'settings.model.custom.edit')} onClick={() => openCustomEdit(m)} />
-                  </Tooltip>,
-                  <Popconfirm
-                    key="remove"
-                    title={t(locale, 'settings.model.custom.removeConfirm')}
-                    onConfirm={() => handleCustomRemove(m.id)}
-                    okText={t(locale, 'common.delete')}
-                    cancelText={t(locale, 'common.cancel')}
-                  >
-                    <Tooltip title={t(locale, 'settings.model.custom.remove')}>
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={t(locale, 'settings.model.custom.remove')} />
-                    </Tooltip>
-                  </Popconfirm>
-                ]}
-              >
-                <List.Item.Meta
-                  title={m.name}
-                  description={
-                    <Space size={4} wrap>
-                      <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)' }}>
-                        {m.modelId}
-                      </span>
-                      <span style={{ fontSize: 12, color: 'var(--ft-text-secondary)', maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
-                        {m.baseUrl}
-                      </span>
-                      {m.contextWindow != null ? (
-                        <Tag>{Math.round(m.contextWindow / 1024)}k</Tag>
-                      ) : (
-                        <Tag>{t(locale, 'settings.model.custom.modeDefault')}</Tag>
-                      )}
-                      <Tag color={m.hasKey ? 'green' : 'default'}>
-                        {t(locale, m.hasKey ? 'settings.model.custom.hasKey' : 'settings.model.custom.noKey')}
-                      </Tag>
-                    </Space>
-                  }
-                />
-              </List.Item>
-            )}
-          />
-        </>
-      )}
-
       {/* empty state */}
       {noModelsConfigured && (
         <div style={{ marginBottom: 16, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
@@ -539,68 +372,29 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
         </div>
       )}
 
-      <Button type="primary" onClick={openCustomAdd} style={{ marginBottom: 16 }}>
-        {t(locale, 'settings.model.addModel')}
+      <Button type="primary" onClick={openAddProvider} style={{ marginBottom: 16 }}>
+        {t(locale, 'settings.model.add')}
       </Button>
 
-      {/* add/edit modal */}
+      {/* add-provider modal (built-in kernel providers only) */}
       <Modal
-        open={customModalOpen}
-        title={
-          customEditingId
-            ? t(locale, 'settings.model.custom.edit')
-            : t(locale, 'settings.model.addModel')
-        }
-        onOk={() => {
-          if (customEditingId || addMode === 'custom') {
-            handleCustomSave()
-          }
-          // builtin mode: login is handled inline, no modal-ok action
-        }}
+        open={addProviderOpen}
+        title={t(locale, 'settings.model.add')}
+        onOk={() => { /* login handled inline */ }}
         onCancel={() => {
-          setCustomModalOpen(false)
+          setAddProviderOpen(false)
           setLoginProviderId(null)
           setApiKey('')
           apiKeyRef.current = ''
           setLoggingIn(false)
         }}
-        okText={customEditingId || addMode === 'custom' ? t(locale, 'common.save') : undefined}
-        okButtonProps={{
-          hidden: !customEditingId && addMode === 'builtin',
-        }}
+        okButtonProps={{ hidden: true }}
         cancelText={t(locale, 'common.cancel')}
         destroyOnClose
         width={560}
       >
-        {/* mode selector — only when adding (not editing) */}
-        {!customEditingId && (
-          <div style={{ marginBottom: 16 }}>
-            <Segmented
-              value={addMode}
-              onChange={(val) => {
-                const mode = val as 'builtin' | 'custom'
-                setAddMode(mode)
-                setLoginProviderId(null)
-                setApiKey('')
-                apiKeyRef.current = ''
-                setLoggingIn(false)
-                if (mode === 'builtin') {
-                  setSearchQuery('')
-                  void loadProviders()
-                }
-              }}
-              options={[
-                { label: t(locale, 'settings.model.add.mode.builtin'), value: 'builtin' },
-                { label: t(locale, 'settings.model.add.mode.custom'), value: 'custom' },
-              ]}
-              block
-            />
-          </div>
-        )}
-
-        {/* builtin mode UI */}
-        {!customEditingId && addMode === 'builtin' && (() => {
-          // Catalog only — never list custom_* entries as "built-in providers".
+        {(() => {
+          // Catalog only — never list custom_* / plugin_* entries as "built-in providers".
           const builtinProviders = providers.filter((p) => !p.providerId.startsWith('custom_') && !p.providerId.startsWith('plugin_'))
           const selectedBuiltin = builtinProviders.find((p) => p.providerId === loginProviderId) ?? null
           return (
@@ -683,7 +477,7 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
                       loading={loggingIn}
                       onClick={async () => {
                         const ok = await handleLogin(selectedBuiltin.providerId)
-                        if (ok) setCustomModalOpen(false)
+                        if (ok) setAddProviderOpen(false)
                       }}
                     >
                       {t(locale, 'settings.model.login')}
@@ -697,94 +491,6 @@ export default function ModelAuthSection({ locale }: Props): JSX.Element {
             </>
           )
         })()}
-
-        {/* custom mode UI */}
-        {(customEditingId || addMode === 'custom') && (
-          <>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.name')}</div>
-              <Input
-                value={customForm.name}
-                onChange={(e) => setCustomForm(prev => ({ ...prev, name: e.target.value }))}
-                placeholder="My Model"
-              />
-            </div>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.baseUrl')}</div>
-              <Input
-                value={customForm.baseUrl}
-                onChange={(e) => setCustomForm(prev => ({ ...prev, baseUrl: e.target.value }))}
-                placeholder="https://api.openai.com/v1"
-              />
-            </div>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.modelId')}</div>
-              <Input
-                value={customForm.modelId}
-                onChange={(e) => setCustomForm(prev => ({ ...prev, modelId: e.target.value }))}
-                placeholder="gpt-4o"
-              />
-            </div>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.apiKey')}</div>
-              <Input.Password
-                value={customForm.apiKey}
-                onChange={(e) => setCustomForm(prev => ({ ...prev, apiKey: e.target.value }))}
-                placeholder={customEditingId ? t(locale, 'settings.model.apiKeyHint') : 'sk-…'}
-              />
-            </div>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.contextWindow')}</div>
-              <Segmented
-                size="small"
-                value={ctxMode}
-                onChange={(val) => setCtxMode(val as 'default' | 'custom')}
-                options={[
-                  { label: t(locale, 'settings.model.custom.modeDefault'), value: 'default' },
-                  { label: t(locale, 'settings.model.custom.modeCustom'), value: 'custom' },
-                ]}
-              />
-              {ctxMode === 'custom' && (
-                <InputNumber
-                  min={4096}
-                  max={1048576}
-                  step={1024}
-                  value={customForm.contextWindow}
-                  onChange={(v) => {
-                    if (v == null) return
-                    setCustomForm(prev => ({ ...prev, contextWindow: v }))
-                  }}
-                  style={{ width: '100%', marginTop: 8 }}
-                />
-              )}
-            </div>
-            <div style={{ marginBottom: 12 }}>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>{t(locale, 'settings.model.custom.maxTokens')}</div>
-              <Segmented
-                size="small"
-                value={maxMode}
-                onChange={(val) => setMaxMode(val as 'default' | 'custom')}
-                options={[
-                  { label: t(locale, 'settings.model.custom.modeDefault'), value: 'default' },
-                  { label: t(locale, 'settings.model.custom.modeCustom'), value: 'custom' },
-                ]}
-              />
-              {maxMode === 'custom' && (
-                <InputNumber
-                  min={512}
-                  max={262144}
-                  step={512}
-                  value={customForm.maxTokens}
-                  onChange={(v) => {
-                    if (v == null) return
-                    setCustomForm(prev => ({ ...prev, maxTokens: v }))
-                  }}
-                  style={{ width: '100%', marginTop: 8 }}
-                />
-              )}
-            </div>
-          </>
-        )}
       </Modal>
 
       {/* select-type prompt modal */}

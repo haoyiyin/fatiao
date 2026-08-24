@@ -24,7 +24,7 @@ registerHooks({
     }
     if (specifier === 'zod') {
       return {
-        url: 'data:text/javascript,' + encodeURIComponent("export const z = { object: () => ({}), enum: () => ({}) }"),
+        url: 'data:text/javascript,' + encodeURIComponent("const zf = function(){}; export const z = new Proxy(zf, { get: () => z, apply: () => z })"),
         shortCircuit: true,
       }
     }

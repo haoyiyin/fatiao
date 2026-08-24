@@ -22,6 +22,17 @@ const V1_CHILDREN = {
   'conversation.session.header': { kind: 'list' as const, scope: 'session' as const },
   'conversation.chat.assistant-actions': { kind: 'list' as const, scope: 'session' as const },
   'sidebar.footer.action': { kind: 'list' as const, scope: 'root' as const },
+  'shell.nav.item': { kind: 'list' as const, scope: 'root' as const },
+  'shell.main.knowledge': { kind: 'single' as const, scope: 'root' as const },
+  'shell.main.automation': { kind: 'single' as const, scope: 'root' as const },
+  'shell.main.evolution': { kind: 'single' as const, scope: 'root' as const },
+  'shell.output': { kind: 'single' as const, scope: 'session' as const },
+  'shell.output.header': { kind: 'list' as const, scope: 'session' as const },
+  'shell.output.body': { kind: 'single' as const, scope: 'session' as const },
+  'settings.model': { kind: 'single' as const, scope: 'root' as const },
+  'settings.tab': { kind: 'list' as const, scope: 'root' as const },
+  'plugin.config': { kind: 'list' as const, scope: 'root' as const },
+  'conversation.approval.dialog': { kind: 'single' as const, scope: 'root' as const },
 }
 
 registerHost(
@@ -40,6 +51,8 @@ registerHost(
     name: 'conversation.composer',
     registrant: 'fatiao-host',
     priority: 1000,
+    // Factory default wraps children. A pane-replace client.js that select()s
+    // becomes the chain winner; this fallback stays last resort.
     select: () => null,
   },
   function HostComposerFallback() {
@@ -64,6 +77,19 @@ export function useSlotHasOccupant(name: string): boolean {
   const getVersion = useCallback(() => core.getVersion(name), [name])
   useSyncExternalStore(subscribe, getVersion, getVersion)
   return core.entriesOfSlot(name).length > 0
+}
+
+export function useSlotEntries(name: string): { id: string; order: number }[] {
+  const subscribe = useCallback((fn: () => void) => core.subscribe(name, fn), [name])
+  const getVersion = useCallback(() => core.getVersion(name), [name])
+  useSyncExternalStore(subscribe, getVersion, getVersion)
+  return core
+    .entriesOfSlot(name)
+    .map((e) => ({
+      id: String(e.options.id ?? e.registrant ?? ''),
+      order: typeof e.options.order === 'number' ? e.options.order : 0,
+    }))
+    .sort((a, b) => a.order - b.order)
 }
 
 export function SlotHost(props: { children: ReactNode }): ReactNode {

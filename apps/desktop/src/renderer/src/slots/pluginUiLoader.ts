@@ -5,8 +5,9 @@
  * Traps are teaching redirects, not a security boundary.
  */
 import * as React from 'react'
+import * as antd from 'antd'
 import { evaluateClientHalf, PluginStyles, type EvaluatedHalf } from './evaluator'
-import { FACTORY_UI } from './factory/index'
+import { getCurrentLocale, registerLocaleStrings, resetLocaleOverlays, t, MESSAGE_KEYS } from '../i18n/i18n.ts'
 import type { SlotCore } from './vendor/index.ts'
 
 export const PLUGIN_UI_RELOAD_EVENT = 'fatiao:plugin-ui-reload'
@@ -22,6 +23,37 @@ type Live = {
 }
 
 const live = new Map<string, Live>()
+
+// Slice W1b: a pin flip (e.g. toggling a chrome nav-item gate) must drop and
+// remount the client half even when clientJs source is identical. We snapshot
+// a stable key per slug (the slug's chrome pin record) and drop whenever that
+// key changes between reconciles. refreshChromePins() refreshes
+// cachedChromePins BEFORE the mount loop, so the remounted half re-runs its
+// chrome gate with fresh pins.
+const lastPinsSnapshot = new Map<string, string>()
+
+function pinKeyForSlug(slug: string): string {
+  return JSON.stringify(cachedChromePins.pins[slug] ?? {})
+}
+
+// Slugs whose chrome pin record changed since the last snapshot. `prev` is the
+// last stable key per slug; `next` is the fresh cachedChromePins.pins record.
+// Pure + exported so the selfcheck can assert it. Missing vs {} both serialize
+// to "{}", so a slug whose record was never pinned stays stable.
+export function pinSnapshotDiff(
+  prev: Map<string, string>,
+  next: Record<string, Record<string, boolean>>,
+): string[] {
+  // Missing vs {} both normalize to "{}" so a slug whose record was never
+  // pinned stays stable (no spurious drop). prev keys are already serialized.
+  const drops: string[] = []
+  for (const slug of Object.keys(next)) {
+    const prevKey = prev.get(slug) ?? '{}'
+    const nextKey = JSON.stringify(next[slug] ?? {})
+    if (prevKey !== nextKey) drops.push(slug)
+  }
+  return drops
+}
 
 // ── fatiao namespace ──
 // Injected as a closure symbol of the client half (peer of `React`) and
@@ -40,6 +72,44 @@ type FatiaoApi = {
     excludeSubagent?: boolean
   }) => Promise<unknown>
   onPluginEvent?: (cb: (payload: unknown) => void) => (() => void)
+  pluginComposerGetDraft?: () => Promise<unknown>
+  pluginComposerSetDraft?: (text: string) => Promise<unknown>
+  pluginComposerPushAttachment?: (attachment: unknown) => Promise<unknown>
+  pluginMessagePush?: (card: {
+    title?: string
+    body: string
+    level?: 'info' | 'warn' | 'error'
+  }) => Promise<unknown>
+  pluginTodoList?: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
+  pluginTodoAdd?: (params: {
+    subject: string
+    description?: string
+    activeForm?: string
+    blockedBy?: number[]
+    owner?: string
+    metadata?: Record<string, unknown>
+  }) => Promise<unknown>
+  pluginTodoUpdate?: (params: {
+    id: number
+    subject?: string
+    description?: string
+    activeForm?: string
+    status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
+    owner?: string
+    metadata?: Record<string, unknown>
+    addBlockedBy?: number[]
+    removeBlockedBy?: number[]
+  }) => Promise<unknown>
+  pluginTodoRemove?: (params: { id: number }) => Promise<unknown>
+  pluginAskRaise?: (params: {
+    title: string
+    message?: string
+    options: string[]
+    multiSelect?: boolean
+    timeoutMs?: number
+  }) => Promise<unknown>
+  pluginAskAnswer?: (params: { askId: string; indices: number[] }) => Promise<unknown>
+  pluginAskResult?: (askId: string) => Promise<unknown>
   toolsInvoke?: (name: string, args?: unknown) => Promise<unknown>
   systemPlaySound?: (args: {
     name?: 'done' | 'error' | 'notify'
@@ -59,6 +129,51 @@ export type FatiaoNamespace = {
     beep: (o?: unknown) => Promise<unknown>
     playSound: (o: { name?: 'done' | 'error' | 'notify'; volume?: number }) => Promise<unknown>
     notify: (o: { title: string; body?: string; silent?: boolean }) => Promise<unknown>
+  }
+  composer: {
+    getDraft: () => Promise<unknown>
+    setDraft: (text: string) => Promise<unknown>
+    pushAttachment: (attachment: unknown) => Promise<unknown>
+  }
+  message: {
+    push: (card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }) => Promise<unknown>
+  }
+  todo: {
+    list: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
+    add: (params: {
+      subject: string
+      description?: string
+      activeForm?: string
+      blockedBy?: number[]
+      owner?: string
+      metadata?: Record<string, unknown>
+    }) => Promise<unknown>
+    update: (params: {
+      id: number
+      subject?: string
+      description?: string
+      activeForm?: string
+      status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
+      owner?: string
+      metadata?: Record<string, unknown>
+      addBlockedBy?: number[]
+      removeBlockedBy?: number[]
+    }) => Promise<unknown>
+    remove: (params: { id: number }) => Promise<unknown>
+  }
+  ask: {
+    raise: (opts: {
+      title: string
+      message?: string
+      options: string[]
+      multiSelect?: boolean
+      timeoutMs?: number
+    }) => Promise<{ ok: boolean; askId?: string }>
+    result: (askId: string) => Promise<{
+      indices: number[]
+      values: string[]
+      multiSelect: boolean
+    } | undefined>
   }
 }
 
@@ -113,6 +228,32 @@ export function createFatiao(slug: string): FatiaoWithDispose {
       playSound: (o) => api.systemPlaySound?.(o) ?? Promise.resolve(undefined),
       notify: (o) => api.systemNotify?.(o) ?? Promise.resolve(undefined),
     },
+    composer: {
+      getDraft: () => api.pluginComposerGetDraft?.() ?? Promise.resolve(undefined),
+      setDraft: (text: string) => api.pluginComposerSetDraft?.(text) ?? Promise.resolve(undefined),
+      pushAttachment: (attachment: unknown) =>
+        api.pluginComposerPushAttachment?.(attachment) ?? Promise.resolve(undefined),
+    },
+    message: {
+      push: (card) => api.pluginMessagePush?.(card) ?? Promise.resolve(undefined),
+    },
+    todo: {
+      list: (params) => api.pluginTodoList?.(params) ?? Promise.resolve(undefined),
+      add: (params) => api.pluginTodoAdd?.(params) ?? Promise.resolve(undefined),
+      update: (params) => api.pluginTodoUpdate?.(params) ?? Promise.resolve(undefined),
+      remove: (params) => api.pluginTodoRemove?.(params) ?? Promise.resolve(undefined),
+    },
+    ask: {
+      raise: (opts) =>
+        (api.pluginAskRaise?.(opts) as Promise<{ ok: boolean; askId?: string }>) ??
+        Promise.resolve({ ok: false }),
+      result: (askId) =>
+        (api.pluginAskResult?.(askId) as Promise<{
+          indices: number[]
+          values: string[]
+          multiSelect: boolean
+        }>) ?? Promise.resolve(undefined),
+    },
     dispose: () => {
       for (const u of unsubs.splice(0)) u()
     },
@@ -141,7 +282,13 @@ export function applyHalf(
       return d
     },
   }
-  const ctx = { slots, fatiao }
+  const ctx = {
+    slots,
+    fatiao,
+    chrome: buildChrome(),
+    settings: { locale: getCurrentLocale() },
+    t: (key: string, vars?: Record<string, string | number>) => t(getCurrentLocale(), key, vars),
+  }
   let extra: unknown
   try {
     extra = typeof half === 'function' ? half(ctx) : half.apply(ctx)
@@ -186,12 +333,13 @@ async function mountOne(
     const half = await evaluateClientHalf(
       row.slug,
       row.clientJs,
-      { React, noteError: (m) => console.error(`[plugin:${row.slug}]`, m) },
+      { React, antd, noteError: (m) => console.error(`[plugin:${row.slug}]`, m) },
       styles,
       fatiao,
     )
     const dispose = applyHalf(core, half, fatiao)
     live.set(row.slug, { source: row.clientJs, dispose, styles })
+    lastPinsSnapshot.set(row.slug, pinKeyForSlug(row.slug))
   } catch (err) {
     styles.dispose()
     console.error(`[plugin-ui] skip ${row.slug}`, err)
@@ -212,11 +360,21 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
     console.error('[plugin-ui] pluginsListUi failed', err)
     return
   }
+  // Ensure chrome pin state is fresh before mounting user halves, so applyHalf
+  // ctx.chrome reflects current pins.
+  await refreshChromePins()
 
   const next = new Map(rows.map((r) => [r.slug, r.clientJs]))
   for (const slug of [...live.keys()]) {
     const src = next.get(slug)
-    if (src === undefined || src !== live.get(slug)?.source) drop(slug)
+    // Drop on source change (existing) OR a chrome pin-record change (W1b):
+    // a pin flip must remount the client half even when clientJs is identical.
+    if (
+      src === undefined ||
+      src !== live.get(slug)?.source ||
+      pinKeyForSlug(slug) !== lastPinsSnapshot.get(slug)
+    )
+      drop(slug)
   }
   for (const row of rows) {
     if (live.has(row.slug)) continue
@@ -224,35 +382,129 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
   }
 }
 
-const factoryDisposers: Array<() => void> = []
+// Enabled plugins' locales.json entries live in the i18n overlay under the
+// plugin.<slug>.* namespace, so plugin chrome labels translate the same way
+// host keys do. The Set tracks which slugs were last registered so a future
+// targeted reset is possible without wiping the whole overlay.
+const registeredLocaleSlugs = new Set<string>()
 
-function dropFactories(): void {
-  while (factoryDisposers.length > 0) {
-    const d = factoryDisposers.pop()
-    try {
-      d?.()
-    } catch (err) {
-      console.error('[plugin-ui] factory dispose', err)
+async function applyPluginLocales(): Promise<void> {
+  const api = (window as unknown as Window).api
+  if (typeof api?.pluginsListLocales !== 'function') return
+  try {
+    const res = (await api.pluginsListLocales()) as {
+      ok?: boolean
+      value?: {
+        slug: string
+        locales?: Record<string, Record<string, string>>
+        hostLocales?: Record<string, Record<string, string>>
+      }[]
     }
+    if (!res?.ok || !Array.isArray(res.value)) return
+    resetLocaleOverlays()
+    registeredLocaleSlugs.clear()
+    for (const row of res.value) {
+      if (!row?.slug) continue
+      registeredLocaleSlugs.add(row.slug)
+      // Plugin-scoped chrome labels: 'plugin.<slug>.*' namespace.
+      if (row.locales) {
+        for (const [locale, entries] of Object.entries(row.locales)) {
+          if (!entries) continue
+          const prefixed: Record<string, string> = {}
+          for (const [key, val] of Object.entries(entries)) {
+            prefixed[`plugin.${row.slug}.${key}`] = val
+          }
+          registerLocaleStrings(locale, prefixed)
+        }
+      }
+      // Host chrome overrides: UNPREFIXED keys, whitelisted to MessageKey union.
+      // Unknown keys are dropped (no-cheat boundary); only this loop and the
+      // plugin.<slug>. loop above register overlays, so resetLocaleOverlays()
+      // remains the single wipe point.
+      if (row.hostLocales) {
+        for (const [locale, entries] of Object.entries(row.hostLocales)) {
+          if (!entries) continue
+          const filtered: Record<string, string> = {}
+          for (const [key, val] of Object.entries(entries)) {
+            if (MESSAGE_KEYS.has(key)) filtered[key] = val
+            else console.warn(`[plugin-ui] ${row.slug} dropped unknown host locale key: ${key}`)
+          }
+          if (Object.keys(filtered).length) registerLocaleStrings(locale, filtered)
+        }
+      }
+    }
+  } catch (err) {
+    // fail-open: locale overlay is cosmetic, never block plugin UI.
+    console.error('[plugin-ui] pluginsListLocales sync failed', err)
   }
 }
 
-function applyFactories(core: SlotCore): void {
-  dropFactories()
-  for (const pack of FACTORY_UI) {
-    try {
-      factoryDisposers.push(pack.apply({ slots: core }))
-    } catch (err) {
-      console.error(`[plugin-ui] factory ${pack.id}`, err)
+let cachedChromePins: {
+  defaults: Record<string, Record<string, boolean>>
+  pins: Record<string, Record<string, boolean>>
+} = { defaults: {}, pins: {} }
+
+export function getCachedChromePins(): {
+  defaults: Record<string, Record<string, boolean>>
+  pins: Record<string, Record<string, boolean>>
+} {
+  return cachedChromePins
+}
+
+// User client.js halves read chrome pin state from this cached shape.
+// buildChrome() reads cachedChromePins (fail-open: empty when window.api is
+// absent) so the ctx is safe to expose on the PUBLIC surface.
+function buildChrome(): {
+  get: (slug: string, seat: string) => boolean
+  pins: () => Record<string, Record<string, boolean>>
+  defaults: () => Record<string, Record<string, boolean>>
+} {
+  const data = getCachedChromePins()
+  return {
+    get: (slug, seat) => {
+      const p = data.pins[slug]?.[seat]
+      if (typeof p === 'boolean') return p
+      return data.defaults[slug]?.[seat] === true
+    },
+    pins: () => data.pins,
+    defaults: () => data.defaults,
+  }
+}
+
+// Refreshes the cached chrome pin state from host. Called before the user-half
+// mount (reconcilePluginUi) so applyHalf's ctx sees fresh pins.
+async function refreshChromePins(): Promise<void> {
+  const api = (window as unknown as Window).api
+  if (typeof api?.pluginsGetChrome !== 'function') {
+    cachedChromePins = { defaults: {}, pins: {} }
+    return
+  }
+  try {
+    const chromeRes = (await api.pluginsGetChrome()) as {
+      ok?: boolean
+      value?: {
+        defaults?: Record<string, Record<string, boolean>>
+        pins?: Record<string, Record<string, boolean>>
+      }
     }
+    if (chromeRes?.ok && chromeRes.value) {
+      cachedChromePins = {
+        defaults: chromeRes.value.defaults ?? {},
+        pins: chromeRes.value.pins ?? {},
+      }
+    }
+  } catch (err) {
+    console.error('[plugin-ui] chrome pins read failed', err)
+    cachedChromePins = { defaults: {}, pins: {} }
   }
 }
 
 export function startPluginUiLoader(core: SlotCore): () => void {
-  applyFactories(core)
   void reconcilePluginUi(core)
+  void applyPluginLocales()
   const onReload = (): void => {
     void reconcilePluginUi(core)
+    void applyPluginLocales()
   }
   window.addEventListener(PLUGIN_UI_RELOAD_EVENT, onReload)
   const api = (window as unknown as Window).api
@@ -261,6 +513,5 @@ export function startPluginUiLoader(core: SlotCore): () => void {
   return () => {
     window.removeEventListener(PLUGIN_UI_RELOAD_EVENT, onReload)
     unsub?.()
-    dropFactories()
   }
 }

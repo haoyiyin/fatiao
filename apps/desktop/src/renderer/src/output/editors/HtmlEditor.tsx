@@ -7,7 +7,7 @@ import PresentationEditor from './PresentationEditor'
 interface HtmlEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
   showCode: boolean
 }
 

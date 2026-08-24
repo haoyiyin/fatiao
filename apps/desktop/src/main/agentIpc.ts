@@ -2,8 +2,9 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { FatiaoErrorCode, PermissionConfigSchema } from '@fatiao/shared'
+import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
+import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
@@ -32,6 +33,8 @@ import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { getNames, isIngested } from './knowledge/kbStore'
+import { knowledgeWanted } from './pluginHost/knowledgePort'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
@@ -87,6 +90,7 @@ export const RunSchema = z.object({
     .default({ approval: 'ask' }),
   editLastUser: z.boolean().optional(),
   knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
+  mounts: MountsSchema,
   attachments: z
     .array(
       z.object({
@@ -227,6 +231,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // leaks a stale scope onto an already-running session.
     let kbs: Array<{ id: string; name: string }> | undefined
     if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+      if (!knowledgeWanted(resolveLlmDataRoot())) {
+        return {
+          ok: false,
+          message: PLUGIN_ERR_ZH.E_PLUGIN_DISABLED,
+          fatiaoCode: PLUGIN_ERR.DISABLED,
+        }
+      }
       const names = getNames(knowledgeBaseIds)
       const missing = knowledgeBaseIds.find((id) => !names[id])
       if (missing) {
@@ -660,7 +671,11 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
 
-    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments } = parsed.data
+    const { sessionId, goal, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, mounts } = parsed.data
+    const norm = normalizeMounts(mounts, knowledgeBaseIds, resolveLlmDataRoot())
+    if (!norm.ok) {
+      return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
+    }
     return submitGoal(
       sessionId,
       goal ?? '',
@@ -668,7 +683,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       modelOverride,
       normalizePermissionConfig(permissionMode),
       editLastUser ?? false,
-      knowledgeBaseIds,
+      norm.kbIds,
       attachments,
     )
   })
@@ -684,18 +699,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
         .optional(),
       knowledgeBaseIds: z.array(z.string().min(1)).max(8).optional(),
+      mounts: MountsSchema,
     })
     const parsed = Schema.safeParse(params)
     if (!parsed.success) {
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
-    const { sessionId, modelOverride, knowledgeBaseIds } = parsed.data
+    const { sessionId, modelOverride, knowledgeBaseIds, mounts } = parsed.data
     const dr = resolveLlmDataRoot()
+    const norm = normalizeMounts(mounts, knowledgeBaseIds, dr)
+    if (!norm.ok) {
+      return { ok: false, message: FatiaoErrorMessageZh[FatiaoErrorCode.MOUNT_UNKNOWN], fatiaoCode: FatiaoErrorCode.MOUNT_UNKNOWN }
+    }
     // Mirror agent:run's KB resolution so the warm identity matches a real run.
     let kbs: Array<{ id: string; name: string }> | undefined
-    if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
-      const names = getNames(knowledgeBaseIds)
-      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
+    if (norm.kbIds && norm.kbIds.length > 0 && knowledgeWanted(dr)) {
+      const names = getNames(norm.kbIds)
+      kbs = norm.kbIds.map((id) => ({ id, name: names[id] ?? id }))
     }
     const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')
     // Idempotent: skip if a warmup is already in flight for this sessionId.

@@ -181,6 +181,7 @@ const api = {
     headers?: Record<string, string>
     apiKey?: string
     contextWindow?: number
+    maxTokens?: number
   }): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:upsertCustomModel', params),
   modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>
@@ -225,6 +226,7 @@ const api = {
   // ── Plugins ──
   pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),
   pluginsListUi: (): Promise<unknown> => ipcRenderer.invoke('plugins:listUi'),
+  pluginsListLocales: (): Promise<unknown> => ipcRenderer.invoke('plugins:listLocales'),
   pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:get', args),
   pluginsSetConfig: (args: {
@@ -235,6 +237,10 @@ const api = {
     ipcRenderer.invoke('plugins:setEnabled', args),
   pluginsRemove: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:remove', args),
+  pluginsGetChrome: (): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:getChrome'),
+  pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:setPin', args),
   pluginSubscribe: (args: { sessionId: string; events: string[]; excludeSubagent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugin:subscribe', args),
   pluginUnsubscribe: (args: { sessionId: string; events: string[] }): Promise<unknown> =>
@@ -248,6 +254,88 @@ const api = {
     const handler = (): void => cb()
     ipcRenderer.on('plugins:changed', handler)
     return () => { ipcRenderer.removeListener('plugins:changed', handler) }
+  },
+
+  // ── Plugin Composer (capability-gated: composer) ──
+  pluginComposerGetDraft: (): Promise<unknown> => ipcRenderer.invoke('pluginComposer:getDraft'),
+  pluginComposerSetDraft: (text: string): Promise<unknown> =>
+    ipcRenderer.invoke('pluginComposer:setDraft', { text }),
+  pluginComposerPushAttachment: (attachment: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('pluginComposer:pushAttachment', { attachment }),
+  pluginComposerReportDraft: (text: string): Promise<unknown> =>
+    ipcRenderer.invoke('pluginComposer:reportDraft', { text }),
+  onPluginComposerSetDraft: (cb: (text: string) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void =>
+      cb((payload as { text?: string }).text ?? '')
+    ipcRenderer.on('plugin-composer:setDraft', handler)
+    return () => { ipcRenderer.removeListener('plugin-composer:setDraft', handler) }
+  },
+  onPluginComposerPushAttachment: (cb: (attachment: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void =>
+      cb((payload as { attachment?: unknown }).attachment)
+    ipcRenderer.on('plugin-composer:pushAttachment', handler)
+    return () => { ipcRenderer.removeListener('plugin-composer:pushAttachment', handler) }
+  },
+
+  // ── Plugin Message Stream (capability-gated: messageStream) ──
+  pluginMessagePush: (card: {
+    title?: string
+    body: string
+    level?: 'info' | 'warn' | 'error'
+  }): Promise<unknown> => ipcRenderer.invoke('pluginMessage:push', { card }),
+  onPluginMessagePush: (cb: (payload: {
+    card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }
+    at: number
+  }) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void => cb(payload as {
+      card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }
+      at: number
+    })
+    ipcRenderer.on('pluginMessage:push', handler)
+    return () => { ipcRenderer.removeListener('pluginMessage:push', handler) }
+  },
+
+  // ── Plugin Todo (capability-gated: todo) ──
+  pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }): Promise<unknown> =>
+    ipcRenderer.invoke('pluginTodo:list', params ?? {}),
+  pluginTodoAdd: (params: {
+    subject: string
+    description?: string
+    activeForm?: string
+    blockedBy?: number[]
+    owner?: string
+    metadata?: Record<string, unknown>
+  }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:add', params),
+  pluginTodoUpdate: (params: {
+    id: number
+    subject?: string
+    description?: string
+    activeForm?: string
+    status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
+    owner?: string
+    metadata?: Record<string, unknown>
+    addBlockedBy?: number[]
+    removeBlockedBy?: number[]
+  }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:update', params),
+  pluginTodoRemove: (params: { id: number }): Promise<unknown> =>
+    ipcRenderer.invoke('pluginTodo:remove', params),
+
+  // ── Plugin Ask (capability-gated: askUser) ──
+  pluginAskRaise: (params: {
+    title: string
+    message?: string
+    options: string[]
+    multiSelect?: boolean
+    timeoutMs?: number
+  }): Promise<unknown> => ipcRenderer.invoke('pluginAsk:raise', params),
+  pluginAskAnswer: (params: { askId: string; indices: number[] }): Promise<unknown> =>
+    ipcRenderer.invoke('pluginAsk:answer', params),
+  pluginAskResult: (askId: string): Promise<unknown> =>
+    ipcRenderer.invoke('pluginAsk:result', { askId }),
+  onPluginAskShow: (cb: (payload: { askId: string; title: string; message?: string; options: string[]; multiSelect: boolean }) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void => cb(payload as { askId: string; title: string; message?: string; options: string[]; multiSelect: boolean })
+    ipcRenderer.on('pluginAsk:show', handler)
+    return () => { ipcRenderer.removeListener('pluginAsk:show', handler) }
   },
 
   // ── Workshop (Steam) ──

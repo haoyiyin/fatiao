@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { registerHooks } from 'node:module'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -127,7 +129,85 @@ return {
   )
 }
 
-check('V1_PLUGIN_SEATS has 12 names', V1_PLUGIN_SEATS.length === 12)
+check('V1_PLUGIN_SEATS has 23 names', V1_PLUGIN_SEATS.length === 23)
+{
+  let ok = true
+  try {
+    validateClientJs(
+      "return { apply(ctx) { return ctx.slots.register({ name: 'shell.output', id: 'out' }, () => null) } }",
+    )
+  } catch {
+    ok = false
+  }
+  check('valid shell.output register ok', ok)
+}
+{
+  let ok = true
+  try {
+    validateClientJs(
+      "return { inject: ['slots'], apply(ctx) { const label = ctx.t('plugin.my.slug.title'); return ctx.slots.register({ name: 'conversation.input.dock', id: 't' }, () => null) } }",
+    )
+  } catch (e) {
+    ok = false
+    console.log('  ctx.t err', e instanceof Error ? e.message : e)
+  }
+  check('ctx.t in slot component ok', ok)
+}
+{
+  const msg = throws(
+    "return { apply(ctx) { ctx.slots.register({ name: 'shell.invented', id: 'x' }, () => null) } }",
+  )
+  check('invented seat still throws', msg.includes('not declared'))
+}
+
+{
+  const ui = `
+return {
+  inject: ['slots'],
+  apply(ctx) {
+    const Demo = () => React.createElement(antd.Table, { dataSource: [] }, React.createElement(antd.Button, null, 'x'));
+    return ctx.slots.register({ name: 'conversation.input.dock', id: 'antd-panel', order: 5 }, Demo);
+  }
+};
+`
+  let ok = true
+  try {
+    validateClientJs(ui)
+  } catch (e) {
+    ok = false
+    console.log('  antd ui err', e instanceof Error ? e.message : e)
+  }
+  check('antd.Button + antd.Table validates ok', ok)
+}
+
+// ── parity: the REWRITTEN real factory pack client.js halves must pass the
+// same validateClientJs harness a user pack would, and must register the SAME
+// public seats the factory used (shell.nav.item / conversation.input.left /
+// plugin.config). Paths are repo-relative to this selfcheck file.
+// ──
+const RESOURCES = fileURLToPath(new URL('../../resources/plugins', import.meta.url))
+const knowledgeClient = readFileSync(join(RESOURCES, 'fatiao-knowledge', 'ui', 'client.js'), 'utf-8')
+const modelsClient = readFileSync(join(RESOURCES, 'fatiao-models', 'ui', 'client.js'), 'utf-8')
+
+let knowledgeRealOk = true
+let modelsRealOk = true
+try {
+  validateClientJs(knowledgeClient)
+} catch (e) {
+  knowledgeRealOk = false
+  console.log('  fatiao-knowledge client err', e instanceof Error ? e.message : e)
+}
+try {
+  validateClientJs(modelsClient)
+} catch (e) {
+  modelsRealOk = false
+  console.log('  fatiao-models client err', e instanceof Error ? e.message : e)
+}
+check('rewritten fatiao-knowledge client.js validates', knowledgeRealOk)
+check('rewritten fatiao-models client.js validates', modelsRealOk)
+check('fatiao-knowledge registers shell.nav.item seat', knowledgeClient.includes("name: 'shell.nav.item'"))
+check('fatiao-knowledge registers conversation.input.left seat', knowledgeClient.includes("name: 'conversation.input.left'"))
+check('fatiao-models registers plugin.config seat', modelsClient.includes("name: 'plugin.config'"))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

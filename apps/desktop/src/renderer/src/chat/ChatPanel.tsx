@@ -12,6 +12,7 @@ import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, K
 import type { TodoSnapshot } from './TodoPanel'
 import type { SubagentSnapshot } from './SubagentPanel'
 import AskUserCard, { type AskUserPrompt } from './AskUserModal'
+import { PluginAskHost } from './AskUserModal'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
 interface ChatPanelProps {
@@ -21,7 +22,6 @@ interface ChatPanelProps {
       modelOverride?: ModelOverride | null
       permissionMode?: SessionPermissionMode
       attachments?: Attachment[]
-      knowledgeBaseIds?: string[]
     },
   ) => void | boolean | Promise<void | boolean>
   onStop: () => void
@@ -40,7 +40,7 @@ interface ChatPanelProps {
   sessionId: string,
   messageId: string,
   content: string,
-  knowledgeBaseIds?: string[],
+  kbIds?: string[],
   kbSegments?: KBTextSegment[],
   knowledgeBases?: { id: string; name: string }[],
 ) => void
@@ -95,6 +95,7 @@ export default function ChatPanel({
       {askUserPrompt && onAskUserAnswer ? (
         <AskUserCard prompt={askUserPrompt} locale={locale} onAnswer={onAskUserAnswer} />
       ) : null}
+      <PluginAskHost locale={locale} />
       <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
       <SubagentPanel snapshot={subagentSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer

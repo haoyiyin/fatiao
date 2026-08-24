@@ -20,6 +20,19 @@ const ReactStub = {
   useRef: (v: unknown) => ({ current: v }),
 }
 
+// ponytail: antd is only stubbed for the author-time dry-run; the real antd
+// arrives as the `antd` closure symbol at runtime (pluginUiLoader imports it).
+// Every property is a no-op component so `antd.Button`/destructuring validate.
+const AntdStub = new Proxy(
+  function AntdStub(): null {
+    return null
+  },
+  {
+    get: (_t, prop) => (prop === 'then' ? undefined : (() => null)),
+    apply: () => null,
+  },
+)
+
 function isDynamicPlugin(value: unknown): boolean {
   if (typeof value === 'function') return true
   return (
@@ -32,6 +45,7 @@ function isDynamicPlugin(value: unknown): boolean {
 export function validateClientJs(clientJs: string): void {
   const parameters = [
     'React',
+    'antd',
     'console',
     'styles',
     'host',
@@ -80,6 +94,7 @@ export function validateClientJs(clientJs: string): void {
   try {
     returned = factory(
       ReactStub,
+      AntdStub,
       console,
       styles,
       host,
@@ -136,7 +151,11 @@ export function validateClientJs(clientJs: string): void {
     calls += 1
     return noop
   }
-  const ctx = { slots: { register } }
+  const ctx = {
+    slots: { register },
+    // Dry-run stub: real translation resolves at runtime via i18n.ts overlay.
+    t: (key: string, _vars?: Record<string, string | number>): string => key,
+  }
 
   try {
     if (typeof returned === 'function') returned(ctx)

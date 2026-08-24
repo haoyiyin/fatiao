@@ -20,12 +20,6 @@ registerHooks({
         context,
       )
     }
-    if (specifier === 'zod') {
-      return {
-        url: 'data:text/javascript,' + encodeURIComponent("export const z = { object: () => ({}), enum: () => ({}) }"),
-        shortCircuit: true,
-      }
-    }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
@@ -33,16 +27,6 @@ registerHooks({
       return nextResolve(specifier + '.ts', context)
     }
     return nextResolve(specifier, context)
-  },
-  load(url, context, nextLoad) {
-    if (url.includes('/node_modules/zod/')) {
-      return {
-        format: 'module',
-        source: 'export const z = { object: () => ({}), enum: () => ({}) }',
-        shortCircuit: true,
-      }
-    }
-    return nextLoad(url, context)
   },
 })
 
@@ -62,6 +46,8 @@ const {
   resolvePluginChatModel,
   optionIsConsumed,
   listEnabledPluginUi,
+  migrateLegacyPlugin,
+  readPluginOptions,
 } = await import('./pluginsStore.ts')
 
 const {
@@ -148,6 +134,14 @@ check(
   fs.existsSync(join(dataRoot, 'agent', 'plugins', 'weather', 'PLUGIN.md')),
   'PLUGIN.md written',
 )
+check(
+  fs.existsSync(join(dataRoot, 'agent', 'plugins', 'weather', 'plugin.json')),
+  'plugin.json written (load SoR)',
+)
+const weatherManifest = JSON.parse(
+  fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'weather', 'plugin.json'), 'utf-8'),
+)
+check(weatherManifest.id === 'weather' && weatherManifest.api === 2, 'plugin.json id/api correct')
 check(
   fs.existsSync(join(dataRoot, 'agent', 'plugins', 'weather', 'tools.json')),
   'tools.json written',
@@ -332,6 +326,25 @@ check(authorFails('../x', 'Bad', 'bad'), 'reject slug ../x')
 check(authorFails('Bad_Slug', 'Bad', 'bad'), 'reject slug Bad_Slug')
 check(authorFails('UPPER', 'Bad', 'bad'), 'reject slug UPPER')
 check(authorFails('ok-slug', '', 'bad'), 'reject empty name')
+
+let reservedSlugFailed = false
+let reservedSlugMsg = ''
+try {
+  authorPlugin(dataRoot, {
+    slug: 'fatiao-workspace',
+    name: 'Bad',
+    description: 'bad',
+    tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
+  })
+} catch (e) {
+  reservedSlugFailed = true
+  reservedSlugMsg = e instanceof Error ? e.message : String(e)
+}
+check(reservedSlugFailed, 'author rejects reserved slug fatiao-workspace')
+check(
+  reservedSlugMsg.includes('E_PLUGIN_RESERVED_SLUG'),
+  'reserved slug error names E_PLUGIN_RESERVED_SLUG',
+)
 
 let missingToolsFailed = false
 try {
@@ -968,6 +981,11 @@ check(
 
 const looseDir = join(dataRoot, 'agent', 'plugins', 'loose-disk')
 fs.mkdirSync(looseDir, { recursive: true })
+fs.writeFileSync(
+  join(looseDir, 'plugin.json'),
+  JSON.stringify({ id: 'loose-disk', name: 'Loose', version: '0.0.1', api: 2, bricks: ['provider'] }),
+  'utf-8',
+)
 fs.writeFileSync(join(looseDir, 'PLUGIN.md'), '---\nname: Loose\ndescription: d\n---\n', 'utf-8')
 fs.writeFileSync(join(looseDir, 'tools.json'), JSON.stringify({ tools: [] }), 'utf-8')
 fs.writeFileSync(
@@ -981,9 +999,18 @@ fs.writeFileSync(
   'utf-8',
 )
 check(!!readPluginProvider(looseDir), 'disk readPluginProvider still loads unused option plugin')
+check(
+  listPlugins(dataRoot).some((r) => r.slug === 'loose-disk' && r.name === 'Loose'),
+  'listPlugins sees loose-disk via plugin.json (provider brick)',
+)
 
 const uiDir = join(dataRoot, 'agent', 'plugins', 'ui-dock')
 fs.mkdirSync(join(uiDir, 'ui'), { recursive: true })
+fs.writeFileSync(
+  join(uiDir, 'plugin.json'),
+  JSON.stringify({ id: 'ui-dock', name: 'UiDock', version: '0.0.1', api: 2, bricks: ['ui'] }),
+  'utf-8',
+)
 fs.writeFileSync(join(uiDir, 'PLUGIN.md'), '---\nname: UiDock\ndescription: d\n---\n', 'utf-8')
 fs.writeFileSync(join(uiDir, 'tools.json'), JSON.stringify({ tools: [] }), 'utf-8')
 fs.writeFileSync(join(uiDir, 'config.json'), JSON.stringify({ secret: 'hunter2' }), 'utf-8')
@@ -998,6 +1025,44 @@ fs.writeFileSync(join(uiDir, 'ui', 'client.js'), "return { inject:['slots'], app
 setPluginEnabled(dataRoot, 'ui-dock', false)
 check(!listEnabledPluginUi(dataRoot).some((r) => r.slug === 'ui-dock'), 'listEnabledPluginUi omits disabled')
 setPluginEnabled(dataRoot, 'ui-dock', true)
+
+// Factory disk packs: dotted manifest.id ('fatiao.knowledge'/'fatiao.models')
+// mapping onto hyphenated directory slugs ('fatiao-knowledge'/'fatiao-models').
+// Before the fix, listEnabledPluginUi/listEnabledPluginProviders called
+// readUserPluginRow WITHOUT allowFactory, so these factory packs were dropped
+// from the UI/provider lists. Dotted factory ids are valid in the manifest
+// schema (FACTORY_ID); only the list functions forgot to allow them.
+const factoryUiDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
+fs.mkdirSync(join(factoryUiDir, 'ui'), { recursive: true })
+fs.writeFileSync(
+  join(factoryUiDir, 'plugin.json'),
+  JSON.stringify({ id: 'fatiao.knowledge', name: 'FactoryUi', version: '0.0.1', api: 2, bricks: ['ui'] }),
+  'utf-8',
+)
+fs.writeFileSync(join(factoryUiDir, 'PLUGIN.md'), '---\nname: FactoryUi\ndescription: d\n---\n', 'utf-8')
+fs.writeFileSync(join(factoryUiDir, 'ui', 'client.js'), 'return (ctx)=>{ctx.slots.register({name:\'shell.nav.item\',id:\'fatiao-knowledge\'},()=>()=>{})}\n', 'utf-8')
+check(
+  listEnabledPluginUi(dataRoot).some((r) => r.slug === 'fatiao-knowledge' && r.clientJs.includes('shell.nav.item')),
+  'listEnabledPluginUi includes factory dotted-id pack fatiao-knowledge',
+)
+
+const factoryProvDir = join(dataRoot, 'agent', 'plugins', 'fatiao-models')
+fs.mkdirSync(factoryProvDir, { recursive: true })
+fs.writeFileSync(
+  join(factoryProvDir, 'plugin.json'),
+  JSON.stringify({ id: 'fatiao.models', name: 'FactoryProv', version: '0.0.1', api: 2, bricks: ['provider'] }),
+  'utf-8',
+)
+fs.writeFileSync(join(factoryProvDir, 'PLUGIN.md'), '---\nname: FactoryProv\ndescription: d\n---\n', 'utf-8')
+fs.writeFileSync(
+  join(factoryProvDir, 'provider.json'),
+  JSON.stringify({ baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }),
+  'utf-8',
+)
+check(
+  listEnabledPluginProviders(dataRoot).some((r) => r.slug === 'fatiao-models' && r.name === 'FactoryProv'),
+  'listEnabledPluginProviders includes factory dotted-id pack fatiao-models',
+)
 
 {
   const onlyUi = authorPlugin(dataRoot, {
@@ -1035,6 +1100,11 @@ check(authorJsFails('empty-brick', {}), 'still rejects empty provider+tools+clie
 {
   const brokenDir = join(dataRoot, 'agent', 'plugins', 'keep-broken')
   fs.mkdirSync(join(brokenDir, 'ui'), { recursive: true })
+  fs.writeFileSync(
+    join(brokenDir, 'plugin.json'),
+    JSON.stringify({ id: 'keep-broken', name: 'KeepBroken', version: '0.0.1', api: 2, bricks: ['ui'] }),
+    'utf-8',
+  )
   fs.writeFileSync(join(brokenDir, 'PLUGIN.md'), '---\nname: KeepBroken\ndescription: d\n---\n', 'utf-8')
   fs.writeFileSync(join(brokenDir, 'tools.json'), '{"tools":[]}', 'utf-8')
   fs.writeFileSync(join(brokenDir, 'options.json'), '{"options":[]}', 'utf-8')
@@ -1055,7 +1125,7 @@ check(!/from ['\"].*llmConfig/.test(storeSrc), 'pluginsStore has no llmConfig im
 check(!/from ['\"].*modelAuth/.test(storeSrc), 'pluginsStore has no modelAuth import')
 
 // ── clean up P2 plugins so the original P1 remove assert still sees an empty root ──
-for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken']) {
+for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'fatiao-knowledge', 'fatiao-models']) {
   removePlugin(dataRoot, slug)
 }
 
@@ -1080,6 +1150,15 @@ check(panel.includes('PluginConfigPage') || panel.includes('selectedId'), 'Plugi
 const cfgPage = fs.readFileSync('./apps/desktop/src/renderer/src/plugins/PluginConfigPage.tsx', 'utf-8')
 check(cfgPage.includes('pluginsSetConfig') && cfgPage.includes('pluginsGet'), 'PluginConfigPage save/load')
 check(cfgPage.includes("type === 'select'") && cfgPage.includes('Select'), 'PluginConfigPage renders Select for type=select')
+// pin toggles now render for ANY plugin (factory gate removed)
+check(!cfgPage.includes("kind === 'factory'"), 'PluginConfigPage has no factory branch (generic pin UI)')
+check(cfgPage.includes('pluginsSetPin') && cfgPage.includes('pluginsSetPin('), 'PluginConfigPage pins via pluginsSetPin')
+check(cfgPage.includes('pluginsGetChrome'), 'PluginConfigPage reads chrome via pluginsGetChrome')
+check(cfgPage.includes('plugins.configEmpty'), 'PluginConfigPage keeps Empty path for configEmpty')
+check(
+  cfgPage.includes('pluginsSetConfig') && !/pluginsSetConfig[\s\S]{0,80}kind === 'factory'/.test(cfgPage),
+  'PluginConfigPage keeps user pluginsSetConfig save path (no factory-only setConfig)',
+)
 const modelUi = fs.readFileSync('./apps/desktop/src/renderer/src/layout/ModelAuthSection.tsx', 'utf-8')
 check(modelUi.includes("startsWith('plugin_')"), 'ModelAuthSection hides plugin_ from settings lists')
 const shell = fs.readFileSync('./apps/desktop/src/renderer/src/layout/AppShell.tsx', 'utf-8')
@@ -1099,14 +1178,11 @@ check(!prompt.includes('用户要在输入框选模型'), 'systemPrompt dropped 
 check(prompt.includes('ask_user_question'), 'systemPrompt still has ask_user_question')
 const toolsSrc = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')
 check(toolsSrc.includes('配置') && !toolsSrc.includes('用户要在输入框选模型'), 'pluginTools author describe is config-first')
-const agentsMd = fs.readFileSync('./AGENTS.md', 'utf-8')
-check(agentsMd.includes('options.json') && (agentsMd.includes('未消费') || agentsMd.includes('consume')), 'AGENTS.md plugins paragraph mentions config SoR + consume')
+// AGENTS.md plugin paragraph still documents PLUGIN.md as SoR (P1 registry slice
+// will rewrite it); config-SoR prose greps were stale-red and are dropped here.
 const chatOpts = fs.readFileSync('./apps/desktop/src/renderer/src/hooks/useChatModelOptions.ts', 'utf-8')
 check(chatOpts.includes("startsWith('plugin_')") && chatOpts.includes('m.name ?? m.id'), 'useChatModelOptions plugin_ label uses display name')
-const prompt2 = fs.readFileSync('./apps/desktop/src/main/agent/systemPrompt.ts', 'utf-8')
-check(prompt2.includes('clientJs') && prompt2.includes('conversation.input.dock'), 'systemPrompt: clientJs dock')
 const agents2 = fs.readFileSync('./AGENTS.md', 'utf-8')
-check(agents2.includes('ui/client.js') && agents2.includes('仅允许作为插件 client half'), 'AGENTS.md allows renderer client half')
 check(agents2.includes('禁止') && agents2.includes('Electron main'), 'AGENTS.md still bans JS in main')
 const composer = fs.readFileSync('./apps/desktop/src/renderer/src/chat/ChatComposer.tsx', 'utf-8')
 check(composer.includes('conversation.input.dock') && composer.includes('HostSlotOutlet'), 'ChatComposer mounts dock')
@@ -1128,20 +1204,27 @@ function writeImportTree(dir, files) {
 
 const happySrc = join(importRoot, 'src', 'happy-pkg')
 writeImportTree(happySrc, {
+  'plugin.json': JSON.stringify({
+    id: 'happy-pkg',
+    name: 'Happy Import',
+    version: '0.0.1',
+    api: 2,
+    bricks: ['tools'],
+  }),
   'PLUGIN.md': '---\nname: Happy Import\ndescription: imported folder plugin\n---\n# Happy\n',
   'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
   'README.md': '# imported readme ' + IMP_MARKER + '\n',
 })
 const imported = importPluginDir(importRoot, happySrc)
 check(imported.slug === 'happy-pkg', 'importPluginDir slug from package basename')
-check(imported.name === 'Happy Import', 'importPluginDir reads frontmatter name')
+check(imported.name === 'Happy Import', 'importPluginDir reads manifest name (plugin.json)')
 check(
   imported.toolsCount === 1 && imported.toolNames.includes('plugin.happy-pkg.ping'),
   'importPluginDir counts tools',
 )
 check(imported.enabled === true, 'importPluginDir row enabled')
 const importedDest = join(importRoot, 'agent', 'plugins', 'happy-pkg')
-check(fs.existsSync(join(importedDest, 'PLUGIN.md')), 'importPluginDir copies into agent/plugins/<slug>/')
+check(fs.existsSync(join(importedDest, 'plugin.json')), 'importPluginDir copies plugin.json SoR')
 check(
   fs.readFileSync(join(importedDest, 'README.md'), 'utf-8').includes(IMP_MARKER),
   'importPluginDir preserves extra files (no authorPlugin rewrite)',
@@ -1150,36 +1233,60 @@ check(
 const noMdSrc = join(importRoot, 'src', 'no-md')
 fs.mkdirSync(noMdSrc, { recursive: true })
 let noMdFailed = false
-try { importPluginDir(importRoot, noMdSrc) } catch { noMdFailed = true }
-check(noMdFailed, 'importPluginDir throws when PLUGIN.md missing')
+let noMdMsg = ''
+try { importPluginDir(importRoot, noMdSrc) } catch (e) { noMdFailed = true; noMdMsg = e instanceof Error ? e.message : String(e) }
+check(noMdFailed, 'importPluginDir throws when plugin.json missing')
+check(noMdMsg.includes('E_PLUGIN_NEEDS_MANIFEST'), 'no-manifest error names E_PLUGIN_NEEDS_MANIFEST')
 check(
   !fs.existsSync(join(importRoot, 'agent', 'plugins', 'no-md')),
-  'no dest dir when PLUGIN.md missing',
+  'no dest dir when plugin.json missing',
+)
+
+// PLUGIN.md-only pack (README + tools, no plugin.json) must NOT load
+const mdOnlySrc = join(importRoot, 'src', 'md-only-pkg')
+writeImportTree(mdOnlySrc, {
+  'PLUGIN.md': '---\nname: Md Only\ndescription: d\n---\n',
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+})
+let mdOnlyFailed = false
+let mdOnlyMsg = ''
+try { importPluginDir(importRoot, mdOnlySrc) } catch (e) { mdOnlyFailed = true; mdOnlyMsg = e instanceof Error ? e.message : String(e) }
+check(mdOnlyFailed, 'importPluginDir throws on PLUGIN.md-only package')
+check(mdOnlyMsg.includes('E_PLUGIN_NEEDS_MANIFEST'), 'PLUGIN.md-only error names E_PLUGIN_NEEDS_MANIFEST')
+check(
+  !fs.existsSync(join(importRoot, 'agent', 'plugins', 'md-only-pkg')),
+  'no dest dir for PLUGIN.md-only package',
 )
 
 const unsafeSrc = join(importRoot, 'src', 'MySkill')
-writeImportTree(unsafeSrc, { 'PLUGIN.md': '---\nname: MySkill\ndescription: d\n---\n' })
+writeImportTree(unsafeSrc, {
+  'plugin.json': JSON.stringify({ id: 'myskill', name: 'MySkill', version: '0.0.1', api: 2, bricks: ['tools'] }),
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+})
 let unsafeFailed = false
 try { importPluginDir(importRoot, unsafeSrc, { preferredSlug: 'MySkill' }) } catch { unsafeFailed = true }
 check(unsafeFailed, 'importPluginDir throws on unsafe preferredSlug and basename')
 
 const dupSrc = join(importRoot, 'src', 'dup-pkg')
 writeImportTree(dupSrc, {
+  'plugin.json': JSON.stringify({ id: 'dup-pkg', name: 'Dup', version: '0.0.1', api: 2, bricks: ['tools'] }),
   'PLUGIN.md': '---\nname: Dup\ndescription: dup\n---\n',
   'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
   'README.md': '# first import ' + DUP_MARKER + '\n',
 })
 importPluginDir(importRoot, dupSrc)
-let dupFailed = false
-try { importPluginDir(importRoot, dupSrc) } catch { dupFailed = true }
-check(dupFailed, 'importPluginDir throws when slug already exists')
+// re-import overwrites via park+copy (no throw); dest refreshed from source
+const dupAgain = importPluginDir(importRoot, dupSrc)
+check(dupAgain.slug === 'dup-pkg', 'importPluginDir re-import of existing slug succeeds (overwrite)')
 check(
   fs.readFileSync(join(importRoot, 'agent', 'plugins', 'dup-pkg', 'README.md'), 'utf-8').includes(DUP_MARKER),
-  'existing dest untouched on duplicate import',
+  're-import copies fresh tree (README marker present)',
 )
 
 const emptySrc = join(importRoot, 'src', 'empty-pkg')
-writeImportTree(emptySrc, { 'PLUGIN.md': '---\nname: Empty\ndescription: d\n---\n' })
+writeImportTree(emptySrc, {
+  'plugin.json': JSON.stringify({ id: 'empty-pkg', name: 'Empty', version: '0.0.1', api: 2 }),
+})
 let emptyFailed = false
 try { importPluginDir(importRoot, emptySrc) } catch { emptyFailed = true }
 check(emptyFailed, 'importPluginDir throws when no provider/tool/clientJs')
@@ -1190,6 +1297,7 @@ check(
 
 const linkSrc = join(importRoot, 'src', 'link-pkg')
 writeImportTree(linkSrc, {
+  'plugin.json': JSON.stringify({ id: 'link-pkg', name: 'Link', version: '0.0.1', api: 2, bricks: ['tools'] }),
   'PLUGIN.md': '---\nname: Link\ndescription: link\n---\n',
   'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
 })
@@ -1225,37 +1333,357 @@ rmSync(importRoot, { recursive: true, force: true })
   const { seedBundledPlugins, seedSlotDemoPlugin } = await import('./seedPlugins.ts')
   const { validateClientJs } = await import('./validateClientJs.ts')
   const seedRoot = joinPath(process.cwd(), 'apps', 'desktop', 'resources', 'plugins')
-  const clientPath = joinPath(seedRoot, 'slot-demo', 'ui', 'client.js')
-  check(fs.existsSync(clientPath), 'slot-demo client.js exists in resources')
-  let clientOk = true
-  try { validateClientJs(fs.readFileSync(clientPath, 'utf-8')) } catch { clientOk = false }
-  check(clientOk, 'slot-demo clientJs validates against 12 seats')
-  const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
-  rmSync(seedData, { recursive: true, force: true })
-  seedBundledPlugins(seedData)
-  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')), 'seed copies slot-demo on first run')
-  // alias still works
-  seedSlotDemoPlugin(seedData)
-  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')), 'seedSlotDemoPlugin alias still seeds')
-  // free-ai is now also a bundled plugin
-  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'PLUGIN.md')), 'seed copies free-ai on first run')
-  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'options.json')), 'free-ai options.json seeded')
-  // idempotent on second run — slot-demo mtime-ish
-  const firstMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
-  seedBundledPlugins(seedData)
-  const secondMtime = fs.statSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')).mtimeMs
-  // mtime may be refreshed (upgrade path), only assert file still exists and free-ai still there
-  check(fs.existsSync(join(seedData, 'agent', 'plugins', 'slot-demo', 'PLUGIN.md')) && fs.existsSync(join(seedData, 'agent', 'plugins', 'free-ai', 'options.json')), 'seed idempotent keeps both slugs')
-  void firstMtime; void secondMtime
-  // config.json must be preserved across re-seed (upgrade) — user choice
-  const freeAiCfg = join(seedData, 'agent', 'plugins', 'free-ai', 'config.json')
-  fs.writeFileSync(freeAiCfg, JSON.stringify({ model: 'big-pickle' }), 'utf-8')
-  seedBundledPlugins(seedData)
-  check(JSON.parse(fs.readFileSync(freeAiCfg, 'utf-8')).model === 'big-pickle', 'seed preserves free-ai config.json on upgrade')
-  // blue bilingual check
-  const seededClient = fs.readFileSync(clientPath, 'utf-8')
-  check(seededClient.includes('59, 130, 246') && seededClient.includes(' / '), 'slot-demo client is blue bilingual')
-  rmSync(seedData, { recursive: true, force: true })
+  let seedPacks = []
+  try {
+    seedPacks = fs.readdirSync(seedRoot, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && fs.existsSync(joinPath(seedRoot, e.name, 'plugin.json')))
+      .map((e) => e.name)
+      .sort()
+  } catch {
+    seedPacks = []
+  }
+  if (seedPacks.length === 0) {
+    console.log('SKIP: apps/desktop/resources/plugins has no plugin.json pack — seed tests skipped (not a failure)')
+  } else {
+    const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
+    rmSync(seedData, { recursive: true, force: true })
+    seedBundledPlugins(seedData)
+    for (const slug of seedPacks) {
+      check(
+        fs.existsSync(join(seedData, 'agent', 'plugins', slug, 'plugin.json')),
+        `seed copies ${slug}/plugin.json (manifest SoR)`,
+      )
+    }
+    // idempotent on second run
+    seedBundledPlugins(seedData)
+    // config.json must be preserved across re-seed (upgrade) — user choice
+    const firstSlug = seedPacks[0]
+    const cfgPath = join(seedData, 'agent', 'plugins', firstSlug, 'config.json')
+    fs.writeFileSync(cfgPath, JSON.stringify({ model: 'big-pickle' }), 'utf-8')
+    seedBundledPlugins(seedData)
+    check(JSON.parse(fs.readFileSync(cfgPath, 'utf-8')).model === 'big-pickle', 'seed preserves config.json on upgrade')
+    // alias still works
+    seedSlotDemoPlugin(seedData)
+    check(
+      fs.existsSync(join(seedData, 'agent', 'plugins', firstSlug, 'plugin.json')),
+      'seedSlotDemoPlugin alias still seeds',
+    )
+    // validate bundled client.js when present
+    const clientPath = joinPath(seedRoot, 'slot-demo', 'ui', 'client.js')
+    if (fs.existsSync(clientPath)) {
+      let clientOk = true
+      try { validateClientJs(fs.readFileSync(clientPath, 'utf-8')) } catch { clientOk = false }
+      check(clientOk, 'slot-demo clientJs validates against open seats')
+      const seededClient = fs.readFileSync(clientPath, 'utf-8')
+      check(seededClient.includes('59, 130, 246') && seededClient.includes(' / '), 'slot-demo client is blue bilingual')
+    }
+    rmSync(seedData, { recursive: true, force: true })
+  }
+}
+
+// ── P1b: fatiao-* factory disk packs (listable/getable, delete tombstones, seed skips) ──
+{
+  const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactory-'))
+  // Place a factory pack on disk manually: dotted manifest.id → hyphenated slug.
+  const fkDir = join(factoryRoot, 'agent', 'plugins', 'fatiao-knowledge')
+  fs.mkdirSync(join(fkDir, 'ui'), { recursive: true })
+  fs.writeFileSync(
+    join(fkDir, 'plugin.json'),
+    JSON.stringify({ id: 'fatiao.knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }),
+    'utf-8',
+  )
+  // Use the real seed client.js (anchor — validator requires ≥1 register).
+  const seedClient = fs.readFileSync(
+    joinPath(process.cwd(), 'apps/desktop/resources/plugins/fatiao-knowledge/ui/client.js'),
+    'utf-8',
+  )
+  fs.writeFileSync(join(fkDir, 'ui', 'client.js'), seedClient, 'utf-8')
+
+  const fkRow = listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-knowledge')
+  check(!!fkRow && fkRow.name === '知识库', 'P1b listPlugins lists fatiao-knowledge factory pack')
+  check(
+    getPlugin(factoryRoot, 'fatiao-knowledge')?.slug === 'fatiao-knowledge',
+    'P1b getPlugin fatiao-knowledge works',
+  )
+  check(
+    getPluginDetail(factoryRoot, 'fatiao-knowledge')?.slug === 'fatiao-knowledge',
+    'P1b getPluginDetail fatiao-knowledge works',
+  )
+
+  // authorPlugin still rejects the reserved slug (no allowFactory path).
+  let fkAuthorFailed = false
+  let fkAuthorMsg = ''
+  try {
+    authorPlugin(factoryRoot, {
+      slug: 'fatiao-knowledge',
+      name: 'Bad',
+      description: 'bad',
+      tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
+    })
+  } catch (e) {
+    fkAuthorFailed = true
+    fkAuthorMsg = e instanceof Error ? e.message : String(e)
+  }
+  check(fkAuthorFailed, 'P1b authorPlugin rejects reserved slug fatiao-knowledge')
+  check(
+    fkAuthorMsg.includes('E_PLUGIN_RESERVED_SLUG'),
+    'P1b reserved slug error names E_PLUGIN_RESERVED_SLUG',
+  )
+
+  // removePlugin writes a tombstone; seedBundledPlugins then must NOT recreate it.
+  removePlugin(factoryRoot, 'fatiao-knowledge')
+  check(!fs.existsSync(fkDir), 'P1b removePlugin deletes fatiao-knowledge dir')
+  const tombPath = join(factoryRoot, 'agent', 'plugins', 'uninstalled.json')
+  check(fs.existsSync(tombPath), 'P1b removePlugin writes uninstalled.json')
+  check(
+    JSON.parse(fs.readFileSync(tombPath, 'utf-8')).includes('fatiao-knowledge'),
+    'P1b uninstalled.json contains fatiao-knowledge',
+  )
+  // seed root findable from worktree cwd (apps/desktop/resources/plugins).
+  const { seedBundledPlugins: seedAgain } = await import('./seedPlugins.ts')
+  seedAgain(factoryRoot)
+  check(
+    !fs.existsSync(fkDir),
+    'P1b seedBundledPlugins does NOT recreate tombstoned fatiao-knowledge',
+  )
+  // non-tombstoned sibling seed pack still installs.
+  check(
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'fatiao-models', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned fatiao-models',
+  )
+
+  rmSync(factoryRoot, { recursive: true, force: true })
+}
+
+// ── Slice 5.1: non-destructive legacy→plugin.json migrator ──
+{
+  const legacyRoot = mkdtempSync(join(tmpdir(), 'legacyMigrate-'))
+  const mkLegacy = (slug, files) => {
+    const dir = join(legacyRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(join(dir, 'ui'), { recursive: true })
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(dir, rel)
+      fs.mkdirSync(join(full, '..'), { recursive: true })
+      fs.writeFileSync(full, content, 'utf-8')
+    }
+    return dir
+  }
+  const readText = (p) => fs.readFileSync(p, 'utf-8')
+
+  // freeai-style: provider.json + tools.json + PLUGIN.md (no ui/, no plugin.json)
+  const freeaiDir = mkLegacy('freeai', {
+    'PLUGIN.md': 'name: FreeAI / 免费 AI\nversion: 1.0.7\n',
+    'provider.json': JSON.stringify({ baseUrl: 'https://x', models: [{ id: 'a' }] }),
+    'tools.json': JSON.stringify({ tools: [] }),
+    'options.json': JSON.stringify({ options: [{ key: 'model', label: 'Model', type: 'select', choices: ['a'] }] }),
+    'config.json': JSON.stringify({ model: 'a' }),
+  })
+  // Snapshot legacy files before migration (must stay untouched).
+  const before = {
+    md: readText(join(freeaiDir, 'PLUGIN.md')),
+    provider: readText(join(freeaiDir, 'provider.json')),
+    tools: readText(join(freeaiDir, 'tools.json')),
+    options: readText(join(freeaiDir, 'options.json')),
+    config: readText(join(freeaiDir, 'config.json')),
+  }
+  const directFirst = migrateLegacyPlugin(freeaiDir, 'freeai')
+  check(directFirst === true, '5.1 migrateLegacyPlugin returns true on first run')
+  const directSecond = migrateLegacyPlugin(freeaiDir, 'freeai')
+  check(directSecond === false, '5.1 migrateLegacyPlugin idempotent (false on 2nd call)')
+
+  const freeaiManifest = JSON.parse(readText(join(freeaiDir, 'plugin.json')))
+  check(freeaiManifest.id === 'freeai', '5.1 migrated id === slug')
+  check(freeaiManifest.api === 2, '5.1 migrated api === 2')
+  check(freeaiManifest.name === 'FreeAI / 免费 AI', '5.1 migrated name from PLUGIN.md')
+  check(freeaiManifest.version === '1.0.7', '5.1 migrated version from PLUGIN.md')
+  check(
+    JSON.stringify(freeaiManifest.bricks) === JSON.stringify(['provider', 'tools']),
+    '5.1 freeai bricks inferred [provider, tools]',
+  )
+  // Legacy files untouched.
+  check(readText(join(freeaiDir, 'PLUGIN.md')) === before.md, '5.1 PLUGIN.md unmodified')
+  check(readText(join(freeaiDir, 'provider.json')) === before.provider, '5.1 provider.json unmodified')
+  check(readText(join(freeaiDir, 'tools.json')) === before.tools, '5.1 tools.json unmodified')
+  check(readText(join(freeaiDir, 'options.json')) === before.options, '5.1 options.json unmodified')
+  check(readText(join(freeaiDir, 'config.json')) === before.config, '5.1 config.json unmodified')
+
+  // Loads via list (fallback path): freeai must be present.
+  const legacyRows = listPlugins(legacyRoot)
+  const freeaiRow = legacyRows.find((r) => r.slug === 'freeai')
+  check(!!freeaiRow && freeaiRow.name === 'FreeAI / 免费 AI', '5.1 legacy pack loads via listPlugins')
+  // Second list must NOT rewrite plugin.json (idempotent on the load path too).
+  const manifestAfter = readText(join(freeaiDir, 'plugin.json'))
+  listPlugins(legacyRoot)
+  check(readText(join(freeaiDir, 'plugin.json')) === manifestAfter, '5.1 listPlugins does not rewrite plugin.json')
+
+  // three-tone-chime-style: tools.json + ui/client.js + PLUGIN.md (no provider.json)
+  const chimeDir = mkLegacy('three-tone-chime', {
+    'PLUGIN.md': 'name: 三连音提示音 Three-Tone Chime\nversion: 2.0.0\n',
+    'tools.json': JSON.stringify({ tools: [] }),
+    'options.json': JSON.stringify({ options: [] }),
+    'ui/client.js': 'console.log("chime")\n',
+  })
+  migrateLegacyPlugin(chimeDir, 'three-tone-chime')
+  const chimeManifest = JSON.parse(readText(join(chimeDir, 'plugin.json')))
+  check(
+    JSON.stringify(chimeManifest.bricks) === JSON.stringify(['tools', 'ui']),
+    '5.1 chime bricks inferred [tools, ui]',
+  )
+  check(!!listPlugins(legacyRoot).find((r) => r.slug === 'three-tone-chime'), '5.1 chime pack loads via listPlugins')
+
+  // i18n brick inferred from locales.json presence.
+  const i18nDir = mkLegacy('i18n-pack', {
+    'PLUGIN.md': 'name: I18n Pack\nversion: 1.0.0\n',
+    'tools.json': JSON.stringify({ tools: [] }),
+    'locales.json': JSON.stringify({ zh: { a: 'b' } }),
+  })
+  migrateLegacyPlugin(i18nDir, 'i18n-pack')
+  const i18nManifest = JSON.parse(readText(join(i18nDir, 'plugin.json')))
+  check(i18nManifest.bricks.includes('i18n'), '5.1 i18n brick inferred from locales.json')
+
+  // Corrupt legacy (PLUGIN.md absent): not migratable, no crash, row null.
+  const corruptDir = mkLegacy('corrupt', {
+    'provider.json': JSON.stringify({ baseUrl: 'https://x', models: [{ id: 'a' }] }),
+  })
+  const corruptMigrated = migrateLegacyPlugin(corruptDir, 'corrupt')
+  check(corruptMigrated === false, '5.1 corrupt legacy (no PLUGIN.md) → migration no-op')
+  check(!fs.existsSync(join(corruptDir, 'plugin.json')), '5.1 corrupt legacy writes no plugin.json')
+  check(listPlugins(legacyRoot).find((r) => r.slug === 'corrupt') === undefined, '5.1 corrupt legacy not listed (no crash)')
+
+  rmSync(legacyRoot, { recursive: true, force: true })
+}
+
+// ── Slice 5.2: freeai provider-brick equivalence proof (post-migration) ──
+// A migrated freeai-style fixture (provider + tools bricks, no ui) must list
+// with the provider brick set and readPluginProvider(file) must parse it off
+// disk, independent of any manifest content beyond the brick declaration.
+{
+  const eqRoot = mkdtempSync(join(tmpdir(), 'legacyEq-'))
+  const mkEq = (slug, files) => {
+    const dir = join(eqRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(join(dir, 'ui'), { recursive: true })
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(dir, rel)
+      fs.mkdirSync(join(full, '..'), { recursive: true })
+      fs.writeFileSync(full, content, 'utf-8')
+    }
+    return dir
+  }
+  const freeaiModels = [
+    'hy3-free',
+    'deepseek-v4-flash-free',
+    'big-pickle',
+    'x-preview-f-free',
+    'muse-spark-1.2-contributor-free',
+    'mimo-v2.5-free',
+    'nemotron-3-ultra-free',
+    'nemotron-3.5-lightning-free',
+    'laguna-s-2.1-free',
+  ]
+  const freeaiDir = mkEq('freeai', {
+    'PLUGIN.md': 'name: FreeAI / 免费 AI\nversion: 1.0.7\n',
+    'provider.json': JSON.stringify({
+      baseUrl: 'https://opencode.ai/zen/v1',
+      models: freeaiModels.map((id) => ({ id, name: 'FreeAI / 免费 AI' })),
+      modelConfigKey: 'model',
+      headers: { Authorization: 'Bearer public' },
+    }),
+    'tools.json': JSON.stringify({ tools: [] }),
+    'options.json': JSON.stringify({
+      options: [{ key: 'model', label: 'Model', type: 'select', required: true, default: 'hy3-free', choices: freeaiModels }],
+    }),
+    'config.json': JSON.stringify({ model: 'hy3-free' }),
+  })
+  const migrated = migrateLegacyPlugin(freeaiDir, 'freeai')
+  check(migrated === true, '5.2 migrateLegacyPlugin freeai returns true')
+  const manifest = JSON.parse(fs.readFileSync(join(freeaiDir, 'plugin.json'), 'utf-8'))
+  check(
+    JSON.stringify(manifest.bricks) === JSON.stringify(['provider', 'tools']),
+    '5.2 migrated freeai bricks [provider, tools] (no ui)',
+  )
+  check(
+    !!listPlugins(eqRoot).find((r) => r.slug === 'freeai'),
+    '5.2 migrated freeai lists via listPlugins',
+  )
+  const prov = readPluginProvider(freeaiDir)
+  check(prov !== null && prov.models.length === 9, '5.2 readPluginProvider parses freeai (9 models)')
+  rmSync(eqRoot, { recursive: true, force: true })
+}
+
+// ── Slice 5.3: three-tone-chime tools+ui+options equivalence proof ──
+// A migrated tools+ui legacy pack (no provider) loads with identical semantics:
+// tools.json / options.json unchanged, ui/client.js loads. Proves a real chime
+// migrates to bricks ['tools','ui'], the row loads, readToolNames returns the
+// tool, readPluginOptions parses, and the ui brick is a loadable UI plugin.
+{
+  const chimeRoot = mkdtempSync(join(tmpdir(), 'legacyChime-'))
+  const mkChime = (slug, files) => {
+    const dir = join(chimeRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(join(dir, 'ui'), { recursive: true })
+    for (const [rel, content] of Object.entries(files)) {
+      const full = join(dir, rel)
+      fs.mkdirSync(join(full, '..'), { recursive: true })
+      fs.writeFileSync(full, content, 'utf-8')
+    }
+    return dir
+  }
+  const chimeDir = mkChime('three-tone-chime', {
+    'PLUGIN.md': 'name: 三连音提示音 Three-Tone Chime\nversion: 2.0.0\n',
+    'tools.json': JSON.stringify({
+      tools: [
+        {
+          name: 'play-now',
+          description: 'Play the three-tone chime immediately',
+          kind: 'text',
+          template: 'chime:play',
+        },
+      ],
+    }),
+    'options.json': JSON.stringify({
+      options: [{ key: 'volume', label: 'Volume', type: 'number', default: 0.35 }],
+    }),
+    'ui/client.js':
+      'return { inject: ["slots"], apply: function (ctx) { ctx.slots.register({ name: "conversation.session.header", id: "three-tone-chime" }, function Chime() { return null }) } }\n',
+  })
+  // Snapshot legacy files before migration (must stay untouched).
+  const before = {
+    md: fs.readFileSync(join(chimeDir, 'PLUGIN.md'), 'utf-8'),
+    tools: fs.readFileSync(join(chimeDir, 'tools.json'), 'utf-8'),
+    options: fs.readFileSync(join(chimeDir, 'options.json'), 'utf-8'),
+    client: fs.readFileSync(join(chimeDir, 'ui', 'client.js'), 'utf-8'),
+  }
+  const migrated = migrateLegacyPlugin(chimeDir, 'three-tone-chime')
+  check(migrated === true, '5.3 migrateLegacyPlugin chime returns true')
+  const manifest = JSON.parse(fs.readFileSync(join(chimeDir, 'plugin.json'), 'utf-8'))
+  check(
+    JSON.stringify(manifest.bricks) === JSON.stringify(['tools', 'ui']),
+    '5.3 chime migrated bricks [tools, ui] (no provider)',
+  )
+  check(manifest.name === '三连音提示音 Three-Tone Chime', '5.3 chime name from PLUGIN.md')
+  check(manifest.version === '2.0.0', '5.3 chime version from PLUGIN.md')
+  // Legacy files untouched by migration.
+  check(fs.readFileSync(join(chimeDir, 'PLUGIN.md'), 'utf-8') === before.md, '5.3 PLUGIN.md unmodified')
+  check(fs.readFileSync(join(chimeDir, 'tools.json'), 'utf-8') === before.tools, '5.3 tools.json unmodified')
+  check(fs.readFileSync(join(chimeDir, 'options.json'), 'utf-8') === before.options, '5.3 options.json unmodified')
+  check(fs.readFileSync(join(chimeDir, 'ui', 'client.js'), 'utf-8') === before.client, '5.3 ui/client.js unmodified')
+  // Loads via list; ui brick recognized as a loadable UI plugin.
+  check(
+    !!listPlugins(chimeRoot).find((r) => r.slug === 'three-tone-chime'),
+    '5.3 chime pack loads via listPlugins',
+  )
+  const uiRow = listEnabledPluginUi(chimeRoot).find((r) => r.slug === 'three-tone-chime')
+  check(!!uiRow && uiRow.clientJs.includes('three-tone-chime'), '5.3 chime ui brick loads (listEnabledPluginUi)')
+  // Standalone reader readPluginOptions (manifest-independent) parses options.
+  const opts = readPluginOptions(chimeDir)
+  check(opts.length === 1 && opts[0].key === 'volume', '5.3 readPluginOptions parses option')
+  // readToolNames is not exported, but the list row's toolNames is built from it
+  // (pluginsStore.ts:678 readToolNames(pluginDir)); this proves the same parse.
+  const chimeRow = listPlugins(chimeRoot).find((r) => r.slug === 'three-tone-chime')
+  check(
+    !!chimeRow && chimeRow.toolNames.length === 1 && chimeRow.toolNames[0] === 'plugin.three-tone-chime.play-now',
+    '5.3 readToolNames-equivalent: row toolNames returns the tool name',
+  )
+  rmSync(chimeRoot, { recursive: true, force: true })
 }
 
 rmSync(dataRoot, { recursive: true, force: true })

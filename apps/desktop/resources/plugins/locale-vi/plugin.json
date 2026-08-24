@@ -1,0 +1,10 @@
+{
+  "id": "locale-vi",
+  "name": "Gói tiếng Việt",
+  "nameEn": "Vietnamese Pack",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "i18n"
+  ]
+}

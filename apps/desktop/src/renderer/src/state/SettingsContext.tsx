@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import type { AppSettings, ThemeMode, LastChatModel } from '../types/settings'
 import type { SessionPermissionMode } from '../types/session'
 import type { AppLocale } from '../i18n/i18n'
+import { setCurrentLocale } from '../i18n/i18n'
 import { loadSettings, saveSettings, migratePermissionMode } from './storage'
 
 interface SettingsContextValue {
@@ -21,6 +22,7 @@ const SettingsContext = createContext<SettingsContextValue | null>(null)
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const loaded = loadSettings()
+    setCurrentLocale(loaded.locale)
     if (loaded.lastPermissionMode == null) return loaded
     return { ...loaded, lastPermissionMode: migratePermissionMode(loaded.lastPermissionMode) }
   })
@@ -74,7 +76,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  const setLocale = useCallback((locale: AppLocale) => {
+  const setLocale = useCallback((locale: string) => {
+    setCurrentLocale(locale)
     setSettings((prev) => {
       const next = { ...prev, locale }
       saveSettings(next)

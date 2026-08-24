@@ -16,16 +16,24 @@ interface PluginRow {
   pluginId: string
   slug: string
   name: string
+  nameEn?: string
   description?: string
   version?: string
   enabled: boolean
   toolsCount: number
   toolNames: string[]
+  kind?: 'user' | 'factory'
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
 
-export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JSX.Element {
+export default function PluginsPanel({
+  onCreate,
+  initialSelectedId,
+}: {
+  onCreate: () => void
+  initialSelectedId?: string
+}): JSX.Element {
   const { modal, message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
@@ -36,6 +44,11 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
   const [toggling, setToggling] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
+
+  // Apply the parent's jump target once per mount (parent remounts via key).
+  useEffect(() => {
+    if (initialSelectedId) setSelectedId(initialSelectedId)
+  }, [initialSelectedId])
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
 
   const refresh = useCallback(async () => {
@@ -73,31 +86,44 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
 
   const handleToggle = useCallback(
     async (row: PluginRow, enabled: boolean) => {
-      setToggling(row.pluginId)
-      try {
-        const res = (await api().pluginsSetEnabled({
-          pluginId: row.pluginId,
-          enabled,
-        })) as {
-          ok: boolean
-          value?: PluginRow
-          message?: string
+      const run = async (): Promise<void> => {
+        setToggling(row.pluginId)
+        try {
+          const res = (await api().pluginsSetEnabled({
+            pluginId: row.pluginId,
+            enabled,
+          })) as {
+            ok: boolean
+            value?: PluginRow
+            message?: string
+          }
+          if (res?.ok && res.value) {
+            setPlugins((prev) =>
+              prev.map((p) => (p.pluginId === row.pluginId ? { ...p, ...res.value! } : p)),
+            )
+            notifyPluginUiReload()
+            return
+          }
+          msg.error(res?.message || t(locale, 'plugins.toggleError'))
+        } catch {
+          msg.error(t(locale, 'plugins.toggleError'))
+        } finally {
+          setToggling(null)
         }
-        if (res?.ok && res.value) {
-          setPlugins((prev) =>
-            prev.map((p) => (p.pluginId === row.pluginId ? { ...p, ...res.value! } : p)),
-          )
-          notifyPluginUiReload()
-          return
-        }
-        msg.error(res?.message || t(locale, 'plugins.toggleError'))
-      } catch {
-        msg.error(t(locale, 'plugins.toggleError'))
-      } finally {
-        setToggling(null)
       }
+      if (row.kind !== 'factory' && enabled) {
+        modal.confirm({
+          title: t(locale, 'plugins.paneStealConfirm'),
+          content: row.name,
+          okText: t(locale, 'common.ok'),
+          cancelText: t(locale, 'common.cancel'),
+          onOk: () => run(),
+        })
+        return
+      }
+      await run()
     },
-    [locale, msg],
+    [locale, msg, modal],
   )
 
   const handleUninstall = useCallback(
@@ -221,13 +247,13 @@ export default function PluginsPanel({ onCreate }: { onCreate: () => void }): JS
                       e.stopPropagation()
                       handleUninstall(row)
                     }}
-                  />,
+                  />
                 ]}
               >
                 <List.Item.Meta
                   title={
                     <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                      {row.name}
+                      {locale === 'en' ? row.nameEn ?? row.name : row.name}
                     </Text>
                   }
                   description={

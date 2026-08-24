@@ -6,7 +6,7 @@ import { useSplitPane } from './useSplitPane'
 interface MarkdownEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
   showCode: boolean
 }
 

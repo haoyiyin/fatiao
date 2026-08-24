@@ -8,8 +8,13 @@ export type SessionPermissionMode = PermissionConfig | LegacyPermissionMode
 
 export type ModelOverride = { providerId: string; modelId: string }
 
-/** Renderer-owned follow-up queue item (in-memory only; not persisted). */
-export type KBTextSegment = { t: 'text'; v: string } | { t: 'kb'; id: string }
+/** Generic inline segment: plain text or a reference chip (KB, etc.). */
+export type RefSegment =
+  | { t: 'text'; v: string }
+  | { t: 'ref'; id: string; kind?: string }
+
+/** @deprecated aliases RefSegment; kept for persisted Message.kbSegments typing. */
+export type KBTextSegment = RefSegment
 
 export type QueuedMessage = {
   id: string
@@ -18,6 +23,8 @@ export type QueuedMessage = {
   attachments?: Attachment[]
   knowledgeBases?: { id: string; name: string }[]
   kbSegments?: KBTextSegment[]
+  // Dual-write during migration: mirrors knowledgeBases-derived kb mount until S1.3b deletes legacy.
+  mounts?: Record<string, unknown>
 }
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
@@ -83,7 +90,9 @@ export interface Session {
   folderName?: string | null
   modelOverride?: ModelOverride | null
   permissionMode?: SessionPermissionMode
-  knowledgeBaseIds?: string[]
+  // Generic agent-run mount map; KB ids live at mounts.kb (legacy top-level
+  // kb ids removed in S1.3b).
+  mounts?: Record<string, unknown>
   draftAttachments?: Attachment[]
   messages: Message[]
   artifacts: Artifact[]
@@ -92,6 +101,11 @@ export interface Session {
   openedArtifactIds?: string[]
   openedBrowserTabs?: { id: string; title: string; url: string }[]
   activeBrowserTabId?: string | null
+}
+
+/** KB ids live at Session.mounts.kb; legacy top-level kb ids removed in S1.3b. */
+export function getKbIds(session?: Session | null): string[] {
+  return (session?.mounts?.kb as string[] | undefined) ?? []
 }
 
 export interface LayoutState {
@@ -128,7 +142,7 @@ export type SessionAction =
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
-  | { type: 'session/setKnowledgeBaseIds'; sessionId: string; knowledgeBaseIds: string[] }
+  | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[] }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }

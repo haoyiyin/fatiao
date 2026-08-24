@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Button, Select, Dropdown, App } from 'antd'
+import { Button, Select, App } from 'antd'
 import {
   SendOutlined,
   BorderOutlined,
@@ -14,16 +14,22 @@ import {
   modelValueFromOverride,
   parseModelValue,
 } from '../hooks/useChatModelOptions'
-import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
+import { getKbIds, type ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { PermissionConfig } from '@fatiao/shared'
 import {
   FOCUS_COMPOSER_EVENT,
   scheduleComposerFocus,
 } from './composerFocus'
+import {
+  composerReportDraft,
+  composerRegister,
+  composerApplySetDraft,
+  composerApplyPushAttachment,
+} from './composerBridge'
 import { useConfirmFullPermission } from './permissionConfirm'
 import QueueStrip from './QueueStrip'
-import { openSettingsModelPage } from '../layout/settingsNav'
-import KbChipInput, { type KbChipInputHandle } from './KbChipInput'
+import { openPluginConfigPage } from '../layout/settingsNav'
+import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
 
@@ -82,9 +88,9 @@ interface ChatComposerProps {
     text: string,
     opts?: {
       modelOverride?: ModelOverride | null
-      knowledgeBaseIds?: string[]
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
+      mounts?: Record<string, unknown>
     },
     attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
@@ -111,13 +117,17 @@ export default function ChatComposer({
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
-  const chipInputRef = useRef<KbChipInputHandle>(null)
+  const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
+  const [kbFactoryOn, setKbFactoryOn] = useState(true)
+  const [modelsFactoryOn, setModelsFactoryOn] = useState(false)
+  const [modelsFactorySlug, setModelsFactorySlug] = useState<string | null>(null)
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(v.trim().length > 0)
+    composerReportDraft(v)
   }, [store.activeSessionId, dispatch])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
@@ -125,8 +135,26 @@ export default function ChatComposer({
   const loadKbs = useCallback(async () => {
     const res = (await window.api.kbList()) as {
       ok?: boolean
+      fatiaoCode?: string
       value?: { id: string; name: string; files?: { status?: string }[] }[]
     }
+    if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
+      setKbFactoryOn(false)
+      setKbOptions([])
+      const sid = store.activeSessionId
+      const leftover = getKbIds(store.sessions.find((s) => s.id === sid))
+      for (const id of leftover) chipInputRef.current?.removeChip(id)
+      if (sid && leftover.length > 0) {
+        dispatch({
+          type: 'session/setMounts',
+          sessionId: sid,
+          mounts: { kb: [] },
+        })
+      }
+      return
+    }
+    if (res?.ok === false) return
+    setKbFactoryOn(true)
     const kbs = Array.isArray(res?.value) ? res.value : []
     const ingestedIds = new Set(
       kbs
@@ -145,19 +173,53 @@ export default function ChatComposer({
       })),
     )
     // Prune chips already in the input for KBs that just entered upload/empty state.
-    const activeKbIds = store.sessions.find((s) => s.id === store.activeSessionId)?.knowledgeBaseIds ?? []
+    const activeKbIds = getKbIds(store.sessions.find((s) => s.id === store.activeSessionId))
     const pruned = activeKbIds.filter((id) => ingestedIds.has(id))
     if (pruned.length !== activeKbIds.length) {
       dispatch({
-        type: 'session/setKnowledgeBaseIds',
+        type: 'session/setMounts',
         sessionId: store.activeSessionId!,
-        knowledgeBaseIds: pruned,
+        mounts: { kb: pruned },
       })
     }
   }, [store, dispatch])
 
   useEffect(() => {
     void loadKbs()
+  }, [loadKbs])
+
+  // ── Plugin composer bridge (capability-gated: composer) ──
+  useEffect(() => {
+    const offBridge = composerRegister({
+      setDraft: (text: string) => {
+        textRef.current = text
+        handleTextChange(text)
+      },
+      pushAttachment: (a: Attachment) => {
+        setPendingAttachments((prev) => [...prev, { ...a, id: a.id ?? crypto.randomUUID() }])
+      },
+    })
+    const offSet = window.api.onPluginComposerSetDraft((text) => composerApplySetDraft(text))
+    const offPush = window.api.onPluginComposerPushAttachment((a) =>
+      composerApplyPushAttachment(a as Attachment),
+    )
+    return () => {
+      offBridge()
+      offSet()
+      offPush()
+    }
+  }, [handleTextChange])
+
+  useEffect(() => {
+    const off =
+      typeof window.api.onPluginsChanged === 'function'
+        ? window.api.onPluginsChanged(() => {
+            void loadKbs()
+          })
+        : undefined
+    return () => {
+      off?.()
+    }
   }, [loadKbs])
 
   // KB upload progress (any phase) → refresh so disabled state stays current.
@@ -168,16 +230,45 @@ export default function ChatComposer({
     return off
   }, [loadKbs])
 
+  // "Add custom model" option is gated by an enabled pack that declares the
+  // 'model' runtime port (not by a hardcoded slug). Off until a load confirms.
+  const loadModelsFactory = useCallback(async () => {
+    try {
+      const res = (await window.api.pluginsList()) as {
+        ok?: boolean
+        value?: { slug?: string; enabled?: boolean; ports?: string[] }[]
+      }
+      if (res?.ok === false) return
+      const rows = Array.isArray(res?.value) ? res.value : []
+      const modelRow = rows.find((r) => r.enabled && (r.ports?.includes('model') ?? false)) ?? null
+      setModelsFactoryOn(modelRow !== null)
+      setModelsFactorySlug(modelRow?.slug ?? null)
+    } catch {
+      // keep conservative default (off) until a load succeeds
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadModelsFactory()
+    const off =
+      typeof window.api.onPluginsChanged === 'function'
+        ? window.api.onPluginsChanged(() => void loadModelsFactory())
+        : undefined
+    return () => {
+      off?.()
+    }
+  }, [loadModelsFactory])
+
   const activeSession = store.sessions.find((s) => s.id === store.activeSessionId)
-  const kbIds = activeSession?.knowledgeBaseIds ?? []
+  const kbIds = getKbIds(activeSession)
 
   const handleKbIdsChange = useCallback(
     (ids: string[]) => {
       if (!store.activeSessionId) return
       dispatch({
-        type: 'session/setKnowledgeBaseIds',
+        type: 'session/setMounts',
         sessionId: store.activeSessionId,
-        knowledgeBaseIds: ids,
+        mounts: { kb: ids },
       })
     },
     [store.activeSessionId, dispatch],
@@ -219,7 +310,7 @@ export default function ChatComposer({
   const handleModelChange = useCallback(
     (val: string | undefined) => {
       if (val === '__add_custom_model__') {
-        openSettingsModelPage()
+        if (modelsFactorySlug) openPluginConfigPage('plugin:' + modelsFactorySlug)
         return
       }
       if (!store.activeSessionId) return
@@ -349,14 +440,18 @@ export default function ChatComposer({
     if (!mo) return
     // Snapshot chips/segments BEFORE clear — setText('') used to keep chips
     // and getSegments() after that lost the typed text (only chips remained).
-    const sentKbs = kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
-    const sentIds = kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-    const segs = chipInputRef.current?.getSegments()
+    const sentKbs = kbFactoryOn
+      ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
+      : []
+    const sentIds = kbFactoryOn
+      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+      : []
+    const segs = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
     chipInputRef.current?.clear()
     void Promise.resolve(
       onSend(
         trimmed,
-        { modelOverride: mo, knowledgeBaseIds: sentIds, knowledgeBases: sentKbs, kbSegments: segs },
+        { modelOverride: mo, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds } },
         atts,
       ),
     ).then((ok) => {
@@ -367,15 +462,15 @@ export default function ChatComposer({
       } else {
         if (kbIds.length > 0) {
           dispatch({
-            type: 'session/setKnowledgeBaseIds',
+            type: 'session/setMounts',
             sessionId: store.activeSessionId!,
-            knowledgeBaseIds: [],
+            mounts: { kb: [] },
           })
         }
         setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
       }
     })
-  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions])
+  }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
 
@@ -387,10 +482,12 @@ export default function ChatComposer({
     // instead of disposed + cold-spawned. Filter to ingested KBs (same set the
     // run actually sends).
     warmupOnce(store.activeSessionId, {
-      knowledgeBaseIds: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested),
+      mounts: kbFactoryOn
+        ? { kb: kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested) }
+        : {},
       modelOverride: modelOverride ?? undefined,
     })
-  }, [store.activeSessionId, modelOverride, kbIds, kbOptions])
+  }, [store.activeSessionId, modelOverride, kbIds, kbOptions, kbFactoryOn])
 
   const handleComposerKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
@@ -405,7 +502,10 @@ export default function ChatComposer({
       <div className="ft-composer-card">
         <div className="ft-composer-left-rail">
             <div className="ft-composer-left-rail-slot">
-              <HostSlotOutlet name="conversation.input.left" />
+              <HostSlotOutlet
+                name="conversation.input.left"
+                owner={{ kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
+              />
             </div>
             <div className="ft-composer-left-rail-bottom">
               <div className="ft-composer-left-rail-actions">
@@ -417,20 +517,6 @@ export default function ChatComposer({
                   title={t(locale, 'composer.upload')}
                   aria-label={t(locale, 'composer.upload')}
                 />
-                <Dropdown
-                  trigger={['click']}
-                  onOpenChange={(open) => { if (open) void loadKbs() }}
-                  menu={{
-                    items: kbOptions.map((kb) => ({ key: kb.id, label: kb.name, disabled: !kb.ingested })),
-                    selectable: true,
-                    multiple: true,
-                    selectedKeys: activeSession?.knowledgeBaseIds ?? [],
-                    onSelect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                    onDeselect: ({ selectedKeys }) => applyKbKeys(selectedKeys),
-                  }}
-                >
-                  <Button type="text" className="ft-composer-send" disabled={!store.activeSessionId} title={t(locale, 'composer.kbButton')} aria-label={t(locale, 'composer.kbButton')}><span className="ft-at-glyph">@</span></Button>
-                </Dropdown>
               </div>
               <PermissionControls
                 value={activeSession?.permissionMode}
@@ -445,7 +531,7 @@ export default function ChatComposer({
         </div>
         <div className="ft-composer-main">
         <div className="ft-composer-input-wrap">
-          <KbChipInput
+          <RefChipInput
             ref={chipInputRef}
             kbIds={kbIds}
             kbOptions={kbOptions}
@@ -467,10 +553,12 @@ export default function ChatComposer({
           onChange={handleModelChange}
           options={[
             ...options.map((o) => ({ label: o.label, value: o.value })),
-            {
-              label: t(locale, 'composer.model.addCustom'),
-              value: '__add_custom_model__',
-            },
+            ...(modelsFactoryOn
+              ? [{
+                  label: t(locale, 'composer.model.addCustom'),
+                  value: '__add_custom_model__',
+                }]
+              : []),
           ]}
           placeholder={
             options.length === 0

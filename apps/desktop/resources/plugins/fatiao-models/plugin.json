@@ -1,0 +1,9 @@
+{
+  "id": "fatiao.models",
+  "name": "自定义模型",
+  "nameEn": "Custom Models",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui"],
+  "ports": ["model"]
+}

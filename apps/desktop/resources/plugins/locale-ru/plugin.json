@@ -1,0 +1,8 @@
+{
+  "id": "locale-ru",
+  "api": 2,
+  "bricks": ["i18n"],
+  "version": "1.0.0",
+  "name": "Русский пакет",
+  "nameEn": "Russian Pack"
+}

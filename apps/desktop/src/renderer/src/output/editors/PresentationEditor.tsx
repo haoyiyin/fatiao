@@ -16,7 +16,7 @@ import {
 interface PresentationEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
-  locale: 'zh' | 'en'
+  locale: string
 }
 
 function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {

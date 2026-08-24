@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button, Empty, Input, InputNumber, Select, Space, Switch, Typography, App } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, type MessageKey } from '../i18n/i18n'
+import { HostSlotOutlet, useSlotEntries } from '../slots/SlotHost'
 
 const { Text } = Typography
 
@@ -16,6 +17,7 @@ interface PluginOption {
   required?: boolean
   default?: string | number | boolean
   choices?: string[]
+  labelEn?: string
 }
 
 type PluginConfig = Record<string, string | number | boolean>
@@ -23,9 +25,24 @@ type PluginConfig = Record<string, string | number | boolean>
 interface PluginDetail {
   pluginId: string
   name: string
+  nameEn?: string
   description?: string
+  descriptionEn?: string
   options: PluginOption[]
   config: PluginConfig
+  slug?: string
+}
+
+interface ChromeState {
+  defaults: Record<string, Record<string, boolean>>
+  pins: Record<string, Record<string, boolean>>
+}
+
+/** Known pin seats → i18n label key. */
+const SEAT_LABEL: Record<string, MessageKey> = {
+  'shell.nav.item': 'plugins.pin.nav',
+  'settings.tab': 'plugins.pin.settingsTab',
+  'conversation.input.left': 'plugins.pin.at',
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
@@ -54,9 +71,28 @@ export default function PluginConfigPage({
   const { locale } = settings
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [values, setValues] = useState<PluginConfig>({})
+  const [chrome, setChrome] = useState<ChromeState>({ defaults: {}, pins: {} })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
+  const configSeats = useSlotEntries('plugin.config')
+
+  const loadChrome = useCallback(async () => {
+    try {
+      const res = (await api().pluginsGetChrome()) as {
+        ok: boolean
+        value?: ChromeState
+      }
+      if (res?.ok && res.value) {
+        setChrome({
+          defaults: res.value.defaults ?? {},
+          pins: res.value.pins ?? {},
+        })
+      }
+    } catch {
+      // chrome load failure is non-fatal; pin switches fall back to defaults
+    }
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -74,6 +110,7 @@ export default function PluginConfigPage({
       setLoadFailed(false)
       setDetail(res.value)
       setValues(seedValues(res.value))
+      void loadChrome()
     } catch {
       setLoadFailed(true)
       msg.error(t(locale, 'plugins.configLoadError'))
@@ -88,6 +125,32 @@ export default function PluginConfigPage({
 
   const setVal = (key: string, v: string | number | boolean) => {
     setValues((prev) => ({ ...prev, [key]: v }))
+  }
+
+  const pinChecked = (slug: string, seat: string): boolean => {
+    const explicit = chrome.pins[slug]?.[seat]
+    if (typeof explicit === 'boolean') return explicit
+    return chrome.defaults[slug]?.[seat] === true
+  }
+
+  const handleTogglePin = async (slug: string, seat: string, pinned: boolean) => {
+    // optimistic local update
+    setChrome((prev) => ({
+      ...prev,
+      pins: {
+        ...prev.pins,
+        [slug]: { ...(prev.pins[slug] ?? {}), [seat]: pinned },
+      },
+    }))
+    try {
+      const res = (await api().pluginsSetPin({ storageKey: slug, seat, pinned })) as {
+        ok: boolean
+        message?: string
+      }
+      if (!res?.ok) msg.error(res?.message || t(locale, 'plugins.pin.saveError'))
+    } catch {
+      msg.error(t(locale, 'plugins.pin.saveError'))
+    }
   }
 
   const handleSave = async () => {
@@ -121,6 +184,10 @@ export default function PluginConfigPage({
     }
   }
 
+  const slug = detail?.slug
+  const hasConfigSeat = !!slug && configSeats.some((e) => e.id === slug)
+  const hasManifestPins = !!slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0
+
   return (
     <div className="ft-auto-panel ft-skills-panel">
       <div className="ft-skills-header">
@@ -134,7 +201,8 @@ export default function PluginConfigPage({
             title={t(locale, 'plugins.configBack')}
           />
           <Text strong style={{ fontSize: 14, color: 'var(--ft-text-title)' }}>
-            {detail?.name || t(locale, 'plugins.configTitle')}
+            {(locale === 'en' ? detail?.nameEn ?? detail?.name : detail?.name) ||
+              t(locale, 'plugins.configTitle')}
           </Text>
         </Space>
         {detail && detail.options.length > 0 ? (
@@ -146,18 +214,45 @@ export default function PluginConfigPage({
       <div className="ft-skills-body" style={{ padding: '12px 16px' }}>
         {loadFailed && !detail && !loading ? (
           <Empty description={t(locale, 'plugins.configLoadError')} style={{ marginTop: 40 }} />
-        ) : detail && detail.options.length === 0 && !loading ? (
+        ) : detail && detail.options.length === 0 && !hasConfigSeat && !hasManifestPins && !loading ? (
           <Empty description={t(locale, 'plugins.configEmpty')} style={{ marginTop: 40 }} />
         ) : (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <>
+            <Space direction="vertical" size={16} style={{ width: '100%' }}>
             {detail?.description ? (
               <Text type="secondary">{detail.description}</Text>
+            ) : null}
+            {slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0 ? (
+              <div>
+                <Text strong style={{ fontSize: 13 }}>
+                  {t(locale, 'plugins.pin.section')}
+                </Text>
+                <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 8 }}>
+                  {Object.keys(chrome.defaults[slug] ?? {}).map((seat) => (
+                    <div
+                      key={seat}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                      }}
+                    >
+                      <Text>{t(locale, SEAT_LABEL[seat] ?? 'plugins.pin.section')}</Text>
+                      <Switch
+                        checked={pinChecked(detail.slug as string, seat)}
+                        onChange={(on) => void handleTogglePin(detail.slug as string, seat, on)}
+                      />
+                    </div>
+                  ))}
+                </Space>
+              </div>
             ) : null}
             {detail?.options.map((opt) => (
               <div key={opt.key}>
                 <div style={{ marginBottom: 4 }}>
                   <Text>
-                    {opt.label}
+                    {locale === 'en' ? opt.labelEn ?? opt.label : opt.label}
                     {opt.required ? ' *' : ''}
                   </Text>
                 </div>
@@ -201,7 +296,11 @@ export default function PluginConfigPage({
               </div>
             ))}
           </Space>
-        )}
+          {detail?.slug ? (
+            <HostSlotOutlet name="plugin.config" opts={{ filterId: detail.slug }} />
+          ) : null}
+        </>
+      )}
       </div>
     </div>
   )

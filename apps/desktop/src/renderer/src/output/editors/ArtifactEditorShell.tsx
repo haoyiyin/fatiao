@@ -50,7 +50,7 @@ function EditableEditor({
   locale,
 }: {
   artifactId: string
-  locale: 'zh' | 'en'
+  locale: string
 }): JSX.Element {
   const { draft, title, format, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo } =
     useArtifactDraft(artifactId)
@@ -239,7 +239,7 @@ function EditorBody({
 }: {
   artifactId: string
   format: ArtifactFormat
-  locale: 'zh' | 'en'
+  locale: string
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   showCode: boolean

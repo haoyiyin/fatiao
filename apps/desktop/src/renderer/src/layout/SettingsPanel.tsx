@@ -1,4 +1,5 @@
-import { Segmented, Radio, Switch } from 'antd'
+import { useEffect, useState } from 'react'
+import { Segmented, Select, Switch } from 'antd'
 import {
   SettingOutlined,
   CloudOutlined,
@@ -10,7 +11,7 @@ import {
   ExperimentOutlined
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
+import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import ModelAuthSection from './ModelAuthSection'
@@ -18,6 +19,7 @@ import MemorySection from './MemorySection'
 import EvolutionSection from './EvolutionSection'
 import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
+import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 
 interface SettingsPanelProps {
   tab: SettingsTabKey
@@ -27,6 +29,17 @@ interface SettingsPanelProps {
 export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps): JSX.Element {
   const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
+  const [localeVersion, setLocaleVersion] = useState(0)
+  useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
+  const modelTaken = useSlotHasOccupant('settings.model')
+  const evolutionTaken = useSlotHasOccupant('shell.main.evolution')
+  const memoryOn = settings.agentMemory !== false
+  const evolutionOn = settings.agentSelfImprove !== false
+
+  useEffect(() => {
+    if (tab === 'memory' && settings.agentMemory === false) onTabChange('general')
+    if (tab === 'evolution' && settings.agentSelfImprove === false) onTabChange('general')
+  }, [tab, settings.agentMemory, settings.agentSelfImprove, onTabChange])
 
   return (
     <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -37,8 +50,12 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
           options={[
             { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
             { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
-            { label: t(locale, 'settings.tabMemory'), value: 'memory', icon: <DatabaseOutlined /> },
-            { label: t(locale, 'settings.tabEvolution'), value: 'evolution', icon: <ExperimentOutlined /> },
+            ...(memoryOn
+              ? [{ label: t(locale, 'settings.tabMemory'), value: 'memory' as const, icon: <DatabaseOutlined /> }]
+              : []),
+            ...(evolutionOn
+              ? [{ label: t(locale, 'settings.tabEvolution'), value: 'evolution' as const, icon: <ExperimentOutlined /> }]
+              : []),
             { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> }
           ]}
         />
@@ -65,15 +82,15 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
               <div style={{ marginBottom: 8, fontWeight: 500 }}>
                 <GlobalOutlined /> {t(locale, 'settings.language')}
               </div>
-              <Radio.Group
+              <Select
                 value={settings.locale}
-                onChange={(e) => setLocale(e.target.value as AppLocale)}
-                optionType="button"
-                buttonStyle="solid"
-              >
-                <Radio.Button value="zh">{t(locale, 'settings.langZh')}</Radio.Button>
-                <Radio.Button value="en">{t(locale, 'settings.langEn')}</Radio.Button>
-              </Radio.Group>
+                onChange={(v) => setLocale(v)}
+                style={{ width: 200 }}
+                options={listLocales().map((code) => ({
+                  value: code,
+                  label: localeDisplayName(code),
+                }))}
+              />
             </div>
 
             <div style={{ marginBottom: 24 }}>
@@ -96,11 +113,14 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             </div>
           </>
         ) : tab === 'model' ? (
-          <ModelAuthSection locale={locale} />
+          <>
+            <ModelAuthSection locale={locale} />
+            {modelTaken ? <HostSlotOutlet name="settings.model" /> : null}
+          </>
         ) : tab === 'memory' ? (
           <MemorySection />
         ) : tab === 'evolution' ? (
-          <EvolutionSection />
+          evolutionTaken ? <HostSlotOutlet name="shell.main.evolution" /> : <EvolutionSection />
         ) : (
           <AboutSection />
         )}

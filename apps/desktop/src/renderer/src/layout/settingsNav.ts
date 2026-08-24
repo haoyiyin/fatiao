@@ -7,3 +7,10 @@ export type SettingsTabKey = 'general' | 'model' | 'memory' | 'evolution' | 'abo
 export function openSettingsModelPage(): void {
   window.dispatchEvent(new Event(OPEN_SETTINGS_MODEL_EVENT))
 }
+
+/** Open Plugins panel with a plugin config page selected (composer “add custom model” jump). */
+export const OPEN_PLUGIN_CONFIG_EVENT = 'fatiao:open-plugin-config'
+
+export function openPluginConfigPage(pluginId: string): void {
+  window.dispatchEvent(new CustomEvent(OPEN_PLUGIN_CONFIG_EVENT, { detail: { pluginId } }))
+}

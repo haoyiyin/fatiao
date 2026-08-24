@@ -1,4 +1,17 @@
-export type AppLocale = 'zh' | 'en'
+export type AppLocale = string
+
+export function detectLocale(): string {
+  if (typeof navigator === 'undefined' || !navigator.language) return 'en'
+  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+}
+
+let currentLocale = 'zh'
+export function setCurrentLocale(l: string): void {
+  currentLocale = l
+}
+export function getCurrentLocale(): string {
+  return currentLocale
+}
 
 export type MessageKey =
   | 'nav.newTask'
@@ -222,6 +235,9 @@ export type MessageKey =
   | 'plugins.enabled'
   | 'plugins.disabled'
   | 'plugins.create'
+  | 'plugins.paneStealConfirm'
+  | 'plugins.factoryGroup'
+  | 'common.ok'
   | 'plugins.createTemplate'
   | 'plugins.configTitle'
   | 'plugins.configEmpty'
@@ -231,6 +247,11 @@ export type MessageKey =
   | 'plugins.configLoadError'
   | 'plugins.configBack'
   | 'plugins.configRequired'
+  | 'plugins.pin.section'
+  | 'plugins.pin.nav'
+  | 'plugins.pin.settingsTab'
+  | 'plugins.pin.at'
+  | 'plugins.pin.saveError'
   | 'workshop.tab'
   | 'workshop.installedTab'
   | 'workshop.steamOffline'
@@ -708,6 +729,9 @@ const zh: Record<MessageKey, string> = {
   'plugins.enabled': '已启用',
   'plugins.disabled': '已禁用',
   'plugins.create': '制作插件',
+  'plugins.paneStealConfirm': '启用后可能占用已有面板，确定继续？关闭出厂能力不删磁盘数据。',
+  'plugins.factoryGroup': '出厂',
+  'common.ok': '确定',
   'plugins.createTemplate': '帮我做一个插件：',
   'plugins.configTitle': '插件配置',
   'plugins.configEmpty': '这个插件没有需要填写的配置',
@@ -717,6 +741,11 @@ const zh: Record<MessageKey, string> = {
   'plugins.configLoadError': '加载配置失败',
   'plugins.configBack': '返回',
   'plugins.configRequired': '这项是必填的',
+  'plugins.pin.section': '显示位置',
+  'plugins.pin.nav': '左侧栏',
+  'plugins.pin.settingsTab': '设置页签',
+  'plugins.pin.at': '输入框 @',
+  'plugins.pin.saveError': '保存失败',
   'workshop.tab': '工坊',
   'workshop.installedTab': '已安装',
   'workshop.steamOffline': 'Steam 未运行，无法浏览工坊',
@@ -971,6 +1000,11 @@ const zh: Record<MessageKey, string> = {
   'artifact.err.notFound': '产物不存在',
 }
 
+// Complete union of chrome message keys, built from the zh dict (the source of
+// truth). Used at runtime to whitelist unprefixed host-locale overrides from
+// i18n bricks — unknown keys are dropped, never registered.
+export const MESSAGE_KEYS: ReadonlySet<string> = new Set(Object.keys(zh))
+
 const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
   'nav.emptyTasks': 'No tasks',
@@ -1194,6 +1228,9 @@ const en: Record<MessageKey, string> = {
   'plugins.enabled': 'Enabled',
   'plugins.disabled': 'Disabled',
   'plugins.create': 'Create plugin',
+  'plugins.paneStealConfirm': 'Enabling may take over a pane. Factory disable keeps disk data. Continue?',
+  'plugins.factoryGroup': 'Built-in',
+  'common.ok': 'OK',
   'plugins.createTemplate': 'Help me make a plugin: ',
   'plugins.configTitle': 'Plugin settings',
   'plugins.configEmpty': 'This plugin has no settings to fill in',
@@ -1203,6 +1240,11 @@ const en: Record<MessageKey, string> = {
   'plugins.configLoadError': 'Failed to load settings',
   'plugins.configBack': 'Back',
   'plugins.configRequired': 'This field is required',
+  'plugins.pin.section': 'Show in',
+  'plugins.pin.nav': 'Sidebar',
+  'plugins.pin.settingsTab': 'Settings tab',
+  'plugins.pin.at': 'Composer @',
+  'plugins.pin.saveError': 'Save failed',
   'workshop.tab': 'Workshop',
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',
@@ -1458,14 +1500,68 @@ const en: Record<MessageKey, string> = {
   'artifact.err.notFound': 'Artifact not found',
 }
 
+const overlay = new Map<string, Map<string, string>>()
+let localeVersion = 0
+const localeListeners = new Set<() => void>()
+
+function bumpLocales(): void {
+  localeVersion++
+  for (const cb of localeListeners) cb()
+}
+
+export function registerLocaleStrings(locale: string, entries: Record<string, string>): void {
+  let m = overlay.get(locale)
+  if (!m) {
+    m = new Map<string, string>()
+    overlay.set(locale, m)
+  }
+  for (const [k, v] of Object.entries(entries)) m.set(k, v)
+  bumpLocales()
+}
+
+export function localeDisplayName(code: string): string {
+  if (code === 'zh') return zh['settings.langZh']
+  if (code === 'en') return en['settings.langEn']
+  const o = overlay.get(code)?.get('settings.langZh')
+  return typeof o === 'string' && o ? o : code
+}
+
+export function resetLocaleOverlays(locales?: string[]): void {
+  if (locales && locales.length) {
+    for (const l of locales) overlay.delete(l)
+  } else {
+    overlay.clear()
+  }
+  bumpLocales()
+}
+
+export function listLocales(): string[] {
+  const set = new Set<string>(['zh', 'en'])
+  for (const l of overlay.keys()) set.add(l)
+  return Array.from(set)
+}
+
+export function subscribeLocales(cb: () => void): () => void {
+  localeListeners.add(cb)
+  return () => {
+    localeListeners.delete(cb)
+  }
+}
+
 export function t(
-  locale: AppLocale,
-  key: MessageKey,
+  locale: string,
+  key: string,
   vars?: Record<string, string | number>,
 ): string {
-  const dict = locale === 'zh' ? zh : en
-  let str = dict[key]
-  if (vars && str) {
+  let str: string | undefined = overlay.get(locale)?.get(key)
+  if (str === undefined) str = overlay.get('zh')?.get(key)
+  if (str === undefined) str = overlay.get('en')?.get(key)
+  if (str === undefined) {
+    const base = (locale === 'zh' ? zh : en) as Record<string, string>
+    str = base[key]
+  }
+  if (str === undefined) return key
+  if (vars) {
     for (const [k, v] of Object.entries(vars)) {
       str = str.replace(`{${k}}`, String(v))
     }

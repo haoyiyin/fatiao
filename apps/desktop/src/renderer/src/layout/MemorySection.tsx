@@ -57,6 +57,7 @@ export default function MemorySection(): JSX.Element {
   const [editEntry, setEditEntry] = useState<MemoryEntry | null>(null)
   const [editText, setEditText] = useState('')
   const [saving, setSaving] = useState(false)
+  const factoryOn = settings.agentMemory !== false
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -82,8 +83,8 @@ export default function MemorySection(): JSX.Element {
   }, [locale])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (factoryOn) void refresh()
+  }, [refresh, factoryOn])
 
   const openEdit = useCallback((entry: MemoryEntry) => {
     setEditEntry(entry)
@@ -168,6 +169,10 @@ export default function MemorySection(): JSX.Element {
   const entries = listValue?.entries ?? []
   const counts = listValue?.counts ?? { user: 0, memory: 0, failure: 0 }
   const totalCount = counts.user + counts.memory + counts.failure
+
+  if (!factoryOn) {
+    return <Empty description={t(locale, 'settings.memory.empty')} />
+  }
 
   return (
     <div>

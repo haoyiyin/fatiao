@@ -1,0 +1,10 @@
+{
+  "id": "locale-zh-hant",
+  "name": "繁體中文包",
+  "nameEn": "Traditional Chinese Pack",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": [
+    "i18n"
+  ]
+}

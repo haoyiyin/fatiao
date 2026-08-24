@@ -9,7 +9,6 @@ import {
   MenuUnfoldOutlined,
   BookOutlined,
   ClockCircleOutlined,
-  ReadOutlined,
   ApiOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -33,7 +32,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-
   // Automation history sessions live under 自动化→历史, not task list
   const sessions = store.sessions
     .filter((s) => !s.id.startsWith('auto_sess_'))
@@ -127,17 +125,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <div style={{ marginTop: 4 }}>
             <Button
               type="text"
-              icon={<ReadOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('knowledge')}
-              style={mainView === 'knowledge' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.knowledge')}
-              aria-label={t(locale, 'nav.knowledge')}
-            />
-          </div>
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
               icon={<ApiOutlined />}
               onMouseDown={preventSidebarFocus}
               onClick={() => onMainViewChange('plugins')}
@@ -168,6 +155,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
               aria-label={t(locale, 'nav.automation')}
             />
           </div>
+          <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
           <HostSlotOutlet name="sidebar.footer.action" />
@@ -215,14 +203,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <Text>{t(locale, 'nav.newTask')}</Text>
           </div>
           <div
-            className={`ft-nav-item${mainView === 'knowledge' ? ' active' : ''}`}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('knowledge')}
-          >
-            <ReadOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.knowledge')}</Text>
-          </div>
-          <div
             className={`ft-nav-item${mainView === 'plugins' ? ' active' : ''}`}
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('plugins')}
@@ -246,6 +226,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
             <ClockCircleOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.automation')}</Text>
           </div>
+          <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
         <div className="ft-sidebar-list">
           {sessions.length === 0 ? (

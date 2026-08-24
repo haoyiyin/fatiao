@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent } from '../../../main/agent/types'
-import type { SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
+import { getKbIds, type SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
@@ -793,6 +793,7 @@ export function useAgentBridge() {
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
     kbSegments?: KBTextSegment[],
+    mounts?: Record<string, unknown>,
   ): boolean => {
     const q = queueRef.current.get(sid) ?? []
     if (q.length >= MAX_QUEUE) return false
@@ -803,6 +804,7 @@ export function useAgentBridge() {
       ...(attachments?.length ? { attachments } : {}),
       ...(knowledgeBases?.length ? { knowledgeBases } : {}),
       ...(kbSegments?.length ? { kbSegments } : {}),
+      ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
     }
     queueRef.current.set(sid, [...q, entry])
     bumpQueue()
@@ -838,7 +840,7 @@ export function useAgentBridge() {
     queueRef.current.set(sid, shifted)
     bumpQueue()
     try {
-      await runOne(sid, next.text, undefined, next.attachments, next.knowledgeBases, next.kbSegments)
+      await runOne(sid, next.text, next.mounts ? { mounts: next.mounts } : undefined, next.attachments, next.knowledgeBases, next.kbSegments)
     } finally {
       drainLockRef.current.delete(sid)
       // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
@@ -856,7 +858,7 @@ export function useAgentBridge() {
     text: string,
     opts?: {
       modelOverride?: import('../types/session').ModelOverride | null
-      knowledgeBaseIds?: string[]
+      mounts?: Record<string, unknown>
     },
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
@@ -969,10 +971,7 @@ export function useAgentBridge() {
       const session = cur3.sessions.find((s) => s.id === sid)
       const mo = opts?.modelOverride ?? session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
-      // Per-send ids only. Session knowledgeBaseIds is the composer draft and
-      // is cleared on send — never reuse it as the run's KB mount list.
-      const knowledgeBaseIds: string[] =
-        opts?.knowledgeBaseIds ?? knowledgeBases?.map((k) => k.id) ?? []
+      const mounts = opts?.mounts
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -990,15 +989,15 @@ export function useAgentBridge() {
         const api = (window.api as {
           agentWarmup?: (p: {
             sessionId: string
-            knowledgeBaseIds?: string[]
             modelOverride?: { providerId: string; modelId: string }
+            mounts?: Record<string, unknown>
           }) => Promise<{ ok?: boolean; ready?: boolean }>
         })?.agentWarmup
         if (typeof api === 'function') {
           await api({
             sessionId: sid,
             ...(mo?.providerId && mo?.modelId ? { modelOverride: mo } : {}),
-            ...(knowledgeBaseIds.length > 0 ? { knowledgeBaseIds } : {}),
+            ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
           })
         }
       } catch {
@@ -1009,7 +1008,7 @@ export function useAgentBridge() {
         goal,
         modelOverride: mo,
         permissionMode,
-        knowledgeBaseIds,
+        ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       })) as {
         ok?: boolean
@@ -1229,9 +1228,9 @@ export function useAgentBridge() {
       const session = cur3.sessions.find((s) => s.id === sessionId)
       const mo = session?.modelOverride ?? undefined
       const permissionMode = session?.permissionMode ?? 'default'
-      const knowledgeBaseIds: string[] =
-        editKbIds ??
-        ((session as { knowledgeBaseIds?: string[] } | undefined)?.knowledgeBaseIds) ?? []
+      const kbIds = editKbIds ?? getKbIds(session)
+      // Carry session mounts (kb + any plugin mounts) and re-pin kb.
+      const mounts: Record<string, unknown> = { ...(session?.mounts ?? {}), kb: kbIds }
       if (mo?.providerId && mo?.modelId) {
         setLastChatModelRef.current({
           providerId: mo.providerId,
@@ -1244,7 +1243,7 @@ export function useAgentBridge() {
         modelOverride: mo,
         permissionMode,
         editLastUser: true,
-        knowledgeBaseIds,
+        ...(Object.keys(mounts).length ? { mounts } : {}),
         attachments: editedAtts?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
       })) as {
         ok?: boolean
@@ -1334,9 +1333,9 @@ export function useAgentBridge() {
         modelOverride?: import('../types/session').ModelOverride | null
         permissionMode?: SessionPermissionMode
         attachments?: Attachment[]
-        knowledgeBaseIds?: string[]
         knowledgeBases?: { id: string; name: string }[]
         kbSegments?: KBTextSegment[]
+        mounts?: Record<string, unknown>
       },
       attachments?: Attachment[],
     ): Promise<boolean> => {
@@ -1395,13 +1394,13 @@ export function useAgentBridge() {
         drainLockRef.current.has(sid)
 
       if (isBusy) {
-        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments)
+        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments, opts?.mounts)
       }
 
       // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
       const pending = queueRef.current.get(sid)
       if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments)
+        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments, opts?.mounts)
         if (ok) void tryDrainQueue(sid)
         return ok
       }

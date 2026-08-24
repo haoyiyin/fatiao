@@ -99,7 +99,7 @@ export async function listWorkshopItems(
   if (client === null) return { available: false, items: [] }
 
   const steam = client as unknown as WorkshopClient
-  const marker = tag === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+  const marker = tag === 'skill' ? 'SKILL.md' : 'plugin.json'
 
   try {
     // Do not set cachedResponseMaxAge: omitting skips SetAllowCachedResponse

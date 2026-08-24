@@ -1,14 +1,15 @@
 import { z } from 'zod'
 import { FatiaoErrorCode } from '@fatiao/shared'
-import type { Observation, ToolDef } from './types'
-import { register } from './registry'
-import { getCurrentAgentSessionId } from '../agent/runContext'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
+import type { Observation } from './types'
+import { knowledgeWanted } from '../pluginHost/knowledgePort'
+import { tryModelAuthDataRoot } from '../agent/modelAuth'
 
 type SidecarManager = typeof import('../knowledge/sidecarManager')
 
 let sidecar: SidecarManager | null = null
 
-/** Session → attached knowledge-base ids (scope jail for knowledge.ask). */
+/** Session → attached knowledge-base ids (scope jail for retrieval). */
 const kbScope = new Map<string, string[]>()
 
 export function setKnowledgeSidecar(s: SidecarManager): void {
@@ -31,8 +32,17 @@ const searchSchema = z.object({
 
 type SearchArgs = z.infer<typeof searchSchema>
 
-async function knowledgeAsk(args: SearchArgs): Promise<Observation> {
-  const sessionId = getCurrentAgentSessionId()
+async function searchKnowledge(
+  sessionId: string | null | undefined,
+  args: SearchArgs,
+): Promise<Observation> {
+  if (!knowledgeWanted(tryModelAuthDataRoot() ?? process.env['FATIAO_DATA_ROOT'])) {
+    return {
+      ok: false,
+      message: PLUGIN_ERR_ZH.E_PLUGIN_DISABLED,
+      fatiaoCode: PLUGIN_ERR.DISABLED,
+    }
+  }
   const attached = sessionId ? (kbScope.get(sessionId) ?? []) : []
   if (attached.length === 0) {
     return { ok: false, message: '当前会话未挂载知识库', fatiaoCode: FatiaoErrorCode.KB_NOT_FOUND }
@@ -71,14 +81,30 @@ async function knowledgeAsk(args: SearchArgs): Promise<Observation> {
   return { ok: true, value: { items } }
 }
 
-export const KNOWLEDGE_ASK_TOOL: ToolDef = {
-  name: 'knowledge.ask',
-  description:
-    'Retrieve-only semantic search over knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk iff score < 1.2; otherwise say no relevant notes. Cite the source filename. Never invent KB content. kbIds must be exact ids listed in the prompt KB section. Session must have those KBs attached.',
-  schema: searchSchema,
-  fn: (args) => knowledgeAsk(args as SearchArgs),
+/**
+ * Bridge for instance `retrieval` tools (S1.6a). Mirrors
+ * `plugin.fatiao-knowledge.ask`'s sidecar search path but takes the session
+ * id explicitly so pluginRuntime can drive the kbScope jail without the
+ * running agent's session context.
+ *
+ * S1.6b: the former static `knowledge.ask` tool moved to the factory pack
+ * fatiao-knowledge as a `retrieval` brick (`plugin.fatiao-knowledge.ask`); this
+ * function is the bridge that pack's tool drives, so nothing else registers.
+ */
+export async function runPluginRetrieval(
+  sessionId: string,
+  args: unknown,
+): Promise<Observation> {
+  const parsed = searchSchema.safeParse(args)
+  if (!parsed.success) {
+    return { ok: false, message: 'retrieval 参数无效（需要 query 与 kbIds）' }
+  }
+  return searchKnowledge(sessionId, parsed.data)
 }
 
-export function registerKnowledgeTools(): void {
-  register(KNOWLEDGE_ASK_TOOL)
-}
+/**
+ * S1.6b: the former static `knowledge.ask` tool moved to the fatiao-knowledge
+ * pack (`plugin.fatiao-knowledge.ask`). runPluginRetrieval is the bridge the
+ * pack drives; there is nothing left to register here.
+ */
+export function registerKnowledgeTools(): void {}

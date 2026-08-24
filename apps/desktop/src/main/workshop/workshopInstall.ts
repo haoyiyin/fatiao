@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
+import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
 import {
   getSteamClient,
   isSteamArchUnsupported,
@@ -216,10 +217,21 @@ export function derivePackageSlug(
   const nested = resolve(packageRoot) !== resolve(steamFolder)
   const base = basename(packageRoot)
   if (isSafeSlug(base) && (nested || !/^\d+$/.test(base))) return base
-  const fm = isSkill
-    ? parseFrontmatter(readFileSync(join(packageRoot, marker), 'utf-8'))
-    : parsePluginFrontmatter(readFileSync(join(packageRoot, marker), 'utf-8'))
-  if (fm.name && isSafeSlug(fm.name) && !/^\d+$/.test(fm.name)) return fm.name
+  let name: string | undefined
+  try {
+    if (isSkill) {
+      name = parseFrontmatter(readFileSync(join(packageRoot, marker), 'utf-8')).name
+    } else {
+      const m = JSON.parse(readFileSync(join(packageRoot, marker), 'utf-8')) as {
+        id?: unknown
+        name?: unknown
+      }
+      name = typeof m.id === 'string' ? m.id : typeof m.name === 'string' ? m.name : undefined
+    }
+  } catch {
+    name = undefined
+  }
+  if (name && isSafeSlug(name) && !/^\d+$/.test(name)) return name
   return null
 }
 
@@ -250,7 +262,7 @@ async function installWorkshopItemInner(
 
   const steam = client as unknown as WorkshopClient
   const isSkill = args.kind === 'skill'
-  const marker = isSkill ? 'SKILL.md' : 'PLUGIN.md'
+  const marker = isSkill ? 'SKILL.md' : 'plugin.json'
 
   await steam.workshop.subscribe(id)
   steam.workshop.download(id, true)
@@ -276,8 +288,10 @@ async function installWorkshopItemInner(
   const packageRoot = resolvePackageRoot(info.folder, marker)
   if (!packageRoot) {
     throw new WorkshopError(
-      'E_WORKSHOP_INVALID',
-      'workshop item is not a valid skill/plugin package',
+      isSkill ? 'E_WORKSHOP_INVALID' : PLUGIN_ERR.NEEDS_MANIFEST,
+      isSkill
+        ? 'workshop item is not a valid skill/plugin package'
+        : PLUGIN_ERR_ZH.E_PLUGIN_NEEDS_MANIFEST,
     )
   }
 
@@ -364,7 +378,7 @@ export async function unsubscribeWorkshopItem(
       args.kind === 'skill' ? ['skill', 'plugin'] : ['plugin', 'skill']
     for (const probe of probeKinds) {
       try {
-        const marker = probe === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+        const marker = probe === 'skill' ? 'SKILL.md' : 'plugin.json'
         const isSkillProbe = probe === 'skill'
         const info = steam.workshop.installInfo(id)
         if (info?.folder) {
@@ -488,7 +502,7 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
       ? [remembered.kind]
       : ['skill', 'plugin']
     for (const kind of kinds) {
-      const marker = kind === 'skill' ? 'SKILL.md' : 'PLUGIN.md'
+      const marker = kind === 'skill' ? 'SKILL.md' : 'plugin.json'
       const isSkill = kind === 'skill'
       let state: number
       try {

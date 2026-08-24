@@ -2827,7 +2827,7 @@ body,
   pointer-events: none;
 }
 
-.ft-composer-kb-chip {
+.ft-composer-ref-chip {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -2841,7 +2841,7 @@ body,
   cursor: default;
 }
 
-.ft-composer-kb-chip-x {
+.ft-composer-ref-chip-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2854,19 +2854,19 @@ body,
   cursor: pointer;
 }
 
-.ft-composer-kb-chip-x:hover {
+.ft-composer-ref-chip-x:hover {
   background: rgba(0, 0, 0, 0.12);
   color: #000;
 }
 
-.ft-bubble-kb-chips {
+.ft-bubble-ref-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 4px;
 }
 
-.ft-bubble-kb-seg-text {
+.ft-bubble-ref-seg-text {
   white-space: pre-wrap;
   word-break: break-word;
 }

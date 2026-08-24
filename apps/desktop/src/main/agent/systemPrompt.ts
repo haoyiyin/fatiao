@@ -12,6 +12,7 @@ import {
   AGENT_BRIDGE_DENY,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
+import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 
 // ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
 
@@ -99,7 +100,7 @@ app_start 白名单仅 notepad/explorer/calc/mspaint。
 - 用 read 读某技能的 SKILL.md；勿写 ~/.pi。
 - 用户要**制作技能**（含「帮我创建一个技能」这类空模板）→ 先听人话需求，再 **skill_author** 写 agent/skills/<slug>/SKILL.md。沙箱内允许写 agent/skills/；**禁止**声称「沙箱不能创建技能」。技能=说明书，下次加载进规划上下文，不是单独进程。
 
-插件 ≠ 技能 ≠ 工具。技能=说明书 SKILL.md。工具=一次调用。插件=积木（PLUGIN.md + 可选 provider.json / tools.json / ui/client.js），出现在左侧「插件」页。可贡献提供商、Stage-2 工具 plugin.<slug>.*、和/或输入框附近 UI。
+插件 ≠ 技能 ≠ 工具。技能=说明书 SKILL.md。工具=一次调用。插件=积木（plugin.json api:2 为 SoR；PLUGIN.md 仅 README；可选 provider.json / tools.json / ui/client.js），出现在左侧「插件」页。出厂能力（工作区/输入框/模型/记忆/进化/知识库/自动化）可禁用，关=藏 UI+卸工具，盘不动。可贡献提供商、Stage-2 工具 plugin.<slug>.*、和/或输入框附近 UI（含整页座位 shell.*）。旧仅 PLUGIN.md 的包无法加载。
 - 任意插件：用户能调的全部进配置页（options.json → config.json）。输入框只选插件这一档（有 provider 时）；模型/密钥/地区/baseUrl 用配置页。
 - 要改 UI → 先 plugin_list 读 seats / unopened / fallback。用户说人话位置：where 或 aliases 对得上 → 用该 name 写 clientJs；对不上或命中 unopened → **先** ask_user_question 一次（题「这个位置还不能放插件，改放到哪？」；选项=unopened.nearest 的 where（2–3 个，人话）+「先不做界面」；unopened.nearest 空=只能做工具/配置，说明为何画不了。禁止默默改洞、禁止 position:fixed 假画、禁止发明座位名。用户选了再 plugin_author。clientJs：纯 JS，无 JSX/import，React.createElement，return { inject:['slots'], apply(ctx){ return ctx.slots.register({ name, id, order }, Comp) } }。
 - 每个 option 必须被消费（{{config.key}} 或 apiKeyConfigKey / modelConfigKey / 推断模型 select）。禁止摆设 option。clientJs 不算消费 option。
@@ -220,12 +221,59 @@ function shellProbeFor(runtime: ShellRuntime): string {
     : SHELL_PROBE_FULL
 }
 
-/** KB appendix used by in-process systemPrompt and RPC prompt prefix. */
-export function formatKbSection(kbs?: Array<{ id: string; name: string }>): string {
-  if (!kbs || kbs.length === 0) return ''
-  return `\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n${kbs
-    .map((kb) => `- ${kb.name} (id: ${kb.id})`)
-    .join('\n')}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。`
+/**
+ * Generic per-session prompt appendix (S1.6c).
+ *
+ * Every enabled plugin may declare `capabilities.promptAppendix.template`.
+ * Each such template is rendered with the placeholder set below and the
+ * outputs are concatenated into the system prompt.
+ *
+ * Placeholders:
+ *   {{kbs}}            → JSON string of the kb list items (id/name)
+ *   {{mounts.<type>}}  → JSON string of that mount value
+ * Unknown placeholders render as empty string (never throw).
+ *
+ * When no enabled plugin declares a promptAppendix, the appendix is empty —
+ * the KB section now lives in the fatiao-knowledge pack manifest (S1.6c), so
+ * knowledgeBaseIds is no longer the primary input.
+ */
+export function buildAppendixes(
+  dataRoot: string | undefined,
+  mounts: Record<string, unknown> = {},
+  kbs?: Array<{ id: string; name: string }>,
+): string {
+  const declared =
+    dataRoot === undefined
+      ? []
+      : listPluginCapabilities(dataRoot).filter(
+          (r) => r.capabilities.promptAppendix?.template,
+        )
+  if (declared.length === 0) {
+    // S1.6c: no declaring plugin → empty appendix; KB text lives in the pack
+    // manifest (fatiao-knowledge promptAppendix template).
+    return ''
+  }
+  const kbsJson = JSON.stringify(kbs ?? [])
+  return declared
+    .map((r) => renderTemplate(r.capabilities.promptAppendix!.template, kbsJson, mounts))
+    .join('\n')
+}
+
+function renderTemplate(
+  tpl: string,
+  kbsJson: string,
+  mounts: Record<string, unknown>,
+): string {
+  return tpl.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, raw: string) => {
+    const key = raw.trim()
+    if (key === 'kbs') return kbsJson
+    if (key.startsWith('mounts.')) {
+      const type = key.slice('mounts.'.length)
+      const v = mounts[type]
+      return v === undefined ? '' : JSON.stringify(v)
+    }
+    return ''
+  })
 }
 
 /** Production system prompt: base + runtime env + shell probe rules. */
@@ -233,11 +281,13 @@ export function buildSystemPrompt(
   runtime?: ShellRuntime,
   selfImproveOn: boolean = true,
   kbs?: Array<{ id: string; name: string }>,
+  dataRoot?: string,
+  mounts: Record<string, unknown> = {},
 ): string {
   const base = selfImproveOn
     ? SYSTEM_PROMPT
     : SYSTEM_PROMPT.replace(INTENT_D_SELF_IMPROVE, INTENT_D_ASK).replace(INTENT_D_HEADING, INTENT_D_HEADING_ASK)
-  const kbSection = formatKbSection(kbs)
-  if (!runtime) return base + kbSection
-  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${kbSection}`
+  const appendix = buildAppendixes(dataRoot, mounts, kbs)
+  if (!runtime) return base + appendix
+  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${appendix}`
 }

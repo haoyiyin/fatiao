@@ -34,6 +34,11 @@ export const FatiaoErrorCode = {
   KB_NOT_FOUND: 'E_KB_NOT_FOUND',
   KB_DUPLICATE_NAME: 'E_KB_DUPLICATE_NAME',
   KB_NOT_INGESTED: 'E_KB_NOT_INGESTED',
+  PLUGIN_NEEDS_MANIFEST: 'E_PLUGIN_NEEDS_MANIFEST',
+  PLUGIN_DISABLED: 'E_PLUGIN_DISABLED',
+  PLUGIN_PANE_TAKEN: 'E_PLUGIN_PANE_TAKEN',
+  PLUGIN_RESERVED_SLUG: 'E_PLUGIN_RESERVED_SLUG',
+  MOUNT_UNKNOWN: 'E_MOUNT_UNKNOWN',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -74,4 +79,9 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_KB_NOT_INGESTED: '知识库尚未入库文档',
   E_KB_NOT_FOUND: '知识库不存在',
   E_KB_DUPLICATE_NAME: '知识库名称已存在',
+  E_PLUGIN_NEEDS_MANIFEST: '插件缺少 plugin.json（api:2）。旧版仅 PLUGIN.md 的包无法加载，请补清单后重新上传。',
+  E_PLUGIN_DISABLED: '该能力所属出厂插件已关闭。',
+  E_PLUGIN_PANE_TAKEN: '该面板已被其他插件占用。',
+  E_PLUGIN_RESERVED_SLUG: '出厂插件 id 不可被工坊/导入覆盖。',
+  E_MOUNT_UNKNOWN: '未知的挂载类型',
 }
