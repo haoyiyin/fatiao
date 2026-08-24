@@ -226,6 +226,14 @@ const api = {
   // ── Plugins ──
   pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),
   pluginsListUi: (): Promise<unknown> => ipcRenderer.invoke('plugins:listUi'),
+  pluginsReadAsset: (args: { slug: string; path: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:readAsset', args),
+  pluginsWriteCache: (args: { slug: string; name: string; bytes: Uint8Array }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:writeCache', args),
+  pluginsReadCache: (args: { slug: string; name: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:readCache', args),
+  pluginsDeleteCache: (args: { slug: string; name: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:deleteCache', args),
   pluginsListLocales: (): Promise<unknown> => ipcRenderer.invoke('plugins:listLocales'),
   pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:get', args),

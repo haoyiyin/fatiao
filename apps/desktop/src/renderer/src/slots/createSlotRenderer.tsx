@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { SlotCore, StoredEntry } from './vendor/index.ts'
+import { notePluginCrash } from './pluginCrashRegistry'
 
 export type SlotRenderOpts = {
   fallback?: ReactNode
@@ -72,6 +73,9 @@ export function SlotOutlet(props: {
   if (!spec) return null
 
   const report = (slotKey: string, entry: StoredEntry, error: unknown, abdicate: boolean): void => {
+    if (entry?.registrant) {
+      notePluginCrash(entry.registrant, `[slots] ${slotKey} entry crashed: ${error instanceof Error ? error.message : String(error)}`)
+    }
     console.error(`[slots] ${slotKey} entry crashed`, error)
     core.reportEntryError(slotKey, entry, error, { abdicate })
   }

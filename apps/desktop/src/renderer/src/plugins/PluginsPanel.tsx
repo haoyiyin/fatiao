@@ -1,5 +1,5 @@
-import { useState, useCallback, useEffect } from 'react'
-import { Button, List, Empty, Typography, App, Switch, Segmented } from 'antd'
+import { useState, useCallback, useEffect, useSyncExternalStore } from 'react'
+import { Button, List, Empty, Typography, App, Switch, Segmented, Tooltip, Tag } from 'antd'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -7,6 +7,7 @@ import PluginConfigPage from './PluginConfigPage'
 import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
+import { subscribePluginCrashes, getPluginCrashSnapshot } from '../slots/pluginCrashRegistry'
 
 const { Text } = Typography
 
@@ -23,6 +24,7 @@ interface PluginRow {
   toolsCount: number
   toolNames: string[]
   kind?: 'user' | 'factory'
+  loadError?: string
 }
 
 const api = (): Window['api'] => (window as unknown as Window).api
@@ -37,6 +39,7 @@ export default function PluginsPanel({
   const { modal, message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
+  const crashSnapshot = useSyncExternalStore(subscribePluginCrashes, getPluginCrashSnapshot)
   const [plugins, setPlugins] = useState<PluginRow[]>([])
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -225,16 +228,27 @@ export default function PluginsPanel({
                 style={{ cursor: 'pointer' }}
                 onClick={() => setSelectedId(row.pluginId)}
                 actions={[
-                  <span key="toggle" onClick={(e) => e.stopPropagation()}>
-                    <Switch
-                      size="small"
-                      checked={row.enabled}
-                      loading={toggling === row.pluginId}
-                      aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
-                      title={t(locale, 'plugins.toggle')}
-                      onChange={(on) => void handleToggle(row, on)}
-                    />
-                  </span>,
+                  crashSnapshot.get(row.slug) ? (
+                    <Tooltip key="crash" title={crashSnapshot.get(row.slug)}>
+                      <Tag color="warning">{t(locale, 'plugins.uiError')}</Tag>
+                    </Tooltip>
+                  ) : null,
+                  row.loadError ? (
+                    <Tooltip key="toggle" title={row.loadError}>
+                      <Tag color="error">{t(locale, 'plugins.manifestInvalid')}</Tag>
+                    </Tooltip>
+                  ) : (
+                    <span key="toggle" onClick={(e) => e.stopPropagation()}>
+                      <Switch
+                        size="small"
+                        checked={row.enabled}
+                        loading={toggling === row.pluginId}
+                        aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
+                        title={t(locale, 'plugins.toggle')}
+                        onChange={(on) => void handleToggle(row, on)}
+                      />
+                    </span>
+                  ),
                   <Button
                     key="uninstall"
                     type="text"

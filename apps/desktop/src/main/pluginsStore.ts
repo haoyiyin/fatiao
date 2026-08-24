@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { join, resolve, relative, isAbsolute, basename } from 'path'
 import {
   existsSync,
@@ -16,6 +17,8 @@ import {
   readUserPluginRow,
   parsePluginManifest,
   readPluginManifestFile,
+  readPluginManifestFailure,
+  formatZodIssues,
   isReservedPluginSlug,
   SEMVER,
 } from './pluginManifest'
@@ -76,6 +79,7 @@ export type PluginRow = {
   toolNames: string[] // plugin.<slug>.<tool>
   ports?: string[] // manifest-declared runtime ports (e.g. 'model')
   kind?: 'user' | 'factory'
+  loadError?: string
 }
 
 export type PluginDetail = PluginRow & {
@@ -106,7 +110,7 @@ function assertInside(absPath: string, root: string): string {
   return abs
 }
 
-function resolveUnder(root: string, ...parts: string[]): string {
+export function resolveUnder(root: string, ...parts: string[]): string {
   const abs = assertInside(resolve(root, ...parts), root)
   if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) {
     throw new Error('Path escape')
@@ -964,7 +968,19 @@ export function listPlugins(dataRoot: string): PluginRow[] {
       continue
     }
     const row = readPluginRow(pluginDir, ent.name, disabled, true)
-    if (row) rows.push(row)
+    if (row) {
+      rows.push(row)
+    } else {
+      rows.push({
+        pluginId: `plugin:${ent.name}`,
+        slug: ent.name,
+        name: ent.name,
+        enabled: false,
+        toolsCount: 0,
+        toolNames: [],
+        loadError: readPluginManifestFailure(pluginDir) ?? 'invalid manifest',
+      })
+    }
   }
   return rows
 }
@@ -1093,6 +1109,12 @@ export function authorPlugin(
     version,
     api: 2,
     bricks,
+  }
+  try {
+    parsePluginManifest(manifest)
+  } catch (e) {
+    const msg = e instanceof z.ZodError ? formatZodIssues(e) : e instanceof Error ? e.message : String(e)
+    throw new Error(`plugin manifest invalid: ${msg}`)
   }
   writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf-8')
 
@@ -1276,6 +1298,8 @@ export type EnabledPluginUi = {
   slug: string
   name: string
   clientJs: string
+  config: PluginConfig
+  options?: PluginOption[]
 }
 
 export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
@@ -1304,7 +1328,18 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
     const manifest = readUserPluginRow(pluginDir, ent.name, { allowFactory: true })
     if (!manifest) continue
     const name = manifest.name
-    out.push({ slug: ent.name, name, clientJs })
+    // readPluginOptions returns [] when options.json is absent (never throws).
+    const options = readPluginOptions(pluginDir)
+    let config = readPluginConfig(pluginDir)
+    // Mask password-typed option values before they cross the IPC boundary to
+    // the renderer, mirroring maskPasswordConfig in pluginsIpc.ts.
+    if (options.some((o) => o.type === 'password')) {
+      config = { ...config }
+      for (const o of options) {
+        if (o.type === 'password') config[o.key] = ''
+      }
+    }
+    out.push({ slug: ent.name, name, clientJs, config, options })
   }
   return out
 }

@@ -131,7 +131,11 @@ try {
   }
   check('listPluginCapabilities no throw with corrupt manifest dir present', !crashed)
   check('listPluginCapabilities excludes corrupt pack', !resultWithCorrupt.some((r) => r.slug === 'corrupt'))
-  check('listPlugins excludes corrupt pack', !listPlugins(dataRoot).some((r) => r.slug === 'corrupt'))
+  check('listPlugins surfaces corrupt pack with loadError (B1)', (() => {
+    const rows = listPlugins(dataRoot)
+    const row = rows.find((r) => r.slug === 'corrupt')
+    return !!row && row.enabled === false && typeof row.loadError === 'string' && row.loadError.length > 0
+  })())
 
   // ── retrieval-from-capabilities opens knowledge gate (no ports) ──
   const drRet = mkdtempSync(join(tmpdir(), 'fatiao-capregistry-ret-'))

@@ -19,7 +19,7 @@ import MemorySection from './MemorySection'
 import EvolutionSection from './EvolutionSection'
 import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
-import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
+import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
 
 interface SettingsPanelProps {
   tab: SettingsTabKey
@@ -33,6 +33,9 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
   useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
   const modelTaken = useSlotHasOccupant('settings.model')
   const evolutionTaken = useSlotHasOccupant('shell.main.evolution')
+  const tabEntries = useSlotEntries('settings.tab')
+  const tabStr = tab as string
+  const activePluginId = tabStr.startsWith('plugin:') ? tabStr.slice('plugin:'.length) : null
   const memoryOn = settings.agentMemory !== false
   const evolutionOn = settings.agentSelfImprove !== false
 
@@ -56,7 +59,11 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             ...(evolutionOn
               ? [{ label: t(locale, 'settings.tabEvolution'), value: 'evolution' as const, icon: <ExperimentOutlined /> }]
               : []),
-            { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> }
+            { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
+            ...tabEntries.map((entry) => ({
+              label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,
+              value: 'plugin:' + entry.id,
+            })),
           ]}
         />
       </div>
@@ -122,7 +129,11 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
         ) : tab === 'evolution' ? (
           evolutionTaken ? <HostSlotOutlet name="shell.main.evolution" /> : <EvolutionSection />
         ) : (
-          <AboutSection />
+          activePluginId ? (
+            <HostSlotOutlet name="settings.tab" opts={{ filterId: activePluginId }} />
+          ) : (
+            <AboutSection />
+          )
         )}
       </div>
     </div>

@@ -12,6 +12,7 @@ import {
   scheduleComposerFocus,
   requestComposerFill,
 } from './composerFocus'
+import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { openPluginConfigPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
@@ -61,6 +62,32 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     textRef.current = v
     setHasText(v.trim().length > 0)
   }, [store.activeSessionId, dispatch])
+
+  // ── Plugin composer bridge (capability-gated: composer) ──
+  // NewTaskPage renders the conversation.input.left seat too (no active session
+  // yet), so it must subscribe to the same setDraft push as ChatComposer —
+  // otherwise a plugin writing the draft lands nowhere while this page shows.
+  useEffect(() => {
+    const offBridge = composerRegister({
+      setDraft: (text: string) => {
+        textRef.current = text
+        chipInputRef.current?.setText(text)
+        handleTextChange(text)
+      },
+      pushAttachment: (a: Attachment) => {
+        setPendingAttachments((prev) => [...prev, { ...a, id: a.id ?? crypto.randomUUID() }])
+      },
+    })
+    const offSet = window.api.onPluginComposerSetDraft((text) => composerApplySetDraft(text))
+    const offPush = window.api.onPluginComposerPushAttachment((a) =>
+      composerApplyPushAttachment(a as Attachment),
+    )
+    return () => {
+      offBridge()
+      offSet()
+      offPush()
+    }
+  }, [handleTextChange])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 

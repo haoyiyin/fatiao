@@ -1,0 +1,387 @@
+#!/usr/bin/env node
+/**
+ * pluginHost/voiceInputPack selfcheck — run:
+ *   node apps/desktop/src/main/pluginHost/voiceInputPack.selfcheck.mjs [packDir]
+ *
+ * Plain-node selfcheck (no deps, no TS imports). Verifies the `voice-input`
+ * user-level plugin pack manifest + i18n against the strict Zod schema enforced
+ * by the host. Reads the pack dir from argv[2], defaulting to
+ * $APPDATA/Fatiao/agent/plugins/voice-input. Exits 1 on first failure.
+ *
+ * Part 1 (this file) covers plugin.json + locales.json. Part 2 (client.js
+ * checks) will be appended by another worker.
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const packDir =
+  process.argv[2] ||
+  join(process.env.APPDATA, 'Fatiao', 'agent', 'plugins', 'voice-input')
+
+let failed = 0
+function check(name, cond) {
+  if (cond) console.log(`PASS  ${name}`)
+  else {
+    failed++
+    console.log(`FAIL  ${name}`)
+  }
+}
+
+const TOP_KEYS = new Set([
+  'id', 'name', 'nameEn', 'descriptionEn',
+  'version', 'api', 'bricks', 'permissions', 'capabilities', 'pins',
+])
+const CAP_KEYS = new Set(['composer', 'media'])
+const ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/
+const VERSION_RE = /^\d+\.\d+\.\d+$/
+const LOCALE_RE = /^[a-z]{2}$/
+
+function readJson(relPath) {
+  return JSON.parse(readFileSync(join(packDir, relPath), 'utf8'))
+}
+
+try {
+  // ── plugin.json ──
+  const manifest = readJson('plugin.json')
+  check('plugin.json parses', !!manifest)
+
+  check("plugin.json id === 'voice-input'", manifest.id === 'voice-input')
+  check('plugin.json id matches slug regex', ID_RE.test(manifest.id))
+  check('plugin.json api === 2', manifest.api === 2)
+  check('plugin.json version matches semver regex', VERSION_RE.test(manifest.version))
+  check('plugin.json name length ≤ 80', typeof manifest.name === 'string' && manifest.name.length <= 80)
+  check('plugin.json nameEn is non-empty string',
+    typeof manifest.nameEn === 'string' && manifest.nameEn.length > 0)
+  check('plugin.json descriptionEn is non-empty string',
+    typeof manifest.descriptionEn === 'string' && manifest.descriptionEn.length > 0)
+
+  check("plugin.json bricks includes 'ui'", Array.isArray(manifest.bricks) && manifest.bricks.includes('ui'))
+  check("plugin.json bricks includes 'i18n'", Array.isArray(manifest.bricks) && manifest.bricks.includes('i18n'))
+  check('plugin.json bricks length ≤ 4', Array.isArray(manifest.bricks) && manifest.bricks.length <= 4)
+
+  check("plugin.json permissions includes 'net.https'",
+    Array.isArray(manifest.permissions) && manifest.permissions.includes('net.https'))
+
+  check("plugin.json capabilities.composer.draft === 'rw'",
+    manifest.capabilities?.composer?.draft === 'rw')
+  check('plugin.json capabilities.media === true', manifest.capabilities?.media === true)
+
+  check("plugin.json pins['conversation.input.left'] === true",
+    manifest.pins?.['conversation.input.left'] === true)
+
+  // strict-schema mirror: top-level keys ⊆ allowed set
+  check('plugin.json top-level keys ⊆ allowed schema',
+    Object.keys(manifest).every((k) => TOP_KEYS.has(k)))
+  check('plugin.json capabilities top-level keys ⊆ {composer,media}',
+    manifest.capabilities && Object.keys(manifest.capabilities).every((k) => CAP_KEYS.has(k)))
+
+  // ── locales.json ──
+  const locales = readJson('locales.json')
+  check('locales.json parses', !!locales)
+
+  const zhKeys = Object.keys(locales.zh ?? {})
+  const enKeys = Object.keys(locales.en ?? {})
+  check('locales.json zh and en key sets identical',
+    zhKeys.length === enKeys.length &&
+    zhKeys.every((k) => enKeys.includes(k)) &&
+    enKeys.every((k) => zhKeys.includes(k)))
+
+  check('locales.json every value is non-empty string',
+    ['zh', 'en'].every((loc) =>
+      Object.values(locales[loc] ?? {}).every((v) => typeof v === 'string' && v.length > 0)))
+
+  check('locales.json locale keys match /^[a-z]{2}$/',
+    Object.keys(locales).every((k) => LOCALE_RE.test(k)))
+} catch (e) {
+  failed++
+  console.log(`FAIL  unexpected error — ${e?.message ?? e}`)
+}
+
+// --- part 2: client.js checks (added in Step 2b) ---
+
+try {
+  const clientPath = join(packDir, 'ui', 'client.js')
+  let code = ''
+  try {
+    code = readFileSync(clientPath, 'utf8')
+    check('client.js exists at ui/client.js', true)
+  } catch (e) {
+    check('client.js exists at ui/client.js', false)
+    throw e
+  }
+
+  // (b) static bans
+  check('client.js no top-level import statement', !/^\s*import\s+/m.test(code))
+  check('client.js no export statement', !/^\s*export\b/m.test(code))
+
+  function stripComments(src) {
+    return src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+  }
+  const noComments = stripComments(code)
+  check('client.js no require() outside comments', !/\brequire\s*\(/.test(noComments))
+
+  check('client.js no JSX token', !/\bJSX\b/.test(code))
+  const hasLineStartLt = code.split('\n').some((l) => /^\s*</.test(l))
+  check('client.js no line starting with <', !hasLineStartLt)
+
+  check('client.js body returns (ctx) => { ... }',
+    /\breturn\s*\(\s*ctx\s*\)\s*=>/.test(code))
+
+  // (c) constructability — mirror validateClientJs param list
+  const ReactStub = {
+    useState: (s) => [s, () => {}],
+    createElement: () => ({}),
+    Fragment: null,
+  }
+  const AntdStub = {
+    Button: () => null,
+    message: { error: () => {} },
+    AudioOutlined: () => null,
+    AudioMutedOutlined: () => null,
+    Spin: () => null,
+  }
+  const StylesStub = { insert: () => {} }
+  const noop = () => {}
+  const hostStub = { call: noop }
+  const harnessStub = {}
+  const requireStub = noop
+  const processStub = {}
+  const BufferStub = {}
+  const fetchStub = () => Promise.resolve()
+  const fatiaoParamStub = {}
+
+  let factory = null
+  let constructErr = null
+  try {
+    factory = new Function(
+      'React', 'antd', 'console', 'styles', 'host', 'harness', 'require',
+      'process', 'Buffer', 'fatiao', 'fetch', 'setTimeout', 'setInterval',
+      'clearTimeout', 'clearInterval',
+      'return (()=>{\n' + code + '\n})()',
+    )
+  } catch (e) {
+    constructErr = e
+  }
+  check('client.js constructs without SyntaxError', constructErr === null)
+  if (constructErr) throw constructErr
+
+  let calls = 0
+  const ctx = {
+    slots: {
+      register: (o) => {
+        const known =
+          (o && o.name === 'conversation.input.left' && o.id === 'voice-input-mic') ||
+          (o && o.name === 'plugin.config' && o.id === 'voice-input')
+        if (!known) {
+          throw new Error('unexpected register name/id: ' + o?.name + ' / ' + o?.id)
+        }
+        calls++
+        return () => {}
+      },
+    },
+    t: (k) => k,
+    chrome: { get: (plugin, seat) => !(seat === 'plugin.config') },
+    config: {},
+    assets: {
+      readCache: async () => ({ ok: false, fatiaoCode: 'E_PLUGIN_ASSET_NOT_FOUND' }),
+      writeCache: async () => ({ ok: true, value: 1 }),
+    },
+    fatiao: { composer: { setDraft: async () => {} } },
+    settings: { locale: 'zh' },
+  }
+
+  let inner = null
+  let applyErr = null
+  try {
+    inner = factory(
+      ReactStub, AntdStub, console, StylesStub, hostStub, harnessStub, requireStub,
+      processStub, BufferStub, fatiaoParamStub, fetchStub, noop, noop, noop, noop,
+    )
+  } catch (e) {
+    applyErr = e
+  }
+  check('client.js factory returns a function (the (ctx)=>{...} half)',
+    typeof inner === 'function')
+  check('client.js apply() did not throw', applyErr === null)
+
+  let disposer = null
+  if (typeof inner === 'function') {
+    try {
+      disposer = inner(ctx)
+    } catch (e) {
+      applyErr = e
+    }
+  }
+  check('client.js registered both seats once each (mic + plugin.config)', calls === 2)
+  check('client.js returned disposer is a function', typeof disposer === 'function')
+
+  // (d) resample util — static assertions only; Node has no OfflineAudioContext.
+  // ponytail: live numeric resample (output length ≈ duration*16000, Float32Array)
+  // is verified in Step 4 QA under Chromium.
+  const mStart = '// <voice-resample>'
+  const mEnd = '// </voice-resample>'
+  const si = code.indexOf(mStart)
+  const ei = code.indexOf(mEnd)
+  check('client.js has voice-resample block markers', si !== -1 && ei !== -1 && ei > si)
+  let extracted = ''
+  if (si !== -1 && ei !== -1) extracted = code.slice(si + mStart.length, ei).trim()
+  let resFn = null
+  try {
+    // trim: a leading newline after `return` would trigger ASI and yield
+    // undefined instead of the function.
+    resFn = new Function('return ' + extracted)()
+  } catch (e) {
+    resErr = e
+  }
+  check('client.js resample util is a function', typeof resFn === 'function')
+  check('client.js resample uses OfflineAudioContext', extracted.includes('OfflineAudioContext'))
+  check('client.js resample uses targetRate 16000',
+    /targetRate/.test(extracted) && /16000/.test(extracted))
+  check('client.js resample creates 1 channel', extracted.includes('new OfflineAudioContext(1'))
+  check('client.js resample returns getChannelData(0)', extracted.includes('getChannelData(0)'))
+  check('client.js resample has no hand-rolled for/while loops',
+    !/\bfor\s*\(/.test(extracted) && !/\bwhile\s*\(/.test(extracted))
+
+  // (e) customCache static contract
+  check("client.js env.useCustomCache = true", code.includes('env.useCustomCache = true'))
+  check("client.js env.useBrowserCache = false", code.includes('env.useBrowserCache = false'))
+  check("client.js env.remoteHost = 'https://huggingface.co/'",
+    code.includes("env.remoteHost = 'https://huggingface.co/'"))
+  check('client.js CHUNK = 32 * 1024 * 1024', code.includes('CHUNK = 32 * 1024 * 1024'))
+  check("client.js dtype: 'q8'", code.includes("dtype: 'q8'"))
+  check("client.js model 'Xenova/whisper-small'", code.includes("'Xenova/whisper-small'"))
+  check("client.js language: 'chinese'", code.includes("language: 'chinese'"))
+  check('client.js chunk_length_s: 30', code.includes('chunk_length_s: 30'))
+  check('client.js stride_length_s: 5', code.includes('stride_length_s: 5'))
+  check('client.js calls fatiao.composer.setDraft(text)',
+    code.includes('fatiao.composer.setDraft(text)'))
+
+  const piIdx = code.indexOf("'.p' + i")
+  const metaIdx = code.indexOf('writeCache(name,')
+  check('client.js writes .p parts before meta commit',
+    piIdx !== -1 && metaIdx !== -1 && piIdx < metaIdx)
+
+  // --- part 3: v2 (options.json, model menu, Alt toggle, icons, cacheFull) ---
+  const optsPath = join(packDir, 'options.json')
+  let opts = null
+  try {
+    opts = JSON.parse(readFileSync(optsPath, 'utf8'))
+  } catch (_) {}
+  check('options.json exists and parses', opts !== null)
+  check('options.json has no model field',
+    !opts.options.some((o) => o.key === 'model'))
+  const scOpt = opts && Array.isArray(opts.options) ? opts.options.find((o) => o.key === 'shortcut') : null
+  check('options.json shortcut field is select', scOpt && scOpt.type === 'select')
+  check('options.json shortcut choices = [alt,alt+v,off]',
+    scOpt && JSON.stringify(scOpt.choices) === JSON.stringify(['alt', 'alt+v', 'off']))
+  check('options.json shortcut default = alt', scOpt && scOpt.default === 'alt')
+
+  const locales = JSON.parse(readFileSync(join(packDir, 'locales.json'), 'utf8'))
+  check('locales zh/en parity incl. v2 keys',
+    JSON.stringify(Object.keys(locales.zh).sort()) === JSON.stringify(Object.keys(locales.en).sort()))
+  check('locales has hotkey + cacheFull keys',
+    locales.zh['button.tooltip.hotkey'] && locales.zh['error.cacheFull'] &&
+    locales.en['button.tooltip.hotkey'] && locales.en['error.cacheFull'])
+
+  check('client.js MODELS: small/base/medium/turbo repos',
+    code.includes("'Xenova/whisper-small'") && code.includes("'Xenova/whisper-base'") &&
+    code.includes("'Xenova/whisper-medium'") && code.includes("'onnx-community/whisper-large-v3-turbo'"))
+  check('client.js MODELS dtypes q8,q8,q8,q4',
+    code.includes("dtype: 'q8'") && code.includes("dtype: 'q4'"))
+  check('client.js persists model selection in plugin cache (model.sel)',
+    code.includes("readCache('model.sel')") && code.includes("writeCache('model.sel'") &&
+    code.includes('currentModel === null') && code.includes('currentModel = key'))
+  check('client.js resets asrPromise on model change',
+    code.includes('lastModelKey !== modelKey') && code.includes('asrPromise = null'))
+  check('client.js Alt toggle keydown+keyup listeners',
+    code.includes("e.key === 'Alt'") && code.includes("addEventListener('keydown', onKeyDown)") &&
+    code.includes("addEventListener('keyup', onKeyUp)") && code.includes('e.preventDefault()'))
+  check('client.js reads ctx.config.shortcut with alt fallback',
+    code.includes('ctx.config.shortcut') && code.includes("|| 'alt'"))
+  check('client.js has alt+v combo branch',
+    code.includes("sc === 'alt+v'") && code.includes("e.key.toLowerCase() === 'v'"))
+  check('client.js has off disabled branch', code.includes("sc === 'off'"))
+  check('client.js tooltip hint switches by shortcut mode',
+    code.includes('button.tooltip.hotkeyCombo'))
+  check('client.js remove button uses ctx.assets.deleteCache',
+    code.includes('assets.deleteCache') && code.includes('config.remove'))
+  check('client.js pack tier matches manifest entries by f.path',
+    code.includes('manifest.files.some((f) => f && f.path === relPath)'))
+  check('client.js cache keys use full remote URL (hub contract)',
+    code.includes('/resolve/') && code.includes('https?') &&
+    code.includes("'https://huggingface.co/' + repo + '/resolve/main/'") &&
+    code.includes("'https://huggingface.co/' + manifest.repo + '/resolve/main/'") &&
+    code.includes('NEVER short-circuit here'))
+  check('client.js no antd icon references',
+    !code.includes('antd.AudioOutlined') && !code.includes('antd.AudioMutedOutlined'))
+  check('client.js mic SVG glyph present',
+    code.includes("viewBox: '0 0 1024 1024'") && code.includes('fill: fill ||'))
+  check('client.js cacheFull warning on E_PLUGIN_ASSET_TOO_LARGE',
+    code.includes('E_PLUGIN_ASSET_TOO_LARGE') && code.includes('error.cacheFull'))
+  check('client.js disposer removes key listeners',
+    code.includes("removeEventListener('keydown'") && code.includes("removeEventListener('keyup'"))
+  check('client.js toggleRef assigned after onClick declaration (no TDZ)',
+    code.indexOf('const onClick') !== -1 &&
+    code.indexOf('const onClick') < code.indexOf('toggleRef = onClick'))
+
+  // --- part 3b: v3 model-list seat (plugin.config) i18n + wiring ---
+  check('locales zh has config.bundled/config.download/error.modelNotDownloaded',
+    locales.zh['config.bundled'] && locales.zh['config.download'] && locales.zh['error.modelNotDownloaded'])
+  check('locales en has config.bundled/config.download/error.modelNotDownloaded',
+    locales.en['config.bundled'] && locales.en['config.download'] && locales.en['error.modelNotDownloaded'])
+  check('client.js config buttons are icon-only (no text children)',
+    code.includes('DL_PATH') && code.includes('RM_PATH') &&
+    code.includes("title: t('plugin.voice-input.config.download')") &&
+    !code.includes('config.downloaded') && !code.includes('config.using'))
+  check("client.js includes name: 'plugin.config'", code.includes("name: 'plugin.config'"))
+  check("client.js includes 'config.downloadFailed'", code.includes('config.downloadFailed'))
+
+  // --- part 4: v3 (models serve from pack/cache only; no auto-download) ---
+  check('client.js env.allowRemoteModels = false (no network models)',
+    code.includes('env.allowRemoteModels = false'))
+  check('client.js env.allowLocalModels = true (config-validation contract)',
+    code.includes('env.allowLocalModels = true'))
+  check('client.js Response bodies use exact-byte copies (pooled Buffer guard)',
+    code.includes('toExactArrayBuffer') &&
+    code.includes('return new Response(toExactArrayBuffer(res.value))'))
+  check('client.js storeFile extracted from put()',
+    code.includes('storeFile') && code.includes('await storeFile(key'))
+  check('client.js pack tier ordered before readCache assembly',
+    code.indexOf('ram.has(key)') < code.indexOf("'models/'") &&
+    code.indexOf("'models/'") < code.indexOf('assets.readCache(name)'))
+  check("client.js default model fallback is 'base'",
+    code.includes(": 'base'"))
+  check('client.js references error.modelNotDownloaded',
+    code.includes('error.modelNotDownloaded'))
+  check('client.js cache hoisted: env.customCache = customCache',
+    code.includes('env.customCache = customCache'))
+  check('client.js buildCustomCache(assets) called exactly once (hoisted)',
+    (code.match(/= buildCustomCache\(assets\)/g) || []).length === 1)
+
+  // --- part 5: v4 synthesized beeps + page-switch discard ---
+  check('client.js has beep helper using OscillatorNode',
+    code.includes('beep(') && code.includes('OscillatorNode'))
+  check('client.js disposer sets disposed = true', code.includes('disposed = true'))
+  check('client.js disposed = true set before key-listener removal',
+    code.indexOf('disposed = true') !== -1 &&
+    code.indexOf('disposed = true') < code.indexOf("removeEventListener('keydown'"))
+  check('client.js ≥4 disposed checkpoints',
+    (code.match(/if \(disposed\)/g) || []).length >= 4)
+  check('client.js beep helper is wrapped in try/catch',
+    code.includes('beep') && code.includes('catch'))
+  check("client.js calls beep('up') on record start", code.includes("beep('up')"))
+  check("client.js calls beep('down') on stop", code.includes("beep('down')"))
+  check('client.js switches to transcribing IMMEDIATELY on stop click (spinner always visible)',
+    code.indexOf("beep('down')") < code.indexOf("setPhase('transcribing')") &&
+    code.indexOf("setPhase('transcribing')") < code.indexOf('activeRecorder.stop()') &&
+    (code.match(/setPhase\('transcribing'\)/g) || []).length === 1)
+} catch (e) {
+  failed++
+  console.log(`FAIL  unexpected error (part 2) — ${e?.message ?? e}`)
+}
+
+console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
+if (failed) process.exit(1)

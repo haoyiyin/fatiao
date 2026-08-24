@@ -18,6 +18,13 @@ import {
   setAnyPluginEnabled,
 } from './pluginHost/registry'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
+import { isTrustedSender } from './agentIpc'
+import {
+  readPluginAsset,
+  writePluginCache,
+  readPluginCache,
+  deletePluginCache,
+} from './pluginHost/pluginAssets'
 import { syncPluginProviders } from './agent/modelAuth'
 import { notifyProvidersChanged } from './agent/modelAuthIpc'
 import {
@@ -77,13 +84,49 @@ const SetPinSchema = z.object({
   pinned: z.boolean(),
 })
 
+const ReadAssetSchema = z.object({
+  slug: z.string().min(1).max(128),
+  path: z.string().min(1).max(1024),
+})
+
+const WriteCacheSchema = z.object({
+  slug: z.string().min(1).max(128),
+  name: z.string().min(1).max(255),
+  bytes: z.custom<Uint8Array>((v) => v instanceof Uint8Array, {
+    message: 'bytes must be Uint8Array',
+  }),
+})
+
+const ReadCacheSchema = z.object({
+  slug: z.string().min(1).max(128),
+  name: z.string().min(1).max(255),
+})
+
+const DeleteCacheSchema = z.object({
+  slug: z.string().min(1).max(128),
+  name: z.string().min(1).max(255),
+})
+
+function mapAssetError(err: unknown): Err {
+  if (err instanceof Error) {
+    const code = (err as unknown as { fatiaoCode?: string }).fatiaoCode
+    if (code) {
+      return failure(PLUGIN_ERR_ZH[code as keyof typeof PLUGIN_ERR_ZH] ?? err.message, code)
+    }
+  }
+  return failure(err instanceof Error ? err.message : String(err))
+}
+
 export function notifyPluginsChanged(): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send('plugins:changed')
   }
 }
 
-export function registerPluginsIpc(dataRoot: string): void {
+export function registerPluginsIpc(
+  dataRoot: string,
+  getMainWindow: () => BrowserWindow | null,
+): void {
   ipcMain.handle('plugins:list', async (): Promise<Result<PluginRow[]>> => {
     try {
       return success(listAllPlugins(dataRoot))
@@ -228,6 +271,7 @@ export function registerPluginsIpc(dataRoot: string): void {
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())
           .catch(() => { /* runtime not ready */ })
+        notifyPluginsChanged()
         return success(maskPasswordConfig(row))
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
@@ -242,4 +286,72 @@ export function registerPluginsIpc(dataRoot: string): void {
       return failure(err instanceof Error ? err.message : String(err))
     }
   })
+
+  ipcMain.handle(
+    'plugins:readAsset',
+    async (e, params: unknown): Promise<Result<Uint8Array>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      try {
+        const parsed = ReadAssetSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        const bytes = readPluginAsset(dataRoot, parsed.data.slug, parsed.data.path)
+        return success(bytes)
+      } catch (err) {
+        return mapAssetError(err)
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:writeCache',
+    async (e, params: unknown): Promise<Result<{ name: string; size: number }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      try {
+        const parsed = WriteCacheSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        writePluginCache(dataRoot, parsed.data.slug, parsed.data.name, parsed.data.bytes)
+        return success({ name: parsed.data.name, size: parsed.data.bytes.length })
+      } catch (err) {
+        return mapAssetError(err)
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:readCache',
+    async (e, params: unknown): Promise<Result<Uint8Array>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      try {
+        const parsed = ReadCacheSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        const bytes = readPluginCache(dataRoot, parsed.data.slug, parsed.data.name)
+        return success(bytes)
+      } catch (err) {
+        return mapAssetError(err)
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:deleteCache',
+    async (e, params: unknown): Promise<Result<{ removed: number; freedBytes: number }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      try {
+        const parsed = DeleteCacheSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        const result = deletePluginCache(dataRoot, parsed.data.slug, parsed.data.name)
+        return success(result)
+      } catch (err) {
+        return mapAssetError(err)
+      }
+    },
+  )
 }

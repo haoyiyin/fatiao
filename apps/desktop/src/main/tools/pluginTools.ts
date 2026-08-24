@@ -125,7 +125,7 @@ const AuthorSchema = z
       .min(1)
       .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
       .describe('插件 slug：小写字母/数字，可用短横线分隔'),
-    name: z.string().min(1).describe('插件显示名'),
+    name: z.string().min(1).max(80).describe('插件显示名'),
     description: z.string().min(1).describe('插件描述'),
     version: z.string().optional(),
     body: z.string().optional().describe('PLUGIN.md 正文（frontmatter 之后）'),
@@ -202,6 +202,7 @@ export const PLUGIN_TOOLS: ToolDef[] = [
               enabled: r.enabled,
               toolsCount: r.toolsCount,
               toolNames: r.toolNames,
+              loadError: r.loadError,
             })),
           },
         }

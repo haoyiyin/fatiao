@@ -8,6 +8,7 @@ import * as React from 'react'
 import * as antd from 'antd'
 import { evaluateClientHalf, PluginStyles, type EvaluatedHalf } from './evaluator'
 import { getCurrentLocale, registerLocaleStrings, resetLocaleOverlays, t, MESSAGE_KEYS } from '../i18n/i18n.ts'
+import { notePluginCrash, clearPluginCrash } from './pluginCrashRegistry'
 import type { SlotCore } from './vendor/index.ts'
 
 export const PLUGIN_UI_RELOAD_EVENT = 'fatiao:plugin-ui-reload'
@@ -34,6 +35,22 @@ const lastPinsSnapshot = new Map<string, string>()
 
 function pinKeyForSlug(slug: string): string {
   return JSON.stringify(cachedChromePins.pins[slug] ?? {})
+}
+
+// Mirror of lastPinsSnapshot for plugin config. A config change (via
+// plugins:setConfig → notifyPluginsChanged → onPluginsChanged) must drop and
+// remount the client half so ctx.config picks up the new values. The key sorts
+// top-level keys so key-order changes in config.json don't trigger a spurious
+// remount; empty/null/undefined all normalize to "{}".
+const lastConfigSnapshot = new Map<string, string>()
+
+function configKeyForSlug(cfg: unknown): string {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return '{}'
+  const sorted: Record<string, unknown> = {}
+  for (const k of Object.keys(cfg as Record<string, unknown>).sort()) {
+    sorted[k] = (cfg as Record<string, unknown>)[k]
+  }
+  return JSON.stringify(sorted)
 }
 
 // Slugs whose chrome pin record changed since the last snapshot. `prev` is the
@@ -264,6 +281,8 @@ export function applyHalf(
   core: SlotCore,
   half: EvaluatedHalf,
   fatiao?: FatiaoWithDispose,
+  slug?: string,
+  config?: Record<string, unknown>,
 ): () => void {
   const collected: Array<() => void> = []
   if (fatiao) collected.push(fatiao.dispose)
@@ -273,7 +292,13 @@ export function applyHalf(
     register: (options: object, component: unknown) => {
       let d: () => void
       try {
-        d = register(options, component)
+        // Inject attribution when a slug is in scope so render-time crashes
+        // can be attributed to the originating plugin; never overwrite an
+        // explicit registrant supplied by the plugin itself.
+        const opts = slug && (options as { registrant?: unknown }).registrant === undefined
+          ? { ...(options as object), registrant: slug }
+          : options
+        d = register(opts, component)
         collected.push(d)
       } catch (err) {
         console.error('[plugin-ui] register', err)
@@ -287,7 +312,22 @@ export function applyHalf(
     fatiao,
     chrome: buildChrome(),
     settings: { locale: getCurrentLocale() },
+    // Injected plugin config (values already masked for password-typed options
+    // in the main process before IPC). Typed loosely because the renderer
+    // receives it over an untyped bridge.
+    config: config ?? {},
     t: (key: string, vars?: Record<string, string | number>) => t(getCurrentLocale(), key, vars),
+    ...(slug
+      ? {
+          assets: {
+            read: (relPath: string) => (window as unknown as Window).api.pluginsReadAsset({ slug, path: relPath }),
+            readCache: (name: string) => (window as unknown as Window).api.pluginsReadCache({ slug, name }),
+            writeCache: (name: string, bytes: Uint8Array) =>
+              (window as unknown as Window).api.pluginsWriteCache({ slug, name, bytes }),
+            deleteCache: (name: string) => (window as unknown as Window).api.pluginsDeleteCache({ slug, name }),
+          },
+        }
+      : {}),
   }
   let extra: unknown
   try {
@@ -310,6 +350,7 @@ export function applyHalf(
 function drop(slug: string): void {
   const row = live.get(slug)
   if (!row) return
+  clearPluginCrash(slug)
   try {
     row.dispose()
   } catch (err) {
@@ -325,7 +366,7 @@ function drop(slug: string): void {
 
 async function mountOne(
   core: SlotCore,
-  row: { slug: string; clientJs: string },
+  row: { slug: string; clientJs: string; config?: Record<string, unknown> },
 ): Promise<void> {
   const styles = new PluginStyles(row.slug)
   try {
@@ -333,15 +374,18 @@ async function mountOne(
     const half = await evaluateClientHalf(
       row.slug,
       row.clientJs,
-      { React, antd, noteError: (m) => console.error(`[plugin:${row.slug}]`, m) },
+      { React, antd, noteError: (m) => { notePluginCrash(row.slug, m); console.error(`[plugin:${row.slug}]`, m) } },
       styles,
       fatiao,
     )
-    const dispose = applyHalf(core, half, fatiao)
+    const dispose = applyHalf(core, half, fatiao, row.slug, row.config)
     live.set(row.slug, { source: row.clientJs, dispose, styles })
     lastPinsSnapshot.set(row.slug, pinKeyForSlug(row.slug))
+    lastConfigSnapshot.set(row.slug, configKeyForSlug(row.config))
+    clearPluginCrash(row.slug)
   } catch (err) {
     styles.dispose()
+    notePluginCrash(row.slug, err instanceof Error ? err.message : String(err))
     console.error(`[plugin-ui] skip ${row.slug}`, err)
   }
 }
@@ -349,11 +393,11 @@ async function mountOne(
 export async function reconcilePluginUi(core: SlotCore): Promise<void> {
   const api = (window as unknown as Window).api
   if (typeof api?.pluginsListUi !== 'function') return
-  let rows: { slug: string; clientJs: string }[] = []
+  let rows: { slug: string; clientJs: string; config?: Record<string, unknown> }[] = []
   try {
     const res = (await api.pluginsListUi()) as {
       ok?: boolean
-      value?: { slug: string; clientJs: string }[]
+      value?: { slug: string; clientJs: string; config?: Record<string, unknown> }[]
     }
     if (res?.ok && Array.isArray(res.value)) rows = res.value
   } catch (err) {
@@ -365,14 +409,16 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
   await refreshChromePins()
 
   const next = new Map(rows.map((r) => [r.slug, r.clientJs]))
+  const nextConfig = new Map(rows.map((r) => [r.slug, r.config]))
   for (const slug of [...live.keys()]) {
     const src = next.get(slug)
-    // Drop on source change (existing) OR a chrome pin-record change (W1b):
-    // a pin flip must remount the client half even when clientJs is identical.
+    // Drop on source change (existing), a chrome pin-record change (W1b), or a
+    // plugin config change (so ctx.config remounts with fresh values).
     if (
       src === undefined ||
       src !== live.get(slug)?.source ||
-      pinKeyForSlug(slug) !== lastPinsSnapshot.get(slug)
+      pinKeyForSlug(slug) !== lastPinsSnapshot.get(slug) ||
+      configKeyForSlug(nextConfig.get(slug)) !== lastConfigSnapshot.get(slug)
     )
       drop(slug)
   }

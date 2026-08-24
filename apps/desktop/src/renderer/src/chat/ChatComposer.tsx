@@ -193,6 +193,7 @@ export default function ChatComposer({
     const offBridge = composerRegister({
       setDraft: (text: string) => {
         textRef.current = text
+        chipInputRef.current?.setText(text)
         handleTextChange(text)
       },
       pushAttachment: (a: Attachment) => {

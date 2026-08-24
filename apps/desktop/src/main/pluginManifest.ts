@@ -51,6 +51,7 @@ const PluginCapabilitiesSchema = z
     retrieval: z.boolean().optional(),
     memory: z.object({ write: z.boolean() }).optional(),
     schedule: z.boolean().optional(),
+    media: z.boolean().optional(),
   })
   .strict()
 
@@ -125,9 +126,37 @@ export function parsePluginManifest(raw: unknown): PluginManifest {
   return PluginManifestSchema.parse(raw)
 }
 
+/** Human-readable one-line summary of the first 5 zod issues. */
+export function formatZodIssues(e: z.ZodError): string {
+  return e.issues
+    .slice(0, 5)
+    .map((i) => (i.path.join('.') || '(root)') + ': ' + i.message)
+    .join('; ')
+}
+
+/**
+ * Reads + parses plugin.json from a plugin dir. Returns the failure TEXT
+ * instead of swallowing it: 'plugin.json missing' when absent, a formatted
+ * zod summary on schema failure, the raw error message on other failures,
+ * or null when the manifest is valid. Never throws.
+ */
+export function readPluginManifestFailure(pluginDir: string): string | null {
+  const p = join(pluginDir, 'plugin.json')
+  if (!existsSync(p)) return 'plugin.json missing'
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    PluginManifestSchema.parse(raw)
+    return null
+  } catch (e) {
+    if (e instanceof z.ZodError) return formatZodIssues(e)
+    return e instanceof Error ? e.message : String(e)
+  }
+}
+
 /**
  * Reads + parses plugin.json from a plugin dir. Returns null when the file is
- * missing or fails schema validation. Never throws.
+ * missing or fails schema validation. Never throws. (For the failure TEXT,
+ * see readPluginManifestFailure.)
  */
 export function readPluginManifestFile(pluginDir: string): PluginManifest | null {
   const p = join(pluginDir, 'plugin.json')

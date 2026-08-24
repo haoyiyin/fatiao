@@ -251,6 +251,8 @@ export type MessageKey =
   | 'plugins.pin.settingsTab'
   | 'plugins.pin.at'
   | 'plugins.pin.saveError'
+  | 'plugins.manifestInvalid'
+  | 'plugins.uiError'
   | 'workshop.tab'
   | 'workshop.installedTab'
   | 'workshop.steamOffline'
@@ -724,6 +726,8 @@ const zh: Record<MessageKey, string> = {
   'plugins.toggle': '启用/禁用',
   'plugins.toggleError': '切换失败',
   'plugins.loadError': '加载插件失败',
+  'plugins.manifestInvalid': '清单无效',
+  'plugins.uiError': '界面错误',
   'plugins.enabled': '已启用',
   'plugins.disabled': '已禁用',
   'plugins.create': '制作插件',
@@ -742,7 +746,7 @@ const zh: Record<MessageKey, string> = {
   'plugins.pin.section': '显示位置',
   'plugins.pin.nav': '左侧栏',
   'plugins.pin.settingsTab': '设置页签',
-  'plugins.pin.at': '输入框 @',
+  'plugins.pin.at': '输入框左侧',
   'plugins.pin.saveError': '保存失败',
   'workshop.tab': '工坊',
   'workshop.installedTab': '已安装',
@@ -1222,6 +1226,8 @@ const en: Record<MessageKey, string> = {
   'plugins.toggle': 'Enable/disable',
   'plugins.toggleError': 'Toggle failed',
   'plugins.loadError': 'Failed to load plugins',
+  'plugins.manifestInvalid': 'Bad manifest',
+  'plugins.uiError': 'UI error',
   'plugins.enabled': 'Enabled',
   'plugins.disabled': 'Disabled',
   'plugins.create': 'Create plugin',
@@ -1240,7 +1246,7 @@ const en: Record<MessageKey, string> = {
   'plugins.pin.section': 'Show in',
   'plugins.pin.nav': 'Sidebar',
   'plugins.pin.settingsTab': 'Settings tab',
-  'plugins.pin.at': 'Composer @',
+  'plugins.pin.at': 'Composer left',
   'plugins.pin.saveError': 'Save failed',
   'workshop.tab': 'Workshop',
   'workshop.installedTab': 'Installed',

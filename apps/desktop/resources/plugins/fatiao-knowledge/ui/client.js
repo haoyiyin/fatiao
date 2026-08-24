@@ -18,12 +18,17 @@ return (ctx) => {
   // shell.nav.item occupant (owner props passed by LeftSidebar HostSlotOutlet).
   const KnowledgeNavItem = (props) => {
     const { mainView, onMainViewChange, collapsed, preventSidebarFocus } = props
-    // Text-only nav: collapsed shows the first character (e.g. 「知」), expanded
-    // shows the full localized label. No SVG icon — the hand-rolled glyph
-    // overflowed the nav row on the real machine.
     const fullLabel = t('plugin.fatiao-knowledge.nav.label') || '知识库'
-    const singleChar = String(fullLabel).charAt(0)
     const active = mainView === 'knowledge'
+    // Hand-rolled inline SVG book icon — antd icons are NOT exported into this
+    // injected closure, so antd.BookOutlined would be undefined at runtime.
+    const bookIcon = React.createElement(
+      'svg',
+      { viewBox: '0 0 1024 1024', width: 16, height: 16, fill: 'currentColor' },
+      React.createElement('path', {
+        d: 'M832 64H192c-17.7 0-32 14.3-32 32v832c0 17.7 14.3 32 32 32h640c17.7 0 32-14.3 32-32V96c0-17.7-14.3-32-32-32zm-260 72h96v209.9L621.5 312 572 347.4V136zm220 752H232V136h280v296.9c0 3.3 1 6.6 3 9.3a15.9 15.9 0 0 0 22.3 3.7l83.8-59.9 81.4 59.4c2.7 2 6 3.1 9.4 3.1 8.8 0 16-7.2 16-16V136h64v752z',
+      }),
+    )
 
     if (collapsed) {
       return React.createElement(
@@ -33,7 +38,7 @@ return (ctx) => {
           antd.Button,
           {
             type: 'text',
-            icon: React.createElement('span', { className: 'ft-nav-icon' }, singleChar),
+            icon: bookIcon,
             onMouseDown: preventSidebarFocus,
             onClick: () => onMainViewChange('knowledge'),
             style: active ? { color: 'var(--ft-accent)' } : undefined,
@@ -51,7 +56,12 @@ return (ctx) => {
         onMouseDown: preventSidebarFocus,
         onClick: () => onMainViewChange('knowledge'),
       },
-      React.createElement('span', { className: 'ft-nav-icon' }, fullLabel),
+      React.createElement(
+        'span',
+        { className: 'ft-nav-icon', style: { display: 'inline-flex', alignItems: 'center', gap: 8 } },
+        bookIcon,
+        React.createElement('span', null, fullLabel),
+      ),
     )
   }
 

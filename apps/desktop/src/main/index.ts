@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, shell, ipcMain } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain, session } from 'electron'
 import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync } from 'fs'
@@ -24,6 +24,7 @@ import { registerComposerIpc } from './pluginHost/composerIpc'
 import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerTodoIpc } from './pluginHost/todoIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
+import { mediaGateAllows } from './pluginHost/mediaGate'
 import { seedBundledPlugins } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
@@ -123,6 +124,13 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: true
     }
+  })
+
+  // Mic gate: 'media' only when an enabled plugin declares capabilities.media; other
+  // permissions keep pre-handler auto-approve behavior. Browser pools deny-all on their
+  // own partitions (browserTabPool/browserFetch) and are untouched. macOS TCC remains OS-level.
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(mediaGateAllows(process.env['FATIAO_DATA_ROOT'], permission))
   })
 
   mainWindow.on('ready-to-show', () => {
@@ -233,7 +241,7 @@ if (gotLock) {
     registerSessionIpc()
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
-    registerPluginsIpc(dataRoot)
+    registerPluginsIpc(dataRoot, () => mainWindow)
     registerComposerIpc(dataRoot, ipcMain)
     registerMessageIpc(dataRoot, ipcMain)
     registerTodoIpc(dataRoot, ipcMain)

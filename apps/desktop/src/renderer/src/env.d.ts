@@ -165,6 +165,10 @@ automationPing: () => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     pluginsGetChrome: () => Promise<unknown>
     pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }) => Promise<unknown>
+    pluginsReadAsset: (args: { slug: string; path: string }) => Promise<unknown>
+    pluginsWriteCache: (args: { slug: string; name: string; bytes: Uint8Array }) => Promise<unknown>
+    pluginsReadCache: (args: { slug: string; name: string }) => Promise<unknown>
+    pluginsDeleteCache: (args: { slug: string; name: string }) => Promise<unknown>
     onPluginsChanged: (cb: () => void) => (() => void)
     // Plugin Composer (capability-gated: composer)
     pluginComposerGetDraft: () => Promise<unknown>
