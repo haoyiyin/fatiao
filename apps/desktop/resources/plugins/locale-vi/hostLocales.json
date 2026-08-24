@@ -78,7 +78,6 @@
     "output.sheet.addCol": "Thêm cột",
     "output.sheet.delRow": "Xóa dòng",
     "output.sheet.delCol": "Xóa cột",
-    "output.pptx.note": "v1 chỉ hỗ trợ thay thế văn bản toàn bộ tài liệu; chỉnh sửa cấp hình sẽ có sau",
     "output.pptx.findPlaceholder": "Tìm văn bản",
     "output.pptx.replacePlaceholder": "Thay bằng",
     "output.pptx.replaceBtn": "Thay thế tất cả",

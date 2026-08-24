@@ -78,7 +78,6 @@
     "output.sheet.addCol": "Añadir columna",
     "output.sheet.delRow": "Eliminar fila",
     "output.sheet.delCol": "Eliminar columna",
-    "output.pptx.note": "La v1 solo admite reemplazo de texto en todo el documento; la edición a nivel de forma llegará más adelante",
     "output.pptx.findPlaceholder": "Buscar texto",
     "output.pptx.replacePlaceholder": "Reemplazar por",
     "output.pptx.replaceBtn": "Reemplazar todo",

@@ -78,7 +78,6 @@
     "output.sheet.addCol": "Добавить столбец",
     "output.sheet.delRow": "Удалить строку",
     "output.sheet.delCol": "Удалить столбец",
-    "output.pptx.note": "v1 поддерживает только замену текста во всём документе; редактирование на уровне фигур появится позже",
     "output.pptx.findPlaceholder": "Найти текст",
     "output.pptx.replacePlaceholder": "Заменить на",
     "output.pptx.replaceBtn": "Заменить всё",

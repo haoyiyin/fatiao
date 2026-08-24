@@ -78,7 +78,6 @@
     "output.sheet.addCol": "열 추가",
     "output.sheet.delRow": "행 삭제",
     "output.sheet.delCol": "열 삭제",
-    "output.pptx.note": "v1은 문서 전체 텍스트 교체만 지원하며, 도형 단위 편집은 이후 지원 예정입니다",
     "output.pptx.findPlaceholder": "텍스트 찾기",
     "output.pptx.replacePlaceholder": "바꿀 내용",
     "output.pptx.replaceBtn": "모두 바꾸기",

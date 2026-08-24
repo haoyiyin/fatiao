@@ -78,7 +78,6 @@
     "output.sheet.addCol": "列を追加",
     "output.sheet.delRow": "行を削除",
     "output.sheet.delCol": "列を削除",
-    "output.pptx.note": "v1ではドキュメント全体のテキスト置換のみ対応しており、図形レベルの編集は今後追加されます。",
     "output.pptx.findPlaceholder": "検索テキスト",
     "output.pptx.replacePlaceholder": "置換後のテキスト",
     "output.pptx.replaceBtn": "すべて置換",
