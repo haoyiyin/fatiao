@@ -34,6 +34,11 @@ const MainSettingsSchema = z.object({
   defaultPermission: PermissionConfigSchema.default({ approval: 'ask' }),
   llmProvider: z.string().optional(),
   llmModel: z.string().optional(),
+  /** Last model used by an agent:run — carried into runs without explicit modelOverride. */
+  lastModel: z
+    .object({ providerId: z.string().min(1), modelId: z.string().min(1) })
+    .nullable()
+    .default(null),
   customModels: z.array(CustomModelMetaSchema).default([]),
 })
 
@@ -43,7 +48,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [] })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentMemory: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
 
 // ── Internal state ──
 
@@ -122,6 +127,7 @@ export function setMainSettings(partial: {
   defaultPermission?: PermissionConfig
   llmProvider?: string
   llmModel?: string
+  lastModel?: { providerId: string; modelId: string } | null
   customModels?: CustomModelMeta[]
 }): MainSettings {
   const current = getMainSettings()

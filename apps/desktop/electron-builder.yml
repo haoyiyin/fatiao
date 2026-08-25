@@ -17,8 +17,6 @@ extraResources:
     to: kb-models
   - from: kb-runtime
     to: kb-runtime
-  - from: gateway-bundle
-    to: gateway-bundle
 asarUnpack:
   - "**/*.node"
   - "**/koffi/**"

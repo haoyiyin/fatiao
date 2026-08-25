@@ -22,6 +22,8 @@ export type ToolRisk = 'none' | 'input' | 'mutate' | 'network' | 'secret'
 export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
+  | 'user_message'
+  | 'ask_user_answered'
   | 'tool_start'
   | 'tool_end'
   | 'done'

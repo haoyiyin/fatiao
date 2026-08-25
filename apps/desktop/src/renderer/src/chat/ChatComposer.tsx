@@ -343,7 +343,7 @@ export default function ChatComposer({
 
   // Re-focus when run ends so caret returns after Stop/done.
   useEffect(() => {
-    if (!running) scheduleComposerFocus(focusChipInput, { attempts: 4, gapMs: 30 })
+    if (!running) return scheduleComposerFocus(focusChipInput, { attempts: 4, gapMs: 30 })
   }, [running, focusChipInput])
 
   // Legacy suggestion chip fill (kept for other fillers). New hero chips auto-send via onSend.

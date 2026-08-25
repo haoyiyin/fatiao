@@ -70,7 +70,6 @@ export const STAGE1_FREE_TOOLS = [
   'browser.getState',
   'file.search',
   'file.grep',
-  'knowledge.ask',
   'skill.list',
   'skill.setEnabled',
   'plugin.list',

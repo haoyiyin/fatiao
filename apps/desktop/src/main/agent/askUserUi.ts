@@ -75,17 +75,18 @@ export function getCurrentAskUserSessionId(): string | undefined {
 export function answerAskUser(
   requestId: string,
   value: string | boolean | null | undefined,
-): { ok: boolean; message?: string } {
+): { ok: boolean; message?: string; sessionId?: string } {
   const p = pending.get(requestId)
   if (!p) return { ok: false, message: 'unknown or expired ask request' }
   pending.delete(requestId)
+  const sessionId = p.sessionId
   // null / undefined from cancel → undefined (dialog dismiss)
   if (value === null || value === undefined) {
     p.resolve(undefined)
   } else {
     p.resolve(value)
   }
-  return { ok: true }
+  return { ok: true, sessionId }
 }
 
 function emitPrompt(p: PendingAsk): void {

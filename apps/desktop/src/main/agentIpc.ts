@@ -9,12 +9,13 @@ import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
-import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth, resolveAutoModelOverride } from './agent/modelAuth'
+import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
 import { buildAttachmentContext } from './agent/attachmentContext'
-import { getMainSettings } from './settings/store'
+import { getMainSettings, setMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
-import { resolveSessionCwd } from './session/store'
+import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
+import { broadcastSessionChanged } from './sessionIpc'
 import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
 import { cancelAllSubagents } from './agent/subagent/subagentStore'
@@ -210,7 +211,19 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
     const { requestId, value } = parsed.data
-    return answerAskUser(requestId, value === undefined ? null : value)
+    const result = answerAskUser(requestId, value === undefined ? null : value)
+    // Tell the renderer the question was answered externally (QQ bridge) so
+    // the ask modal dismisses instead of lingering until run end.
+    if (result.ok && result.sessionId) {
+      getMainWindow()?.webContents.send('agent:log', {
+        sessionId: result.sessionId,
+        runId: '',
+        kind: 'ask_user_answered',
+        requestId,
+        ts: Date.now(),
+      })
+    }
+    return result
   })
 
   // ── Core execution: run a single goal (beginRun → execute → finishRun) ──
@@ -225,6 +238,19 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
+    // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
+    // connect-qq plugin cache after the user deleted the session) must not run
+    // invisibly into the legacy workspace — re-register the session so it
+    // reappears in the list (ensureSessionDir broadcasts session:changed).
+    try {
+      if (!getSessionEntry(sessionId)) ensureSessionDir(sessionId)
+      // Always broadcast: the renderer session list treats this as an
+      // idempotent create (dedupes ids it already has) — heals stale list
+      // state for plugin/automation sessions.
+      broadcastSessionChanged(sessionId)
+    } catch {
+      // never block the run on index recovery
+    }
     // KB scope: validate ids + build id+name pairs before beginRun so a bad
     // id rejects early (E_KB_NOT_FOUND); the per-session jail attaches only
     // after beginRun succeeds so the early E_SESSION_RUNNING return never
@@ -264,12 +290,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
     const envLocked = !!(process.env['FATIAO_LLM_PROVIDER']?.trim() && process.env['FATIAO_LLM_MODEL']?.trim())
     if (!effectiveOverride && !envLocked) {
-      const auto = await resolveAutoModelOverride()
-      if (auto) effectiveOverride = auto
-      else {
-        const runnable = await listRunnableChatOptions()
-        if (runnable.length > 0) effectiveOverride = runnable[0]
+      // Auto-resolve: persisted last-run model first (validated still runnable),
+      // then the legacy single-option/first-option fallback.
+      const runnable = await listRunnableChatOptions()
+      const last = getMainSettings().lastModel
+      if (last && runnable.some((o) => o.providerId === last.providerId && o.modelId === last.modelId)) {
+        effectiveOverride = last
+      } else if (runnable.length > 0) {
+        effectiveOverride = runnable[0]
       }
+    }
+    if (effectiveOverride) {
+      setMainSettings({ lastModel: effectiveOverride })
     }
     const mode = await pickMode(steps, effectiveOverride)
     const handle = runRegistry.beginRun(sessionId, mode)
@@ -385,6 +417,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         }
       }
     }
+
+    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: goalStr, ts: Date.now() })
 
     try {
       return await withAgentSessionId(sessionId, () =>

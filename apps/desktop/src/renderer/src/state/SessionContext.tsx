@@ -508,22 +508,44 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         meta?: { format?: Artifact['format']; title?: string }
       }
       if (!p.sessionId || !p.artifactId || !p.meta?.format) return
-      rawDispatch({
-        type: 'artifact/update',
-        sessionId: p.sessionId,
-        artifactId: p.artifactId,
-        format: p.meta.format,
-        ...(p.meta.title ? { title: p.meta.title } : {}),
-        silent: true,
-      })
+      const session = storeRef.current.sessions.find((s) => s.id === p.sessionId)
+      const exists = session?.artifacts.some((a) => a.id === p.artifactId)
+      if (exists) {
+        rawDispatch({
+          type: 'artifact/update',
+          sessionId: p.sessionId,
+          artifactId: p.artifactId,
+          format: p.meta.format,
+          ...(p.meta.title ? { title: p.meta.title } : {}),
+          silent: true,
+        })
+      } else {
+        // Main-side ingest (session:ingestFiles → artifact card) never goes
+        // through the agent tool_end path — append it here so QQ/media cards
+        // surface in the session workspace without an agent run.
+        rawDispatch({
+          type: 'artifact/append',
+          artifact: {
+            id: p.artifactId,
+            sessionId: p.sessionId,
+            createdAt: Date.now(),
+            kind: 'tool-result',
+            title: p.meta.title || '',
+            summary: '',
+            format: p.meta.format,
+          },
+          silent: true,
+        })
+      }
     })
     return unsub
   }, [])
 
   useEffect(() => {
     const unsub = window.api.onSessionsChanged((payload: unknown) => {
-      const p = payload as { sessionId?: string }
+      const p = payload as { sessionId?: string; deleted?: boolean }
       if (!p.sessionId) return
+      if (p.deleted) return
       if (storeRef.current.sessions.some((s) => s.id === p.sessionId)) return
       rawDispatch({ type: 'session/create', sessionId: p.sessionId })
     })

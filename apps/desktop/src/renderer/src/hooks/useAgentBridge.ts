@@ -458,6 +458,48 @@ export function useAgentBridge() {
         setSubagentTick((t) => t + 1)
         return
       }
+      if (event.kind === 'user_message' && event.text) {
+        const sid = event.sessionId
+        const cur = storeRef.current.sessions.find((s) => s.id === sid)
+        const last = cur && cur.messages[cur.messages.length - 1]
+        // Composer appends the same text locally before agent:run — dedupe.
+        if (last && last.role === 'user' && last.content === event.text) return
+        dispatch({
+          type: 'message/append',
+          sessionId: sid,
+          message: {
+            id: uuid(),
+            role: 'user',
+            content: event.text,
+            createdAt: event.ts || Date.now(),
+            runId: event.runId,
+          },
+        })
+        // Remote runs (QQ plugin / automations) never trigger the composer's
+        // rename — name the session from the first user message here.
+        const trimmed = event.text.trim()
+        if (trimmed && cur) {
+          const defaultTitles = new Set([
+            t('zh', 'task.defaultTitle'),
+            t('en', 'task.defaultTitle'),
+            '新会话',
+          ])
+          if (defaultTitles.has(cur.title)) {
+            dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
+          }
+        }
+        return
+      }
+      if (event.kind === 'ask_user_answered' && event.requestId) {
+        for (const [k, v] of askUserBySessionRef.current) {
+          if (v.requestId === event.requestId) {
+            askUserBySessionRef.current.delete(k)
+            setAskUserTick((t) => t + 1)
+            break
+          }
+        }
+        return
+      }
       if (event.kind === 'ask_user' && event.requestId && event.askKind && event.title) {
         liveRunRef.current.set(event.sessionId, event.runId)
         askUserBySessionRef.current.set(event.sessionId, {

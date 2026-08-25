@@ -46,17 +46,14 @@ export function scheduleComposerFocus(
   })
   timers.push(window.setTimeout(tick, 0))
 
-  // After native confirm / OS dialog, window regains focus late — re-tick then.
-  const onWinFocus = () => {
-    if (cancelled) return
-    tick()
-  }
-  window.addEventListener('focus', onWinFocus)
+  // ponytail: dropped the permanent window 'focus' retry that re-ran focus after
+  // OS/native dialogs regained focus late — it leaked one listener per call and
+  // snapped the caret back on every window focus event. Restore only as a scoped
+  // one-shot retry tied to a specific dialog close, never a persistent listener.
 
   return () => {
     cancelled = true
     window.cancelAnimationFrame(raf)
     for (const id of timers) window.clearTimeout(id)
-    window.removeEventListener('focus', onWinFocus)
   }
 }

@@ -275,18 +275,6 @@ const api = {
     return () => { ipcRenderer.removeListener('plugins:changed', handler) }
   },
 
-  // ── Gateway ──
-  gatewayStatus: (): Promise<unknown> => ipcRenderer.invoke('gateway:status'),
-  gatewayStart: (): Promise<unknown> => ipcRenderer.invoke('gateway:start'),
-  gatewayStop: (): Promise<unknown> => ipcRenderer.invoke('gateway:stop'),
-  gatewayLogs: (args: { lines?: number }): Promise<unknown> => ipcRenderer.invoke('gateway:logs', args),
-  gatewayConfigGet: (): Promise<unknown> => ipcRenderer.invoke('gateway:configGet'),
-  gatewayConfigSet: (args: { channel: string; values: Record<string, string> }): Promise<unknown> =>
-    ipcRenderer.invoke('gateway:configSet', args),
-  gatewayClearConfig: (args: { channel: string }): Promise<unknown> =>
-    ipcRenderer.invoke('gateway:clearConfig', args),
-  gatewayWsConnectInfo: (): Promise<unknown> =>
-    ipcRenderer.invoke('gateway:wsConnectInfo'),
 
   // ── Plugin Composer (capability-gated: composer) ──
   pluginComposerGetDraft: (): Promise<unknown> => ipcRenderer.invoke('pluginComposer:getDraft'),

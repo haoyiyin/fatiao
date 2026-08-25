@@ -67,6 +67,15 @@ check(evaluateTool(stage3, 'never') === 'allow', 'never × stage3 → allow')
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
 check(evaluateTool('process.kill', 'ask') === 'deny', 'process.kill fails closed at evaluateTool too')
 
+// ── Stage-1 free list must not name unregistered static tools (KB moved to plugin) ──
+// knowledge.ask was relocated to the factory plugin instance tool
+// plugin.fatiao-knowledge.ask; the static registration is a no-op, so listing
+// it here makes buildStart throw. Fail closed: never in STAGE1_FREE_TOOLS.
+check(
+  !STAGE1_FREE_TOOLS.includes('knowledge.ask'),
+  'knowledge.ask not in STAGE1_FREE_TOOLS (relocated to plugin instance tool)',
+)
+
 // ── skill.installGithub moved to Stage-2 (supply-chain risk) ──
 check(!STAGE1_FREE_TOOLS.includes('skill.installGithub'), 'skill.installGithub not Stage-1 free')
 check(STAGE2_GATED_TOOLS.includes('skill.installGithub'), 'skill.installGithub is Stage-2 gated')

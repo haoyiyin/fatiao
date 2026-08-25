@@ -130,8 +130,8 @@ interface GetDirValue {
 
 let getMainWindowFn: (() => BrowserWindow | null) | null = null
 
-export function broadcastSessionChanged(sessionId: string): void {
-  getMainWindowFn?.()?.webContents.send('session:changed', { sessionId })
+export function broadcastSessionChanged(sessionId: string, deleted = false): void {
+  getMainWindowFn?.()?.webContents.send('session:changed', { sessionId, ...(deleted ? { deleted: true } : {}) })
 }
 
 export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): void {
@@ -179,6 +179,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         // pool miss / teardown error — never block session delete
       }
       const result = deleteSessionDir(sessionId)
+      if (result.removed) broadcastSessionChanged(sessionId, true)
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
