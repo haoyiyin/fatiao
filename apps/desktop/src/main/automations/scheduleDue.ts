@@ -1,6 +1,6 @@
 // Pure helpers for AutomationSchedule isDue logic.
 // No side effects; no Node/Electron deps beyond Intl (available in Node 14+).
-import type { AutomationSchedule } from './automationsStore'
+import type { AutomationSchedule } from './schema'
 
 // ── Constants ──
 

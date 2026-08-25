@@ -8,10 +8,35 @@
 import { join, basename } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { isSafeSlug } from '../pluginsStore'
-import { getAutomationsDataRoot, type AutomationSchedule } from './automationsStore'
 
-// Plugin schedules must never fire faster than once a minute — a plugin tool is
-// a side-effecting host call, so the floor is stricter than agent automations.
+// ── Shared schedule kernel (moved verbatim from automationsStore.ts) ──
+// The plugin-job scheduler owns the single AutomationSchedule shape and the
+// data-root setter it depends on, independent of the deleted host store.
+
+export type AutomationSchedule =
+  | { kind: 'interval'; intervalMs: number }
+  | { kind: 'daily'; dailyAt: string; timeZone?: string }
+  | { kind: 'once'; at: string; timeZone?: string }
+  | { kind: 'weekly'; days: number[]; at: string; timeZone?: string }
+
+let dataRoot: string | null = null
+
+export function setAutomationsDataRoot(root: string): void {
+  dataRoot = root
+}
+
+export function getAutomationsDataRoot(): string {
+  return ensureDataRoot()
+}
+
+function ensureDataRoot(): string {
+  if (!dataRoot) throw new Error('Automations dataRoot not initialized')
+  return dataRoot
+}
+
+// Job floor: applies to BOTH kinds (plugin + agent). A scheduled job is a
+// side-effecting host call, so interval schedules never fire faster than once
+// a minute. Stored intervalMs is always ≥ MIN_PLUGIN_INTERVAL_MS.
 export const MIN_PLUGIN_INTERVAL_MS = 60_000
 
 export type PluginJobStatus = 'ok' | 'fail' | 'skipped' | 'running'
@@ -22,6 +47,8 @@ export interface PluginJobRun {
   /** Full plugin tool name (plugin.{slug}.{tool}) for traceability. */
   tool?: string
   message?: string
+  /** Optional session id passthrough for traceability (agent runs). */
+  sessionId?: string
 }
 
 const MAX_PLUGIN_RUNS_HISTORY = 50
@@ -31,7 +58,7 @@ export function capPluginRuns(runs: PluginJobRun[]): PluginJobRun[] {
   return runs.slice(runs.length - MAX_PLUGIN_RUNS_HISTORY)
 }
 
-export interface PluginJob {
+export interface PluginToolJob {
   id: string
   kind: 'plugin'
   /** Enabled plugin slug (must be a safe slug). */
@@ -47,6 +74,27 @@ export interface PluginJob {
   lastStatus?: PluginJobStatus | null
   runs?: PluginJobRun[]
 }
+
+/** Agent job variant: the host scheduler fires a scheduled agent run. */
+export interface AgentJob {
+  id: string
+  kind: 'agent'
+  /** Enabled plugin slug (must be a safe slug). */
+  pluginSlug: string
+  name?: string
+  goal: string
+  skillSlug?: string | null
+  modelOverride?: { providerId: string; modelId: string } | null
+  /** Reuses the agent AutomationSchedule shape. */
+  schedule: AutomationSchedule
+  enabled: boolean
+  lastRunAt?: number | null
+  lastStatus?: PluginJobStatus | null
+  runs?: PluginJobRun[]
+}
+
+/** Discriminated on `kind`. */
+export type PluginJob = PluginToolJob | AgentJob
 
 // ── Schedule validation (reuse AutomationSchedule union) ──
 
@@ -81,29 +129,27 @@ function assertSafeJobId(id: string): string {
 }
 
 /**
- * Strict validator for a plugin job row. Returns null for any malformed input:
- * non-plugin kind, unsafe pluginSlug/toolName, invalid schedule, non-object
- * args, or non-string id. The interval floor (≥60s) is enforced by clamping
- * up; stored intervalMs is always ≥ MIN_PLUGIN_INTERVAL_MS.
+ * Strict validator for a plugin/agent job row. Returns null for any malformed
+ * input: bad id, bad pluginSlug, invalid schedule, non-boolean enabled, unknown
+ * kind, or kind-specific violations. The interval floor (≥60s) is enforced by
+ * clamping up for BOTH kinds; stored intervalMs is always ≥
+ * MIN_PLUGIN_INTERVAL_MS.
  */
 export function validatePluginJob(raw: unknown): PluginJob | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
+
+  // ── common checks ──
   if (typeof r.id !== 'string' || !SAFE_ID.test(r.id) || r.id.length > 128) return null
-  if (r.kind !== 'plugin') return null
+  const kind = r.kind
+  if (kind !== 'plugin' && kind !== 'agent') return null
   if (typeof r.pluginSlug !== 'string' || !isSafeSlug(r.pluginSlug)) return null
-  if (typeof r.toolName !== 'string' || !isSafeSlug(r.toolName)) return null
+  if (typeof r.enabled !== 'boolean') return null
   if (!isValidSchedule(r.schedule)) return null
 
   let schedule = r.schedule
   if (schedule.kind === 'interval') {
     schedule = { ...schedule, intervalMs: Math.max(schedule.intervalMs, MIN_PLUGIN_INTERVAL_MS) }
-  }
-
-  let args: Record<string, unknown> | undefined
-  if (r.args !== undefined) {
-    if (!r.args || typeof r.args !== 'object' || Array.isArray(r.args)) return null
-    args = r.args as Record<string, unknown>
   }
 
   const runs = Array.isArray(r.runs)
@@ -119,20 +165,59 @@ export function validatePluginJob(raw: unknown): PluginJob | null {
             const out: PluginJobRun = { at, status }
             if (typeof rr.tool === 'string') out.tool = rr.tool
             if (typeof rr.message === 'string') out.message = rr.message
+            if (typeof rr.sessionId === 'string') out.sessionId = rr.sessionId
             return out
           })
           .filter((x) => x.at > 0),
       )
     : []
 
+  if (kind === 'plugin') {
+    if (typeof r.toolName !== 'string' || !isSafeSlug(r.toolName)) return null
+    let args: Record<string, unknown> | undefined
+    if (r.args !== undefined) {
+      if (!r.args || typeof r.args !== 'object' || Array.isArray(r.args)) return null
+      args = r.args as Record<string, unknown>
+    }
+    // goal/skillSlug/modelOverride are absent-or-ignored on plugin rows.
+    return {
+      id: r.id,
+      kind: 'plugin',
+      pluginSlug: r.pluginSlug,
+      toolName: r.toolName,
+      args,
+      schedule,
+      enabled: r.enabled,
+      lastRunAt: (r.lastRunAt as number | null | undefined) ?? null,
+      lastStatus: (r.lastStatus as PluginJobStatus | null | undefined) ?? null,
+      runs,
+    }
+  }
+
+  // kind === 'agent'
+  if (typeof r.goal !== 'string' || r.goal.length === 0 || r.goal.length > 8000) return null
+  // toolName/args are plugin-only; reject if present on an agent row.
+  if (r.toolName !== undefined || r.args !== undefined) return null
+  if (r.skillSlug !== null && r.skillSlug !== undefined && (typeof r.skillSlug !== 'string' || !isSafeSlug(r.skillSlug)))
+    return null
+  let modelOverride: { providerId: string; modelId: string } | null | undefined
+  if (r.modelOverride !== undefined && r.modelOverride !== null) {
+    const m = r.modelOverride as Record<string, unknown>
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.providerId !== 'string' || typeof m.modelId !== 'string')
+      return null
+    modelOverride = { providerId: m.providerId, modelId: m.modelId }
+  }
+  const name = typeof r.name === 'string' ? r.name : undefined
   return {
     id: r.id,
-    kind: 'plugin',
+    kind: 'agent',
     pluginSlug: r.pluginSlug,
-    toolName: r.toolName,
-    args,
+    name,
+    goal: r.goal,
+    skillSlug: (r.skillSlug as string | null | undefined) ?? null,
+    modelOverride: modelOverride === undefined ? null : modelOverride,
     schedule,
-    enabled: Boolean(r.enabled),
+    enabled: r.enabled,
     lastRunAt: (r.lastRunAt as number | null | undefined) ?? null,
     lastStatus: (r.lastStatus as PluginJobStatus | null | undefined) ?? null,
     runs,
@@ -200,10 +285,31 @@ function genPluginJobId(): string {
   return `pj_${Date.now().toString(36)}_${rnd}_${pjCounter}`
 }
 
+// Widened upsert input: optional fields from either job variant. (Partial<PluginJob>
+// over a discriminated union only exposes common keys, so we spell the
+// optional shape out explicitly — equivalent to Partial<PluginJob> & {...}.)
+type PluginJobInput = {
+  id?: string
+  kind?: 'plugin' | 'agent'
+  pluginSlug?: string
+  name?: string
+  goal?: string
+  toolName?: string
+  args?: Record<string, unknown>
+  skillSlug?: string | null
+  modelOverride?: { providerId: string; modelId: string } | null
+  schedule?: AutomationSchedule
+  enabled?: boolean
+  lastRunAt?: number | null
+  lastStatus?: PluginJobStatus | null
+  runs?: PluginJobRun[]
+}
+
 export function upsertPluginJob(
-  input: Partial<PluginJob> & { pluginSlug: string; toolName: string; schedule: AutomationSchedule; id?: string },
+  input: PluginJobInput & { pluginSlug: string; schedule: AutomationSchedule; id?: string },
 ): PluginJob {
   const id = assertSafeJobId(input.id ?? genPluginJobId())
+  const kind = input.kind ?? 'plugin'
   const enabled = input.enabled ?? false
   // Interval-only: seed lastRunAt on enable so first fire waits a full
   // interval (don't fire immediately on enable). once/daily/weekly stay null.
@@ -211,17 +317,42 @@ export function upsertPluginJob(
   if (enabled && lastRunAt == null && input.schedule.kind === 'interval') {
     lastRunAt = Date.now()
   }
-  const candidate: PluginJob = {
-    id,
-    kind: 'plugin',
-    pluginSlug: input.pluginSlug,
-    toolName: input.toolName,
-    args: input.args,
-    schedule: input.schedule,
-    enabled,
-    lastRunAt,
-    lastStatus: input.lastStatus ?? null,
-    runs: input.runs ?? [],
+
+  let candidate: PluginJob
+  if (kind === 'agent') {
+    if (typeof input.goal !== 'string' || input.goal.length === 0) {
+      throw new Error('agent job requires a non-empty goal')
+    }
+    candidate = {
+      id,
+      kind: 'agent',
+      pluginSlug: input.pluginSlug,
+      name: typeof input.name === 'string' ? input.name : undefined,
+      goal: input.goal,
+      skillSlug: input.skillSlug ?? null,
+      modelOverride: input.modelOverride ?? null,
+      schedule: input.schedule,
+      enabled,
+      lastRunAt,
+      lastStatus: input.lastStatus ?? null,
+      runs: input.runs ?? [],
+    }
+  } else {
+    if (typeof input.toolName !== 'string') {
+      throw new Error('plugin job requires a toolName')
+    }
+    candidate = {
+      id,
+      kind: 'plugin',
+      pluginSlug: input.pluginSlug,
+      toolName: input.toolName,
+      args: input.args,
+      schedule: input.schedule,
+      enabled,
+      lastRunAt,
+      lastStatus: input.lastStatus ?? null,
+      runs: input.runs ?? [],
+    }
   }
   const job = validatePluginJob(candidate)
   if (!job) throw new Error('Invalid plugin job')
@@ -237,19 +368,35 @@ export function patchPluginJob(id: string, patch: Partial<PluginJob>): PluginJob
   const items = loadPluginJobs()
   const idx = items.findIndex((j) => j.id === id)
   if (idx < 0) return null
-  const next: PluginJob = {
+  // Spread of a PluginJob union widens `kind` to the union type; cast back
+  // since base+patch is always a valid row of the preserved kind.
+  const next = {
     ...items[idx],
     ...patch,
-    kind: 'plugin',
+    kind: items[idx].kind,
     runs: patch.runs !== undefined ? capPluginRuns(patch.runs) : items[idx].runs,
-  }
-  // Interval-only seed when becoming/staying enabled with null lastRunAt.
-  if (next.enabled && next.lastRunAt == null && next.schedule.kind === 'interval') {
+  } as PluginJob
+  // Once re-enable: clear lastRunAt so a once job can due again (mirrors
+  // automationsStore.setAutomationEnabled).
+  if (patch.enabled === true && next.enabled && next.schedule.kind === 'once') {
+    next.lastRunAt = null
+  } else if (next.enabled && next.lastRunAt == null && next.schedule.kind === 'interval') {
+    // Interval-only seed when becoming/staying enabled with null lastRunAt.
     next.lastRunAt = Date.now()
   }
   items[idx] = next
   savePluginJobs(items)
   return next
+}
+
+/** Delete a job row by id; persists and returns whether a row was removed. */
+export function removePluginJob(id: string): boolean {
+  const items = loadPluginJobs()
+  const idx = items.findIndex((j) => j.id === id)
+  if (idx < 0) return false
+  items.splice(idx, 1)
+  savePluginJobs(items)
+  return true
 }
 
 /**

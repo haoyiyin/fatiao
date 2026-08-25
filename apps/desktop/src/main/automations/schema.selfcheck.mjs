@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * P9 permissionConfig selfcheck — run:
+ * schema.selfcheck — S1 plugin-job schema (agent job variant). Run:
  *   node apps/desktop/src/main/automations/schema.selfcheck.mjs
  *
- * Exercises the REAL upsertAutomation + resolveAutomationPermission via Node
- * typeless ESM, same resolve-hook mechanism as schedulerMigration.selfcheck.mjs.
- * automationsStore + scheduler stay electron-free at module top level.
+ * Exercises the REAL validatePluginJob / upsertPluginJob / patchPluginJob /
+ * removePluginJob from schema.ts via Node typeless ESM. schema.ts is
+ * electron-free at module top level, so no electron is loaded. The resolve hook
+ * maps extensionless relative specifiers to `.ts` (same mechanism as
+ * schedulerMigration.selfcheck.mjs).
  */
 import { registerHooks } from 'node:module'
 import { mkdtempSync, rmSync } from 'fs'
@@ -24,14 +26,20 @@ registerHooks({
   },
 })
 
-const { setAutomationsDataRoot, upsertAutomation } = await import('./automationsStore.ts')
-const { resolveAutomationPermission } = await import('./scheduler.ts')
+const {
+  validatePluginJob,
+  upsertPluginJob,
+  getPluginJob,
+  patchPluginJob,
+  removePluginJob,
+  MIN_PLUGIN_INTERVAL_MS,
+} = await import('./schema.ts')
 
 const tmp = mkdtempSync(join(tmpdir(), 'fatiao-schema-'))
-setAutomationsDataRoot(tmp)
+const { setPluginJobsDataRoot } = await import('./schema.ts')
+setPluginJobsDataRoot(tmp)
 
 let failed = 0
-
 function check(cond, label) {
   if (cond) {
     console.log('PASS:', label)
@@ -41,123 +49,105 @@ function check(cond, label) {
   }
 }
 
-// {dfa,never} hard-blocked at write time.
-let rejected = false
-try {
-  upsertAutomation({
-    id: 't_dfa_never',
-    name: 't',
-    goal: 'g',
-    permissionConfig: { sandbox: 'danger-full-access', approval: 'never' },
-  })
-} catch {
-  rejected = true
-}
-check(rejected, '{danger-full-access,never} rejected')
+const daily = { kind: 'daily', dailyAt: '09:00' }
+const onceAt = '2030-01-01T00:00'
 
-// {wsw,never} accepted.
-const wswNever = upsertAutomation({
-  id: 't_wsw_never',
-  name: 't',
-  goal: 'g',
-  permissionConfig: { sandbox: 'workspace-write', approval: 'never' },
-})
+// ── plugin kind (unchanged behavior) ──
 check(
-  wswNever.permissionConfig?.sandbox === 'workspace-write' && wswNever.permissionConfig?.approval === 'never',
-  '{workspace-write,never} ok',
-)
-
-// {wsw,ask} accepted.
-const wswAsk = upsertAutomation({
-  id: 't_wsw_ask',
-  name: 't',
-  goal: 'g',
-  permissionConfig: { sandbox: 'workspace-write', approval: 'ask' },
-})
-check(
-  wswAsk.permissionConfig?.sandbox === 'workspace-write' && wswAsk.permissionConfig?.approval === 'ask',
-  '{workspace-write,ask} ok',
-)
-
-// Omit leaves unchanged.
-const updated = upsertAutomation({ id: 't_wsw_ask', name: 'renamed' })
-check(
-  updated.permissionConfig?.approval === 'ask',
-  'omit permissionConfig leaves existing value unchanged',
-)
-
-// resolveAutomationPermission is constant: unattended = approval-free.
-const legacy = resolveAutomationPermission({})
-check(
-  legacy.approval === 'never' && !('sandbox' in legacy),
-  'resolve → { approval: never }, no sandbox key',
-)
-
-const storedAsk = resolveAutomationPermission({ permissionConfig: { approval: 'ask' } })
-check(
-  storedAsk.approval === 'never' && !('sandbox' in storedAsk),
-  'resolve → always never even for stored ask',
-)
-
-// ── Plugin job schema (C3 schedule capability) ──
-const {
-  validatePluginJob,
-  upsertPluginJob,
-  getPluginJob,
-  MIN_PLUGIN_INTERVAL_MS,
-} = await import('./schema.ts')
-const { firePluginJob } = await import('./scheduler.ts')
-
-const goodSchedule = { kind: 'interval', intervalMs: 120_000 }
-
-// pluginSlug must be a safe slug
-check(
-  validatePluginJob({ id: 'pj1', kind: 'plugin', pluginSlug: 'Bad Slug!', toolName: 't', schedule: goodSchedule, enabled: true }) === null,
+  validatePluginJob({ id: 'pj1', kind: 'plugin', pluginSlug: 'Bad Slug!', toolName: 't', schedule: daily, enabled: true }) === null,
   'bad pluginSlug rejected',
 )
-// toolName must be a safe slug
 check(
-  validatePluginJob({ id: 'pj2', kind: 'plugin', pluginSlug: 'good', toolName: 'bad name', schedule: goodSchedule, enabled: true }) === null,
+  validatePluginJob({ id: 'pj2', kind: 'plugin', pluginSlug: 'good', toolName: 'bad name', schedule: daily, enabled: true }) === null,
   'bad toolName rejected',
 )
-// only plugin kind is accepted
 check(
-  validatePluginJob({ id: 'pj3', kind: 'agent', pluginSlug: 'good', toolName: 't', schedule: goodSchedule, enabled: true }) === null,
-  'non-plugin kind rejected',
-)
-// interval floor: <60s clamped up to 60s
-const floored = validatePluginJob({ id: 'pj4', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'interval', intervalMs: 30_000 }, enabled: true })
-check(
-  !!floored && floored.schedule.kind === 'interval' && floored.schedule.intervalMs === MIN_PLUGIN_INTERVAL_MS,
-  'interval <60s clamped to 60s floor',
-)
-// args object preserved
-const withArgs = validatePluginJob({ id: 'pj5', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: '2030-01-01T00:00' }, enabled: true, args: { x: 1 } })
-check(!!withArgs && withArgs.args && withArgs.args.x === 1, 'args object preserved')
-// args must be an object when present
-check(
-  validatePluginJob({ id: 'pj6', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: goodSchedule, enabled: true, args: 'nope' }) === null,
+  validatePluginJob({ id: 'pj3', kind: 'plugin', pluginSlug: 'good', toolName: 't', schedule: daily, enabled: true, args: 'nope' }) === null,
   'non-object args rejected',
 )
-// missing args allowed
-const noArgs = validatePluginJob({ id: 'pj7', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: '2030-01-01T00:00' }, enabled: true })
-check(!!noArgs && noArgs.args === undefined, 'missing args allowed')
+check(
+  validatePluginJob({ id: 'pj4', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: onceAt }, enabled: true, args: { x: 1 } })?.args?.x === 1,
+  'args object preserved',
+)
 
-// missing tool → warn + skip, no crash
-const warnings = []
-const origWarn = console.warn
-console.warn = (...a) => { warnings.push(a.map(String).join(' ')) }
-try {
-  const job = upsertPluginJob({ id: 'pj_missing', pluginSlug: 'nope', toolName: 'ghost', schedule: goodSchedule, enabled: true })
-  check(!!job, 'upsertPluginJob creates job')
-  await firePluginJob('pj_missing')
-  const after = getPluginJob('pj_missing')
-  check(after?.lastStatus === 'skipped', 'missing tool → lastStatus skipped')
-  check(after?.runs?.some((r) => r.status === 'skipped') === true, 'missing tool → skipped run recorded')
-  check(warnings.some((w) => /not found/i.test(w)), 'missing tool warns (no crash)')
-} finally {
-  console.warn = origWarn
-}
+// old plugin row without name/sessionId valid
+const oldRow = validatePluginJob({ id: 'pj_old', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: onceAt }, enabled: true })
+check(!!oldRow && oldRow.kind === 'plugin', 'old plugin row without name/sessionId valid')
+
+// plugin row with goal field present → still valid (ignored)
+const pluginWithGoal = validatePluginJob({ id: 'pj_g', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: onceAt }, enabled: true, goal: 'ignored' })
+check(!!pluginWithGoal && pluginWithGoal.kind === 'plugin', 'plugin row with goal field present → valid (ignored)')
+
+// interval 30s clamped to 60s (plugin + agent)
+const plugFloored = validatePluginJob({ id: 'pj_f', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'interval', intervalMs: 30_000 }, enabled: true })
+check(!!plugFloored && plugFloored.schedule.kind === 'interval' && plugFloored.schedule.intervalMs === MIN_PLUGIN_INTERVAL_MS, 'plugin interval <60s clamped to 60s floor')
+const agentFloored = validatePluginJob({ id: 'ag_f', kind: 'agent', pluginSlug: 'good', goal: 'g', schedule: { kind: 'interval', intervalMs: 30_000 }, enabled: true })
+check(!!agentFloored && agentFloored.schedule.kind === 'interval' && agentFloored.schedule.intervalMs === MIN_PLUGIN_INTERVAL_MS, 'agent interval <60s clamped to 60s floor')
+
+// ── agent kind ──
+const agentGood = validatePluginJob({ id: 'ag1', kind: 'agent', pluginSlug: 'good', goal: 'do the thing', schedule: daily, enabled: true })
+check(!!agentGood && agentGood.kind === 'agent' && agentGood.goal === 'do the thing', 'agent row valid')
+
+// agent missing goal → null
+check(
+  validatePluginJob({ id: 'ag2', kind: 'agent', pluginSlug: 'good', schedule: daily, enabled: true }) === null,
+  'agent row missing goal → null',
+)
+// agent empty goal → null
+check(
+  validatePluginJob({ id: 'ag2b', kind: 'agent', pluginSlug: 'good', goal: '', schedule: daily, enabled: true }) === null,
+  'agent empty goal → null',
+)
+// agent toolName present → rejected
+check(
+  validatePluginJob({ id: 'ag3', kind: 'agent', pluginSlug: 'good', goal: 'g', toolName: 't', schedule: daily, enabled: true }) === null,
+  'agent row with toolName → rejected',
+)
+// agent args present → rejected
+check(
+  validatePluginJob({ id: 'ag4', kind: 'agent', pluginSlug: 'good', goal: 'g', args: {}, schedule: daily, enabled: true }) === null,
+  'agent row with args → rejected',
+)
+// agent bad skillSlug → null
+check(
+  validatePluginJob({ id: 'ag5', kind: 'agent', pluginSlug: 'good', goal: 'g', skillSlug: 'Bad Slug!', schedule: daily, enabled: true }) === null,
+  'agent bad skillSlug → null',
+)
+// agent bad modelOverride → null
+check(
+  validatePluginJob({ id: 'ag6', kind: 'agent', pluginSlug: 'good', goal: 'g', modelOverride: { providerId: 1 }, schedule: daily, enabled: true }) === null,
+  'agent bad modelOverride → null',
+)
+// agent valid skillSlug + modelOverride round-trips
+const agentFull = validatePluginJob({ id: 'ag7', kind: 'agent', pluginSlug: 'good', name: 'Run', goal: 'g', skillSlug: 'summarize', modelOverride: { providerId: 'p', modelId: 'm' }, schedule: daily, enabled: true })
+check(
+  !!agentFull && agentFull.kind === 'agent' && agentFull.skillSlug === 'summarize' && agentFull.modelOverride?.providerId === 'p' && agentFull.modelOverride?.modelId === 'm' && agentFull.name === 'Run',
+  'agent skillSlug + modelOverride + name round-trips',
+)
+
+// run parse keeps sessionId
+const withSess = validatePluginJob({ id: 'ag8', kind: 'agent', pluginSlug: 'good', goal: 'g', schedule: daily, enabled: true, runs: [{ at: 100, status: 'ok', sessionId: 'sess_1' }] })
+check(!!withSess && withSess.runs?.[0]?.sessionId === 'sess_1', 'run parse keeps sessionId')
+
+// runs capped at 50
+const manyRuns = Array.from({ length: 70 }, (_, i) => ({ at: i + 1, status: 'ok' }))
+const capped = validatePluginJob({ id: 'ag9', kind: 'agent', pluginSlug: 'good', goal: 'g', schedule: daily, enabled: true, runs: manyRuns })
+check(!!capped && capped.runs?.length === 50, 'runs capped at 50')
+
+// ── upsert / patch / remove ──
+const upsAgent = upsertPluginJob({ id: 'uag', kind: 'agent', pluginSlug: 'good', goal: 'scheduled goal', schedule: { kind: 'once', at: onceAt }, enabled: false, lastRunAt: 12345 })
+check(upsAgent.kind === 'agent' && upsAgent.goal === 'scheduled goal' && upsAgent.lastRunAt === 12345, 'upsert agent job')
+const upsPlug = upsertPluginJob({ id: 'upj', kind: 'plugin', pluginSlug: 'good', toolName: 'tool', schedule: { kind: 'once', at: onceAt }, enabled: true })
+check(upsPlug.kind === 'plugin' && upsPlug.toolName === 'tool', 'upsert plugin job (kind default)')
+
+// once re-enable clears lastRunAt (mirrors setAutomationEnabled)
+const reenabled = patchPluginJob('uag', { enabled: true })
+check(reenabled?.enabled === true && reenabled?.lastRunAt === null, 'once re-enable clears lastRunAt')
+
+// removePluginJob
+check(removePluginJob('upj') === true, 'removePluginJob returns true for existing')
+check(removePluginJob('upj') === false, 'removePluginJob returns false when absent')
+check(getPluginJob('upj') === undefined, 'removed job no longer found')
 
 rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)

@@ -1,0 +1,10 @@
+{
+  "id": "fatiao-automation",
+  "name": "自动化",
+  "nameEn": "Automation",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui"],
+  "capabilities": { "schedule": true },
+  "pins": { "shell.nav.item": true }
+}

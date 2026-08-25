@@ -1,11 +1,10 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
-import { FloatButton, Layout } from 'antd'
+import { FloatButton, Layout, Empty } from 'antd'
 import { GlobalOutlined } from '@ant-design/icons'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
-import AutomationPanel from '../automation/AutomationPanel'
 import KnowledgePanel from '../knowledge/KnowledgePanel'
 import SettingsPanel from './SettingsPanel'
 import { OPEN_PLUGIN_CONFIG_EVENT, type SettingsTabKey } from './settingsNav'
@@ -342,15 +341,7 @@ export default function AppShell(): JSX.Element {
           automationTaken ? (
             <HostSlotOutlet name="shell.main.automation" />
           ) : (
-            <AutomationPanel
-              onSend={onSend}
-              onStop={onStop}
-              running={running}
-              todoSnapshot={todoSnapshot}
-              messageQueue={messageQueue}
-              updateQueuedMessage={updateQueuedMessage}
-              cancelQueuedMessage={cancelQueuedMessage}
-            />
+            <Empty description="自动化插件未启用" style={{ marginTop: 64 }} />
           )
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />

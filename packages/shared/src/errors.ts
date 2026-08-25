@@ -43,6 +43,7 @@ export const FatiaoErrorCode = {
   PLUGIN_ASSET_BAD_NAME: 'E_PLUGIN_ASSET_BAD_NAME',
   PLUGIN_ASSET_TOO_LARGE: 'E_PLUGIN_ASSET_TOO_LARGE',
   MOUNT_UNKNOWN: 'E_MOUNT_UNKNOWN',
+  SCHEDULE_DENIED: 'E_SCHEDULE_DENIED',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -92,4 +93,5 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_PLUGIN_ASSET_BAD_NAME: '缓存文件名非法',
   E_PLUGIN_ASSET_TOO_LARGE: '资源/缓存超出大小限制',
   E_MOUNT_UNKNOWN: '未知的挂载类型',
+  E_SCHEDULE_DENIED: '计划能力未启用或插件未授权',
 }

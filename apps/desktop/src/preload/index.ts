@@ -260,6 +260,14 @@ const api = {
     ipcRenderer.invoke('plugins:getChrome'),
   pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:setPin', args),
+  pluginsJobList: (args: { pluginSlug: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:jobList', args),
+  pluginsJobUpsert: (params: unknown): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:jobUpsert', params),
+  pluginsJobRemove: (args: { id: string; pluginSlug: string }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:jobRemove', args),
+  pluginsJobSetEnabled: (args: { id: string; pluginSlug: string; enabled: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:jobSetEnabled', args),
   pluginSubscribe: (args: { sessionId: string; events: string[]; excludeSubagent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugin:subscribe', args),
   pluginUnsubscribe: (args: { sessionId: string; events: string[] }): Promise<unknown> =>
@@ -443,17 +451,6 @@ const api = {
     ipcRenderer.invoke('actions:get', params),
   actionsRemove: (params: { actionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('actions:remove', params),
-
-  // ── Automations (goal/skill + schedule) ──
-  automationsList: (): Promise<unknown> => ipcRenderer.invoke('automations:list'),
-  automationsUpsert: (params: unknown): Promise<unknown> =>
-    ipcRenderer.invoke('automations:upsert', params),
-  automationsRemove: (params: { id: string }): Promise<unknown> =>
-    ipcRenderer.invoke('automations:remove', params),
-  automationsRemoveRun: (params: { autoId: string; sessionId: string }): Promise<unknown> =>
-    ipcRenderer.invoke('automations:removeRun', params),
-  automationsSetEnabled: (params: { id: string; enabled: boolean }): Promise<unknown> =>
-    ipcRenderer.invoke('automations:setEnabled', params),
 
   // ── Browser ──
   browser: {

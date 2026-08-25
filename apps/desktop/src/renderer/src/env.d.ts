@@ -168,6 +168,10 @@ automationPing: () => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     pluginsGetChrome: () => Promise<unknown>
     pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }) => Promise<unknown>
+    pluginsJobList: (args: { pluginSlug: string }) => Promise<unknown>
+    pluginsJobUpsert: (params: unknown) => Promise<unknown>
+    pluginsJobRemove: (args: { id: string; pluginSlug: string }) => Promise<unknown>
+    pluginsJobSetEnabled: (args: { id: string; pluginSlug: string; enabled: boolean }) => Promise<unknown>
     pluginsReadAsset: (args: { slug: string; path: string }) => Promise<unknown>
     pluginsWriteCache: (args: { slug: string; name: string; bytes: Uint8Array }) => Promise<unknown>
     pluginsReadCache: (args: { slug: string; name: string }) => Promise<unknown>
@@ -315,12 +319,6 @@ automationPing: () => Promise<unknown>
     actionsList: () => Promise<unknown>
     actionsGet: (params: { actionId: string }) => Promise<unknown>
     actionsRemove: (params: { actionId: string }) => Promise<unknown>
-    // Automations
-    automationsList: () => Promise<unknown>
-    automationsUpsert: (params: unknown) => Promise<unknown>
-    automationsRemove: (params: { id: string }) => Promise<unknown>
-    automationsRemoveRun: (params: { autoId: string; sessionId: string }) => Promise<unknown>
-    automationsSetEnabled: (params: { id: string; enabled: boolean }) => Promise<unknown>
     // Browser
     browser: {
       create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>

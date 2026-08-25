@@ -21,6 +21,7 @@ import { registerSessionIpc } from './sessionIpc'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
+import { registerScheduleIpc } from './pluginHost/scheduleIpc'
 import { registerComposerIpc } from './pluginHost/composerIpc'
 import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerTodoIpc } from './pluginHost/todoIpc'
@@ -32,9 +33,9 @@ import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setActionsDataRoot } from './actions/actionsStore'
 import { registerActionsIpc } from './actionsIpc'
-import { setAutomationsDataRoot } from './automations/automationsStore'
-import { registerAutomationsIpc } from './automationsIpc'
+import { setAutomationsDataRoot } from './automations/schema'
 import { startScheduler, stopScheduler } from './automations/scheduler'
+import { listPluginJobs } from './automations/schema'
 import * as KBStore from './knowledge/kbStore'
 import * as KBService from './knowledge/sidecarManager'
 import { registerKnowledgeIpc } from './knowledge/kbIpc'
@@ -242,6 +243,7 @@ if (gotLock) {
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot, () => mainWindow)
+    registerScheduleIpc(dataRoot, () => mainWindow)
     registerComposerIpc(dataRoot, ipcMain)
     registerMessageIpc(dataRoot, ipcMain)
     registerTodoIpc(dataRoot, ipcMain)
@@ -250,7 +252,6 @@ if (gotLock) {
     registerMemoryIpc(dataRoot)
     registerHarnessIpc(dataRoot)
     registerActionsIpc()
-    registerAutomationsIpc()
     registerBrowserIpc(() => mainWindow)
     startScheduler()
     // Workshop: opportunistically sync Steam-downloaded subscribed items into
@@ -271,6 +272,13 @@ if (gotLock) {
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
+    // ponytail: v1 keeps a headless process alive when enabled `kind:'agent'`
+    // jobs exist so the scheduler keeps firing after the window closes. No tray /
+    // minimize-to-tray UX yet — user must relaunch or kill via task manager.
+    const hasEnabledAgentJobs = listPluginJobs().some(
+      (j) => j.enabled && j.kind === 'agent'
+    )
+    if (hasEnabledAgentJobs) return
     stopScheduler()
     stopPluginHost()
     app.quit()

@@ -32,7 +32,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  // Automation history sessions live under 自动化→历史, not task list
+  // Automation history sessions live under automation→history, not task list
   const sessions = store.sessions
     .filter((s) => !s.id.startsWith('auto_sess_'))
     .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -144,17 +144,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
               aria-label={t(locale, 'nav.skills')}
             />
           </div>
-          <div style={{ marginTop: 4 }}>
-            <Button
-              type="text"
-              icon={<ClockCircleOutlined />}
-              onMouseDown={preventSidebarFocus}
-              onClick={() => onMainViewChange('automation')}
-              style={mainView === 'automation' ? { color: 'var(--ft-accent)' } : undefined}
-              title={t(locale, 'nav.automation')}
-              aria-label={t(locale, 'nav.automation')}
-            />
-          </div>
           <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
@@ -217,14 +206,6 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           >
             <BookOutlined className="ft-nav-icon" />
             <Text>{t(locale, 'nav.skills')}</Text>
-          </div>
-          <div
-            className={`ft-nav-item${mainView === 'automation' ? ' active' : ''}`}
-            onMouseDown={preventSidebarFocus}
-            onClick={() => onMainViewChange('automation')}
-          >
-            <ClockCircleOutlined className="ft-nav-icon" />
-            <Text>{t(locale, 'nav.automation')}</Text>
           </div>
           <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
