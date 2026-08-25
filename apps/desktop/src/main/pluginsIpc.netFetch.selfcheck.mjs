@@ -28,11 +28,13 @@ const STUBS = {
     'setPluginConfig',
     'listEnabledPluginUi',
     'listEnabledPluginMetas',
+    'pluginsRoot',
     'PluginRow',
     'PluginDetail',
     'PluginConfig',
     'EnabledPluginUi',
   ]),
+  './pluginManifest': stubExports(['readPluginManifestFile']),
   './pluginLocales': stubExports(['collectEnabledPluginLocales']),
   './pluginHost/registry': stubExports([
     'getAnyPlugin',
@@ -80,7 +82,7 @@ registerHooks({
   },
 })
 
-const { isNetFetchUrlAllowed } = await import('./pluginsIpc.ts')
+const { isNetFetchUrlAllowed, isNetFetchUrlAllowedExtended } = await import('./pluginsIpc.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -110,7 +112,25 @@ function run_() {
   check("reject 'not a url'", isNetFetchUrlAllowed('not a url') === false)
 }
 
+function run_extended() {
+  // ── loopback still always allowed regardless of grant ──
+  check('ext loopback http://127.0.0.1:18789/x (granted=false) → true',
+    isNetFetchUrlAllowedExtended('http://127.0.0.1:18789/x', false) === true)
+  // ── https: gated by netHttpsGranted ──
+  check('ext https://example.com (granted=false) → false',
+    isNetFetchUrlAllowedExtended('https://example.com', false) === false)
+  check('ext https://example.com (granted=true) → true',
+    isNetFetchUrlAllowedExtended('https://example.com', true) === true)
+  // ── external http never allowed even with grant ──
+  check('ext http://192.168.1.1 (granted=true) → false',
+    isNetFetchUrlAllowedExtended('http://192.168.1.1', true) === false)
+  // ── non-http(s) never allowed ──
+  check('ext file:// (granted=true) → false',
+    isNetFetchUrlAllowedExtended('file:///C:/x', true) === false)
+}
+
 run_()
+run_extended()
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

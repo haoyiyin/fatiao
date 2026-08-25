@@ -1,8 +1,9 @@
 import { app } from 'electron'
 import { spawn, spawnSync, type ChildProcess } from 'child_process'
-import { existsSync, mkdirSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'fs'
 import { createConnection } from 'net'
 import { join } from 'path'
+import { randomBytes } from 'crypto'
 
 type GatewayState = 'idle' | 'booting' | 'ready' | 'failed'
 
@@ -52,6 +53,156 @@ export function status(): GatewayStatus {
     port: GATEWAY_PORT,
     message: lastMessage || undefined
   }
+}
+
+// ── Gateway token (per-state-dir, persisted, 0600) ──
+function tokenPath(): string {
+  return join(dataRoot, 'agent', 'gateway', 'token')
+}
+
+function readTokenFile(): string | null {
+  try {
+    const p = tokenPath()
+    if (!existsSync(p)) return null
+    const t = readFileSync(p, 'utf8').trim()
+    return t.length ? t : null
+  } catch {
+    return null
+  }
+}
+
+// Pure token generator — 32 random bytes → 64-char hex.
+export function generateGatewayToken(): string {
+  return randomBytes(32).toString('hex')
+}
+
+function ensureTokenFile(): string {
+  const existing = readTokenFile()
+  if (existing) return existing
+  const tok = generateGatewayToken()
+  const p = tokenPath()
+  mkdirSync(join(p, '..'), { recursive: true })
+  try {
+    writeFileSync(p, tok, { mode: 0o600 })
+  } catch {
+    // best-effort mode on win; content still written
+  }
+  return tok
+}
+
+// ── Config file (JSON5-compatible, written as JSON, OPENCLAW_CONFIG_PATH target) ──
+function configPath(): string {
+  return join(dataRoot, 'agent', 'gateway', 'config.yaml')
+}
+
+function readConfigFile(): string | null {
+  try {
+    const p = configPath()
+    if (!existsSync(p)) return null
+    return readFileSync(p, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+// Pure channel upsert — parse tolerant, set channels[channel]={enabled:true,...values}.
+export function upsertChannelConfig(
+  existing: string,
+  channel: string,
+  values: Record<string, string>
+): string {
+  let cfg: Record<string, unknown> = {}
+  if (existing && existing.trim()) {
+    try {
+      cfg = JSON.parse(existing)
+    } catch {
+      cfg = {}
+    }
+  }
+  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) cfg = {}
+  const channels = (typeof cfg.channels === 'object' && cfg.channels ? cfg.channels : {}) as Record<string, unknown>
+  channels[channel] = { enabled: true, ...values }
+  cfg.channels = channels
+  return JSON.stringify(cfg, null, 2)
+}
+
+// Pure channel removal.
+export function removeChannelConfig(existing: string, channel: string): string {
+  let cfg: Record<string, unknown> = {}
+  if (existing && existing.trim()) {
+    try {
+      cfg = JSON.parse(existing)
+    } catch {
+      cfg = {}
+    }
+  }
+  if (typeof cfg !== 'object' || cfg === null || Array.isArray(cfg)) cfg = {}
+  if (typeof cfg.channels === 'object' && cfg.channels) {
+    delete (cfg.channels as Record<string, unknown>)[channel]
+  }
+  return JSON.stringify(cfg, null, 2)
+}
+
+function atomicWriteConfig(content: string): void {
+  const p = configPath()
+  mkdirSync(join(p, '..'), { recursive: true })
+  const tmp = p + '.tmp'
+  writeFileSync(tmp, content, 'utf8')
+  renameSync(tmp, p)
+}
+
+export async function setChannelConfig(
+  channel: string,
+  values: Record<string, string>
+): Promise<void> {
+  const next = upsertChannelConfig(readConfigFile() ?? '', channel, values)
+  atomicWriteConfig(next)
+  await stop()
+  await ensureRunning()
+}
+
+export async function clearChannelConfig(channel: string): Promise<void> {
+  const next = removeChannelConfig(readConfigFile() ?? '', channel)
+  atomicWriteConfig(next)
+  await stop()
+  await ensureRunning()
+}
+
+const KNOWN_CHANNELS = ['qqbot']
+
+export function readConfigSummary(): {
+  channels: { channel: string; hasConfig: boolean }[]
+  hasSecrets: boolean
+} {
+  const raw = readConfigFile() ?? '{}'
+  let cfg: Record<string, unknown> = {}
+  try {
+    cfg = JSON.parse(raw)
+  } catch {
+    cfg = {}
+  }
+  const channelsObj: Record<string, unknown> =
+    typeof cfg.channels === 'object' && cfg.channels && !Array.isArray(cfg.channels)
+      ? (cfg.channels as Record<string, unknown>)
+      : {}
+  const channels = KNOWN_CHANNELS.map((channel) => ({
+    channel,
+    hasConfig:
+      !!channelsObj[channel] &&
+      typeof channelsObj[channel] === 'object' &&
+      Object.keys(channelsObj[channel] as object).length > 0
+  }))
+  const hasSecrets = KNOWN_CHANNELS.some((c) => {
+    const sec = (channelsObj[c] as Record<string, unknown> | undefined)?.clientSecret
+    return typeof sec === 'string' && sec.length > 0
+  })
+  return { channels, hasSecrets }
+}
+
+export function wsConnectInfo(): { port: number; token: string } | null {
+  const token = readTokenFile()
+  if (!token) return null
+  return { port: GATEWAY_PORT, token }
 }
 
 function nodeSatisfies(major: number, minor: number, patch: number): boolean {
@@ -221,13 +372,13 @@ function start(nodeRt: string, bundle: string): Promise<GatewayStatus> {
   }
   const child = spawn(
     nodeRt,
-    [entry, 'gateway', '--allow-unconfigured', '--port', String(GATEWAY_PORT)],
+    [entry, 'gateway', '--allow-unconfigured', '--port', String(GATEWAY_PORT), '--token', ensureTokenFile()],
     {
       cwd: bundle,
       env: {
         ...process.env,
         OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: join(stateDir, 'config.yaml')
+        OPENCLAW_CONFIG_PATH: configPath()
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true

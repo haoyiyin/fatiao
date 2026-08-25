@@ -47,6 +47,9 @@ const {
   nodeVersionSatisfies,
   getRecentLogs,
   probeReady,
+  generateGatewayToken,
+  upsertChannelConfig,
+  removeChannelConfig,
 } = await import('./gatewayManager.ts')
 
 let failed = 0
@@ -121,6 +124,43 @@ async function run_() {
   }
   check(probeOk, 'probeReady(9, 100) throws nothing')
   check(probeVal === false, 'probeReady(9, 100) → false (closed port)')
+
+  // ── Case 6: generateGatewayToken pure helper ──
+  const tok = generateGatewayToken()
+  check(
+    typeof tok === 'string' && tok.length === 64 && /^[0-9a-f]+$/.test(tok),
+    'generateGatewayToken → 64-char lowercase hex'
+  )
+
+  // ── Case 7: upsertChannelConfig / removeChannelConfig round-trip ──
+  const u1 = upsertChannelConfig('', 'qqbot', { appId: 'A', clientSecret: 'S' })
+  let p1
+  try { p1 = JSON.parse(u1) } catch { p1 = null }
+  check(p1 && p1.channels.qqbot.enabled === true, 'upsert: channels.qqbot.enabled === true')
+  check(p1 && p1.channels.qqbot.appId === 'A', 'upsert: sets appId')
+  const u2 = upsertChannelConfig(u1, 'qqbot', { appId: 'B' })
+  let p2
+  try { p2 = JSON.parse(u2) } catch { p2 = null }
+  check(
+    p2 && p2.channels.qqbot.appId === 'B' && p2.channels.qqbot.enabled === true,
+    'upsert: replaces section with {enabled:true,...values} (plan shape)'
+  )
+  // Re-upsert with both fields restores full section.
+  const u3 = upsertChannelConfig(u2, 'qqbot', { appId: 'C', clientSecret: 'T' })
+  let p3
+  try { p3 = JSON.parse(u3) } catch { p3 = null }
+  check(
+    p3 && p3.channels.qqbot.appId === 'C' && p3.channels.qqbot.clientSecret === 'T',
+    'upsert: full section rebuilt when both fields provided'
+  )
+  const r1 = removeChannelConfig(u2, 'qqbot')
+  let pr
+  try { pr = JSON.parse(r1) } catch { pr = null }
+  check(pr && !('qqbot' in (pr.channels || {})), 'removeChannelConfig: deletes channel section')
+  const bad = upsertChannelConfig('not json {', 'qqbot', { appId: 'x' })
+  let pb
+  try { pb = JSON.parse(bad) } catch { pb = null }
+  check(pb && pb.channels.qqbot.appId === 'x', 'upsert tolerant of bad existing JSON')
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
   if (failed > 0) process.exit(1)

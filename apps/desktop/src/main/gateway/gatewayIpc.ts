@@ -6,6 +6,10 @@ import {
   ensureRunning,
   stop,
   getRecentLogs,
+  setChannelConfig,
+  clearChannelConfig,
+  wsConnectInfo,
+  readConfigSummary,
 } from './gatewayManager'
 import { isTrustedSender } from '../agentIpc'
 
@@ -84,18 +88,64 @@ export function registerGatewayIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  // v1 stub — secret-free shape; config writing lands in the plugin layer later.
   ipcMain.handle('gateway:configGet', async (e: IpcEvent): Promise<Result<unknown>> => {
     const blocked = gate(e, getMainWindow)
     if (blocked) return blocked
-    return success({ channels: [], hasSecrets: false })
+    try {
+      return success(readConfigSummary())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
   })
 
-  // ponytail: v1 no-op stub — config writing lands in the plugin layer later.
-  ipcMain.handle('gateway:configSet', async (e: IpcEvent): Promise<Result<unknown>> => {
+  const ConfigSetSchema = z.object({
+    channel: z.enum(['qqbot']),
+    values: z.object({
+      appId: z.string().min(1).max(128),
+      clientSecret: z.string().min(1).max(256),
+    }),
+  })
+
+  ipcMain.handle('gateway:configSet', async (e: IpcEvent, params: unknown): Promise<Result<unknown>> => {
     const blocked = gate(e, getMainWindow)
     if (blocked) return blocked
-    return failure('尚未支持', 'E_NOT_IMPLEMENTED')
+    try {
+      const parsed = ConfigSetSchema.safeParse(params ?? {})
+      if (!parsed.success) {
+        return failure(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '))
+      }
+      await setChannelConfig(parsed.data.channel, parsed.data.values)
+      return success(status())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  const ClearSchema = z.object({ channel: z.enum(['qqbot']) })
+
+  ipcMain.handle('gateway:clearConfig', async (e: IpcEvent, params: unknown): Promise<Result<unknown>> => {
+    const blocked = gate(e, getMainWindow)
+    if (blocked) return blocked
+    try {
+      const parsed = ClearSchema.safeParse(params ?? {})
+      if (!parsed.success) {
+        return failure(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '))
+      }
+      await clearChannelConfig(parsed.data.channel)
+      return success(status())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('gateway:wsConnectInfo', async (e: IpcEvent): Promise<Result<unknown>> => {
+    const blocked = gate(e, getMainWindow)
+    if (blocked) return blocked
+    try {
+      return success(wsConnectInfo())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
   })
 }
 

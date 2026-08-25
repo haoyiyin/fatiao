@@ -186,8 +186,10 @@ automationPing: () => Promise<unknown>
     gatewayStart: () => Promise<{ ok: boolean; value?: { running: boolean; port: number; state: string; message?: string } }>
     gatewayStop: () => Promise<{ ok: boolean; value?: { running: boolean; port: number; state: string; message?: string } }>
     gatewayLogs: (args: { lines?: number }) => Promise<{ ok: boolean; value?: string[] }>
-    gatewayConfigGet: () => Promise<{ ok: boolean; value?: { channels: string[]; hasSecrets: boolean } }>
-    gatewayConfigSet: (args: { channel: string; values: Record<string, string> }) => Promise<{ ok: boolean; message?: string }>
+    gatewayConfigGet: () => Promise<{ ok: boolean; value?: { channels: { channel: string; hasConfig: boolean }[]; hasSecrets: boolean } }>
+    gatewayConfigSet: (args: { channel: string; values: Record<string, string> }) => Promise<{ ok: boolean; value?: unknown; message?: string }>
+    gatewayClearConfig: (args: { channel: string }) => Promise<{ ok: boolean; value?: unknown; message?: string }>
+    gatewayWsConnectInfo: () => Promise<{ ok: boolean; value?: { port: number; token: string } | null }>
     // Plugin Composer (capability-gated: composer)
     pluginComposerGetDraft: () => Promise<unknown>
     pluginComposerSetDraft: (text: string) => Promise<unknown>

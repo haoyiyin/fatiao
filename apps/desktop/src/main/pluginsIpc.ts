@@ -1,14 +1,17 @@
 import { BrowserWindow, ipcMain } from 'electron'
+import { join } from 'path'
 import { z } from 'zod'
 import {
   setPluginConfig,
   listEnabledPluginUi,
   listEnabledPluginMetas,
+  pluginsRoot,
   PluginRow,
   PluginDetail,
   PluginConfig,
   EnabledPluginUi,
 } from './pluginsStore'
+import { readPluginManifestFile } from './pluginManifest'
 import { collectEnabledPluginLocales } from './pluginLocales'
 import {
   getAnyPlugin,
@@ -119,6 +122,28 @@ export function isNetFetchUrlAllowed(raw: string): boolean {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
   return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]'
+}
+
+/**
+ * Extended URL gate for plugins:netFetch.
+ * Loopback always allowed (isNetFetchUrlAllowed semantics unchanged).
+ * https: allowed only when netHttpsGranted (any enabled plugin declares
+ * permissions: ['net.https']). Everything else false.
+ * ponytail: renderer netFetch calls are window-scoped with no per-slug
+ * attribution, so granting is window-wide once ANY enabled plugin holds
+ * net.https. Known limitation; revisit if per-plugin attribution needed.
+ */
+export function isNetFetchUrlAllowedExtended(
+  raw: string,
+  netHttpsGranted: boolean,
+): boolean {
+  if (isNetFetchUrlAllowed(raw)) return true
+  if (!netHttpsGranted) return false
+  try {
+    return new URL(raw).protocol === 'https:'
+  } catch {
+    return false
+  }
 }
 
 const NetFetchSchema = z.object({
@@ -392,8 +417,14 @@ export function registerPluginsIpc(
       try {
         const parsed = NetFetchSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error))
-        if (!isNetFetchUrlAllowed(parsed.data.url)) {
-          return failure('仅允许访问本机回环地址', 'E_NET_FETCH_DENIED')
+        // ponytail: window-scoped — any enabled net.https plugin grants
+        // window-wide https fetch (no per-slug attribution on the call).
+        const netHttpsGranted = listEnabledPluginMetas(dataRoot).some((p) => {
+          const manifest = readPluginManifestFile(join(pluginsRoot(dataRoot), p.slug))
+          return manifest?.permissions?.includes('net.https') ?? false
+        })
+        if (!isNetFetchUrlAllowedExtended(parsed.data.url, netHttpsGranted)) {
+          return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
         }
         const url = parsed.data.url
         const controller = new AbortController()
