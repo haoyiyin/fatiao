@@ -107,6 +107,31 @@ const DeleteCacheSchema = z.object({
   name: z.string().min(1).max(255),
 })
 
+// ── CORS-free loopback http bridge for plugin UI ──
+// Only allow http(s) to localhost / 127.0.0.1 / [::1]; reject file: and any
+// external host so a plugin UI cannot reach the network through the host.
+export function isNetFetchUrlAllowed(raw: string): boolean {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+  return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]'
+}
+
+const NetFetchSchema = z.object({
+  url: z.string().min(1),
+  init: z
+    .object({
+      method: z.string().optional(),
+      headers: z.record(z.string(), z.string()).optional(),
+      body: z.union([z.string(), z.instanceof(Uint8Array)]).optional(),
+    })
+    .optional(),
+})
+
 function mapAssetError(err: unknown): Err {
   if (err instanceof Error) {
     const code = (err as unknown as { fatiaoCode?: string }).fatiaoCode
@@ -351,6 +376,54 @@ export function registerPluginsIpc(
         return success(result)
       } catch (err) {
         return mapAssetError(err)
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'plugins:netFetch',
+    async (
+      e,
+      params: unknown,
+    ): Promise<Result<{ status: number; headers: Record<string, string>; body: Uint8Array }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      try {
+        const parsed = NetFetchSchema.safeParse(params)
+        if (!parsed.success) return failure(formatZodError(parsed.error))
+        if (!isNetFetchUrlAllowed(parsed.data.url)) {
+          return failure('仅允许访问本机回环地址', 'E_NET_FETCH_DENIED')
+        }
+        const url = parsed.data.url
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 15_000)
+        try {
+          const res = await fetch(url, {
+            ...parsed.data.init,
+            redirect: 'follow',
+            signal: controller.signal,
+          })
+          const maxBytes = 16 * 1024 * 1024
+          const lenHeader = res.headers.get('content-length')
+          if (lenHeader && Number(lenHeader) > maxBytes) {
+            return failure('响应过大：超过 16MiB 限制')
+          }
+          const buf = await res.arrayBuffer()
+          if (buf.byteLength > maxBytes) {
+            return failure('响应过大：超过 16MiB 限制')
+          }
+          const headers: Record<string, string> = {}
+          res.headers.forEach((value, key) => {
+            if (key.toLowerCase() === 'set-cookie') return
+            headers[key] = value
+          })
+          return success({ status: res.status, headers, body: new Uint8Array(buf) })
+        } finally {
+          clearTimeout(timer)
+        }
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
       }
     },
   )

@@ -326,6 +326,10 @@ export function applyHalf(
               (window as unknown as Window).api.pluginsWriteCache({ slug, name, bytes }),
             deleteCache: (name: string) => (window as unknown as Window).api.pluginsDeleteCache({ slug, name }),
           },
+          net: {
+            fetch: (url: string, init?: unknown) =>
+              (window as unknown as Window).api.pluginsNetFetch({ url, init }),
+          },
         }
       : {}),
   }

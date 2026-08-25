@@ -28,7 +28,7 @@ import { mediaGateAllows } from './pluginHost/mediaGate'
 import { seedBundledPlugins } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
-import { registerMemoryIpc } from './memoryIpc'
+import { registerGatewayIpc, initGatewayManager } from './gateway/gatewayIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setActionsDataRoot } from './actions/actionsStore'
 import { registerActionsIpc } from './actionsIpc'
@@ -198,6 +198,7 @@ if (gotLock) {
     const dataRoot =
       process.env['FATIAO_DATA_ROOT']?.trim() || join(app.getPath('appData'), 'Fatiao')
     process.env['FATIAO_DATA_ROOT'] = dataRoot
+    initGatewayManager({ dataRoot })
     migrateAgentLayoutIfNeeded(dataRoot)
     AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
@@ -238,7 +239,8 @@ if (gotLock) {
     registerSettingsIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
-    registerSessionIpc()
+    registerSessionIpc(() => mainWindow)
+    registerGatewayIpc(() => mainWindow)
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot, () => mainWindow)

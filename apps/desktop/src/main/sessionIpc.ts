@@ -1,4 +1,4 @@
-import { ipcMain, dialog } from 'electron'
+import { ipcMain, dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join } from 'node:path'
 import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
@@ -14,10 +14,12 @@ import { clearSubagentSession } from './agent/subagent/subagentStore'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
-
-// Windows reserved device names — cannot be written to disk even with an extension.
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+import {
+  ingestSessionFiles,
+  WINDOWS_RESERVED_NAME,
+  MAX_UPLOAD_BYTES,
+  type UploadValue,
+} from './session/ingest'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -104,7 +106,10 @@ const UploadFilesSchema = z.object({
   sessionId: z.string().min(1),
 })
 
-type UploadValue = { name: string; relPath: string; size: number; artifactId?: string }
+const IngestFilesSchema = z.object({
+  sessionId: z.string().min(1),
+  files: z.array(z.object({ name: z.string().min(1), bytes: z.instanceof(Uint8Array) })),
+})
 
 // ── Shared result type ──
 interface EnsureDirValue {
@@ -123,7 +128,28 @@ interface GetDirValue {
   absolutePath: string
 }
 
-export function registerSessionIpc(): void {
+let getMainWindowFn: (() => BrowserWindow | null) | null = null
+
+export function broadcastSessionChanged(sessionId: string): void {
+  getMainWindowFn?.()?.webContents.send('session:changed', { sessionId })
+}
+
+export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): void {
+  getMainWindowFn = getMainWindow
+  ipcMain.handle('session:create', async (_e, params: unknown): Promise<Result<EnsureDirValue>> => {
+    try {
+      const parsed = EnsureDirSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId, firstMessage } = parsed.data
+      const result = ensureSessionDir(sessionId, firstMessage)
+      broadcastSessionChanged(sessionId)
+      return success(result)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
   ipcMain.handle('session:ensureDir', async (_e, params: unknown): Promise<Result<EnsureDirValue>> => {
     try {
       const parsed = EnsureDirSchema.safeParse(params)
@@ -239,6 +265,20 @@ export function registerSessionIpc(): void {
       return success(out)
     } catch (err) {
       return failure(`文件上传失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  })
+
+  ipcMain.handle('session:ingestFiles', async (_e, params: unknown): Promise<Result<unknown[]>> => {
+    try {
+      const parsed = IngestFilesSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionId, files } = parsed.data
+      const result = await ingestSessionFiles(sessionId, files)
+      if (!result.ok) return failure(result.message)
+      return success(result.value)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
     }
   })
 

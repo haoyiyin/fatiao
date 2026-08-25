@@ -1,4 +1,4 @@
-import { createContext, useContext, useReducer, useEffect, type Dispatch, type ReactNode } from 'react'
+import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { t } from '../i18n/i18n'
@@ -481,6 +481,8 @@ const SessionContext = createContext<SessionContextValue | null>(null)
 
 export function SessionProvider({ children }: { children: ReactNode }): JSX.Element {
   const [store, rawDispatch] = useReducer(reducer, null, createInitialState)
+  const storeRef = useRef(store)
+  storeRef.current = store
 
   const dispatch: Dispatch<SessionAction> = (action) => {
     if (action.type === 'session/delete') {
@@ -514,6 +516,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ...(p.meta.title ? { title: p.meta.title } : {}),
         silent: true,
       })
+    })
+    return unsub
+  }, [])
+
+  useEffect(() => {
+    const unsub = window.api.onSessionsChanged((payload: unknown) => {
+      const p = payload as { sessionId?: string }
+      if (!p.sessionId) return
+      if (storeRef.current.sessions.some((s) => s.id === p.sessionId)) return
+      rawDispatch({ type: 'session/create', sessionId: p.sessionId })
     })
     return unsub
   }, [])

@@ -142,10 +142,13 @@ automationPing: () => Promise<unknown>
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
     // Session
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
+    sessionCreate: (payload: { sessionId: string; firstMessage?: string }) => Promise<unknown>
+    onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
     uploadFiles: (payload: { sessionId: string }) => Promise<unknown>
+    sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
@@ -169,7 +172,22 @@ automationPing: () => Promise<unknown>
     pluginsWriteCache: (args: { slug: string; name: string; bytes: Uint8Array }) => Promise<unknown>
     pluginsReadCache: (args: { slug: string; name: string }) => Promise<unknown>
     pluginsDeleteCache: (args: { slug: string; name: string }) => Promise<unknown>
+    pluginsNetFetch: (payload: { url: string; init?: unknown }) => Promise<{
+      ok: true
+      value: { status: number; headers: Record<string, string>; body: Uint8Array }
+    } | {
+      ok: false
+      message: string
+      fatiaoCode?: string
+    }>
     onPluginsChanged: (cb: () => void) => (() => void)
+    // Gateway
+    gatewayStatus: () => Promise<{ ok: boolean; value?: { running: boolean; pid?: number; port: number; state: string; message?: string } }>
+    gatewayStart: () => Promise<{ ok: boolean; value?: { running: boolean; port: number; state: string; message?: string } }>
+    gatewayStop: () => Promise<{ ok: boolean; value?: { running: boolean; port: number; state: string; message?: string } }>
+    gatewayLogs: (args: { lines?: number }) => Promise<{ ok: boolean; value?: string[] }>
+    gatewayConfigGet: () => Promise<{ ok: boolean; value?: { channels: string[]; hasSecrets: boolean } }>
+    gatewayConfigSet: (args: { channel: string; values: Record<string, string> }) => Promise<{ ok: boolean; message?: string }>
     // Plugin Composer (capability-gated: composer)
     pluginComposerGetDraft: () => Promise<unknown>
     pluginComposerSetDraft: (text: string) => Promise<unknown>

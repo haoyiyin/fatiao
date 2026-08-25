@@ -44,6 +44,7 @@ apps/desktop/dist/
 apps/desktop/.cache/
 apps/desktop/kb-models-bundle/
 apps/desktop/kb-runtime/
+apps/desktop/gateway-bundle/
 out/
 dist/
 pnpm-lock.yaml

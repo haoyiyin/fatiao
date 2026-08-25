@@ -202,6 +202,13 @@ const api = {
   // ── Session ──
   sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:ensureDir', payload),
+  sessionCreate: (payload: { sessionId: string; firstMessage?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:create', payload),
+  onSessionsChanged: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on('session:changed', handler)
+    return () => { ipcRenderer.removeListener('session:changed', handler) }
+  },
   sessionDeleteDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:deleteDir', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
@@ -210,6 +217,8 @@ const api = {
     ipcRenderer.invoke('session:loadTranscript', payload),
   uploadFiles: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:uploadFiles', payload),
+  sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
+    ipcRenderer.invoke('session:ingestFiles', payload),
 
   // ── Skills ──
   skillsList: (): Promise<unknown> => ipcRenderer.invoke('skills:list'),
@@ -234,6 +243,8 @@ const api = {
     ipcRenderer.invoke('plugins:readCache', args),
   pluginsDeleteCache: (args: { slug: string; name: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:deleteCache', args),
+  pluginsNetFetch: (payload: { url: string; init?: unknown }): Promise<unknown> =>
+    ipcRenderer.invoke('plugins:netFetch', payload),
   pluginsListLocales: (): Promise<unknown> => ipcRenderer.invoke('plugins:listLocales'),
   pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:get', args),
@@ -263,6 +274,15 @@ const api = {
     ipcRenderer.on('plugins:changed', handler)
     return () => { ipcRenderer.removeListener('plugins:changed', handler) }
   },
+
+  // ── Gateway ──
+  gatewayStatus: (): Promise<unknown> => ipcRenderer.invoke('gateway:status'),
+  gatewayStart: (): Promise<unknown> => ipcRenderer.invoke('gateway:start'),
+  gatewayStop: (): Promise<unknown> => ipcRenderer.invoke('gateway:stop'),
+  gatewayLogs: (args: { lines?: number }): Promise<unknown> => ipcRenderer.invoke('gateway:logs', args),
+  gatewayConfigGet: (): Promise<unknown> => ipcRenderer.invoke('gateway:configGet'),
+  gatewayConfigSet: (args: { channel: string; values: Record<string, string> }): Promise<unknown> =>
+    ipcRenderer.invoke('gateway:configSet', args),
 
   // ── Plugin Composer (capability-gated: composer) ──
   pluginComposerGetDraft: (): Promise<unknown> => ipcRenderer.invoke('pluginComposer:getDraft'),
