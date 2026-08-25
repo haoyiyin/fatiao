@@ -205,7 +205,7 @@ export default function PluginConfigPage({
               t(locale, 'plugins.configTitle')}
           </Text>
         </Space>
-        {detail && detail.options.length > 0 ? (
+        {detail && detail.options.length > 0 && !hasConfigSeat ? (
           <Button type="primary" size="small" loading={saving} onClick={() => void handleSave()}>
             {t(locale, 'plugins.configSave')}
           </Button>
@@ -248,7 +248,7 @@ export default function PluginConfigPage({
                 </Space>
               </div>
             ) : null}
-            {detail?.options.map((opt) => (
+            {!hasConfigSeat && detail?.options.map((opt) => (
               <div key={opt.key}>
                 <div style={{ marginBottom: 4 }}>
                   <Text>
@@ -295,8 +295,7 @@ export default function PluginConfigPage({
                 ) : null}
               </div>
             ))}
-          </Space>
-          {detail?.slug ? (
+          </Space>          {detail?.slug ? (
             <HostSlotOutlet name="plugin.config" opts={{ filterId: detail.slug }} />
           ) : null}
         </>

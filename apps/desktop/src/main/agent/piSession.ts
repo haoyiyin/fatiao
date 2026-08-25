@@ -225,7 +225,7 @@ export async function runPiGoal(
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs)
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs, dataRoot)
       return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
     },
   })

@@ -1,0 +1,8 @@
+{
+  "id": "fatiao-prompt",
+  "name": "系统提示词",
+  "nameEn": "System Prompt",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui"]
+}

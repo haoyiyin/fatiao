@@ -1,4 +1,12 @@
-import { SYSTEM_PROMPT, buildSystemPrompt } from './systemPrompt'
+import {
+  KERNEL_PROMPT,
+  buildSystemPrompt,
+  INTENT_D_SELF_IMPROVE,
+  INTENT_D_ASK,
+  INTENT_D_HEADING,
+  INTENT_D_HEADING_ASK,
+  ASK_LIMIT_TEXT,
+} from './systemPrompt'
 import { detectShellRuntime, type ShellRuntime } from './shellDetect'
 import {
   STAGE1_FREE_TOOLS,
@@ -6,6 +14,45 @@ import {
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
 } from './bridgePolicy'
+import * as fs from 'fs'
+import * as path from 'path'
+import { tmpdir } from 'os'
+import { seedBundledPlugins } from '../seedPlugins'
+import { setPluginDisabledKey } from '../pluginsStore'
+
+// The full product prompt is now split: KERNEL_PROMPT (tool list + sandbox
+// model) plus the fatiao-prompt pack template (product copy). Reconstitute the
+// full prompt the way the next stitch step will, so these content checks stay
+// meaningful.
+const PACK_PROMPT_DEFAULT: string = (() => {
+  try {
+    const opts = JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, '../../../resources/plugins/fatiao-prompt/options.json'),
+        'utf8',
+      ),
+    ).options
+    return (opts.find((o: any) => o.key === 'prompt')?.default ?? '') as string
+  } catch {
+    return ''
+  }
+})()
+
+function reconstitute(selfImproveOn: boolean): string {
+  const body = selfImproveOn ? INTENT_D_SELF_IMPROVE : INTENT_D_ASK
+  const head = selfImproveOn ? INTENT_D_HEADING : INTENT_D_HEADING_ASK
+  return (
+    KERNEL_PROMPT +
+    '\n\n' +
+    PACK_PROMPT_DEFAULT.replace(/\{\{ASK_LIMIT_TEXT\}\}/g, ASK_LIMIT_TEXT)
+      .replace(/\{\{INTENT_D_HEADING\}\}/g, head)
+      .replace(/\{\{INTENT_D_BODY\}\}/g, body)
+  )
+}
+
+// Back-compat alias used by the checks below.
+const SYSTEM_PROMPT = reconstitute(true)
+const SYSTEM_PROMPT_ASK = reconstitute(false)
 
 function assert(cond: boolean, label: string): void {
   if (!cond) {
@@ -110,7 +157,6 @@ const fixture: ShellRuntime = {
   note: 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe inside bash',
 }
 const built = buildSystemPrompt(fixture, true)
-const builtAsk = buildSystemPrompt(fixture, false)
 console.log(`  base=${SYSTEM_PROMPT.length} chars, built=${built.length} chars`)
 assert(/platform: win32/.test(built), 'built has platform: win32')
 assert(/Runtime env/.test(built), 'built has Runtime env')
@@ -129,12 +175,12 @@ assert(/cmd\.exe \/d \/s \/c/.test(builtCmd), 'cmd fixture names cmd.exe /d /s /
 assert(!/外层是 bash/.test(builtCmd), 'cmd fixture does not claim Git Bash outer shell')
 assert(/powershell\.exe/i.test(builtCmd), 'cmd fixture still mentions powershell.exe')
 
-// 3b. Intent D branches on agentSelfImprove flag
-assert(/skill_author/.test(built), 'selfImproveOn: skill_author intent-D guidance present')
-assert(!/保存成技能|Save as a skill/.test(built), 'selfImproveOn: no save-as-skill ask wording')
-assert(/保存成技能|Save as a skill/.test(builtAsk), 'selfImproveOff: save-as-skill ask wording present')
-assert(/可复用技能 → 询问用户/.test(builtAsk), 'selfImproveOff: ask-to-save heading')
-assert(!/可复用技能 → 直接保存/.test(builtAsk), 'selfImproveOff: no direct-save heading')
+// 3b. Intent D branches on agentSelfImprove flag (validated on the reconstituted full prompt)
+assert(/skill_author/.test(SYSTEM_PROMPT), 'selfImproveOn: skill_author intent-D guidance present')
+assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'selfImproveOn: no save-as-skill ask wording')
+assert(/保存成技能|Save as a skill/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: save-as-skill ask wording present')
+assert(/可复用技能 → 询问用户/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: ask-to-save heading')
+assert(!/可复用技能 → 直接保存/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: no direct-save heading')
 
 // 4. detectShellRuntime smoke
 const live = detectShellRuntime()
@@ -142,5 +188,112 @@ assert(live.platform === process.platform, 'detect platform matches process.plat
 assert(typeof live.note === 'string' && live.note.length > 0, 'detect note non-empty')
 assert(live.shellSource === 'none' || typeof live.shellPath === 'string', 'detect shellPath or none')
 console.log(`  live shell=${live.shellPath ?? 'null'} source=${live.shellSource}`)
+
+// ── Step 3: kernel integrity + default template parity + stitch ──
+function apiId(id: string): string {
+  return id.replace('.', '_')
+}
+function apiList(ids: readonly string[]): string {
+  return ids.map(apiId).join(' / ')
+}
+// Mirror systemPrompt.ts tool-list derivation to assert each interpolation lands.
+const K_DESKTOP_FREE = STAGE1_FREE_TOOLS.filter((id) =>
+  ['app', 'clipboard', 'window', 'system', 'vision', 'browser'].some((p) => id.startsWith(p + '.')),
+)
+const K_WEB_FREE = STAGE1_FREE_TOOLS.filter((id) => id.startsWith('web.'))
+const K_FILE_FREE = STAGE1_FREE_TOOLS.filter((id) =>
+  ['file', 'artifact', 'action', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
+)
+const TOOL_FREE_DESKTOP = apiList(K_DESKTOP_FREE)
+const TOOL_FREE_WEB = apiList(K_WEB_FREE)
+const TOOL_FREE_FILE_ARTIFACT = apiList(K_FILE_FREE)
+const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
+const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
+function assertToolList(label: string, list: string): void {
+  // list is non-empty (guards against a silently-empty interpolation) and the
+  // resolved value actually appears in KERNEL_PROMPT.
+  assert(list.length > 0 && KERNEL_PROMPT.includes(list), `kernel: ${label} tool list interpolated`)
+}
+assertToolList('TOOL_FREE_DESKTOP', TOOL_FREE_DESKTOP)
+assertToolList('TOOL_FREE_WEB', TOOL_FREE_WEB)
+assertToolList('TOOL_FREE_FILE_ARTIFACT', TOOL_FREE_FILE_ARTIFACT)
+assertToolList('TOOL_GATED', TOOL_GATED)
+assertToolList('TOOL_DENY', TOOL_DENY)
+
+// ask-user routing marker
+assert(/ask_user_question|ask_user/.test(KERNEL_PROMPT), 'kernel: ask_user routing marker')
+// Stage markers (as actually written: 免批准 + Stage-1, 需用户批准 + Stage-2/3)
+assert(
+  KERNEL_PROMPT.includes('Stage-1') && KERNEL_PROMPT.includes('Stage-2/3'),
+  'kernel: Stage-1 + Stage-2/3 markers (as written)',
+)
+assert(KERNEL_PROMPT.includes('免批准'), 'kernel: 免批准 marker')
+assert(KERNEL_PROMPT.includes('需用户批准'), 'kernel: 需用户批准 marker')
+// sandbox modes line
+assert(KERNEL_PROMPT.includes('沙箱权限模型'), 'kernel: sandbox modes line')
+assert(
+  /read-only/.test(KERNEL_PROMPT) && /workspace-write/.test(KERNEL_PROMPT) && /danger-full-access/.test(KERNEL_PROMPT),
+  'kernel: three sandbox modes present',
+)
+
+// Default template parity (options[0].default, resolved outside src/)
+assert(/fatiao/i.test(PACK_PROMPT_DEFAULT), 'default template: identity fatiao')
+assert(PACK_PROMPT_DEFAULT.includes('优先 browser.open'), 'default template: browser-first rule')
+assert(PACK_PROMPT_DEFAULT.includes('插件 ≠ 技能'), 'default template: plugin vs skill distinction')
+assert(PACK_PROMPT_DEFAULT.includes('意图分流'), 'default template: intent routing')
+assert(PACK_PROMPT_DEFAULT.includes('Artifact / 文档优先输出'), 'default template: artifact/deliverable rule')
+assert(PACK_PROMPT_DEFAULT.includes('Delegating to sub-agents'), 'default template: subagents section')
+assert(
+  PACK_PROMPT_DEFAULT.includes('{{INTENT_D_HEADING}}') && PACK_PROMPT_DEFAULT.includes('{{INTENT_D_BODY}}'),
+  'default template: both INTENT_D sentinels present',
+)
+assert(PACK_PROMPT_DEFAULT.length > 3000, 'default template: length > 3000 chars')
+
+// Stitch semantics with a TEMP dataRoot (cleaned in finally)
+const tmpDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-'))
+try {
+  seedBundledPlugins(tmpDataRoot)
+  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt')
+  const DEFAULT_MARKER = '你是 fatiao（发条）'
+  const SELF_IMPROVE_HEADING = '### D. 可复用技能 → 直接保存'
+
+  // 3a. never-edited → default template + INTENT_D heading (self-improve-on)
+  const neverEdited = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
+  assert(neverEdited.includes(SELF_IMPROVE_HEADING), 'stitch: never-edited self-improve-on INTENT_D heading')
+  // no unresolved placeholder may reach the model (ASK_* are value-interpolated)
+  assert(!neverEdited.includes('{{ASK_'), 'stitch: never-edited ASK placeholders resolved')
+  assert(!neverEdited.includes('{{INTENT_D_'), 'stitch: never-edited INTENT_D sentinels resolved')
+
+  // 3b. config {"prompt":""} → kernel-only
+  fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: '' }), 'utf8')
+  const emptyCfg = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(!emptyCfg.includes(DEFAULT_MARKER), 'stitch: empty config → kernel-only (no default)')
+
+  // 3c. config custom token → present, default marker gone
+  fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'CUSTOM-TOKEN-123' }), 'utf8')
+  const customCfg = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(customCfg.includes('CUSTOM-TOKEN-123'), 'stitch: custom config token present')
+  assert(!customCfg.includes(DEFAULT_MARKER), 'stitch: custom config → no default marker')
+
+  // 4. sentinels: plain token (no sentinel) renders as-is, no leaked sentinels
+  fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
+  const plain = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(plain.includes('PLAIN-TOKEN-XYZ'), 'stitch: plain token (no sentinel) renders as-is')
+  assert(!plain.includes('{{INTENT_D_HEADING}}') && !plain.includes('{{INTENT_D_BODY}}'), 'stitch: no sentinel leaked into output')
+
+  // 3d. pack dir deleted → kernel-only
+  fs.rmSync(pluginDir, { recursive: true, force: true })
+  const deleted = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(!deleted.includes('CUSTOM-TOKEN-123') && !deleted.includes(DEFAULT_MARKER), 'stitch: pack deleted → kernel-only')
+
+  // 3e. disabled via real helper → kernel-only
+  seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
+  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
+  const disabled = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → kernel-only')
+} finally {
+  fs.rmSync(tmpDataRoot, { recursive: true, force: true })
+}
 
 console.log('\nAll checks PASS')

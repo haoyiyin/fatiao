@@ -353,7 +353,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     noPromptTemplates: true,
     noThemes: true,
     systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs)
+      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs, dataRoot)
       return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
     },
   })

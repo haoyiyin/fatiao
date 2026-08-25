@@ -1,0 +1,14 @@
+{
+  "zh": {
+    "title": "系统提示词",
+    "save": "保存",
+    "saved": "已保存",
+    "hintEmpty": "清空保存后，运行将仅使用宿主内核提示词"
+  },
+  "en": {
+    "title": "System Prompt",
+    "save": "Save",
+    "saved": "Saved",
+    "hintEmpty": "When empty, runs use only the host kernel prompt"
+  }
+}
