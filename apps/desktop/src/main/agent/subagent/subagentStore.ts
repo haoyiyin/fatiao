@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { AgentEvent } from '../types'
 import { SubagentManager } from './SubagentManager'
+import { resolveSubagentPolicy } from './subagentPolicy'
 import type { SubagentAgentView, SubagentRunDeps } from './types'
 
 export type { SubagentRunDeps }
@@ -37,6 +38,7 @@ export function beginSubagentRunContext(
     emit,
     signal,
     deps,
+    maxConcurrent: resolveSubagentPolicy(deps.dataRoot).maxConcurrent,
   })
 
   const ctx: RunCtx = { sessionId, runId, emit, signal, deps, manager }

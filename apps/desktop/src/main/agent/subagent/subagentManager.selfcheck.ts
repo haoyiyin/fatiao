@@ -24,7 +24,7 @@ function assert(cond: boolean, label: string): void {
 // ── pure helpers ──
 // Isolation lives in runChildSession (fresh ModelRuntime per child), verified by
 // childRuntime.selfcheck.mjs. This file keeps the runChild fake — do not call ModelRuntime.create here.
-assert(MAX_CONCURRENT === 10, 'MAX_CONCURRENT is 10 per session')
+assert(MAX_CONCURRENT === 10, 'MAX_CONCURRENT default is 10 per session')
 assert(appendCapped('ab', 'cdef', 5) === 'bcdef', 'appendCapped trims head')
 assert(friendlySubagentError('parent_abort') === '已停止', 'parent_abort → 已停止 (zh default)')
 assert(friendlySubagentError('parent_abort', 'en') === 'Stopped', 'parent_abort → Stopped (en)')
@@ -124,6 +124,36 @@ async function main(): Promise<void> {
     'raw error code kept for UI mapping',
   )
   assert(!mgr.hasActive(), 'no active after drain')
+
+  // injected cap — Manager honors opts.maxConcurrent over the bare constant
+  const acI = new AbortController()
+  const mgrInject = new SubagentManager({
+    parentSessionId: 'si',
+    parentRunId: 'ri',
+    emit: () => {},
+    signal: acI.signal,
+    deps,
+    runChild: fakeRunChild,
+    maxConcurrent: 2,
+  })
+  for (let i = 0; i < 5; i++) {
+    mgrInject.spawnWithPrompt({
+      name: `ni${i}`,
+      prompt: `p${i}`,
+      description: `d${i}`,
+      runInBackground: true,
+    })
+  }
+  const snapI = mgrInject.snapshot()
+  assert(
+    snapI.filter((a) => a.status === 'running').length === 2,
+    'injected maxConcurrent=2 caps running at 2',
+  )
+  assert(
+    snapI.filter((a) => a.status === 'queued').length === 3,
+    'injected maxConcurrent=2 queues the rest (3)',
+  )
+  await mgrInject.cancelAndDrain('parent_abort', 2000)
 
   // superseded-style: new manager not tested here; waiters resolve on cancel
   const ac2 = new AbortController()

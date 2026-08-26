@@ -1,0 +1,10 @@
+{
+  "id": "fatiao-ask",
+  "name": "提问",
+  "nameEn": "Ask",
+  "descriptionEn": "Agent-facing ask-user HITL tool, discovered via its tools.json description (Describer).",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["tools", "ui"],
+  "capabilities": { "askUser": true }
+}

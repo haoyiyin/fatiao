@@ -1,0 +1,20 @@
+{
+  "options": [
+    {
+      "key": "max-concurrent",
+      "label": "并发上限",
+      "labelEn": "Max concurrent",
+      "type": "number",
+      "default": 10,
+      "description": "单个会话内并行小助理的上限。宿主按 1–10 夹紧后生效（subagent 引擎仍在宿主侧）。"
+    },
+    {
+      "key": "presets",
+      "label": "预设小助理",
+      "labelEn": "Presets",
+      "type": "string",
+      "default": "[]",
+      "description": "预设小助理列表，JSON 数组：[{\"name\":\"...\",\"prompt\":\"...\"}]。name ≤80 字符，prompt ≤4000 字符，最多 20 条。"
+    }
+  ]
+}

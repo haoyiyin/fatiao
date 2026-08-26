@@ -3,15 +3,10 @@ import { MenuFoldOutlined } from '@ant-design/icons'
 import NewTaskPage from './NewTaskPage'
 import MessageList from './MessageList'
 import ChatComposer from './ChatComposer'
-import TodoPanel from './TodoPanel'
-import SubagentPanel from './SubagentPanel'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { ModelOverride, QueuedMessage, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
-import type { TodoSnapshot } from './TodoPanel'
-import type { SubagentSnapshot } from './SubagentPanel'
-import AskUserCard, { type AskUserPrompt } from './AskUserModal'
 import { PluginAskHost } from './AskUserModal'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
@@ -28,14 +23,10 @@ interface ChatPanelProps {
   running: boolean
   showResults?: boolean
   onShowResults?: () => void
-  todoSnapshot?: TodoSnapshot | null
-  subagentSnapshot?: SubagentSnapshot | null
   /** Active-session queue (renderer-side). Phase C QueueStrip consumes these. */
   messageQueue?: QueuedMessage[]
   updateQueuedMessage?: (id: string, text: string) => boolean
   cancelQueuedMessage?: (id: string) => void
-  askUserPrompt?: AskUserPrompt | null
-  onAskUserAnswer?: (requestId: string, value: string | boolean | null) => void
   onEditSave?: (
   sessionId: string,
   messageId: string,
@@ -52,13 +43,9 @@ export default function ChatPanel({
   running,
   showResults,
   onShowResults,
-  todoSnapshot,
-  subagentSnapshot,
   messageQueue,
   updateQueuedMessage,
   cancelQueuedMessage,
-  askUserPrompt,
-  onAskUserAnswer,
   onEditSave,
 }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
@@ -92,12 +79,7 @@ export default function ChatPanel({
         </div>
       </div>
       <MessageList onSend={(text) => onSend(text)} onEditSave={onEditSave} running={running} />
-      {askUserPrompt && onAskUserAnswer ? (
-        <AskUserCard prompt={askUserPrompt} locale={locale} onAnswer={onAskUserAnswer} />
-      ) : null}
       <PluginAskHost locale={locale} />
-      <TodoPanel snapshot={todoSnapshot ?? null} sessionId={store.activeSessionId} />
-      <SubagentPanel snapshot={subagentSnapshot ?? null} sessionId={store.activeSessionId} />
       <ChatComposer
         onSend={onSend}
         onStop={onStop}

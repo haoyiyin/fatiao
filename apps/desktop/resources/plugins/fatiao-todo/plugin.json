@@ -1,0 +1,10 @@
+{
+  "id": "fatiao-todo",
+  "name": "任务清单",
+  "nameEn": "Todo",
+  "descriptionEn": "Agent-facing todo tool; drives the visible task row.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["tools", "ui"],
+  "capabilities": { "todo": true }
+}

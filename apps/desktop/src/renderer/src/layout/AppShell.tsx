@@ -46,7 +46,7 @@ function clampOverlayPct(pct: number): number {
 export default function AppShell(): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, askUserPrompt, onAskUserAnswer, todoSnapshot, subagentSnapshot, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun } = useAgentBridge()
+  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
@@ -291,13 +291,9 @@ export default function AppShell(): JSX.Element {
       running={running}
       showResults={Boolean(store.activeSessionId) && !outputVisible}
       onShowResults={handleShowOutput}
-      todoSnapshot={todoSnapshot}
-      subagentSnapshot={subagentSnapshot}
       messageQueue={messageQueue}
       updateQueuedMessage={updateQueuedMessage}
       cancelQueuedMessage={cancelQueuedMessage}
-      askUserPrompt={askUserPrompt}
-      onAskUserAnswer={onAskUserAnswer}
       onEditSave={(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases) => editAndRerun(sessionId, messageId, content, kbIds, kbSegments, knowledgeBases)}
     />
   )

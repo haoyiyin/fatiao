@@ -1,0 +1,9 @@
+{
+  "id": "fatiao-subagent",
+  "name": "小助理",
+  "nameEn": "Subagents",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui"],
+  "capabilities": { "subagent": true }
+}

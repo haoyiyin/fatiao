@@ -1,0 +1,20 @@
+{
+  "zh": {
+    "title": "提问",
+    "empty": "暂无提问",
+    "btnOk": "确定",
+    "btnCancel": "取消",
+    "btnYes": "是",
+    "btnNo": "否",
+    "typeSomething": "输入内容…"
+  },
+  "en": {
+    "title": "Ask",
+    "empty": "No questions",
+    "btnOk": "OK",
+    "btnCancel": "Cancel",
+    "btnYes": "Yes",
+    "btnNo": "No",
+    "typeSomething": "Type something…"
+  }
+}

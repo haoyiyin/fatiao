@@ -22,6 +22,8 @@ type ManagerOpts = {
   emit: (e: AgentEvent) => void
   signal: AbortSignal
   deps: SubagentRunDeps
+  /** Plugin-resolved per-session cap; defaults to MAX_CONCURRENT. Test seam. */
+  maxConcurrent?: number
   /** Test seam — defaults to runChildSession */
   runChild?: typeof runChildSession
 }
@@ -56,6 +58,7 @@ export class SubagentManager {
       description: a.description,
       status: a.status,
       text: a.text,
+      activity: a.activeTool ? '⏳ ' + a.activeTool : (a.text ? a.text.slice(-80) : undefined),
       ...(a.activeTool ? { activeTool: a.activeTool } : {}),
       ...(a.error ? { error: a.error } : {}),
       ...(a.startedAt ? { startedAt: a.startedAt } : {}),
@@ -256,7 +259,8 @@ export class SubagentManager {
   }
 
   private pump(): void {
-    while (this.running < MAX_CONCURRENT && this.queue.length > 0 && !this.closed) {
+    const cap = this.opts.maxConcurrent ?? MAX_CONCURRENT
+    while (this.running < cap && this.queue.length > 0 && !this.closed) {
       const id = this.queue.shift()!
       const rec = this.agents.get(id)
       if (!rec || rec.status !== 'queued') continue

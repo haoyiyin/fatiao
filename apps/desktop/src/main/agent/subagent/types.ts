@@ -37,7 +37,7 @@ export function isSubagentToolName(name: string): boolean {
 }
 
 export const TEXT_CAP = 8000
-/** Max parallel running children **per parent session** (each SubagentManager). Not global. */
+/** Default max parallel running children **per parent session** (each SubagentManager). Plugin-configurable via resolveSubagentPolicy; not global. */
 export const MAX_CONCURRENT = 10
 export const EMIT_THROTTLE_MS = 200
 

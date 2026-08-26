@@ -4,7 +4,7 @@ import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
-import { buildSystemPrompt } from '../systemPrompt'
+import { buildSystemPrompt, resolvePromptTemplate } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
@@ -61,6 +61,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from '../askUserTool'
 import { installNetworkLock } from './networkLock'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
+import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 
 // ─── stderr logger ────────────────────────────────────────────────────────────
 const log = (...args: unknown[]) =>
@@ -321,9 +322,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
-    askUserStubFactory,
-    todoExtension,
-    subagentExtension,
   ]
   let memoryOn = false
   if (agentMemoryWanted) {
@@ -334,6 +332,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   if (selfImproveWanted) {
     factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
   }
+  if (capabilityEnabled(dataRoot, 'todo')) factories.push(todoExtension)
+  if (capabilityEnabled(dataRoot, 'subagent')) factories.push(subagentExtension)
+  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(askUserStubFactory)
   const harnessNotes = selfImproveWanted
     ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
     : ''
@@ -386,10 +387,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     'write',
     ...toolNames,
     ASK_USER_QUESTION_TOOL_NAME,
-    TODO_TOOL_NAME,
-    AGENT_TOOL_NAME,
-    GET_SUBAGENT_RESULT_TOOL_NAME,
-    STEER_SUBAGENT_TOOL_NAME,
+    ...(capabilityEnabled(dataRoot, 'todo') ? [TODO_TOOL_NAME] : []),
+    ...(capabilityEnabled(dataRoot, 'subagent')
+      ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
+      : []),
     ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])

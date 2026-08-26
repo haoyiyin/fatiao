@@ -3,15 +3,17 @@ import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
 import { createRunModelRuntime, resolveLegacyRunOverride, syncCustomModelsToModelsJson } from './modelAuth'
-import { buildSystemPrompt } from './systemPrompt'
+import { buildSystemPrompt, resolvePromptTemplate } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { getMainSettings } from '../settings/store'
+import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
 import { harnessExtension, HARNESS_TOOL_NAMES } from './harness/harnessTools'
 import { loadHarnessState, formatPromptNotesForPrompt, formatEvolutionSubagentsForPrompt } from './harness/harnessStore'
+import { formatPluginSubagentPresetsForPrompt } from './subagent/subagentPolicy'
 import { buildMemoryPolicyAppendix } from './memory/memoryPolicy'
 import {
   onUserMessage,
@@ -119,9 +121,6 @@ export async function runPiGoal(
     (pi: any) => pi.registerTool(fileTools.edit),
     (pi: any) =>
       pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
-    askUserQuestionExtension,
-    todoExtension,
-    subagentExtension,
   ]
   let memoryOn = false
   if (agentMemoryWanted) {
@@ -132,11 +131,17 @@ export async function runPiGoal(
   if (selfImproveWanted) {
     factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
   }
+  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(askUserQuestionExtension)
+  if (capabilityEnabled(dataRoot, 'todo')) factories.push(todoExtension)
+  if (capabilityEnabled(dataRoot, 'subagent')) factories.push(subagentExtension)
   const harnessNotes = selfImproveWanted
     ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
     : ''
   const evolutionSubagents = selfImproveWanted
     ? await formatEvolutionSubagentsForPrompt(dataRoot)
+    : ''
+  const pluginSubagentPresets = capabilityEnabled(dataRoot, 'subagent')
+    ? formatPluginSubagentPresetsForPrompt(dataRoot)
     : ''
 
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
@@ -226,7 +231,7 @@ export async function runPiGoal(
     noThemes: true,
     systemPromptOverride: () => {
       const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs, dataRoot)
-      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
+      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents + pluginSubagentPresets
     },
   })
   await resourceLoader.reload()
@@ -279,11 +284,11 @@ export async function runPiGoal(
     'edit',
     'write',
     ...listBridgedToolNames(),
-    ASK_USER_QUESTION_TOOL_NAME,
-    TODO_TOOL_NAME,
-    AGENT_TOOL_NAME,
-    GET_SUBAGENT_RESULT_TOOL_NAME,
-    STEER_SUBAGENT_TOOL_NAME,
+    ...(capabilityEnabled(dataRoot, 'askUser') ? [ASK_USER_QUESTION_TOOL_NAME] : []),
+    ...(capabilityEnabled(dataRoot, 'todo') ? [TODO_TOOL_NAME] : []),
+    ...(capabilityEnabled(dataRoot, 'subagent')
+      ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
+      : []),
     ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])

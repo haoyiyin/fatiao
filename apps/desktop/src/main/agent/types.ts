@@ -45,6 +45,7 @@ export type SubagentAgentView = {
   status: SubagentStatus
   text: string
   activeTool?: string
+  activity?: string
   error?: string
   startedAt?: number
   endedAt?: number
