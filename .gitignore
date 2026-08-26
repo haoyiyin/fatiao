@@ -66,3 +66,6 @@ qa_*.txt
 shot*.png
 ab_*.txt
 ab_*.md
+
+# runtime native asset (not committed)
+apps/desktop/steam_api64.dll
