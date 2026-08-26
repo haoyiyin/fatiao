@@ -46,12 +46,14 @@ const PluginCapabilitiesSchema = z
     messageStream: z.boolean().optional(),
     todo: z.boolean().optional(),
     askUser: z.boolean().optional(),
+    subagent: z.boolean().optional(),
     approvalUi: z.boolean().optional(),
     desktopBridge: z.array(z.string().regex(DESKTOP_BRIDGE_SLUG)).optional(),
     retrieval: z.boolean().optional(),
     memory: z.object({ write: z.boolean() }).optional(),
     schedule: z.boolean().optional(),
     media: z.boolean().optional(),
+    prompt: z.boolean().optional(),
   })
   .strict()
 

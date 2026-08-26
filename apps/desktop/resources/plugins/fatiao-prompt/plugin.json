@@ -4,5 +4,6 @@
   "nameEn": "System Prompt",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["ui"]
+  "bricks": ["ui"],
+  "capabilities": { "prompt": true }
 }
