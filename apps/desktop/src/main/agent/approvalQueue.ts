@@ -115,7 +115,9 @@ export function requestApproval(
     return Promise.resolve('rejected' as const)
   }
 
-  // approval 'never' → deterministic reject before any emit/listener
+  // Dead branch: evaluateTool already maps approval 'never' → 'allow' (auto-approve),
+  // so no run reaches requestApproval with approval==='never'. Kept as a
+  // defense-in-depth guard; do NOT remove without changing evaluateTool semantics.
   if (ctx.permissionConfig.approval === 'never') {
     return Promise.resolve('rejected' as const)
   }

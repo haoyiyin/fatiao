@@ -46,14 +46,15 @@ const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
 
 /**
  * Stage-1 desktop free line. Static Stage-1 desktop tools are always present;
- * capability-gated families (clipboard/systemNotify + the dynamic windowsOps
- * koffi family) are merged in only when their capability is enabled
- * (no dataRoot → open). web/browser are handled on their own lines.
+ * capability-gated families (clipboard/systemNotify) are merged in only when
+ * their capability is enabled (no dataRoot → open). web/browser are handled on
+ * their own lines; windowsOps is kept on its own Windows操作 status line so the
+ * koffi family is listed exactly once (ON → 免批, OFF → 停用).
  */
 function desktopFreeLine(dataRoot?: string): string {
   const ids: string[] = [...DESKTOP_FREE]
   for (const entry of CAPABILITY_TOOL_SETS) {
-    if (entry.cap === 'web' || entry.cap === 'browser') continue
+    if (entry.cap === 'web' || entry.cap === 'browser' || entry.cap === 'windowsOps') continue
     if (capabilityEnabled(dataRoot, entry.cap)) ids.push(...entry.set)
   }
   return apiList(ids)
@@ -121,7 +122,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
-- 桌面操作（打开/剪贴板/通知/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
+- 桌面操作（剪贴板/通知/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
 - 上网与搜索：${webTools}
 - 内置浏览器：${browserTools}
 - 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
@@ -138,7 +139,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
 - **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；Stage-2/3 桌面工具（mouse/key/窗口写操作等）直接拒绝。
 - **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/<slug>/（说明书，非任意盘）。
 - **danger-full-access（完全访问）**：无文件限制。
-- 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。`
+- 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 自动放行（无人值守）。拒绝 ≠ 无工具，勿谎称无权限。`
 }
 
 /** Default kernel prompt (dataRoot unset → all capabilities open). */
