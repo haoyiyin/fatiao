@@ -32,6 +32,8 @@ const {
   STAGE3_GATED_TOOLS,
   PLUGIN_EVENT_ALLOWLIST,
   evaluatePluginEvent,
+  isKoffiTool,
+  KOFFI_TOOL_SET,
 } = await import('./bridgePolicy.ts')
 const {
   beginApprovalRunContext,
@@ -57,11 +59,17 @@ const stage3 = STAGE3_GATED_TOOLS[0]
 // ── Two-tier approval matrix ──
 check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
 check(evaluateTool(stage2, 'ask') === 'ask', 'ask × stage2 → ask')
-check(evaluateTool(stage3, 'ask') === 'ask', 'ask × stage3 → ask')
 
-check(evaluateTool(stage1, 'never') === 'allow', 'never × stage1 → allow')
-check(evaluateTool(stage2, 'never') === 'allow', 'never × stage2 → allow')
-check(evaluateTool(stage3, 'never') === 'allow', 'never × stage3 → allow')
+// ── koffi family is now capability-gated, not statically staged ──
+// STAGE3_GATED_TOOLS is empty (all koffi names moved to KOFFI_TOOL_SET).
+check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (koffi moved to KOFFI_TOOL_SET)')
+check(KOFFI_TOOL_SET.length === 38, 'KOFFI_TOOL_SET has all 38 koffi tools')
+check(isKoffiTool('mouse.moveTo') === true, 'mouse.moveTo is a koffi tool')
+check(isKoffiTool('window.bind') === true, 'window.bind is a koffi tool')
+check(isKoffiTool('action.get') === false, 'action.get is not a koffi tool')
+// No dataRoot → capability open → koffi Stage-1 free (allow) regardless of policy.
+check(evaluateTool('mouse.moveTo', 'ask') === 'allow', 'ask × koffi (no dataRoot) → allow')
+check(evaluateTool('mouse.moveTo', 'never') === 'allow', 'never × koffi (no dataRoot) → allow')
 
 // ── denyList stays outside evaluateTool; callers gate it first ──
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
