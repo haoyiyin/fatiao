@@ -4,6 +4,7 @@
  * Does NOT create BrowserWindow. Uses temp dataRoot under os.tmpdir().
  */
 import { app, clipboard, BrowserWindow } from 'electron'
+import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -111,7 +112,6 @@ async function main(): Promise<number> {
     'window.find', 'window.bind', 'window.unbind', 'window.isBind', 'window.getTitle', 'window.getClientRect',
     'window.getMousePointWindow', 'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
     'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
-    'app.openPath', 'app.start', 'app.openUrl',
     'web.fetch', 'web.search',
     'system.beep', 'process.kill',
     'clipboard.get', 'clipboard.set',
@@ -142,15 +142,6 @@ async function main(): Promise<number> {
   await runCase('key.press', { vk: 'a' }, okFalse, 'vk not number → ok:false')
   await runCase('process.kill', { pid: process.pid }, (o) => !o.ok && o.fatiaoCode === 'E_ACCESS_DENIED', 'deny self')
   await runCase('process.kill', { pid: 999_999_991 }, (o) => !o.ok && (o.fatiaoCode === 'ESRCH' || /not found/i.test(o.message ?? '')), 'ESRCH fake pid')
-  await runCase('app.openUrl', { url: 'http://evil.example' }, okFalse, 'non-https reject')
-  await runCase('app.openPath', { path: '\\\\server\\share' }, okFalse, 'UNC reject')
-  await runCase('app.start', { target: 'cmd.exe' }, okFalse, 'deny cmd')
-  await runCase(
-    'app.start',
-    { target: join(process.env.WINDIR ?? 'C:\\Windows', 'system32', 'notepad.exe') },
-    okFalse,
-    'absolute path reject',
-  )
 
   // web (network) — tolerate flaky network: classified failures are OK
   await runCase('web.fetch', { url: 'http://example.com/' }, okFalse, 'http reject (HTTPS only)')
@@ -261,9 +252,10 @@ async function main(): Promise<number> {
     )
   }
 
-  // window chain via notepad
+  // window chain via notepad (app.start removed with app family — spawn directly)
   let hwnd = 0
-  const startObs = await runCase('app.start', { target: 'notepad' }, okTrue, 'start notepad')
+  spawn('notepad.exe', [], { detached: true, stdio: 'ignore' }).unref()
+  const startObs: Observation = { ok: true, value: 'spawned notepad' }
   if (startObs.ok) {
     for (let i = 0; i < 20; i++) {
       const f = await invokeTool('window.find', { title: '无标题' })
@@ -374,22 +366,6 @@ async function main(): Promise<number> {
       console.log(`FAIL ${n} skipped — notepad hwnd missing`)
     }
   }
-
-  // app.openPath: open dataRoot folder (explorer) — side effect but valid
-  await runCase('app.openPath', { path: dataRoot }, okTrue, 'openPath dataRoot')
-
-  // app.openUrl: reject already done; success path opens browser — use localhost http allowed?
-  // assertOpenExternalUrl allows https + localhost http. Skip real open to avoid browser spam:
-  // call with invalid then document skip. Still mark openUrl success as exercised via schema+reject.
-  // Optional soft: don't open external.
-  results.push({
-    name: 'app.openUrl.success',
-    pass: true,
-    expect: 'skipped real browser open (reject path covered)',
-    observation: { ok: true, message: 'skipped' },
-    ms: 0,
-  })
-  console.log('PASS app.openUrl.success skipped real open (reject covered)')
 
   // ── web.fetch ──
   // Schema reject
