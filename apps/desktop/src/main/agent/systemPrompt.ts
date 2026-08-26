@@ -33,13 +33,13 @@ function apiList(ids: readonly string[]): string {
   return ids.map(api).join(' / ')
 }
 
-// Remaining koffi-related prefixes only; app/clipboard/system/browser families are
+// Remaining koffi-related prefixes only; app/clipboard/system/file/browser families are
 // now capability-gated and merged dynamically (see desktopFreeLine / familyStatusLine).
 const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
   ['window', 'vision'].some((p) => id.startsWith(`${p}.`)),
 )
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
+  ['artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
@@ -59,13 +59,14 @@ function desktopFreeLine(dataRoot?: string): string {
   return apiList(ids)
 }
 
-/** One-line status for the four capability-gated tool families (剪贴板/桌面通知/联网搜索/内置浏览器). */
+/** One-line status for the five capability-gated tool families (剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索). */
 function familyStatusLine(dataRoot?: string): string {
   const rows: Array<[string, CapabilityKey]> = [
     ['剪贴板', 'clipboard'],
     ['桌面通知', 'systemNotify'],
     ['联网搜索', 'web'],
     ['内置浏览器', 'browser'],
+    ['文件搜索', 'file'],
   ]
   return rows
     .map(([label, cap]) => {
@@ -126,7 +127,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
 - 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
 - Windows操作（mouse/key/vision/window/提示音）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
-- 剪贴板/桌面通知/联网搜索/内置浏览器（随插件启用）：${familyStatusLine(dataRoot)}
+- 剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索（随插件启用）：${familyStatusLine(dataRoot)}
 
 **需批准（Stage-2/3）：** 无静态固定清单；运行时 \`plugin.<slug>.*\` 实例工具仍需审批。
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。

@@ -45,8 +45,6 @@ export const AGENT_BRIDGE_DENY = DENIED_TOOL_NAMES
 
 /** Stage-1: free tools (read-only / safe desktop open). */
 export const STAGE1_FREE_TOOLS = [
-  'file.search',
-  'file.grep',
   'skill.list',
   'skill.setEnabled',
   'plugin.list',
@@ -159,6 +157,8 @@ export const BROWSER_TOOL_SET = [
   'browser.type',
 ] as const
 
+export const FILE_TOOL_SET = ['file.search', 'file.grep'] as const
+
 /**
  * Aggregated capability → tool-set table. Order matters only for iteration
  * (a tool belongs to exactly one family).
@@ -168,6 +168,7 @@ export const CAPABILITY_TOOL_SETS: ReadonlyArray<{ cap: CapabilityKey; set: read
   { cap: 'systemNotify', set: SYSTEM_NOTIFY_TOOL_SET },
   { cap: 'web', set: WEB_TOOL_SET },
   { cap: 'browser', set: BROWSER_TOOL_SET },
+  { cap: 'file', set: FILE_TOOL_SET },
   { cap: 'windowsOps', set: KOFFI_TOOL_SET },
 ]
 
@@ -270,6 +271,7 @@ for (const t of CLIPBOARD_TOOL_SET) riskMap[t] = 'none'
 for (const t of SYSTEM_NOTIFY_TOOL_SET) riskMap[t] = 'none'
 for (const t of WEB_TOOL_SET) riskMap[t] = 'network'
 for (const t of BROWSER_TOOL_SET) riskMap[t] = 'network'
+for (const t of FILE_TOOL_SET) riskMap[t] = 'none'
 
 // Override specific tools with more accurate risk
 riskMap['web.fetch'] = 'network'

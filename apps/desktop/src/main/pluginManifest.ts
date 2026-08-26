@@ -60,6 +60,7 @@ const PluginCapabilitiesSchema = z
     systemNotify: z.boolean().optional(),
     web: z.boolean().optional(),
     browser: z.boolean().optional(),
+    file: z.boolean().optional(),
   })
   .strict()
 
