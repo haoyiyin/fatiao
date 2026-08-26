@@ -1,7 +1,8 @@
 # fatiao-windows — Windows操作 / Windows Ops
 
-Desktop automation tools: **mouse.\* / key.\* / vision.\* / window.\*** (the koffi
-native family). These are bridged into the agent only while this plugin's
+Desktop automation tools: **mouse.\* / key.\* / vision.\* / window.\*** and
+**sound alerts** (`system.beep` / `system.playSound`, via winmm) — the koffi
+native family. These are bridged into the agent only while this plugin's
 `windowsOps` capability is enabled.
 
 ## 风险告知 / Risk notice
@@ -12,6 +13,7 @@ native family). These are bridged into the agent only while this plugin's
 - **process.kill 永拒**：该工具被硬性加入 deny 名单，任何情况下都不会桥接给 agent。
 - **读取类同样免批**：vision.capture（截屏）、key.getState、window.getState 等
   读取在启用时也直接放行——它们可观察用户当前屏幕与输入状态。
+- **提示音随包开关**：`system.beep` / `system.playSound` 与键鼠/窗口/视觉同一门控，启用随包放行、禁用随包关闭。
 - 语义为**启用即放开，禁用即全关**：不存在部分启用。
 
 ## 开关语义 / Enable/disable semantics
