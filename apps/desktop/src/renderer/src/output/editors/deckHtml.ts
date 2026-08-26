@@ -47,7 +47,7 @@ export function countSlides(html: string): number {
   return doc.querySelectorAll('section.slide').length
 }
 
-/** InnerHTML of &lt;head&gt; with &lt;script&gt; tags removed (styles/meta/link kept). */
+/** InnerHTML of &lt;head&gt; with &lt;script&gt; tags and &lt;meta http-equiv=refresh&gt; removed (styles/link kept). */
 export function extractHeadInnerHtml(html: string): string {
   const doc = safeParse(html)
   if (!doc) return ''
@@ -56,6 +56,10 @@ export function extractHeadInnerHtml(html: string): string {
   // Clone so we don't mutate the original parse
   const clone = head.cloneNode(true) as HTMLHeadElement
   stripScripts(clone)
+  // Drop client-side redirects — meta refresh can navigate the preview iframe.
+  clone.querySelectorAll('meta').forEach((m) => {
+    if ((m.getAttribute('http-equiv') ?? '').toLowerCase() === 'refresh') m.remove()
+  })
   return clone.innerHTML
 }
 
@@ -81,7 +85,9 @@ export function buildSlideThumbSrcDoc(html: string, index: number): string {
   if (index < 0 || index >= slides.length) return ''
 
   const section = slides[index].cloneNode(true) as HTMLElement
-  stripScripts(section)
+  // Defense-in-depth: strip scripts, on* attrs, javascript: hrefs, iframe/object, meta refresh.
+  // Callers sandbox the iframe; this is an extra layer in the srcDoc itself.
+  stripUnsafeOfficeHtml(section)
   const headHtml = extractHeadInnerHtml(html)
 
   const designW = DECK_DESIGN_W

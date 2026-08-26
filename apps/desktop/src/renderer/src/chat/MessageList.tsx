@@ -51,7 +51,10 @@ export default function MessageList({
     if (typeof api?.onPluginMessagePush !== 'function') return
     const off = api.onPluginMessagePush((payload) => {
       const card = payload.card
-      const level = card.level ?? 'info'
+      // card.level is unvalidated from main — whitelist before passing to antd Alert.
+      const rawLevel = card.level ?? 'info'
+      const level =
+        rawLevel === 'info' || rawLevel === 'warn' || rawLevel === 'error' ? rawLevel : 'info'
       setPluginCards((prev) => [
         ...prev,
         {
@@ -61,7 +64,7 @@ export default function MessageList({
               : String(Date.now()) + Math.random(),
           title: card.title,
           body: card.body,
-          level: level === 'warn' ? 'warn' : level,
+          level,
           at: payload.at,
         },
       ])

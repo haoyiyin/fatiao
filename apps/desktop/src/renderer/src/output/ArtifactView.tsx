@@ -188,7 +188,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
         const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
           .filter(Boolean)
           .join(' · ')
-        const DANGEROUS_EXTS = ['.exe', '.bat', '.cmd', '.msi', '.ps1', '.com', '.scr']
+        const DANGEROUS_EXTS = ['.exe', '.bat', '.cmd', '.msi', '.ps1', '.com', '.scr', '.vbs', '.js', '.jse', '.wsf', '.reg', '.lnk', '.jar']
         const isDangerous = DANGEROUS_EXTS.some((ext) =>
           (c.name || c.path).toLowerCase().endsWith(ext)
         )
@@ -219,6 +219,13 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
               </Button>
             </div>
           </div>
+        )
+      }
+      case 'app': {
+        return (
+          <Text type="secondary">
+            {locale === 'zh' ? '此产物格式暂不支持预览' : 'This artifact format is not supported for preview'}
+          </Text>
         )
       }
       default:
