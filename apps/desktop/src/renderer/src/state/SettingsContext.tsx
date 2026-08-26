@@ -40,14 +40,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         if (result?.ok && result.value) {
           const { agentSandbox, sandboxAvailable: avail } = result.value
           if (typeof avail === 'boolean') setSandboxAvailable(avail)
-          setSettings((prev) => {
-            const next = {
-              ...prev,
-              agentSandbox: typeof agentSandbox === 'boolean' ? agentSandbox : false,
-            }
-            saveSettings(next)
-            return next
-          })
+          const agentSandboxOn = typeof agentSandbox === 'boolean' ? agentSandbox : false
+          // Compute the next value outside the updater so the updater stays pure
+          // (saveSettings is a side effect and must not run inside setState).
+          setSettings((prev) => ({ ...prev, agentSandbox: agentSandboxOn }))
+          saveSettings({ ...settings, agentSandbox: agentSandboxOn })
         }
       } catch (err) {
         console.warn('Failed to hydrate settings from main', err)

@@ -27,8 +27,13 @@ export function composerRegister(handlers: {
   applySetDraft = handlers.setDraft
   applyPushAttachment = handlers.pushAttachment
   return () => {
-    applySetDraft = null
-    applyPushAttachment = null
+    // Only clear if the unmounting registrant is still the current one. A
+    // transient unmount/remount overlap could otherwise null out a newer
+    // registrant, silently dropping setDraft/pushAttachment pushes.
+    if (applySetDraft === handlers.setDraft && applyPushAttachment === handlers.pushAttachment) {
+      applySetDraft = null
+      applyPushAttachment = null
+    }
   }
 }
 

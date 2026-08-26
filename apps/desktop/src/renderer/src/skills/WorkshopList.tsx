@@ -70,18 +70,18 @@ export default function WorkshopList(props: {
   const showAgreement = Boolean(agreementNeeded || localAgreement)
   const activeAgreementUrl = agreementUrl || localAgreementUrl || AGREEMENT_URL
 
-  const openAgreement = useCallback(async () => {
+  const openAgreement = useCallback(async (): Promise<boolean> => {
     const url = activeAgreementUrl
     const sid = store.activeSessionId
     if (!sid) {
       msg.error(t(locale, 'workshop.agreementOpenFailed'))
-      return
+      return false
     }
     try {
       const created = await api().browser.create({ url })
       if (!created.ok || !created.value?.tabId) {
         msg.error(t(locale, 'workshop.agreementOpenFailed'))
-        return
+        return false
       }
       dispatch({
         type: 'ui/openBrowserTab',
@@ -93,8 +93,10 @@ export default function WorkshopList(props: {
         },
       })
       msg.info(t(locale, 'workshop.agreementHint'))
+      return true
     } catch {
       msg.error(t(locale, 'workshop.agreementOpenFailed'))
+      return false
     }
   }, [activeAgreementUrl, locale, msg, store.activeSessionId, dispatch])
 
@@ -105,10 +107,16 @@ export default function WorkshopList(props: {
     }
     if (autoOpenedRef.current) return
     if (autoOpenedAgreementUrls.has(activeAgreementUrl)) return
+    // Defer until a session exists — on fresh boot activeSessionId is still null,
+    // and openAgreement would otherwise error (spurious toast) before any session.
+    if (!store.activeSessionId) return
     autoOpenedRef.current = true
-    autoOpenedAgreementUrls.add(activeAgreementUrl)
-    void openAgreement()
-  }, [showAgreement, openAgreement, activeAgreementUrl])
+    void openAgreement().then((ok) => {
+      // Only remember the URL once the tab actually opened, so a failed
+      // browser.create is retried on the next attempt rather than skipped.
+      if (ok) autoOpenedAgreementUrls.add(activeAgreementUrl)
+    })
+  }, [showAgreement, openAgreement, activeAgreementUrl, store.activeSessionId])
 
   const handleAgreementClose = useCallback(() => {
     setLocalAgreement(false)

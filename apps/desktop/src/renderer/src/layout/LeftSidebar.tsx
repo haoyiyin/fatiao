@@ -243,7 +243,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       {s.title}
                     </Text>
                     <Text type="secondary" className="ft-session-meta">
-                      {new Date(s.updatedAt).toLocaleString('zh-CN')}
+                      {new Date(s.updatedAt).toLocaleString(locale ?? 'zh-CN')}
                     </Text>
                   </div>
                   {isActive && (
