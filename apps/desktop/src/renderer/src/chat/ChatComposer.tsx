@@ -111,6 +111,11 @@ export default function ChatComposer({
   onQueueCancel,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
+  // Fresh snapshot of store read by stable callbacks (loadKbs) so they don't
+  // need to depend on the whole store object (which changes on every streaming
+  // update). Updated each render below.
+  const storeRef = useRef(store)
+  storeRef.current = store
   const { settings, setLastPermissionMode } = useSettings()
   const { locale, lastChatModel } = settings
   const { message: msg } = App.useApp()
@@ -133,6 +138,9 @@ export default function ChatComposer({
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
   const loadKbs = useCallback(async () => {
+    // Read the current session snapshot from the ref so this callback can stay
+    // stable (deps [dispatch]) and not re-fire on every store change mid-stream.
+    const { activeSessionId, sessions } = storeRef.current
     const res = (await window.api.kbList()) as {
       ok?: boolean
       fatiaoCode?: string
@@ -141,8 +149,8 @@ export default function ChatComposer({
     if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
       setKbFactoryOn(false)
       setKbOptions([])
-      const sid = store.activeSessionId
-      const leftover = getKbIds(store.sessions.find((s) => s.id === sid))
+      const sid = activeSessionId
+      const leftover = getKbIds(sessions.find((s) => s.id === sid))
       for (const id of leftover) chipInputRef.current?.removeChip(id)
       if (sid && leftover.length > 0) {
         dispatch({
@@ -173,16 +181,16 @@ export default function ChatComposer({
       })),
     )
     // Prune chips already in the input for KBs that just entered upload/empty state.
-    const activeKbIds = getKbIds(store.sessions.find((s) => s.id === store.activeSessionId))
+    const activeKbIds = getKbIds(sessions.find((s) => s.id === activeSessionId))
     const pruned = activeKbIds.filter((id) => ingestedIds.has(id))
     if (pruned.length !== activeKbIds.length) {
       dispatch({
         type: 'session/setMounts',
-        sessionId: store.activeSessionId!,
+        sessionId: activeSessionId!,
         mounts: { kb: pruned },
       })
     }
-  }, [store, dispatch])
+  }, [dispatch])
 
   useEffect(() => {
     void loadKbs()

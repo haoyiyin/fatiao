@@ -25,6 +25,12 @@ type Live = {
 
 const live = new Map<string, Live>()
 
+// Per-slug in-flight guard: overlapping reconcilePluginUi calls that try to
+// mount the same slug await the already-running mount instead of double-mounting
+// (mountOne is async, so without this the second reconcile sees live.has() false
+// and mounts a duplicate half).
+const mountInflight = new Map<string, Promise<void>>()
+
 // Slice W1b: a pin flip (e.g. toggling a chrome nav-item gate) must drop and
 // remount the client half even when clientJs source is identical. We snapshot
 // a stable key per slug (the slug's chrome pin record) and drop whenever that
@@ -403,7 +409,13 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
       ok?: boolean
       value?: { slug: string; clientJs: string; config?: Record<string, unknown> }[]
     }
-    if (res?.ok && Array.isArray(res.value)) rows = res.value
+    if (!res?.ok || !Array.isArray(res.value)) {
+      // Fail-open: on a transient API failure keep the live UIs mounted. Falling
+      // through with rows=[] would drop every mounted half. Same shape as catch.
+      console.warn('[plugin-ui] pluginsListUi failed (keeping live UIs)')
+      return
+    }
+    rows = res.value
   } catch (err) {
     console.error('[plugin-ui] pluginsListUi failed', err)
     return
@@ -414,6 +426,11 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
 
   const next = new Map(rows.map((r) => [r.slug, r.clientJs]))
   const nextConfig = new Map(rows.map((r) => [r.slug, r.config]))
+  // A chrome pin-record change must drop + remount even when clientJs is
+  // unchanged. Compute the affected slugs once here (mirrors the previous
+  // inline pinKeyForSlug comparison and keeps 'pin change takes effect
+  // immediately' — pinSnapshotDiff serializes missing vs {} the same way).
+  const pinDrops = new Set(pinSnapshotDiff(lastPinsSnapshot, cachedChromePins.pins))
   for (const slug of [...live.keys()]) {
     const src = next.get(slug)
     // Drop on source change (existing), a chrome pin-record change (W1b), or a
@@ -421,14 +438,23 @@ export async function reconcilePluginUi(core: SlotCore): Promise<void> {
     if (
       src === undefined ||
       src !== live.get(slug)?.source ||
-      pinKeyForSlug(slug) !== lastPinsSnapshot.get(slug) ||
+      pinDrops.has(slug) ||
       configKeyForSlug(nextConfig.get(slug)) !== lastConfigSnapshot.get(slug)
     )
       drop(slug)
   }
   for (const row of rows) {
     if (live.has(row.slug)) continue
-    await mountOne(core, row)
+    // If a reconcile for this slug is already in flight, await it rather than
+    // starting a duplicate mount (which would double-mount the half).
+    const existing = mountInflight.get(row.slug)
+    if (existing) {
+      await existing
+      continue
+    }
+    const p = mountOne(core, row).finally(() => mountInflight.delete(row.slug))
+    mountInflight.set(row.slug, p)
+    await p
   }
 }
 

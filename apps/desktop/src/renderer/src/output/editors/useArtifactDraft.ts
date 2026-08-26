@@ -47,6 +47,9 @@ export function useArtifactDraft(artifactId: string): DraftState {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
   const dirtyRef = useRef(false)
+  // Mirror of `lastSaved` state so async flush/doSave read the freshest value
+  // even after unmount (never the stale closure from the mount render).
+  const lastSavedRef = useRef<EditorContent | null>(null)
   // ── Undo / redo stacks ──
   const historyRef = useRef<EditorContent[]>([]) // past
   const futureRef = useRef<EditorContent[]>([]) // redo
@@ -84,6 +87,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
           const c = toEditorContent(v.content)
           // Own autosave echo: skip setDraft so undo stack + iframe stay.
           if (contentEqual(c, draftRef.current)) {
+            lastSavedRef.current = c
             setLastSaved(c)
           } else {
             historyRef.current = []
@@ -91,6 +95,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
             setPastLen(0)
             setFutureLen(0)
             setDraftState(c)
+            lastSavedRef.current = c
             setLastSaved(c)
           }
         }
@@ -103,18 +108,22 @@ export function useArtifactDraft(artifactId: string): DraftState {
   // ── Autosave ──
   const doSave = useCallback(
     async (content: EditorContent) => {
-      setSaving(true)
-      setSaveError(null)
+      // IPC send runs unconditionally so the final <500ms of edits survive
+      // unmount. mountedRef gates ONLY the setState calls below.
+      if (mountedRef.current) {
+        setSaving(true)
+        setSaveError(null)
+      }
       try {
         const res = (await window.api.artifactUpdate({
           id: artifactId,
           content: toDiskContent(content),
         })) as { ok?: boolean; error?: { message?: string } }
-        if (!mountedRef.current) return
         if (res?.ok) {
-          setLastSaved(content)
+          lastSavedRef.current = content
+          if (mountedRef.current) setLastSaved(content)
         } else {
-          setSaveError(res?.error?.message ?? 'Save failed')
+          if (mountedRef.current) setSaveError(res?.error?.message ?? 'Save failed')
         }
       } catch (e) {
         if (mountedRef.current) setSaveError(String(e))
@@ -130,7 +139,8 @@ export function useArtifactDraft(artifactId: string): DraftState {
       if (timerRef.current) clearTimeout(timerRef.current)
       timerRef.current = setTimeout(() => {
         timerRef.current = null
-        if (!mountedRef.current) return
+        // No mountedRef gate: edits made in the final <500ms before unmount must
+        // still be persisted. doSave skips setState when unmounted.
         void doSave(content)
       }, 500)
     },
@@ -141,12 +151,13 @@ export function useArtifactDraft(artifactId: string): DraftState {
     if (timerRef.current) {
       clearTimeout(timerRef.current)
       timerRef.current = null
-      // Flush latest unsaved draft
-      if (draft && !contentEqual(draft, lastSaved)) {
-        void doSave(draft)
+      // Read the freshest values from refs (never the stale closure captured by
+      // the mount render). Save regardless of mounted state.
+      if (draftRef.current && !contentEqual(draftRef.current, lastSavedRef.current)) {
+        void doSave(draftRef.current)
       }
     }
-  }, [draft, lastSaved, doSave])
+  }, [doSave])
 
   // ── Public setter ──
   const setDraft = useCallback(
@@ -162,6 +173,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
         setFutureLen(0)
       }
       setDraftState(next)
+      draftRef.current = next
       scheduleSave(next)
     },
     [scheduleSave],
@@ -177,6 +189,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     setFutureLen(futureRef.current.length)
     lockRef.current = true
     setDraftState(prev)
+    draftRef.current = prev
     scheduleSave(prev)
     lockRef.current = false
     setApplyEpoch((n) => n + 1)
@@ -192,6 +205,7 @@ export function useArtifactDraft(artifactId: string): DraftState {
     setPastLen(historyRef.current.length)
     lockRef.current = true
     setDraftState(next)
+    draftRef.current = next
     scheduleSave(next)
     lockRef.current = false
     setApplyEpoch((n) => n + 1)
@@ -212,8 +226,10 @@ export function useArtifactDraft(artifactId: string): DraftState {
     })
 
     return () => {
-      mountedRef.current = false
+      // flush() BEFORE unmounting so the final autosave reads live refs and
+      // still sends its IPC (doSave gates only setState on unmount).
       flush()
+      mountedRef.current = false
       unsub()
     }
     // Only re-subscribe when artifactId changes (deliberately ignore dirty staleness)

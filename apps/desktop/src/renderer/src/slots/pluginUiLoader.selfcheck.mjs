@@ -10,6 +10,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
+import { readFileSync } from 'node:fs'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -84,6 +85,26 @@ function check(name, cond) {
   const next = { fresh: { nav: true } }
   check('new slug with pins -> drop', pinSnapshotDiff(prev, next).join() === 'fresh')
 }
+
+// ── Static source checks: reconcile wiring (Slice E) ──
+const src = readFileSync(
+  joinPath(process.cwd(), 'apps/desktop/src/renderer/src/slots/pluginUiLoader.ts'),
+  'utf8',
+)
+
+// 2a. per-slug in-flight mount guard present
+check('reconcile has in-flight mount map',
+  /mountInflight\s*=\s*new Map<string,\s*Promise<void>>\(\)/.test(src))
+check('reconcile awaits existing in-flight mount',
+  /const existing = mountInflight.get\(row\.slug\)[\s\S]*?await existing/.test(src))
+
+// 2b. fail-open early return keeps live UIs (never proceeds with rows=[])
+check('reconcile fail-open early return',
+  /if \(!res\?\.ok \|\| !Array\.isArray\(res\.value\)\)\s*\{[\s\S]*?console\.warn\([\s\S]*?keeping live UIs[\s\S]*?return\s*\}/.test(src))
+
+// 2c. pinSnapshotDiff wired into reconcilePluginUi (no dead export)
+check('pinSnapshotDiff called by reconcilePluginUi',
+  /reconcilePluginUi\([\s\S]*?pinSnapshotDiff\(lastPinsSnapshot,\s*cachedChromePins\.pins\)/.test(src))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
