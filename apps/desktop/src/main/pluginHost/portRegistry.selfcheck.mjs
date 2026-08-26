@@ -34,6 +34,7 @@ registerHooks({
 })
 
 const { listPluginPorts, portEnabled } = await import('./portRegistry.ts')
+const { factoryNavEnabled } = await import('./navPort.ts')
 const { knowledgeWanted } = await import('./knowledgePort.ts')
 const { customModelsAllowed } = await import('./modelPort.ts')
 const { listPlugins, setPluginDisabledKey } = await import('../pluginsStore.ts')
@@ -166,6 +167,25 @@ try {
       knowledgeWanted(drAlias) === false)
   } finally {
     rmSync(drAlias, { recursive: true, force: true })
+  }
+
+  // ── navPort: factoryNavEnabled gated by the knowledge runtime port ──
+  const drNav = mkdtempSync(join(tmpdir(), 'fatiao-portregistry-nav-'))
+  try {
+    writePack(drNav, 'kbpack', { ports: ['knowledge'] })
+    check('navPort: factoryNavEnabled knowledge true (kb pack enabled)', factoryNavEnabled(drNav, 'knowledge') === true)
+    setPluginDisabledKey(drNav, 'kbpack', true)
+    check('navPort: factoryNavEnabled knowledge false after disable', factoryNavEnabled(drNav, 'knowledge') === false)
+  } finally {
+    rmSync(drNav, { recursive: true, force: true })
+  }
+  // model-port only → knowledge nav closed (portEnabled model, not knowledge)
+  const drNavModel = mkdtempSync(join(tmpdir(), 'fatiao-portregistry-navmodel-'))
+  try {
+    writePack(drNavModel, 'mpack', { ports: ['model'] })
+    check('navPort: factoryNavEnabled knowledge false (model-port only)', factoryNavEnabled(drNavModel, 'knowledge') === false)
+  } finally {
+    rmSync(drNavModel, { recursive: true, force: true })
   }
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })

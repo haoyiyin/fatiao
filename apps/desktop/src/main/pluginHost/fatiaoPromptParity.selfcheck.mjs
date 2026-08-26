@@ -74,6 +74,10 @@ check(
   'manifest bricks include `ui`',
   !!parsed && Array.isArray(parsed.bricks) && parsed.bricks.includes('ui'),
 )
+check(
+  'manifest declares capabilities.prompt === true (prompt slot owner)',
+  !!manifest && manifest.capabilities?.prompt === true,
+)
 
 // ── locales.json (BARE keys; host applyPluginLocales adds the plugin.<slug> prefix) ──
 const locales = JSON.parse(readFileSync(new URL('locales.json', packDir), 'utf8'))

@@ -37,6 +37,7 @@ registerHooks({
 })
 
 const { listPlugins } = await import('../pluginsStore.ts')
+const { resolvePromptTemplate } = await import('../agent/systemPrompt.ts')
 const { isFactoryPluginId, readUserPluginRow, isReservedPluginSlug } = await import('../pluginManifest.ts')
 const { capabilityEnabled } = await import('./capabilityRegistry.ts')
 const { portEnabled } = await import('./portRegistry.ts')
@@ -199,6 +200,54 @@ try {
   )
   writeFileSync(join(reservedDir, 'ui', 'client.js'), CLONE_MODELS_CLIENT)
   check('user loader rejects reserved slug (readUserPluginRow null, no allowFactory)', readUserPluginRow(reservedDir, 'fatiao-knowledge') === null)
+
+  // ── prompt-slot parity: a user pack with capabilities.prompt + the `prompt`
+  // option + config.prompt WINS the system-prompt slot via resolvePromptTemplate
+  // (slug-sorted first declarer). ──
+  seedClonePack(dataRoot, 'clone-prompt', {
+    manifest: {
+      id: 'clone-prompt',
+      name: 'Clone Prompt',
+      version: '1.0.0',
+      api: 2,
+      bricks: ['ui'],
+      capabilities: { prompt: true },
+    },
+    clientJs: CLONE_MODELS_CLIENT,
+  })
+  writeFileSync(
+    join(dataRoot, 'agent', 'plugins', 'clone-prompt', 'options.json'),
+    JSON.stringify({ options: [{ key: 'prompt', label: 'P', type: 'string', default: 'DEFAULT-CLONE-PROMPT' }] }, null, 2),
+  )
+  writeFileSync(
+    join(dataRoot, 'agent', 'plugins', 'clone-prompt', 'config.json'),
+    JSON.stringify({ prompt: 'CUSTOM-CLONE-TOKEN' }, null, 2),
+  )
+  const clonePrompt = resolvePromptTemplate(dataRoot, true)
+  check('clone-prompt wins prompt slot via resolvePromptTemplate', clonePrompt.includes('CUSTOM-CLONE-TOKEN'))
+  check('clone-prompt slot uses config.prompt (no default marker)', !clonePrompt.includes('DEFAULT-CLONE-PROMPT'))
+
+  // NEGATIVE: a pack WITHOUT capabilities.prompt cannot win the slot even if it
+  // has options.json prompt default + config.prompt.
+  const drNoCap = mkdtempSync(join(tmpdir(), 'fatiao-cloneparity-nocap-'))
+  try {
+    seedClonePack(drNoCap, 'config-only', {
+      manifest: { id: 'config-only', name: 'Config Only', version: '1.0.0', api: 2, bricks: ['ui'] },
+      clientJs: CLONE_MODELS_CLIENT,
+    })
+    writeFileSync(
+      join(drNoCap, 'agent', 'plugins', 'config-only', 'options.json'),
+      JSON.stringify({ options: [{ key: 'prompt', label: 'P', type: 'string', default: 'DEFAULT-NOCAP-PROMPT' }] }, null, 2),
+    )
+    writeFileSync(
+      join(drNoCap, 'agent', 'plugins', 'config-only', 'config.json'),
+      JSON.stringify({ prompt: 'NOCAP-TOKEN' }, null, 2),
+    )
+    const noCap = resolvePromptTemplate(drNoCap, true)
+    check('no-cap pack does NOT win slot despite config.prompt', !noCap.includes('NOCAP-TOKEN'))
+  } finally {
+    rmSync(drNoCap, { recursive: true, force: true })
+  }
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }

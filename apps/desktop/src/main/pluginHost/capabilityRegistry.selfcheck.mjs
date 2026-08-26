@@ -179,6 +179,20 @@ try {
   } finally {
     rmSync(drDis, { recursive: true, force: true })
   }
+
+  // ── `prompt` capability gating (capabilities.prompt slot declarer) ──
+  const drPrompt = mkdtempSync(join(tmpdir(), 'fatiao-capregistry-prompt-'))
+  try {
+    writePack(drPrompt, 'promptpack', { capabilities: { prompt: true } })
+    check('prompt-cap: capabilityEnabled prompt true (declared)', capabilityEnabled(drPrompt, 'prompt') === true)
+    setPluginDisabledKey(drPrompt, 'promptpack', true)
+    check('prompt-cap: capabilityEnabled prompt false after disable', capabilityEnabled(drPrompt, 'prompt') === false)
+    check('prompt-cap: capabilityEnabled(undefined) prompt true (no dataRoot)', capabilityEnabled(undefined, 'prompt') === true)
+  } finally {
+    rmSync(drPrompt, { recursive: true, force: true })
+  }
+  // no declarer → false in a dataRoot that otherwise has packs (none declare prompt)
+  check('prompt-cap: capabilityEnabled prompt false (no declarer)', capabilityEnabled(dataRoot, 'prompt') === false)
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }

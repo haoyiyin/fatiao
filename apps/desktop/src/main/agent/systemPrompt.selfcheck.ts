@@ -1,6 +1,7 @@
 import {
   KERNEL_PROMPT,
   buildSystemPrompt,
+  resolvePromptTemplate,
   INTENT_D_SELF_IMPROVE,
   INTENT_D_ASK,
   INTENT_D_HEADING,
@@ -292,6 +293,65 @@ try {
   setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
   const disabled = buildSystemPrompt(fixture, true, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → kernel-only')
+
+  // 3f. multi-declarer determinism: slug-sorted first declarer wins. a-prompt
+  // sorts before fatiao-prompt and z-prompt, so it must win both runs.
+  function seedPromptPack(slug: string, token: string): void {
+    const dir = path.join(tmpDataRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.mkdirSync(path.join(dir, 'ui'), { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, 'plugin.json'),
+      JSON.stringify(
+        { id: slug, name: slug, version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { prompt: true } },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(dir, 'ui', 'client.js'),
+      `return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: '${slug}' }, () => null) }`,
+      'utf8',
+    )
+    fs.writeFileSync(
+      path.join(dir, 'options.json'),
+      JSON.stringify({ options: [{ key: 'prompt', label: 'p', type: 'string', default: 'DEFAULT-' + slug }] }, null, 2),
+      'utf8',
+    )
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ prompt: token }), 'utf8')
+  }
+  seedBundledPlugins(tmpDataRoot) // clean slate (fatiao-prompt + nothing extra)
+  seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
+  seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
+  const multi1 = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const multi2 = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(multi1.includes('A-PROMPT-WINNER'), 'stitch: multi-declarer → a-prompt (slug-sorted) wins')
+  assert(!multi1.includes('Z-PROMPT-LOSER'), 'stitch: multi-declarer → z-prompt does not win')
+  assert(multi1 === multi2, 'stitch: multi-declarer result deterministic across two runs')
+
+  // 3g. winner config.prompt === '' → kernel-only (slot skipped). Isolated dir
+  // so the a-prompt/z-prompt declarers from 3f do not win.
+  const emptyCfgRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-emptycfg-'))
+  try {
+    seedBundledPlugins(emptyCfgRoot)
+    fs.writeFileSync(
+      path.join(emptyCfgRoot, 'agent', 'plugins', 'fatiao-prompt', 'config.json'),
+      JSON.stringify({ prompt: '' }),
+      'utf8',
+    )
+    assert(resolvePromptTemplate(emptyCfgRoot, true) === '', 'stitch: winner config.prompt empty → kernel-only')
+  } finally {
+    fs.rmSync(emptyCfgRoot, { recursive: true, force: true })
+  }
+
+  // 3h. no declarer → kernel-only (empty slot)
+  const noDeclDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-nodecl-'))
+  try {
+    assert(resolvePromptTemplate(noDeclDataRoot, true) === '', 'stitch: no declarer → kernel-only (empty slot)')
+  } finally {
+    fs.rmSync(noDeclDataRoot, { recursive: true, force: true })
+  }
 } finally {
   fs.rmSync(tmpDataRoot, { recursive: true, force: true })
 }
