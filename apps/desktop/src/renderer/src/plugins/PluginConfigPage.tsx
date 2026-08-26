@@ -135,21 +135,37 @@ export default function PluginConfigPage({
   }
 
   const handleTogglePin = async (slug: string, seat: string, pinned: boolean) => {
+    // Capture previous pin state before the optimistic flip so we can roll it
+    // back if the API call fails.
+    const prev = chrome.pins[slug]?.[seat]
     // optimistic local update
-    setChrome((prev) => ({
-      ...prev,
+    setChrome((prevState) => ({
+      ...prevState,
       pins: {
-        ...prev.pins,
-        [slug]: { ...(prev.pins[slug] ?? {}), [seat]: pinned },
+        ...prevState.pins,
+        [slug]: { ...(prevState.pins[slug] ?? {}), [seat]: pinned },
       },
     }))
+    const rollback = () => {
+      setChrome((prevState) => ({
+        ...prevState,
+        pins: {
+          ...prevState.pins,
+          [slug]: { ...(prevState.pins[slug] ?? {}), [seat]: prev },
+        },
+      }))
+    }
     try {
       const res = (await api().pluginsSetPin({ storageKey: slug, seat, pinned })) as {
         ok: boolean
         message?: string
       }
-      if (!res?.ok) msg.error(res?.message || t(locale, 'plugins.pin.saveError'))
+      if (!res?.ok) {
+        rollback()
+        msg.error(res?.message || t(locale, 'plugins.pin.saveError'))
+      }
     } catch {
+      rollback()
       msg.error(t(locale, 'plugins.pin.saveError'))
     }
   }
@@ -220,8 +236,15 @@ export default function PluginConfigPage({
         ) : (
           <>
             <Space direction="vertical" size={16} style={{ width: '100%' }}>
-            {detail?.description ? (
-              <Text type="secondary">{detail.description}</Text>
+            {detail &&
+            (locale === 'en'
+              ? detail.descriptionEn
+              : detail.description) ? (
+              <Text type="secondary">
+                {locale === 'en'
+                  ? detail.descriptionEn ?? detail.description
+                  : detail.description ?? detail.descriptionEn}
+              </Text>
             ) : null}
             {slug && Object.keys(chrome.defaults[slug] ?? {}).length > 0 ? (
               <div>

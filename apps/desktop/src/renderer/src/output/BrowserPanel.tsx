@@ -4,7 +4,6 @@ import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   ReloadOutlined,
-  CloseOutlined,
   EnterOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -182,13 +181,6 @@ export default function BrowserPanel({ tabId }: { tabId: string }): JSX.Element 
     void doNavigate(url)
   }
 
-  const close = () => {
-    void window.api.browser.close({ tabId })
-    if (store.activeSessionId) {
-      dispatch({ type: 'ui/closeBrowserTab', sessionId: store.activeSessionId, tabId })
-    }
-  }
-
   return (
     <div style={rootStyle}>
       <div style={toolbarStyle}>
@@ -223,14 +215,6 @@ export default function BrowserPanel({ tabId }: { tabId: string }): JSX.Element 
             />
           </Space>
           <span style={{ flex: 1 }} />
-          <Button
-            size="small"
-            type="text"
-            icon={<CloseOutlined />}
-            onClick={close}
-            title={t(locale, 'output.browserClose')}
-            aria-label={t(locale, 'output.browserClose')}
-          />
         </div>
         <div style={toolbarRowStyle}>
           <input
