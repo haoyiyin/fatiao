@@ -2,6 +2,7 @@
   "id": "fatiao-evolution",
   "name": "进化",
   "nameEn": "Evolution",
+  "description": "自改进：沉淀技能、子代理与提示词改进，并支持版本回滚。",
   "descriptionEn": "View and manage self-improvement materialization.",
   "version": "1.0.0",
   "api": 2,

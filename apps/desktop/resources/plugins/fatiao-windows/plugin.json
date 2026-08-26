@@ -2,6 +2,7 @@
   "id": "fatiao-windows",
   "name": "Windows操作",
   "nameEn": "Windows Ops",
+  "description": "Windows 桌面自动化：控制鼠标键盘、查找图像与管理窗口，启用后免逐次批准。",
   "descriptionEn": "Desktop automation tools: mouse, keyboard, vision and window control.",
   "version": "1.0.0",
   "api": 2,

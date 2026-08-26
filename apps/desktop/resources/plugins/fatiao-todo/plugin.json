@@ -2,6 +2,7 @@
   "id": "fatiao-todo",
   "name": "任务清单",
   "nameEn": "Todo",
+  "description": "任务清单：展示 agent 的计划与执行进度，让每一步目标和状态清晰可见。",
   "descriptionEn": "Agent-facing todo tool; drives the visible task row.",
   "version": "1.0.0",
   "api": 2,

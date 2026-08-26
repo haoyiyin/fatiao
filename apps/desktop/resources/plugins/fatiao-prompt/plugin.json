@@ -2,6 +2,8 @@
   "id": "fatiao-prompt",
   "name": "系统提示词",
   "nameEn": "System Prompt",
+  "description": "提供系统提示词模板槽，让你自定义并编辑主提示词，控制小助理的行为设定。",
+  "descriptionEn": "Template slot to edit the main system prompt and control assistant behavior.",
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui"],

@@ -2,6 +2,8 @@
   "id": "fatiao.models",
   "name": "自定义模型",
   "nameEn": "Custom Models",
+  "description": "自定义模型管理：支持添加、编辑和删除 LLM provider，配置你自己的模型接入。",
+  "descriptionEn": "Manage custom LLM providers: add, edit, and delete your own model connections.",
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui"],
