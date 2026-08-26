@@ -55,6 +55,7 @@ const PluginCapabilitiesSchema = z
     media: z.boolean().optional(),
     prompt: z.boolean().optional(),
     selfImprove: z.boolean().optional(),
+    windowsOps: z.boolean().optional(),
   })
   .strict()
 
