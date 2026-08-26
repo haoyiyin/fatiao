@@ -57,7 +57,11 @@ assert(!banned.test(types), 'types has no local/cloud branch')
 assert(!/isLoopback|localInference/.test(childSession + manager + types), 'no loopback/localInference heuristic')
 
 assert(/MAX_CONCURRENT\s*=\s*10/.test(types), 'MAX_CONCURRENT = 10')
-assert(/this\.running\s*<\s*MAX_CONCURRENT/.test(manager), 'pump uses MAX_CONCURRENT only')
+// Per-session (per-SubagentManager) cap: policy-driven via opts.maxConcurrent,
+// falling back to the MAX_CONCURRENT constant. NOT a bare global constant.
+assert(/const cap = this\.opts\.maxConcurrent\s*\?\?\s*MAX_CONCURRENT/.test(manager),
+  'pump uses per-session cap (opts.maxConcurrent ?? MAX_CONCURRENT)')
+assert(/this\.running\s*<\s*cap/.test(manager), 'pump compares running against per-session cap')
 
 // RPC transport invariants.
 assert(!/RpcClient\.start/.test(childSession), 'childSession has no RpcClient.start')
