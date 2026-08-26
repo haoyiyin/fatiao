@@ -34,7 +34,7 @@ const FlatParamSchema = z.object({
 const PluginToolSchema = z.object({
   name: z.string().min(1).describe('tool 名，安全 slug（小写字母/数字/短横线）'),
   description: z.string().min(1).describe('tool 用途描述'),
-  kind: z.enum(['http', 'text']).describe('tool 类型：http 或 text'),
+  kind: z.enum(['http', 'text']).describe('tool 类型：作者侧仅 http 或 text（runtime 还支持 artifact/retrieval/memory/desktop/todo/ask）'),
   parameters: FlatParamSchema.optional().describe(
     '扁平 JSON Schema：{type:"object",properties:{text:{type:"string"}}}。禁止把 content-type/body 塞进 parameters。',
   ),
@@ -148,6 +148,20 @@ const AuthorSchema = z
       .describe(
         '动态 UI 半包：纯 JS，无 JSX/TS/import，用 React.createElement。须 return { inject:[\'slots\'], apply(ctx){ ctx.slots.register(...) } }。可与 provider/tools 叠加。空串删除已有 ui/client.js。',
       ),
+    // 以下三项是「宽进」：本 schema 只收形状，最终合法性由插件 manifest 严格 schema（parsePluginManifest）把关。
+    capabilities: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('manifest capabilities（宽松收形，最终由严格 manifest schema 校验）'),
+    ports: z
+      .array(z.string())
+      .max(8)
+      .optional()
+      .describe('manifest ports（宽松收形，最终由严格 manifest schema 校验）'),
+    pins: z
+      .record(z.string(), z.boolean())
+      .optional()
+      .describe('manifest pins：seat name → 默认是否钉住（宽松收形，最终由严格 manifest schema 校验）'),
   })
   .superRefine((data, ctx) => {
     const hasTools = !!(data.tools && data.tools.length > 0)

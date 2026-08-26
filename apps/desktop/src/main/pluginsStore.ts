@@ -964,6 +964,9 @@ export function authorPlugin(
     options?: PluginOption[]
     /** undefined = leave existing ui/client.js; '' | null = delete; else write. */
     clientJs?: string | null
+    capabilities?: Record<string, unknown>
+    ports?: string[]
+    pins?: Record<string, boolean>
   },
 ): PluginRow {
   const slug = input.slug.trim()
@@ -1052,6 +1055,9 @@ export function authorPlugin(
     version,
     api: 2,
     bricks,
+    ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    ...(input.ports ? { ports: input.ports } : {}),
+    ...(input.pins ? { pins: input.pins } : {}),
   }
   try {
     parsePluginManifest(manifest)

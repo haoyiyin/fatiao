@@ -50,6 +50,8 @@ const {
   readPluginOptions,
 } = await import('./pluginsStore.ts')
 
+const { parsePluginManifest } = await import('./pluginManifest.ts')
+
 const {
   listEnabledPluginToolDefs,
   getPluginToolDef,
@@ -1685,6 +1687,54 @@ rmSync(importRoot, { recursive: true, force: true })
   )
   rmSync(chimeRoot, { recursive: true, force: true })
 }
+
+// ── plugin.author capabilities/ports/pins → strict manifest SoR (slice 5.x) ──
+// Placed at the end so authoring here does not perturb earlier list/count assertions.
+const capRow = authorPlugin(dataRoot, {
+  slug: 'caps-test',
+  name: 'Caps',
+  description: 'caps/ports/pins demo',
+  tools: [{ name: 'p', description: 'p', kind: 'text', template: 'p' }],
+  capabilities: { todo: true },
+  ports: ['knowledge'],
+  pins: { 'shell.nav.item': true },
+})
+check(capRow.slug === 'caps-test', 'author accepts capabilities/ports/pins')
+{
+  const capManifest = JSON.parse(
+    fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'caps-test', 'plugin.json'), 'utf-8'),
+  )
+  let capParsed = false
+  let capErr = ''
+  try {
+    parsePluginManifest(capManifest)
+    capParsed = true
+  } catch (e) {
+    capErr = e instanceof Error ? e.message : String(e)
+  }
+  check(capParsed, 'authored plugin.json with capabilities/ports/pins passes parsePluginManifest')
+  check(capErr === '' && JSON.stringify(capManifest.capabilities) === JSON.stringify({ todo: true }), 'plugin.json carries capabilities')
+  check(Array.isArray(capManifest.ports) && capManifest.ports.includes('knowledge'), 'plugin.json carries ports')
+  check(capManifest.pins && capManifest.pins['shell.nav.item'] === true, 'plugin.json carries pins')
+}
+
+// unknown capability key rejected by the strict manifest schema
+let badCapFailed = false
+let badCapMsg = ''
+try {
+  authorPlugin(dataRoot, {
+    slug: 'bad-cap',
+    name: 'BadCap',
+    description: 'bad capability key',
+    tools: [{ name: 'p', description: 'p', kind: 'text', template: 'p' }],
+    capabilities: { notARealCapability: true },
+  })
+} catch (e) {
+  badCapFailed = true
+  badCapMsg = e instanceof Error ? e.message : String(e)
+}
+check(badCapFailed, 'author rejects unknown capability key (strict manifest schema)')
+check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error names plugin manifest invalid')
 
 rmSync(dataRoot, { recursive: true, force: true })
 
