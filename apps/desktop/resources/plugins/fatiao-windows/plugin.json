@@ -1,0 +1,10 @@
+{
+  "id": "fatiao-windows",
+  "name": "Windows操作",
+  "nameEn": "Windows Ops",
+  "descriptionEn": "Desktop automation tools: mouse, keyboard, vision and window control.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["i18n"],
+  "capabilities": { "windowsOps": true }
+}

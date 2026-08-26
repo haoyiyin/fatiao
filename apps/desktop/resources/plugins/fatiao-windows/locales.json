@@ -1,0 +1,14 @@
+{
+  "zh": {
+    "title": "Windows操作",
+    "desc": "桌面自动化工具：鼠标、键盘、视觉与窗口控制。",
+    "riskTitle": "风险提示",
+    "riskBody": "键鼠注入、窗口写入与截屏读取均免批执行；禁用即全部关闭；process.kill 永拒。"
+  },
+  "en": {
+    "title": "Windows Ops",
+    "desc": "Desktop automation tools: mouse, keyboard, vision and window control.",
+    "riskTitle": "Risk notice",
+    "riskBody": "Key/mouse injection, window writes and screenshot reads all run approval-free; disabling switches them all off; process.kill is always denied."
+  }
+}
