@@ -26,10 +26,10 @@ registerHooks({
   },
 })
 
-const { buildAppendixes } = await import('./systemPrompt.ts')
+const { buildAppendixes, buildKernelPrompt } = await import('./systemPrompt.ts')
 const { authorPlugin } = await import('../pluginsStore.ts')
 
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -114,6 +114,39 @@ check(
   buildAppendixes(undefined, {}, KBS) === '',
   'undefined dataRoot → empty appendix',
 )
+
+// ── windowsOps capability gates the kernel tool list ──
+// Closed → koffi names (mouse_moveTo) absent + 停用 copy; open → present.
+const woRoot = mkdtempSync(join(tmpdir(), 'kernel-wo-'))
+try {
+  const closedKernel = buildKernelPrompt(woRoot)
+  check(!closedKernel.includes('mouse_moveTo'), 'windowsOps closed: kernel omits mouse_moveTo')
+  check(closedKernel.includes('已停用'), 'windowsOps closed: kernel shows 停用 copy')
+
+  const woDir = join(woRoot, 'agent', 'plugins', 'fatiao-windows')
+  mkdirSync(woDir, { recursive: true })
+  writeFileSync(
+    join(woDir, 'plugin.json'),
+    JSON.stringify(
+      {
+        id: 'fatiao-windows',
+        name: 'Windows操作',
+        nameEn: 'Windows Ops',
+        version: '1.0.0',
+        api: 2,
+        bricks: ['i18n'],
+        capabilities: { windowsOps: true },
+      },
+      null,
+      2,
+    ),
+  )
+  const openKernel = buildKernelPrompt(woRoot)
+  check(openKernel.includes('mouse_moveTo'), 'windowsOps open: kernel includes mouse_moveTo')
+  check(openKernel.includes('已启用'), 'windowsOps open: kernel shows 启用 copy')
+} finally {
+  rmSync(woRoot, { recursive: true, force: true })
+}
 
 rmSync(root, { recursive: true, force: true })
 rmSync(fallbackRoot, { recursive: true, force: true })

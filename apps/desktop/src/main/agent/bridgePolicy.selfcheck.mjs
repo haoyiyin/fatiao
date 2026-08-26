@@ -40,6 +40,11 @@ const {
   endApprovalRunContext,
   getRunApproval,
 } = await import('./approvalQueue.ts')
+const { authorPlugin, setPluginDisabledKey } = await import('../pluginsStore.ts')
+
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 
 let failed = 0
 
@@ -70,6 +75,81 @@ check(isKoffiTool('action.get') === false, 'action.get is not a koffi tool')
 // No dataRoot → capability open → koffi Stage-1 free (allow) regardless of policy.
 check(evaluateTool('mouse.moveTo', 'ask') === 'allow', 'ask × koffi (no dataRoot) → allow')
 check(evaluateTool('mouse.moveTo', 'never') === 'allow', 'never × koffi (no dataRoot) → allow')
+
+// ── windowsOps capability gate (dataRoot-aware disk pack) ──
+// A tmp dataRoot with a written enabled pack declaring capabilities.windowsOps
+// mirrors the factory fatiao-windows seed: ON → koffi Stage-1 free (allow);
+// OFF / no pack / disabled → fail-closed deny. Layout = dataRoot/agent/plugins/<slug>/.
+const WO_CLIENT = `return (ctx) => {
+  ctx.slots.register({ name: 'conversation.input.dock', id: 'wo' }, () => null)
+}
+`
+// Mirrors the factory fatiao-windows seed manifest (resources/plugins/fatiao-windows/plugin.json).
+const WO_MANIFEST = {
+  id: 'fatiao-windows',
+  name: 'Windows操作',
+  nameEn: 'Windows Ops',
+  version: '1.0.0',
+  api: 2,
+  bricks: ['i18n'],
+  capabilities: { windowsOps: true },
+}
+const woRoot = mkdtempSync(join(tmpdir(), 'fatiao-wo-'))
+try {
+  // No pack → windowsOps closed → koffi fail-closed deny.
+  check(evaluateTool('mouse.moveTo', 'ask', woRoot) === 'deny', 'ask × koffi (no windowsOps pack) → deny')
+  check(
+    !allBridgedRegistryNames(woRoot).some((n) => isKoffiTool(n)),
+    'allBridgedRegistryNames omits koffi without windowsOps pack',
+  )
+
+  // Write the factory-equivalent disk pack (dataRoot/agent/plugins/fatiao-windows/plugin.json).
+  const woDir = join(woRoot, 'agent', 'plugins', 'fatiao-windows')
+  mkdirSync(woDir, { recursive: true })
+  writeFileSync(join(woDir, 'plugin.json'), JSON.stringify(WO_MANIFEST, null, 2))
+  check(evaluateTool('mouse.moveTo', 'ask', woRoot) === 'allow', 'ask × koffi (windowsOps on) → allow')
+  check(evaluateTool('key.sendText', 'ask', woRoot) === 'allow', 'ask × key.sendText (windowsOps on) → allow')
+  check(evaluateTool('window.setTitle', 'ask', woRoot) === 'allow', 'ask × window.setTitle (windowsOps on) → allow')
+  const bridged = allBridgedRegistryNames(woRoot)
+  check(
+    KOFFI_TOOL_SET.every((n) => bridged.includes(n)),
+    'allBridgedRegistryNames includes all 38 koffi names when windowsOps on',
+  )
+
+  // Equivalent USER pack (slug not fatiao-*) lights the same gate.
+  const woUser = mkdtempSync(join(tmpdir(), 'fatiao-wo-user-'))
+  try {
+    authorPlugin(woUser, {
+      slug: 'mywindows',
+      name: 'My Windows',
+      description: 'Desktop automation',
+      version: '1.0.0',
+      clientJs: WO_CLIENT,
+      capabilities: { windowsOps: true },
+    })
+    check(evaluateTool('mouse.moveTo', 'ask', woUser) === 'allow', 'user pack windowsOps:true → koffi allow')
+    check(
+      allBridgedRegistryNames(woUser).includes('window.bind'),
+      'user pack windowsOps:true includes koffi in bridged names',
+    )
+  } finally {
+    rmSync(woUser, { recursive: true, force: true })
+  }
+
+  // disabled.json containing the slug closes the gate.
+  setPluginDisabledKey(woRoot, 'fatiao-windows', true)
+  check(evaluateTool('mouse.moveTo', 'ask', woRoot) === 'deny', 'disabled windowsOps pack → koffi deny')
+  check(
+    !allBridgedRegistryNames(woRoot).some((n) => isKoffiTool(n)),
+    'allBridgedRegistryNames omits koffi after disabling pack',
+  )
+  setPluginDisabledKey(woRoot, 'fatiao-windows', false)
+
+  // process.kill stays hard-deny regardless of windowsOps.
+  check(evaluateTool('process.kill', 'ask', woRoot) === 'deny', 'process.kill deny with windowsOps on')
+} finally {
+  rmSync(woRoot, { recursive: true, force: true })
+}
 
 // ── denyList stays outside evaluateTool; callers gate it first ──
 check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by isDeniedTool')
