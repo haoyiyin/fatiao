@@ -207,6 +207,14 @@ export async function runPiGoal(
   const fileTools = wrapFileToolDefinitions({
     // ponytail: sandbox mode is token-constant; PermissionConfig no longer
     // carries it, so pin danger-full-access here (in-proc = full access).
+    // VERIFIED INVARIANT (2026-08-27): PermissionConfig only carries
+    // approval:'ask'|'never' (packages/shared/src/permissionSchemas.ts); it has
+    // NO sandbox/read-only field, so no read-only PermissionConfig can ever be
+    // routed here. inproc-vs-sandboxed-worker routing lives in agentIpc.ts
+    // resolveRunPath() and is driven purely by the global agentSandbox setting
+    // + OS elevation (queryProcessElevation), never by the per-request
+    // permissionMode. The sandboxed worker path likewise hardcodes
+    // danger-full-access (spawnSandboxedWorker.ts FATIAO_TOKEN_MODE).
     sandboxMode: 'danger-full-access',
     cwd: sessionCwd,
   })
