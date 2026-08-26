@@ -18,6 +18,7 @@ interface PluginOption {
   default?: string | number | boolean
   choices?: string[]
   labelEn?: string
+  ui?: string
 }
 
 type PluginConfig = Record<string, string | number | boolean>
@@ -281,10 +282,18 @@ export default function PluginConfigPage({
                     onChange={(v) => setVal(opt.key, String(v))}
                   />
                 ) : (
-                  <Input
-                    value={String(values[opt.key] ?? '')}
-                    onChange={(e) => setVal(opt.key, e.target.value)}
-                  />
+                  opt.ui === 'textarea' ? (
+                    <Input.TextArea
+                      value={String(values[opt.key] ?? '')}
+                      onChange={(e) => setVal(opt.key, e.target.value)}
+                      autoSize={{ minRows: 8, maxRows: 20 }}
+                    />
+                  ) : (
+                    <Input
+                      value={String(values[opt.key] ?? '')}
+                      onChange={(e) => setVal(opt.key, e.target.value)}
+                    />
+                  )
                 )}
                 {opt.description ? (
                   <div>

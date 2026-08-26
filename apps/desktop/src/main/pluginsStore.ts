@@ -44,6 +44,7 @@ export type PluginOption = {
   default?: string | number | boolean
   choices?: string[]
   labelEn?: string
+  ui?: string
 }
 
 export type PluginConfig = Record<string, string | number | boolean>
@@ -273,6 +274,9 @@ export function validateOptionsJson(options: unknown): {
     if (o.required !== undefined && typeof o.required !== 'boolean') {
       return { ok: false, message: 'option required must be a boolean' }
     }
+    if (o.ui !== undefined && typeof o.ui !== 'string') {
+      return { ok: false, message: 'option ui must be a string' }
+    }
     if (o.choices !== undefined && type !== 'select') {
       return { ok: false, message: 'choices are only allowed for select options' }
     }
@@ -326,6 +330,7 @@ export function validateOptionsJson(options: unknown): {
     if (typeof o.required === 'boolean') item.required = o.required
     if (o.default !== undefined) item.default = o.default as string | number | boolean
     if (choices !== undefined) item.choices = choices
+    if (typeof o.ui === 'string') item.ui = o.ui
     out.push(item)
   }
   return { ok: true, options: out }
