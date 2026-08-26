@@ -9,7 +9,7 @@
  * unprefixed registerLocaleStrings.
  *
  * Reads the REAL renderer i18n.ts (MESSAGE_KEYS + zh/en dicts) and the REAL
- * pluginManifest (isReservedPluginSlug / parsePluginManifest), plus the
+ * pluginManifest (slugCollides / parsePluginManifest), plus the
  * shipped pack files under resources/plugins/locale-ja.
  *
  * Checks (per slice W4):
@@ -17,7 +17,7 @@
  *   (b) every ja key has zh AND en value (both shipped locales present)
  *   (c) W3 unprefixed registration → t('ja', key) returns the pack value
  *   (d) no hardcoded `ja` dict in i18n.ts  (host has no cheat)
- *   (e) 'locale-ja' manifest passes isReservedPluginSlug = false (user-loadable)
+ *   (e) 'locale-ja' is a bundled seed slug (slugCollides true, not user-claimable)
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -49,7 +49,7 @@ const i18nPath = joinPath(HERE, '..', '..', 'renderer', 'src', 'i18n', 'i18n.ts'
 const { MESSAGE_KEYS, registerLocaleStrings, resetLocaleOverlays, listLocales, t } = await import(
   '../../renderer/src/i18n/i18n.ts'
 )
-const { isReservedPluginSlug, parsePluginManifest } = await import('../pluginManifest.ts')
+const { slugCollides, parsePluginManifest } = await import('../pluginManifest.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -133,7 +133,7 @@ check(
 
 // ── (e) user-loadable slug ──
 check("manifest id === 'locale-ja'", manifest.id === 'locale-ja')
-check("isReservedPluginSlug('locale-ja') === false", isReservedPluginSlug('locale-ja') === false)
+check("slugCollides recognizes 'locale-ja' as a bundled seed slug", slugCollides('', 'locale-ja') === true)
 let parsed = false
 try {
   parsePluginManifest(manifest)

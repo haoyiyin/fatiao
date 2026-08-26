@@ -352,7 +352,7 @@ let reservedSlugFailed = false
 let reservedSlugMsg = ''
 try {
   authorPlugin(dataRoot, {
-    slug: 'fatiao-workspace',
+    slug: 'fatiao-models',
     name: 'Bad',
     description: 'bad',
     tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
@@ -361,7 +361,7 @@ try {
   reservedSlugFailed = true
   reservedSlugMsg = e instanceof Error ? e.message : String(e)
 }
-check(reservedSlugFailed, 'author rejects reserved slug fatiao-workspace')
+check(reservedSlugFailed, 'author rejects reserved seed slug fatiao-models')
 check(
   reservedSlugMsg.includes('E_PLUGIN_RESERVED_SLUG'),
   'reserved slug error names E_PLUGIN_RESERVED_SLUG',
@@ -1191,14 +1191,16 @@ const i18n = fs.readFileSync('./apps/desktop/src/renderer/src/i18n/i18n.ts', 'ut
 const zhTpl = i18n.match(/'plugins\.createTemplate': '([^']+)'/)
 check(zhTpl && zhTpl[1] === '帮我做一个插件：', 'zh createTemplate is one spoken line')
 check(!/slug|kind|https|tools\.json|\{\{config/.test(zhTpl?.[1] ?? ''), 'zh createTemplate has no technical fields')
-// Plugin-authoring guidance moved into the fatiao-prompt pack template (pluginization);
-// assert it there instead of the now kernel-only systemPrompt.ts.
-const prompt = fs.readFileSync('./apps/desktop/resources/plugins/fatiao-prompt/options.json', 'utf-8')
-check(prompt.includes('禁止问技术字段') || prompt.includes('禁止让用户填这些技术字段'), 'systemPrompt: agent fills slug/kind')
-check(prompt.includes('插件 ≠ 技能 ≠ 工具'), 'systemPrompt: plugin is brick not tool')
+// Plugin-authoring guidance moved into the plugin.author tool description
+// (5e42560: plugin usage lives in tool descriptions, not the template), so
+// assert it there instead of the now-kernel-only systemPrompt.ts / the
+// fatiao-prompt pack template.
+const prompt = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')
+check(prompt.includes('slug/kind 由你补全'), 'systemPrompt: agent fills slug/kind')
+check(prompt.includes('插件是积木包') && prompt.includes('不是技能说明书'), 'systemPrompt: plugin is brick not tool')
 check(prompt.includes('type=select') && prompt.includes('choices'), 'systemPrompt: select + choices')
 check(prompt.includes('配置页'), 'systemPrompt: config page first-class')
-check(prompt.includes('摆设'), 'systemPrompt: reject decoration options')
+check(prompt.includes('禁止摆设'), 'systemPrompt: reject decoration options')
 check(!prompt.includes('用户要在输入框选模型'), 'systemPrompt dropped old composer-as-SoR sentence')
 check(prompt.includes('ask_user_question'), 'systemPrompt still has ask_user_question')
 const toolsSrc = fs.readFileSync('./apps/desktop/src/main/tools/pluginTools.ts', 'utf-8')

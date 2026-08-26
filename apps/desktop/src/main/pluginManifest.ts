@@ -42,7 +42,11 @@ export type PluginManifest = z.infer<typeof PluginManifestSchema>
 
 // ── Zod schema (strict: unknown keys throw) ──
 
-const PluginCapabilitiesSchema = z
+// Exported for the capabilityRegistry selfcheck's consumption-key mirror: the
+// host's real capability keys (grep `capabilityEnabled` literals, the
+// CAPABILITY_TOOL_SETS caps, and `capabilities.<key>` accesses) must all be
+// schema-valid. Redundant host-history keys are kept; unknown keys still throw.
+export const PluginCapabilitiesSchema = z
   .object({
     sessionContext: z.boolean().optional(),
     sessionAttachments: z.array(z.string()).optional(),

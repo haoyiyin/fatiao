@@ -38,6 +38,7 @@ registerHooks({
 const { listPluginCapabilities, capabilityEnabled } = await import('./capabilityRegistry.ts')
 const { knowledgeWanted } = await import('./knowledgePort.ts')
 const { listPlugins, setPluginDisabledKey } = await import('../pluginsStore.ts')
+const { PluginCapabilitiesSchema } = await import('../pluginManifest.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -191,6 +192,55 @@ try {
   }
   // no declarer → false in a dataRoot that otherwise has packs (none declare prompt)
   check('prompt-cap: capabilityEnabled prompt false (no declarer)', capabilityEnabled(dataRoot, 'prompt') === false)
+
+  // ── 消费键镜像 (5a): every real consumed capability key is schema-valid ──
+  // Hardcoded mirror of every capability key consumed across src: the
+  // `capabilityEnabled(…,'<key>')` literals, the CAPABILITY_TOOL_SETS caps in
+  // bridgePolicy.ts (clipboard/systemNotify/web/browser/file/windowsOps), and
+  // the `capabilities.<key>` reads (approval/composer/desktopBridge/…). Each is
+  // safeParsed against the strict PluginCapabilitiesSchema; unknown keys still
+  // throw. Direction used: consumed ⊆ schema (redundant host-history keys kept).
+  const CONSUMED_CAPABILITY_KEYS = {
+    approval: { stage: 1 },
+    askUser: true,
+    browser: true,
+    clipboard: true,
+    composer: { draft: 'rw' },
+    desktopBridge: ['foo.bar'],
+    file: true,
+    knowledge: true,
+    media: true,
+    memory: { write: true },
+    messageStream: true,
+    model: true,
+    prompt: true,
+    promptAppendix: { template: 'x' },
+    retrieval: true,
+    schedule: true,
+    selfImprove: true,
+    sessionAttachments: ['a'],
+    sessionContext: true,
+    subagent: true,
+    systemNotify: true,
+    todo: true,
+    web: true,
+    windowsOps: true,
+  }
+  let mirrorBad = 0
+  for (const [key, sample] of Object.entries(CONSUMED_CAPABILITY_KEYS)) {
+    const r = PluginCapabilitiesSchema.safeParse({ [key]: sample })
+    if (!r.success) {
+      mirrorBad++
+      console.log(`      mirror FAIL: consumed key '${key}' not schema-valid`)
+    }
+  }
+  const mirrorCount = Object.keys(CONSUMED_CAPABILITY_KEYS).length
+  check(
+    `consumed keys ⊆ schema keys (${mirrorCount}/${mirrorCount} mirror OK)`,
+    mirrorBad === 0,
+  )
+  check('unknown capability key still rejected (strict schema)',
+    !PluginCapabilitiesSchema.safeParse({ notACapability: true }).success)
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }
