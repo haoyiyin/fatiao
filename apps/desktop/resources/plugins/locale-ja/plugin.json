@@ -2,6 +2,8 @@
   "id": "locale-ja",
   "name": "日本語パック",
   "nameEn": "Japanese Pack",
+  "description": "安装后发条界面可切换为日语",
+  "descriptionEn": "Adds Japanese UI language to Fatiao.",
   "version": "1.0.0",
   "api": 2,
   "bricks": [
