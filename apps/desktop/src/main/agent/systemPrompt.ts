@@ -48,8 +48,8 @@ const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
 
 /**
  * Stage-1 desktop free line. Static desktop tools (app/clipboard/system/browser)
- * are always present; the dynamic koffi family (mouse/key/vision/window) is merged
- * in only when the `windowsOps` capability is enabled (no dataRoot → open).
+ * are always present; the dynamic koffi family (mouse/key/vision/window) plus sound
+ * (system.beep/playSound) is merged in only when the `windowsOps` capability is enabled (no dataRoot → open).
  */
 function desktopFreeLine(dataRoot?: string): string {
   const ids = capabilityEnabled(dataRoot, 'windowsOps')
@@ -98,11 +98,11 @@ export function buildKernelPrompt(dataRoot?: string): string {
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
-- 桌面操作（打开/剪贴板/窗口查询/提示音/视觉）：${desktopFreeLine(dataRoot)}
+- 桌面操作（打开/剪贴板/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
 - 上网与搜索：${TOOL_FREE_WEB}
 - 文件与产物（含动作库）：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
-- Windows操作（mouse/key/vision/window）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
+- Windows操作（mouse/key/vision/window/提示音）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
 
 **需用户批准后执行（Stage-2/3）— 仍然是可调工具：** ${TOOL_GATED}
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
