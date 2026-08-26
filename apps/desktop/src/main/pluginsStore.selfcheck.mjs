@@ -1941,18 +1941,17 @@ rmSync(importRoot, { recursive: true, force: true })
   rmSync(chimeRoot, { recursive: true, force: true })
 }
 
-// ── plugin.author capabilities/ports/pins → strict manifest SoR (slice 5.x) ──
+// ── plugin.author capabilities/pins → strict manifest SoR (slice 5.x) ──
 // Placed at the end so authoring here does not perturb earlier list/count assertions.
 const capRow = authorPlugin(dataRoot, {
   slug: 'caps-test',
   name: 'Caps',
-  description: 'caps/ports/pins demo',
+  description: 'caps/pins demo',
   tools: [{ name: 'p', description: 'p', kind: 'text', template: 'p' }],
-  capabilities: { todo: true },
-  ports: ['knowledge'],
+  capabilities: { todo: true, knowledge: true },
   pins: { 'shell.nav.item': true },
 })
-check(capRow.slug === 'caps-test', 'author accepts capabilities/ports/pins')
+check(capRow.slug === 'caps-test', 'author accepts capabilities/pins')
 {
   const capManifest = JSON.parse(
     fs.readFileSync(join(dataRoot, 'agent', 'plugins', 'caps-test', 'plugin.json'), 'utf-8'),
@@ -1965,9 +1964,9 @@ check(capRow.slug === 'caps-test', 'author accepts capabilities/ports/pins')
   } catch (e) {
     capErr = e instanceof Error ? e.message : String(e)
   }
-  check(capParsed, 'authored plugin.json with capabilities/ports/pins passes parsePluginManifest')
-  check(capErr === '' && JSON.stringify(capManifest.capabilities) === JSON.stringify({ todo: true }), 'plugin.json carries capabilities')
-  check(Array.isArray(capManifest.ports) && capManifest.ports.includes('knowledge'), 'plugin.json carries ports')
+  check(capParsed, 'authored plugin.json with capabilities/pins passes parsePluginManifest')
+  check(capErr === '' && JSON.stringify(capManifest.capabilities) === JSON.stringify({ todo: true, knowledge: true }), 'plugin.json carries capabilities')
+  check(capManifest.capabilities && capManifest.capabilities.knowledge === true, 'plugin.json carries capabilities.knowledge')
   check(capManifest.pins && capManifest.pins['shell.nav.item'] === true, 'plugin.json carries pins')
 }
 

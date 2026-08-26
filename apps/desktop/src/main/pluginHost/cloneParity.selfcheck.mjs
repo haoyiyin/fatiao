@@ -7,7 +7,7 @@
  * privileges) reproduces every factory behavior exposed on the public
  * surfaces. The ONLY asymmetry is slug reservation — a user can never claim a
  * fatiao-* / fatiao. slug, so they cannot overwrite a factory pack. Everything
- * else (capability gate, ports gate, manifest pins, default pins, retrieval
+ * else (capability gate, manifest pins, default pins, retrieval
  * tool resolution, seat registration, client.js validation) behaves identically
  * for a non-factory slug.
  */
@@ -40,7 +40,6 @@ const { listPlugins } = await import('../pluginsStore.ts')
 const { resolvePromptTemplate } = await import('../agent/systemPrompt.ts')
 const { isFactoryPluginId, slugCollides } = await import('../pluginManifest.ts')
 const { capabilityEnabled } = await import('./capabilityRegistry.ts')
-const { portEnabled } = await import('./portRegistry.ts')
 const { pinWanted, defaultPinsFromManifests } = await import('./chromeStore.ts')
 const { getPluginToolDef, getPluginToolStage } = await import('../pluginRuntime.ts')
 const { V1_PLUGIN_SEATS } = await import('../pluginSeats.ts')
@@ -78,8 +77,8 @@ function seedClonePack(dataRoot, slug, { manifest, clientJs, tools }) {
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-cloneparity-'))
 try {
-  // clone-knowledge: identical shape to fatiao-knowledge (bricks/ports/
-  // capabilities/pins/tools.json/retrieval kind) but own slug + different ids.
+  // clone-knowledge: identical shape to fatiao-knowledge (bricks/capabilities/
+  // pins/tools.json/retrieval kind) but own slug + different ids.
   seedClonePack(dataRoot, 'clone-knowledge', {
     manifest: {
       id: 'clone-knowledge',
@@ -87,10 +86,10 @@ try {
       version: '1.0.0',
       api: 2,
       bricks: ['ui', 'tools'],
-      ports: ['knowledge'],
       pins: { 'shell.nav.item': true, 'conversation.input.left': true },
       capabilities: {
         retrieval: true,
+        knowledge: true,
         promptAppendix: { template: '{{kbs}}' },
       },
     },
@@ -112,7 +111,7 @@ try {
     ],
   })
 
-  // clone-models: bricks ui, ports ['model'], plugin.config seat.
+  // clone-models: bricks ui, capabilities.model, plugin.config seat.
   seedClonePack(dataRoot, 'clone-models', {
     manifest: {
       id: 'clone-models',
@@ -120,7 +119,7 @@ try {
       version: '1.0.0',
       api: 2,
       bricks: ['ui'],
-      ports: ['model'],
+      capabilities: { model: true },
     },
     clientJs: CLONE_MODELS_CLIENT,
   })
@@ -138,9 +137,9 @@ try {
   check('capabilityEnabled(retrieval) true via clone-knowledge', capabilityEnabled(dataRoot, 'retrieval') === true)
   check('capabilityEnabled(promptAppendix) true via clone-knowledge (object cap)', capabilityEnabled(dataRoot, 'promptAppendix') === true)
 
-  // 3) port gate works for a user slug
-  check('portEnabled(model) true via clone-models', portEnabled(dataRoot, 'model') === true)
-  check('portEnabled(knowledge) true via clone-knowledge', portEnabled(dataRoot, 'knowledge') === true)
+  // 3) capability gate works for a user slug (knowledge/model)
+  check('capabilityEnabled(model) true via clone-models', capabilityEnabled(dataRoot, 'model') === true)
+  check('capabilityEnabled(knowledge) true via clone-knowledge', capabilityEnabled(dataRoot, 'knowledge') === true)
 
   // 4) manifest pins honored for a NON-factory slug
   check('pinWanted clone-knowledge nav true (manifest pin, non-factory)', pinWanted(dataRoot, 'clone-knowledge', 'shell.nav.item') === true)

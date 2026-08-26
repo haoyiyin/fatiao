@@ -7,8 +7,8 @@
  * capabilities it needs in plugin.json `capabilities`; feature gates read
  * whether any enabled plugin has a truthy capability. Without a dataRoot every
  * capability is open. Corrupt/missing manifests are skipped; disabled packs
- * are excluded. knowledgeWanted opens via capabilities.retrieval OR the legacy
- * `ports: ['knowledge']` alias.
+ * are excluded. knowledgeWanted opens via capabilities.retrieval OR
+ * capabilities.knowledge.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -37,7 +37,6 @@ registerHooks({
 
 const { listPluginCapabilities, capabilityEnabled } = await import('./capabilityRegistry.ts')
 const { knowledgeWanted } = await import('./knowledgePort.ts')
-const { portEnabled } = await import('./portRegistry.ts')
 const { listPlugins, setPluginDisabledKey } = await import('../pluginsStore.ts')
 
 let failed = 0
@@ -57,10 +56,10 @@ const ANCHOR_CLIENT = `return (ctx) => {
 }
 `
 
-// Author a disk pack with optional `capabilities` / `ports` and a ui brick so
-// it is listable/loadable. listPluginCapabilities reads capabilities straight
-// from plugin.json.
-function writePack(dataRoot, slug, { capabilities, ports, disabled = false }) {
+// Author a disk pack with optional `capabilities` and a ui brick so it is
+// listable/loadable. listPluginCapabilities reads capabilities straight from
+// plugin.json.
+function writePack(dataRoot, slug, { capabilities, disabled = false }) {
   const dir = join(dataRoot, 'agent', 'plugins', slug)
   mkdirSync(join(dir, 'ui'), { recursive: true })
   const manifest = {
@@ -71,7 +70,6 @@ function writePack(dataRoot, slug, { capabilities, ports, disabled = false }) {
     bricks: ['ui'],
   }
   if (capabilities) manifest.capabilities = capabilities
-  if (ports) manifest.ports = ports
   writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest, null, 2))
   writeFileSync(join(dir, 'ui', 'client.js'), ANCHOR_CLIENT)
   if (disabled) setPluginDisabledKey(dataRoot, slug, true)
@@ -137,34 +135,34 @@ try {
     return !!row && row.enabled === false && typeof row.loadError === 'string' && row.loadError.length > 0
   })())
 
-  // ── retrieval-from-capabilities opens knowledge gate (no ports) ──
+  // ── retrieval-from-capabilities opens knowledge gate (no knowledge declared) ──
   const drRet = mkdtempSync(join(tmpdir(), 'fatiao-capregistry-ret-'))
   try {
     writePack(drRet, 'retpack', { capabilities: { retrieval: true } })
     check('retrieval-only: capabilityEnabled retrieval true', capabilityEnabled(drRet, 'retrieval') === true)
     check('retrieval-only: knowledgeWanted true (capabilities.retrieval)', knowledgeWanted(drRet) === true)
-    check('retrieval-only: portEnabled knowledge false (no port)', portEnabled(drRet, 'knowledge') === false)
+    check('retrieval-only: capabilityEnabled knowledge false (no knowledge declared)', capabilityEnabled(drRet, 'knowledge') === false)
   } finally {
     rmSync(drRet, { recursive: true, force: true })
   }
 
-  // ── knowledge-from-ports opens gate (legacy alias, no capabilities) ──
+  // ── knowledge-from-capabilities opens gate ──
   const drPort = mkdtempSync(join(tmpdir(), 'fatiao-capregistry-port-'))
   try {
-    writePack(drPort, 'kbpack', { ports: ['knowledge'] })
-    check('port-only: portEnabled knowledge true', portEnabled(drPort, 'knowledge') === true)
-    check('port-only: knowledgeWanted true (legacy port alias)', knowledgeWanted(drPort) === true)
-    check('port-only: capabilityEnabled retrieval false (no capabilities)', capabilityEnabled(drPort, 'retrieval') === false)
+    writePack(drPort, 'kbpack', { capabilities: { knowledge: true } })
+    check('knowledge-cap: capabilityEnabled knowledge true', capabilityEnabled(drPort, 'knowledge') === true)
+    check('knowledge-cap: knowledgeWanted true', knowledgeWanted(drPort) === true)
+    check('knowledge-cap: capabilityEnabled retrieval false (no capabilities)', capabilityEnabled(drPort, 'retrieval') === false)
   } finally {
     rmSync(drPort, { recursive: true, force: true })
   }
 
-  // ── model-from-ports opens gate (legacy alias; customModelsAllowed = portEnabled('model')) ──
+  // ── model-from-capabilities opens gate (customModelsAllowed = capabilityEnabled('model')) ──
   const drModel = mkdtempSync(join(tmpdir(), 'fatiao-capregistry-model-'))
   try {
-    writePack(drModel, 'modelspack', { ports: ['model'] })
-    check('model-port-only: portEnabled model true', portEnabled(drModel, 'model') === true)
-    check('model-port-only: capabilityEnabled retrieval false (no capabilities)', capabilityEnabled(drModel, 'retrieval') === false)
+    writePack(drModel, 'modelspack', { capabilities: { model: true } })
+    check('model-cap: capabilityEnabled model true', capabilityEnabled(drModel, 'model') === true)
+    check('model-cap: capabilityEnabled retrieval false (no capabilities)', capabilityEnabled(drModel, 'retrieval') === false)
   } finally {
     rmSync(drModel, { recursive: true, force: true })
   }
