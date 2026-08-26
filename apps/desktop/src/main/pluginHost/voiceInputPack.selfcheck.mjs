@@ -29,7 +29,7 @@ function check(name, cond) {
 }
 
 const TOP_KEYS = new Set([
-  'id', 'name', 'nameEn', 'descriptionEn',
+  'id', 'name', 'description', 'nameEn', 'descriptionEn',
   'version', 'api', 'bricks', 'permissions', 'capabilities', 'pins',
 ])
 const CAP_KEYS = new Set(['composer', 'media'])
