@@ -173,13 +173,8 @@ async function typeText(args: unknown): Promise<Observation> {
 export const BROWSER_TOOLS: ToolDef[] = [
   {
     name: 'browser.open',
-    description: 'Open a URL in the embedded browser. HTTPS only (SSRF-guarded).',
-    schema: OpenSchema,
-    fn: open,
-  },
-  {
-    name: 'browser.navigate',
-    description: 'Navigate the embedded browser to a URL. HTTPS only (SSRF-guarded).',
+    description:
+      'Open a URL in the embedded browser. HTTPS only (SSRF-guarded). 打开网站并复用当前/最近 tab（原 browser.navigate 已合并入此）',
     schema: OpenSchema,
     fn: open,
   },

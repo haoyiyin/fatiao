@@ -52,7 +52,6 @@ export const STAGE1_FREE_TOOLS = [
   'web.fetch',
   'web.search',
   'browser.open',
-  'browser.navigate',
   'browser.read',
   'browser.screenshot',
   'browser.getState',
@@ -241,7 +240,6 @@ riskMap['app.start'] = 'network'
 riskMap['web.fetch'] = 'network'
 riskMap['web.search'] = 'network'
 riskMap['browser.open'] = 'network'
-riskMap['browser.navigate'] = 'network'
 riskMap['browser.read'] = 'network'
 riskMap['browser.screenshot'] = 'network'
 riskMap['browser.getState'] = 'network'

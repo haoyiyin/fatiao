@@ -84,7 +84,6 @@ assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'c
 
 // Browser preference: built-in preview browser over system Chrome
 assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open / browser_open')
-assert(/browser\.navigate|browser_navigate/.test(SYSTEM_PROMPT), 'mentions browser.navigate / browser_navigate')
 assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click')
 assert(/内置预览浏览器/.test(SYSTEM_PROMPT), 'names built-in preview browser')
 assert(!/Chrome 优先 app_openUrl/.test(SYSTEM_PROMPT), 'old Chrome-first app_openUrl line removed')
