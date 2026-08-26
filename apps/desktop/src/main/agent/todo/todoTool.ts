@@ -88,7 +88,7 @@ export function registerTodoTool(pi: ExtensionAPI): void {
       name: TODO_TOOL_NAME,
       label: 'Todo',
       description:
-        'Manage a task list for tracking multi-step progress. Actions: create, update, list, get, delete, clear. Status: pending → in_progress → completed, plus deleted tombstone.',
+        'Manage a task list for tracking multi-step progress. Actions: create, update, list, get, delete, clear. Status: pending → in_progress → completed, plus deleted tombstone. Use as the default workflow for multi-step tasks: break the task into steps first, mark one in_progress at a time, complete it immediately when done.',
       promptSnippet: DEFAULT_PROMPT_SNIPPET,
       promptGuidelines: DEFAULT_PROMPT_GUIDELINES,
       parameters: TodoParamsSchema,

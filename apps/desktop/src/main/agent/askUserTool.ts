@@ -232,7 +232,7 @@ export function registerAskUserQuestionTool(pi: ExtensionAPI): void {
       name: ASK_USER_QUESTION_TOOL_NAME,
       label: 'Ask user',
       description:
-        'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear (missing path/params, ambiguous goal). Prefer this over guessing. User can pick an option or type a custom answer; cancel = decline.',
+        "Ask the user 1–4 structured questions (2–4 options each) when intent is unclear (missing path/params, ambiguous goal). Prefer this over guessing. Each question: question + header (≤16 chars) + options with label+description; put the recommended option first and mark it '(Recommended)'; never invent reserved labels like 'Other'/'Type something.'; set multiSelect only when multiple answers are valid; one call may hold several questions. User can pick an option, type a custom answer, or cancel (Esc).",
       parameters: ParamsSchema,
       async execute(_toolCallId, params) {
         const sessionId = getCurrentAskUserSessionId()

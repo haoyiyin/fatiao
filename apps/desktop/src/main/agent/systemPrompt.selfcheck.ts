@@ -83,16 +83,12 @@ assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'con
 assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
 
 // Browser preference: built-in preview browser over system Chrome
-assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open / browser_open')
-assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click')
-assert(/内置预览浏览器/.test(SYSTEM_PROMPT), 'names built-in preview browser')
+assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open / browser_open (kernel tool list)')
+assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click (kernel tool list)')
+assert(!/内置预览浏览器/.test(PACK_PROMPT_DEFAULT), 'default template: no built-in-preview-browser preference (usage lives in tool description)')
 assert(!/Chrome 优先 app_openUrl/.test(SYSTEM_PROMPT), 'old Chrome-first app_openUrl line removed')
-assert(/外部浏览器仅用户明确要求/.test(SYSTEM_PROMPT) && /起系统浏览器/.test(SYSTEM_PROMPT), 'system Chrome only when user asks external browser')
+assert(!/外部浏览器仅用户明确要求|起系统浏览器/.test(PACK_PROMPT_DEFAULT), 'default template: no external-browser routing copy (usage lives in tool description)')
 assert(/\bAgent\b/.test(SYSTEM_PROMPT) && /get_subagent_result/.test(SYSTEM_PROMPT), 'contains subagent tools')
-assert(/Delegating to sub-agents/.test(SYSTEM_PROMPT), 'contains prime-style subagent section')
-assert(/context-heavy research|independent implementation/.test(SYSTEM_PROMPT), 'contains when/why delegate rule')
-assert(/single known lookup/.test(SYSTEM_PROMPT), 'contains inline-not-spawn rule')
-assert(/子任务性质|subtask/.test(SYSTEM_PROMPT), 'names follow subtask nature')
 
 // Sandbox permission model — three modes + approval (no escalation retry)
 assert(/read-only/.test(SYSTEM_PROMPT), 'sandbox read-only mode present')
@@ -120,16 +116,9 @@ assert(/技能已保存为/.test(SYSTEM_PROMPT), 'success line is 技能已保�
 assert(!/技能草稿|Skill draft|写草稿/.test(SYSTEM_PROMPT), 'no draft wording')
 assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'no skill-save ask guidance')
 assert(/write-a-skill/.test(SYSTEM_PROMPT), 'references write-a-skill factory skill')
-assert(/沙箱内允许写 agent\/skills/.test(SYSTEM_PROMPT), 'sandbox may write agent/skills')
+assert(/可写 agent\/skills/.test(SYSTEM_PROMPT), 'sandbox may write agent/skills (kernel sandbox guidance)')
 assert(/agent\/skills\/<slug>\//.test(SYSTEM_PROMPT) || /agent\/skills\/<slug>/.test(SYSTEM_PROMPT), 'flat agent/skills/<slug> layout')
 assert(!/出厂技能在/.test(SYSTEM_PROMPT) && !/用户安装在 custom/.test(SYSTEM_PROMPT), 'no factory-vs-custom loading contrast')
-assert(/禁止\*\*声称「沙箱不能创建技能」/.test(SYSTEM_PROMPT), 'forbids claiming sandbox cannot create skills')
-assert(/插件 ≠ 技能/.test(SYSTEM_PROMPT) || /PLUGIN\.md/.test(SYSTEM_PROMPT), 'plugin ≠ skill block present')
-assert(/plugin_author/.test(SYSTEM_PROMPT), 'contains plugin_author')
-assert(/勿把插件写成技能/.test(SYSTEM_PROMPT), 'forbids writing plugins as skills')
-assert(/\{\{config\./.test(SYSTEM_PROMPT) && /options/.test(SYSTEM_PROMPT), 'plugin options + {{config.key}} guidance')
-assert(/禁止让用户填这些技术字段|禁止问技术字段/.test(SYSTEM_PROMPT), 'plugin author fills technical fields')
-assert(/一次\*\* ask_user_question/.test(SYSTEM_PROMPT) || /ask_user_question：用人话/.test(SYSTEM_PROMPT), 'vague plugin create → ask_user_question')
 
 // 2. Generated tool lists stay in sync with bridge policy
 const bridgedAll = [
@@ -249,16 +238,15 @@ assert(
 
 // Default template parity (options[0].default, resolved outside src/)
 assert(/fatiao/i.test(PACK_PROMPT_DEFAULT), 'default template: identity fatiao')
-assert(PACK_PROMPT_DEFAULT.includes('优先 browser.open'), 'default template: browser-first rule')
-assert(PACK_PROMPT_DEFAULT.includes('插件 ≠ 技能'), 'default template: plugin vs skill distinction')
+assert(PACK_PROMPT_DEFAULT.includes('用可用工具直接完成'), 'default template: generic tool usage (no plugin/browser preference)')
+assert(!/browser\.open|browser\.click|web\.fetch/.test(PACK_PROMPT_DEFAULT), 'default template: no plugin/browser tool usage guidance (lives in tool descriptions)')
 assert(PACK_PROMPT_DEFAULT.includes('意图分流'), 'default template: intent routing')
 assert(PACK_PROMPT_DEFAULT.includes('Artifact / 文档优先输出'), 'default template: artifact/deliverable rule')
-assert(PACK_PROMPT_DEFAULT.includes('Delegating to sub-agents'), 'default template: subagents section')
 assert(
   PACK_PROMPT_DEFAULT.includes('{{INTENT_D_HEADING}}') && PACK_PROMPT_DEFAULT.includes('{{INTENT_D_BODY}}'),
   'default template: both INTENT_D sentinels present',
 )
-assert(PACK_PROMPT_DEFAULT.length > 3000, 'default template: length > 3000 chars')
+assert(PACK_PROMPT_DEFAULT.length > 500, 'default template: length > 500 chars (cleaned: plugin usage lives in tool descriptions)')
 
 // Stitch semantics with a TEMP dataRoot (cleaned in finally)
 const tmpDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-'))
