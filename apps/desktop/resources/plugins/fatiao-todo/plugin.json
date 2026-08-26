@@ -6,6 +6,6 @@
   "descriptionEn": "Agent-facing todo tool; drives the visible task row.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["tools", "ui"],
+  "bricks": ["i18n", "tools", "ui"],
   "capabilities": { "todo": true }
 }

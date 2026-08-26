@@ -6,6 +6,6 @@
   "descriptionEn": "Fatiao's active system prompt: edit it directly to shape Fatiao's behavior and reply style.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["ui"],
+  "bricks": ["i18n", "ui"],
   "capabilities": { "prompt": true }
 }

@@ -6,7 +6,7 @@
   "descriptionEn": "Orchestrates parallel subagents to split tasks and aggregate results.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["ui"],
+  "bricks": ["i18n", "ui"],
   "capabilities": { "subagent": true },
   "purge": ["subagents"]
 }
