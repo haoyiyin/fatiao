@@ -13,6 +13,10 @@ export function isSafeSlug(s: string): boolean {
   return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)
 }
 
+export const PLUGIN_TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'memory', 'desktop', 'todo', 'ask'] as const
+
+export type PluginToolKind = (typeof PLUGIN_TOOL_KINDS)[number]
+
 const ALLOWED_PARAM_TYPES = new Set(['string', 'number', 'integer', 'boolean'])
 
 // Flat JSON-Schema gate: a tool's parameters must be a flat object whose every
@@ -41,7 +45,7 @@ export type PluginToolSpec = {
   name: string
   description: string
   parameters: Record<string, unknown>
-  kind: 'http' | 'text' | 'artifact' | 'retrieval' | 'memory' | 'desktop' | 'todo' | 'ask'
+  kind: PluginToolKind
   target?: string
   fileName?: string
   content?: string
@@ -81,7 +85,7 @@ export function validatePluginToolSpec(tool: unknown): {
   if (t.kind !== 'retrieval' && t.kind !== 'desktop' && t.kind !== 'ask' && !validParamSchema(parameters)) {
     return { ok: false, message: 'tool parameters must be a flat JSON Schema object (string|number|integer|boolean)' }
   }
-  if (t.kind !== 'http' && t.kind !== 'text' && t.kind !== 'artifact' && t.kind !== 'retrieval' && t.kind !== 'memory' && t.kind !== 'desktop' && t.kind !== 'todo' && t.kind !== 'ask') {
+  if (!(PLUGIN_TOOL_KINDS as readonly string[]).includes(t.kind as string)) {
     return { ok: false, message: 'tool kind must be http, text, artifact, retrieval, memory, desktop, todo, or ask' }
   }
 

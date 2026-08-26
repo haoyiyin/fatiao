@@ -11,6 +11,7 @@ import { syncPluginProviders } from '../agent/modelAuth'
 import { notifyProvidersChanged } from '../agent/modelAuthIpc'
 import { notifyPluginsChanged } from '../pluginsIpc'
 import { pluginSeatsForList } from '../pluginSeats'
+import { PLUGIN_TOOL_KINDS } from '../pluginToolSpec'
 
 function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
@@ -18,43 +19,83 @@ function dataRoot(): string {
 
 const ListSchema = z.object({})
 
-const FlatParamSchema = z.object({
-  type: z.literal('object'),
-  properties: z
-    .record(
-      z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
-      z.object({
-        type: z.enum(['string', 'number', 'integer', 'boolean']),
-        description: z.string().optional(),
-      }),
-    )
-    .optional(),
-})
+// Mirrors pluginToolSpec.validParamSchema + the runtime validatePluginToolSpec
+// exemption: retrieval/desktop/ask parameters carry arbitrary shapes (array
+// kbIds, registry-tool params, dynamic ask fields) and bypass the flat gate.
+// The author-side field accepts any shape; this refine enforces flatness only
+// for the non-exempt kinds (http/text/artifact/memory/todo).
+function isFlatParamSchema(schema: unknown): boolean {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  const s = schema as Record<string, unknown>
+  if (s.type !== 'object') return false
+  if (typeof s.properties !== 'object' || s.properties === null || Array.isArray(s.properties)) {
+    return typeof s.properties === 'undefined'
+  }
+  if (s.$ref !== undefined || s.anyOf !== undefined) return false
+  for (const [key, raw] of Object.entries(s.properties as Record<string, unknown>)) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key)) return false
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const p = raw as Record<string, unknown>
+    if (!['string', 'number', 'integer', 'boolean'].includes(String(p.type))) return false
+    if (p.$ref !== undefined || p.anyOf !== undefined) return false
+    if (p.type === 'object' || p.type === 'array') return false
+  }
+  return true
+}
 
-const PluginToolSchema = z.object({
-  name: z.string().min(1).describe('tool 名，安全 slug（小写字母/数字/短横线）'),
-  description: z.string().min(1).describe('tool 用途描述'),
-  kind: z.enum(['http', 'text']).describe('tool 类型：作者侧仅 http 或 text（runtime 还支持 artifact/retrieval/memory/desktop/todo/ask）'),
-  parameters: FlatParamSchema.optional().describe(
-    '扁平 JSON Schema：{type:"object",properties:{text:{type:"string"}}}。禁止把 content-type/body 塞进 parameters。',
-  ),
-  url: z.string().optional().describe('http 必填。https URL，密钥用 {{config.key}}，调用参数用 {{text}} 或 {{input.text}}'),
-  method: z.enum(['GET', 'POST']).optional(),
-  headers: z.record(z.string(), z.string()).optional(),
-  body: z.string().optional().describe('http POST 的请求体字符串模板，例如 {"chat_id":"{{config.chat-id}}","text":"{{text}}"}。禁止写说明文。'),
-  timeoutMs: z.number().optional(),
-  template: z.string().optional().describe('text 必填。例如 key={{config.api-key}} hi={{who}}'),
-  http: z
-    .object({
-      url: z.string().optional(),
-      method: z.enum(['GET', 'POST']).optional(),
-      headers: z.record(z.string(), z.string()).optional(),
-      body: z.string().optional(),
-      timeoutMs: z.number().optional(),
-    })
-    .optional(),
-  text: z.string().optional(),
-})
+const PluginToolSchema = z
+  .object({
+    name: z.string().min(1).describe('tool 名，安全 slug（小写字母/数字/短横线）'),
+    description: z.string().min(1).describe('tool 用途描述'),
+    kind: z
+      .enum(PLUGIN_TOOL_KINDS)
+      .describe('tool 类型：http/text/artifact/retrieval/memory/desktop/todo/ask 八种均支持'),
+    parameters: z.unknown().optional().describe(
+      'JSON Schema 参数声明。http/text/artifact/memory/todo 须为扁平对象（{type:"object",properties:{...}}，字段值为 string/number/integer/boolean）；retrieval/desktop/ask 参数形状灵活（如 kbIds 数组、注册表工具参数、动态 ask 字段）。禁止把 content-type/body 塞进 parameters。',
+    ),
+    url: z.string().optional().describe('http 必填。https URL，密钥用 {{config.key}}，调用参数用 {{text}} 或 {{input.text}}'),
+    method: z.enum(['GET', 'POST']).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    body: z.string().optional().describe('http POST 的请求体字符串模板，例如 {"chat_id":"{{config.chat-id}}","text":"{{text}}"}。禁止写说明文。'),
+    timeoutMs: z.number().optional(),
+    template: z.string().optional().describe('text 必填。例如 key={{config.api-key}} hi={{who}}'),
+    http: z
+      .object({
+        url: z.string().optional(),
+        method: z.enum(['GET', 'POST']).optional(),
+        headers: z.record(z.string(), z.string()).optional(),
+        body: z.string().optional(),
+        timeoutMs: z.number().optional(),
+      })
+      .optional(),
+    text: z.string().optional(),
+    // artifact: fileName + content
+    fileName: z.string().optional().describe('artifact 必填。写入会话 cwd 的相对文件名，禁止绝对路径/../'),
+    content: z.string().optional().describe('artifact 必填。写入文件的内容'),
+    // desktop: target 指向注册表工具 a.b.c
+    target: z.string().optional().describe('desktop 必填。注册表工具名（a.b.c）'),
+    // memory: 无额外必填字段
+    // ask: question/header/options 为可选默认，调用时可经 parameters 动态覆盖
+    question: z.string().optional().describe('ask 可选。默认问题文案（1 字以上）'),
+    header: z.string().optional().describe('ask 可选。默认问题标题（≤16 字）'),
+    options: z.array(z.unknown()).optional().describe('ask 可选。默认选项数组（2～4 项，每项 {label,description}）'),
+    // todo: 可选任务字段，镜像 runtime validatePluginToolSpec
+    subject: z.string().optional().describe('todo 可选。任务主题（1～2000 字）'),
+    activeForm: z.string().optional().describe('todo 可选。进行中态文案（≤200 字）'),
+    blockedBy: z.array(z.number().int()).optional().describe('todo 可选。前置任务 id 数组（≤256 个整数）'),
+    owner: z.string().optional().describe('todo 可选。负责人（≤200 字）'),
+  })
+  .superRefine((tool, ctx) => {
+    const kind = tool.kind
+    if (kind !== 'retrieval' && kind !== 'desktop' && kind !== 'ask' && tool.parameters !== undefined) {
+      if (!isFlatParamSchema(tool.parameters)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'tool parameters must be a flat JSON Schema object (string|number|integer|boolean)',
+        })
+      }
+    }
+  })
 
 const OptionSchema = z
   .object({
@@ -240,7 +281,7 @@ export const PLUGIN_TOOLS: ToolDef[] = [
         return { ok: false, message: 'FATIAO_DATA_ROOT 未设置' }
       }
       try {
-        const row = authorPlugin(root, a)
+        const row = authorPlugin(root, a as Parameters<typeof authorPlugin>[1])
         void syncPluginProviders(root)
           .then(() => notifyProvidersChanged())
           .catch(() => {})
