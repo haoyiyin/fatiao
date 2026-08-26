@@ -150,7 +150,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             format: ingested.format,
             content: ingested.content,
             updatedAt: Date.now(),
-            sourcePath: doc.sourcePath ?? doc.content.path,
+            sourcePath: doc.sourcePath ?? (doc.content.format === 'image' || doc.content.format === 'file' ? doc.content.path : undefined),
           }
           await saveArtifact(next)
           const notifier = getArtifactChangeNotifier()

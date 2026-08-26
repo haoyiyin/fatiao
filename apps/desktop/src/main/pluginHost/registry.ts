@@ -32,7 +32,7 @@ export function isPluginHostStarted(): boolean {
   return started
 }
 
-function tagKind(row: PluginRow): PluginRow {
+function tagKind<T extends PluginRow>(row: T): T {
   return { ...row, kind: row.kind ?? (row.slug.startsWith('fatiao-') ? 'factory' : 'user') }
 }
 
