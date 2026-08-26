@@ -67,8 +67,10 @@ const PluginManifestSchema = z
   .object({
     id: z.union([z.string().regex(SAFE_SLUG), z.string().regex(FACTORY_ID)]),
     name: z.string().min(1).max(80),
-    // Bilingual display. `name` (zh) is required; `nameEn`/`descriptionEn`
-    // are optional and fall back to the zh values in the UI when locale=en.
+    // Bilingual display. `name`/`description` (zh) are required/supported;
+    // `nameEn`/`descriptionEn` (en) are optional and fall back to the zh
+    // values in the UI when locale=en. UI prefers the en field when locale=en.
+    description: z.string().max(400).optional(),
     nameEn: z.string().min(1).max(80).optional(),
     descriptionEn: z.string().max(400).optional(),
     version: z.string().regex(SEMVER),

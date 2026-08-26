@@ -643,7 +643,7 @@ function readPluginRow(
     slug,
     name: manifest.name,
     nameEn: manifest.nameEn,
-    description: undefined,
+    description: manifest.description,
     descriptionEn: manifest.descriptionEn,
     version: manifest.version,
     enabled: !disabled.has(slug),
@@ -1052,6 +1052,7 @@ export function authorPlugin(
   const manifest = {
     id: slug,
     name,
+    description,
     version,
     api: 2,
     bricks,

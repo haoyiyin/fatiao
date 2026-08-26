@@ -19,6 +19,7 @@ interface PluginRow {
   name: string
   nameEn?: string
   description?: string
+  descriptionEn?: string
   version?: string
   enabled: boolean
   toolsCount: number
@@ -320,10 +321,10 @@ export default function PluginsPanel({
                   description={
                     <span
                       className="ft-skill-desc"
-                      title={row.description || row.slug}
+                      title={locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
                       style={{ opacity: row.enabled ? 1 : 0.55 }}
                     >
-                      {row.description || row.slug}
+                      {locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
                     </span>
                   }
                 />
