@@ -1,6 +1,7 @@
 import { join, resolve, relative, isAbsolute } from 'path'
-import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync, rmSync } from 'fs'
 import { deleteMemory } from './agent/memory/memoryIndex'
+import { closeMemoryDb } from './agent/memory/memoryDb'
 import { memoryDir } from './agent/agentPaths'
 
 // ── Types ──
@@ -41,6 +42,20 @@ export type MemoryListResult = {
 // ── Paths ──
 
 export { memoryDir }
+
+/**
+ * Wipe all memory data under dataRoot/agent/memory (incl. sessions.db).
+ * Idempotent: missing dir is a no-op. Best-effort close of the sqlite db
+ * first to release Windows file locks; paths are constant-joined, no input.
+ */
+export function clearMemoryData(dataRoot: string): void {
+  try {
+    closeMemoryDb()
+  } catch {
+    /* ignore close failures — rm below is still attempted */
+  }
+  rmSync(memoryDir(dataRoot), { recursive: true, force: true })
+}
 
 // ── Path jail ──
 

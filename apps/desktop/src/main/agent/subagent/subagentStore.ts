@@ -81,6 +81,28 @@ export async function cancelAndDrainSubagents(
   await ctx.manager.cancelAndDrain(reason, timeoutMs)
 }
 
+/** Cancel all running subagents across every active session. */
+export async function cancelAllSubagentsEverywhere(reason = 'plugin_uninstall'): Promise<void> {
+  for (const sessionId of Array.from(contexts.keys())) {
+    try {
+      cancelAllSubagents(sessionId, reason)
+    } catch (err) {
+      console.warn('[subagent] cancelAllSubagents failed for session', sessionId, err)
+    }
+  }
+}
+
+/** Cancel + drain all running subagents across every active session. */
+export async function cancelAndDrainSubagentsEverywhere(reason = 'plugin_uninstall'): Promise<void> {
+  for (const sessionId of Array.from(contexts.keys())) {
+    try {
+      await cancelAndDrainSubagents(sessionId, reason)
+    } catch (err) {
+      console.warn('[subagent] cancelAndDrainSubagents failed for session', sessionId, err)
+    }
+  }
+}
+
 export function clearSubagentSession(sessionId: string): void {
   const ctx = contexts.get(sessionId)
   if (ctx) {

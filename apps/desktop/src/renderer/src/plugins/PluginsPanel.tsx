@@ -160,6 +160,37 @@ export default function PluginsPanel({
     [locale, refresh, modal, msg],
   )
 
+  const handleFactoryRemove = useCallback(
+    (row: PluginRow) => {
+      modal.confirm({
+        title: t(locale, 'plugins.removeFactory'),
+        content: t(locale, 'plugins.removeFactoryConfirm'),
+        okText: t(locale, 'plugins.removeFactory'),
+        okType: 'danger',
+        cancelText: t(locale, 'common.cancel'),
+        onOk: async () => {
+          try {
+            const res = (await api().pluginsRemove({ pluginId: row.pluginId })) as {
+              ok: boolean
+              value?: { removed: boolean; message?: string }
+              message?: string
+            }
+            if (res?.ok && res.value?.removed === true) {
+              msg.success(t(locale, 'plugins.uninstallSuccess'))
+              notifyPluginUiReload()
+              await refresh()
+              return
+            }
+            msg.error(res?.message || res?.value?.message || t(locale, 'plugins.uninstallError'))
+          } catch {
+            msg.error(t(locale, 'plugins.uninstallError'))
+          }
+        },
+      })
+    },
+    [locale, refresh, modal, msg],
+  )
+
   if (selectedId) {
     return <PluginConfigPage pluginId={selectedId} onBack={() => setSelectedId(null)} />
   }
@@ -249,19 +280,35 @@ export default function PluginsPanel({
                       />
                     </span>
                   ),
-                  <Button
-                    key="uninstall"
-                    type="text"
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
-                    title={t(locale, 'plugins.uninstall')}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleUninstall(row)
-                    }}
-                  />
+                  row.kind === 'factory' ? (
+                    <Button
+                      key="remove-factory"
+                      type="text"
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      aria-label={`${t(locale, 'plugins.removeFactory')} ${row.name}`}
+                      title={t(locale, 'plugins.removeFactory')}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleFactoryRemove(row)
+                      }}
+                    />
+                  ) : (
+                    <Button
+                      key="uninstall"
+                      type="text"
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
+                      title={t(locale, 'plugins.uninstall')}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleUninstall(row)
+                      }}
+                    />
+                  )
                 ]}
               >
                 <List.Item.Meta

@@ -248,12 +248,6 @@ export function registerPluginsIpc(
         if (!row) {
           return failure('Plugin not found')
         }
-        if (row.kind === 'factory') {
-          return failure(
-            PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG,
-            PLUGIN_ERR.RESERVED_SLUG,
-          )
-        }
         removeAnyPlugin(dataRoot, parsed.data.pluginId)
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())

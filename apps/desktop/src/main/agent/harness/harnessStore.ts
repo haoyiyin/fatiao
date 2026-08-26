@@ -5,7 +5,7 @@
  * Electron-independent (node:fs/promises only) so harnessStore.selfcheck.mjs
  * runs on host node. Paths live under dataRoot/agent/harness.
  */
-import { mkdir, readFile, writeFile, rename, stat, appendFile, readdir, unlink } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, rename, stat, appendFile, readdir, unlink, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 
@@ -67,6 +67,11 @@ export interface SnapshotPayload {
 }
 
 export type SaveHarnessResult = { ok: true } | { ok: false; code: 'STATE_CHANGED' }
+
+export async function clearHarnessData(dataRoot: string): Promise<void> {
+  await rm(join(dataRoot, 'agent', 'harness'), { recursive: true, force: true })
+  _loadedMtimes.delete(dataRoot)
+}
 
 export function emptyState(): HarnessState {
   return {

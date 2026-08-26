@@ -28,6 +28,25 @@ registerHooks({
     }
     return nextResolve(specifier, context)
   },
+  // hermesTools.ts uses `createRequire(__filename)` at module top level, which
+  // is undefined under Node ESM. It is only ever loaded here via the dynamic
+  // removePlugin purge hook (memoryStore -> memoryDb). Stub it so the purge
+  // hooks can evaluate; probeBetterSqlite3 returning not-ok keeps openMemoryDb
+  // from ever reaching the __filename line, while clearMemoryData still wipes
+  // agent/memory on disk (what P1b-2 asserts).
+  load(url, context, nextLoad) {
+    if (/\/agent\/hermesTools\.ts$/.test(url)) {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source:
+          'export function probeBetterSqlite3() { return { ok: false, message: "selfcheck stub" } }\n' +
+          'export function isHermesNativeAbiError() { return false }\n' +
+          'export const SQLITE_ABI_SOFT_MESSAGE = "selfcheck stub"\n',
+      }
+    }
+    return nextLoad(url, context)
+  },
 })
 
 const {
@@ -1016,6 +1035,8 @@ fs.writeFileSync(
 fs.writeFileSync(join(uiDir, 'PLUGIN.md'), '---\nname: UiDock\ndescription: d\n---\n', 'utf-8')
 fs.writeFileSync(join(uiDir, 'tools.json'), JSON.stringify({ tools: [] }), 'utf-8')
 fs.writeFileSync(join(uiDir, 'config.json'), JSON.stringify({ secret: 'hunter2' }), 'utf-8')
+// declare `secret` as a password option so listEnabledPluginUi masks it before IPC
+fs.writeFileSync(join(uiDir, 'options.json'), JSON.stringify({ options: [{ key: 'secret', label: 'Secret', type: 'password' }] }), 'utf-8')
 fs.writeFileSync(join(uiDir, 'ui', 'client.js'), "return { inject:['slots'], apply(){} }\n", 'utf-8')
 {
   const listed = listEnabledPluginUi(dataRoot)
@@ -1170,7 +1191,9 @@ const i18n = fs.readFileSync('./apps/desktop/src/renderer/src/i18n/i18n.ts', 'ut
 const zhTpl = i18n.match(/'plugins\.createTemplate': '([^']+)'/)
 check(zhTpl && zhTpl[1] === '帮我做一个插件：', 'zh createTemplate is one spoken line')
 check(!/slug|kind|https|tools\.json|\{\{config/.test(zhTpl?.[1] ?? ''), 'zh createTemplate has no technical fields')
-const prompt = fs.readFileSync('./apps/desktop/src/main/agent/systemPrompt.ts', 'utf-8')
+// Plugin-authoring guidance moved into the fatiao-prompt pack template (pluginization);
+// assert it there instead of the now kernel-only systemPrompt.ts.
+const prompt = fs.readFileSync('./apps/desktop/resources/plugins/fatiao-prompt/options.json', 'utf-8')
 check(prompt.includes('禁止问技术字段') || prompt.includes('禁止让用户填这些技术字段'), 'systemPrompt: agent fills slug/kind')
 check(prompt.includes('插件 ≠ 技能 ≠ 工具'), 'systemPrompt: plugin is brick not tool')
 check(prompt.includes('type=select') && prompt.includes('choices'), 'systemPrompt: select + choices')
@@ -1457,6 +1480,172 @@ rmSync(importRoot, { recursive: true, force: true })
   rmSync(factoryRoot, { recursive: true, force: true })
 }
 
+// ── P1b-2: fatiao-memory / fatiao-evolution / fatiao-knowledge / fatiao-automation
+// factory packs (tombstone + purge + seed skips) ──
+{
+  const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactoryMem-'))
+  const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
+  const placeFactoryPack = (slug, id) => {
+    const dir = join(factoryRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(join(dir, 'ui'), { recursive: true })
+    fs.writeFileSync(
+      join(dir, 'plugin.json'),
+      JSON.stringify({ id, name: slug, version: '1.0.0', api: 2, bricks: ['ui'] }),
+      'utf-8',
+    )
+    // Use the real seed client.js (anchor — validator requires ≥1 register).
+    const seedClient = fs.readFileSync(joinPath(seedRoot, slug, 'ui', 'client.js'), 'utf-8')
+    fs.writeFileSync(join(dir, 'ui', 'client.js'), seedClient, 'utf-8')
+    return dir
+  }
+  const memDir = placeFactoryPack('fatiao-memory', 'fatiao-memory')
+  const evoDir = placeFactoryPack('fatiao-evolution', 'fatiao-evolution')
+  const kbDir = placeFactoryPack('fatiao-knowledge', 'fatiao-knowledge')
+  const autoDir = placeFactoryPack('fatiao-automation', 'fatiao-automation')
+
+  // Seed purge-target data so removal is observable (not just the pack dir).
+  fs.mkdirSync(join(factoryRoot, 'agent', 'memory'), { recursive: true })
+  fs.writeFileSync(join(factoryRoot, 'agent', 'memory', 'MEMORY.md'), 'x', 'utf-8')
+  fs.mkdirSync(join(factoryRoot, 'agent', 'harness'), { recursive: true })
+  fs.writeFileSync(join(factoryRoot, 'agent', 'harness', 'harness_state.json'), '{}', 'utf-8')
+  fs.mkdirSync(join(factoryRoot, 'agent', 'evolution', 'skills'), { recursive: true })
+  fs.mkdirSync(join(factoryRoot, 'knowledge'), { recursive: true })
+  fs.mkdirSync(join(factoryRoot, 'chroma'), { recursive: true })
+  fs.writeFileSync(join(factoryRoot, 'pluginJobs.json'), '{"version":1,"items":[]}', 'utf-8')
+
+  check(
+    !!listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-memory'),
+    'P1b-2 listPlugins lists fatiao-memory factory pack',
+  )
+  check(
+    !!listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-evolution'),
+    'P1b-2 listPlugins lists fatiao-evolution factory pack',
+  )
+
+  // delete all four → tombstones written + purge targets wiped.
+  await removePlugin(factoryRoot, 'fatiao-memory')
+  await removePlugin(factoryRoot, 'fatiao-evolution')
+  await removePlugin(factoryRoot, 'fatiao-knowledge')
+  await removePlugin(factoryRoot, 'fatiao-automation')
+  check(!fs.existsSync(memDir), 'P1b-2 removePlugin deletes fatiao-memory dir')
+  check(!fs.existsSync(evoDir), 'P1b-2 removePlugin deletes fatiao-evolution dir')
+  check(!fs.existsSync(kbDir), 'P1b-2 removePlugin deletes fatiao-knowledge dir')
+  check(!fs.existsSync(autoDir), 'P1b-2 removePlugin deletes fatiao-automation dir')
+  // purge: memory / harness+evolution / knowledge+chroma / pluginJobs.
+  check(
+    !fs.existsSync(join(factoryRoot, 'agent', 'memory')),
+    'P1b-2 fatiao-memory purge wipes agent/memory/',
+  )
+  check(
+    !fs.existsSync(join(factoryRoot, 'agent', 'harness')),
+    'P1b-2 fatiao-evolution purge wipes agent/harness/',
+  )
+  check(
+    !fs.existsSync(join(factoryRoot, 'agent', 'evolution')),
+    'P1b-2 fatiao-evolution purge wipes agent/evolution/',
+  )
+  check(
+    !fs.existsSync(join(factoryRoot, 'knowledge')),
+    'P1b-2 fatiao-knowledge purge wipes knowledge/',
+  )
+  check(
+    !fs.existsSync(join(factoryRoot, 'chroma')),
+    'P1b-2 fatiao-knowledge purge wipes chroma/',
+  )
+  check(
+    !fs.existsSync(join(factoryRoot, 'pluginJobs.json')),
+    'P1b-2 fatiao-automation purge wipes pluginJobs.json',
+  )
+
+  // idempotent second removePlugin must NOT throw (data already gone).
+  await removePlugin(factoryRoot, 'fatiao-memory')
+  await removePlugin(factoryRoot, 'fatiao-evolution')
+  await removePlugin(factoryRoot, 'fatiao-knowledge')
+  await removePlugin(factoryRoot, 'fatiao-automation')
+  check(true, 'P1b-2 removePlugin is idempotent (second call does not throw)')
+
+  const tomb = JSON.parse(
+    fs.readFileSync(join(factoryRoot, 'agent', 'plugins', 'uninstalled.json'), 'utf-8'),
+  )
+  check(
+    tomb.includes('fatiao-memory') &&
+      tomb.includes('fatiao-evolution') &&
+      tomb.includes('fatiao-knowledge') &&
+      tomb.includes('fatiao-automation'),
+    'P1b-2 uninstalled.json tombstones all four factory packs',
+  )
+
+  // seed must NOT resurrect any tombstoned pack.
+  const { seedBundledPlugins: seedMem } = await import('./seedPlugins.ts')
+  seedMem(factoryRoot)
+  check(!fs.existsSync(memDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-memory')
+  check(!fs.existsSync(evoDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-evolution')
+  check(!fs.existsSync(kbDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-knowledge')
+  check(!fs.existsSync(autoDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-automation')
+  rmSync(factoryRoot, { recursive: true, force: true })
+}
+
+// ── P1b-2 subagent: fatiao-subagent uninstall kills subagents + wipes
+// pi-subagents/ work dirs (active-context drain + on-disk session cleanup) ──
+{
+  const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactorySub-'))
+  const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
+
+  // Place the real fatiao-subagent factory pack so removePlugin proceeds.
+  const subPackDir = join(factoryRoot, 'agent', 'plugins', 'fatiao-subagent')
+  fs.mkdirSync(join(subPackDir, 'ui'), { recursive: true })
+  fs.writeFileSync(
+    join(subPackDir, 'plugin.json'),
+    JSON.stringify({ id: 'fatiao-subagent', name: 'fatiao-subagent', version: '1.0.0', api: 2, bricks: ['ui'] }),
+    'utf-8',
+  )
+  const seedClient = fs.readFileSync(joinPath(seedRoot, 'fatiao-subagent', 'ui', 'client.js'), 'utf-8')
+  fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), seedClient, 'utf-8')
+
+  // Fake a session dir with a populated pi-subagents work tree.
+  const sessionDir = join(factoryRoot, 'sessions', '20260828', '143052')
+  const subDir = join(sessionDir, 'pi-subagents', 'agent-1')
+  fs.mkdirSync(subDir, { recursive: true })
+  fs.writeFileSync(join(subDir, 'tool.log'), 'x', 'utf-8')
+  const secondSub = join(sessionDir, 'pi-subagents', 'agent-2')
+  fs.mkdirSync(secondSub, { recursive: true })
+
+  check(fs.existsSync(subDir), 'P1b-2-sub pre-seeds pi-subagents/<id>/ working dir')
+
+  await removePlugin(factoryRoot, 'fatiao-subagent')
+  check(
+    !fs.existsSync(join(sessionDir, 'pi-subagents')),
+    'P1b-2-sub removePlugin wipes session pi-subagents/ dir',
+  )
+
+  // Idempotent: second removePlugin must NOT throw even though dirs are gone.
+  await removePlugin(factoryRoot, 'fatiao-subagent')
+  check(true, 'P1b-2-sub removePlugin is idempotent (second call does not throw)')
+
+  const tomb = JSON.parse(
+    fs.readFileSync(join(factoryRoot, 'agent', 'plugins', 'uninstalled.json'), 'utf-8'),
+  )
+  check(tomb.includes('fatiao-subagent'), 'P1b-2-sub uninstalled.json tombstones fatiao-subagent')
+
+  rmSync(factoryRoot, { recursive: true, force: true })
+}
+
+{
+  const seedData = join(tmpdir(), 'fatiao-seed-enum-' + process.pid)
+  rmSync(seedData, { recursive: true, force: true })
+  const { seedBundledPlugins } = await import('./seedPlugins.ts')
+  seedBundledPlugins(seedData)
+  check(
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'fatiao-memory', 'plugin.json')),
+    'P1b-3 seed enum includes fatiao-memory',
+  )
+  check(
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'fatiao-evolution', 'plugin.json')),
+    'P1b-3 seed enum includes fatiao-evolution',
+  )
+  rmSync(seedData, { recursive: true, force: true })
+}
+
 // ── Slice 5.1: non-destructive legacy→plugin.json migrator ──
 {
   const legacyRoot = mkdtempSync(join(tmpdir(), 'legacyMigrate-'))
@@ -1550,7 +1739,10 @@ rmSync(importRoot, { recursive: true, force: true })
   const corruptMigrated = migrateLegacyPlugin(corruptDir, 'corrupt')
   check(corruptMigrated === false, '5.1 corrupt legacy (no PLUGIN.md) → migration no-op')
   check(!fs.existsSync(join(corruptDir, 'plugin.json')), '5.1 corrupt legacy writes no plugin.json')
-  check(listPlugins(legacyRoot).find((r) => r.slug === 'corrupt') === undefined, '5.1 corrupt legacy not listed (no crash)')
+  // listPlugins surfaces invalid dirs as rows with loadError (UI feedback); assert it is
+  // listed as invalid rather than omitted.
+  const corruptRow = listPlugins(legacyRoot).find((r) => r.slug === 'corrupt')
+  check(!!corruptRow && !!corruptRow.loadError, '5.1 corrupt legacy listed as invalid (loadError, no crash)')
 
   rmSync(legacyRoot, { recursive: true, force: true })
 }

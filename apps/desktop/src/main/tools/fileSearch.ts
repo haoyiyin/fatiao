@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { ToolDef, Observation } from './types'
 import { register } from './registry'
+import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import type { FileFinder } from '@ff-labs/fff-node'
 
 /**
@@ -19,6 +20,14 @@ let initError: string | null = null
 
 function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
+}
+
+// Memory package disabled => hide agent/memory/ results from file.search/file.grep.
+// Results are relative to dataRoot, so compare against the relative marker.
+function memoryHiddenFilter(): (p: string) => boolean {
+  if (!dataRoot() || capabilityEnabled(dataRoot(), 'memory')) return () => true
+  const marker = 'agent/memory/'
+  return (p: string) => !p.toLowerCase().replace(/\\/g, '/').startsWith(marker)
 }
 
 async function getFinder(): Promise<FileFinder> {
@@ -60,9 +69,10 @@ async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observati
   const finder = await getFinder()
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
   if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
-  const filter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
+  const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
+  const memFilter = memoryHiddenFilter()
   const items = r.value.items
-    .filter((it) => filter(it.relativePath))
+    .filter((it) => pathFilter(it.relativePath) && memFilter(it.relativePath))
     .slice(0, args.limit ?? 20)
     .map((it) => ({ path: it.relativePath, size: it.size, modified: it.modified }))
   return {
@@ -83,9 +93,10 @@ async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> 
     timeBudgetMs: 8000,
   })
   if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
-  const filter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
+  const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
+  const memFilter = memoryHiddenFilter()
   const items = r.value.items
-    .filter((m) => filter(m.relativePath))
+    .filter((m) => pathFilter(m.relativePath) && memFilter(m.relativePath))
     .slice(0, args.limit ?? 20)
     .map((m) => ({ path: m.relativePath, line: m.lineNumber, content: m.lineContent }))
   return {

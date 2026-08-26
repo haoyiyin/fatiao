@@ -217,6 +217,19 @@ export class SubagentManager {
         rec.session = undefined
       }
     }
+    // Defensive forced settle: any agent still queued/running (e.g. a hung model-runtime
+    // whose runOne never settles on await handle.done) must still release its parent's
+    // waiters so the parent agent can continue. finishWaiters is idempotent (splices
+    // waiters), so re-settling records handled above is safe.
+    for (const rec of this.agents.values()) {
+      if (rec.status === 'queued' || rec.status === 'running') {
+        rec.status = 'cancelled'
+        rec.error = reason
+        rec.endedAt = Date.now()
+        rec.activeTool = undefined
+        this.finishWaiters(rec)
+      }
+    }
     this.emitSnapshot(true)
   }
 
@@ -268,10 +281,19 @@ export class SubagentManager {
       rec.status = 'running'
       rec.startedAt = Date.now()
       this.emitSnapshot(true)
-      rec.runPromise = this.runOne(rec).finally(() => {
-        this.running--
-        this.pump()
-      })
+      rec.runPromise = this.runOne(rec)
+        .finally(() => {
+          // Defensive net: if runOne short-circuited before its final finishWaiters
+          // (throw, or a hang on await handle.done never settling), settle any waiters
+          // still pending so the parent agent never blocks forever. Idempotent.
+          if (rec.status === 'queued' || rec.status === 'running') {
+            this.finishWaiters(rec)
+          }
+        })
+        .finally(() => {
+          this.running--
+          this.pump()
+        })
     }
   }
 

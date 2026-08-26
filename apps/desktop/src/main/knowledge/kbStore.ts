@@ -36,6 +36,14 @@ interface KBIndex {
 const INDEX_VERSION = 1
 const EMBED_SPACE = 'gguf-q8-bare-v1'
 
+/** Wipe all knowledge-base data (agent/knowledge + chroma) on plugin uninstall.
+ * Idempotent: missing dirs are a no-op. A sidecar/db close hook would go here
+ * if kbStore owned one — it does not, so we only rm the on-disk data. */
+export function clearKnowledgeData(dataRoot: string): void {
+  rmSync(join(dataRoot, 'knowledge'), { recursive: true, force: true })
+  rmSync(join(dataRoot, 'chroma'), { recursive: true, force: true })
+}
+
 let dataRoot: string | null = null
 
 type KBError = Error & { fatiaoCode?: FatiaoErrorCodeType }

@@ -6,7 +6,7 @@
 // invokePluginTool under a synthetic session. No electron. No extra deps.
 
 import { join, basename } from 'path'
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs'
 import { isSafeSlug } from '../pluginsStore'
 
 // ── Shared schedule kernel (moved verbatim from automationsStore.ts) ──
@@ -240,6 +240,13 @@ function ensurePluginDataRoot(): string {
 
 function pluginJobsFilePath(): string {
   return join(ensurePluginDataRoot(), 'pluginJobs.json')
+}
+
+/** Wipe plugin-job state (pluginJobs.json + legacy automations.json) on plugin
+ * uninstall. Idempotent: missing files are a no-op. */
+export function clearPluginJobs(dataRoot: string): void {
+  rmSync(join(dataRoot, 'pluginJobs.json'), { force: true })
+  rmSync(join(dataRoot, 'automations.json'), { force: true })
 }
 
 export interface PluginJobsStore {
