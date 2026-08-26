@@ -48,7 +48,7 @@ function readSettings(root) {
   return JSON.parse(readFileSync(join(root, 'settings.json'), 'utf-8'))
 }
 
-// ── v2 → v3: read-only collapses to {ask} + one-shot notice ──
+// ── v2 → v3: read-only collapses to {ask}, silent (no notice) ──
 const roRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-ro-'))
 writeSettings(roRoot, {
   version: 2,
@@ -63,9 +63,9 @@ check(
   ro.defaultPermission?.approval === 'ask' && !('sandbox' in (ro.defaultPermission ?? {})),
   'read-only old config → {approval: ask} (sandbox dropped)',
 )
-check(ro.migrationNotice === 'permissionRelaxed', 'read-only old config sets migrationNotice=permissionRelaxed')
+check(ro.migrationNotice === undefined, 'read-only old config sets no migrationNotice (migrates silently)')
 
-// ── v2 → v3: workspace-write also collapses with notice ──
+// ── v2 → v3: workspace-write also collapses, silent (no notice) ──
 const wwRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-ww-'))
 writeSettings(wwRoot, {
   version: 2,
@@ -79,7 +79,7 @@ check(
   ww.defaultPermission?.approval === 'ask' && !('sandbox' in (ww.defaultPermission ?? {})),
   'workspace-write old config → {approval: ask} (sandbox dropped)',
 )
-check(ww.migrationNotice === 'permissionRelaxed', 'workspace-write old config sets migrationNotice=permissionRelaxed')
+check(ww.migrationNotice === undefined, 'workspace-write old config sets no migrationNotice (migrates silently)')
 
 // ── v2 → v3: danger-full-access drops sandbox with no notice ──
 const dfaRoot = mkdtempSync(join(tmpdir(), 'fatiao-settings-dfa-'))
@@ -124,10 +124,10 @@ check(
   'v1 → defaultPermission {approval: ask}',
 )
 
-// ── saveToDisk strips migrationNotice; re-migration is idempotent ──
+// ── in-memory re-read stays silent; saveToDisk writes cleaned shape; re-migration idempotent ──
 settings.setSettingsDataRoot(roRoot)
 const roAgain = settings.getMainSettings()
-check(roAgain.migrationNotice === 'permissionRelaxed', 're-read before save still notices (in-memory)')
+check(roAgain.migrationNotice === undefined, 're-read before save stays silent (no in-memory notice)')
 settings.setMainSettings({})
 const roDisk = readSettings(roRoot)
 check(!('migrationNotice' in roDisk), 'saveToDisk strips migrationNotice')
