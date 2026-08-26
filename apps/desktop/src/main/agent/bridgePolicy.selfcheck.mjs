@@ -68,7 +68,7 @@ check(evaluateTool(stage2, 'ask') === 'ask', 'ask × stage2 → ask')
 // ── koffi family is now capability-gated, not statically staged ──
 // STAGE3_GATED_TOOLS is empty (all koffi names moved to KOFFI_TOOL_SET).
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (koffi moved to KOFFI_TOOL_SET)')
-check(KOFFI_TOOL_SET.length === 38, 'KOFFI_TOOL_SET has all 38 koffi tools')
+check(KOFFI_TOOL_SET.length === 40, 'KOFFI_TOOL_SET has all 40 koffi tools')
 check(isKoffiTool('mouse.moveTo') === true, 'mouse.moveTo is a koffi tool')
 check(isKoffiTool('window.bind') === true, 'window.bind is a koffi tool')
 check(isKoffiTool('action.get') === false, 'action.get is not a koffi tool')
@@ -113,8 +113,17 @@ try {
   const bridged = allBridgedRegistryNames(woRoot)
   check(
     KOFFI_TOOL_SET.every((n) => bridged.includes(n)),
-    'allBridgedRegistryNames includes all 38 koffi names when windowsOps on',
+    'allBridgedRegistryNames includes all 40 koffi names when windowsOps on',
   )
+
+  // system.beep/playSound moved from STAGE1 to the windowsOps-gated set.
+  check(!STAGE1_FREE_TOOLS.includes('system.beep'), 'system.beep not in STAGE1_FREE_TOOLS')
+  check(!STAGE1_FREE_TOOLS.includes('system.playSound'), 'system.playSound not in STAGE1_FREE_TOOLS')
+  check(isKoffiTool('system.beep') === true, 'system.beep is a gated tool')
+  check(isKoffiTool('system.playSound') === true, 'system.playSound is a gated tool')
+  check(evaluateTool('system.beep', 'ask', woRoot) === 'allow', 'ask × system.beep (windowsOps on) → allow')
+  check(evaluateTool('system.playSound', 'ask', woRoot) === 'allow', 'ask × system.playSound (windowsOps on) → allow')
+  check(evaluateTool('system.notify', 'ask', woRoot) === 'allow', 'ask × system.notify (windowsOps on) → allow')
 
   // Equivalent USER pack (slug not fatiao-*) lights the same gate.
   const woUser = mkdtempSync(join(tmpdir(), 'fatiao-wo-user-'))

@@ -50,7 +50,6 @@ export const STAGE1_FREE_TOOLS = [
   'app.openUrl',
   'clipboard.get',
   'clipboard.set',
-  'system.beep',
   'web.fetch',
   'web.search',
   'browser.open',
@@ -66,7 +65,6 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.author',
   'plugin.setEnabled',
   'plugin.remove',
-  'system.playSound',
   'system.notify',
 ] as const
 
@@ -94,12 +92,16 @@ export const STAGE3_GATED_TOOLS = [] as const
 // / allBridgedRegistryNames below.
 
 /**
- * All koffi native tools, grouped by family (38 total).
+ * All windowsOps-gated native tools, grouped by family (40 total).
  *
  * mouse.* (12): pointer positioning + click / wheel / button state.
  * key.* (5):   keyboard injection.
  * vision.* (6): screen capture + color/pic matching.
  * window.* (15): window query + mutation + click helpers.
+ * sound.* (2):  beep / playSound — winmm.dll, same windowsOps gate.
+ *
+ * The sound family is winmm-backed, not koffi, but follows the same gate
+ * rules as the koffi family (capability ON → Stage-1 free; OFF → deny).
  */
 export const KOFFI_TOOL_SET = [
   // mouse.* (12)
@@ -144,6 +146,9 @@ export const KOFFI_TOOL_SET = [
   'window.setTitle',
   'window.setTransparent',
   'window.clickClient',
+  // sound (2): winmm.dll
+  'system.beep',
+  'system.playSound',
 ] as const
 
 const koffiSet = new Set<string>(KOFFI_TOOL_SET)
