@@ -16,6 +16,7 @@ import {
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
+  KOFFI_TOOL_SET,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
 import { capabilityEnabled, listPluginCapabilities } from '../pluginHost/capabilityRegistry'
@@ -42,9 +43,20 @@ const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
   ['file', 'artifact', 'action', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
-const TOOL_FREE_DESKTOP = apiList(DESKTOP_FREE)
 const TOOL_FREE_WEB = apiList(WEB_FREE)
 const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
+
+/**
+ * Stage-1 desktop free line. Static desktop tools (app/clipboard/system/browser)
+ * are always present; the dynamic koffi family (mouse/key/vision/window) is merged
+ * in only when the `windowsOps` capability is enabled (no dataRoot → open).
+ */
+function desktopFreeLine(dataRoot?: string): string {
+  const ids = capabilityEnabled(dataRoot, 'windowsOps')
+    ? [...DESKTOP_FREE, ...KOFFI_TOOL_SET]
+    : DESKTOP_FREE
+  return apiList(ids)
+}
 const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
@@ -82,13 +94,15 @@ function kernelBuiltinsLine(dataRoot?: string): string {
 
 /** Kernel prompt: registry-generated tool list + sandbox permission model. */
 export function buildKernelPrompt(dataRoot?: string): string {
+  const koffiOn = capabilityEnabled(dataRoot, 'windowsOps')
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
-- 桌面操作（打开/剪贴板/窗口查询/提示音/视觉）：${TOOL_FREE_DESKTOP}
+- 桌面操作（打开/剪贴板/窗口查询/提示音/视觉）：${desktopFreeLine(dataRoot)}
 - 上网与搜索：${TOOL_FREE_WEB}
 - 文件与产物（含动作库）：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
+- Windows操作（mouse/key/vision/window）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
 
 **需用户批准后执行（Stage-2/3）— 仍然是可调工具：** ${TOOL_GATED}
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
