@@ -282,24 +282,6 @@ automationPing: () => Promise<unknown>
     artifactGetPdf: (params: { id: string }) => Promise<unknown>
     artifactOpenFile: (params: { id: string }) => Promise<unknown>
     artifactSaveFile: (params: { id: string }) => Promise<unknown>
-    // deprecated: leftover OfficeEditorShell; preload no longer implements
-    officePreview: (params: { id: string }) => Promise<unknown>
-    officeScreenshot: (params: { id: string; page: number }) => Promise<unknown>
-    officeRead: (params: { id: string; path: string; depth?: number }) => Promise<unknown>
-    officeBatch: (params: {
-      id: string
-      commands: {
-        op: 'set' | 'add' | 'remove'
-        path?: string
-        parent?: string
-        type?: string
-        from?: string
-        before?: string
-        after?: string
-        index?: number
-        props?: Record<string, string>
-      }[]
-    }) => Promise<unknown>
     officeWrite: (params: {
       id: string
       op: 'add' | 'remove'
