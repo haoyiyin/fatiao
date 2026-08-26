@@ -7,5 +7,6 @@
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui"],
-  "capabilities": { "subagent": true }
+  "capabilities": { "subagent": true },
+  "purge": ["subagents"]
 }

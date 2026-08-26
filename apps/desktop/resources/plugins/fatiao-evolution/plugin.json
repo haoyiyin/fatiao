@@ -8,5 +8,5 @@
   "api": 2,
   "bricks": ["ui", "i18n"],
   "capabilities": { "selfImprove": true },
-  "ports": ["evolution"]
+  "purge": ["evolution"]
 }

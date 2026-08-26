@@ -8,5 +8,5 @@
   "api": 2,
   "bricks": ["ui", "i18n"],
   "capabilities": { "memory": { "write": true } },
-  "ports": ["memory"]
+  "purge": ["memory"]
 }

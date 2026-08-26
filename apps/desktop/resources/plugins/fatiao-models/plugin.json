@@ -7,5 +7,7 @@
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui"],
-  "ports": ["model"]
+  "capabilities": {
+    "model": true
+  }
 }
