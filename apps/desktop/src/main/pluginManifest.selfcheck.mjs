@@ -524,5 +524,57 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
   check('manifest with descriptionEn parses', descEnOk)
 }
 
+// 15. declarative purge whitelist (steps ②): valid keys parse, invalid / too-
+//     long / non-array purge values are rejected by the strict schema.
+{
+  // valid single purge key parses and is carried
+  let memOk = false
+  let memVal = undefined
+  try {
+    const p = parsePluginManifest({ id: 'purgep', name: 'P', version: '0.0.1', api: 2, purge: ['memory'] })
+    memOk = true
+    memVal = p.purge
+  } catch { memOk = false }
+  check('purge: memory parses', memOk)
+  check('purge: memory carried', memVal?.[0] === 'memory')
+
+  // all five whitelist keys parse
+  let allOk = false
+  try {
+    parsePluginManifest({ id: 'purgeall', name: 'P', version: '0.0.1', api: 2, purge: ['memory', 'knowledge', 'jobs', 'evolution', 'subagents'] })
+    allOk = true
+  } catch { allOk = false }
+  check('purge: all five whitelist keys parse', allOk)
+
+  // invalid (non-whitelist) value rejected
+  let badValThrew = false
+  try {
+    parsePluginManifest({ id: 'purgebad', name: 'P', version: '0.0.1', api: 2, purge: ['nope'] })
+  } catch { badValThrew = true }
+  check('purge: unknown key rejected', badValThrew)
+
+  // too-long (>5) rejected
+  let tooLongThrew = false
+  try {
+    parsePluginManifest({ id: 'purgelong', name: 'P', version: '0.0.1', api: 2, purge: ['memory', 'knowledge', 'jobs', 'evolution', 'subagents', 'memory'] })
+  } catch { tooLongThrew = true }
+  check('purge: >5 keys rejected (max 5)', tooLongThrew)
+
+  // non-array purge rejected
+  let nonArrayThrew = false
+  try {
+    parsePluginManifest({ id: 'purgenon', name: 'P', version: '0.0.1', api: 2, purge: 'memory' })
+  } catch { nonArrayThrew = true }
+  check('purge: non-array rejected', nonArrayThrew)
+
+  // absent purge ok (legacy manifest)
+  let absentOk = false
+  try {
+    parsePluginManifest({ id: 'purgeab', name: 'P', version: '0.0.1', api: 2 })
+    absentOk = true
+  } catch { absentOk = false }
+  check('purge absent accepted', absentOk)
+}
+
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

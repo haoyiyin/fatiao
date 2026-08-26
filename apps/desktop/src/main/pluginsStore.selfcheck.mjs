@@ -1630,6 +1630,67 @@ rmSync(importRoot, { recursive: true, force: true })
   rmSync(factoryRoot, { recursive: true, force: true })
 }
 
+// ── Step ②: declarative purge — a pack declaring purge:[...] gets its data
+// cleared on uninstall; capabilities.subagent triggers subagent drain+wipe;
+// a pack declaring NO purge (and no subagent capability) does NOT clear data.
+// These use fake packs so only the manifest drives the cleanup (no reliance
+// on PACK_PURGE_FALLBACK slug special-casing). ──
+{
+  const declRoot = mkdtempSync(join(tmpdir(), 'pluginsDeclPurge-'))
+
+  // write a minimal fake pack dir: plugin.json manifest only (removePlugin
+  // reads the manifest for purge/capabilities and never touches bricks).
+  const placePack = (slug, manifestExtra) => {
+    const dir = join(declRoot, 'agent', 'plugins', slug)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      join(dir, 'plugin.json'),
+      JSON.stringify({ id: slug, name: slug, version: '1.0.0', api: 2, ...manifestExtra }),
+      'utf-8',
+    )
+    return dir
+  }
+
+  // 1) fake pack declares purge:['memory','jobs'] → both data targets cleared
+  placePack('decl-mem-job', { purge: ['memory', 'jobs'] })
+  fs.mkdirSync(join(declRoot, 'agent', 'memory'), { recursive: true })
+  fs.writeFileSync(join(declRoot, 'agent', 'memory', 'MEMORY.md'), 'x', 'utf-8')
+  fs.writeFileSync(join(declRoot, 'pluginJobs.json'), '{"version":1,"items":[]}', 'utf-8')
+  await removePlugin(declRoot, 'decl-mem-job')
+  check(
+    !fs.existsSync(join(declRoot, 'agent', 'memory')),
+    'decl purge: purge:["memory"] clears agent/memory/',
+  )
+  check(
+    !fs.existsSync(join(declRoot, 'pluginJobs.json')),
+    'decl purge: purge:["jobs"] clears pluginJobs.json',
+  )
+
+  // 2) pack declares capabilities.subagent:true (no purge key) → subagent
+  //    drain+wipe runs because the capability is truthy
+  placePack('decl-sub', { capabilities: { subagent: true } })
+  const subSession = join(declRoot, 'sessions', '20260828', '1', 'pi-subagents', 'agent-1')
+  fs.mkdirSync(subSession, { recursive: true })
+  fs.writeFileSync(join(subSession, 'tool.log'), 'x', 'utf-8')
+  await removePlugin(declRoot, 'decl-sub')
+  check(
+    !fs.existsSync(join(declRoot, 'sessions', '20260828', '1', 'pi-subagents')),
+    'decl purge: capabilities.subagent:true triggers subagent wipe',
+  )
+
+  // 3) negative: pack with NO purge and NO subagent capability → data kept
+  placePack('decl-none', {})
+  fs.mkdirSync(join(declRoot, 'agent', 'memory'), { recursive: true })
+  fs.writeFileSync(join(declRoot, 'agent', 'memory', 'MEMORY.md'), 'x', 'utf-8')
+  await removePlugin(declRoot, 'decl-none')
+  check(
+    fs.existsSync(join(declRoot, 'agent', 'memory', 'MEMORY.md')),
+    'decl purge negative: no-purge pack does NOT clear memory data',
+  )
+
+  rmSync(declRoot, { recursive: true, force: true })
+}
+
 {
   const seedData = join(tmpdir(), 'fatiao-seed-enum-' + process.pid)
   rmSync(seedData, { recursive: true, force: true })

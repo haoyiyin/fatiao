@@ -29,6 +29,12 @@ export const DESKTOP_BRIDGE_SLUG = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/
 // optionally followed by -region subtags (uppercase letters/digits).
 export const LOCALE_CODE = /^[a-z]{2,3}(-[A-Za-z0-9]+)*$/
 
+// Declarative purge whitelist: the on-uninstall data-cleanup keys a pack may
+// declare via `purge` in plugin.json. removePlugin dispatches the matching
+// cleanup hooks by key (memory / knowledge / jobs / evolution / subagents).
+export const PURGE_KEYS = ['memory', 'knowledge', 'jobs', 'evolution', 'subagents'] as const
+export type PurgeKey = (typeof PURGE_KEYS)[number]
+
 export type PluginManifest = z.infer<typeof PluginManifestSchema>
 
 // ── Zod schema (strict: unknown keys throw) ──
@@ -107,6 +113,9 @@ const PluginManifestSchema = z
       .max(8)
       .optional(),
     inject: z.array(z.string()).max(8).optional(),
+    // On-uninstall data cleanup keys (declarative purge). max 5 mirrors the
+    // PURGE_KEYS whitelist length. Unknown keys throw (strict schema).
+    purge: z.array(z.enum(PURGE_KEYS)).max(5).optional(),
     capabilities: PluginCapabilitiesSchema.optional(),
     // seat name → default pinned (before any user override in chrome.json).
     // Pack-declared defaults replace the old host-side DEFAULT_PINS table.

@@ -21,6 +21,8 @@ import {
   formatZodIssues,
   isReservedPluginSlug,
   SEMVER,
+  PURGE_KEYS,
+  type PurgeKey,
 } from './pluginManifest'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
@@ -1164,6 +1166,121 @@ export function setPluginConfig(
   }
 }
 
+// ── Declarative purge ──
+//
+// PACK_PURGE_FALLBACK is the step-② slug→purge-key bridge for the legacy
+// fatiao-* factory packs that do NOT yet declare `purge` in their manifests.
+// It keeps removePlugin converging on the declarative purge whitelist while
+// the packs are migrated. Deleted in a later step once every pack declares
+// `purge` itself.
+export const PACK_PURGE_FALLBACK: Record<string, PurgeKey[]> = {
+  'fatiao-memory': ['memory'],
+  'fatiao-knowledge': ['knowledge'],
+  'fatiao-automation': ['jobs'],
+  'fatiao-evolution': ['evolution'],
+  'fatiao-subagent': ['subagents'],
+}
+
+/**
+ * Kill all running subagents (drain), broadcasting into active agentWorker
+ * processes too (subagent contexts live on the worker side, invisible to
+ * main's loop). Used by both disable (fire-and-forget) and uninstall.
+ * Non-fatal: each step is logged and swallowed so the caller still completes.
+ */
+async function drainRunningSubagents(dataRoot: string, reason: string): Promise<void> {
+  try {
+    const { cancelAndDrainSubagentsEverywhere } = await import('./agent/subagent/subagentStore')
+    await cancelAndDrainSubagentsEverywhere(reason)
+  } catch (e) {
+    console.warn(`[plugins] cancelAndDrainSubagentsEverywhere failed (${reason})`, e)
+  }
+  try {
+    const { cancelSubagentsInAllWorkers } = await import('./agent/sandbox/workerHost')
+    await cancelSubagentsInAllWorkers()
+  } catch (e) {
+    console.warn(`[plugins] cancelSubagentsInAllWorkers failed (${reason})`, e)
+  }
+}
+
+/** Wipe pi-subagents/ under every session dir (indexed + active fallback). */
+function wipeSessionPiSubagents(dataRoot: string): void {
+  const sessionsRoot = join(dataRoot, 'sessions')
+  if (!existsSync(sessionsRoot)) return
+  const wipePiSubagents = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      let st
+      try {
+        st = statSync(p)
+      } catch {
+        continue
+      }
+      if (!st.isDirectory()) continue
+      if (name === 'pi-subagents') {
+        rmSync(p, { recursive: true, force: true })
+      } else {
+        wipePiSubagents(p)
+      }
+    }
+  }
+  wipePiSubagents(sessionsRoot)
+}
+
+/**
+ * Dispatch one declarative purge key to its cleanup hook. Dynamic imports
+ * keep the ESM selfcheck chain from exploding. Each step is non-fatal.
+ */
+async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
+  switch (key) {
+    case 'memory':
+      try {
+        const { clearMemoryData } = await import('./memoryStore')
+        clearMemoryData(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] clearMemoryData failed on uninstall', e)
+      }
+      break
+    case 'knowledge':
+      try {
+        const { clearKnowledgeData } = await import('./knowledge/kbStore')
+        clearKnowledgeData(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] clearKnowledgeData failed on uninstall', e)
+      }
+      break
+    case 'jobs':
+      try {
+        const { clearPluginJobs } = await import('./automations/schema')
+        clearPluginJobs(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] clearPluginJobs failed on uninstall', e)
+      }
+      break
+    case 'evolution':
+      try {
+        const { clearEvolutionMaterialization } = await import('./agent/harness/evolutionStore')
+        clearEvolutionMaterialization(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] clearEvolutionMaterialization failed on uninstall', e)
+      }
+      try {
+        const { clearHarnessData } = await import('./agent/harness/harnessStore')
+        await clearHarnessData(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] clearHarnessData failed on uninstall', e)
+      }
+      break
+    case 'subagents':
+      await drainRunningSubagents(dataRoot, 'plugin_uninstall')
+      try {
+        wipeSessionPiSubagents(dataRoot)
+      } catch (e) {
+        console.warn('[plugins] wipe pi-subagents failed on uninstall', e)
+      }
+      break
+  }
+}
+
 export function setPluginEnabled(
   dataRoot: string,
   pluginIdOrSlug: string,
@@ -1176,29 +1293,18 @@ export function setPluginEnabled(
   else disabled.add(row.slug)
   writeDisabled(dataRoot, disabled)
 
-  // Disabling the subagent plugin immediately kills all running subagents
-  // (same as uninstall), but does NOT wipe pi-subagents/ working dirs — that
-  // data-clear is uninstall-only. Dynamic import keeps the ESM selfcheck
-  // chain from exploding. setPluginEnabled stays synchronous (callers expect
-  // a PluginRow back), so the drain is fired-and-not-awaited like the
-  // existing syncPluginProviders pattern. Failure is non-fatal: log and
-  // continue so the disable itself still completes.
-  if (row.slug === 'fatiao-subagent' && !enabled) {
-    void import('./agent/subagent/subagentStore')
-      .then(async ({ cancelAndDrainSubagentsEverywhere }) => {
-        await cancelAndDrainSubagentsEverywhere('plugin_disable')
-        // Also broadcast into active agentWorker processes (subagent contexts
-        // live on the worker side, invisible to main's loop). Best effort.
-        try {
-          const { cancelSubagentsInAllWorkers } = await import('./agent/sandbox/workerHost')
-          await cancelSubagentsInAllWorkers()
-        } catch (e) {
-          console.warn('[plugins] cancelSubagentsInAllWorkers failed on disable', e)
-        }
-      })
-      .catch((e) => {
-        console.warn('[plugins] cancelAndDrainSubagentsEverywhere failed on disable', e)
-      })
+  // Disabling any pack that declares the `subagent` capability immediately
+  // kills all running subagents (same as uninstall), but does NOT wipe
+  // pi-subagents/ working dirs — that data-clear is uninstall-only.
+  // Capability-driven (no slug special-casing): any pack with
+  // capabilities.subagent is treated the same. Dynamic import keeps the ESM
+  // selfcheck chain from exploding. setPluginEnabled stays synchronous
+  // (callers expect a PluginRow back), so the drain is fired-and-not-awaited
+  // like the existing syncPluginProviders pattern. Failure is non-fatal.
+  const pluginDir = resolvePluginDir(dataRoot, row.slug)
+  const manifest = pluginDir ? readPluginManifestFile(pluginDir) : null
+  if (manifest?.capabilities?.subagent && !enabled) {
+    void drainRunningSubagents(dataRoot, 'plugin_disable')
   }
 
   return getPlugin(dataRoot, row.slug)!
@@ -1215,6 +1321,15 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   if (!existsSync(root)) return
   const pluginDir = resolveUnder(root, slug)
   if (!existsSync(pluginDir)) return
+
+  // Read the manifest BEFORE rmSync so we can collect this pack's declarative
+  // purge keys (manifest.purge, falling back to the legacy PACK_PURGE_FALLBACK
+  // slug map for packs that don't declare it yet). The cleanup hooks must know
+  // what data this pack owned before the dir is gone.
+  const manifest = readPluginManifestFile(pluginDir)
+  const purgeKeys = manifest?.purge ?? PACK_PURGE_FALLBACK[slug] ?? []
+  const isSubagentCapability = manifest?.capabilities?.subagent === true
+
   rmSync(pluginDir, { recursive: true, force: true })
 
   // Factory disk packs (fatiao-*) are seeded by seedBundledPlugins on every
@@ -1239,107 +1354,18 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   const disabled = readDisabled(dataRoot)
   if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
 
-  // Uninstalling the memory plugin wipes its data (agent/memory incl.
-  // sessions.db). Failure is non-fatal: log and continue so uninstall
-  // still completes.
-  if (slug === 'fatiao-memory') {
-    try {
-      const { clearMemoryData } = await import('./memoryStore')
-      clearMemoryData(dataRoot)
-    } catch (e) {
-      console.warn('[plugins] clearMemoryData failed on uninstall', e)
-    }
+  // Any pack that declares the `subagent` capability gets the running-subagent
+  // drain on uninstall too (kill subagents + wipe pi-subagents/ working dirs),
+  // independent of whether it also lists 'subagents' in its purge keys.
+  if (isSubagentCapability && !purgeKeys.includes('subagents')) {
+    purgeKeys.push('subagents')
   }
 
-  // Uninstalling the knowledge plugin wipes its KB data + chroma store.
-  // Failure is non-fatal: log and continue so uninstall still completes.
-  if (slug === 'fatiao-knowledge') {
-    try {
-      const { clearKnowledgeData } = await import('./knowledge/kbStore')
-      clearKnowledgeData(dataRoot)
-    } catch (e) {
-      console.warn('[plugins] clearKnowledgeData failed on uninstall', e)
-    }
+  // Dispatch cleanup hooks by declarative purge key. Each hook is non-fatal:
+  // log and continue so the uninstall still completes.
+  for (const key of purgeKeys) {
+    await runPurgeHook(dataRoot, key)
   }
-
-  // Uninstalling the automation plugin wipes its plugin-job schedules.
-  // Failure is non-fatal: log and continue so uninstall still completes.
-  if (slug === 'fatiao-automation') {
-    try {
-      const { clearPluginJobs } = await import('./automations/schema')
-      clearPluginJobs(dataRoot)
-    } catch (e) {
-      console.warn('[plugins] clearPluginJobs failed on uninstall', e)
-    }
-  }
-
-  // Uninstalling the evolution factory pack also wipes its on-disk
-  // materialization mirror (evolution/{skills,subagents}) plus the harness
-  // SoR (agent/harness). Manifest id 'fatiao.evolution' maps to disk slug
-  // 'fatiao-evolution'. Failure is non-fatal: log and continue so the
-  // uninstall still completes.
-  if (slug === 'fatiao-evolution' || slug.replace(/-/g, '.') === 'fatiao.evolution') {
-    try {
-      const { clearEvolutionMaterialization } = await import('./agent/harness/evolutionStore')
-      clearEvolutionMaterialization(dataRoot)
-    } catch (e) {
-      console.warn('[plugins] clearEvolutionMaterialization failed on uninstall', e)
-    }
-    try {
-      const { clearHarnessData } = await import('./agent/harness/harnessStore')
-      await clearHarnessData(dataRoot)
-    } catch (e) {
-      console.warn('[plugins] clearHarnessData failed on uninstall', e)
-    }
-  }
-
-  // Uninstalling the subagent plugin kills all running subagents and wipes
-  // every session's pi-subagents/ working dir. Dynamic import keeps the ESM
-  // selfcheck chain from exploding. Both steps are non-fatal: log and continue.
-  if (slug === 'fatiao-subagent') {
-    try {
-      const { cancelAndDrainSubagentsEverywhere } = await import('./agent/subagent/subagentStore')
-      await cancelAndDrainSubagentsEverywhere('plugin_uninstall')
-    } catch (e) {
-      console.warn('[plugins] cancelAndDrainSubagentsEverywhere failed on uninstall', e)
-    }
-    // Also broadcast into active agentWorker processes (subagent contexts live
-    // on the worker side, invisible to main's loop). Best effort.
-    try {
-      const { cancelSubagentsInAllWorkers } = await import('./agent/sandbox/workerHost')
-      await cancelSubagentsInAllWorkers()
-    } catch (e) {
-      console.warn('[plugins] cancelSubagentsInAllWorkers failed on uninstall', e)
-    }
-    // Wipe pi-subagents/ under every session dir (indexed + active fallback),
-    // independent of the subagentStore import so it still runs in selfcheck ESM.
-    try {
-      const sessionsRoot = join(dataRoot, 'sessions')
-      if (existsSync(sessionsRoot)) {
-        const wipePiSubagents = (dir: string): void => {
-          for (const name of readdirSync(dir)) {
-            const p = join(dir, name)
-            let st
-            try {
-              st = statSync(p)
-            } catch {
-              continue
-            }
-            if (!st.isDirectory()) continue
-            if (name === 'pi-subagents') {
-              rmSync(p, { recursive: true, force: true })
-            } else {
-              wipePiSubagents(p)
-            }
-          }
-        }
-        wipePiSubagents(sessionsRoot)
-      }
-    } catch (e) {
-      console.warn('[plugins] wipe pi-subagents failed on uninstall', e)
-    }
-  }
-
 }
 
 export function listEnabledPluginMetas(dataRoot: string): PluginRow[] {
