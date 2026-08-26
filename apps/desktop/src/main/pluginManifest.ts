@@ -59,6 +59,8 @@ const PluginCapabilitiesSchema = z
     approvalUi: z.boolean().optional(),
     desktopBridge: z.array(z.string().regex(DESKTOP_BRIDGE_SLUG)).optional(),
     retrieval: z.boolean().optional(),
+    knowledge: z.boolean().optional(),
+    model: z.boolean().optional(),
     memory: z.object({ write: z.boolean() }).optional(),
     schedule: z.boolean().optional(),
     media: z.boolean().optional(),

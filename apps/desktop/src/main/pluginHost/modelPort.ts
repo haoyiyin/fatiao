@@ -2,10 +2,10 @@
  * ModelPort — custom_* and plugin_* both register here.
  * fatiao.models disable unregisters custom_* only. plugin_* stay.
  */
-import { portEnabled } from './portRegistry'
+import { capabilityEnabled } from './capabilityRegistry'
 
 export function customModelsAllowed(dataRoot: string | undefined): boolean {
-  return portEnabled(dataRoot, 'model')
+  return capabilityEnabled(dataRoot, 'model')
 }
 
 export function registerModelProvider(

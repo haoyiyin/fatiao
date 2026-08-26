@@ -1,10 +1,10 @@
-import { portEnabled } from './portRegistry'
+import { capabilityEnabled } from './capabilityRegistry'
 
 export type FactoryNavId = 'knowledge'
 
 export function factoryNavEnabled(dataRoot: string | undefined, id: FactoryNavId): boolean {
-  // Only the knowledge factory nav exists, gated by the knowledge runtime port.
-  return id === 'knowledge' && portEnabled(dataRoot, 'knowledge')
+  // Only the knowledge factory nav exists, gated by the knowledge capability.
+  return id === 'knowledge' && capabilityEnabled(dataRoot, 'knowledge')
 }
 
 export function listFactoryNav(dataRoot: string): FactoryNavId[] {

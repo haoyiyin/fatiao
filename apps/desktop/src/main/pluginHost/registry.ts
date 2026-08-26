@@ -3,7 +3,7 @@
  * with kind ('factory' for fatiao-* packs) for IPC. Dispose stack is LIFO.
  */
 import { emitPluginLifecycle } from './events'
-import { portEnabled } from './portRegistry'
+import { capabilityEnabled } from './capabilityRegistry'
 import {
   getPlugin,
   getPluginDetail,
@@ -63,7 +63,7 @@ export function setAnyPluginEnabled(
   emitPluginLifecycle(enabled ? 'plugin:enabled' : 'plugin:disabled', {
     slug: row.slug,
   })
-  if (portEnabled(dataRoot, 'model')) {
+  if (capabilityEnabled(dataRoot, 'model')) {
     void import('../agent/modelAuth').then((m) => m.ensureCustomProvidersRegistered())
   }
   return tagKind(row)
