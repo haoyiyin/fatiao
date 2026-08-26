@@ -6,7 +6,7 @@
   "descriptionEn": "Scheduled automation that runs tasks on a timer by a defined goal or skill.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["ui"],
+  "bricks": ["ui", "i18n"],
   "capabilities": { "schedule": true },
   "pins": { "shell.nav.item": true },
   "purge": ["jobs"]

@@ -6,6 +6,6 @@
   "descriptionEn": "Agent-facing ask-user HITL tool, discovered via its tools.json description (Describer).",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["tools", "ui"],
+  "bricks": ["tools", "ui", "i18n"],
   "capabilities": { "askUser": true }
 }

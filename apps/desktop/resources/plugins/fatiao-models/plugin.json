@@ -6,7 +6,7 @@
   "descriptionEn": "Manage custom LLM providers: add, edit, and delete your own model connections.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["ui"],
+  "bricks": ["ui", "i18n"],
   "capabilities": {
     "model": true
   }
