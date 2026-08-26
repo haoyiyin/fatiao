@@ -28,7 +28,7 @@ registerHooks({
     if (url.includes('/node_modules/electron/')) {
       return {
         format: 'module',
-        source: 'export const ipcMain = {}; export const BrowserWindow = class {};',
+        source: 'export const ipcMain = {}; export const dialog = {}; export const BrowserWindow = class {};',
         shortCircuit: true,
       }
     }
@@ -37,7 +37,7 @@ registerHooks({
     if (url.includes('/agent/subagent/subagentStore.ts')) {
       return {
         format: 'module',
-        source: 'export function cancelAllSubagents() {}',
+        source: 'export function cancelAllSubagents() {}; export function clearSubagentSession(sessionId) {}',
         shortCircuit: true,
       }
     }

@@ -15,13 +15,13 @@ import { registerHooks } from 'node:module'
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
 
 const STUBS = {
-  electron: 'export const ipcMain = {}; export const BrowserWindow = class BrowserWindow {};',
+  electron: 'export const ipcMain = {}; export const dialog = {}; export const BrowserWindow = class BrowserWindow {};',
   './agent/modelAuth': `export const hasConfiguredPiAuth = () => false;
 export const providerHasPiAuth = () => Promise.resolve(false);
 export const resolveAutoModelOverride = () => undefined;
 export const listRunnableChatOptions = () => Promise.resolve([]);`,
-  './agent/subagent/subagentStore': 'export const cancelAllSubagents = () => {};',
-  './agent/askUserUi': 'export const answerAskUser = () => {}; export const beginAskUserRunContext = () => {}; export const endAskUserRunContext = () => {}; export const setAskUserWindowGetter = () => {};',
+  './agent/subagent/subagentStore': 'export const cancelAllSubagents = () => {}; export const clearSubagentSession = () => {};',
+  './agent/askUserUi': 'export const answerAskUser = () => {}; export const beginAskUserRunContext = () => {}; export const endAskUserRunContext = () => {}; export const setAskUserWindowGetter = () => {}; export const getCurrentAskUserSessionId = () => undefined;',
 }
 
 registerHooks({
@@ -34,7 +34,9 @@ registerHooks({
     }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
-      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
+      (context.parentURL?.includes('/apps/desktop/') ||
+        context.parentURL?.includes('/packages/shared/'))
     ) {
       return nextResolve(specifier + '.ts', context)
     }
