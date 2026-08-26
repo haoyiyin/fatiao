@@ -7,7 +7,7 @@
 
 import { join, basename } from 'path'
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'fs'
-import { isSafeSlug } from '../pluginsStore'
+import { getPlugin, isSafeSlug } from '../pluginsStore'
 
 // ── Shared schedule kernel (moved verbatim from automationsStore.ts) ──
 // The plugin-job scheduler owns the single AutomationSchedule shape and the
@@ -278,7 +278,13 @@ function savePluginJobs(items: PluginJob[]): void {
 }
 
 export function listPluginJobs(): PluginJob[] {
-  return loadPluginJobs()
+  // Only surface jobs whose owning plugin pack is still enabled (mirror
+  // pluginsStore.getPlugin().enabled). Disabled/missing packs' jobs must not
+  // fire — same fail-closed intent as the schedule capability gate in
+  // scheduler.tick(). getPlugin returns null for a missing pack, which keeps
+  // the job listed (firePluginJob then warns+skips on a missing tool).
+  const dataRoot = getAutomationsDataRoot()
+  return loadPluginJobs().filter((j) => getPlugin(dataRoot, j.pluginSlug)?.enabled !== false)
 }
 
 export function getPluginJob(id: string): PluginJob | undefined {

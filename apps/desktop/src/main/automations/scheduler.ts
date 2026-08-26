@@ -3,6 +3,7 @@ import { ensureSessionDir } from '../session/store'
 import { runAgentGoal, type RunAgentGoalOpts } from '../agent/runAgentGoal'
 import { isSafeSlug } from '../skillsStore'
 import { getPluginToolDef, invokePluginTool } from '../pluginRuntime'
+import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import {
   getAutomationsDataRoot,
   listPluginJobs,
@@ -41,6 +42,9 @@ export function stopScheduler(): void {
 }
 
 function tick(): void {
+  // Schedule capability gate: only fire jobs when some enabled plugin declares
+  // the `schedule` capability. Fail-closed — no capability, no firing.
+  if (!capabilityEnabled(getAutomationsDataRoot(), 'schedule')) return
   const now = Date.now()
 
   const fires: Promise<void>[] = []

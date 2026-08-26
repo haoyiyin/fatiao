@@ -6,14 +6,14 @@
  * Verifies capability gating semantics: an enabled plugin DECLARES the
  * capabilities it needs in plugin.json `capabilities`; feature gates read
  * whether any enabled plugin has a truthy capability. Without a dataRoot every
- * capability is open. Corrupt/missing manifests are skipped; disabled packs
- * are excluded. knowledgeWanted opens via capabilities.retrieval OR
+ * capability is CLOSED (fail-closed). Corrupt/missing manifests are skipped;
+ * disabled packs are excluded. knowledgeWanted opens via capabilities.retrieval OR
  * capabilities.knowledge.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -103,9 +103,9 @@ try {
   check('listPluginCapabilities omits disabled dretpack', !bySlug.has('dretpack'))
   check('listPluginCapabilities omits noport (no capabilities)', !bySlug.has('noport'))
 
-  // ── capabilityEnabled: no dataRoot → every capability open ──
-  check('capabilityEnabled(undefined) retrieval true', capabilityEnabled(undefined, 'retrieval') === true)
-  check('capabilityEnabled(undefined) artifacts true', capabilityEnabled(undefined, 'artifacts') === true)
+  // ── capabilityEnabled: no dataRoot → every capability CLOSED (fail-closed) ──
+  check('capabilityEnabled(undefined) retrieval false', capabilityEnabled(undefined, 'retrieval') === false)
+  check('capabilityEnabled(undefined) artifacts false', capabilityEnabled(undefined, 'artifacts') === false)
 
   // ── capabilityEnabled with dataRoot ──
   check('capabilityEnabled retrieval true', capabilityEnabled(dataRoot, 'retrieval') === true)
@@ -186,7 +186,7 @@ try {
     check('prompt-cap: capabilityEnabled prompt true (declared)', capabilityEnabled(drPrompt, 'prompt') === true)
     setPluginDisabledKey(drPrompt, 'promptpack', true)
     check('prompt-cap: capabilityEnabled prompt false after disable', capabilityEnabled(drPrompt, 'prompt') === false)
-    check('prompt-cap: capabilityEnabled(undefined) prompt true (no dataRoot)', capabilityEnabled(undefined, 'prompt') === true)
+    check('prompt-cap: capabilityEnabled(undefined) prompt false (no dataRoot)', capabilityEnabled(undefined, 'prompt') === false)
   } finally {
     rmSync(drPrompt, { recursive: true, force: true })
   }
@@ -241,9 +241,77 @@ try {
   )
   check('unknown capability key still rejected (strict schema)',
     !PluginCapabilitiesSchema.safeParse({ notACapability: true }).success)
+
+  // ── static source guard: fail-closed return must be present (B1) ──
+  const regSrc = readFileSync(
+    new URL('./capabilityRegistry.ts', import.meta.url),
+    'utf8',
+  )
+  check(
+    'source has fail-closed return (if (!dataRoot) return false)',
+    /if \(!dataRoot\) return false/.test(regSrc),
+  )
+  check(
+    'source has no fail-open return (if (!dataRoot) return true)',
+    !/if \(!dataRoot\) return true/.test(regSrc),
+  )
+  const bpSrc = readFileSync(
+    new URL('../agent/bridgePolicy.ts', import.meta.url),
+    'utf8',
+  )
+  check(
+    'bridgePolicy defaults drop empty-string dataRoot (?? undefined, no ?? "")',
+    !/FATIAO_DATA_ROOT \?\? ''/.test(bpSrc) && !/FATIAO_DATA_ROOT \?\? ""/.test(bpSrc),
+  )
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }
+
+// ── Static source assertions: capability-gate bypasses closed (Slice A) ──
+// pluginRuntime desktop bridge must carry a family capability gate; scheduler
+// tick() must carry the `schedule` capability gate. Reading real source keeps
+// the assertions honest against line drift.
+function readSrc(rel) {
+  return readFileSync(join(process.cwd(), rel), 'utf8')
+}
+
+// pluginRuntime.ts desktop branch gate: capabilityEnabled called on a
+// toolCapability(target) result, returning a 'desktop bridge target capability
+// disabled' denial. Must live inside the desktop kind branch (after the deny
+// gate, before the host invoke).
+const pluginRuntimeSrc = readSrc('apps/desktop/src/main/pluginRuntime.ts')
+const desktopBranch = pluginRuntimeSrc.slice(
+  pluginRuntimeSrc.indexOf("spec.kind === 'desktop'"),
+  pluginRuntimeSrc.indexOf("spec.kind === 'todo'"),
+)
+check(
+  'static: pluginRuntime desktop branch maps target via toolCapability',
+  desktopBranch.includes('toolCapability(target)'),
+)
+check(
+  'static: pluginRuntime desktop branch gates on capabilityEnabled(dataRoot, cap)',
+  desktopBranch.includes('capabilityEnabled(dataRoot, bridgeCap)'),
+)
+check(
+  'static: pluginRuntime desktop branch denies on disabled capability',
+  desktopBranch.includes('desktop bridge target capability disabled'),
+)
+check(
+  'static: pluginRuntime imports toolCapability from bridgePolicy',
+  pluginRuntimeSrc.includes("import { toolCapability } from './agent/bridgePolicy'"),
+)
+
+// scheduler tick() schedule gate: first guard inside tick() returns early when
+// the `schedule` capability is disabled.
+const schedulerSrc = readSrc('apps/desktop/src/main/automations/scheduler.ts')
+check(
+  'static: scheduler tick() gates on capabilityEnabled(getAutomationsDataRoot(), schedule)',
+  schedulerSrc.includes("capabilityEnabled(getAutomationsDataRoot(), 'schedule')"),
+)
+check(
+  'static: scheduler imports capabilityEnabled from capabilityRegistry',
+  schedulerSrc.includes("import { capabilityEnabled } from '../pluginHost/capabilityRegistry'"),
+)
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

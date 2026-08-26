@@ -22,6 +22,7 @@ import { ASK_HEADER_MAX, ASK_OPTIONS_MIN, ASK_OPTIONS_MAX } from './agent/askUse
 // the spec references a registry tool name; the host runs THAT tool's execute.
 import { getTool, invokeTool } from './tools/registry'
 import { isDeniedToolName } from './tools/denyList'
+import { toolCapability } from './agent/bridgePolicy'
 
 
 // ── Types ──
@@ -427,6 +428,14 @@ async function invokePluginToolInner(
     if (!tool) return { ok: false, message: `desktop bridge target not in registry: ${target}` }
     // Gate 3 — never bridge denied names (process.kill etc).
     if (isDeniedToolName(target)) return { ok: false, message: `desktop bridge target is denied: ${target}` }
+    // Gate 5 — family capability gate: the bridged tool's owning capability must
+    // be enabled by some enabled plugin (mirrors evaluateTool's bridge gating).
+    // Covers BOTH scheduler fire and the agent bridge, since both route through
+    // invokePluginTool. Fail-closed when the capability is disabled.
+    const bridgeCap = toolCapability(target)
+    if (bridgeCap && !capabilityEnabled(dataRoot, bridgeCap)) {
+      return { ok: false, message: `desktop bridge target capability disabled: ${bridgeCap}` }
+    }
     // Gate 4 — host executes the referenced registry tool (no koffi bridge).
     const ctx = session?.runId ? { runId: session.runId } : undefined
     return (await invokeTool(target, argObj, ctx)) as PluginToolResult
