@@ -22,7 +22,6 @@ import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
 import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
-import { setActionsDataRoot } from './actions/actionsStore'
 import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools } from './tools'
 import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
@@ -60,9 +59,8 @@ const E2E_GOAL = process.env['E2E_GOAL'] ?? `请依次执行以下任务，每�
 5. 用 window.getState 获取当前前台窗口状态，汇报 isActive
 6. 用 bash 执行 echo hello-e2e-bash，汇报输出
 7. 用 vision.capture 截图保存到文件 "e2e-shot.png"，然后用 read 工具读取该文件，汇报是否成功
-8. 用 action.get 查询 actionId 为 "e2e-missing-action" 的动作，汇报返回
-9. 列出你加载的技能，并把 write-a-skill 技能的一句话描述告诉我
-10. 用 system.beep 响一声
+8. 列出你加载的技能，并把 write-a-skill 技能的一句话描述告诉我
+9. 用 system.beep 响一声
 最后逐项总结每个工具的成功/失败。`
 
 async function runOne(mode: 'inproc' | 'sandbox', goal: string, override: { providerId: string; modelId: string }): Promise<void> {
@@ -203,13 +201,6 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   check(`${mode}.tools.windowState`, succeeded.includes('window.getState'), failedTools.filter((f) => f.startsWith('window.getState')).join('|') || `called=${toolNames.includes('window.getState')}`)
   check(`${mode}.tools.bash`, succeeded.includes('bash'), failedTools.filter((f) => f.startsWith('bash')).join('|') || `called=${toolNames.includes('bash')}`)
   check(`${mode}.tools.capture+read`, succeeded.includes('vision.capture') && succeeded.includes('read'), failedTools.filter((f) => f.startsWith('vision.capture') || f === 'read').join('|') || `called=${toolNames.includes('vision.capture')}/${toolNames.includes('read')}`)
-  // action.get on a deliberately missing id must be CALLED; the graceful
-  // ok:false (Action not found) is the expected product behavior.
-  const actionGetCalled = toolNames.includes('action.get')
-  const actionGetGraceful =
-    actionGetCalled &&
-    ((toolCalls['action.get']?.ok === true) || /not found|不存在|object Object/i.test(toolCalls['action.get']?.err ?? ''))
-  check(`${mode}.tools.actionGet`, actionGetGraceful, toolCalls['action.get']?.err ?? `called=${actionGetCalled}`)
   check(`${mode}.tools.beep`, succeeded.includes('system.beep'), failedTools.filter((f) => f.startsWith('system.beep')).join('|') || `called=${toolNames.includes('system.beep')}`)
 
   // skills: model should mention write-a-skill (loaded via additionalSkillPaths)
@@ -260,7 +251,6 @@ async function main(): Promise<number> {
   setSettingsDataRoot(dr)
   setArtifactDataRoot(dr)
   setSessionsDataRoot(dr)
-  setActionsDataRoot(dr)
   // Same init as apps/desktop/src/main/index.ts — the agent bridge + hostRunner
   // build tool schemas from the registry; without this every bridged schema throws.
   registerCoreTools(() => null)

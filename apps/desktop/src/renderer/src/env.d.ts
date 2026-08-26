@@ -315,10 +315,6 @@ automationPing: () => Promise<unknown>
     officeImportFile: (params: { sessionId: string; absPath?: string; fileName?: string }) => Promise<unknown>
     getPathForFile: (file: File) => string
     onArtifactChanged: (cb: (payload: unknown) => void) => (() => void)
-    // Actions
-    actionsList: () => Promise<unknown>
-    actionsGet: (params: { actionId: string }) => Promise<unknown>
-    actionsRemove: (params: { actionId: string }) => Promise<unknown>
     // Browser
     browser: {
       create: (params?: { url?: string }) => Promise<{ ok: boolean; value?: { tabId: string; state: BrowserState }; message?: string; fatiaoCode?: string }>

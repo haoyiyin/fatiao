@@ -206,7 +206,7 @@ const K_DESKTOP_FREE = STAGE1_FREE_TOOLS.filter((id) =>
 )
 const K_WEB_FREE = STAGE1_FREE_TOOLS.filter((id) => id.startsWith('web.'))
 const K_FILE_FREE = STAGE1_FREE_TOOLS.filter((id) =>
-  ['file', 'artifact', 'action', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
+  ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
 )
 const TOOL_FREE_DESKTOP = apiList(K_DESKTOP_FREE)
 const TOOL_FREE_WEB = apiList(K_WEB_FREE)

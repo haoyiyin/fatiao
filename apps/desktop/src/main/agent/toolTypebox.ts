@@ -3,11 +3,11 @@ import type { TSchema } from 'typebox'
 import { getTool } from '../tools/registry'
 
 /**
- * Single source: Zod on ToolDef (adapters / actionsIpc).
+ * Single source: Zod on ToolDef (adapters).
  * pi defineTool wants TypeBox TSchema; runtime only needs JSON Schema shape
  * (type/properties/required). Convert Zod → JSON Schema and cast.
  *
- * Call only after registerCoreTools + registerActionTools.
+ * Call only after registerCoreTools.
  */
 
 const cache = new Map<string, TSchema>()

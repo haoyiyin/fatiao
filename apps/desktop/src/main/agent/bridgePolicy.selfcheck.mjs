@@ -71,7 +71,6 @@ check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (koffi moved
 check(KOFFI_TOOL_SET.length === 40, 'KOFFI_TOOL_SET has all 40 koffi tools')
 check(isKoffiTool('mouse.moveTo') === true, 'mouse.moveTo is a koffi tool')
 check(isKoffiTool('window.bind') === true, 'window.bind is a koffi tool')
-check(isKoffiTool('action.get') === false, 'action.get is not a koffi tool')
 // No dataRoot → capability open → koffi Stage-1 free (allow) regardless of policy.
 check(evaluateTool('mouse.moveTo', 'ask') === 'allow', 'ask × koffi (no dataRoot) → allow')
 check(evaluateTool('mouse.moveTo', 'never') === 'allow', 'never × koffi (no dataRoot) → allow')

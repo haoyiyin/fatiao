@@ -31,8 +31,6 @@ import { seedBundledPlugins } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
-import { setActionsDataRoot } from './actions/actionsStore'
-import { registerActionsIpc } from './actionsIpc'
 import { setAutomationsDataRoot } from './automations/schema'
 import { startScheduler, stopScheduler } from './automations/scheduler'
 import { listPluginJobs } from './automations/schema'
@@ -205,7 +203,6 @@ if (gotLock) {
     setArtifactDataRoot(dataRoot)
     setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
-    setActionsDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
     // the fatiao-knowledge pack off disk before the knowledge gate below.
@@ -251,7 +248,6 @@ if (gotLock) {
     registerWorkshopIpc(dataRoot)
     registerMemoryIpc(dataRoot, () => mainWindow)
     registerHarnessIpc(dataRoot, () => mainWindow)
-    registerActionsIpc()
     registerBrowserIpc(() => mainWindow)
     startScheduler()
     // Workshop: opportunistically sync Steam-downloaded subscribed items into

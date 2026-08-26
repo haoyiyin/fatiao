@@ -40,7 +40,7 @@ const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
 )
 const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['file', 'artifact', 'action', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
+  ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_WEB = apiList(WEB_FREE)
@@ -100,7 +100,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
 **免批准（Stage-1）：**
 - 桌面操作（打开/剪贴板/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
 - 上网与搜索：${TOOL_FREE_WEB}
-- 文件与产物（含动作库）：${TOOL_FREE_FILE_ARTIFACT}
+- 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
 - Windows操作（mouse/key/vision/window/提示音）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
 

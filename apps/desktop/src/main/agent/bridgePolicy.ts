@@ -44,7 +44,6 @@ export const AGENT_BRIDGE_DENY = DENIED_TOOL_NAMES
 
 /** Stage-1: free tools (read-only / safe desktop open). */
 export const STAGE1_FREE_TOOLS = [
-  'action.get',
   'app.openPath',
   'app.start',
   'app.openUrl',
@@ -70,8 +69,6 @@ export const STAGE1_FREE_TOOLS = [
 
 /** Stage-2: mutators — need user approval. */
 export const STAGE2_GATED_TOOLS = [
-  'action.apply',
-  'action.run',
   'browser.back',
   'browser.forward',
   'browser.reload',
@@ -209,7 +206,6 @@ const riskMap: Record<string, ToolRisk> = {}
 
 for (const t of STAGE1_FREE_TOOLS) riskMap[t] = 'none'
 for (const t of STAGE2_GATED_TOOLS) riskMap[t] = 'mutate'
-riskMap['action.run'] = 'network' // executes arbitrary tool chain
 for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
 
 // koffi family risk (kept for riskForTool even though capability-gated).

@@ -209,7 +209,7 @@ export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames(
  * Stage-1: free; Stage-2/3: gated by approval queue; koffi family gated by
  * the windowsOps capability. process.kill is denied — never bridged.
  *
- * Must be called after {@link registerCoreTools} + {@link registerActionTools}.
+ * Must be called after {@link registerCoreTools}.
  */
 export function fatiaoToolsExtension(pi: ExtensionAPI): void {
   const dataRoot = process.env.FATIAO_DATA_ROOT ?? "";

@@ -3,7 +3,7 @@ import { isInputTool, withInputMutex } from '../agent/inputMutex'
 
 const registry = new Map<string, ToolDef>()
 
-/** Per-invocation context threaded down to executors (e.g. action.run nested steps). */
+/** Per-invocation context threaded down to executors (e.g. nested plugin steps). */
 export interface InvokeContext {
   runId?: string
 }

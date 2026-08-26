@@ -447,13 +447,6 @@ const api = {
     return () => { ipcRenderer.removeListener('artifact:changed', handler) }
   },
 
-  // ── Actions ──
-  actionsList: (): Promise<unknown> => ipcRenderer.invoke('actions:list'),
-  actionsGet: (params: { actionId: string }): Promise<unknown> =>
-    ipcRenderer.invoke('actions:get', params),
-  actionsRemove: (params: { actionId: string }): Promise<unknown> =>
-    ipcRenderer.invoke('actions:remove', params),
-
   // ── Browser ──
   browser: {
     create: (params?: { url?: string }): Promise<unknown> =>

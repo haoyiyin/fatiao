@@ -11,9 +11,6 @@
  * crypto only, so no electron is loaded.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -30,8 +27,6 @@ registerHooks({
 const { run } = await import('./host.ts')
 const { register } = await import('../tools/registry.ts')
 const { beginApprovalRunContext, endApprovalRunContext, resolveApproval } = await import('./approvalQueue.ts')
-const { registerActionTools } = await import('../tools/actionTools.ts')
-const { setActionsDataRoot, upsertAction } = await import('../actions/actionsStore.ts')
 const { FatiaoErrorMessageZh } = await import('@fatiao/shared')
 
 let failed = 0
@@ -55,16 +50,11 @@ register({
 })
 
 register({
-  name: 'mouse.moveTo',
+  name: 'browser.click',
   description: 'selfcheck gated tool',
   schema: { safeParse: () => ({ success: true, data: {} }) },
-  fn: () => ({ ok: true, value: 'moved-ok' }),
+  fn: () => ({ ok: true, value: 'clicked-ok' }),
 })
-
-registerActionTools()
-const dataRoot = mkdtempSync(join(tmpdir(), 'stepsgate-'))
-setActionsDataRoot(dataRoot)
-upsertAction({ id: 'nested-gated', title: 'n', steps: [{ toolId: 'mouse.moveTo', args: { x: 1 } }] })
 
 async function run_() {
   // ── denyList → rejected (hard reject throws) ──
@@ -79,7 +69,7 @@ async function run_() {
   // ── gated step without approval context → fails closed ──
   const gated = await run('g', {
     runId: 'no-ctx',
-    steps: [{ name: 'mouse.moveTo', args: {} }],
+    steps: [{ name: 'browser.click', args: {} }],
   })
   check(gated.ok === false, 'gated step without context fails closed')
   check(gated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO, 'gated step without context denies E_SANDBOX_DENIED_RO')
@@ -92,7 +82,7 @@ async function run_() {
   })
   const roGated = await run('g', {
     runId: 'ctx-ro',
-    steps: [{ name: 'mouse.moveTo', args: {} }],
+    steps: [{ name: 'browser.click', args: {} }],
   })
   check(roGated.ok === false, 'read-only gated step denied')
   check(
@@ -125,7 +115,7 @@ async function run_() {
   let parkedResolved = false
   const parked = run('g', {
     runId: 'ctx-run',
-    steps: [{ name: 'mouse.moveTo', args: {} }],
+    steps: [{ name: 'browser.click', args: {} }],
   }).then((r) => {
     parkedResolved = true
     return r
@@ -138,7 +128,7 @@ async function run_() {
   const parkedResult = await parked
   check(parkedResolved === true, 'gated step proceeds after approval')
   check(
-    parkedResult.ok === true && parkedResult.steps[0]?.value === 'moved-ok',
+    parkedResult.ok === true && parkedResult.steps[0]?.value === 'clicked-ok',
     'gated step runs approved tool',
   )
   endApprovalRunContext('ctx-run')
@@ -147,33 +137,12 @@ async function run_() {
   beginApprovalRunContext('g', 'ctx-run-end', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
   const rejected = run('g', {
     runId: 'ctx-run-end',
-    steps: [{ name: 'mouse.moveTo', args: {} }],
+    steps: [{ name: 'browser.click', args: {} }],
   })
   endApprovalRunContext('ctx-run-end')
   const rejectedResult = await rejected
   check(rejectedResult.ok === false, 'end context rejects pending gated step')
   check(/approval rejected/.test(rejectedResult.message ?? ''), 'end context rejection is clear')
-
-  // ── action.run step inside steps-mode: ctx threaded into nested chain ──
-  const emitted2 = []
-  beginApprovalRunContext('g', 'ctx-run-nested', (e) => emitted2.push(e), { sandbox: 'workspace-write', approval: 'ask' })
-  const nested = run('g', {
-    runId: 'ctx-run-nested',
-    steps: [{ name: 'action.run', args: { actionId: 'nested-gated', params: {} } }],
-  })
-  await new Promise((r) => setTimeout(r, 20))
-  check(emitted2[0]?.kind === 'approval', 'steps-mode action.run itself parks (Stage-2)')
-  resolveApproval(emitted2[0]?.requestId, true)
-  await new Promise((r) => setTimeout(r, 20))
-  check(emitted2[1]?.kind === 'approval', 'nested gated step parks (ctx threaded from host.ts)')
-  resolveApproval(emitted2[1]?.requestId, true)
-  const nestedResult = await nested
-  check(nestedResult.ok === true, 'action.run chain in steps-mode proceeds after approvals')
-  check(
-    nestedResult.steps[0]?.value?.steps?.[0]?.value === 'moved-ok',
-    'nested gated step executed approved tool',
-  )
-  endApprovalRunContext('ctx-run-nested')
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
   if (failed > 0) process.exit(1)

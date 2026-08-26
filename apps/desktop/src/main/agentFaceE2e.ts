@@ -2,7 +2,7 @@
  * Agent-face e2e: verifies the tool/skill/extension surface that BOTH agent
  * modes share (registry/schema/bash/skills). No LLM needed — exercises
  * registry wiring, parameter-schema build, bash hard timeout, skills loader,
- * hermes factory, action tools, and the sandbox start-payload construction
+ * hermes factory, and the sandbox start-payload construction
  * path. §11 proves sandboxed agentWorker.js spawn fail-closed without credentials.
  *
  * Run: node apps/desktop/scripts/run-agent-face-e2e.mjs
@@ -24,7 +24,6 @@ import { todoExtension, TODO_TOOL_NAME } from './agent/todo/todoTool'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './agent/memory/memoryTools'
 import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setDataRoot } from './automation/backend'
-import { setActionsDataRoot } from './actions/actionsStore'
 import { setSettingsDataRoot } from './settings/store'
 
 type Case = { name: string; pass: boolean; detail: string }
@@ -41,7 +40,6 @@ async function main(): Promise<number> {
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-agentface-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot
   setDataRoot(dataRoot)
-  setActionsDataRoot(dataRoot)
   setSettingsDataRoot(dataRoot)
   const agentDir = join(dataRoot, 'agent')
   mkdirSync(agentDir, { recursive: true })
@@ -76,13 +74,6 @@ async function main(): Promise<number> {
   }
   check('bridge.parameters.build', schemaFail.length === 0, schemaFail.length ? schemaFail.slice(0, 3).join(' | ') : `${bridged.length} schemas built`)
   check('bridge.parameters.cacheWarm', bridged.every((n) => typeof parametersForRegistry(toReg(n)) === 'object'), 'cached')
-
-  // ── 3. action tools registered + agent-visible face ──
-  check('action.tools.registered', ['action.get', 'action.apply', 'action.run'].every((n) => getTool(n)), 'action.get/apply/run in registry')
-  check('action.bridge.free', toReg(bridged.find((n) => n === 'action_get') ?? '') === 'action.get' && bridged.includes('action_get'), 'action.get in agent free face')
-  check('action.bridge.gated', bridged.includes('action_apply') && bridged.includes('action_run'), 'action.apply/run bridged (gated)')
-  const ag = await invokeTool('action.get', { actionId: 'definitely-missing-action-e2e' })
-  check('action.get.missing', ag.ok === false && (ag.fatiaoCode === 'NOT_FOUND' || ag.message?.includes('Action not found')), ag.ok ? 'unexpected ok' : `ok:false ${ag.message}`)
 
   // bash.execute THROWS on timeout (expected) — catch and assert it fired fast.
   const bashTool = createBashWithHardTimeout(dataRoot)
