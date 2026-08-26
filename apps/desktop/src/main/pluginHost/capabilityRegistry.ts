@@ -38,15 +38,16 @@ export function listPluginCapabilities(
 
 /**
  * Whether `cap` is enabled. Without a dataRoot (no user data dir) every
- * capability is open. Otherwise true only if some enabled plugin has a
- * truthy value for `cap`. Object-typed capabilities (approval/memory/
- * composer/promptAppendix) are presence-checked.
+ * capability is closed (fail-closed): a missing dataRoot must never open a
+ * capability. Otherwise true only if some enabled plugin has a truthy value
+ * for `cap`. Object-typed capabilities (approval/memory/composer/
+ * promptAppendix) are presence-checked.
  */
 export function capabilityEnabled(
   dataRoot: string | undefined,
   cap: CapabilityKey,
 ): boolean {
-  if (!dataRoot) return true
+  if (!dataRoot) return false
   return listPluginCapabilities(dataRoot).some((r) => {
     const v = r.capabilities[cap]
     if (v === undefined || v === null) return false

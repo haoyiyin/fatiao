@@ -306,7 +306,7 @@ export function isPluginInstanceTool(name: string): boolean {
   return /^plugin\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
 }
 
-export function isAgentBridgedTool(name: string, dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): boolean {
+export function isAgentBridgedTool(name: string, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): boolean {
   // Capability-gated families are bridged only when their cap is on.
   const cap = toolCapability(name)
   if (cap !== null) {
@@ -325,7 +325,7 @@ export function requiresApproval(name: string): boolean {
  */
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
-export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): ToolGateDecision {
+export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
   // Capability-gated families (incl. koffi/windowsOps) are dynamically gated
   // by their plugin capability: ON → Stage-1 free (no approval); OFF →
   // fail-closed deny.
@@ -336,7 +336,7 @@ export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: s
   const instance = isPluginInstanceTool(name)
   // Plugin instance tools default to Stage-2; a manifest declaring
   // approval.stage===1 downgrades ONLY its text/artifact kinds to Stage-1.
-  const stage = instance ? getPluginToolStage(name, dataRoot) : 2
+  const stage = instance ? getPluginToolStage(name, dataRoot ?? '') : 2
   const gated = stage2Set.has(name) || stage3Set.has(name) || (instance && stage === 2)
   const known = stage1Set.has(name) || gated
   // Fail closed: unlisted tool names never bridge (approval-bypass guard).
@@ -353,7 +353,7 @@ export function riskForTool(name: string): ToolRisk {
   return riskMap[name] ?? 'none'
 }
 
-export function allBridgedRegistryNames(dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): string[] {
+export function allBridgedRegistryNames(dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): string[] {
   const base = [...staticBridged].filter((n) => !denySet.has(n))
   const extra: string[] = []
   for (const entry of CAPABILITY_TOOL_SETS) {
