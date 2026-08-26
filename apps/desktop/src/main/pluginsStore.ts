@@ -19,7 +19,7 @@ import {
   readPluginManifestFile,
   readPluginManifestFailure,
   formatZodIssues,
-  isReservedPluginSlug,
+  slugCollisionReason,
   SEMVER,
   PURGE_KEYS,
   type PurgeKey,
@@ -780,9 +780,14 @@ export function importPluginDir(
       `Plugin directory slug '${slug}' does not match manifest.id '${manifest.id}'`,
     )
   }
-  if (isReservedPluginSlug(slug)) {
+  // Reject collisions that a user pack can never claim: a tombstoned factory
+  // slug or a bundled seed slug. A collision with an ACTIVE user plugin is
+  // allowed here — importPluginDir has same-slug overwrite/upgrade semantics
+  // (the existing dir is parked and replaced below).
+  const collision = slugCollisionReason(dataRoot, slug)
+  if (collision === 'tombstone' || collision === 'seed') {
     throw new Error(
-      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`,
+      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`, // slug 冲突
     )
   }
 
@@ -978,9 +983,13 @@ export function authorPlugin(
 ): PluginRow {
   const slug = input.slug.trim()
   if (!isSafeSlug(slug)) throw new Error('Invalid plugin slug')
-  if (isReservedPluginSlug(slug)) {
+  // Reject collisions a user pack can never claim (tombstone / seed). A
+  // collision with an ACTIVE user plugin is allowed — authorPlugin overwrites
+  // in place to update the same slug.
+  const collision = slugCollisionReason(dataRoot, slug)
+  if (collision === 'tombstone' || collision === 'seed') {
     throw new Error(
-      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`,
+      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`, // slug 冲突
     )
   }
   const name = input.name.trim()

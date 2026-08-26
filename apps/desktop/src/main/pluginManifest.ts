@@ -4,11 +4,14 @@
 // PLUGIN.md is intentionally NOT consulted for load. Missing/invalid
 // plugin.json → null (never throws, so list operations can't blow up).
 //
-// No electron import. No extra deps.
+// No electron import. slugCollides additionally pulls in pluginsRoot
+// (pluginsStore) and listBundledSlugs (seedPlugins) at call time.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 import { z } from 'zod'
+import { pluginsRoot } from './pluginsStore'
+import { listBundledSlugs } from './seedPlugins'
 
 // ── Patterns (mirrored into the Zod schema below) ──
 
@@ -129,13 +132,53 @@ export function isFactoryPluginId(id: string): boolean {
   return FACTORY_ID.test(id)
 }
 
+export type SlugCollisionReason = 'active' | 'tombstone' | 'seed'
+
 /**
- * Reserved slugs can never be a user load: fatiao-* hyphenated forms and any
- * dotted fatiao.* id. These collide with factory plugin ids and must not be
- * overwritten by workshop/import packs.
+ * Resolves whether `slug` collides with any existing plugin identity: an
+ * active installed plugin dir, a tombstoned (user-uninstalled) factory slug
+ * in uninstalled.json, or a bundled seed slug. Returns null when the slug is
+ * free to claim.
+ *
+ * Read failures are handled fail-closed: an unreadable uninstalled.json or an
+ * unenumerable active root reports a collision (reject) rather than silently
+ * letting a possibly-conflicting slug through. A missing dataRoot/active root
+ * is a definite empty (no active plugins) and is NOT a collision.
  */
-export function isReservedPluginSlug(slug: string): boolean {
-  return /^fatiao-/.test(slug) || /^fatiao\./.test(slug)
+export function slugCollisionReason(dataRoot: string, slug: string): SlugCollisionReason | null {
+  // Bundled seed slugs (factory fatiao-* + locale-* language packs) are never
+  // claimable by a user pack. listBundledSlugs() probes the seed root and
+  // returns [] when none is found (definite empty — not a collision).
+  if (listBundledSlugs().includes(slug)) return 'seed'
+
+  const root = pluginsRoot(dataRoot)
+
+  // Tombstoned factory slugs (user-uninstalled) cannot be re-claimed.
+  try {
+    const tombPath = join(root, 'uninstalled.json')
+    if (existsSync(tombPath)) {
+      const raw = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown
+      const slugs = Array.isArray(raw) ? raw : []
+      if (slugs.includes(slug)) return 'tombstone'
+    }
+  } catch {
+    // Unreadable tombstones → ambiguous state → fail closed (collision).
+    return 'tombstone'
+  }
+
+  // Active installed plugin dir.
+  if (!existsSync(root)) return null // definite empty: no active plugins
+  try {
+    if (existsSync(join(root, slug))) return 'active'
+  } catch {
+    return 'active' // ambiguous → fail closed
+  }
+  return null
+}
+
+/** True when `slug` collides with an active, tombstoned, or seed slug. */
+export function slugCollides(dataRoot: string, slug: string): boolean {
+  return slugCollisionReason(dataRoot, slug) !== null
 }
 
 /**
@@ -236,7 +279,8 @@ export function declaredBricksPresent(pluginDir: string, manifest: PluginManifes
  * id/slug mismatch, no brick). The returned manifest is guaranteed valid.
  *
  * Disk rule: directory slug MUST equal manifest.id AND be a SAFE_SLUG (not a
- * factory dotted id, and not a reserved fatiao-* / fatiao.* slug).
+ * factory dotted id). Slug-collision protection (active / tombstone / seed) is
+ * enforced at author/import time via slugCollides, not at load.
  */
 export function readUserPluginRow(
   pluginDir: string,
@@ -247,8 +291,7 @@ export function readUserPluginRow(
   if (!manifest) return null
   const allowFactory = opts?.allowFactory === true
   // Factory disk packs: dotted manifest.id ('fatiao.knowledge') is allowed to
-  // map onto the hyphenated directory slug ('fatiao-knowledge'). Skip the
-  // reserved-slug rejection so they become listable/getable; keep the other
+  // map onto the hyphenated directory slug ('fatiao-knowledge'); keep the
   // user-pack gates (SAFE_SLUG, declared bricks present, ≥1 brick on disk).
   if (allowFactory && /^fatiao-/.test(slug)) {
     if (manifest.id !== slug && manifest.id.replace(/\./g, '-') !== slug) return null
@@ -260,7 +303,6 @@ export function readUserPluginRow(
   }
   if (manifest.id !== slug) return null
   if (!SAFE_SLUG.test(slug)) return null
-  if (isReservedPluginSlug(slug)) return null
   if (!declaredBricksPresent(pluginDir, manifest)) return null
   // A user disk pack must have at least one brick file on disk (factory
   // ports are in-process later, so a ports-only pack with no brick files is

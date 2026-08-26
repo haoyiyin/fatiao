@@ -38,7 +38,7 @@ registerHooks({
 
 const { listPlugins } = await import('../pluginsStore.ts')
 const { resolvePromptTemplate } = await import('../agent/systemPrompt.ts')
-const { isFactoryPluginId, readUserPluginRow, isReservedPluginSlug } = await import('../pluginManifest.ts')
+const { isFactoryPluginId, slugCollides } = await import('../pluginManifest.ts')
 const { capabilityEnabled } = await import('./capabilityRegistry.ts')
 const { portEnabled } = await import('./portRegistry.ts')
 const { pinWanted, defaultPinsFromManifests } = await import('./chromeStore.ts')
@@ -183,15 +183,16 @@ try {
   check('validateClientJs passes clone-knowledge client.js', knowledgeValid)
   check('validateClientJs passes clone-models client.js', modelsValid)
 
-  // NEGATIVE: slug reservation is the ONLY asymmetry — a user CANNOT claim a
-  // fatiao-* / fatiao. slug (cannot overwrite a factory pack).
-  check('isReservedPluginSlug(fatiao-knowledge) true', isReservedPluginSlug('fatiao-knowledge') === true)
-  check('isReservedPluginSlug(clone-x) false', isReservedPluginSlug('clone-x') === false)
-  check('isReservedPluginSlug(clone-knowledge) false', isReservedPluginSlug('clone-knowledge') === false)
+  // NEGATIVE: slug collision protection is the ONLY asymmetry — a user CANNOT
+  // claim a slug that collides with a bundled seed slug / factory pack.
+  check('collision: bundled seed slug fatiao-knowledge rejected', slugCollides(dataRoot, 'fatiao-knowledge') === true)
+  check('collision: free slug clone-x passes', slugCollides(dataRoot, 'clone-x') === false)
+  check('collision: active clone-knowledge rejected', slugCollides(dataRoot, 'clone-knowledge') === true)
+  check('collision: active clone-models rejected', slugCollides(dataRoot, 'clone-models') === true)
 
-  // the user loader path (allowFactory=false) rejects a reserved slug even if
-  // a directory with that name exists on disk — proving the asymmetry holds
-  // at the load boundary, not just at author time.
+  // A factory-shaped slug on disk is still a collision — it can never be
+  // claimed as a new user pack (seed slug), even though readUserPluginRow
+  // itself no longer rejects on prefix reservation.
   const reservedDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
   mkdirSync(join(reservedDir, 'ui'), { recursive: true })
   writeFileSync(
@@ -199,7 +200,7 @@ try {
     JSON.stringify({ id: 'fatiao-knowledge', name: 'x', version: '1.0.0', api: 2, bricks: ['ui'] }, null, 2),
   )
   writeFileSync(join(reservedDir, 'ui', 'client.js'), CLONE_MODELS_CLIENT)
-  check('user loader rejects reserved slug (readUserPluginRow null, no allowFactory)', readUserPluginRow(reservedDir, 'fatiao-knowledge') === null)
+  check('factory slug on disk is a seed collision', slugCollides(dataRoot, 'fatiao-knowledge') === true)
 
   // ── prompt-slot parity: a user pack with capabilities.prompt + the `prompt`
   // option + config.prompt WINS the system-prompt slot via resolvePromptTemplate

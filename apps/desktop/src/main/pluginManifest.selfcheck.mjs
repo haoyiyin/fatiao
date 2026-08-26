@@ -40,7 +40,7 @@ const {
   userPackHasBrick,
   declaredBricksPresent,
   isFactoryPluginId,
-  isReservedPluginSlug,
+  slugCollides,
   readUserPluginRow,
   LOCALE_CODE,
 } = await import('./pluginManifest.ts')
@@ -150,17 +150,36 @@ function makeDir(files) {
   // folder slug is fatiao-models, manifest id is fatiao.models → mismatch
   const mismatch = readUserPluginRow(dir, 'fatiao-models')
   check('disk id/slug mismatch (factory id, user slug) → null', mismatch === null)
-  // reserved hyphenated slug → null even if it matched
-  const reserved = readUserPluginRow(dir, 'fatiao-models')
-  check('reserved fatiao-* slug → null', reserved === null)
+  // hyphenated factory folder slug without allowFactory → null (factory dotted
+  // id cannot load as a user pack; collision protection now lives in
+  // slugCollides, asserted below)
+  const noFactory = readUserPluginRow(dir, 'fatiao-models')
+  check('factory hyphenated slug w/o allowFactory → null', noFactory === null)
   rmSync(dir, { recursive: true, force: true })
 
-  check('isReservedPluginSlug fatiao-workspace', isReservedPluginSlug('fatiao-workspace'))
-  check('isReservedPluginSlug fatiao.models', isReservedPluginSlug('fatiao.models'))
-  check('isReservedPluginSlug weather false', !isReservedPluginSlug('weather'))
   check('isFactoryPluginId fatiao.models', isFactoryPluginId('fatiao.models'))
   check('isFactoryPluginId fatiao.workspace false', !isFactoryPluginId('fatiao.workspace'))
   check('isFactoryPluginId weather false', !isFactoryPluginId('weather'))
+
+  // ── slug collision (replaces prefix reservation): tombstone / seed reject,
+  //    ordinary free slug passes ──
+  const collisionRoot = mkdtempSync(join(tmpdir(), 'pluginManifest-collide-'))
+  try {
+    const agent = join(collisionRoot, 'agent', 'plugins')
+    // tombstoned factory slug cannot be re-claimed
+    mkdirSync(agent, { recursive: true })
+    writeFileSync(join(agent, 'uninstalled.json'), JSON.stringify(['tomb-workspace'], null, 2))
+    check('collision: tombstoned slug rejected', slugCollides(collisionRoot, 'tomb-workspace') === true)
+    // bundled seed slug (factory fatiao-* / locale-* language pack) rejected
+    check('collision: bundled seed slug rejected', slugCollides(collisionRoot, 'locale-ja') === true)
+    // ordinary free slug passes
+    check('collision: ordinary free slug passes', slugCollides(collisionRoot, 'weather') === false)
+    // active installed slug collides
+    mkdirSync(join(agent, 'mypack'), { recursive: true })
+    check('collision: active installed slug rejected', slugCollides(collisionRoot, 'mypack') === true)
+  } finally {
+    rmSync(collisionRoot, { recursive: true, force: true })
+  }
 }
 
 // 6. empty pack (plugin.json but no bricks and no ports) → row null

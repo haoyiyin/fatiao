@@ -59,7 +59,7 @@ function findPluginSeedRoot(): string | null {
   return null
 }
 
-function listBundledSlugs(seedRoot: string): string[] {
+function listBundledSlugsAt(seedRoot: string): string[] {
   try {
     return readdirSync(seedRoot, { withFileTypes: true })
       .filter((e) => e.isDirectory() && existsSync(join(seedRoot, e.name, 'plugin.json')))
@@ -67,6 +67,17 @@ function listBundledSlugs(seedRoot: string): string[] {
   } catch {
     return []
   }
+}
+
+/**
+ * Lists all bundled seed package slugs (factory fatiao-* plus locale-*
+ * language-pack dirs) by probing the seed root. Returns [] when no seed root
+ * is found or it cannot be read — a definite empty, not a failure.
+ */
+export function listBundledSlugs(): string[] {
+  const seedRoot = findPluginSeedRoot()
+  if (!seedRoot) return []
+  return listBundledSlugsAt(seedRoot)
 }
 
 function copyTreeFiltered(srcRoot: string, destRoot: string): void {
@@ -111,7 +122,7 @@ function copyTreeFiltered(srcRoot: string, destRoot: string): void {
 export function seedBundledPlugins(dataRoot: string): void {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
-  const slugs = listBundledSlugs(seedRoot)
+  const slugs = listBundledSlugsAt(seedRoot)
   // Tombstoned slugs (user-uninstalled factory packs → uninstalled.json) are
   // never re-seeded, so an uninstall survives re-runs.
   const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
