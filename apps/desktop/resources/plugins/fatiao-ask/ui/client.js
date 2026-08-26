@@ -26,6 +26,12 @@ return (ctx) => {
     borderRadius: 8,
     fontSize: 12,
     color: 'var(--ft-text-primary, inherit)',
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
+    wordBreak: 'break-word',
+    height: 'auto',
+    textAlign: 'left',
+    justifyContent: 'flex-start',
   }
 
   // FIFO queue of pending asks for ALL sessions; tag each with sessionId.
@@ -95,7 +101,7 @@ return (ctx) => {
     children.push(
       React.createElement(
         'div',
-        { key: 'hdr', style: { color: 'var(--ft-text-muted, #888)', fontSize: 12, fontWeight: 600, marginBottom: 6 } },
+        { key: 'hdr', style: { color: 'var(--ft-text-muted, #888)', fontSize: 12, fontWeight: 600, marginBottom: 6, whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' } },
         header,
       ),
     )
@@ -128,7 +134,7 @@ return (ctx) => {
       children.push(
         React.createElement(
           'div',
-          { key: 'opts', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+          { key: 'opts', style: { display: 'flex', flexWrap: 'wrap', gap: 8, maxHeight: '40vh', overflowY: 'auto' } },
           ...opts,
         ),
       )

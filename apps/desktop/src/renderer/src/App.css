@@ -2627,11 +2627,17 @@ body,
   border: 1px solid var(--ft-border, rgba(0, 0, 0, 0.12));
   border-radius: var(--ft-radius-sm, 6px);
   background: var(--ft-bg-elevated, var(--ft-bg, #fff));
+  display: flex;
+  flex-direction: column;
+  max-width: min(480px, 80vw);
+  max-height: 70vh;
+  overflow: hidden;
 }
 .ft-ask-user-title {
   font-size: 13px;
   line-height: 1.45;
-  white-space: pre-wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   word-break: break-word;
   color: var(--ft-text);
   margin-bottom: 8px;
@@ -2647,6 +2653,9 @@ body,
   flex-direction: column;
   gap: 6px;
   margin-bottom: 8px;
+  max-height: 40vh;
+  min-height: 0;
+  overflow-y: auto;
 }
 .ft-ask-user-chip {
   display: block;
@@ -2659,7 +2668,8 @@ body,
   color: var(--ft-text);
   font-size: 12px;
   line-height: 1.4;
-  white-space: pre-wrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   word-break: break-word;
   cursor: pointer;
 }
