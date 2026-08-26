@@ -15,6 +15,11 @@ import { join as joinPath } from 'node:path'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, symlinkSync, existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { dirname as dirnamePath } from 'node:path'
+
+const SRC_PATH = joinPath(dirnamePath(fileURLToPath(import.meta.url)), 'pluginAssets.ts')
+const pluginAssetsSrc = readFileSync(SRC_PATH, 'utf8')
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -280,6 +285,14 @@ try {
 } finally {
   rmSync(dataRoot, { recursive: true, force: true })
 }
+
+// ── static source assertions: cache meta n cap + lstat guards ──
+check('source rejects n > 4096 before building candidates',
+  /n\s*>\s*4096/.test(pluginAssetsSrc) &&
+    /cache meta n out of range/.test(pluginAssetsSrc))
+check('source guards candidate resolution with lstatSync',
+  /lstatSync\(candPath\)/.test(pluginAssetsSrc) &&
+    /\.isSymbolicLink\(\)/.test(pluginAssetsSrc))
 
 console.log(failed === 0 ? `\nPASSED${warned ? ` (${warned} warn)` : ''}` : `\n${failed} failed${warned ? `, ${warned} warn` : ''}`)
 if (failed) process.exit(1)

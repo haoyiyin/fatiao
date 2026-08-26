@@ -260,6 +260,9 @@ export function deletePluginCache(
         (parsed as { n: number }).n >= 1
       ) {
         const n = (parsed as { n: number }).n
+        if (n > 4096) {
+          throw fail('E_PLUGIN_ASSET_DENIED', 'cache meta n out of range')
+        }
         candidates = [name, ...Array.from({ length: n }, (_, i) => `${name}.p${i}`)]
       }
     }

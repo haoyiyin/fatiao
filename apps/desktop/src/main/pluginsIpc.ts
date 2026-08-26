@@ -420,16 +420,46 @@ export function registerPluginsIpc(
         if (!isNetFetchUrlAllowedExtended(parsed.data.url, netHttpsGranted)) {
           return failure('仅允许访问本机回环地址或声明 net.https 插件的 https 地址', 'E_NET_FETCH_DENIED')
         }
-        const url = parsed.data.url
+        const maxRedirects = 5
+        const maxBytes = 16 * 1024 * 1024
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), 15_000)
         try {
-          const res = await fetch(url, {
+          let current = parsed.data.url
+          let res = await fetch(current, {
             ...parsed.data.init,
-            redirect: 'follow',
+            redirect: 'manual',
             signal: controller.signal,
           })
-          const maxBytes = 16 * 1024 * 1024
+          for (
+            let hop = 0;
+            hop < maxRedirects && res.status >= 300 && res.status < 400;
+            hop++
+          ) {
+            const loc = res.headers.get('location')
+            if (!loc) break
+            let resolved: URL
+            try {
+              resolved = new URL(loc, current)
+            } catch {
+              return failure('重定向地址无效', 'E_NET_FETCH_DENIED')
+            }
+            if (!isNetFetchUrlAllowedExtended(resolved.href, netHttpsGranted)) {
+              return failure(
+                '重定向目标被拒绝：仅允许回环地址或已授权的 https 地址',
+                'E_NET_FETCH_DENIED',
+              )
+            }
+            current = resolved.href
+            res = await fetch(current, {
+              ...parsed.data.init,
+              redirect: 'manual',
+              signal: controller.signal,
+            })
+          }
+          if (res.status >= 300 && res.status < 400) {
+            return failure('重定向次数超过限制', 'E_NET_FETCH_DENIED')
+          }
           const lenHeader = res.headers.get('content-length')
           if (lenHeader && Number(lenHeader) > maxBytes) {
             return failure('响应过大：超过 16MiB 限制')

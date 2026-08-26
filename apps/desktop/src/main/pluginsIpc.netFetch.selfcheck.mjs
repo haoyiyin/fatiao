@@ -11,6 +11,13 @@
  * registerPluginsIpc, which never runs here.
  */
 import { registerHooks } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const SRC = join(HERE, 'pluginsIpc.ts')
+const src = readFileSync(SRC, 'utf8')
 
 const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
 
@@ -131,6 +138,12 @@ function run_extended() {
 
 run_()
 run_extended()
+
+// ── static source assertions: redirect hardening ──
+check('source uses redirect: manual', src.includes("redirect: 'manual'"))
+check('source has redirect hop cap 5', /maxRedirects\s*=\s*5/.test(src))
+check('source re-validates each hop with isNetFetchUrlAllowedExtended',
+  /isNetFetchUrlAllowedExtended\(resolved\.href, netHttpsGranted\)/.test(src))
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

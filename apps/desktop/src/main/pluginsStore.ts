@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { join, resolve, relative, isAbsolute, basename, sep } from 'path'
 import {
   existsSync,
   readdirSync,
@@ -9,6 +9,7 @@ import {
   mkdirSync,
   lstatSync,
   statSync,
+  realpathSync,
   copyFileSync,
   renameSync,
 } from 'fs'
@@ -1200,17 +1201,29 @@ async function drainRunningSubagents(dataRoot: string, reason: string): Promise<
 function wipeSessionPiSubagents(dataRoot: string): void {
   const sessionsRoot = join(dataRoot, 'sessions')
   if (!existsSync(sessionsRoot)) return
+  const realRoot = realpathSync(sessionsRoot)
   const wipePiSubagents = (dir: string): void => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name)
       let st
       try {
-        st = statSync(p)
+        st = lstatSync(p)
       } catch {
         continue
       }
+      if (st.isSymbolicLink()) continue
       if (!st.isDirectory()) continue
       if (name === 'pi-subagents') {
+        let real: string
+        try {
+          real = realpathSync(p)
+        } catch {
+          continue
+        }
+        if (!real.startsWith(realRoot + sep)) {
+          console.warn(`[plugins] skipping pi-subagents outside sessions root: ${p}`)
+          continue
+        }
         rmSync(p, { recursive: true, force: true })
       } else {
         wipePiSubagents(p)
