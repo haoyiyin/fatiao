@@ -37,7 +37,7 @@ registerHooks({
   },
 })
 
-const { todoGateAllows, todoListOp, todoAddOp, todoUpdateOp, todoRemoveOp } = await import(
+const { todoGateAllows, todoListOp, todoAddOp, todoUpdateOp, todoRemoveOp, registerTodoIpc, resolveTodoSessionId, explicitTodoSessionId } = await import(
   './todoIpc.ts'
 )
 const { setPluginDisabledKey } = await import('../pluginsStore.ts')
@@ -147,6 +147,65 @@ scenario('disabled', [{ slug: 'p', capabilities: { todo: true }, disabled: true 
   const rmMissing = todoRemoveOp(store, SID, { id: 999 })
   check('remove: unknown id → E_BAD_ARG', !rmMissing.ok && rmMissing.fatiaoCode === 'E_BAD_ARG')
 }
+
+// ── mock ipcMain (records handlers; invoke returns the Result directly) ──
+function mockIpcMain() {
+  const handlers = {}
+  return {
+    handle: (chan, fn) => {
+      handlers[chan] = fn
+    },
+    invoke: (chan, params) => handlers[chan]({}, params),
+  }
+}
+
+// ── ① explicit sessionId routes to store key; two keys isolated ──
+{
+  const store = mockStore()
+  const a = resolveTodoSessionId({ sessionId: 'sess-A' })
+  const b = resolveTodoSessionId({ sessionId: 'sess-B' })
+  check('explicit sessionId A → string', a === 'sess-A')
+  check('explicit sessionId B → string', b === 'sess-B')
+  todoAddOp(store, a, { subject: 'a-task' })
+  todoAddOp(store, b, { subject: 'b-task' })
+  const la = todoListOp(store, a, {})
+  const lb = todoListOp(store, b, {})
+  check('explicit routes to A store key (1 task)', la.ok && la.value.tasks.length === 1)
+  check('explicit routes to B store key (isolated, 1 task)', lb.ok && lb.value.tasks.length === 1)
+}
+
+// ── ② absent sessionId → injected resolver fallback used ──
+{
+  const r = resolveTodoSessionId({}, () => 'active-sid')
+  check('absent sessionId → fallback resolver (active-sid)', r === 'active-sid')
+  const r2 = resolveTodoSessionId({}, () => null)
+  check('absent + no active → null', r2 === null)
+}
+
+// ── ③ invalid type / path separators / control → 'invalid' ──
+check('invalid: number → invalid', explicitTodoSessionId({ sessionId: 123 }) === 'invalid')
+check('invalid: empty string → invalid', explicitTodoSessionId({ sessionId: '' }) === 'invalid')
+check('invalid: slash → invalid', explicitTodoSessionId({ sessionId: 'a/b' }) === 'invalid')
+check('invalid: backslash → invalid', explicitTodoSessionId({ sessionId: 'a\\b' }) === 'invalid')
+check('invalid: control char → invalid', explicitTodoSessionId({ sessionId: 'a\x00b' }) === 'invalid')
+check('invalid: >200 chars → invalid', explicitTodoSessionId({ sessionId: 'x'.repeat(201) }) === 'invalid')
+check('valid: absent key → null', explicitTodoSessionId({}) === null)
+check('valid: ok-1 → string', explicitTodoSessionId({ sessionId: 'ok-1' }) === 'ok-1')
+
+// ── ④ capability off still denies before param handling ──
+scenario('todo-off-handler', [{ slug: 'p', capabilities: { todo: false } }], (dr) => {
+  const ipc = mockIpcMain()
+  registerTodoIpc(dr, ipc)
+  const r = ipc.invoke('pluginTodo:list', { sessionId: 'a/b' })
+  check('capability off: E_TODO_DISABLED before param', r.ok === false && r.fatiaoCode === 'E_TODO_DISABLED')
+})
+
+scenario('todo-on-handler', [{ slug: 'p', capabilities: { todo: true } }], (dr) => {
+  const ipc = mockIpcMain()
+  registerTodoIpc(dr, ipc)
+  const r = ipc.invoke('pluginTodo:list', { sessionId: 'a/b' })
+  check('capability on + invalid sessionId → E_INVALID (param handled after gate)', r.ok === false && r.fatiaoCode === 'E_INVALID')
+})
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

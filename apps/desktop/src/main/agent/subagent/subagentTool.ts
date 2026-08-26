@@ -161,7 +161,7 @@ export function registerSubagentTools(pi: ExtensionAPI): void {
       name: AGENT_TOOL_NAME,
       label: 'Agent',
       description:
-        'Spawn a subagent for a focused subtask. Prefer parallel background spawns for independent work. name = personified nickname from the subtask (e.g. research→小研/Scout); description = short 3–5 word label; prompt = full brief. Returns agent_id immediately when run_in_background (default true).',
+        'Spawn a subagent for a focused subtask. Prefer parallel background spawns for independent work. name = personified nickname from the subtask (e.g. research→小研/Scout); description = short 3–5 word label; prompt = full brief. Returns agent_id immediately when run_in_background (default true). If the system prompt lists 用户预设小助理 (preset subagents), prefer dispatching a matching preset over creating a new subagent; create ad-hoc only when no preset fits the subtask.',
       promptSnippet: 'Spawn parallel subagents for independent subtasks',
       promptGuidelines: [
         'Split independent work into multiple Agent calls with run_in_background true',
@@ -169,6 +169,7 @@ export function registerSubagentTools(pi: ExtensionAPI): void {
         'description is a short UI label (3–5 words)',
         'Join results with get_subagent_result (wait true when needed)',
         'Do not nest Agent inside a subagent (depth 1)',
+        'Prefer a matching 用户预设小助理 preset when the prompt lists one; else create ad-hoc',
       ],
       parameters: AgentParamsSchema,
       async execute(_id, params) {

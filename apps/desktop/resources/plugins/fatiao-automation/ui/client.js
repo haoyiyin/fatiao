@@ -299,10 +299,10 @@ return (ctx) => {
       return null
     }
     const lastRunRender = (job) => {
-      return React.createElement('div', null,
-        React.createElement('div', { style: { whiteSpace: 'nowrap' } },
-          statusTag(job.lastStatus),
-          React.createElement('span', null, job.lastRunAt ? fmtDateTime(job.lastRunAt) : t('plugin.fatiao-automation.row.never'))),
+      const full = job.lastRunAt ? fmtDateTime(job.lastRunAt) : t('plugin.fatiao-automation.row.never')
+      return React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+        statusTag(job.lastStatus),
+        React.createElement(antd.Typography.Text, { ellipsis: { tooltip: full }, style: { maxWidth: '100%' } }, full),
       )
     }
     const columns = [

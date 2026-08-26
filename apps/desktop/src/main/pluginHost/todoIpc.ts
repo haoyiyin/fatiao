@@ -48,6 +48,32 @@ export function todoGateAllows(dataRoot: string | undefined): boolean {
   return capabilityEnabled(dataRoot, 'todo')
 }
 
+// ── Explicit sessionId extraction (optional per-session todo dock) ──
+// Returns:
+//   null     → no sessionId key present (caller falls back to active session)
+//   'invalid' → key present but fails validation
+//   string   → valid explicit sessionId
+const SESSION_ID_RE = /^[^/\\\x00-\x1f]{1,200}$/
+export function explicitTodoSessionId(params: unknown): string | null | 'invalid' {
+  if (params == null || typeof params !== 'object') return null
+  const obj = params as Record<string, unknown>
+  if (!('sessionId' in obj)) return null
+  const v = obj.sessionId
+  if (typeof v !== 'string' || !SESSION_ID_RE.test(v)) return 'invalid'
+  return v
+}
+
+// Resolve the session to target: explicit param wins; absent → injected resolver
+// (defaults to the active ALS/panel session). Exposed for selfcheck.
+export function resolveTodoSessionId(
+  params: unknown,
+  resolver: () => string | null = resolveActiveTodoSessionId,
+): string | null | 'invalid' {
+  const explicit = explicitTodoSessionId(params)
+  if (explicit !== null) return explicit
+  return resolver()
+}
+
 // ── Store interface: one real impl; mock in selfcheck ──
 export interface TodoStore {
   get(sessionId: string): TaskState
@@ -174,26 +200,30 @@ function denyNoSession(): Err {
 }
 
 export function registerTodoIpc(dataRoot: string, ipcMain: IpcMain): void {
-  const withTodoSession = <T>(fn: (sessionId: string) => Result<T>): Result<T> => {
+  const withTodoSession = <T>(
+    params: unknown,
+    fn: (sessionId: string) => Result<T>,
+  ): Result<T> => {
     if (!todoGateAllows(dataRoot)) return denyDisabled()
-    const sid = resolveActiveTodoSessionId()
+    const sid = resolveTodoSessionId(params)
+    if (sid === 'invalid') return failure('invalid sessionId', 'E_INVALID')
     if (!sid) return denyNoSession()
     return fn(sid)
   }
 
   ipcMain.handle('pluginTodo:list', (_e, params: unknown): Result<{ tasks: Task[]; nextId: number }> =>
-    withTodoSession((sid) => todoListOp(realTodoStore, sid, params)),
+    withTodoSession(params, (sid) => todoListOp(realTodoStore, sid, params)),
   )
 
   ipcMain.handle('pluginTodo:add', (_e, params: unknown): Result<{ task: Task }> =>
-    withTodoSession((sid) => todoAddOp(realTodoStore, sid, params)),
+    withTodoSession(params, (sid) => todoAddOp(realTodoStore, sid, params)),
   )
 
   ipcMain.handle('pluginTodo:update', (_e, params: unknown): Result<{ task: Task }> =>
-    withTodoSession((sid) => todoUpdateOp(realTodoStore, sid, params)),
+    withTodoSession(params, (sid) => todoUpdateOp(realTodoStore, sid, params)),
   )
 
   ipcMain.handle('pluginTodo:remove', (_e, params: unknown): Result<{ id: number }> =>
-    withTodoSession((sid) => todoRemoveOp(realTodoStore, sid, params)),
+    withTodoSession(params, (sid) => todoRemoveOp(realTodoStore, sid, params)),
   )
 }

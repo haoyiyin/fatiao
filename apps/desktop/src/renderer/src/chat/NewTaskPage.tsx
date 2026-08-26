@@ -390,7 +390,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             <div className="ft-composer-left-rail-slot">
               <HostSlotOutlet
                 name="conversation.input.left"
-                owner={{ kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
+                owner={{ sessionId: store.activeSessionId, kbIds, kbOptions, applyKbKeys, loadKbs, disabled: !kbFactoryOn, locale }}
               />
             </div>
             <div className="ft-composer-left-rail-bottom">
@@ -556,7 +556,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             })}
           </div>
         )}
-        <HostSlotOutlet name="conversation.input.dock" />
+        <HostSlotOutlet name="conversation.input.dock" owner={{ sessionId: store.activeSessionId }} />
         <HostSlotOutlet name="conversation.input.plan" />
         <div style={{ position: 'relative' }}>
           <div

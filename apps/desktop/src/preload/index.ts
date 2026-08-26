@@ -324,7 +324,7 @@ const api = {
   },
 
   // ── Plugin Todo (capability-gated: todo) ──
-  pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }): Promise<unknown> =>
+  pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted'; sessionId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('pluginTodo:list', params ?? {}),
   pluginTodoAdd: (params: {
     subject: string
@@ -333,6 +333,7 @@ const api = {
     blockedBy?: number[]
     owner?: string
     metadata?: Record<string, unknown>
+    sessionId?: string
   }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:add', params),
   pluginTodoUpdate: (params: {
     id: number
@@ -344,8 +345,9 @@ const api = {
     metadata?: Record<string, unknown>
     addBlockedBy?: number[]
     removeBlockedBy?: number[]
+    sessionId?: string
   }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:update', params),
-  pluginTodoRemove: (params: { id: number }): Promise<unknown> =>
+  pluginTodoRemove: (params: { id: number; sessionId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('pluginTodo:remove', params),
 
   // ── Plugin Ask (capability-gated: askUser) ──

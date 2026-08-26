@@ -268,9 +268,11 @@ interface MessageBubbleProps {
     knowledgeBases?: { id: string; name: string }[],
   ) => void
   canEdit?: boolean
+  isLastAssistant?: boolean
+  sessionId?: string
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -501,7 +503,7 @@ export default function MessageBubble({ message, onEditSave, canEdit }: MessageB
               {bodyBlock}
               {metaBlock}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                <HostSlotOutlet name="conversation.chat.assistant-actions" />
+                <HostSlotOutlet name="conversation.chat.assistant-actions" owner={{ isLast: isLastAssistant, sessionId }} />
               </div>
             </div>
           </div>

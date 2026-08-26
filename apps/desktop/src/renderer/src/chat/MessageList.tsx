@@ -184,6 +184,8 @@ export default function MessageList({
           <MessageBubble
             message={m}
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
+            isLastAssistant={i === lastAssistantIdx}
+            sessionId={active?.id}
             onEditSave={
               onEditSave && active
                 ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>

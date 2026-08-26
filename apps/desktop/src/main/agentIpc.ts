@@ -436,10 +436,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           // runs without these host contexts, on BOTH paths.
           beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
           beginAskUserRunContext(sessionId, handle.runId, emit)
+          // todo dock refresh needs the host context on BOTH paths: sandboxed
+          // runs execute the plugin todo tool in MAIN (hostRunner invokePluginTool).
+          beginTodoRunContext(sessionId, handle.runId, emit) // ponytail: no endTodoRunContext here — main-side cleanup is next-run overwrite via beginTodoRunContext + clearTodoSession.
           const inproc = path === 'inproc'
-          if (inproc) {
-            beginTodoRunContext(sessionId, handle.runId, emit)
-          }
           try {
             if (inproc) {
               // Subagent context must be live BEFORE runPiGoal so in-proc pi
