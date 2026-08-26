@@ -182,17 +182,17 @@ function makeDir(files) {
   }
 }
 
-// 6. empty pack (plugin.json but no bricks and no ports) → row null
+// 6. empty pack (plugin.json but no bricks) → row null
 {
   const manifest = { id: 'empty', name: 'Empty', version: '0.0.1', api: 2 }
   const dir = makeDir({ 'plugin.json': JSON.stringify(manifest) })
   const row = readUserPluginRow(dir, 'empty')
-  check('empty pack (no bricks, no ports) → row null', row === null)
+  check('empty pack (no bricks) → row null', row === null)
   rmSync(dir, { recursive: true, force: true })
 }
 
-// 7. ports-only factory-shaped id is ok to PARSE but disk SAFE_SLUG pack with
-//    ports-only and no brick files → null.
+// 7. legacy `ports` key is dropped from the schema → strict parse rejects it.
+//    disk SAFE_SLUG pack with a stray ports key and no brick files → null.
 {
   let parsed = false
   try {
@@ -201,11 +201,11 @@ function makeDir(files) {
   } catch {
     parsed = false
   }
-  check('ports-only manifest parses', parsed)
+  check('manifest carrying dropped `ports` key fails strict parse', !parsed)
 
   const dir = makeDir({ 'plugin.json': JSON.stringify({ id: 'mypack', name: 'My', version: '0.0.1', api: 2, ports: ['model'] }) })
   const row = readUserPluginRow(dir, 'mypack')
-  check('SAFE_SLUG pack with ports-only and no brick files → null', row === null)
+  check('SAFE_SLUG pack with stray ports key and no brick files → null', row === null)
   rmSync(dir, { recursive: true, force: true })
 }
 

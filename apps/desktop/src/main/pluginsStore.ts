@@ -1174,19 +1174,6 @@ export function setPluginConfig(
 }
 
 // ── Declarative purge ──
-//
-// PACK_PURGE_FALLBACK is the step-② slug→purge-key bridge for the legacy
-// fatiao-* factory packs that do NOT yet declare `purge` in their manifests.
-// It keeps removePlugin converging on the declarative purge whitelist while
-// the packs are migrated. Deleted in a later step once every pack declares
-// `purge` itself.
-export const PACK_PURGE_FALLBACK: Record<string, PurgeKey[]> = {
-  'fatiao-memory': ['memory'],
-  'fatiao-knowledge': ['knowledge'],
-  'fatiao-automation': ['jobs'],
-  'fatiao-evolution': ['evolution'],
-  'fatiao-subagent': ['subagents'],
-}
 
 /**
  * Kill all running subagents (drain), broadcasting into active agentWorker
@@ -1330,11 +1317,10 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   if (!existsSync(pluginDir)) return
 
   // Read the manifest BEFORE rmSync so we can collect this pack's declarative
-  // purge keys (manifest.purge, falling back to the legacy PACK_PURGE_FALLBACK
-  // slug map for packs that don't declare it yet). The cleanup hooks must know
-  // what data this pack owned before the dir is gone.
+  // purge keys (manifest.purge). The cleanup hooks must know what data this
+  // pack owned before the dir is gone.
   const manifest = readPluginManifestFile(pluginDir)
-  const purgeKeys = manifest?.purge ?? PACK_PURGE_FALLBACK[slug] ?? []
+  const purgeKeys = manifest?.purge ?? []
   const isSubagentCapability = manifest?.capabilities?.subagent === true
 
   rmSync(pluginDir, { recursive: true, force: true })

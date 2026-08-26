@@ -96,21 +96,6 @@ const PluginManifestSchema = z
     version: z.string().regex(SEMVER),
     api: z.literal(2),
     bricks: z.array(z.enum(['provider', 'tools', 'ui', 'i18n'])).max(4).optional(),
-    ports: z
-      .array(
-        z.enum([
-          'model',
-          'memory',
-          'workspaceTab',
-          'evolution',
-          'knowledge',
-          'automation',
-          'nav',
-          'pane',
-        ]),
-      )
-      .max(8)
-      .optional(),
     panes: z
       .record(
         z.enum(['output', 'evolution', 'composer', 'knowledge', 'automation', 'settings.model']),
@@ -311,8 +296,8 @@ export function readUserPluginRow(
   if (!SAFE_SLUG.test(slug)) return null
   if (!declaredBricksPresent(pluginDir, manifest)) return null
   // A user disk pack must have at least one brick file on disk (factory
-  // ports are in-process later, so a ports-only pack with no brick files is
-  // not a loadable user pack).
+  // bricks are provided in-process, so a bricks-less pack with no brick files
+  // is not a loadable user pack).
   const hasBricks = resolveBricks(pluginDir, manifest)
   if (!hasBricks) return null
   return manifest

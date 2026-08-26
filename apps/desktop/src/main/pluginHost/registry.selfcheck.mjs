@@ -57,14 +57,14 @@ function check(name, cond) {
 }
 
 // Real seed content for fatiao-knowledge (dotted manifest id, ui brick).
-// ports:['knowledge'] is the declarative gating signal for the knowledge backend.
+// capabilities.knowledge is the declarative gating signal for the knowledge backend.
 const KNOWLEDGE_MANIFEST = {
   id: 'fatiao.knowledge',
   name: '知识库',
   version: '1.0.0',
   api: 2,
   bricks: ['ui'],
-  ports: ['knowledge'],
+  capabilities: { knowledge: true },
 }
 const ANCHOR_CLIENT = `return (ctx) => {
   // Anchor only — keeps the pack loadable (validator requires ≥1 register).

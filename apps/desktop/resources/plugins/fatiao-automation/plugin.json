@@ -8,5 +8,6 @@
   "api": 2,
   "bricks": ["ui"],
   "capabilities": { "schedule": true },
-  "pins": { "shell.nav.item": true }
+  "pins": { "shell.nav.item": true },
+  "purge": ["jobs"]
 }

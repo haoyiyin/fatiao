@@ -1487,12 +1487,19 @@ rmSync(importRoot, { recursive: true, force: true })
 {
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactoryMem-'))
   const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
-  const placeFactoryPack = (slug, id) => {
+  const placeFactoryPack = (slug, id, purge) => {
     const dir = join(factoryRoot, 'agent', 'plugins', slug)
     fs.mkdirSync(join(dir, 'ui'), { recursive: true })
     fs.writeFileSync(
       join(dir, 'plugin.json'),
-      JSON.stringify({ id, name: slug, version: '1.0.0', api: 2, bricks: ['ui'] }),
+      JSON.stringify({
+        id,
+        name: slug,
+        version: '1.0.0',
+        api: 2,
+        bricks: ['ui'],
+        ...(purge ? { purge } : {}),
+      }),
       'utf-8',
     )
     // Use the real seed client.js (anchor — validator requires ≥1 register).
@@ -1500,10 +1507,10 @@ rmSync(importRoot, { recursive: true, force: true })
     fs.writeFileSync(join(dir, 'ui', 'client.js'), seedClient, 'utf-8')
     return dir
   }
-  const memDir = placeFactoryPack('fatiao-memory', 'fatiao-memory')
-  const evoDir = placeFactoryPack('fatiao-evolution', 'fatiao-evolution')
-  const kbDir = placeFactoryPack('fatiao-knowledge', 'fatiao-knowledge')
-  const autoDir = placeFactoryPack('fatiao-automation', 'fatiao-automation')
+  const memDir = placeFactoryPack('fatiao-memory', 'fatiao-memory', ['memory'])
+  const evoDir = placeFactoryPack('fatiao-evolution', 'fatiao-evolution', ['evolution'])
+  const kbDir = placeFactoryPack('fatiao-knowledge', 'fatiao.knowledge', ['knowledge'])
+  const autoDir = placeFactoryPack('fatiao-automation', 'fatiao-automation', ['jobs'])
 
   // Seed purge-target data so removal is observable (not just the pack dir).
   fs.mkdirSync(join(factoryRoot, 'agent', 'memory'), { recursive: true })
@@ -1598,7 +1605,7 @@ rmSync(importRoot, { recursive: true, force: true })
   fs.mkdirSync(join(subPackDir, 'ui'), { recursive: true })
   fs.writeFileSync(
     join(subPackDir, 'plugin.json'),
-    JSON.stringify({ id: 'fatiao-subagent', name: 'fatiao-subagent', version: '1.0.0', api: 2, bricks: ['ui'] }),
+    JSON.stringify({ id: 'fatiao-subagent', name: 'fatiao-subagent', version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { subagent: true }, purge: ['subagents'] }),
     'utf-8',
   )
   const seedClient = fs.readFileSync(joinPath(seedRoot, 'fatiao-subagent', 'ui', 'client.js'), 'utf-8')
@@ -1635,8 +1642,7 @@ rmSync(importRoot, { recursive: true, force: true })
 // ── Step ②: declarative purge — a pack declaring purge:[...] gets its data
 // cleared on uninstall; capabilities.subagent triggers subagent drain+wipe;
 // a pack declaring NO purge (and no subagent capability) does NOT clear data.
-// These use fake packs so only the manifest drives the cleanup (no reliance
-// on PACK_PURGE_FALLBACK slug special-casing). ──
+// These use fake packs so only the manifest drives the cleanup. ──
 {
   const declRoot = mkdtempSync(join(tmpdir(), 'pluginsDeclPurge-'))
 

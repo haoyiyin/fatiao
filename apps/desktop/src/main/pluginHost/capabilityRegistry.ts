@@ -2,8 +2,7 @@
 //
 // plugin.json `capabilities` is the declarative source of truth: an enabled
 // plugin declares the host capabilities it needs. Feature gates read whether
-// any enabled plugin has a truthy capability. Until S1.6, knowledgePort keeps
-// a legacy `ports: ['knowledge']` alias.
+// any enabled plugin has a truthy capability.
 //
 // Pure node fs. No electron. No extra deps.
 
