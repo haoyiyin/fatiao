@@ -43,14 +43,18 @@ function check(cond, label) {
 // Free Stage-1 tool so the "free step runs" path can invoke the real registry.
 // Type is erased at runtime; registry only calls def.schema.safeParse(args).
 register({
-  name: 'clipboard.get',
+  name: 'skill.list',
   description: 'selfcheck free tool',
   schema: { safeParse: () => ({ success: true, data: {} }) },
   fn: () => ({ ok: true, value: 'clip-ok' }),
 })
 
+// Approval-gated tool: the only remaining approval-gated path is the plugin
+// instance tool family (plugin.<slug>.<tool> is always Stage-2; static
+// STAGE2/STAGE3 lists are empty). browser.*/clipboard.* etc. are now
+// capability-gated (cap ON = Stage-1 free, OFF = deny), NOT approval-gated.
 register({
-  name: 'browser.click',
+  name: 'plugin.demo.gated',
   description: 'selfcheck gated tool',
   schema: { safeParse: () => ({ success: true, data: {} }) },
   fn: () => ({ ok: true, value: 'clicked-ok' }),
@@ -69,7 +73,7 @@ async function run_() {
   // ── gated step without approval context → fails closed ──
   const gated = await run('g', {
     runId: 'no-ctx',
-    steps: [{ name: 'browser.click', args: {} }],
+    steps: [{ name: 'plugin.demo.gated', args: {} }],
   })
   check(gated.ok === false, 'gated step without context fails closed')
   check(/approval rejected/.test(gated.message ?? ''), 'gated step without context is rejected (no park)')
@@ -94,7 +98,7 @@ async function run_() {
   endApprovalRunContext('ctx-ro')
 
   // ── free Stage-1 step → runs ──
-  const free = await run('g', { steps: [{ name: 'clipboard.get', args: {} }] })
+  const free = await run('g', { steps: [{ name: 'skill.list', args: {} }] })
   check(free.ok === true, 'free Stage-1 step runs')
   check(free.steps[0]?.value === 'clip-ok', 'free step returns value')
 
@@ -104,7 +108,7 @@ async function run_() {
   let parkedResolved = false
   const parked = run('g', {
     runId: 'ctx-run',
-    steps: [{ name: 'browser.click', args: {} }],
+    steps: [{ name: 'plugin.demo.gated', args: {} }],
   }).then((r) => {
     parkedResolved = true
     return r
@@ -126,7 +130,7 @@ async function run_() {
   beginApprovalRunContext('g', 'ctx-run-end', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
   const rejected = run('g', {
     runId: 'ctx-run-end',
-    steps: [{ name: 'browser.click', args: {} }],
+    steps: [{ name: 'plugin.demo.gated', args: {} }],
   })
   endApprovalRunContext('ctx-run-end')
   const rejectedResult = await rejected
