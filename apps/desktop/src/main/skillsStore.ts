@@ -29,7 +29,6 @@ export type SkillRow = {
 
 /** Factory catalog kept only for seed + compatibility; no skill is privileged. */
 export const FACTORY_SKILLS: ReadonlyArray<string> = [
-  'write-a-skill',
   'caveman',
   'ponytail',
   // work
@@ -416,10 +415,10 @@ export function removeSkill(
 function isSkillsBundleDir(p: string): boolean {
   try {
     if (!existsSync(p) || !statSync(p).isDirectory()) return false
-    // flat layout: p/<slug>/SKILL.md (check write-a-skill)
-    if (existsSync(join(p, 'write-a-skill', 'SKILL.md'))) return true
-    // legacy nested: p/default/write-a-skill/SKILL.md
-    if (existsSync(join(p, 'default', 'write-a-skill', 'SKILL.md'))) return true
+    // flat layout: p/<slug>/SKILL.md (check caveman)
+    if (existsSync(join(p, 'caveman', 'SKILL.md'))) return true
+    // legacy nested: p/default/caveman/SKILL.md
+    if (existsSync(join(p, 'default', 'caveman', 'SKILL.md'))) return true
     return false
   } catch {
     return false

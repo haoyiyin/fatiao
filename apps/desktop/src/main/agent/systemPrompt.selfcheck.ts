@@ -115,7 +115,7 @@ assert(/skill_author/.test(SYSTEM_PROMPT), 'contains skill_author save guidance'
 assert(/技能已保存为/.test(SYSTEM_PROMPT), 'success line is 技能已保存为')
 assert(!/技能草稿|Skill draft|写草稿/.test(SYSTEM_PROMPT), 'no draft wording')
 assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'no skill-save ask guidance')
-assert(/write-a-skill/.test(SYSTEM_PROMPT), 'references write-a-skill factory skill')
+assert(/When to Use/.test(SYSTEM_PROMPT), 'body guidance describes When to Use / Procedure / Pitfalls / Verification')
 assert(/可写 agent\/skills/.test(SYSTEM_PROMPT), 'sandbox may write agent/skills (kernel sandbox guidance)')
 assert(/agent\/skills\/<slug>\//.test(SYSTEM_PROMPT) || /agent\/skills\/<slug>/.test(SYSTEM_PROMPT), 'flat agent/skills/<slug> layout')
 assert(!/出厂技能在/.test(SYSTEM_PROMPT) && !/用户安装在 custom/.test(SYSTEM_PROMPT), 'no factory-vs-custom loading contrast')

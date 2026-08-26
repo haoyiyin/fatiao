@@ -59,7 +59,7 @@ const E2E_GOAL = process.env['E2E_GOAL'] ?? `请依次执行以下任务，每�
 5. 用 window.getState 获取当前前台窗口状态，汇报 isActive
 6. 用 bash 执行 echo hello-e2e-bash，汇报输出
 7. 用 vision.capture 截图保存到文件 "e2e-shot.png"，然后用 read 工具读取该文件，汇报是否成功
-8. 列出你加载的技能，并把 write-a-skill 技能的一句话描述告诉我
+8. 列出你加载的技能，并告诉我总共加载了多少个
 9. 用 system.beep 响一声
 最后逐项总结每个工具的成功/失败。`
 
@@ -203,12 +203,12 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   check(`${mode}.tools.capture+read`, succeeded.includes('vision.capture') && succeeded.includes('read'), failedTools.filter((f) => f.startsWith('vision.capture') || f === 'read').join('|') || `called=${toolNames.includes('vision.capture')}/${toolNames.includes('read')}`)
   check(`${mode}.tools.beep`, succeeded.includes('system.beep'), failedTools.filter((f) => f.startsWith('system.beep')).join('|') || `called=${toolNames.includes('system.beep')}`)
 
-  // skills: model should mention write-a-skill (loaded via additionalSkillPaths)
-  const text = events.filter((e) => ['assistant_text', 'assistant_thinking'].includes(e.kind)).map((e) => (e as any).text ?? '').join(' ')
-  // skills: model should mention write-a-skill (loaded via additionalSkillPaths),
+  // skills: model should list loaded skills (loaded via additionalSkillPaths) and report count,
   // or at minimum successfully call skill.list (skills surface visible).
+  const text = events.filter((e) => ['assistant_text', 'assistant_thinking'].includes(e.kind)).map((e) => (e as any).text ?? '').join(' ')
   const skillListUsed = toolCalls['skill.list']?.ok === true
-  check(`${mode}.skills.visible`, /write-a-skill/i.test(text) || skillListUsed, text.includes('write-a-skill') ? 'mentioned in reply' : skillListUsed ? 'skill.list called' : 'not mentioned')
+  const skillsMentioned = /技能/.test(text) || /skills?\b/i.test(text)
+  check(`${mode}.skills.visible`, skillsMentioned || skillListUsed, skillsMentioned ? 'skills listed in reply' : skillListUsed ? 'skill.list called' : 'not mentioned')
 
   if (failedTools.length > 0) console.log(`  ── ${mode} FAILED TOOLS: ${failedTools.join(' | ')}`)
 

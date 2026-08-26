@@ -81,7 +81,7 @@ export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OP
 export const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写入 agent/skills/<slug>/SKILL.md：
 - slug：kebab-case，≤3 词
 - description：一行「何时用」
-- body：具体步骤 + 坑 + 验证（参照 write-a-skill 的结构）
+- body：分节写清 When to Use / Procedure / Pitfalls / Verification
 写完后回复用户**一句话**：技能已保存为 <slug>。/ 英文 "Skill saved as <slug>."
 无草稿档：落盘即正式技能，下次会话加载。**禁止**说「草稿/未确认/不能用」。
 琐碎/一次性/单步任务：**禁止**写技能。`

@@ -79,15 +79,15 @@ async function run(dataRoot) {
   try {
     await upsertHarnessOp(deps, {
       kind: 'skill',
-      title: 'write-a-skill',
-      content: '---\nname: write-a-skill\ndescription: x\n---\n',
-      id: 'write-a-skill',
+      title: 'caveman',
+      content: '---\nname: caveman\ndescription: x\n---\n',
+      id: 'caveman',
     })
   } catch {
     threw = true
   }
   assert(!threw, 'factory slug upsert allowed (no skill privileged)')
-  await removeHarnessOp(deps, 'skill', 'write-a-skill')
+  await removeHarnessOp(deps, 'skill', 'caveman')
 
   // 4. malformed frontmatter rejected
   threw = false

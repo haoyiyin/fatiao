@@ -102,7 +102,7 @@ function proposal(edits, overrides = {}) {
     'validateEdit base_system_prompt',
   )
   assert(
-    validateEdit({ action: 'create', kind: 'skill', id: 'write-a-skill', title: 't', content: 'c' }, mkState()).error ===
+    validateEdit({ action: 'create', kind: 'skill', id: 'caveman', title: 't', content: 'c' }, mkState()).error ===
       'FACTORY_SLUG_REJECTED',
     'validateEdit factory slug',
   )
@@ -197,7 +197,7 @@ function proposal(edits, overrides = {}) {
 {
   const base = mkState()
   const res = applyRefinementProposal(
-    proposal([{ action: 'create', kind: 'skill', id: '', title: 'Write a Skill', content: 'x' }]),
+    proposal([{ action: 'create', kind: 'skill', id: '', title: 'Caveman', content: 'x' }]),
     base,
     structuredClone(base),
   )

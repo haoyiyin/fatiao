@@ -48,7 +48,6 @@ export const AUTO_REFINE_MAX_OUTPUT_TOKENS = 4096
 // skillsStore would break plain-node typeless ESM (extensionless relative
 // import), so the slug list is copied here.
 const FACTORY_SLUGS = new Set<string>([
-  'write-a-skill',
   'caveman',
   'ponytail',
   'docx',
