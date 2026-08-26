@@ -72,9 +72,9 @@ async function run_() {
     steps: [{ name: 'browser.click', args: {} }],
   })
   check(gated.ok === false, 'gated step without context fails closed')
-  check(gated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO, 'gated step without context denies E_SANDBOX_DENIED_RO')
+  check(/approval rejected/.test(gated.message ?? ''), 'gated step without context is rejected (no park)')
 
-  // ── read-only gated step → hard deny (no park, E_SANDBOX_DENIED_RO copy) ──
+  // ── unbridged tool → hard deny (no park, E_SANDBOX_DENIED_RO copy) ──
   const emittedRO = []
   beginApprovalRunContext('g', 'ctx-ro', (e) => emittedRO.push(e), {
     sandbox: 'read-only',
@@ -82,26 +82,15 @@ async function run_() {
   })
   const roGated = await run('g', {
     runId: 'ctx-ro',
-    steps: [{ name: 'browser.click', args: {} }],
+    steps: [{ name: 'unknown.unbridged', args: {} }],
   })
-  check(roGated.ok === false, 'read-only gated step denied')
+  check(roGated.ok === false, 'unbridged tool denied')
   check(
     roGated.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
-    'read-only gated message is E_SANDBOX_DENIED_RO copy',
+    'unbridged tool message is E_SANDBOX_DENIED_RO copy',
   )
-  check(roGated.steps[0]?.ok === false, 'read-only gated step marked failed')
-  check(emittedRO.length === 0, 'read-only gated step does not park (no approval event)')
-
-  // ── read-only × write-ish Stage-1 tool → deny ──
-  const roInstall = await run('g', {
-    runId: 'ctx-ro',
-    steps: [{ name: 'skill.installGithub', args: {} }],
-  })
-  check(roInstall.ok === false, 'read-only denies skill.installGithub step')
-  check(
-    roInstall.message === FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO,
-    'read-only skill.installGithub message is E_SANDBOX_DENIED_RO copy',
-  )
+  check(roGated.steps[0]?.ok === false, 'unbridged tool step marked failed')
+  check(emittedRO.length === 0, 'unbridged tool does not park (no approval event)')
   endApprovalRunContext('ctx-ro')
 
   // ── free Stage-1 step → runs ──

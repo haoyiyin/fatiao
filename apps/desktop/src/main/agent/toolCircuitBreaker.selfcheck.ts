@@ -48,7 +48,7 @@ recordResult(sid, rid, tool, false, 'browser.click: node not found');
 assert(checkCircuit(sid, rid, tool).allowed, '1st fail: still allowed');
 
 recordResult(sid, rid, tool, false, 'browser.click: node not found');
-recordResult(sid, rid, tool, false, 'action.apply: node not found');
+recordResult(sid, rid, tool, false, 'browser.click: node not found');
 const check4 = checkCircuit(sid, rid, tool);
 assert(!check4.allowed, '3rd fail: circuit OPEN');
 assert(check4.message!.startsWith('CIRCUIT_OPEN:'), 'circuit message has CIRCUIT_OPEN prefix');

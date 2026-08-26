@@ -52,8 +52,8 @@ async function main(): Promise<number> {
   registerKnowledgeTools()
 
   // ── 1. bridged tool face: every name resolves in registry, none denied ──
-  // listBridgedToolNames() returns API-safe names (action_get); registry uses
-  // dotted ids (action.get) — resolve via fromApiToolName like hostRunner does.
+  // listBridgedToolNames() returns API-safe names; the registry keys bridged
+  // tools by dotted id — normalize underscore forms via toReg to compare.
   const bridged = listBridgedToolNames()
   const toReg = (n: string): string => n.includes('.') ? n : n.replace(/_/, '.')
   const missing = bridged.map(toReg).filter((n) => !getTool(n))
