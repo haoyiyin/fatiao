@@ -1,0 +1,14 @@
+{
+  "zh": {
+    "title": "剪贴板",
+    "desc": "读写系统剪贴板文本：agent 可直接读取或写入剪贴板内容。",
+    "riskTitle": "风险提示",
+    "riskBody": "读取与写入剪贴板均免批执行；禁用即全部关闭。"
+  },
+  "en": {
+    "title": "Clipboard",
+    "desc": "Read and write system clipboard text: the agent can read or write clipboard content directly.",
+    "riskTitle": "Risk notice",
+    "riskBody": "Both reading and writing the clipboard run approval-free; disabling switches them all off."
+  }
+}

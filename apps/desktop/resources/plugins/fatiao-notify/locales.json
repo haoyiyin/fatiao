@@ -1,0 +1,14 @@
+{
+  "zh": {
+    "title": "桌面通知",
+    "desc": "发送系统桌面通知：agent 可向用户弹出通知气泡或提示音。",
+    "riskTitle": "风险提示",
+    "riskBody": "发送通知免批执行；禁用即关闭。"
+  },
+  "en": {
+    "title": "Desktop Notify",
+    "desc": "Send system desktop notifications: the agent can pop up notification bubbles or alerts to the user.",
+    "riskTitle": "Risk notice",
+    "riskBody": "Sending notifications runs approval-free; disabling switches it off."
+  }
+}
