@@ -248,7 +248,7 @@ export function registerPluginsIpc(
         if (!row) {
           return failure('Plugin not found')
         }
-        removeAnyPlugin(dataRoot, parsed.data.pluginId)
+        await removeAnyPlugin(dataRoot, parsed.data.pluginId)
         void syncPluginProviders(dataRoot)
           .then(() => notifyProvidersChanged())
           .catch(() => { /* runtime not ready */ })

@@ -14,7 +14,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath, join, resolve } from 'node:path'
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 registerHooks({
@@ -165,6 +165,34 @@ resetLocaleOverlays()
 check(
   JSON.stringify(listLocales()) === JSON.stringify(['zh', 'en']),
   'f. resetLocaleOverlays() → listLocales back to [zh, en]',
+)
+
+// ── g. static lifecycle assertions (source inspection) ──
+// Prove the plugin-remove lifecycle runs disposers and awaits disk removal by
+// inspecting the real sources: registry.ts must runDispose before removePlugin,
+// and the plugins:remove IPC handler must await removeAnyPlugin.
+const registrySrc = readFileSync(
+  join(process.cwd(), 'apps/desktop/src/main/pluginHost/registry.ts'),
+  'utf-8',
+)
+const removeFnStart = registrySrc.indexOf('export async function removeAnyPlugin')
+const removeFnBody = registrySrc.slice(
+  removeFnStart,
+  registrySrc.indexOf('export function pushDisposer', removeFnStart),
+)
+check(
+  removeFnBody.includes('runDispose(row.slug)') &&
+    removeFnBody.indexOf('runDispose(') < removeFnBody.indexOf('removePlugin('),
+  'g. removeAnyPlugin calls runDispose before removePlugin',
+)
+
+const ipcSrc = readFileSync(
+  join(process.cwd(), 'apps/desktop/src/main/pluginsIpc.ts'),
+  'utf-8',
+)
+check(
+  /await removeAnyPlugin\(dataRoot, parsed\.data\.pluginId\)/.test(ipcSrc),
+  'g. plugins:remove handler awaits removeAnyPlugin',
 )
 
 rmSync(dataRoot, { recursive: true, force: true })

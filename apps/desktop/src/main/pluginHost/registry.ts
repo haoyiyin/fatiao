@@ -69,8 +69,13 @@ export function setAnyPluginEnabled(
   return tagKind(row)
 }
 
-export function removeAnyPlugin(dataRoot: string, pluginIdOrSlug: string): void {
-  removePlugin(dataRoot, pluginIdOrSlug)
+export async function removeAnyPlugin(
+  dataRoot: string,
+  pluginIdOrSlug: string,
+): Promise<void> {
+  const row = getPlugin(dataRoot, pluginIdOrSlug)
+  if (row) runDispose(row.slug)
+  await removePlugin(dataRoot, pluginIdOrSlug)
 }
 
 export function pushDisposer(slug: string, d: Disposer): void {
