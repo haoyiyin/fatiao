@@ -38,6 +38,7 @@ const {
   SYSTEM_NOTIFY_TOOL_SET,
   WEB_TOOL_SET,
   BROWSER_TOOL_SET,
+  FILE_TOOL_SET,
 } = await import('./bridgePolicy.ts')
 const {
   beginApprovalRunContext,
@@ -65,7 +66,7 @@ const stage1 = STAGE1_FREE_TOOLS[0]
 
 // ── Stage matrix ──
 check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
-check(STAGE1_FREE_TOOLS.length === 8, 'STAGE1_FREE_TOOLS has 8 free tools')
+check(STAGE1_FREE_TOOLS.length === 6, 'STAGE1_FREE_TOOLS has 6 free tools (file family capability-gated)')
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 
 // ── koffi family is now capability-gated, not statically staged ──
@@ -161,7 +162,7 @@ try {
   rmSync(woRoot, { recursive: true, force: true })
 }
 
-// ── Four-family capability gate (clipboard / systemNotify / web / browser) ──
+// ── Five-family capability gate (clipboard / systemNotify / web / browser / file) ──
 // Same dataRoot-aware disk pack model as windowsOps: no pack / disabled →
 // fail-closed deny + absent from bridged names; enabled pack declaring the key
 // → Stage-1 free (allow) + present; equivalent user pack re-lights the gate.
@@ -170,6 +171,7 @@ const FAMILIES = [
   { cap: 'systemNotify', slug: 'fatiao-notify', userSlug: 'mynotify', tool: 'system.notify', set: SYSTEM_NOTIFY_TOOL_SET },
   { cap: 'web', slug: 'fatiao-web', userSlug: 'myweb', tool: 'web.fetch', set: WEB_TOOL_SET },
   { cap: 'browser', slug: 'fatiao-browser', userSlug: 'mybrowser', tool: 'browser.click', set: BROWSER_TOOL_SET },
+  { cap: 'file', slug: 'fatiao-file', userSlug: 'myfile', tool: 'file.search', set: FILE_TOOL_SET },
 ]
 
 for (const fam of FAMILIES) {

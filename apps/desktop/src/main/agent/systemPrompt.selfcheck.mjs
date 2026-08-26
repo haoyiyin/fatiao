@@ -148,7 +148,7 @@ try {
   rmSync(woRoot, { recursive: true, force: true })
 }
 
-// ── Four-family capability gate in the kernel prompt ──
+// ── Five-family capability gate in the kernel prompt ──
 // Closed → each family's disabled copy + tool names omitted; open → family
 // tool names + 已启用 copy present. Mirrors the windowsOps kernel block above.
 const famRoot = mkdtempSync(join(tmpdir(), 'kernel-fam-'))
@@ -159,13 +159,16 @@ try {
   check(!closedKernel.includes('web_fetch'), 'families closed: kernel omits web_fetch')
   check(!closedKernel.includes('browser_open'), 'families closed: kernel omits browser_open')
   check(!closedKernel.includes('system_notify'), 'families closed: kernel omits system_notify')
+  check(!closedKernel.includes('file_search'), 'families closed: kernel omits file_search')
+  check(closedKernel.includes('文件搜索=已停用（插件未启用，相关工具不可调）'), 'families closed: kernel file status = 停用 copy')
 
-  // Write the four factory-equivalent disk packs (clipboard/notify/web/browser).
+  // Write the five factory-equivalent disk packs (clipboard/notify/web/browser/file).
   const famPacks = [
     { slug: 'fatiao-clipboard', cap: 'clipboard' },
     { slug: 'fatiao-notify', cap: 'systemNotify' },
     { slug: 'fatiao-web', cap: 'web' },
     { slug: 'fatiao-browser', cap: 'browser' },
+    { slug: 'fatiao-file', cap: 'file' },
   ]
   for (const p of famPacks) {
     const dir = join(famRoot, 'agent', 'plugins', p.slug)
@@ -184,6 +187,8 @@ try {
   check(openKernel.includes('web_fetch'), 'families open: kernel includes web_fetch')
   check(openKernel.includes('browser_open'), 'families open: kernel includes browser_open')
   check(openKernel.includes('system_notify'), 'families open: kernel includes system_notify')
+  check(openKernel.includes('file_search'), 'families open: kernel includes file_search')
+  check(openKernel.includes('文件搜索=已启用（免批）'), 'families open: kernel file status = 启用 copy')
   check(openKernel.includes('已启用（免批）'), 'families open: kernel shows 启用 copy')
 } finally {
   rmSync(famRoot, { recursive: true, force: true })

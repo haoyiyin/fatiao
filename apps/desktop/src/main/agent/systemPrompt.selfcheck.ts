@@ -189,14 +189,15 @@ function apiList(ids: readonly string[]): string {
   return ids.map(apiId).join(' / ')
 }
 // Mirror systemPrompt.ts tool-list derivation to assert each interpolation lands.
-// app/clipboard/system/browser are no longer static Stage-1 prefixes — they are
+// app/clipboard/system/file/browser are no longer static Stage-1 prefixes — they are
 // capability-gated and merged dynamically; only window/vision remain as the
 // static desktop mirror (and neither is statically staged today).
 const K_DESKTOP_FREE = STAGE1_FREE_TOOLS.filter((id) =>
   ['window', 'vision'].some((p) => id.startsWith(p + '.')),
 )
+// file.* moved to the capability-gated family (capabilities.file), no longer static Stage-1.
 const K_FILE_FREE = STAGE1_FREE_TOOLS.filter((id) =>
-  ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
+  ['artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
 )
 const TOOL_FREE_DESKTOP = apiList(K_DESKTOP_FREE)
 const TOOL_FREE_FILE_ARTIFACT = apiList(K_FILE_FREE)
@@ -217,6 +218,14 @@ for (const { cap, set } of CAPABILITY_TOOL_SETS) {
   const list = apiList(set)
   assert(list.length > 0 && KERNEL_PROMPT.includes(list), `kernel: ${cap} tool list interpolated`)
 }
+// Five-family status line (no dataRoot → every capability open → 已启用（免批）).
+assert(KERNEL_PROMPT.includes('文件搜索=已启用（免批）'), 'kernel: file family status = 启用 copy')
+assert(
+  /剪贴板=已启用（免批）.*桌面通知=已启用（免批）.*联网搜索=已启用（免批）.*内置浏览器=已启用（免批）.*文件搜索=已启用（免批）/.test(
+    KERNEL_PROMPT,
+  ),
+  'kernel: five-family status line lists 剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索',
+)
 // No static Stage-2/3 tools remain (all capability-gated) → empty table.
 assert(TOOL_GATED === '', 'kernel: TOOL_GATED is empty (no static Stage-2/3 tools)')
 
