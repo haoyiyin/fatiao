@@ -131,8 +131,32 @@ registerLocaleStrings('zh', { 'plugin.fatiao-knowledge.nav.label': '知识库' }
 registerLocaleStrings('en', { 'plugin.fatiao-knowledge.nav.label': 'Knowledge Base' })
 check("t('ja', plugin key) falls back to zh overlay", t('ja', 'plugin.fatiao-knowledge.nav.label') === '知识库')
 check("t('en', plugin key) uses en overlay", t('en', 'plugin.fatiao-knowledge.nav.label') === 'Knowledge Base')
-// host key missing in ja overlay still falls back to zh dict (existing behavior)
+// host key missing in ja overlay still falls back to en dict (existing behavior)
 check("t('ja', 'nav.settings') falls back en dict (legacy behavior kept)", t('ja', 'nav.settings') === t('en', 'nav.settings'))
+
+// ── locale-matched overlay lookup: an en-only overlay must NOT beat the zh base ──
+// ── dict for zh users (mixed-language UI fix).                                 ──
+resetLocaleOverlays()
+const zhBaseline = t('zh', 'nav.settings') // zh base dict value
+registerLocaleStrings('en', { 'nav.settings': 'EN_OVERRIDE' })
+check(
+  "t('zh','nav.settings') uses zh base, not en-only overlay",
+  t('zh', 'nav.settings') === zhBaseline && zhBaseline !== 'EN_OVERRIDE',
+)
+check("t('en','nav.settings') uses en overlay (matches requested locale)", t('en', 'nav.settings') === 'EN_OVERRIDE')
+
+// static source assertion: t() consults the requested locale's base dict
+// (locale-matched lookup) BEFORE falling back to the en overlay.
+const i18nSrc = readFileSync(
+  joinPath(process.cwd(), 'apps/desktop/src/renderer/src/i18n/i18n.ts'),
+  'utf8',
+)
+const baseGuardIdx = i18nSrc.indexOf('key in base')
+const enOverlayIdx = i18nSrc.indexOf("overlay.get('en')")
+check(
+  't() base-dict guard precedes en-overlay fallback (source contains locale-match condition)',
+  baseGuardIdx !== -1 && enOverlayIdx !== -1 && baseGuardIdx < enOverlayIdx,
+)
 resetLocaleOverlays()
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)

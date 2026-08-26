@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { App, Button, Empty } from 'antd'
 import { ExpandOutlined, CompressOutlined, MenuFoldOutlined, GlobalOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
@@ -17,6 +17,7 @@ interface OutputPanelProps {
 }
 
 export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEnsureOpen }: OutputPanelProps): JSX.Element {
+  const creatingRef = useRef(false)
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -84,19 +85,27 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                 }
                 return
               }
-              const sid = store.activeSessionId
-              const res = await window.api.browser.create()
-              if (!res.ok) {
-                message.warning(res.message || t(locale, 'chat.unknownError'))
-                return
+              // In-flight guard: a fast double-click must not create a 2nd tab
+              // past the cap 8 while the first create() is still resolving.
+              if (creatingRef.current) return
+              creatingRef.current = true
+              try {
+                const sid = store.activeSessionId
+                const res = await window.api.browser.create()
+                if (!res.ok) {
+                  message.warning(res.message || t(locale, 'chat.unknownError'))
+                  return
+                }
+                const tabId = res.value?.tabId
+                if (!tabId) return
+                dispatch({
+                  type: 'ui/openBrowserTab',
+                  sessionId: sid,
+                  tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
+                })
+              } finally {
+                creatingRef.current = false
               }
-              const tabId = res.value?.tabId
-              if (!tabId) return
-              dispatch({
-                type: 'ui/openBrowserTab',
-                sessionId: sid,
-                tab: { id: tabId, title: res.value?.state?.title ?? '', url: res.value?.state?.url ?? '' },
-              })
             }}
             title={t(locale, 'output.browserNewTab')}
             aria-label={t(locale, 'output.browserNewTab')}

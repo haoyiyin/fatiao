@@ -86,9 +86,9 @@ export default function AskUserCard({ prompt, locale, onAnswer }: Props): JSX.El
         <>
           {(prompt.options && prompt.options.length > 0) && (
             <div className="ft-ask-user-chips">
-              {prompt.options.map((opt) => (
+              {prompt.options.map((opt, i) => (
                 <button
-                  key={opt}
+                  key={`${i}-${opt}`}
                   className="ft-ask-user-chip"
                   onClick={() => handlePickOption(opt)}
                 >
@@ -222,7 +222,7 @@ function PluginAskCard({
       <div className="ft-ask-user-chips">
         {prompt.options.map((opt, i) => (
           <button
-            key={opt}
+            key={`${i}-${opt}`}
             className={`ft-ask-user-chip${checked.includes(i) ? ' ft-ask-user-chip-selected' : ''}`}
             onClick={() => toggle(i)}
           >

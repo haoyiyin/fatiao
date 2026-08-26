@@ -1564,11 +1564,13 @@ export function t(
 ): string {
   let str: string | undefined = overlay.get(locale)?.get(key)
   if (str === undefined) str = overlay.get('zh')?.get(key)
+  // Locale-matched overlay lookup: consult the requested locale's BASE dict
+  // before any cross-locale (en-only plugin) overlay, so an en-only overlay can
+  // never beat the built-in zh base dict for zh users.
+  const base = (locale === 'zh' ? zh : en) as Record<string, string>
+  if (str === undefined && key in base) str = base[key]
   if (str === undefined) str = overlay.get('en')?.get(key)
-  if (str === undefined) {
-    const base = (locale === 'zh' ? zh : en) as Record<string, string>
-    str = base[key]
-  }
+  if (str === undefined) str = base[key]
   if (str === undefined) return key
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
