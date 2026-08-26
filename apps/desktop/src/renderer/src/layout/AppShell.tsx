@@ -88,11 +88,11 @@ export default function AppShell(): JSX.Element {
       try {
         const res = (await window.api.pluginsList()) as {
           ok?: boolean
-          value?: Array<{ slug?: string; enabled?: boolean; ports?: string[] }>
+          value?: Array<{ slug?: string; enabled?: boolean; capabilities?: Record<string, boolean> }>
         }
         const rows = res?.value ?? []
         const kbPresent = rows.some(
-          (r) => r.enabled && (r.ports?.includes('knowledge') ?? false),
+          (r) => r.enabled && (r.capabilities?.knowledge === true),
         )
         setKbFactoryOn(kbPresent)
       } catch {

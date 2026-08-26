@@ -178,11 +178,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     try {
       const res = (await window.api.pluginsList()) as {
         ok?: boolean
-        value?: { slug?: string; enabled?: boolean; ports?: string[] }[]
+        value?: { slug?: string; enabled?: boolean; capabilities?: Record<string, boolean> }[]
       }
       if (res?.ok === false) return
       const rows = Array.isArray(res?.value) ? res.value : []
-      const modelRow = rows.find((r) => r.enabled && (r.ports?.includes('model') ?? false)) ?? null
+      const modelRow = rows.find((r) => r.enabled && (r.capabilities?.model === true)) ?? null
       setModelsFactoryOn(modelRow !== null)
       setModelsFactorySlug(modelRow?.slug ?? null)
     } catch {

@@ -81,7 +81,7 @@ export type PluginRow = {
   enabled: boolean
   toolsCount: number
   toolNames: string[] // plugin.<slug>.<tool>
-  ports?: string[] // manifest-declared runtime ports (e.g. 'model')
+  capabilities?: Record<string, unknown> // manifest-declared capabilities (e.g. { knowledge: true })
   kind?: 'user' | 'factory'
   loadError?: string
 }
@@ -656,7 +656,7 @@ function readPluginRow(
     enabled: !disabled.has(slug),
     toolsCount: toolNames.length,
     toolNames: toolNames.map((t) => `plugin.${slug}.${t}`),
-    ports: manifest.ports,
+    capabilities: manifest.capabilities,
   }
 }
 
@@ -977,7 +977,6 @@ export function authorPlugin(
     /** undefined = leave existing ui/client.js; '' | null = delete; else write. */
     clientJs?: string | null
     capabilities?: Record<string, unknown>
-    ports?: string[]
     pins?: Record<string, boolean>
   },
 ): PluginRow {
@@ -1073,7 +1072,6 @@ export function authorPlugin(
     api: 2,
     bricks,
     ...(input.capabilities ? { capabilities: input.capabilities } : {}),
-    ...(input.ports ? { ports: input.ports } : {}),
     ...(input.pins ? { pins: input.pins } : {}),
   }
   try {
