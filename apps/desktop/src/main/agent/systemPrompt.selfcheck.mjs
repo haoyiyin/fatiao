@@ -148,6 +148,47 @@ try {
   rmSync(woRoot, { recursive: true, force: true })
 }
 
+// ── Four-family capability gate in the kernel prompt ──
+// Closed → each family's disabled copy + tool names omitted; open → family
+// tool names + 已启用 copy present. Mirrors the windowsOps kernel block above.
+const famRoot = mkdtempSync(join(tmpdir(), 'kernel-fam-'))
+try {
+  const closedKernel = buildKernelPrompt(famRoot)
+  check(closedKernel.includes('已停用（插件未启用，相关工具不可调）'), 'families closed: kernel shows 停用 copy')
+  check(!closedKernel.includes('clipboard_get'), 'families closed: kernel omits clipboard_get')
+  check(!closedKernel.includes('web_fetch'), 'families closed: kernel omits web_fetch')
+  check(!closedKernel.includes('browser_open'), 'families closed: kernel omits browser_open')
+  check(!closedKernel.includes('system_notify'), 'families closed: kernel omits system_notify')
+
+  // Write the four factory-equivalent disk packs (clipboard/notify/web/browser).
+  const famPacks = [
+    { slug: 'fatiao-clipboard', cap: 'clipboard' },
+    { slug: 'fatiao-notify', cap: 'systemNotify' },
+    { slug: 'fatiao-web', cap: 'web' },
+    { slug: 'fatiao-browser', cap: 'browser' },
+  ]
+  for (const p of famPacks) {
+    const dir = join(famRoot, 'agent', 'plugins', p.slug)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'plugin.json'),
+      JSON.stringify(
+        { id: p.slug, name: p.slug, version: '1.0.0', api: 2, bricks: ['i18n'], capabilities: { [p.cap]: true } },
+        null,
+        2,
+      ),
+    )
+  }
+  const openKernel = buildKernelPrompt(famRoot)
+  check(openKernel.includes('clipboard_get'), 'families open: kernel includes clipboard_get')
+  check(openKernel.includes('web_fetch'), 'families open: kernel includes web_fetch')
+  check(openKernel.includes('browser_open'), 'families open: kernel includes browser_open')
+  check(openKernel.includes('system_notify'), 'families open: kernel includes system_notify')
+  check(openKernel.includes('已启用（免批）'), 'families open: kernel shows 启用 copy')
+} finally {
+  rmSync(famRoot, { recursive: true, force: true })
+}
+
 rmSync(root, { recursive: true, force: true })
 rmSync(fallbackRoot, { recursive: true, force: true })
 

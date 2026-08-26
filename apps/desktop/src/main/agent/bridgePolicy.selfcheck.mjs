@@ -34,6 +34,10 @@ const {
   evaluatePluginEvent,
   isKoffiTool,
   KOFFI_TOOL_SET,
+  CLIPBOARD_TOOL_SET,
+  SYSTEM_NOTIFY_TOOL_SET,
+  WEB_TOOL_SET,
+  BROWSER_TOOL_SET,
 } = await import('./bridgePolicy.ts')
 const {
   beginApprovalRunContext,
@@ -58,12 +62,11 @@ function check(cond, label) {
 }
 
 const stage1 = STAGE1_FREE_TOOLS[0]
-const stage2 = STAGE2_GATED_TOOLS[0]
-const stage3 = STAGE3_GATED_TOOLS[0]
 
-// ── Two-tier approval matrix ──
+// ── Stage matrix ──
 check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
-check(evaluateTool(stage2, 'ask') === 'ask', 'ask × stage2 → ask')
+check(STAGE1_FREE_TOOLS.length === 8, 'STAGE1_FREE_TOOLS has 8 free tools')
+check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 
 // ── koffi family is now capability-gated, not statically staged ──
 // STAGE3_GATED_TOOLS is empty (all koffi names moved to KOFFI_TOOL_SET).
@@ -122,7 +125,6 @@ try {
   check(isKoffiTool('system.playSound') === true, 'system.playSound is a gated tool')
   check(evaluateTool('system.beep', 'ask', woRoot) === 'allow', 'ask × system.beep (windowsOps on) → allow')
   check(evaluateTool('system.playSound', 'ask', woRoot) === 'allow', 'ask × system.playSound (windowsOps on) → allow')
-  check(evaluateTool('system.notify', 'ask', woRoot) === 'allow', 'ask × system.notify (windowsOps on) → allow')
 
   // Equivalent USER pack (slug not fatiao-*) lights the same gate.
   const woUser = mkdtempSync(join(tmpdir(), 'fatiao-wo-user-'))
@@ -157,6 +159,85 @@ try {
   check(evaluateTool('process.kill', 'ask', woRoot) === 'deny', 'process.kill deny with windowsOps on')
 } finally {
   rmSync(woRoot, { recursive: true, force: true })
+}
+
+// ── Four-family capability gate (clipboard / systemNotify / web / browser) ──
+// Same dataRoot-aware disk pack model as windowsOps: no pack / disabled →
+// fail-closed deny + absent from bridged names; enabled pack declaring the key
+// → Stage-1 free (allow) + present; equivalent user pack re-lights the gate.
+const FAMILIES = [
+  { cap: 'clipboard', slug: 'fatiao-clipboard', userSlug: 'myclipboard', tool: 'clipboard.get', set: CLIPBOARD_TOOL_SET },
+  { cap: 'systemNotify', slug: 'fatiao-notify', userSlug: 'mynotify', tool: 'system.notify', set: SYSTEM_NOTIFY_TOOL_SET },
+  { cap: 'web', slug: 'fatiao-web', userSlug: 'myweb', tool: 'web.fetch', set: WEB_TOOL_SET },
+  { cap: 'browser', slug: 'fatiao-browser', userSlug: 'mybrowser', tool: 'browser.click', set: BROWSER_TOOL_SET },
+]
+
+for (const fam of FAMILIES) {
+  const root = mkdtempSync(join(tmpdir(), `fatiao-${fam.cap}-`))
+  try {
+    // No pack → family closed → representative tool fail-closed deny, absent from bridged.
+    check(evaluateTool(fam.tool, 'ask', root) === 'deny', `${fam.cap} off: ${fam.tool} ask → deny`)
+    check(
+      !allBridgedRegistryNames(root).includes(fam.tool),
+      `${fam.cap} off: allBridgedRegistryNames omits ${fam.tool}`,
+    )
+
+    // Write the factory-equivalent disk pack (dataRoot/agent/plugins/<slug>/plugin.json).
+    const dir = join(root, 'agent', 'plugins', fam.slug)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'plugin.json'),
+      JSON.stringify(
+        {
+          id: fam.slug,
+          name: fam.slug,
+          version: '1.0.0',
+          api: 2,
+          bricks: ['i18n'],
+          capabilities: { [fam.cap]: true },
+        },
+        null,
+        2,
+      ),
+    )
+    check(evaluateTool(fam.tool, 'ask', root) === 'allow', `${fam.cap} on: ${fam.tool} ask → allow`)
+    const bridged = allBridgedRegistryNames(root)
+    check(
+      fam.set.every((n) => bridged.includes(n)),
+      `${fam.cap} on: allBridgedRegistryNames includes all ${fam.set.length} names`,
+    )
+
+    // Equivalent USER pack (slug not fatiao-*) lights the same gate.
+    const user = mkdtempSync(join(tmpdir(), `fatiao-${fam.cap}-user-`))
+    try {
+      authorPlugin(user, {
+        slug: fam.userSlug,
+        name: `My ${fam.cap}`,
+        description: 'test',
+        version: '1.0.0',
+        clientJs: `return (ctx) => { ctx.slots.register({ name: 'conversation.input.dock', id: 'x' }, () => null) }\n`,
+        capabilities: { [fam.cap]: true },
+      })
+      check(evaluateTool(fam.tool, 'ask', user) === 'allow', `user pack ${fam.cap}:true → ${fam.tool} allow`)
+      check(
+        allBridgedRegistryNames(user).includes(fam.tool),
+        `user pack ${fam.cap}:true includes ${fam.tool} in bridged names`,
+      )
+    } finally {
+      rmSync(user, { recursive: true, force: true })
+    }
+
+    // disabled.json containing the slug closes the gate.
+    setPluginDisabledKey(root, fam.slug, true)
+    check(evaluateTool(fam.tool, 'ask', root) === 'deny', `disabled ${fam.cap} pack → ${fam.tool} deny`)
+    check(
+      !allBridgedRegistryNames(root).includes(fam.tool),
+      `allBridgedRegistryNames omits ${fam.tool} after disabling pack`,
+    )
+    setPluginDisabledKey(root, fam.slug, false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 }
 
 // ── denyList stays outside evaluateTool; callers gate it first ──

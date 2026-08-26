@@ -14,6 +14,7 @@ import {
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
+  CAPABILITY_TOOL_SETS,
 } from './bridgePolicy'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -78,7 +79,6 @@ assert(!/幻灯片/.test(SYSTEM_PROMPT), 'no 幻灯片 routing')
 assert(!/演示/.test(SYSTEM_PROMPT), 'no 演示 routing')
 assert(!/禁止提及任何磁盘路径/.test(SYSTEM_PROMPT), 'no path-mention ban')
 assert(!/打开产物文件给用户看/.test(SYSTEM_PROMPT), 'no open-artifact-via-app ban')
-assert(/app_start|app\.start|app_openPath|app\.openPath/.test(SYSTEM_PROMPT), 'contains Stage-1 desktop tool')
 assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'contains web.fetch')
 assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
 
@@ -87,7 +87,7 @@ assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open 
 assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click')
 assert(/内置预览浏览器/.test(SYSTEM_PROMPT), 'names built-in preview browser')
 assert(!/Chrome 优先 app_openUrl/.test(SYSTEM_PROMPT), 'old Chrome-first app_openUrl line removed')
-assert(/拉起系统 Chrome/.test(SYSTEM_PROMPT) && /外部浏览器/.test(SYSTEM_PROMPT), 'system Chrome only when user asks external browser')
+assert(/外部浏览器仅用户明确要求/.test(SYSTEM_PROMPT) && /起系统浏览器/.test(SYSTEM_PROMPT), 'system Chrome only when user asks external browser')
 assert(/\bAgent\b/.test(SYSTEM_PROMPT) && /get_subagent_result/.test(SYSTEM_PROMPT), 'contains subagent tools')
 assert(/Delegating to sub-agents/.test(SYSTEM_PROMPT), 'contains prime-style subagent section')
 assert(/context-heavy research|independent implementation/.test(SYSTEM_PROMPT), 'contains when/why delegate rule')
@@ -200,15 +200,16 @@ function apiList(ids: readonly string[]): string {
   return ids.map(apiId).join(' / ')
 }
 // Mirror systemPrompt.ts tool-list derivation to assert each interpolation lands.
+// app/clipboard/system/browser are no longer static Stage-1 prefixes — they are
+// capability-gated and merged dynamically; only window/vision remain as the
+// static desktop mirror (and neither is statically staged today).
 const K_DESKTOP_FREE = STAGE1_FREE_TOOLS.filter((id) =>
-  ['app', 'clipboard', 'window', 'system', 'vision', 'browser'].some((p) => id.startsWith(p + '.')),
+  ['window', 'vision'].some((p) => id.startsWith(p + '.')),
 )
-const K_WEB_FREE = STAGE1_FREE_TOOLS.filter((id) => id.startsWith('web.'))
 const K_FILE_FREE = STAGE1_FREE_TOOLS.filter((id) =>
   ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(p + '.')),
 )
 const TOOL_FREE_DESKTOP = apiList(K_DESKTOP_FREE)
-const TOOL_FREE_WEB = apiList(K_WEB_FREE)
 const TOOL_FREE_FILE_ARTIFACT = apiList(K_FILE_FREE)
 const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
@@ -217,21 +218,28 @@ function assertToolList(label: string, list: string): void {
   // resolved value actually appears in KERNEL_PROMPT.
   assert(list.length > 0 && KERNEL_PROMPT.includes(list), `kernel: ${label} tool list interpolated`)
 }
-assertToolList('TOOL_FREE_DESKTOP', TOOL_FREE_DESKTOP)
-assertToolList('TOOL_FREE_WEB', TOOL_FREE_WEB)
+assert(TOOL_FREE_DESKTOP === '', 'kernel: no static desktop tools (all capability-gated)')
 assertToolList('TOOL_FREE_FILE_ARTIFACT', TOOL_FREE_FILE_ARTIFACT)
-assertToolList('TOOL_GATED', TOOL_GATED)
 assertToolList('TOOL_DENY', TOOL_DENY)
+// Each capability-gated family's tool names are interpolated into KERNEL_PROMPT
+// when the capability is open (KERNEL_PROMPT = buildKernelPrompt() with no
+// dataRoot → every capability open).
+for (const { cap, set } of CAPABILITY_TOOL_SETS) {
+  const list = apiList(set)
+  assert(list.length > 0 && KERNEL_PROMPT.includes(list), `kernel: ${cap} tool list interpolated`)
+}
+// No static Stage-2/3 tools remain (all capability-gated) → empty table.
+assert(TOOL_GATED === '', 'kernel: TOOL_GATED is empty (no static Stage-2/3 tools)')
 
 // ask-user routing marker
 assert(/ask_user_question|ask_user/.test(KERNEL_PROMPT), 'kernel: ask_user routing marker')
-// Stage markers (as actually written: 免批准 + Stage-1, 需用户批准 + Stage-2/3)
+// Stage markers (as actually written: 免批准 + Stage-1, 需批准 + Stage-2/3)
 assert(
   KERNEL_PROMPT.includes('Stage-1') && KERNEL_PROMPT.includes('Stage-2/3'),
   'kernel: Stage-1 + Stage-2/3 markers (as written)',
 )
 assert(KERNEL_PROMPT.includes('免批准'), 'kernel: 免批准 marker')
-assert(KERNEL_PROMPT.includes('需用户批准'), 'kernel: 需用户批准 marker')
+assert(KERNEL_PROMPT.includes('需批准'), 'kernel: 需批准 marker')
 // sandbox modes line
 assert(KERNEL_PROMPT.includes('沙箱权限模型'), 'kernel: sandbox modes line')
 assert(
