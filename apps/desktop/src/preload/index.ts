@@ -229,8 +229,6 @@ const api = {
   // debug / agent path; product SkillsPanel has no import UI
   skillsImportDir: (): Promise<unknown> =>
     ipcRenderer.invoke('skills:importDir'),
-  skillsInstallGithub: (args: { url: string }): Promise<unknown> =>
-    ipcRenderer.invoke('skills:installGithub', args),
 
   // ── Plugins ──
   pluginsList: (): Promise<unknown> => ipcRenderer.invoke('plugins:list'),

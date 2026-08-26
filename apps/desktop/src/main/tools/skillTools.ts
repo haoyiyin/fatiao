@@ -2,22 +2,10 @@ import { z } from 'zod'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { importSkillDir, listSkills, setSkillEnabled } from '../skillsStore'
-import { installGithub } from '../skillsGithub'
 
 function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
 }
-
-const InstallGithubSchema = z.object({
-  url: z
-    .string()
-    .url()
-    .min(1)
-    .max(2000)
-    .describe(
-      'GitHub skill URL, e.g. https://github.com/owner/repo/tree/main/path/to/skill',
-    ),
-})
 
 const ListSchema = z.object({})
 
@@ -30,28 +18,6 @@ const SetEnabledSchema = z.object({
 })
 
 export const SKILL_TOOLS: ToolDef[] = [
-  {
-    name: 'skill.installGithub',
-    description:
-      '从 GitHub 安装技能到 agent/skills/<slug>（source=custom）。URL 须指向含 SKILL.md 的目录。',
-    schema: InstallGithubSchema,
-    fn: async (args): Promise<Observation> => {
-      const a = args as z.infer<typeof InstallGithubSchema>
-      const root = dataRoot()
-      if (!root) {
-        return { ok: false, message: 'FATIAO_DATA_ROOT 未设置' }
-      }
-      try {
-        const row = await installGithub(root, a.url)
-        return { ok: true, value: row }
-      } catch (err) {
-        return {
-          ok: false,
-          message: err instanceof Error ? err.message : String(err),
-        }
-      }
-    },
-  },
   {
     name: 'skill.list',
     description:

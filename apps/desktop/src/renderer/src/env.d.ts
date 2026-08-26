@@ -154,7 +154,6 @@ automationPing: () => Promise<unknown>
     skillsRemove: (args: { skillId: string }) => Promise<unknown>
     skillsSetEnabled: (args: { skillId: string; enabled: boolean }) => Promise<unknown>
     skillsImportDir: () => Promise<unknown>
-    skillsInstallGithub: (args: { url: string }) => Promise<unknown>
     // Plugins
     pluginsList: () => Promise<unknown>
     pluginsListUi: () => Promise<unknown>

@@ -8,7 +8,6 @@ import {
   SkillRow,
   importSkillDir,
 } from './skillsStore'
-import { installGithub } from './skillsGithub'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -36,10 +35,6 @@ const RemoveSkillSchema = z.object({
 const SetEnabledSchema = z.object({
   skillId: z.string().min(1),
   enabled: z.boolean(),
-})
-
-const InstallGithubSchema = z.object({
-  url: z.string().url().min(1).max(2000),
 })
 
 export function registerSkillsIpc(dataRoot: string): void {
@@ -123,19 +118,4 @@ export function registerSkillsIpc(dataRoot: string): void {
     },
   )
 
-  ipcMain.handle(
-    'skills:installGithub',
-    async (_e, params: unknown): Promise<Result<SkillRow>> => {
-      try {
-        const parsed = InstallGithubSchema.safeParse(params)
-        if (!parsed.success) {
-          return failure(formatZodError(parsed.error))
-        }
-        const row = await installGithub(dataRoot, parsed.data.url)
-        return success(row)
-      } catch (err) {
-        return failure(err instanceof Error ? err.message : String(err))
-      }
-    },
-  )
 }

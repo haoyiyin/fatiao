@@ -73,7 +73,6 @@ export const STAGE2_GATED_TOOLS = [
   'browser.reload',
   'browser.click',
   'browser.type',
-  'skill.installGithub',
 ] as const
 
 /** Stage-3: input injectors — need user approval. */

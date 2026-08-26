@@ -172,12 +172,6 @@ check(
   'knowledge.ask not in STAGE1_FREE_TOOLS (relocated to plugin instance tool)',
 )
 
-// ── skill.installGithub moved to Stage-2 (supply-chain risk) ──
-check(!STAGE1_FREE_TOOLS.includes('skill.installGithub'), 'skill.installGithub not Stage-1 free')
-check(STAGE2_GATED_TOOLS.includes('skill.installGithub'), 'skill.installGithub is Stage-2 gated')
-check(evaluateTool('skill.installGithub', 'ask') === 'ask', 'ask × skill.installGithub → ask')
-check(evaluateTool('skill.installGithub', 'never') === 'allow', 'never × skill.installGithub → allow')
-
 // ── office.* unlisted fail-closed ──
 check(evaluateTool('office.get', 'ask') === 'deny', 'unlisted office.get ask → deny')
 check(evaluateTool('office.unknown', 'ask') === 'deny', 'unlisted office.unknown ask → deny')
