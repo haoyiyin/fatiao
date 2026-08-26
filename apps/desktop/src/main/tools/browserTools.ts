@@ -174,31 +174,31 @@ export const BROWSER_TOOLS: ToolDef[] = [
   {
     name: 'browser.open',
     description:
-      'Open a URL in the embedded browser. HTTPS only (SSRF-guarded). 打开网站并复用当前/最近 tab（原 browser.navigate 已合并入此）',
+      'Open a URL in the embedded browser. HTTPS only (SSRF-guarded). 当需要打开/导航到一个网页时使用（原 browser.navigate 已合并入此）/ Use when you need to open or navigate to a web page in the embedded browser.',
     schema: OpenSchema,
     fn: open,
   },
   {
     name: 'browser.read',
-    description: 'Read the visible text content of the current browser page.',
+    description: 'Read the visible text content of the current browser page. 当需要读取当前已打开页面的文字内容时使用 / Use when you need to read the text content of the currently open browser page.',
     schema: ReadSchema,
     fn: read,
   },
   {
     name: 'browser.screenshot',
-    description: 'Capture a screenshot of the current browser page to a PNG file.',
+    description: 'Capture a screenshot of the current browser page to a PNG file. 当需要查看当前页面的视觉呈现时使用 / Use when you need to see what the current browser page looks like.',
     schema: ScreenshotSchema,
     fn: screenshot,
   },
   {
     name: 'browser.getState',
-    description: 'Get the current browser state (attached, url, title, loading, canGoBack, canGoForward).',
+    description: 'Get the current browser state (attached, url, title, loading, canGoBack, canGoForward). 当需要确认当前浏览器/页面状态时使用 / Use when you need to check the current browser or page state.',
     schema: z.object({}),
     fn: (): Observation => ({ ok: true, value: browserViewHost.getState() }),
   },
   {
     name: 'browser.back',
-    description: 'Go back in the browser history.',
+    description: 'Go back in the browser history. 当需要返回上一个页面时使用 / Use when you need to go back to the previous page.',
     schema: z.object({}),
     fn: (): Observation => {
       ensureBrowser()
@@ -208,7 +208,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
   },
   {
     name: 'browser.forward',
-    description: 'Go forward in the browser history.',
+    description: 'Go forward in the browser history. 当需要前进到下一个页面时使用 / Use when you need to go forward to the next page.',
     schema: z.object({}),
     fn: (): Observation => {
       ensureBrowser()
@@ -218,7 +218,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
   },
   {
     name: 'browser.reload',
-    description: 'Reload the current browser page.',
+    description: 'Reload the current browser page. 当需要刷新当前页面时使用 / Use when you need to reload/refresh the current page.',
     schema: z.object({}),
     fn: (): Observation => {
       ensureBrowser()
@@ -228,13 +228,13 @@ export const BROWSER_TOOLS: ToolDef[] = [
   },
   {
     name: 'browser.click',
-    description: 'Click an element in the browser page by CSS selector.',
+    description: 'Click an element in the browser page by CSS selector. 当需要在页面上点击某个元素（如按钮、链接）时使用 / Use when you need to click an element (e.g. button, link) on the page.',
     schema: ClickSchema,
     fn: click,
   },
   {
     name: 'browser.type',
-    description: 'Type text into the browser page, optionally focusing a CSS selector first.',
+    description: 'Type text into the browser page, optionally focusing a CSS selector first. 当需要在页面上输入文字（如搜索框、表单）时使用 / Use when you need to type text into the page (e.g. search box, form).',
     schema: TypeSchema,
     fn: typeText,
   },

@@ -56,6 +56,10 @@ const PluginCapabilitiesSchema = z
     prompt: z.boolean().optional(),
     selfImprove: z.boolean().optional(),
     windowsOps: z.boolean().optional(),
+    clipboard: z.boolean().optional(),
+    systemNotify: z.boolean().optional(),
+    web: z.boolean().optional(),
+    browser: z.boolean().optional(),
   })
   .strict()
 

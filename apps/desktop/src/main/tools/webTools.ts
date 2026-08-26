@@ -302,7 +302,7 @@ type FetchArgs = z.infer<typeof FetchSchema>
 
 export const WEB_FETCH_TOOL: ToolDef = {
   name: 'web.fetch',
-  description: 'Fetch an HTTPS URL and return its content as Markdown. Use this to read web pages. Falls back to a hidden browser render when the site blocks plain HTTP requests.',
+  description: 'Fetch an HTTPS URL and return its content as Markdown. Use this to read web pages. Falls back to a hidden browser render when the site blocks plain HTTP requests. 当需要抓取并阅读某个网页内容时使用 / Use when you need to fetch and read the content of a web page.',
   schema: FetchSchema,
   fn: async (args): Promise<Observation> => {
     const a = args as FetchArgs

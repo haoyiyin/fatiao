@@ -8,7 +8,6 @@ import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import * as b from '../automation/backend'
 import { messageBeep } from '../automation/native/win32'
-import { openPath, startApp, openUrl } from './appOpen'
 import { registerSkillTools } from './skillTools'
 import { registerPluginTools } from './pluginTools'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
@@ -449,32 +448,6 @@ export const CORE_TOOLS: ToolDef[] = [
     }
   },
 
-  // ── App ──
-  {
-    name: 'app.openPath',
-    description: '用系统默认程序打开文件或文件夹路径',
-    schema: z.object({ path: z.string().min(1) }),
-    fn: (args) => openPath(args as { path: string })
-  },
-  {
-    name: 'app.start',
-    description: '启动常见应用或已存在的 exe（白名单；禁止 cmd/powershell）',
-    schema: z.object({
-      target: z.string().min(1),
-      args: z.array(z.string()).max(8).optional()
-    }),
-    fn: (args) => {
-      const a = args as { target: string; args?: string[] }
-      return startApp(a.target, a.args)
-    }
-  },
-  {
-    name: 'app.openUrl',
-    description: '在默认浏览器中打开 URL（仅 https 和 localhost http）',
-    schema: z.object({ url: z.string().min(1) }),
-    fn: (args) => openUrl(args as { url: string })
-  },
-
   // ── System ──
   {
     name: 'system.beep',
@@ -509,7 +482,7 @@ export const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: 'system.notify',
-    description: '发送系统通知',
+    description: '发送系统通知。当需要向用户弹桌面通知时使用 / Use when you need to show the user a desktop notification.',
     schema: z.object({ title: z.string().min(1).max(200), body: z.string().max(1000).optional(), silent: z.boolean().optional() }),
     fn: (args) => {
       const a = args as { title: string; body?: string; silent?: boolean }
@@ -558,13 +531,13 @@ export const CORE_TOOLS: ToolDef[] = [
   // ── Clipboard ──
   {
     name: 'clipboard.get',
-    description: '读取剪贴板文本内容',
+    description: '读取剪贴板文本内容。当需要获取用户复制到剪贴板的内容时使用 / Use when you need to read the text the user has copied to the clipboard.',
     schema: z.object({}),
     fn: () => ({ ok: true as const, value: clipboard.readText() })
   },
   {
     name: 'clipboard.set',
-    description: '写入文本到剪贴板',
+    description: '写入文本到剪贴板。当需要把内容复制到剪贴板供用户粘贴时使用 / Use when you need to copy text to the clipboard for the user to paste.',
     schema: z.object({ text: z.string().max(1_000_000) }),
     fn: (args) => {
       try {
@@ -583,9 +556,6 @@ export const CORE_TOOL_NAMES = CORE_TOOLS.map(t => t.name)
 if (!CORE_TOOL_NAMES.includes('mouse.moveTo')) throw new Error('core tool check: missing mouse.moveTo')
 if (!CORE_TOOL_NAMES.includes('mouse.doubleClick')) throw new Error('core tool check: missing mouse.doubleClick')
 if (!CORE_TOOL_NAMES.includes('key.getState')) throw new Error('core tool check: missing key.getState')
-if (!CORE_TOOL_NAMES.includes('app.openPath') || !CORE_TOOL_NAMES.includes('app.start')) {
-  throw new Error('core tool check: missing app.openPath/app.start')
-}
 
 export function registerCoreTools(
   getMainWindow: () => BrowserWindow | null,

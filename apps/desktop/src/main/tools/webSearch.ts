@@ -257,7 +257,7 @@ type SearchArgs = z.infer<typeof SearchSchema>
 
 export const WEB_SEARCH_TOOL: ToolDef = {
   name: 'web.search',
-  description: 'Search the web (free multi-engine: DuckDuckGo Lite, Bing, Mojeek, no API key). Returns an array of results with title, URL, and snippet. Engines run in parallel; failures degrade to the survivors.',
+  description: 'Search the web (free multi-engine: DuckDuckGo Lite, Bing, Mojeek, no API key). Returns an array of results with title, URL, and snippet. Engines run in parallel; failures degrade to the survivors. 当需要检索最新信息/事实时使用 / Use when you need to search the web for up-to-date information or facts.',
   schema: SearchSchema,
   fn: async (args): Promise<Observation> => {
     const a = args as SearchArgs
