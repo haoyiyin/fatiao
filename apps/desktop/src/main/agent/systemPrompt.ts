@@ -13,13 +13,14 @@
 import type { ShellRuntime } from './shellDetect'
 import {
   STAGE1_FREE_TOOLS,
-  STAGE2_GATED_TOOLS,
-  STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
-  KOFFI_TOOL_SET,
+  WEB_TOOL_SET,
+  BROWSER_TOOL_SET,
+  CAPABILITY_TOOL_SETS,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
 import { capabilityEnabled, listPluginCapabilities } from '../pluginHost/capabilityRegistry'
+import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
 
 // ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
@@ -31,33 +32,48 @@ function api(id: string): string {
 function apiList(ids: readonly string[]): string {
   return ids.map(api).join(' / ')
 }
-function byPrefix(ids: readonly string[], p: string): string[] {
-  return ids.filter((id) => id.startsWith(`${p}.`))
-}
 
+// Remaining koffi-related prefixes only; app/clipboard/system/browser families are
+// now capability-gated and merged dynamically (see desktopFreeLine / familyStatusLine).
 const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['app', 'clipboard', 'window', 'system', 'vision', 'browser'].some((p) => id.startsWith(`${p}.`)),
+  ['window', 'vision'].some((p) => id.startsWith(`${p}.`)),
 )
-const WEB_FREE = byPrefix(STAGE1_FREE_TOOLS, 'web')
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
   ['file', 'artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
-const TOOL_FREE_WEB = apiList(WEB_FREE)
 const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
 
 /**
- * Stage-1 desktop free line. Static desktop tools (app/clipboard/system/browser)
- * are always present; the dynamic koffi family (mouse/key/vision/window) plus sound
- * (system.beep/playSound) is merged in only when the `windowsOps` capability is enabled (no dataRoot → open).
+ * Stage-1 desktop free line. Static Stage-1 desktop tools are always present;
+ * capability-gated families (clipboard/systemNotify + the dynamic windowsOps
+ * koffi family) are merged in only when their capability is enabled
+ * (no dataRoot → open). web/browser are handled on their own lines.
  */
 function desktopFreeLine(dataRoot?: string): string {
-  const ids = capabilityEnabled(dataRoot, 'windowsOps')
-    ? [...DESKTOP_FREE, ...KOFFI_TOOL_SET]
-    : DESKTOP_FREE
+  const ids: string[] = [...DESKTOP_FREE]
+  for (const entry of CAPABILITY_TOOL_SETS) {
+    if (entry.cap === 'web' || entry.cap === 'browser') continue
+    if (capabilityEnabled(dataRoot, entry.cap)) ids.push(...entry.set)
+  }
   return apiList(ids)
 }
-const TOOL_GATED = apiList([...STAGE2_GATED_TOOLS, ...STAGE3_GATED_TOOLS])
+
+/** One-line status for the four capability-gated tool families (剪贴板/桌面通知/联网搜索/内置浏览器). */
+function familyStatusLine(dataRoot?: string): string {
+  const rows: Array<[string, CapabilityKey]> = [
+    ['剪贴板', 'clipboard'],
+    ['桌面通知', 'systemNotify'],
+    ['联网搜索', 'web'],
+    ['内置浏览器', 'browser'],
+  ]
+  return rows
+    .map(([label, cap]) => {
+      const on = capabilityEnabled(dataRoot, cap)
+      return `${label}=${on ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}`
+    })
+    .join('；')
+}
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
@@ -95,21 +111,27 @@ function kernelBuiltinsLine(dataRoot?: string): string {
 /** Kernel prompt: registry-generated tool list + sandbox permission model. */
 export function buildKernelPrompt(dataRoot?: string): string {
   const koffiOn = capabilityEnabled(dataRoot, 'windowsOps')
+  const webTools = capabilityEnabled(dataRoot, 'web')
+    ? apiList(WEB_TOOL_SET)
+    : '已停用（插件未启用，相关工具不可调）'
+  const browserTools = capabilityEnabled(dataRoot, 'browser')
+    ? apiList(BROWSER_TOOL_SET)
+    : '已停用（插件未启用，相关工具不可调）'
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
-- 桌面操作（打开/剪贴板/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
-- 上网与搜索：${TOOL_FREE_WEB}
+- 桌面操作（打开/剪贴板/通知/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
+- 上网与搜索：${webTools}
+- 内置浏览器：${browserTools}
 - 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
 - Windows操作（mouse/key/vision/window/提示音）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
+- 剪贴板/桌面通知/联网搜索/内置浏览器（随插件启用）：${familyStatusLine(dataRoot)}
 
-**需用户批准后执行（Stage-2/3）— 仍然是可调工具：** ${TOOL_GATED}
+**需批准（Stage-2/3）：** 无静态固定清单；运行时 \`plugin.<slug>.*\` 实例工具仍需审批。
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
 **禁止**因「需批准」就谎称「无 mouse 权限/无工具」。无批准 ≠ 无工具。
 **永不**：${TOOL_DENY}。Stage-1 免批。
-
-app_start 白名单仅 notepad/explorer/calc/mspaint。
 
 ## 沙箱权限模型（三种模式）
 - **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；Stage-2/3 桌面工具（mouse/key/窗口写操作等）直接拒绝。
