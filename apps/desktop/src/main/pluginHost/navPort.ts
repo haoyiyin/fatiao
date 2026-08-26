@@ -1,11 +1,10 @@
-import { listPlugins } from '../pluginsStore'
+import { portEnabled } from './portRegistry'
 
 export type FactoryNavId = 'knowledge'
 
 export function factoryNavEnabled(dataRoot: string | undefined, id: FactoryNavId): boolean {
-  if (!dataRoot) return true
-  // Only the knowledge factory nav exists, gated by the fatiao-knowledge disk pack.
-  return id === 'knowledge' && listPlugins(dataRoot).some((r) => r.slug === 'fatiao-knowledge' && r.enabled)
+  // Only the knowledge factory nav exists, gated by the knowledge runtime port.
+  return id === 'knowledge' && portEnabled(dataRoot, 'knowledge')
 }
 
 export function listFactoryNav(dataRoot: string): FactoryNavId[] {
