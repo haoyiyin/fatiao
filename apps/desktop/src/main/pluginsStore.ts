@@ -23,6 +23,7 @@ import {
   SEMVER,
 } from './pluginManifest'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
+import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
 
 // ── Types ──
 
@@ -118,10 +119,7 @@ export function resolveUnder(root: string, ...parts: string[]): string {
   return abs
 }
 
-// copied from skillsStore; do not import skillsStore (SoR split + selfcheck import chain)
-export function isSafeSlug(s: string): boolean {
-  return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)
-}
+export { isSafeSlug, validParamSchema }
 
 // ── Disabled plugins (SoR: agent/plugins/disabled.json) ──
 
@@ -201,66 +199,11 @@ export function parsePluginFrontmatter(content: string): {
 
 // ── Tools ──
 
-const ALLOWED_PARAM_TYPES = new Set(['string', 'number', 'integer', 'boolean'])
-
-export function validParamSchema(schema: unknown): boolean {
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
-  const s = schema as Record<string, unknown>
-  if (s.type !== 'object') return false
-  if (typeof s.properties !== 'object' || s.properties === null || Array.isArray(s.properties)) {
-    return typeof s.properties === 'undefined'
-  }
-  if (s.$ref !== undefined || s.anyOf !== undefined) return false
-  for (const [key, raw] of Object.entries(s.properties as Record<string, unknown>)) {
-    if (!isSafeSlug(key)) return false
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
-    const p = raw as Record<string, unknown>
-    if (!ALLOWED_PARAM_TYPES.has(String(p.type))) return false
-    if (p.$ref !== undefined || p.anyOf !== undefined) return false
-    if (p.type === 'object' || p.type === 'array') return false
-  }
-  return true
-}
-
-/** Author + list: tool must be host-runnable, not just named. */
+/** Author + list: tool must be host-runnable, not just named. Delegates to the
+ * shared validatePluginToolSpec so the workshop import accepts all 8 kinds. */
 export function toolLooksRunnable(tool: unknown): { ok: boolean; message?: string } {
-  if (!tool || typeof tool !== 'object') return { ok: false, message: 'invalid tool' }
-  const t = tool as Record<string, unknown>
-  if (typeof t.name !== 'string' || !isSafeSlug(t.name)) {
-    return { ok: false, message: 'tool name must be a safe slug' }
-  }
-  if (typeof t.description !== 'string' || t.description.trim().length === 0) {
-    return { ok: false, message: 'tool description is required' }
-  }
-  if (t.kind !== 'http' && t.kind !== 'text') {
-    return { ok: false, message: 'tool kind must be http or text' }
-  }
-  if (t.parameters !== undefined && !validParamSchema(t.parameters)) {
-    return {
-      ok: false,
-      message:
-        'tool parameters must be a flat JSON Schema object ({type:"object",properties:{name:{type:"string"}}})',
-    }
-  }
-  if (t.kind === 'http') {
-    const nested = (t.http && typeof t.http === 'object' ? t.http : {}) as Record<string, unknown>
-    const url = t.url ?? nested.url
-    const body = t.body ?? nested.body
-    const method = t.method ?? nested.method ?? 'GET'
-    if (typeof url !== 'string' || url.length === 0) {
-      return { ok: false, message: 'http url is required' }
-    }
-    if (method !== 'GET' && method !== 'POST') {
-      return { ok: false, message: 'http method must be GET or POST' }
-    }
-    if (body !== undefined && typeof body !== 'string') {
-      return { ok: false, message: 'http body must be a string (JSON template, not a description)' }
-    }
-  } else {
-    const template = typeof t.template === 'string' ? t.template : typeof t.text === 'string' ? t.text : null
-    if (template === null) return { ok: false, message: 'text template is required' }
-  }
-  return { ok: true }
+  const v = validatePluginToolSpec(tool)
+  return { ok: v.ok, message: v.message }
 }
 
 function readToolNames(pluginDir: string): string[] {

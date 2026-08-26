@@ -4,15 +4,20 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import {
   listEnabledPluginMetas,
   pluginsRoot,
-  isSafeSlug,
   readPluginConfig,
-  validParamSchema,
   type PluginConfig,
 } from './pluginsStore'
+import { validatePluginToolSpec, type PluginToolSpec } from './pluginToolSpec'
+export { validatePluginToolSpec } from './pluginToolSpec'
+export type { PluginToolSpec } from './pluginToolSpec'
 import { readPluginManifestFile, DESKTOP_BRIDGE_SLUG } from './pluginManifest'
 import { assertSafeUrl, assertResolvedIp } from './tools/urlGuard'
 import { resolveSessionCwd } from './session/store'
 import { withInputMutex } from './agent/inputMutex'
+import { capabilityEnabled } from './pluginHost/capabilityRegistry'
+import { getCurrentTodoSessionId } from './agent/todo/todoStore'
+import { getCurrentAskUserSessionId } from './agent/askUserUi'
+import { ASK_HEADER_MAX, ASK_OPTIONS_MIN, ASK_OPTIONS_MAX } from './agent/askUserNormalize'
 // Desktop bridge executes an EXISTING host registry tool (never koffi direct):
 // the spec references a registry tool name; the host runs THAT tool's execute.
 import { getTool, invokeTool } from './tools/registry'
@@ -25,25 +30,6 @@ export type PluginToolDef = {
   name: string
   description: string
   parameters: Record<string, unknown>
-}
-
-type PluginToolSpec = {
-  name: string
-  description: string
-  parameters: Record<string, unknown>
-  kind: 'http' | 'text' | 'artifact' | 'retrieval' | 'memory' | 'desktop'
-  target?: string
-  fileName?: string
-  content?: string
-  encoding?: 'utf8'
-  http?: {
-    method: 'GET' | 'POST'
-    url: string
-    headers?: Record<string, string>
-    body?: string
-    timeoutMs: number
-  }
-  text?: string
 }
 
 export type PluginToolResult =
@@ -115,116 +101,6 @@ function slugAndToolFromName(name: string): { slug: string; tool: string } | nul
   const m = /^plugin\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(name)
   if (!m) return null
   return { slug: m[1], tool: m[2] }
-}
-
-// ── tools.json validation (host-interpreted runtime; author-time minimal check stays in pluginsStore) ──
-
-export function validatePluginToolSpec(tool: unknown): {
-  ok: boolean
-  message?: string
-  tool?: PluginToolSpec
-} {
-  if (!tool || typeof tool !== 'object') return { ok: false, message: 'invalid tool' }
-  const t = tool as Record<string, unknown>
-  if (typeof t.name !== 'string' || !isSafeSlug(t.name)) {
-    return { ok: false, message: 'tool name must be a safe slug' }
-  }
-  if (typeof t.description !== 'string' || t.description.trim().length === 0) {
-    return { ok: false, message: 'tool description is required' }
-  }
-  const parameters = (t.parameters ?? { type: 'object', properties: {} }) as Record<string, unknown>
-  // retrieval params carry an array (kbIds); desktop params are an arbitrary
-  // object validated by the referenced registry tool at execute time — both
-  // bypass the flat-schema gate.
-  if (t.kind !== 'retrieval' && t.kind !== 'desktop' && !validParamSchema(parameters)) {
-    return { ok: false, message: 'tool parameters must be a flat JSON Schema object (string|number|integer|boolean)' }
-  }
-  if (t.kind !== 'http' && t.kind !== 'text' && t.kind !== 'artifact' && t.kind !== 'retrieval' && t.kind !== 'memory' && t.kind !== 'desktop') {
-    return { ok: false, message: 'tool kind must be http, text, artifact, retrieval, memory, or desktop' }
-  }
-
-  if (t.kind === 'retrieval') {
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'retrieval' } }
-  }
-
-  if (t.kind === 'artifact') {
-    if (typeof t.fileName !== 'string' || !t.fileName) return { ok: false, message: 'artifact fileName is required' }
-    if (isAbsolute(t.fileName) || t.fileName.split(/[\\/]/).some((part) => part === '..')) {
-      return { ok: false, message: 'artifact fileName must stay within session cwd' }
-    }
-    if (typeof t.content !== 'string' || t.content.length === 0) return { ok: false, message: 'artifact content is required' }
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'artifact', fileName: t.fileName, content: t.content, encoding: 'utf8' } }
-  }
-
-  if (t.kind === 'http') {
-    const nested = (t.http && typeof t.http === 'object' ? t.http : {}) as Record<string, unknown>
-    const method = t.method ?? nested.method ?? 'GET'
-    const url = t.url ?? nested.url
-    const headers = t.headers ?? nested.headers
-    const body = t.body ?? nested.body
-    const timeoutMs = t.timeoutMs ?? nested.timeoutMs
-    if (method !== 'GET' && method !== 'POST') return { ok: false, message: 'http method must be GET or POST' }
-    if (typeof url !== 'string' || url.length === 0) return { ok: false, message: 'http url is required' }
-    if (headers !== undefined) {
-      if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
-        return { ok: false, message: 'http headers must be a string→string object' }
-      }
-      for (const v of Object.values(headers as Record<string, unknown>)) {
-        if (typeof v !== 'string') return { ok: false, message: 'http headers must be a string→string object' }
-      }
-    }
-    if (body !== undefined && typeof body !== 'string') return { ok: false, message: 'http body must be a string' }
-    if (body !== undefined && method !== 'POST') return { ok: false, message: 'http body is only allowed for POST' }
-    if (timeoutMs !== undefined) {
-      if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs)) {
-        return { ok: false, message: 'http timeoutMs must be a number' }
-      }
-      if (timeoutMs < 1000 || timeoutMs > 30000) {
-        return { ok: false, message: 'http timeoutMs must be 1000–30000' }
-      }
-    }
-    return {
-      ok: true,
-      tool: {
-        name: t.name,
-        description: t.description,
-        parameters,
-        kind: 'http',
-        http: {
-          method,
-          url: url as string,
-          headers: (headers as Record<string, string> | undefined) ?? undefined,
-          body: body as string | undefined,
-          timeoutMs: (timeoutMs as number | undefined) ?? 15000,
-        },
-      },
-    }
-  }
-
-  if (t.kind === 'memory') {
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'memory' } }
-  }
-
-  if (t.kind === 'desktop') {
-    const target = t.target
-    if (typeof target !== 'string' || !DESKTOP_BRIDGE_SLUG.test(target)) {
-      return { ok: false, message: 'desktop target must be a registry tool name (a.b.c)' }
-    }
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'desktop', target } }
-  }
-
-  const template = typeof t.template === 'string' ? t.template : typeof t.text === 'string' ? t.text : null
-  if (template === null) return { ok: false, message: 'text template is required' }
-  return {
-    ok: true,
-    tool: {
-      name: t.name,
-      description: t.description,
-      parameters,
-      kind: 'text',
-      text: template,
-    },
-  }
 }
 
 // ── Load ──
@@ -553,6 +429,71 @@ async function invokePluginToolInner(
     // Gate 4 — host executes the referenced registry tool (no koffi bridge).
     const ctx = session?.runId ? { runId: session.runId } : undefined
     return (await invokeTool(target, argObj, ctx)) as PluginToolResult
+  }
+
+  // Normalize kebab-case schema keys (forced by the flat-schema gate) into the
+  // camelCase keys the host todo executor (applyTaskMutation) actually reads.
+  function normalizeTodoArgs(raw: Record<string, unknown>): Record<string, unknown> {
+    const out = { ...raw }
+    if (typeof out['active-form'] === 'string' && out['activeForm'] === undefined) {
+      out['activeForm'] = out['active-form']
+      delete out['active-form']
+    }
+    if (typeof out['blocked-by'] === 'string') {
+      const parsed = out['blocked-by']
+        .split(',')
+        .map((t) => parseInt(t.trim(), 10))
+        .filter((n) => Number.isInteger(n))
+      if (out['blockedBy'] === undefined) out['blockedBy'] = parsed
+      delete out['blocked-by']
+    }
+    return out
+  }
+
+  if (spec.kind === 'todo') {
+    // Fail-closed: only when some enabled plugin declares the `todo` capability.
+    if (!capabilityEnabled(dataRoot, 'todo')) {
+      throw new Error('todo capability not enabled — plugin tool cannot mutate the todo store')
+    }
+    if (!session) return { ok: false, message: 'session required' }
+    // Mirror todoIpc: route to the ACTIVE todo session via ALS (+ single-context
+    // fallback); fall back to the explicit agent session id. The builtin
+    // `todo` tool runs through the SAME executor (applyTaskMutation +
+    // setTodoState + emitTodoSnapshot), so the host TodoPanel re-renders.
+    const sid = getCurrentTodoSessionId() ?? session.id
+    if (!sid) return { ok: false, message: 'no active todo session' }
+    const todoArgs = normalizeTodoArgs(argObj)
+    const { executeTodo } = await import('./agent/todo/todoTool')
+    return { ok: true, value: executeTodo(todoArgs, sid) }
+  }
+
+  if (spec.kind === 'ask') {
+    // Fail-closed: only when some enabled plugin declares the `askUser` capability.
+    if (!capabilityEnabled(dataRoot, 'askUser')) {
+      throw new Error('askUser capability not enabled — plugin ask tool cannot prompt the user')
+    }
+    // Mirror askUserTool: derive the session the same way the builtin does
+    // (ALS + single-context fallback), then the explicit agent session id.
+    const sid = getCurrentAskUserSessionId() ?? session?.id
+    if (!sid) {
+      throw new Error('ask requires an active agent session context; none available')
+    }
+    // Merge optional top-level defaults (question/header/options) with the
+    // dynamic tool-call args; args OVERRIDE defaults. The model may pass a
+    // full {questions:[...]} (builtin shape) OR flat question/header/options
+    // (this tool's dynamic shape). Both normalize to {questions:[...]}.
+    const defaults: Record<string, unknown> = {}
+    if (typeof spec.question === 'string') defaults.question = spec.question
+    if (typeof spec.header === 'string') defaults.header = spec.header
+    if (Array.isArray(spec.options)) defaults.options = spec.options
+    const argQuestions = Array.isArray(argObj.questions)
+      ? (argObj.questions as Record<string, unknown>[])
+      : null
+    const questions = argQuestions
+      ? argQuestions.map((q) => ({ ...defaults, ...q }))
+      : [{ ...defaults, ...argObj }]
+    const { executeAskUserQuestion } = await import('./agent/askUserTool')
+    return { ok: true, value: await executeAskUserQuestion({ questions }, sid) }
   }
 
   return httpInvoke(spec.http!, argObj, config, sessionCtx)
