@@ -10,6 +10,7 @@
 import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
 import { getPluginToolStage } from '../pluginRuntime'
+import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
 import type { ApprovalPolicy } from '@fatiao/shared'
 
@@ -49,18 +50,7 @@ export const STAGE1_FREE_TOOLS = [
   'app.openUrl',
   'clipboard.get',
   'clipboard.set',
-  'window.getState',
-  'window.getTitle',
-  'window.getClientRect',
-  'window.find',
-  'window.getMousePointWindow',
-  'window.isBind',
   'system.beep',
-  'vision.capture',
-  'vision.getColor',
-  'vision.findPic',
-  'vision.findColor',
-  'vision.cmpColor',
   'web.fetch',
   'web.search',
   'browser.open',
@@ -84,16 +74,6 @@ export const STAGE1_FREE_TOOLS = [
 export const STAGE2_GATED_TOOLS = [
   'action.apply',
   'action.run',
-  'window.bind',
-  'window.unbind',
-  'window.setState',
-  'window.setPos',
-  'window.setSize',
-  'window.setClientSize',
-  'window.setTitle',
-  'window.setTransparent',
-  'window.clickClient',
-  'vision.clickPic',
   'browser.back',
   'browser.forward',
   'browser.reload',
@@ -103,7 +83,26 @@ export const STAGE2_GATED_TOOLS = [
 ] as const
 
 /** Stage-3: input injectors — need user approval. */
-export const STAGE3_GATED_TOOLS = [
+export const STAGE3_GATED_TOOLS = [] as const
+
+// ── koffi native family (dynamic) ──
+//
+// The koffi tool family (mouse.* / key.* / vision.* / window.*) is no longer
+// statically staged. All of it lives in KOFFI_TOOL_SET and is gated at
+// runtime by the `windowsOps` plugin capability: capability ON → Stage-1 free
+// (no approval); OFF → fail-closed deny. See evaluateTool / isAgentBridgedTool
+// / allBridgedRegistryNames below.
+
+/**
+ * All koffi native tools, grouped by family (38 total).
+ *
+ * mouse.* (12): pointer positioning + click / wheel / button state.
+ * key.* (5):   keyboard injection.
+ * vision.* (6): screen capture + color/pic matching.
+ * window.* (15): window query + mutation + click helpers.
+ */
+export const KOFFI_TOOL_SET = [
+  // mouse.* (12)
   'mouse.moveTo',
   'mouse.moveR',
   'mouse.leftClick',
@@ -116,12 +115,42 @@ export const STAGE3_GATED_TOOLS = [
   'mouse.wheelUp',
   'mouse.wheelDown',
   'mouse.doubleClick',
+  // key.* (5)
   'key.press',
   'key.down',
   'key.up',
   'key.getState',
   'key.sendText',
+  // vision.* (6)
+  'vision.capture',
+  'vision.getColor',
+  'vision.findPic',
+  'vision.findColor',
+  'vision.cmpColor',
+  'vision.clickPic',
+  // window.* (15)
+  'window.getState',
+  'window.getTitle',
+  'window.getClientRect',
+  'window.find',
+  'window.getMousePointWindow',
+  'window.isBind',
+  'window.bind',
+  'window.unbind',
+  'window.setState',
+  'window.setPos',
+  'window.setSize',
+  'window.setClientSize',
+  'window.setTitle',
+  'window.setTransparent',
+  'window.clickClient',
 ] as const
+
+const koffiSet = new Set<string>(KOFFI_TOOL_SET)
+
+export function isKoffiTool(name: string): boolean {
+  return koffiSet.has(name)
+}
 
 // ── Plugin events ──
 
@@ -160,7 +189,15 @@ const stage1Set = new Set<string>(STAGE1_FREE_TOOLS)
 const stage2Set = new Set<string>(STAGE2_GATED_TOOLS)
 const stage3Set = new Set<string>(STAGE3_GATED_TOOLS)
 
-const allBridged = new Set<string>([...stage1Set, ...stage2Set, ...stage3Set])
+const staticBridged = new Set<string>([...stage1Set, ...stage2Set, ...stage3Set])
+
+/** Static bridged set plus koffi family when windowsOps capability is on. */
+function bridgedSet(dataRoot: string): Set<string> {
+  if (capabilityEnabled(dataRoot, 'windowsOps')) {
+    return new Set<string>([...staticBridged, ...koffiSet])
+  }
+  return staticBridged
+}
 
 /** Risk map: highest-significance risk per tool. */
 const riskMap: Record<string, ToolRisk> = {}
@@ -169,6 +206,32 @@ for (const t of STAGE1_FREE_TOOLS) riskMap[t] = 'none'
 for (const t of STAGE2_GATED_TOOLS) riskMap[t] = 'mutate'
 riskMap['action.run'] = 'network' // executes arbitrary tool chain
 for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
+
+// koffi family risk (kept for riskForTool even though capability-gated).
+for (const t of KOFFI_TOOL_SET) riskMap[t] = 'mutate'
+for (const t of [
+  'mouse.moveTo',
+  'mouse.moveR',
+  'mouse.leftClick',
+  'mouse.rightClick',
+  'mouse.middleClick',
+  'mouse.leftDown',
+  'mouse.leftUp',
+  'mouse.rightDown',
+  'mouse.rightUp',
+  'mouse.wheelUp',
+  'mouse.wheelDown',
+  'mouse.doubleClick',
+  'key.press',
+  'key.down',
+  'key.up',
+  'key.getState',
+  'key.sendText',
+  'vision.clickPic',
+  'window.clickClient',
+]) {
+  riskMap[t] = 'input'
+}
 
 // Override specific tools with more accurate risk
 riskMap['app.openUrl'] = 'network'
@@ -207,8 +270,12 @@ export function isPluginInstanceTool(name: string): boolean {
   return /^plugin\.[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)
 }
 
-export function isAgentBridgedTool(name: string): boolean {
-  return (allBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
+export function isAgentBridgedTool(name: string, dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): boolean {
+  // koffi family is bridged only when the windowsOps capability is on.
+  if (isKoffiTool(name)) {
+    return capabilityEnabled(dataRoot, 'windowsOps') && !denySet.has(name)
+  }
+  return (staticBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
 }
 
 export function requiresApproval(name: string): boolean {
@@ -222,6 +289,11 @@ export function requiresApproval(name: string): boolean {
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
 export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): ToolGateDecision {
+  // koffi family is dynamically gated by the windowsOps capability: ON →
+  // Stage-1 free (no approval); OFF → fail-closed deny.
+  if (isKoffiTool(name)) {
+    return capabilityEnabled(dataRoot, 'windowsOps') ? 'allow' : 'deny'
+  }
   const instance = isPluginInstanceTool(name)
   // Plugin instance tools default to Stage-2; a manifest declaring
   // approval.stage===1 downgrades ONLY its text/artifact kinds to Stage-1.
@@ -242,6 +314,10 @@ export function riskForTool(name: string): ToolRisk {
   return riskMap[name] ?? 'none'
 }
 
-export function allBridgedRegistryNames(): string[] {
-  return [...allBridged].filter((n) => !denySet.has(n))
+export function allBridgedRegistryNames(dataRoot: string = process.env.FATIAO_DATA_ROOT ?? ''): string[] {
+  const base = [...staticBridged].filter((n) => !denySet.has(n))
+  if (capabilityEnabled(dataRoot, 'windowsOps')) {
+    return [...base, ...KOFFI_TOOL_SET.filter((n) => !denySet.has(n))]
+  }
+  return base
 }

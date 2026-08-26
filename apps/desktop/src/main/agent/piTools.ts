@@ -60,6 +60,7 @@ function getDefineTool(): DefineTool {
 
 function bridgePluginTool(def: { name: string; description: string; parameters: Record<string, unknown> }) {
   const apiName = toApiToolName(def.name);
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? "";
   return getDefineTool()({
     name: apiName,
     label: def.name,
@@ -77,7 +78,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask");
+      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask", dataRoot);
       if (gate === "deny") {
         throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
       }
@@ -94,7 +95,6 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
         }
       }
 
-      const dataRoot = process.env.FATIAO_DATA_ROOT ?? '';
       const session = sid ? { id: sid, runId: rid ?? undefined } : undefined
       const observation = await invokePluginTool(dataRoot, def.name, params, session);
       const failMsg = observation.ok ? undefined : observation.message
@@ -122,6 +122,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
 
 function bridgeTool(def: { name: string; description: string }) {
   const apiName = toApiToolName(def.name);
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? "";
   return getDefineTool()({
     name: apiName,
     label: def.name,
@@ -139,7 +140,7 @@ function bridgeTool(def: { name: string; description: string }) {
       }
 
       // Phase 2: mode-aware gate — denyList already filtered at registration.
-      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask");
+      const gate = evaluateTool(def.name, getRunApproval(rid ?? "") ?? "ask", dataRoot);
       if (gate === "deny") {
         throw new Error(FatiaoErrorMessageZh.E_SANDBOX_DENIED_RO);
       }
@@ -196,25 +197,28 @@ function bridgeTool(def: { name: string; description: string }) {
 /**
  * Registry names the pi agent may call (Stage-1 + Stage-2 + Stage-3 allowlist).
  * Hard denylist: process.kill must never appear here.
- * Stage-1: free (no approval). Stage-2/3: gated by approval queue.
+ * Computed at module load from the current dataRoot (koffi family included
+ * only when the windowsOps capability is on).
  */
-export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames()
+export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames(
+  process.env.FATIAO_DATA_ROOT ?? "",
+)
 
 /**
  * Register Fatiao tools with pi agent.
- * Stage-1: free; Stage-2/3: gated by approval queue.
- * process.kill is denied — never bridged.
+ * Stage-1: free; Stage-2/3: gated by approval queue; koffi family gated by
+ * the windowsOps capability. process.kill is denied — never bridged.
  *
  * Must be called after {@link registerCoreTools} + {@link registerActionTools}.
  */
 export function fatiaoToolsExtension(pi: ExtensionAPI): void {
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? "";
   for (const def of listToolDefs()) {
     if (isDeniedTool(def.name)) continue
-    if (!isAgentBridgedTool(def.name)) continue
+    if (!isAgentBridgedTool(def.name, dataRoot)) continue
     pi.registerTool(bridgeTool(def))
   }
 
-  const dataRoot = process.env.FATIAO_DATA_ROOT ?? ''
   if (!dataRoot) return
   for (const def of listEnabledPluginToolDefs(dataRoot)) {
     pi.registerTool(bridgePluginTool(def))
@@ -223,14 +227,14 @@ export function fatiaoToolsExtension(pi: ExtensionAPI): void {
 
 /** API-safe names registered with pi / setActiveToolsByName / sandbox worker. */
 export function listBridgedToolNames(): string[] {
-  const dataRoot = process.env.FATIAO_DATA_ROOT ?? ''
-  const instance = dataRoot ? listEnabledPluginToolDefs(dataRoot).map((d) => d.name) : []
-  return [...AGENT_BRIDGED_REGISTRY_NAMES, ...instance].map(toApiToolName)
+  const dataRoot = process.env.FATIAO_DATA_ROOT ?? "";
+  const instance = dataRoot ? listEnabledPluginToolDefs(dataRoot).map((d) => d.name) : [];
+  return [...allBridgedRegistryNames(dataRoot), ...instance].map(toApiToolName)
 }
 
 /** Self-check: count of tools that would be bridged. */
 export function buildFatiaoPiToolsCount(): number {
-  return AGENT_BRIDGED_REGISTRY_NAMES.length
+  return allBridgedRegistryNames(process.env.FATIAO_DATA_ROOT ?? "").length
 }
 
 // ponytail: CORE_TOOLS re-export kept for external consumers that import from piTools.
