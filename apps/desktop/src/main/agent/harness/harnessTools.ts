@@ -301,7 +301,7 @@ export function registerHarnessTools(pi: ExtensionAPI, memoryOps?: MemoryOpsExec
       name: 'skill_author',
       label: 'Skill Author',
       description:
-        'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/<slug>/SKILL.md.',
+        'Author a custom skill: build frontmatter (name + description) from slug/description and materialize agent/skills/<slug>/SKILL.md. 何时用：复杂多步桌面操作成功且套路可复用后，沉淀成技能；用户要求「创建/制作技能」时。落盘：agent/skills/<slug>/SKILL.md（扁平目录）。规范结构：frontmatter 含 name + description（description 写清何时用、触发词）；body 分节 When to Use / Procedure / Pitfalls / Verification（可含脚本资源）。分界句：技能是说明书 SKILL.md，不是插件包（plugin.json），也不是一次性工具；用户说『做个插件』时用 plugin.author。',
       parameters: AuthorParamsSchema,
       async execute(_id, params) {
         return executeHarnessTool('skill_author', params, resolveDataRoot(), memoryOps)
