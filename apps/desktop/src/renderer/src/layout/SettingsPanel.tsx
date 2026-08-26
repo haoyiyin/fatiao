@@ -3,20 +3,16 @@ import { Segmented, Select, Switch } from 'antd'
 import {
   SettingOutlined,
   CloudOutlined,
-  DatabaseOutlined,
   InfoCircleOutlined,
   BgColorsOutlined,
   GlobalOutlined,
-  SafetyCertificateOutlined,
-  ExperimentOutlined
+  SafetyCertificateOutlined
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
 import type { AppLocale } from '../i18n/i18n'
 import type { ThemeMode } from '../types/settings'
 import ModelAuthSection from './ModelAuthSection'
-import MemorySection from './MemorySection'
-import EvolutionSection from './EvolutionSection'
 import AboutSection from './AboutSection'
 import type { SettingsTabKey } from './settingsNav'
 import { HostSlotOutlet, useSlotEntries, useSlotHasOccupant } from '../slots/SlotHost'
@@ -32,17 +28,9 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
   const [localeVersion, setLocaleVersion] = useState(0)
   useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
   const modelTaken = useSlotHasOccupant('settings.model')
-  const evolutionTaken = useSlotHasOccupant('shell.main.evolution')
   const tabEntries = useSlotEntries('settings.tab')
   const tabStr = tab as string
   const activePluginId = tabStr.startsWith('plugin:') ? tabStr.slice('plugin:'.length) : null
-  const memoryOn = settings.agentMemory !== false
-  const evolutionOn = settings.agentSelfImprove !== false
-
-  useEffect(() => {
-    if (tab === 'memory' && settings.agentMemory === false) onTabChange('general')
-    if (tab === 'evolution' && settings.agentSelfImprove === false) onTabChange('general')
-  }, [tab, settings.agentMemory, settings.agentSelfImprove, onTabChange])
 
   return (
     <div className="ft-settings-panel" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -53,12 +41,6 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
           options={[
             { label: t(locale, 'settings.tabGeneral'), value: 'general', icon: <SettingOutlined /> },
             { label: t(locale, 'settings.tabModel'), value: 'model', icon: <CloudOutlined /> },
-            ...(memoryOn
-              ? [{ label: t(locale, 'settings.tabMemory'), value: 'memory' as const, icon: <DatabaseOutlined /> }]
-              : []),
-            ...(evolutionOn
-              ? [{ label: t(locale, 'settings.tabEvolution'), value: 'evolution' as const, icon: <ExperimentOutlined /> }]
-              : []),
             { label: t(locale, 'settings.tabAbout'), value: 'about', icon: <InfoCircleOutlined /> },
             ...tabEntries.map((entry) => ({
               label: <HostSlotOutlet name="settings.tab" opts={{ filterId: entry.id }} />,
@@ -124,10 +106,8 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
             <ModelAuthSection locale={locale} />
             {modelTaken ? <HostSlotOutlet name="settings.model" /> : null}
           </>
-        ) : tab === 'memory' ? (
-          <MemorySection />
         ) : tab === 'evolution' ? (
-          evolutionTaken ? <HostSlotOutlet name="shell.main.evolution" /> : <EvolutionSection />
+          <HostSlotOutlet name="shell.main.evolution" />
         ) : (
           activePluginId ? (
             <HostSlotOutlet name="settings.tab" opts={{ filterId: activePluginId }} />

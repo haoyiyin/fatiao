@@ -1,9 +1,11 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import { z } from 'zod'
 import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore'
 import type { HarnessEntry, RefinementResult } from './harnessStore'
 import { rollbackRefinement } from './refineLoop'
 import { createMemoryOpsExecutor } from '../memory/memoryLearn'
+import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
+import { isTrustedSender } from '../../agentIpc'
 import { removeHarnessOp, type HarnessOpsDeps } from './harnessOps'
 import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot } from '../../skillsStore'
 import {
@@ -81,8 +83,10 @@ function rollbackCodeToErr(code: string | undefined, message: string): Err {
   return failure(message || '回滚失败', 'E_IO')
 }
 
-export function registerHarnessIpc(dataRoot: string): void {
-  ipcMain.handle('harness:stats', async (): Promise<Result<HarnessStats>> => {
+export function registerHarnessIpc(dataRoot: string, getMainWindow: () => BrowserWindow | null): void {
+  ipcMain.handle('harness:stats', async (e: IpcMainInvokeEvent): Promise<Result<HarnessStats>> => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    if (!capabilityEnabled(dataRoot, 'selfImprove')) return failure('selfImprove capability disabled', 'E_DISABLED')
     try {
       const state = await loadHarnessState(dataRoot)
       const refinements = state.refinements
@@ -102,14 +106,16 @@ export function registerHarnessIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'harness:entries',
-    async (): Promise<
+    async (e: IpcMainInvokeEvent): Promise<
       Result<{
         prompt: HarnessEntry[]
         skill: HarnessEntry[]
         subagent: HarnessEntry[]
       }>
     > => {
-      try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    if (!capabilityEnabled(dataRoot, 'selfImprove')) return failure('selfImprove capability disabled', 'E_DISABLED')
+    try {
         const state = await loadHarnessState(dataRoot)
         return success({
           prompt: Object.values(state.entries.prompt),
@@ -125,8 +131,10 @@ export function registerHarnessIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'harness:remove',
-    async (_e, params: unknown): Promise<Result<{ removed: boolean }>> => {
-      try {
+    async (e: IpcMainInvokeEvent, params: unknown): Promise<Result<{ removed: boolean }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    if (!capabilityEnabled(dataRoot, 'selfImprove')) return failure('selfImprove capability disabled', 'E_DISABLED')
+    try {
         const parsed = RemoveSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')
         await removeHarnessOp(makeDeps(dataRoot), parsed.data.kind, parsed.data.id)
@@ -143,8 +151,10 @@ export function registerHarnessIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'harness:refinements',
-    async (_e, params: unknown): Promise<Result<{ refinements: RefinementResult[] }>> => {
-      try {
+    async (e: IpcMainInvokeEvent, params: unknown): Promise<Result<{ refinements: RefinementResult[] }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    if (!capabilityEnabled(dataRoot, 'selfImprove')) return failure('selfImprove capability disabled', 'E_DISABLED')
+    try {
         const parsed = RefinementsSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')
         const limit = parsed.data.limit ?? 50
@@ -159,10 +169,16 @@ export function registerHarnessIpc(dataRoot: string): void {
 
   ipcMain.handle(
     'harness:rollback',
-    async (_e, params: unknown): Promise<Result<{ rolledBack: string[] }>> => {
-      try {
+    async (e: IpcMainInvokeEvent, params: unknown): Promise<Result<{ rolledBack: string[] }>> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    if (!capabilityEnabled(dataRoot, 'selfImprove')) return failure('selfImprove capability disabled', 'E_DISABLED')
+    try {
         const parsed = RollbackSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')
+        if (!capabilityEnabled(dataRoot, 'memory')) {
+          console.warn('[harness] memory capability off, skip write: rollback')
+          return failure('memory capability disabled', 'E_CAPABILITY')
+        }
         const result = await rollbackRefinement(
           dataRoot,
           parsed.data.refinementId,

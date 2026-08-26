@@ -1,4 +1,5 @@
 import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import {
   existsSync,
   readdirSync,
@@ -350,8 +351,9 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
 
   // evolution products: dataRoot/agent/evolution/skills/<slug>/SKILL.md.
   // Slugs already emitted from the skills root win (no duplicate registration).
+  // Gated by the selfImprove capability: disabled → skip evolution skills entirely.
   const evolutionRoot = join(dataRoot, 'agent', 'evolution', 'skills')
-  if (existsSync(evolutionRoot)) {
+  if (existsSync(evolutionRoot) && capabilityEnabled(dataRoot, 'selfImprove')) {
     const emittedSlugs = new Set(paths.map((p) => basename(p)))
     for (const ent of readdirSync(evolutionRoot, { withFileTypes: true })) {
       if (!ent.isDirectory() || !isSafeSlug(ent.name)) continue

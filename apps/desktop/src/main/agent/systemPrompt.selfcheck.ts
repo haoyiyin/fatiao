@@ -176,12 +176,15 @@ assert(/cmd\.exe \/d \/s \/c/.test(builtCmd), 'cmd fixture names cmd.exe /d /s /
 assert(!/外层是 bash/.test(builtCmd), 'cmd fixture does not claim Git Bash outer shell')
 assert(/powershell\.exe/i.test(builtCmd), 'cmd fixture still mentions powershell.exe')
 
-// 3b. Intent D branches on agentSelfImprove flag (validated on the reconstituted full prompt)
+// 3b. selfImprove capability (capabilities.selfImprove) gates the INTENT_D
+//   (self-improve) appendix: ON → direct-save guidance present (skill_author),
+//   OFF → direct-save guidance absent (ask-to-save instead). reconstitute()
+//   mirrors buildSystemPrompt(fixture, selfImproveOn) boolean gating (M2).
 assert(/skill_author/.test(SYSTEM_PROMPT), 'selfImproveOn: skill_author intent-D guidance present')
 assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'selfImproveOn: no save-as-skill ask wording')
 assert(/保存成技能|Save as a skill/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: save-as-skill ask wording present')
 assert(/可复用技能 → 询问用户/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: ask-to-save heading')
-assert(!/可复用技能 → 直接保存/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: no direct-save heading')
+assert(!/可复用技能 → 直接保存/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: no direct-save heading (appendix absent)')
 
 // 4. detectShellRuntime smoke
 const live = detectShellRuntime()

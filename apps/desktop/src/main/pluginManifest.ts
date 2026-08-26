@@ -54,6 +54,7 @@ const PluginCapabilitiesSchema = z
     schedule: z.boolean().optional(),
     media: z.boolean().optional(),
     prompt: z.boolean().optional(),
+    selfImprove: z.boolean().optional(),
   })
   .strict()
 

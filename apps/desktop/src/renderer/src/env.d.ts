@@ -114,7 +114,7 @@ automationPing: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>

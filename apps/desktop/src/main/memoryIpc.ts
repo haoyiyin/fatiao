@@ -1,5 +1,7 @@
-import { ipcMain } from 'electron'
+import { ipcMain, type IpcMainInvokeEvent, type BrowserWindow } from 'electron'
 import { z } from 'zod'
+import { isTrustedSender } from './agentIpc'
+import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 import {
   listMemoryEntries,
   removeMemoryEntry,
@@ -44,8 +46,17 @@ const ReplaceSchema = z.object({
   newText: z.string().min(1).max(64000),
 })
 
-export function registerMemoryIpc(dataRoot: string): void {
-  ipcMain.handle('memory:list', async (): Promise<Result<MemoryListResult>> => {
+export function registerMemoryIpc(
+  dataRoot: string,
+  getMainWindow: () => BrowserWindow | null,
+): void {
+  ipcMain.handle('memory:list', async (e: IpcMainInvokeEvent): Promise<Result<MemoryListResult>> => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    }
+    if (!capabilityEnabled(dataRoot, 'memory')) {
+      return failure('memory capability disabled', 'E_DISABLED')
+    }
     try {
       return success(listMemoryEntries(dataRoot))
     } catch (err) {
@@ -60,6 +71,12 @@ export function registerMemoryIpc(dataRoot: string): void {
       _e,
       params: unknown,
     ): Promise<Result<{ removed: boolean; sqliteReconciled?: boolean }>> => {
+      if (!isTrustedSender(_e.senderFrame ?? _e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      if (!capabilityEnabled(dataRoot, 'memory')) {
+        return failure('memory capability disabled', 'E_DISABLED')
+      }
       try {
         const parsed = RemoveSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')
@@ -81,6 +98,12 @@ export function registerMemoryIpc(dataRoot: string): void {
       _e,
       params: unknown,
     ): Promise<Result<{ replaced: boolean; sqliteReconciled?: boolean }>> => {
+      if (!isTrustedSender(_e.senderFrame ?? _e.sender, getMainWindow()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+      }
+      if (!capabilityEnabled(dataRoot, 'memory')) {
+        return failure('memory capability disabled', 'E_DISABLED')
+      }
       try {
         const parsed = ReplaceSchema.safeParse(params)
         if (!parsed.success) return failure(formatZodError(parsed.error), 'E_INVALID')

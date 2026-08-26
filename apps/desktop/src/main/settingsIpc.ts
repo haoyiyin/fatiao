@@ -1,6 +1,7 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-import { getMainSettings, setMainSettings, type MainSettings } from './settings/store'
+import { getMainSettings, setMainSettings, getDataRoot, type MainSettings } from './settings/store'
+import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -29,7 +30,7 @@ function buildSettingsValue(): SettingsValue {
   const s = getMainSettings()
   return {
     agentSandbox: s.agentSandbox,
-    agentMemory: s.agentMemory,
+    agentMemory: capabilityEnabled(getDataRoot() ?? undefined, 'memory'),
     agentSelfImprove: s.agentSelfImprove,
     sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
@@ -41,7 +42,6 @@ function buildSettingsValue(): SettingsValue {
 // ── Zod for set ──
 const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
-  agentMemory: z.boolean().optional(),
   agentSelfImprove: z.boolean().optional(),
   sandboxNetwork: z.enum(['locked', 'open']).optional(),
   sandboxHardening: z.boolean().optional(),
@@ -72,13 +72,12 @@ export function registerSettingsIpc(): void {
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
         const prev = getMainSettings()
-        setMainSettings(parsed.data as { agentSandbox?: boolean; agentMemory?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
+        setMainSettings(parsed.data as { agentSandbox?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
         const next = parsed.data
         const poolAffectingChanged =
           (next.agentSandbox !== undefined && next.agentSandbox !== prev.agentSandbox) ||
           (next.sandboxNetwork !== undefined && next.sandboxNetwork !== prev.sandboxNetwork) ||
           (next.sandboxHardening !== undefined && next.sandboxHardening !== prev.sandboxHardening) ||
-          (next.agentMemory !== undefined && next.agentMemory !== prev.agentMemory) ||
           (next.agentSelfImprove !== undefined && next.agentSelfImprove !== prev.agentSelfImprove)
         if (poolAffectingChanged) {
           try {

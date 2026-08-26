@@ -8,6 +8,7 @@ import { executeMemory, executeMemorySearch, executeSessionSearch, MEMORY_TOOL_N
 import { executeTodo } from '../todo/todoTool'
 import { executeHarnessTool, HARNESS_TOOL_NAMES } from '../harness/harnessTools'
 import { TODO_TOOL_NAME } from '../todo/types'
+import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 
 export const HOST_EXT_TOOL_NAMES = [
   TODO_TOOL_NAME,
@@ -20,8 +21,6 @@ const HOST_EXT_NAME_SET = new Set<string>(HOST_EXT_TOOL_NAMES)
 export function isHostExtToolName(name: string): boolean {
   return HOST_EXT_NAME_SET.has(name)
 }
-
-type HelloTool = { name: string; description: string; parameters: Record<string, unknown> }
 
 const TODO_PARAMETERS = {
   type: 'object',
@@ -133,79 +132,6 @@ const HARNESS_ROLLBACK_PARAMETERS = {
   properties: { refinementId: { type: 'string', minLength: 1 } },
 } as const
 
-export function parentExtHelloTools(opts: {
-  includeMemory: boolean
-  includeHarness: boolean
-}): HelloTool[] {
-  const out: HelloTool[] = [
-    {
-      name: TODO_TOOL_NAME,
-      description:
-        'Manage a task list for tracking multi-step progress. Actions: create, update, list, get, delete, clear.',
-      parameters: TODO_PARAMETERS as unknown as Record<string, unknown>,
-    },
-  ]
-  if (opts.includeMemory) {
-    out.push(
-      {
-        name: 'memory',
-        description: 'Add, replace, or remove durable memory entries (user / memory / failure).',
-        parameters: MEMORY_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'memory_search',
-        description: 'Search the durable memory store.',
-        parameters: MEMORY_SEARCH_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'session_search',
-        description: 'Search past session transcripts.',
-        parameters: SESSION_SEARCH_PARAMETERS as unknown as Record<string, unknown>,
-      },
-    )
-  }
-  if (opts.includeHarness) {
-    out.push(
-      {
-        name: 'harness_list',
-        description: 'List harness entries and recent refinements.',
-        parameters: HARNESS_LIST_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'harness_get',
-        description: 'Get a harness entry by kind and id.',
-        parameters: HARNESS_GET_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'harness_upsert',
-        description: 'Create or update a harness entry.',
-        parameters: HARNESS_UPSERT_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'harness_remove',
-        description: 'Remove a harness entry by kind and id.',
-        parameters: HARNESS_REMOVE_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'skill_author',
-        description: 'Author a custom skill onto disk.',
-        parameters: SKILL_AUTHOR_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'harness_refine',
-        description: 'Run one /refine pass over the current trajectory.',
-        parameters: HARNESS_REFINE_PARAMETERS as unknown as Record<string, unknown>,
-      },
-      {
-        name: 'harness_rollback',
-        description: 'Roll back a prior refinement to its snapshot.',
-        parameters: HARNESS_ROLLBACK_PARAMETERS as unknown as Record<string, unknown>,
-      },
-    )
-  }
-  return out
-}
-
 function textOf(result: { content?: Array<{ type?: string; text?: string }> }): string {
   return result.content?.[0]?.text ?? JSON.stringify(result)
 }
@@ -221,6 +147,9 @@ export async function executeHostExtTool(
       const text = textOf(result)
       if (text.startsWith('Error:')) return { ok: false, message: text }
       return { ok: true, value: text }
+    }
+    if (name === 'memory' || name === 'memory_search' || name === 'session_search') {
+      if (!capabilityEnabled(ctx.dataRoot, 'memory')) return { ok: false, message: 'capability disabled' }
     }
     if (name === 'memory') {
       const result = await executeMemory(args as Parameters<typeof executeMemory>[0], ctx.dataRoot)
@@ -247,6 +176,7 @@ export async function executeHostExtTool(
       return { ok: true, value: text }
     }
     if ((HARNESS_TOOL_NAMES as readonly string[]).includes(name)) {
+      if (!capabilityEnabled(ctx.dataRoot, 'selfImprove')) return { ok: false, message: 'capability disabled' }
       const result = await executeHarnessTool(name, args, ctx.dataRoot)
       const text = textOf(result)
       if (text.startsWith('Error:')) return { ok: false, message: text }

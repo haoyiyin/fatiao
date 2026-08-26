@@ -121,6 +121,16 @@ export async function writeEvolutionSubagent(
   await writeFile(join(dir, 'AGENT.md'), buildSubagentDoc(id, title, content), 'utf8')
 }
 
+/**
+ * Deletes the whole evolution materialization mirror (skills + subagents).
+ * Called when the fatiao.evolution plugin is removed so its on-disk products
+ * don't outlive the panel. harness_state.json (SoR) is NOT under this dir, so
+ * it is untouched. Idempotent (rm force).
+ */
+export async function clearEvolutionMaterialization(dataRoot: string): Promise<void> {
+  await rm(evolutionRoot(dataRoot), { recursive: true, force: true })
+}
+
 /** Idempotent: missing dirs are a no-op (rm force). */
 export async function removeEvolutionEntry(
   dataRoot: string,

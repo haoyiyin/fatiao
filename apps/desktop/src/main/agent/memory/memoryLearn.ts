@@ -22,7 +22,7 @@ import { addMemoryEntry, removeMemoryEntry, replaceMemoryEntry, findEntriesBySub
 import { upsertMemory, deleteMemory } from './memoryIndex'
 import { openMemoryDb } from './memoryDb'
 import { ensureSessionIndex } from './sessionIndex'
-import { getMainSettings } from '../../settings/store'
+import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { createHash } from 'node:crypto'
 import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -551,6 +551,7 @@ function summarizeHarnessState(state: {
 export function maybeBackgroundReview(
   deps: MemoryLearnDeps,
   opts: ReviewOpts,
+  selfImproveOn: boolean,
 ): void {
   const { turn, messagesSnippet } = opts
   if (turn % DEFAULT_REVIEW_INTERVAL !== 0) return
@@ -563,7 +564,6 @@ export function maybeBackgroundReview(
     let harnessStoreMod: typeof import('../harness/harnessStore') | null = null
     let refineDeps: { completeSimple: (systemPrompt: string, userMessages: unknown[]) => Promise<{ text: string }> } | null = null
     try {
-      const selfImproveOn = getMainSettings().agentSelfImprove !== false
       if (selfImproveOn) {
         const { reviewAutoRefine } = await import('../harness/refineLoop')
         harnessStoreMod = await import('../harness/harnessStore')
@@ -992,7 +992,7 @@ export function onAssistantTurnEnd(
   void drainCorrections(deps)
 
   // ── Background review every N assistant turns ──
-  maybeBackgroundReview(deps, { turn: state.assistantTurns, messagesSnippet })
+  maybeBackgroundReview(deps, { turn: state.assistantTurns, messagesSnippet }, capabilityEnabled(deps.dataRoot, 'selfImprove'))
 }
 
 /**

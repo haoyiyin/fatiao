@@ -228,6 +228,8 @@ export type MessageKey =
   | 'plugins.uninstallConfirm'
   | 'plugins.uninstallSuccess'
   | 'plugins.uninstallError'
+  | 'plugins.removeFactory'
+  | 'plugins.removeFactoryConfirm'
   | 'plugins.toggle'
   | 'plugins.toggleError'
   | 'plugins.loadError'
@@ -723,6 +725,8 @@ const zh: Record<MessageKey, string> = {
   'plugins.uninstallConfirm': '确定卸载此插件？',
   'plugins.uninstallSuccess': '已卸载',
   'plugins.uninstallError': '卸载失败',
+  'plugins.removeFactory': '删除出厂插件',
+  'plugins.removeFactoryConfirm': '此操作不可逆，将删除该出厂插件及其数据，确定删除？',
   'plugins.toggle': '启用/禁用',
   'plugins.toggleError': '切换失败',
   'plugins.loadError': '加载插件失败',
@@ -1223,6 +1227,8 @@ const en: Record<MessageKey, string> = {
   'plugins.uninstallConfirm': 'Uninstall this plugin?',
   'plugins.uninstallSuccess': 'Uninstalled',
   'plugins.uninstallError': 'Uninstall failed',
+  'plugins.removeFactory': 'Remove built-in plugin',
+  'plugins.removeFactoryConfirm': 'This action is irreversible and will delete the built-in plugin and its data. Delete?',
   'plugins.toggle': 'Enable/disable',
   'plugins.toggleError': 'Toggle failed',
   'plugins.loadError': 'Failed to load plugins',

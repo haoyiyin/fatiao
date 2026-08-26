@@ -113,7 +113,7 @@ export async function runPiGoal(
   const shellRuntime = detectShellRuntime()
 
   // ── gate: native memory (tools + policy appendix + learn hooks) ──
-  const agentMemoryWanted = getMainSettings().agentMemory !== false
+  const agentMemoryWanted = capabilityEnabled(dataRoot, 'memory')
   const factories: any[] = [
     fatiaoToolsExtension,
     (pi: any) => pi.registerTool(fileTools.read),
@@ -127,7 +127,7 @@ export async function runPiGoal(
     factories.push(memoryExtension)
     memoryOn = true
   }
-  const selfImproveWanted = getMainSettings().agentSelfImprove !== false
+  const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
   if (selfImproveWanted) {
     factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
   }

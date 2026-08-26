@@ -1,0 +1,11 @@
+{
+  "id": "fatiao-memory",
+  "name": "记忆",
+  "nameEn": "Memory",
+  "descriptionEn": "View and manage Fatiao memory entries.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["ui", "i18n"],
+  "capabilities": { "memory": { "write": true } },
+  "ports": ["memory"]
+}

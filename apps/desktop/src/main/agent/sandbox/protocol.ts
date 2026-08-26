@@ -45,6 +45,7 @@ export type HostToWorker =
       }
     }
   | { type: 'abort' }
+  | { type: 'cancel_subagents'; runId?: string }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
 
 export type WorkerToHost =
@@ -52,6 +53,7 @@ export type WorkerToHost =
   | { type: 'tool_call'; callId: string; name: string; args: unknown }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
+  | { type: 'subagents_cancelled'; runId?: string }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

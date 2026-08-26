@@ -23,6 +23,7 @@ import { startEgressProxy } from './egressProxy'
 import { applyLowIntegrityLabel, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
+import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginProviders } from '../../pluginsStore'
 import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
@@ -247,7 +248,7 @@ async function computeWorkerIdentity(
   let agentMemory = true
   let agentSelfImprove = true
   try {
-    agentMemory = getMainSettings().agentMemory !== false
+    agentMemory = capabilityEnabled(dr, 'memory')
     agentSelfImprove = getMainSettings().agentSelfImprove !== false
   } catch {
     // settings not initialized — defaults
@@ -586,15 +587,19 @@ function runOnEntry(
       toolDescriptions,
       provider: llm.provider,
       model: llm.model,
-      agentMemory: getMainSettings().agentMemory !== false,
+      agentMemory: capabilityEnabled(dr, 'memory'),
       agentSelfImprove: getMainSettings().agentSelfImprove !== false,
       piSessionDir,
       roots: [
         sessionCwd,
         piSessionDir,
         privateTmp,
-        join(dr, 'agent'),
-        join(dr, 'agent', 'memory'),
+        ...(capabilityEnabled(dr, 'memory')
+          ? [
+              join(dr, 'agent'),
+              join(dr, 'agent', 'memory'),
+            ]
+          : []),
         join(dr, 'agent', 'harness'),
         join(dr, 'agent', 'skills'),
         join(dr, 'agent', 'skills', 'custom'),
@@ -868,6 +873,27 @@ export function disposeAll(_reason?: string): void {
   // so the loop above still tears it down).
   warmupPromises.clear()
   warmupQueue.length = 0
+}
+
+/**
+ * Broadcast a cancel_subagents frame to every live pooled worker so subagents
+ * running inside the agentWorker processes (their contexts live on the worker
+ * side — invisible to main's subagentStore loop) are torn down. Fire-and-forget:
+ * we do NOT await worker receipts (best effort), mirroring the abort send pattern
+ * in runOnEntry. Dead/exited workers are skipped.
+ */
+export async function cancelSubagentsInAllWorkers(): Promise<void> {
+  const frame = encode({ type: 'cancel_subagents' })
+  for (const sessionId of Array.from(workerPool.keys())) {
+    const entry = workerPool.get(sessionId)
+    if (!entry) continue
+    try {
+      if (entry.child.exited()) continue
+      entry.child.stdin.write(frame)
+    } catch (err) {
+      console.warn('[sandbox] cancelSubagentsInAllWorkers failed for session', sessionId, err)
+    }
+  }
 }
 
 /**

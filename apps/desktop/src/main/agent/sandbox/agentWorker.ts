@@ -194,7 +194,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const enabledSkillPaths = resolveEnabledSkillPaths(dataRoot)
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
-  const agentMemoryWanted = start.agentMemory !== false
+  const agentMemoryWanted = start.agentMemory === true
 
   const modelRuntime = await ModelRuntime.create({
     authPath: authPath(dataRoot),
@@ -205,6 +205,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // ── FS jail: install AFTER startup writes, BEFORE pi session so builtin tools are jailed ──
   const sandboxRoots = start.roots ?? [sessionCwd, start.piSessionDir]
   if (start.sandboxHardening !== false) {
+    // Reads of auth.json/models.json (dataRoot/agent/) are required at runtime
+    // for model resolution (ensureCustomProvidersRegistered, setRuntimeApiKey,
+    // hasConfiguredAuth, resolveModel) but those files are OUTSIDE the sandbox
+    // write roots. Allow reads via readExtra; writes stay denied (credentials
+    // must never be writable by the agent).
     installFsJail(sandboxRoots)
     sandboxDebug('runGoal:fsJail:after')
     log('[fsJail] installed for roots:', ...sandboxRoots)
@@ -328,7 +333,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     factories.push(memoryExtension)
     memoryOn = true
   }
-  const selfImproveWanted = start.agentSelfImprove !== false
+  const selfImproveWanted = start.agentSelfImprove === true
   if (selfImproveWanted) {
     factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
   }
@@ -719,6 +724,30 @@ function main(): void {
       if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
       activeParentAbort?.abort()
       void currentSession?.abort().catch(() => {})
+      return
+    }
+
+    if (msg.type === 'cancel_subagents') {
+      // main → worker broadcast: kill subagents running inside this worker
+      // (contexts live on the worker side, so main's own loop sees nothing).
+      // Best-effort — never block or fatal the worker on subagent teardown.
+      const runId = msg.runId
+      void (async () => {
+        try {
+          const { cancelAllSubagentsEverywhere, cancelAndDrainSubagentsEverywhere } =
+            await import('../subagent/subagentStore')
+          cancelAllSubagentsEverywhere('plugin_disabled')
+          await cancelAndDrainSubagentsEverywhere('plugin_disabled')
+        } catch (err) {
+          log('[sandbox.worker] cancel_subagents failed:', err instanceof Error ? err.message : String(err))
+        } finally {
+          try {
+            send({ type: 'subagents_cancelled', runId })
+          } catch {
+            /* stdout closed — best effort */
+          }
+        }
+      })()
       return
     }
   })

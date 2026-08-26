@@ -154,7 +154,6 @@ export function loadSettings(): AppSettings {
       theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : defaultSettings.theme,
       locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale,
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false,
-      agentMemory: typeof parsed.agentMemory === 'boolean' ? parsed.agentMemory : true,
       lastChatModel,
       lastPermissionMode,
     }

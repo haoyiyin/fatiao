@@ -398,7 +398,8 @@ async function invokePluginToolInner(
       const { executeMemory } = await import('./agent/memory/memoryTools')
       const res = await executeMemory({ action: 'add', target, content }, dataRoot)
       const text = res.content?.[0]?.text ?? ''
-      return res.details && res.details.error
+      const failed = res.details && (res.details as { error?: string }).error
+      return failed
         ? { ok: false, message: text }
         : { ok: true, value: { text } }
     }
