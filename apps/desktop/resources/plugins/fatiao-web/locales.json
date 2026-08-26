@@ -1,0 +1,14 @@
+{
+  "zh": {
+    "title": "联网搜索",
+    "desc": "无头抓取网页内容（web.fetch）与多引擎免费搜索（web.search）。",
+    "riskTitle": "风险提示",
+    "riskBody": "HTTPS 抓取与搜索免批执行；关闭时 agent 仍可经 bash 起 curl 子进程（网络锁不覆盖子进程），本插件是受控抓取通道。"
+  },
+  "en": {
+    "title": "Web Access",
+    "desc": "Headless page capture (web.fetch) and multi-engine free search (web.search).",
+    "riskTitle": "Risk notice",
+    "riskBody": "HTTPS fetching and search run approval-free; when off the agent can still spawn curl subprocesses via bash (network lock does not cover subprocesses) — this plugin is the controlled fetch channel."
+  }
+}
