@@ -18,7 +18,7 @@ import {
   AGENT_BRIDGE_DENY,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
-import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
+import { capabilityEnabled, listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
 
 // ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
@@ -66,13 +66,29 @@ export const INTENT_D_HEADING = '### D. 可复用技能 → 直接保存'
 export const INTENT_D_HEADING_ASK = '### D. 可复用技能 → 询问用户'
 
 /** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the fatiao-prompt pack. */
-export const KERNEL_PROMPT = `## 可调工具（清单由注册表自动生成，勿手抄）
+/**
+ * Builtin tool list on the always-free Stage-1 line. `read/bash/edit/write`
+ * are always present; ask_user_question / todo / subagent are gated by the
+ * matching plugin capability (open when no dataRoot yet).
+ */
+function kernelBuiltinsLine(dataRoot?: string): string {
+  const builtins = ['read', 'bash', 'edit', 'write']
+  if (capabilityEnabled(dataRoot, 'askUser')) builtins.push('ask_user_question')
+  if (capabilityEnabled(dataRoot, 'todo')) builtins.push('todo')
+  if (capabilityEnabled(dataRoot, 'subagent'))
+    builtins.push('Agent', 'get_subagent_result', 'steer_subagent')
+  return `- 内置：${builtins.join(' / ')}`
+}
+
+/** Kernel prompt: registry-generated tool list + sandbox permission model. */
+export function buildKernelPrompt(dataRoot?: string): string {
+  return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
 - 桌面操作（打开/剪贴板/窗口查询/提示音/视觉）：${TOOL_FREE_DESKTOP}
 - 上网与搜索：${TOOL_FREE_WEB}
 - 文件与产物（含动作库）：${TOOL_FREE_FILE_ARTIFACT}
-- 内置：read / bash / edit / write / ask_user_question / todo / Agent / get_subagent_result / steer_subagent
+- ${kernelBuiltinsLine(dataRoot)}
 
 **需用户批准后执行（Stage-2/3）— 仍然是可调工具：** ${TOOL_GATED}
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
@@ -86,6 +102,10 @@ app_start 白名单仅 notepad/explorer/calc/mspaint。
 - **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/<slug>/（说明书，非任意盘）。
 - **danger-full-access（完全访问）**：无文件限制。
 - 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 敏感工具自动拒绝。拒绝 ≠ 无工具，勿谎称无权限。`
+}
+
+/** Default kernel prompt (dataRoot unset → all capabilities open). */
+export const KERNEL_PROMPT = buildKernelPrompt()
 
 function formatRuntimeEnv(runtime: ShellRuntime): string {
   const shell = runtime.shellPath ?? 'unresolved'
@@ -192,13 +212,24 @@ export function resolvePromptTemplate(
 ): string {
   try {
     if (!dataRoot) return ''
-    const d = getPluginDetail(dataRoot, 'fatiao-prompt')
+    const declarers = listPluginCapabilities(dataRoot)
+      .filter((r) => r.capabilities && r.capabilities.prompt === true)
+      .map((r) => r.slug)
+      .sort()
+    const winner = declarers[0]
+    if (!winner) return ''
+    const d = getPluginDetail(dataRoot, winner)
     if (!d || d.enabled !== true) return ''
-    const cfg = d.config?.prompt
+    const cfgPrompt =
+      d.config && typeof d.config.prompt === 'string' ? d.config.prompt : undefined
     const template =
-      typeof cfg === 'string'
-        ? cfg
-        : String(d.options.find((o) => o.key === 'prompt')?.default ?? '')
+      cfgPrompt !== undefined
+        ? cfgPrompt
+        : String(
+            (Array.isArray(d.options)
+              ? d.options.find((o) => o.key === 'prompt')?.default
+              : undefined) ?? '',
+          )
     // ASK limits were plain-value interpolations in the old constant — replace
     // unconditionally (user may delete them from the template; absence is harmless).
     let out = template
@@ -226,7 +257,7 @@ export function buildSystemPrompt(
   dataRoot?: string,
   mounts: Record<string, unknown> = {},
 ): string {
-  const base = KERNEL_PROMPT + '\n\n' + resolvePromptTemplate(dataRoot, selfImproveOn)
+  const base = buildKernelPrompt(dataRoot) + '\n\n' + resolvePromptTemplate(dataRoot, selfImproveOn)
   const appendix = buildAppendixes(dataRoot, mounts, kbs)
   if (!runtime) return base + appendix
   return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${appendix}`
