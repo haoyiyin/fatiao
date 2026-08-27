@@ -1,5 +1,5 @@
 /** Bump with apps/desktop/package.json version on release. */
-export const APP_VERSION = '3.0.0'
+export const APP_VERSION = '3.0.0 beta'
 export const APP_COPYRIGHT_YEAR = 2026
 export const APP_PRODUCT_NAME = '发条'
 export const APP_PRODUCT_ID = 'fatiao'
@@ -30,9 +30,8 @@ export const OPEN_SOURCE_NOTICES: readonly OssNotice[] = [
   { name: 'better-sqlite3', license: 'MIT' },
   { name: 'koffi', license: 'MIT' },
   { name: 'steamworks.js', license: 'MIT' },
-  { name: '@silvia-odwyer/photon-node', license: 'Apache-2.0' },
-  { name: 'ffi-rs', license: 'MIT' },
   { name: '@earendil-works/pi-coding-agent', license: 'MIT' },
+  { name: 'jszip', license: 'MIT' },
   { name: '@ff-labs/fff-node', license: 'MIT' },
   { name: 'docx', license: 'MIT' },
   { name: 'exceljs', license: 'MIT' },
