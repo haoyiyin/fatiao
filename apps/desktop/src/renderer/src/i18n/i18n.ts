@@ -336,10 +336,6 @@ export type MessageKey =
   | 'approval.policyMode'
   | 'approval.policyAsk'
   | 'approval.policyNever'
-  | 'todo.heading'
-  | 'todo.collapse'
-  | 'todo.expand'
-  | 'todo.more'
   | 'hooks.trigger.fileWatch'
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
@@ -677,10 +673,6 @@ const zh: Record<MessageKey, string> = {
   'approval.policyMode': '审批策略',
   'approval.policyAsk': '需批准',
   'approval.policyNever': '自动拒绝',
-  'todo.heading': '待办',
-  'todo.collapse': '折叠待办',
-  'todo.expand': '展开待办',
-  'todo.more': '另有 {n} 项',
   'hooks.trigger.fileWatch': '文件监听',
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
@@ -1023,10 +1015,6 @@ const en: Record<MessageKey, string> = {
   'approval.policyMode': 'Approval policy',
   'approval.policyAsk': 'Ask',
   'approval.policyNever': 'Auto-reject',
-  'todo.heading': 'Todos',
-  'todo.collapse': 'Collapse todos',
-  'todo.expand': 'Expand todos',
-  'todo.more': '+{n} more',
   'hooks.trigger.fileWatch': 'File Watch',
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',

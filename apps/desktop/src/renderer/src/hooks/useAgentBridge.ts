@@ -7,8 +7,18 @@ import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import { getKbIds, type SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
-import type { TodoSnapshot } from '../chat/TodoPanel'
-import { gcTodoCollapseMap } from '../chat/TodoPanel'
+/** Snapshot of a session's todo list. */
+export type TodoSnapshot = {
+  tasks: Array<{
+    id: number
+    subject: string
+    status: 'pending' | 'in_progress' | 'completed'
+    activeForm?: string
+    blockedBy?: number[]
+  }>
+  nextId: number
+  ts?: number
+}
 
 /** Snapshot of active subagents for a session. */
 export type SubagentSnapshot = {
@@ -414,7 +424,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         drainLockRef.current.delete(k)
       }
     }
-    gcTodoCollapseMap(ids)
     if (changed) setTodoTick((t) => t + 1)
     if (subChanged) setSubagentTick((t) => t + 1)
     if (askChanged) setAskUserTick((t) => t + 1)
