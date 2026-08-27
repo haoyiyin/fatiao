@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from 'fs'
-import { RawImage, resolveUnderDataRoot } from './capture'
+import { resolveUnderDataRoot, type RawImage } from './capture'
 import { loadBmp } from './capture'
 
 // ── Color helpers ──
