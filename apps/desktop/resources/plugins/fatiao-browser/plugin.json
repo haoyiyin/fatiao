@@ -6,6 +6,6 @@
   "descriptionEn": "Built-in browser 9 tools: open/read/screenshot/status/back/forward/refresh/click/type — the full surface for the agent to browse and operate pages.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["i18n"],
+  "bricks": ["i18n", "tools"],
   "capabilities": { "browser": true }
 }

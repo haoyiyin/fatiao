@@ -23,14 +23,14 @@ import {
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
-type Err = { ok: false; message: string }
+type Err = { ok: false; message: string; fatiaoCode?: string }
 type Result<T> = Ok<T> | Err
 
 function success<T>(value: T): Ok<T> {
   return { ok: true, value }
 }
-function failure(message: string): Err {
-  return { ok: false, message }
+function failure(message: string, fatiaoCode?: string): Err {
+  return { ok: false, message, ...(fatiaoCode ? { fatiaoCode } : {}) }
 }
 
 // ── Transcript message shape (main-side, never imports renderer types) ──
@@ -169,6 +169,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
       const { sessionId } = parsed.data
+      // 双挡：运行中或队列非空 → 拒绝删除（renderer 已挡，此处防竞态/绕过）
+      if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
+        return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
+      }
       clearTodoSession(sessionId)
       clearSubagentSession(sessionId)
       runRegistry.abortRun(sessionId)          // no-op if not running
@@ -177,6 +181,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         await import('./agent/sandbox/workerHost').then((m) => m.dispose(sessionId))
       } catch {
         // pool miss / teardown error — never block session delete
+      }
+      // Re-check after the await: a run may have started during dispose (e.g. automation goal).
+      if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
+        return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
       }
       const result = deleteSessionDir(sessionId)
       if (result.removed) broadcastSessionChanged(sessionId, true)

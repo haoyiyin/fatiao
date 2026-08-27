@@ -1,21 +1,30 @@
 /**
  * Bundle the KB embedding model (embeddinggemma-300M-Q8_0.gguf) into the installer.
  *
- * Copies the single GGUF file from the dev machine's dataRoot into
- * apps/desktop/kb-models-bundle/, which electron-builder ships as extraResources
- * → resources/kb-models.
+ * Copies the single GGUF file into apps/desktop/kb-models-bundle/, which
+ * electron-builder ships as extraResources → resources/kb-models. The model file
+ * itself is platform-independent (a single GGUF shared by all platforms).
  *
- * If the source model file is missing (fresh dev box / not downloaded yet),
- * the script warns and exits 0 — the installer then falls back to the online
- * download path at first KB use.
+ * Source resolution order:
+ *   1. FATIAO_KB_MODEL_SRC env — a URL prefix or a complete URL to the GGUF.
+ *   2. The local model file on the dev machine (win default; preserved).
+ *   3. mac/linux CI default — HuggingFace (ggml-org/embeddinggemma-300M-GGUF),
+ *      honoring the HF_ENDPOINT mirror (e.g. https://hf-mirror.com) when the
+ *      default endpoint is unreachable.
+ *   4. win fallback — if no local file is present, warn and exit 0 so the
+ *      installer falls back to the online download path at first KB use.
  */
-import { cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, rmSync, statSync, createWriteStream } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import os from 'node:os'
 
 const root = join(fileURLToPath(import.meta.url), '..', '..')
-const src = join(
+const MODEL_FILENAME = 'embeddinggemma-300M-Q8_0.gguf'
+const dest = join(root, 'apps', 'desktop', 'kb-models-bundle')
+const localSrc = join(
   os.homedir(),
   'AppData',
   'Roaming',
@@ -23,18 +32,87 @@ const src = join(
   'knowledge',
   'models',
   'embeddinggemma-300m',
-  'embeddinggemma-300M-Q8_0.gguf',
+  MODEL_FILENAME,
 )
-const dest = join(root, 'apps', 'desktop', 'kb-models-bundle')
 
-if (!existsSync(src)) {
-  console.warn(`[sync-kb-models] model file missing (${src}) — installer will fall back to online download`)
+// mac/linux CI default source (model is platform-independent). HF_ENDPOINT lets a
+// mirror (e.g. hf-mirror.com) substitute when the default endpoint is unreachable.
+function hfModelUrl() {
+  const hf = process.env.HF_ENDPOINT || 'https://huggingface.co'
+  return `${hf}/ggml-org/embeddinggemma-300M-GGUF/resolve/main/${MODEL_FILENAME}`
+}
+
+// FATIAO_KB_MODEL_SRC may be a complete URL (ends with .gguf) or a URL prefix to
+// which the model filename is appended.
+function resolveSrcUrl() {
+  const src = process.env.FATIAO_KB_MODEL_SRC
+  if (!src) return null
+  if (src.endsWith('.gguf')) return src
+  return src.replace(/\/$/, '') + '/' + MODEL_FILENAME
+}
+
+async function download(url, outPath) {
+  const res = await fetch(url)
+  if (!res.ok) {
+    throw new Error(`download failed (${res.status}): ${url}`)
+  }
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(outPath))
+}
+
+function prepareDest() {
+  rmSync(dest, { recursive: true, force: true })
+  mkdirSync(dest, { recursive: true })
+}
+
+async function main() {
+  // 1. Explicit source override (any platform).
+  const srcUrl = resolveSrcUrl()
+  if (srcUrl) {
+    prepareDest()
+    const outPath = join(dest, MODEL_FILENAME)
+    console.log(`[sync-kb-models] downloading ${srcUrl}`)
+    try {
+      await download(srcUrl, outPath)
+    } catch (err) {
+      console.error(`[sync-kb-models] download failed (${err?.message || err})`)
+      process.exit(1)
+    }
+    const mb = (statSync(outPath).size / (1024 * 1024)).toFixed(0)
+    console.log(`[sync-kb-models] bundled GGUF (~${mb} MB) -> ${dest}`)
+    return
+  }
+
+  // 2. Local dev-box model file (win default; preserved).
+  if (existsSync(localSrc)) {
+    rmSync(dest, { recursive: true, force: true })
+    mkdirSync(dest, { recursive: true })
+    cpSync(localSrc, join(dest, MODEL_FILENAME))
+    const mb = (statSync(localSrc).size / (1024 * 1024)).toFixed(0)
+    console.log(`[sync-kb-models] bundled GGUF (~${mb} MB) -> ${dest}`)
+    return
+  }
+
+  // 3. mac/linux CI default — pull from HuggingFace (HF_ENDPOINT-aware).
+  if (process.platform !== 'win32') {
+    prepareDest()
+    const outPath = join(dest, MODEL_FILENAME)
+    const url = hfModelUrl()
+    console.log(`[sync-kb-models] downloading ${url}`)
+    try {
+      await download(url, outPath)
+    } catch (err) {
+      console.error(`[sync-kb-models] download failed (${err?.message || err})`)
+      process.exit(1)
+    }
+    const mb = (statSync(outPath).size / (1024 * 1024)).toFixed(0)
+    console.log(`[sync-kb-models] bundled GGUF (~${mb} MB) -> ${dest}`)
+    return
+  }
+
+  // 4. win fallback (no local file, no override) — installer falls back to online download.
+  mkdirSync(dest, { recursive: true })
+  console.warn(`[sync-kb-models] model file missing (${localSrc}) — installer will fall back to online download`)
   process.exit(0)
 }
 
-rmSync(dest, { recursive: true, force: true })
-mkdirSync(dest, { recursive: true })
-cpSync(src, join(dest, 'embeddinggemma-300M-Q8_0.gguf'))
-
-const mb = (statSync(src).size / (1024 * 1024)).toFixed(0)
-console.log(`[sync-kb-models] bundled GGUF (~${mb} MB) -> ${dest}`)
+await main()

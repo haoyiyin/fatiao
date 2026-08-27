@@ -47,6 +47,7 @@ export type PluginToolSpec = {
   parameters: Record<string, unknown>
   kind: PluginToolKind
   target?: string
+  risk?: 'none' | 'mutate' | 'input' | 'network'
   fileName?: string
   content?: string
   encoding?: 'utf8'
@@ -72,7 +73,17 @@ export function validatePluginToolSpec(tool: unknown): {
 } {
   if (!tool || typeof tool !== 'object') return { ok: false, message: 'invalid tool' }
   const t = tool as Record<string, unknown>
-  if (typeof t.name !== 'string' || !isSafeSlug(t.name)) {
+  if (typeof t.name !== 'string') {
+    return { ok: false, message: 'tool name must be a safe slug' }
+  }
+  // Name shape branches by kind. Desktop tools name themselves with dotted
+  // registry names (mouse.moveTo, browser.open) whose segments may be
+  // camelCase; all other kinds keep the kebab slug. Read t.kind before the
+  // name check — it may be invalid at this point, so only the exact
+  // 'desktop' match takes the loose pattern; anything else falls back to the
+  // strict kebab slug.
+  const nameIsSafe = t.kind === 'desktop' ? DESKTOP_BRIDGE_SLUG.test(t.name) : isSafeSlug(t.name)
+  if (!nameIsSafe) {
     return { ok: false, message: 'tool name must be a safe slug' }
   }
   if (typeof t.description !== 'string' || t.description.trim().length === 0) {
@@ -156,7 +167,21 @@ export function validatePluginToolSpec(tool: unknown): {
     if (typeof target !== 'string' || !DESKTOP_BRIDGE_SLUG.test(target)) {
       return { ok: false, message: 'desktop target must be a registry tool name (a.b.c)' }
     }
-    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'desktop', target } }
+    const risk = t.risk
+    if (risk !== undefined && risk !== 'none' && risk !== 'mutate' && risk !== 'input' && risk !== 'network') {
+      return { ok: false, message: 'desktop risk must be none, mutate, input, or network' }
+    }
+    return {
+      ok: true,
+      tool: {
+        name: t.name,
+        description: t.description,
+        parameters,
+        kind: 'desktop',
+        target,
+        ...(risk !== undefined ? { risk } : {}),
+      },
+    }
   }
 
   if (t.kind === 'todo') {

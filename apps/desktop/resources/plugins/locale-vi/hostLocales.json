@@ -7,6 +7,7 @@
     "nav.settings": "Cài đặt",
     "nav.sider.collapse": "Thu gọn thanh bên",
     "nav.sider.expand": "Mở rộng thanh bên",
+    "nav.err.running": "Phiên đang chạy. Hãy dừng trước khi xóa.",
     "task.defaultTitle": "Tác vụ mới",
     "composer.placeholder": "Mô tả việc bạn muốn làm… (@ Knb, đính kèm tệp)",
     "composer.needTask": "Hãy tạo hoặc chọn một tác vụ trước",

@@ -7,6 +7,7 @@
     "nav.settings": "設定",
     "nav.sider.collapse": "サイドバーを折りたたむ",
     "nav.sider.expand": "サイドバーを展開",
+    "nav.err.running": "セッションは実行中です。先に停止してから削除してください。",
     "task.defaultTitle": "新規タスク",
     "composer.placeholder": "やりたいことを一言で説明…（@ ナレッジ、ファイル添付可）",
     "composer.needTask": "まずタスクを新規作成または選択してください",

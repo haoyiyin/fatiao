@@ -14,13 +14,13 @@ capability is enabled.
 
 ## 风险告知 / Risk notice
 
-- **搜索免批（Stage-1）**：`file.search` / `file.grep` 在启用时**无需用户批准**即可执行。
+- **搜索启用即生效**：`file.search` / `file.grep` 在启用时即生效。
 - **范围限定 dataRoot**：搜索只覆盖 dataRoot 域，避免越界。
 - **禁用即关闭**：禁用该 capability 后，`file.*` 全部 fail-closed 拒绝。
 
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `file` ON）→ `file.search` / `file.grep` 进入 Stage-1 免批列表。
+- 启用（capability `file` ON）→ `file.search` / `file.grep` 工具可用。
 - 禁用 → `file.*` 全部 fail-closed 拒绝；systemPrompt 工具清单不列出相关工具，agent 不可调。
 
 ## 等价包重亮 / Re-enabling

@@ -303,6 +303,10 @@ export const PLUGIN_TOOLS: ToolDef[] = [
       }
       try {
         const row = setPluginEnabled(root, a.pluginId, a.enabled)
+        void import('./familyTools').then((m) => {
+          m.invalidateFamilyCaches(root)
+          return m.syncFamilyRegistrations(root)
+        })
         void syncPluginProviders(root)
           .then(() => notifyProvidersChanged())
           .catch(() => {})
@@ -329,6 +333,10 @@ export const PLUGIN_TOOLS: ToolDef[] = [
       }
       try {
         removePlugin(root, a.pluginId)
+        void import('./familyTools').then((m) => {
+          m.invalidateFamilyCaches(root)
+          return m.syncFamilyRegistrations(root)
+        })
         void syncPluginProviders(root)
           .then(() => notifyProvidersChanged())
           .catch(() => {})

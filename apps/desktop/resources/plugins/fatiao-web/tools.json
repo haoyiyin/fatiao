@@ -1,0 +1,62 @@
+{
+  "tools": [
+    {
+      "name": "web.fetch",
+      "description": "Fetch an HTTPS URL and return its content as Markdown. Use this to read web pages. Falls back to a hidden browser render when the site blocks plain HTTP requests. 当需要抓取并阅读某个网页内容时使用 / Use when you need to fetch and read the content of a web page.",
+      "kind": "desktop",
+      "target": "web.fetch",
+      "risk": "network",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "description": "HTTPS URL to fetch"
+          },
+          "timeoutMs": {
+            "default": 30000,
+            "description": "Request timeout in ms (1-30s, default 30s)",
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 30000
+          }
+        },
+        "required": ["url", "timeoutMs"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "web.search",
+      "description": "Search the web (free multi-engine: DuckDuckGo Lite, Bing, Mojeek, no API key). Returns an array of results with title, URL, and snippet. Engines run in parallel; failures degrade to the survivors. 当需要检索最新信息/事实时使用 / Use when you need to search the web for up-to-date information or facts.",
+      "kind": "desktop",
+      "target": "web.search",
+      "risk": "network",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Search query string"
+          },
+          "numResults": {
+            "description": "Number of results (1-10, default 5)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "num_results": {
+            "description": "Number of results (alias of numResults)",
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

@@ -26,7 +26,7 @@ export const FACTORY_IDS = [
 
 // Host tool name shape referenced by capabilities.desktopBridge. Registry
 // membership is NOT checked at the schema layer (deferred to S3.1).
-export const DESKTOP_BRIDGE_SLUG = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/
+export const DESKTOP_BRIDGE_SLUG = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/
 
 // Locale code for i18n brick (locales.json keys). 2–3 lowercase letters,
 // optionally followed by -region subtags (uppercase letters/digits).

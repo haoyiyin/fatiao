@@ -1,5 +1,5 @@
 import { type MouseEvent as ReactMouseEvent } from 'react'
-import { Button, App, Typography } from 'antd'
+import { Button, App, Typography, Spin } from 'antd'
 import {
   PlusOutlined,
   MessageOutlined,
@@ -28,7 +28,7 @@ interface LeftSidebarProps {
 }
 
 export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onToggleCollapse }: LeftSidebarProps): JSX.Element {
-  const { modal } = App.useApp()
+  const { modal, message } = App.useApp()
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
@@ -62,6 +62,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   }
 
   const handleDeleteSession = (sessionId: string) => {
+    const target = store.sessions.find((s) => s.id === sessionId)
+    if (target?.running) {
+      message.error(t(locale, 'nav.err.running'))
+      return
+    }
     const userSessions = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
     const goesToHero =
       userSessions.length <= 1 ||
@@ -74,10 +79,19 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
       // In-page modal keeps Electron window focus (unlike window.confirm OS dialog).
       centered: true,
       onOk: async () => {
+        let raw: unknown
         try {
-          await window.api.sessionDeleteDir({ sessionId })
+          raw = await window.api.sessionDeleteDir({ sessionId })
         } catch {
-          // best-effort
+          message.error(t(locale, 'automation.deleteFail'))
+          return
+        }
+        if (raw && typeof raw === 'object' && 'ok' in raw && (raw as { ok: boolean }).ok === false) {
+          const m = (raw as { message?: string }).message ?? ''
+          const fc = (raw as { fatiaoCode?: string }).fatiaoCode
+          const code = fc ?? m
+          message.error(t(locale, code === 'E_SESSION_RUNNING' ? 'nav.err.running' : 'automation.deleteFail'))
+          return
         }
         dispatch({ type: 'session/delete', sessionId })
         if (goesToHero) {
@@ -246,11 +260,23 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
                       {new Date(s.updatedAt).toLocaleString(locale ?? 'zh-CN')}
                     </Text>
                   </div>
-                  {isActive && (
+                  {isRunning ? (
+                    <span
+                      className="ft-session-spinner"
+                      role="status"
+                      aria-label={t(locale, 'chat.running')}
+                      title={t(locale, 'chat.running')}
+                    >
+                      <Spin size="small" />
+                    </span>
+                  ) : (
                     <Button
                       type="text"
                       size="small"
+                      className="ft-session-delete"
                       icon={<DeleteOutlined />}
+                      aria-label={t(locale, 'common.delete')}
+                      title={t(locale, 'common.delete')}
                       onMouseDown={(e) => {
                         e.stopPropagation()
                         preventSidebarFocus(e)

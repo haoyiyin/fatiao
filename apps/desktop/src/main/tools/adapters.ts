@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import { app, clipboard, Notification } from 'electron'
+import { app } from 'electron'
 import { existsSync } from 'fs'
 import { dirname, join, resolve, sep } from 'path'
 import koffi from 'koffi'
@@ -481,16 +481,6 @@ export const CORE_TOOLS: ToolDef[] = [
     }
   },
   {
-    name: 'system.notify',
-    description: '发送系统通知。当需要向用户弹桌面通知时使用 / Use when you need to show the user a desktop notification.',
-    schema: z.object({ title: z.string().min(1).max(200), body: z.string().max(1000).optional(), silent: z.boolean().optional() }),
-    fn: (args) => {
-      const a = args as { title: string; body?: string; silent?: boolean }
-      try { if (Notification.isSupported()) { new Notification({ title: a.title, body: a.body, silent: a.silent }).show(); return { ok: true as const, value: { delivered: true } } } } catch { /* fall through */ }
-      return { ok: true as const, value: { delivered: false } }
-    }
-  },
-  {
     name: 'process.kill',
     description: '终止指定进程（PID）',
     schema: z.object({ pid: z.number().int().positive() }),
@@ -528,27 +518,6 @@ export const CORE_TOOLS: ToolDef[] = [
   WEB_FETCH_TOOL,
   WEB_SEARCH_TOOL,
 
-  // ── Clipboard ──
-  {
-    name: 'clipboard.get',
-    description: '读取剪贴板文本内容。当需要获取用户复制到剪贴板的内容时使用 / Use when you need to read the text the user has copied to the clipboard.',
-    schema: z.object({}),
-    fn: () => ({ ok: true as const, value: clipboard.readText() })
-  },
-  {
-    name: 'clipboard.set',
-    description: '写入文本到剪贴板。当需要把内容复制到剪贴板供用户粘贴时使用 / Use when you need to copy text to the clipboard for the user to paste.',
-    schema: z.object({ text: z.string().max(1_000_000) }),
-    fn: (args) => {
-      try {
-        clipboard.writeText((args as { text: string }).text)
-        return { ok: true as const }
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        return { ok: false as const, message }
-      }
-    }
-  }
 ]
 
 // ── Self-check ──
@@ -557,6 +526,9 @@ if (!CORE_TOOL_NAMES.includes('mouse.moveTo')) throw new Error('core tool check:
 if (!CORE_TOOL_NAMES.includes('mouse.doubleClick')) throw new Error('core tool check: missing mouse.doubleClick')
 if (!CORE_TOOL_NAMES.includes('key.getState')) throw new Error('core tool check: missing key.getState')
 
+// ponytail: registerCoreTools survives only to register CORE_TOOLS (incl. process.kill)
+// for the toolsE2e process.kill deny-list test. Move it into a test harness when that
+// process.kill test path is reworked; it must NOT register via family tools.
 export function registerCoreTools(
   getMainWindow: () => BrowserWindow | null,
 ): void {

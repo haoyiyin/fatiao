@@ -47,8 +47,6 @@ apps/desktop/kb-runtime/
 apps/desktop/gateway-bundle/
 out/
 dist/
-pnpm-lock.yaml
-
 
 # Windows NUL device artifact
 nul

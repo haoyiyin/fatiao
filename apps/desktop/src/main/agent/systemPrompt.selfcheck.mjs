@@ -42,6 +42,41 @@ function check(cond, label) {
   }
 }
 
+// ── Seed six owner packs so familyTools.readFamilyDecls/familyToolNames see
+// declared desktop tools (mirrors systemPrompt.selfcheck.ts): plugin.json
+// declares the capability truthy + tools.json declares the owner's desktop
+// tool. Kernel renders `label：tool_underscored；已启用（免批）`. ──
+function seedFamilies(dataRoot) {
+  const packs = [
+    { slug: 'fatiao-windows', cap: 'windowsOps', tool: 'mouse.moveTo' },
+    { slug: 'fatiao-file', cap: 'file', tool: 'file.search' },
+    { slug: 'fatiao-clipboard', cap: 'clipboard', tool: 'clipboard.get' },
+    { slug: 'fatiao-notify', cap: 'systemNotify', tool: 'system.notify' },
+    { slug: 'fatiao-browser', cap: 'browser', tool: 'browser.open' },
+    { slug: 'fatiao-web', cap: 'web', tool: 'web.fetch' },
+  ]
+  for (const p of packs) {
+    const dir = join(dataRoot, 'agent', 'plugins', p.slug)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'plugin.json'),
+      JSON.stringify(
+        { id: p.slug, name: p.slug, version: '1.0.0', api: 2, bricks: ['tools'], capabilities: { [p.cap]: true } },
+        null,
+        2,
+      ),
+    )
+    writeFileSync(
+      join(dir, 'tools.json'),
+      JSON.stringify(
+        { tools: [{ name: p.tool, description: 'd', kind: 'desktop', target: p.tool, risk: 'none' }] },
+        null,
+        2,
+      ),
+    )
+  }
+}
+
 const KBS = [
   { id: 'kb1', name: 'Notes' },
   { id: 'kb2', name: 'Docs' },
@@ -119,28 +154,14 @@ check(
 // Closed → koffi names (mouse_moveTo) absent + 停用 copy; open → present.
 const woRoot = mkdtempSync(join(tmpdir(), 'kernel-wo-'))
 try {
-  const closedKernel = buildKernelPrompt(woRoot)
+  // Closed uses the default kernel (undefined dataRoot → fail-closed). Never
+  // build closed+open from the same root: familyToolNames' one-slot cache would
+  // serve the pre-seed empty set to the open build.
+  const closedKernel = buildKernelPrompt()
   check(!closedKernel.includes('mouse_moveTo'), 'windowsOps closed: kernel omits mouse_moveTo')
   check(closedKernel.includes('已停用'), 'windowsOps closed: kernel shows 停用 copy')
 
-  const woDir = join(woRoot, 'agent', 'plugins', 'fatiao-windows')
-  mkdirSync(woDir, { recursive: true })
-  writeFileSync(
-    join(woDir, 'plugin.json'),
-    JSON.stringify(
-      {
-        id: 'fatiao-windows',
-        name: 'Windows操作',
-        nameEn: 'Windows Ops',
-        version: '1.0.0',
-        api: 2,
-        bricks: ['i18n'],
-        capabilities: { windowsOps: true },
-      },
-      null,
-      2,
-    ),
-  )
+  seedFamilies(woRoot)
   const openKernel = buildKernelPrompt(woRoot)
   check(openKernel.includes('mouse_moveTo'), 'windowsOps open: kernel includes mouse_moveTo')
   check(openKernel.includes('已启用'), 'windowsOps open: kernel shows 启用 copy')
@@ -153,7 +174,7 @@ try {
 // tool names + 已启用 copy present. Mirrors the windowsOps kernel block above.
 const famRoot = mkdtempSync(join(tmpdir(), 'kernel-fam-'))
 try {
-  const closedKernel = buildKernelPrompt(famRoot)
+  const closedKernel = buildKernelPrompt()
   check(closedKernel.includes('已停用（插件未启用，相关工具不可调）'), 'families closed: kernel shows 停用 copy')
   check(!closedKernel.includes('clipboard_get'), 'families closed: kernel omits clipboard_get')
   check(!closedKernel.includes('web_fetch'), 'families closed: kernel omits web_fetch')
@@ -162,33 +183,24 @@ try {
   check(!closedKernel.includes('file_search'), 'families closed: kernel omits file_search')
   check(closedKernel.includes('文件搜索=已停用（插件未启用，相关工具不可调）'), 'families closed: kernel file status = 停用 copy')
 
-  // Write the five factory-equivalent disk packs (clipboard/notify/web/browser/file).
-  const famPacks = [
-    { slug: 'fatiao-clipboard', cap: 'clipboard' },
-    { slug: 'fatiao-notify', cap: 'systemNotify' },
-    { slug: 'fatiao-web', cap: 'web' },
-    { slug: 'fatiao-browser', cap: 'browser' },
-    { slug: 'fatiao-file', cap: 'file' },
-  ]
-  for (const p of famPacks) {
-    const dir = join(famRoot, 'agent', 'plugins', p.slug)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(
-      join(dir, 'plugin.json'),
-      JSON.stringify(
-        { id: p.slug, name: p.slug, version: '1.0.0', api: 2, bricks: ['i18n'], capabilities: { [p.cap]: true } },
-        null,
-        2,
-      ),
-    )
-  }
+  // Seed all six owner packs (plugin.json cap + tools.json desktop decl) so
+  // readFamilyDecls/familyToolNames see the declared tools (mirrors .ts).
+  seedFamilies(famRoot)
   const openKernel = buildKernelPrompt(famRoot)
+  // FAMILY_LABELS render enabled: `label：tool_underscored；已启用（免批）`.
+  check(openKernel.includes('Windows操作：') && /Windows操作：.+；已启用（免批）/.test(openKernel), 'families open: windowsOps label + enabled line')
+  check(openKernel.includes('文件搜索：file_search；已启用（免批）'), 'families open: file enabled line')
+  check(openKernel.includes('剪贴板：clipboard_get；已启用（免批）'), 'families open: clipboard enabled line')
+  check(openKernel.includes('桌面通知：system_notify；已启用（免批）'), 'families open: systemNotify enabled line')
+  check(/内置浏览器：.+；已启用（免批）/.test(openKernel), 'families open: browser enabled line')
+  check(openKernel.includes('联网搜索：web_fetch；已启用（免批）'), 'families open: web enabled line')
+  // Tool names land in api-underscore form.
+  check(openKernel.includes('mouse_moveTo'), 'families open: kernel includes mouse_moveTo')
   check(openKernel.includes('clipboard_get'), 'families open: kernel includes clipboard_get')
   check(openKernel.includes('web_fetch'), 'families open: kernel includes web_fetch')
   check(openKernel.includes('browser_open'), 'families open: kernel includes browser_open')
   check(openKernel.includes('system_notify'), 'families open: kernel includes system_notify')
   check(openKernel.includes('file_search'), 'families open: kernel includes file_search')
-  check(openKernel.includes('文件搜索=已启用（免批）'), 'families open: kernel file status = 启用 copy')
   check(openKernel.includes('已启用（免批）'), 'families open: kernel shows 启用 copy')
 } finally {
   rmSync(famRoot, { recursive: true, force: true })

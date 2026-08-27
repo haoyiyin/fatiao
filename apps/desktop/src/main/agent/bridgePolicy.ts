@@ -10,10 +10,10 @@
 import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
 import { getPluginToolStage } from '../pluginRuntime'
-import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
 import type { ApprovalPolicy } from '@fatiao/shared'
+import { familyToolNames, familyRiskMap, readFamilyDecls } from '../tools/familyTools'
 
 export type { ToolRisk }
 
@@ -59,127 +59,39 @@ export const STAGE2_GATED_TOOLS = [] as const
 /** Stage-3: input injectors — need user approval. */
 export const STAGE3_GATED_TOOLS = [] as const
 
-// ── koffi native family (dynamic) ──
+// ── Capability-gated desktop families (declared via familyTools) ──
 //
-// The koffi tool family (mouse.* / key.* / vision.* / window.*) is no longer
-// statically staged. All of it lives in KOFFI_TOOL_SET and is gated at
-// runtime by the `windowsOps` plugin capability: capability ON → Stage-1 free
-// (no approval); OFF → fail-closed deny. See evaluateTool / isAgentBridgedTool
-// / allBridgedRegistryNames below.
+// The six desktop tool families are no longer statically staged. Their names
+// come from familyTools.readFamilyDecls(dataRoot) — each owner pack's
+// tools.json (kind 'desktop', target === name) plus its capability gate. A
+// name exists in the family set only when the owning capability is ON and the
+// owner pack is enabled on disk, so gating is fail-closed: OFF → name absent
+// → deny.
+
+let currentDataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined
 
 /**
- * All windowsOps-gated native tools, grouped by family (40 total).
- *
- * mouse.* (12): pointer positioning + click / wheel / button state.
- * key.* (5):   keyboard injection.
- * vision.* (6): screen capture + color/pic matching.
- * window.* (15): window query + mutation + click helpers.
- * sound.* (2):  beep / playSound — winmm.dll, same windowsOps gate.
- *
- * The sound family is winmm-backed, not koffi, but follows the same gate
- * rules as the koffi family (capability ON → Stage-1 free; OFF → deny).
+ * Set the module-level dataRoot used by toolCapability/riskForTool. Wired from
+ * piSession/agentIpc in a later slice; until then it reads FATIAO_DATA_ROOT.
+ * ponytail: wiring lands in the session/IPC slice.
  */
-export const KOFFI_TOOL_SET = [
-  // mouse.* (12)
-  'mouse.moveTo',
-  'mouse.moveR',
-  'mouse.leftClick',
-  'mouse.rightClick',
-  'mouse.middleClick',
-  'mouse.leftDown',
-  'mouse.leftUp',
-  'mouse.rightDown',
-  'mouse.rightUp',
-  'mouse.wheelUp',
-  'mouse.wheelDown',
-  'mouse.doubleClick',
-  // key.* (5)
-  'key.press',
-  'key.down',
-  'key.up',
-  'key.getState',
-  'key.sendText',
-  // vision.* (6)
-  'vision.capture',
-  'vision.getColor',
-  'vision.findPic',
-  'vision.findColor',
-  'vision.cmpColor',
-  'vision.clickPic',
-  // window.* (15)
-  'window.getState',
-  'window.getTitle',
-  'window.getClientRect',
-  'window.find',
-  'window.getMousePointWindow',
-  'window.isBind',
-  'window.bind',
-  'window.unbind',
-  'window.setState',
-  'window.setPos',
-  'window.setSize',
-  'window.setClientSize',
-  'window.setTitle',
-  'window.setTransparent',
-  'window.clickClient',
-  // sound (2): winmm.dll
-  'system.beep',
-  'system.playSound',
-] as const
-
-const koffiSet = new Set<string>(KOFFI_TOOL_SET)
-
-export function isKoffiTool(name: string): boolean {
-  return koffiSet.has(name)
+export function setBridgeDataRoot(dataRoot: string | undefined): void {
+  currentDataRoot = dataRoot ?? process.env.FATIAO_DATA_ROOT ?? undefined
 }
 
-// ── Capability-gated tool families (non-windowsOps) ──
-//
-// These families are not statically staged. Each is gated at runtime by its
-// plugin capability: capability ON → Stage-1 free (no approval); OFF →
-// fail-closed deny. Same gate model as the koffi family (windowsOps).
-
-export const CLIPBOARD_TOOL_SET = ['clipboard.get', 'clipboard.set'] as const
-
-export const SYSTEM_NOTIFY_TOOL_SET = ['system.notify'] as const
-
-export const WEB_TOOL_SET = ['web.fetch', 'web.search'] as const
-
-export const BROWSER_TOOL_SET = [
-  'browser.open',
-  'browser.read',
-  'browser.screenshot',
-  'browser.getState',
-  'browser.back',
-  'browser.forward',
-  'browser.reload',
-  'browser.click',
-  'browser.type',
-] as const
-
-export const FILE_TOOL_SET = ['file.search', 'file.grep'] as const
-
-/**
- * Aggregated capability → tool-set table. Order matters only for iteration
- * (a tool belongs to exactly one family).
- */
-export const CAPABILITY_TOOL_SETS: ReadonlyArray<{ cap: CapabilityKey; set: readonly string[] }> = [
-  { cap: 'clipboard', set: CLIPBOARD_TOOL_SET },
-  { cap: 'systemNotify', set: SYSTEM_NOTIFY_TOOL_SET },
-  { cap: 'web', set: WEB_TOOL_SET },
-  { cap: 'browser', set: BROWSER_TOOL_SET },
-  { cap: 'file', set: FILE_TOOL_SET },
-  { cap: 'windowsOps', set: KOFFI_TOOL_SET },
-]
-
-const capToolLookup = new Map<string, { cap: CapabilityKey; set: readonly string[] }>()
-for (const entry of CAPABILITY_TOOL_SETS) {
-  for (const t of entry.set) capToolLookup.set(t, entry)
+/** Family tool name set for a dataRoot; empty (fail-closed) when no dataRoot. */
+function familySet(dataRoot: string | undefined): Set<string> {
+  return dataRoot ? familyToolNames(dataRoot) : new Set<string>()
 }
 
-/** Reverse lookup: which capability gates this tool, if any? */
-export function toolCapability(name: string): CapabilityKey | null {
-  return capToolLookup.get(name)?.cap ?? null
+/** Reverse lookup: which capability gates this family tool, if any? */
+export function toolCapability(name: string, dataRoot?: string): CapabilityKey | null {
+  const dr = dataRoot ?? currentDataRoot
+  if (!dr) return null
+  for (const d of readFamilyDecls(dr)) {
+    if (d.name === name) return d.cap
+  }
+  return null
 }
 
 // ── Plugin events ──
@@ -221,70 +133,12 @@ const stage3Set = new Set<string>(STAGE3_GATED_TOOLS)
 
 const staticBridged = new Set<string>([...stage1Set, ...stage2Set, ...stage3Set])
 
-/** Static bridged set plus capability-gated families when their cap is on. */
-function bridgedSet(dataRoot: string): Set<string> {
-  let set = staticBridged
-  for (const entry of CAPABILITY_TOOL_SETS) {
-    if (capabilityEnabled(dataRoot, entry.cap)) {
-      if (set === staticBridged) set = new Set<string>(staticBridged)
-      for (const t of entry.set) set.add(t)
-    }
-  }
-  return set
-}
-
-/** Risk map: highest-significance risk per tool. */
+/** Risk map for non-family Stage-1/2/3 tools only; family risk comes from familyRiskMap(dataRoot). */
 const riskMap: Record<string, ToolRisk> = {}
 
 for (const t of STAGE1_FREE_TOOLS) riskMap[t] = 'none'
 for (const t of STAGE2_GATED_TOOLS) riskMap[t] = 'mutate'
 for (const t of STAGE3_GATED_TOOLS) riskMap[t] = 'input'
-
-// koffi family risk (kept for riskForTool even though capability-gated).
-for (const t of KOFFI_TOOL_SET) riskMap[t] = 'mutate'
-for (const t of [
-  'mouse.moveTo',
-  'mouse.moveR',
-  'mouse.leftClick',
-  'mouse.rightClick',
-  'mouse.middleClick',
-  'mouse.leftDown',
-  'mouse.leftUp',
-  'mouse.rightDown',
-  'mouse.rightUp',
-  'mouse.wheelUp',
-  'mouse.wheelDown',
-  'mouse.doubleClick',
-  'key.press',
-  'key.down',
-  'key.up',
-  'key.getState',
-  'key.sendText',
-  'vision.clickPic',
-  'window.clickClient',
-]) {
-  riskMap[t] = 'input'
-}
-
-// Capability-gated family risks (kept for riskForTool even though capability-gated).
-for (const t of CLIPBOARD_TOOL_SET) riskMap[t] = 'none'
-for (const t of SYSTEM_NOTIFY_TOOL_SET) riskMap[t] = 'none'
-for (const t of WEB_TOOL_SET) riskMap[t] = 'network'
-for (const t of BROWSER_TOOL_SET) riskMap[t] = 'network'
-for (const t of FILE_TOOL_SET) riskMap[t] = 'none'
-
-// Override specific tools with more accurate risk
-riskMap['web.fetch'] = 'network'
-riskMap['web.search'] = 'network'
-riskMap['browser.open'] = 'network'
-riskMap['browser.read'] = 'network'
-riskMap['browser.screenshot'] = 'network'
-riskMap['browser.getState'] = 'network'
-riskMap['browser.back'] = 'input'
-riskMap['browser.forward'] = 'input'
-riskMap['browser.reload'] = 'input'
-riskMap['browser.click'] = 'input'
-riskMap['browser.type'] = 'input'
 
 export function isDeniedTool(name: string): boolean {
   return denySet.has(name)
@@ -307,10 +161,10 @@ export function isPluginInstanceTool(name: string): boolean {
 }
 
 export function isAgentBridgedTool(name: string, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): boolean {
-  // Capability-gated families are bridged only when their cap is on.
-  const cap = toolCapability(name)
-  if (cap !== null) {
-    return capabilityEnabled(dataRoot, cap) && !denySet.has(name)
+  // Family tools are bridged only when their name is declared (cap + owner
+  // pack both enabled) — fail-closed otherwise.
+  if (familySet(dataRoot).has(name)) {
+    return !denySet.has(name)
   }
   return (staticBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
 }
@@ -326,13 +180,10 @@ export function requiresApproval(name: string): boolean {
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
 export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
-  // Capability-gated families (incl. koffi/windowsOps) are dynamically gated
-  // by their plugin capability: ON → Stage-1 free (no approval); OFF →
-  // fail-closed deny.
-  const cap = toolCapability(name)
-  if (cap !== null) {
-    return capabilityEnabled(dataRoot, cap) ? 'allow' : 'deny'
-  }
+  // Family tools are declared (cap + owner pack enabled) → Stage-1 free; a
+  // name only exists in the set while enabled, so OFF → absent → fail-closed
+  // deny below.
+  if (familySet(dataRoot).has(name)) return 'allow'
   const instance = isPluginInstanceTool(name)
   // Plugin instance tools default to Stage-2; a manifest declaring
   // approval.stage===1 downgrades ONLY its text/artifact kinds to Stage-1.
@@ -348,20 +199,22 @@ export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: s
   return approval === 'ask' ? 'ask' : 'allow'
 }
 
-export function riskForTool(name: string): ToolRisk {
+export function riskForTool(name: string, dataRoot?: string): ToolRisk {
   if (isPluginInstanceTool(name)) return 'network'
-  return riskMap[name] ?? 'none'
+  const staticRisk = riskMap[name]
+  if (staticRisk !== undefined) return staticRisk
+  // Family tool risk from the owner pack's tools.json when a dataRoot is known;
+  // otherwise 'none' (risk is display metadata — no gating impact).
+  const dr = dataRoot ?? currentDataRoot
+  if (dr) {
+    const r = familyRiskMap(dr).get(name)
+    if (r !== undefined) return r
+  }
+  return 'none'
 }
 
 export function allBridgedRegistryNames(dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): string[] {
   const base = [...staticBridged].filter((n) => !denySet.has(n))
-  const extra: string[] = []
-  for (const entry of CAPABILITY_TOOL_SETS) {
-    if (capabilityEnabled(dataRoot, entry.cap)) {
-      for (const t of entry.set) {
-        if (!denySet.has(t)) extra.push(t)
-      }
-    }
-  }
+  const extra = [...familySet(dataRoot)].filter((n) => !denySet.has(n))
   return extra.length > 0 ? [...base, ...extra] : base
 }

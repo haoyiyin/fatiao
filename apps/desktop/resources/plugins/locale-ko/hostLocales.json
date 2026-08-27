@@ -7,6 +7,7 @@
     "nav.settings": "설정",
     "nav.sider.collapse": "사이드바 접기",
     "nav.sider.expand": "사이드바 펼치기",
+    "nav.err.running": "세션이 실행 중입니다. 먼저 중지한 후 삭제하세요.",
     "task.defaultTitle": "새 작업",
     "composer.placeholder": "하고 싶은 일을 한 문장으로 설명하세요…（@ 지식 베이스, 파일 첨부 가능）",
     "composer.needTask": "먼저 작업을 새로 만들거나 선택하세요",

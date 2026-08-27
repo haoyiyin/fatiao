@@ -131,6 +131,13 @@ export function listEnabledPluginToolDefs(dataRoot: string): PluginToolDef[] {
   const out: PluginToolDef[] = []
   for (const row of listEnabledPluginMetas(dataRoot)) {
     for (const spec of readPluginToolSpecs(dataRoot, row.slug)) {
+      // Desktop specs belong to the FAMILY layer (registered via familyTools),
+      // not the plugin-instance tool layer. Exposing them here constructs a
+      // `plugin.<slug>.<name>` instance tool whose api-name conversion then
+      // fails isPluginInstanceTool, and sandbox buildStart crashes with
+      // "No tool registered for schema". Skip BEFORE name construction so
+      // desktop specs never surface as plugin instance tools.
+      if (spec.kind === 'desktop') continue
       out.push({
         name: `plugin.${row.slug}.${spec.name}`,
         description: spec.description,
@@ -147,6 +154,9 @@ export function getPluginToolDef(dataRoot: string, name: string): PluginToolDef 
   if (!listEnabledPluginMetas(dataRoot).some((r) => r.slug === parsed.slug)) return null
   const spec = readPluginToolSpecs(dataRoot, parsed.slug).find((s) => s.name === parsed.tool)
   if (!spec) return null
+  // Desktop specs are FAMILY-layer tools, never plugin instance tools; do not
+  // resolve an instance def for them (see listEnabledPluginToolDefs).
+  if (spec.kind === 'desktop') return null
   return {
     name: `plugin.${parsed.slug}.${spec.name}`,
     description: spec.description,
@@ -432,7 +442,7 @@ async function invokePluginToolInner(
     // be enabled by some enabled plugin (mirrors evaluateTool's bridge gating).
     // Covers BOTH scheduler fire and the agent bridge, since both route through
     // invokePluginTool. Fail-closed when the capability is disabled.
-    const bridgeCap = toolCapability(target)
+    const bridgeCap = toolCapability(target, dataRoot)
     if (bridgeCap && !capabilityEnabled(dataRoot, bridgeCap)) {
       return { ok: false, message: `desktop bridge target capability disabled: ${bridgeCap}` }
     }

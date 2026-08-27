@@ -1,0 +1,332 @@
+// familyTools.ts — capability-driven registration layer for the six desktop
+// tool families (windowsOps / file / clipboard / systemNotify / browser / web).
+//
+// Declarations come from the OWNER pack's tools.json (kind 'desktop',
+// target === name); the host executor module for each family is dynamically
+// imported and its ToolDefs bound to the declared names. syncFamilyRegistrations
+// is an idempotent diff against the shared registry.
+
+import { existsSync, readFileSync } from 'fs'
+import { dirname, join, resolve } from 'path'
+import { fileURLToPath } from 'node:url'
+import type { ToolDef } from './types'
+import { register, unregister, isRegistered } from './registry'
+import { capabilityEnabled, type CapabilityKey } from '../pluginHost/capabilityRegistry'
+import { listEnabledPluginMetas, pluginsRoot } from '../pluginsStore'
+import { validatePluginToolSpec, type PluginToolSpec } from '../pluginToolSpec'
+import type { ToolRisk } from '../agent/types'
+
+// The six families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
+// owner table is total without listing every (unrelated) manifest capability.
+type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser' | 'web'
+
+const CAP_TO_OWNER: Record<FamilyCap, string> = {
+  windowsOps: 'fatiao-windows',
+  file: 'fatiao-file',
+  clipboard: 'fatiao-clipboard',
+  systemNotify: 'fatiao-notify',
+  browser: 'fatiao-browser',
+  web: 'fatiao-web',
+}
+
+const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
+
+export type FamilyDecl = {
+  name: string
+  target: string
+  risk: ToolRisk
+  description: string
+  parameters: Record<string, unknown>
+  cap: CapabilityKey
+}
+
+// Same read+validate loop as pluginRuntime.readPluginToolSpecs (that fn is
+// private there). Per-tool validation delegates to the shared exported
+// validatePluginToolSpec so the two paths agree; only JSON read + filter lives
+// here. Fail-closed: read/parse errors contribute nothing, never throw.
+function readFamilySpecsAt(packRoot: string, owner: string): PluginToolSpec[] {
+  const file = join(packRoot, owner, 'tools.json')
+  if (!existsSync(file)) return []
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as { tools?: unknown }
+    if (!Array.isArray(raw.tools)) return []
+    const out: PluginToolSpec[] = []
+    for (const t of raw.tools) {
+      const v = validatePluginToolSpec(t)
+      if (!v.ok || !v.tool) {
+        console.warn(`[familyTools] skip bad tool in ${owner}/tools.json: ${v.message}`)
+        continue
+      }
+      out.push(v.tool)
+    }
+    return out
+  } catch (e) {
+    console.warn(`[familyTools] failed to read ${owner}/tools.json`, e)
+    return []
+  }
+}
+
+function readFamilySpecs(dataRoot: string, owner: string): PluginToolSpec[] {
+  return readFamilySpecsAt(pluginsRoot(dataRoot), owner)
+}
+
+// Family namespace each cap must stay inside. A declaration whose name does
+// not match its cap's namespace is rejected (fail-closed) so a malformed or
+// hostile owner pack cannot smuggle a foreign tool onto a privileged family.
+const FAMILY_NAMESPACE: Record<FamilyCap, RegExp> = {
+  windowsOps: /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/,
+  file: /^file\./,
+  clipboard: /^clipboard\./,
+  systemNotify: /^system\.notify$/,
+  browser: /^browser\./,
+  web: /^web\./,
+}
+
+// Decls shared by the data-root reader (readFamilyDecls) and the test-only
+// reader (readFamilyDeclsFromRoot). Both apply the same kind/target filter.
+function toFamilyDecls(specs: PluginToolSpec[], cap: FamilyCap): FamilyDecl[] {
+  const out: FamilyDecl[] = []
+  for (const spec of specs) {
+    if (spec.kind !== 'desktop') continue
+    if (spec.target !== spec.name) continue
+    if (!FAMILY_NAMESPACE[cap].test(spec.name)) {
+      console.warn(`[familyTools] tool "${spec.name}" not in family namespace "${cap}"; skipping`)
+      continue
+    }
+    out.push({
+      name: spec.name,
+      target: spec.target ?? spec.name,
+      // ponytail: packs omitting `risk` default to 'none' (least-restrictive
+      // gate). Tighten to a hard default if packs ever omit it.
+      risk: spec.risk ?? 'none',
+      description: spec.description,
+      parameters: spec.parameters,
+      cap,
+    })
+  }
+  return out
+}
+
+/**
+ * Locate the bundled seed pack root (resources/plugins) without a dataRoot.
+ * Mirrors seedPlugins.findPluginSeedRoot's candidate walk so the @test-only
+ * registerFamilyToolsForTest can read the six owner packs directly. Returns
+ * null when no root with a known owner pack is found — fail-closed.
+ */
+function findBundledPackRoot(): string | null {
+  const candidates: string[] = []
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { app } = require('electron') as typeof import('electron')
+    if (app?.isPackaged && typeof process.resourcesPath === 'string') {
+      candidates.push(join(process.resourcesPath, 'plugins'))
+    }
+    if (typeof app?.getAppPath === 'function') {
+      const appPath = app.getAppPath()
+      candidates.push(join(appPath, 'resources', 'plugins'))
+    }
+  } catch {
+    // electron not available (or ESM context where require is undefined)
+  }
+  let selfDir: string | null = null
+  try {
+    selfDir = dirname(fileURLToPath(import.meta.url))
+  } catch {
+    selfDir = null
+  }
+  for (const base of [process.cwd(), selfDir ?? null].filter((x): x is string => !!x)) {
+    let cur = resolve(base)
+    for (let i = 0; i < 12; i++) {
+      candidates.push(join(cur, 'resources', 'plugins'))
+      candidates.push(join(cur, '..', 'resources', 'plugins'))
+      const parent = resolve(cur, '..')
+      if (parent === cur) break
+      cur = parent
+    }
+  }
+  for (const raw of candidates) {
+    const p = resolve(raw)
+    // A known owner pack present ⇒ this is the bundle root.
+    if (existsSync(join(p, 'fatiao-windows', 'plugin.json')) && existsSync(join(p, 'fatiao-windows', 'tools.json'))) return p
+  }
+  return null
+}
+
+function readFamilyDeclsFromRoot(packRoot: string): FamilyDecl[] {
+  const out: FamilyDecl[] = []
+  for (const cap of FAMILY_ORDER) {
+    out.push(...toFamilyDecls(readFamilySpecsAt(packRoot, CAP_TO_OWNER[cap]), cap))
+  }
+  return out
+}
+
+export function readFamilyDecls(dataRoot: string): FamilyDecl[] {
+  const out: FamilyDecl[] = []
+  const enabled = new Set(listEnabledPluginMetas(dataRoot).map((r) => r.slug))
+  for (const cap of FAMILY_ORDER) {
+    const owner = CAP_TO_OWNER[cap]
+    // Capability on AND owner pack present + enabled on disk. listEnabledPluginMetas
+    // peers at the disk already, so presence+enabled collapses to "slug in enabled".
+    if (!capabilityEnabled(dataRoot, cap)) continue
+    if (!enabled.has(owner)) continue
+    out.push(...toFamilyDecls(readFamilySpecs(dataRoot, owner), cap))
+  }
+  return out
+}
+
+// ── Executor binding ──
+
+async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef>> {
+  const want = new Set(names)
+  const needs = (pred: (n: string) => boolean) => [...want].some(pred)
+  const map = new Map<string, ToolDef>()
+  const addAll = (defs: ToolDef[]) => {
+    for (const d of defs) map.set(d.name, d)
+  }
+
+  if (needs((n) => /^(mouse|key|vision|window)\./.test(n) || n === 'system.beep' || n === 'system.playSound')) {
+    const m = await import('./adapters')
+    addAll(m.CORE_TOOLS)
+  }
+  if (needs((n) => n.startsWith('clipboard.') || n === 'system.notify')) {
+    const m = await import('./clipboardNotifyTools')
+    addAll(m.CLIPBOARD_NOTIFY_TOOLS)
+  }
+  if (needs((n) => n.startsWith('browser.'))) {
+    const m = await import('./browserTools')
+    addAll(m.BROWSER_TOOLS)
+  }
+  if (needs((n) => n.startsWith('file.'))) {
+    const m = await import('./fileSearch')
+    addAll(m.FILE_SEARCH_TOOLS)
+  }
+  if (needs((n) => n.startsWith('web.'))) {
+    // webTools re-exports WEB_SEARCH_TOOL from webSearch, so one import yields both.
+    const m = await import('./webTools')
+    addAll([m.WEB_FETCH_TOOL, m.WEB_SEARCH_TOOL])
+  }
+  return map
+}
+
+// ── Idempotent sync ──
+
+const managed = new Set<string>()
+
+// Serialize syncs: rapid enable/disable/remove toggles must not interleave
+// (two concurrent diffs could double-register or double-unregister the same
+// tool). Each call chains onto the previous one; a failed sync does not
+// poison the chain for the next caller.
+let syncChain: Promise<void> = Promise.resolve()
+export function syncFamilyRegistrations(dataRoot: string): Promise<void> {
+  const next = syncChain.then(() => doSyncFamilyRegistrations(dataRoot))
+  syncChain = next.catch(() => {})
+  return next
+}
+
+async function doSyncFamilyRegistrations(dataRoot: string): Promise<void> {
+  const desired = readFamilyDecls(dataRoot).map((d) => d.name)
+  const desiredSet = new Set(desired)
+  const defs = await loadFamilyExecutors(desired)
+
+  for (const n of desired) {
+    if (isRegistered(n)) {
+      managed.add(n)
+      continue
+    }
+    const def = defs.get(n)
+    if (!def) {
+      console.warn(`[familyTools] no executor def for ${n}; skipping`)
+      continue
+    }
+    register(def)
+    managed.add(n)
+  }
+
+  for (const n of [...managed]) {
+    if (!desiredSet.has(n)) {
+      unregister(n)
+      managed.delete(n)
+    }
+  }
+
+  // Invalidation points: anything that mutates what readFamilyDecls returns —
+  // this fn, plus the agent-tool enable/disable/remove path, plus IPC cap
+  // toggles — must drop the per-dataRoot caches, or familyToolNames /
+  // familyRiskMap keep returning a stale set (e.g. a just-unregistered tool
+  // still gates 'allow').
+  invalidateFamilyCaches(dataRoot)
+}
+
+/**
+ * @test-only — full-surface escape hatch for E2E harnesses that need all six
+ * families' tools without seeding a dataRoot. Reads the declared tools
+ * straight from the bundled seed root's six owner packs, bypassing the
+ * capability and owner-enable gates (fail-open by design, test only).
+ * Idempotent: already-registered names are skipped, so it can be layered on
+ * top of another registration call.
+ */
+export async function registerFamilyToolsForTest(): Promise<void> {
+  // @test-only escape hatch. E2E harnesses run Electron unpackaged
+  // (app.isPackaged === false) and pass through; a packaged production build
+  // throws. A context with no loadable Electron fails closed too.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { app } = require('electron') as typeof import('electron')
+    if (app?.isPackaged) {
+      throw new Error('[familyTools] test-only guard: registerFamilyToolsForTest')
+    }
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith('[familyTools] test-only guard')) throw e
+    throw new Error('[familyTools] test-only guard: registerFamilyToolsForTest')
+  }
+  const packRoot = findBundledPackRoot()
+  if (!packRoot) throw new Error('[familyTools] registerFamilyToolsForTest: cannot locate bundled plugin packs')
+  const names = readFamilyDeclsFromRoot(packRoot).map((d) => d.name)
+  const defs = await loadFamilyExecutors(names)
+  for (const n of names) {
+    if (isRegistered(n)) continue
+    const def = defs.get(n)
+    if (!def) {
+      console.warn(`[familyTools] no executor def for ${n}; skipping`)
+      continue
+    }
+    register(def)
+  }
+}
+
+// ── Pure exports for bridgePolicy ──
+
+let nameCache: { dataRoot: string; set: Set<string> } | null = null
+export function familyToolNames(dataRoot: string): Set<string> {
+  if (nameCache?.dataRoot === dataRoot) return nameCache.set
+  const set = new Set<string>()
+  for (const d of readFamilyDecls(dataRoot)) set.add(d.name)
+  nameCache = { dataRoot, set }
+  return set
+}
+
+let riskCache: { dataRoot: string; map: Map<string, ToolRisk> } | null = null
+export function familyRiskMap(dataRoot: string): Map<string, ToolRisk> {
+  if (riskCache?.dataRoot === dataRoot) return riskCache.map
+  const map = new Map<string, ToolRisk>()
+  for (const d of readFamilyDecls(dataRoot)) map.set(d.name, d.risk)
+  riskCache = { dataRoot, map }
+  return map
+}
+
+/**
+ * Drop the per-dataRoot family caches (nameCache/riskCache). Pass a dataRoot
+ * to clear only that root's entries (the shape syncFamilyRegistrations and the
+ * agent-tool path use); omit it (undefined) to clear both caches entirely.
+ * The agent-tool enable/disable/remove path calls this *before* re-syncing so
+ * a stale familyToolNames/'allow' gate can't outlive a disabled owner pack.
+ */
+export function invalidateFamilyCaches(dataRoot?: string): void {
+  if (dataRoot === undefined) {
+    nameCache = null
+    riskCache = null
+    return
+  }
+  if (nameCache?.dataRoot === dataRoot) nameCache = null
+  if (riskCache?.dataRoot === dataRoot) riskCache = null
+}

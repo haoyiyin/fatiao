@@ -1,5 +1,6 @@
 import {
   KERNEL_PROMPT,
+  buildKernelPrompt,
   buildSystemPrompt,
   resolvePromptTemplate,
   INTENT_D_SELF_IMPROVE,
@@ -14,7 +15,6 @@ import {
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
-  CAPABILITY_TOOL_SETS,
 } from './bridgePolicy'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -79,16 +79,11 @@ assert(!/幻灯片/.test(SYSTEM_PROMPT), 'no 幻灯片 routing')
 assert(!/演示/.test(SYSTEM_PROMPT), 'no 演示 routing')
 assert(!/禁止提及任何磁盘路径/.test(SYSTEM_PROMPT), 'no path-mention ban')
 assert(!/打开产物文件给用户看/.test(SYSTEM_PROMPT), 'no open-artifact-via-app ban')
-assert(/web\.fetch/.test(SYSTEM_PROMPT) || /web_fetch/.test(SYSTEM_PROMPT), 'contains web.fetch')
-assert(/web\.search/.test(SYSTEM_PROMPT) || /web_search/.test(SYSTEM_PROMPT), 'contains web.search')
 
 // Browser preference: built-in preview browser over system Chrome
-assert(/browser\.open|browser_open/.test(SYSTEM_PROMPT), 'mentions browser.open / browser_open (kernel tool list)')
-assert(/browser\.click|browser_click/.test(SYSTEM_PROMPT), 'mentions browser.click / browser_click (kernel tool list)')
 assert(!/内置预览浏览器/.test(PACK_PROMPT_DEFAULT), 'default template: no built-in-preview-browser preference (usage lives in tool description)')
 assert(!/Chrome 优先 app_openUrl/.test(SYSTEM_PROMPT), 'old Chrome-first app_openUrl line removed')
 assert(!/外部浏览器仅用户明确要求|起系统浏览器/.test(PACK_PROMPT_DEFAULT), 'default template: no external-browser routing copy (usage lives in tool description)')
-assert(/\bAgent\b/.test(SYSTEM_PROMPT) && /get_subagent_result/.test(SYSTEM_PROMPT), 'contains subagent tools')
 
 // Sandbox permission model — three modes + approval (no escalation retry)
 assert(/read-only/.test(SYSTEM_PROMPT), 'sandbox read-only mode present')
@@ -211,26 +206,26 @@ function assertToolList(label: string, list: string): void {
 assert(TOOL_FREE_DESKTOP === '', 'kernel: no static desktop tools (all capability-gated)')
 assertToolList('TOOL_FREE_FILE_ARTIFACT', TOOL_FREE_FILE_ARTIFACT)
 assertToolList('TOOL_DENY', TOOL_DENY)
-// Each capability-gated family's tool names are interpolated into KERNEL_PROMPT
-// when the capability is open (KERNEL_PROMPT = buildKernelPrompt() with no
-// dataRoot → every capability open).
-for (const { cap, set } of CAPABILITY_TOOL_SETS) {
-  const list = apiList(set)
-  assert(list.length > 0 && KERNEL_PROMPT.includes(list), `kernel: ${cap} tool list interpolated`)
+// Family labels in familyTools.FAMILY_ORDER (mirrors systemPrompt.FAMILY_LABELS).
+const FAMILY_LABELS: Array<[string, string]> = [
+  ['windowsOps', 'Windows操作'],
+  ['file', '文件搜索'],
+  ['clipboard', '剪贴板'],
+  ['systemNotify', '桌面通知'],
+  ['browser', '内置浏览器'],
+  ['web', '联网搜索'],
+]
+const FAMILY_DISABLED = '已停用（插件未启用，相关工具不可调）'
+// Default kernel prompt (no dataRoot) fail-closes every family to 已停用;
+// the enabled/render-from-declarations case is asserted against a seeded
+// dataRoot below.
+for (const [, label] of FAMILY_LABELS) {
+  assert(KERNEL_PROMPT.includes(`${label}=${FAMILY_DISABLED}`), `kernel default: ${label} fail-closed disabled`)
 }
-// Five-family status line (no dataRoot → every capability open → 已启用（免批）).
-assert(KERNEL_PROMPT.includes('文件搜索=已启用（免批）'), 'kernel: file family status = 启用 copy')
-assert(
-  /剪贴板=已启用（免批）.*桌面通知=已启用（免批）.*联网搜索=已启用（免批）.*内置浏览器=已启用（免批）.*文件搜索=已启用（免批）/.test(
-    KERNEL_PROMPT,
-  ),
-  'kernel: five-family status line lists 剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索',
-)
 // No static Stage-2/3 tools remain (all capability-gated) → empty table.
 assert(TOOL_GATED === '', 'kernel: TOOL_GATED is empty (no static Stage-2/3 tools)')
 
-// ask-user routing marker
-assert(/ask_user_question|ask_user/.test(KERNEL_PROMPT), 'kernel: ask_user routing marker')
+// ask-user routing marker (capability-gated → shown only when a seeded dataRoot enables askUser; asserted in the seeded block below)
 // Stage markers (as actually written: 免批准 + Stage-1, 需批准 + Stage-2/3)
 assert(
   KERNEL_PROMPT.includes('Stage-1') && KERNEL_PROMPT.includes('Stage-2/3'),
@@ -261,6 +256,49 @@ assert(PACK_PROMPT_DEFAULT.length > 500, 'default template: length > 500 chars (
 const tmpDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-'))
 try {
   seedBundledPlugins(tmpDataRoot)
+
+  // ── Family tool lines render from declarations (seeded → all six enabled) ──
+  const seededKernel = buildKernelPrompt(tmpDataRoot)
+  assert(seededKernel.includes('Windows操作：'), 'kernel seeded: windowsOps label present')
+  assert(/Windows操作：.+；已启用（免批）/.test(seededKernel), 'kernel seeded: windowsOps enabled line')
+  assert(seededKernel.includes('文件搜索：file_search / file_grep；已启用（免批）'), 'kernel seeded: file enabled line')
+  assert(seededKernel.includes('剪贴板：clipboard_get / clipboard_set；已启用（免批）'), 'kernel seeded: clipboard enabled line')
+  assert(seededKernel.includes('桌面通知：system_notify；已启用（免批）'), 'kernel seeded: systemNotify enabled line')
+  assert(/内置浏览器：.+；已启用（免批）/.test(seededKernel), 'kernel seeded: browser enabled line')
+  assert(seededKernel.includes('联网搜索：web_fetch / web_search；已启用（免批）'), 'kernel seeded: web enabled line')
+  // FAMILY_ORDER rendering order.
+  const familyOrder = ['Windows操作', '文件搜索', '剪贴板', '桌面通知', '内置浏览器', '联网搜索']
+  const orderIdx = familyOrder.map((l) => seededKernel.indexOf(`${l}：`))
+  assert(
+    orderIdx.every((i) => i >= 0) && orderIdx.every((i, k) => k === 0 || i > orderIdx[k - 1]),
+    'kernel seeded: family lines rendered in FAMILY_ORDER',
+  )
+  // Family tool names land in the kernel list (api-form: underscore, not dot).
+  assert(/web_fetch/.test(seededKernel) && /web_search/.test(seededKernel), 'kernel seeded: web tools present')
+  assert(/browser_open/.test(seededKernel) && /browser_click/.test(seededKernel), 'kernel seeded: browser tools present')
+  assert(/mouse_moveTo/.test(seededKernel), 'kernel seeded: windowsOps tool present')
+  assert(/file_search/.test(seededKernel), 'kernel seeded: file tool present')
+  assert(/clipboard_get/.test(seededKernel), 'kernel seeded: clipboard tool present')
+  assert(/system_notify/.test(seededKernel), 'kernel seeded: systemNotify tool present')
+  // Capability-gated builtins (subagent, askUser) only surface when enabled → seeded.
+  assert(/\bAgent\b/.test(seededKernel) && /get_subagent_result/.test(seededKernel), 'kernel seeded: subagent builtins present')
+  assert(seededKernel.includes('ask_user_question'), 'kernel seeded: ask_user routing marker')
+
+  // ── Disabled scenario from declarations: pack present but its capability
+  // plugin disabled → family renders `label=已停用（...）` and tools omitted. ──
+  const disabledRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-disabled-'))
+  try {
+    seedBundledPlugins(disabledRoot)
+    setPluginDisabledKey(disabledRoot, 'fatiao-web', true)
+    const disabledKernel = buildKernelPrompt(disabledRoot)
+    assert(disabledKernel.includes('联网搜索=' + FAMILY_DISABLED), 'kernel disabled: web fail-closed (plugin disabled)')
+    assert(!/web\.fetch/.test(disabledKernel) && !/web_search/.test(disabledKernel), 'kernel disabled: web tools omitted')
+    assert(disabledKernel.includes('文件搜索：file_search / file_grep；已启用（免批）'), 'kernel disabled: file still enabled')
+    assert(/Windows操作：.+；已启用（免批）/.test(disabledKernel), 'kernel disabled: windowsOps still enabled')
+  } finally {
+    fs.rmSync(disabledRoot, { recursive: true, force: true })
+  }
+
   const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt')
   const DEFAULT_MARKER = '你是 fatiao（发条）'
   const SELF_IMPROVE_HEADING = '### D. 可复用技能 → 直接保存'

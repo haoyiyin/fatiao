@@ -85,13 +85,21 @@ function bundledRuntimePython(): string | null {
   // Installer-bundled portable Python (extraResources → resources/kb-runtime/python).
   // When present, packaged builds run the sidecar fully offline (no system
   // Python discovery, no first-use pip install).
+  // Layout differs per platform: win keeps python/python.exe, mac/linux uses the
+  // python-build-standalone layout python/bin/python3.12.
   if (!app.isPackaged) return null
-  const exe = join(process.resourcesPath, 'kb-runtime', 'python', 'python.exe')
+  const rel = process.platform === 'win32'
+    ? ['kb-runtime', 'python', 'python.exe']
+    : ['kb-runtime', 'python', 'bin', 'python3.12']
+  const exe = join(process.resourcesPath, ...rel)
   return existsSync(exe) ? exe : null
 }
 
 function venvPythonPath(): string {
-  return join(dataRoot, 'knowledge', 'runtime', 'venv', 'Scripts', 'python.exe')
+  const rel = process.platform === 'win32'
+    ? ['knowledge', 'runtime', 'venv', 'Scripts', 'python.exe']
+    : ['knowledge', 'runtime', 'venv', 'bin', 'python']
+  return join(dataRoot, ...rel)
 }
 
 function resolveKbPython(): string {
@@ -121,6 +129,24 @@ async function discoverPython(): Promise<Python | null> {
     discovered = { exe: envPy, launcherArgs: [] }
     pythonError = null
     return discovered
+  }
+
+  if (process.platform !== 'win32') {
+    // mac/linux (dev mode only; packaged uses the bundled python-build-standalone
+    // runtime). PATH probe for python3 — the venv is created from it on first use.
+    try {
+      const probe = await runFile('python3', ['-c', 'import sys'])
+      if (probe.code === 0) {
+        discovered = { exe: 'python3', launcherArgs: [] }
+        pythonError = null
+        return discovered
+      }
+      pythonError = probe.stderr || 'python3 probe failed'
+    } catch {
+      pythonError = 'python3 unavailable'
+    }
+    pythonError = '未找到 python3 (dev 模式需安装 Python 3.12+)'
+    return null
   }
 
   // py launcher pinned to 3.12 x64 (chromadb has no win-arm64 wheels).

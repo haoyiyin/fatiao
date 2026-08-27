@@ -44,3 +44,20 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: 发条
+mac:
+  icon: build/icon.icns
+  identity: null
+  hardenedRuntime: false
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+linux:
+  icon: build/icon.png
+  category: Utility
+  maintainer: fatiao <fatiao@example.com>
+  target:
+    - AppImage
+    - deb

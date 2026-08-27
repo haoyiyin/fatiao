@@ -4,7 +4,6 @@ import { mkdirSync } from 'fs'
 import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import type { Observation, ToolDef } from './types'
-import { register } from './registry'
 import { assertSafeUrl, assertResolvedIp } from './urlGuard'
 import { resolveSessionCwd } from '../session/store'
 import { getCurrentAgentSessionId } from '../agent/runContext'
@@ -242,8 +241,3 @@ export const BROWSER_TOOLS: ToolDef[] = [
 
 export const BROWSER_TOOL_NAMES = BROWSER_TOOLS.map((t) => t.name)
 
-export function registerBrowserTools(): void {
-  for (const def of BROWSER_TOOLS) {
-    register(def)
-  }
-}

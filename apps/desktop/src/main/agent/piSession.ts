@@ -46,6 +46,7 @@ import { homedir } from 'os'
 import { agentDir as resolveAgentDir } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir } from './piSessionStore'
+import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { createSessionCards } from './sessionCards'
 import { assistantMessageText } from './followUps'
@@ -80,6 +81,9 @@ export async function runPiGoal(
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
   const dataRoot = resolveDataRoot(opts.dataRoot)
+  // Run-start wiring: toolCapability/riskForTool read the module-level dataRoot.
+  // Set before any tool def is built or invoked, so family risk/gates are correct.
+  setBridgeDataRoot(dataRoot)
   const bridgedToolNames = listBridgedToolNames()
 
   const modelRuntime = await createRunModelRuntime(dataRoot)

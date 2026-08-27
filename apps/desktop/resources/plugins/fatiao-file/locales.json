@@ -3,12 +3,12 @@
     "title": "文件搜索",
     "desc": "在发条数据目录内按文件名/内容快速搜索：file.search 按名、file.grep 查内容，fff 原生索引。",
     "riskTitle": "风险提示",
-    "riskBody": "搜索范围限定在 dataRoot 域内；搜索本身免批执行；禁用即全部关闭。"
+    "riskBody": "搜索范围限定在 dataRoot 域内；启用即生效；禁用即全部关闭。"
   },
   "en": {
     "title": "File Search",
     "desc": "Search inside the Fatiao data directory by filename/content: file.search by name, file.grep by content, backed by the native fff index.",
     "riskTitle": "Risk notice",
-    "riskBody": "Search scope is limited to the dataRoot domain; searching runs approval-free; disabling switches it all off."
+    "riskBody": "Search scope is limited to the dataRoot domain; it takes effect once enabled; disabling switches it all off."
   }
 }

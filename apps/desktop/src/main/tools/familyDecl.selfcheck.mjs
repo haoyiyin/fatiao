@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+/**
+ * familyDecl selfcheck — run:
+ *   node apps/desktop/src/main/tools/familyDecl.selfcheck.mjs
+ *
+ * Locks the six factory packs' tools.json declarations so later slices that
+ * replace the static host tool lists with these declarations cannot silently
+ * drift. Fail-closed: prints PASS/FAIL per check and exits 1 if any FAIL.
+ *
+ * Plain node ESM — fs + path only, no TS imports.
+ */
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+// .../apps/desktop/src/main/tools -> 3 up = .../apps/desktop ; packs live at
+// .../apps/desktop/resources/plugins/<slug>/tools.json
+const PACKS_ROOT = join(here, '../../../resources/plugins')
+
+let failed = 0
+function check(label, cond) {
+  if (cond) console.log(`PASS  ${label}`)
+  else {
+    failed++
+    console.log(`FAIL  ${label}`)
+  }
+}
+
+const TOOL_RISKS = new Set(['none', 'mutate', 'input', 'network'])
+
+// Canonical name snapshot — the lock. Derived from the packs' current
+// tools.json at snapshot time. Per pack: exact, order-insensitive set equality.
+const PACKS = [
+  {
+    slug: 'windows',
+    expected: [
+      'mouse.moveTo', 'mouse.moveR', 'mouse.leftClick', 'mouse.rightClick',
+      'mouse.middleClick', 'mouse.leftDown', 'mouse.leftUp', 'mouse.rightDown',
+      'mouse.rightUp', 'mouse.wheelUp', 'mouse.wheelDown', 'mouse.doubleClick',
+      'key.press', 'key.down', 'key.up', 'key.getState', 'key.sendText',
+      'vision.capture', 'vision.getColor', 'vision.findPic', 'vision.findColor',
+      'vision.cmpColor', 'vision.clickPic',
+      'window.find', 'window.bind', 'window.unbind', 'window.isBind',
+      'window.getTitle', 'window.getClientRect', 'window.getMousePointWindow',
+      'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
+      'window.setClientSize', 'window.setTitle', 'window.setTransparent',
+      'window.clickClient',
+      'system.beep', 'system.playSound',
+    ],
+  },
+  { slug: 'file', expected: ['file.search', 'file.grep'] },
+  { slug: 'clipboard', expected: ['clipboard.get', 'clipboard.set'] },
+  { slug: 'notify', expected: ['system.notify'] },
+  {
+    slug: 'browser',
+    expected: [
+      'browser.open', 'browser.read', 'browser.screenshot', 'browser.getState',
+      'browser.back', 'browser.forward', 'browser.reload', 'browser.click',
+      'browser.type',
+    ],
+  },
+  { slug: 'web', expected: ['web.fetch', 'web.search'] },
+]
+
+// Family namespace each pack's tool names must belong to (mirrors
+// familyTools.toFamilyDecls' FAMILY_NAMESPACE gate).
+const FAMILY_NS_RE = {
+  windows: /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/,
+  file: /^file\./,
+  clipboard: /^clipboard\./,
+  notify: /^system\.notify$/,
+  browser: /^browser\./,
+  web: /^web\./,
+}
+
+// Load each pack -> { tools: [...], byName: Map(name -> entry) }.
+const loaded = {}
+for (const pack of PACKS) {
+  const file = join(PACKS_ROOT, `fatiao-${pack.slug}`, 'tools.json')
+  let data = null
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'))
+  } catch (e) {
+    check(`${pack.slug}: tools.json parses as JSON`, false)
+    continue
+  }
+  const tools = data && Array.isArray(data.tools) ? data.tools : null
+  check(`${pack.slug}: tools.json is {tools:[...]} non-empty array`,
+    tools !== null && tools.length > 0)
+  if (!tools) continue
+
+  const byName = new Map()
+  let shapeOk = true
+  for (const entry of tools) {
+    if (!entry || typeof entry !== 'object') {
+      shapeOk = false
+      continue
+    }
+    const nameOk = typeof entry.name === 'string' && entry.name.length > 0
+    const descOk = typeof entry.description === 'string' && entry.description.trim().length > 0
+    const kindOk = entry.kind === 'desktop'
+    const targetOk = entry.target === entry.name
+    const riskOk = TOOL_RISKS.has(entry.risk)
+    const paramsOk = entry.parameters
+      && typeof entry.parameters === 'object'
+      && entry.parameters.type === 'object'
+    if (!(nameOk && descOk && kindOk && targetOk && riskOk && paramsOk)) {
+      shapeOk = false
+      check(`${pack.slug}/${entry?.name ?? '<entry>'}: shape (name/desc/kind/target/risk/params)`, false)
+      byName.set(entry && typeof entry.name === 'string' ? entry.name : `<bad:${tools.indexOf(entry)}>`, entry)
+      continue
+    }
+    byName.set(entry.name, entry)
+  }
+  check(`${pack.slug}: all entries well-formed`, shapeOk)
+  loaded[pack.slug] = byName
+
+  // Name must belong to this pack's family namespace (mirrors familyTools).
+  const nsBad = [...byName.keys()].filter((n) => !n.startsWith('<bad:') && !FAMILY_NS_RE[pack.slug].test(n))
+  check(`${pack.slug}: all names match family namespace (${FAMILY_NS_RE[pack.slug]})`, nsBad.length === 0)
+  if (nsBad.length) console.log(`      outside-namespace: ${nsBad.join(', ')}`)
+
+  // Exact set equality: no extra, no missing.
+  const actual = [...byName.keys()].sort()
+  const expected = [...pack.expected].sort()
+  const extra = actual.filter((n) => !pack.expected.includes(n))
+  const missing = expected.filter((n) => !byName.has(n))
+  check(`${pack.slug}: name set matches snapshot (${expected.length} names; extra=${extra.length} missing=${missing.length})`,
+    extra.length === 0 && missing.length === 0)
+  if (extra.length) console.log(`      extra: ${extra.join(', ')}`)
+  if (missing.length) console.log(`      missing: ${missing.join(', ')}`)
+}
+
+// ── risk mapping spot checks ──
+function riskOf(slug, name) {
+  return loaded[slug] && loaded[slug].has(name) ? loaded[slug].get(name).risk : undefined
+}
+
+// windows
+const win = loaded.windows || new Map()
+const winMouse = [...win.keys()].filter((n) => n.startsWith('mouse.'))
+check('windows: all mouse.* risk input',
+  winMouse.length === 12 && winMouse.every((n) => riskOf('windows', n) === 'input'))
+const winKey = [...win.keys()].filter((n) => n.startsWith('key.'))
+check('windows: all key.* risk input',
+  winKey.length === 5 && winKey.every((n) => riskOf('windows', n) === 'input'))
+const winVision = [...win.keys()].filter((n) => n.startsWith('vision.'))
+check('windows: vision.* risk mutate except vision.clickPic input',
+  winVision.length === 6
+  && winVision.every((n) => (n === 'vision.clickPic' ? riskOf('windows', n) === 'input' : riskOf('windows', n) === 'mutate')))
+check('windows: window.clickClient risk input', riskOf('windows', 'window.clickClient') === 'input')
+check('windows: system.beep & system.playSound risk none',
+  riskOf('windows', 'system.beep') === 'none' && riskOf('windows', 'system.playSound') === 'none')
+
+// file / clipboard / notify
+check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
+check('clipboard: all risk none', ['clipboard.get', 'clipboard.set'].every((n) => riskOf('clipboard', n) === 'none'))
+check('notify: system.notify risk none', riskOf('notify', 'system.notify') === 'none')
+
+// browser
+check('browser: open/read/screenshot/getState risk network',
+  ['browser.open', 'browser.read', 'browser.screenshot', 'browser.getState']
+    .every((n) => riskOf('browser', n) === 'network'))
+check('browser: back/forward/reload/click/type risk input',
+  ['browser.back', 'browser.forward', 'browser.reload', 'browser.click', 'browser.type']
+    .every((n) => riskOf('browser', n) === 'input'))
+
+// web
+check('web: both risk network',
+  ['web.fetch', 'web.search'].every((n) => riskOf('web', n) === 'network'))
+
+console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
+if (failed) process.exit(1)

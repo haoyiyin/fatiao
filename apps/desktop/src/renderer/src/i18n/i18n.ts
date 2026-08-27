@@ -21,6 +21,7 @@ export type MessageKey =
   | 'nav.settings'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
+  | 'nav.err.running'
   | 'task.defaultTitle'
   | 'composer.placeholder'
   | 'composer.needTask'
@@ -517,6 +518,7 @@ const zh: Record<MessageKey, string> = {
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
+  'nav.err.running': '会话运行中，请先停止后再删除。',
   'task.defaultTitle': '新任务',
   'composer.placeholder': '一句话描述你想做的事…（可 @ 知识库、上传附件）',
   'composer.needTask': '请先新建或选择任务',
@@ -1019,6 +1021,7 @@ const en: Record<MessageKey, string> = {
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
+  'nav.err.running': 'The session is running. Stop it before deleting.',
   'task.defaultTitle': 'New Task',
   'composer.placeholder': 'Describe what you want done… (@ KB, attach files)',
   'composer.needTask': 'Create or select a task first',

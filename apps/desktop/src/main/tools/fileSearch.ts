@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import type { ToolDef, Observation } from './types'
-import { register } from './registry'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import type { FileFinder } from '@ff-labs/fff-node'
 
@@ -122,7 +121,3 @@ export const FILE_SEARCH_TOOLS: ToolDef[] = [
   },
 ]
 
-/** Register file search tools into the registry (separate from CORE_TOOLS). */
-export function registerFileSearchTools(): void {
-  for (const def of FILE_SEARCH_TOOLS) register(def)
-}

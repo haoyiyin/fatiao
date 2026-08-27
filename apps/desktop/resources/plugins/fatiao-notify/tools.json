@@ -1,0 +1,20 @@
+{
+  "tools": [
+    {
+      "name": "system.notify",
+      "description": "发送系统通知。当需要向用户弹桌面通知时使用 / Use when you need to show the user a desktop notification.",
+      "kind": "desktop",
+      "target": "system.notify",
+      "risk": "none",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "silent": { "type": "boolean" }
+        },
+        "required": ["title"]
+      }
+    }
+  ]
+}

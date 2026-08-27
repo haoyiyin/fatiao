@@ -195,11 +195,12 @@ try {
 
   // ── 消费键镜像 (5a): every real consumed capability key is schema-valid ──
   // Hardcoded mirror of every capability key consumed across src: the
-  // `capabilityEnabled(…,'<key>')` literals, the CAPABILITY_TOOL_SETS caps in
-  // bridgePolicy.ts (clipboard/systemNotify/web/browser/file/windowsOps), and
-  // the `capabilities.<key>` reads (approval/composer/desktopBridge/…). Each is
-  // safeParsed against the strict PluginCapabilitiesSchema; unknown keys still
-  // throw. Direction used: consumed ⊆ schema (redundant host-history keys kept).
+  // `capabilityEnabled(…,'<key>')` literals, the familyTools CAP_TO_OWNER family
+  // gates (windowsOps/file/clipboard/systemNotify/browser/web — surface through
+  // bridgePolicy.toolCapability → capabilityEnabled), and the `capabilities.<key>`
+  // reads (approval/composer/desktopBridge/…). Each is safeParsed against the
+  // strict PluginCapabilitiesSchema; unknown keys still throw. Direction used:
+  // consumed ⊆ schema (redundant host-history keys kept).
   const CONSUMED_CAPABILITY_KEYS = {
     approval: { stage: 1 },
     askUser: true,
@@ -286,7 +287,7 @@ const desktopBranch = pluginRuntimeSrc.slice(
 )
 check(
   'static: pluginRuntime desktop branch maps target via toolCapability',
-  desktopBranch.includes('toolCapability(target)'),
+  desktopBranch.includes('toolCapability(target, dataRoot)'),
 )
 check(
   'static: pluginRuntime desktop branch gates on capabilityEnabled(dataRoot, cap)',
@@ -299,6 +300,18 @@ check(
 check(
   'static: pluginRuntime imports toolCapability from bridgePolicy',
   pluginRuntimeSrc.includes("import { toolCapability } from './agent/bridgePolicy'"),
+)
+
+// familyTools owns the six family capability gates via CAP_TO_OWNER; bridgePolicy
+// toolCapability reverse-maps a family tool name to its gate. Guard that the
+// familyTools source maps each of the six family caps to an owner pack so the
+// consumed-key mirror stays honest.
+const familyToolsSrc = readSrc('apps/desktop/src/main/tools/familyTools.ts')
+const FAMILY_CAPS = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
+check(
+  'static: familyTools CAP_TO_OWNER maps all six family caps to fatiao-* owners',
+  familyToolsSrc.includes("const CAP_TO_OWNER: Record<FamilyCap, string>") &&
+    FAMILY_CAPS.every((c) => familyToolsSrc.includes(`${c}: 'fatiao-`)),
 )
 
 // scheduler tick() schedule gate: first guard inside tick() returns early when

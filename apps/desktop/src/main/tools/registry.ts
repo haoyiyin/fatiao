@@ -29,6 +29,14 @@ export function getTool(name: string): ToolDef | undefined {
   return registry.get(name)
 }
 
+export function unregister(name: string): void {
+  registry.delete(name)
+}
+
+export function isRegistered(name: string): boolean {
+  return registry.has(name)
+}
+
 async function invokeToolInner(name: string, args: unknown, ctx?: InvokeContext): Promise<Observation> {
   const def = registry.get(name)
   if (!def) return { ok: false, message: `Unknown tool: ${name}` }

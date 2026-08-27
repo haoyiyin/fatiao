@@ -22,7 +22,9 @@ import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
 import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
-import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools } from './tools'
+import { registerSkillTools, registerPluginTools } from './tools'
+import { syncFamilyRegistrations } from './tools/familyTools'
+import { seedBundledPlugins } from './seedPlugins'
 import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
 import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
@@ -253,10 +255,14 @@ async function main(): Promise<number> {
   setSessionsDataRoot(dr)
   // Same init as apps/desktop/src/main/index.ts — the agent bridge + hostRunner
   // build tool schemas from the registry; without this every bridged schema throws.
-  registerCoreTools(() => null)
-  registerFileSearchTools()
-  registerBrowserTools()
-  registerKnowledgeTools()
+  registerSkillTools()
+  registerPluginTools()
+  // Mirror the real boot path (index.ts): seed the family-tool owner packs to
+  // disk, then sync registrations from the enabled packs. registerFamilyToolsForTest
+  // filled the registry but NOT the bridge manifest, because allBridgedRegistryNames
+  // reads familyToolNames from THIS dataRoot — which must have the owner packs.
+  seedBundledPlugins(dr)
+  await syncFamilyRegistrations(dr)
   // UI sends the per-task model override; reproduce it from settings.json
   const rawSettings = JSON.parse(readFileSync(join(dr, 'settings.json'), 'utf8'))
   // llmModel can drift from customModels[].modelId (user switched models) — resolve the

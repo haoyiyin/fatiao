@@ -10,13 +10,12 @@ or alerts to the user. Bridged into the agent only while this plugin's
 
 ## 风险告知 / Risk notice
 
-- **发通知免批（Stage-1）**：发送桌面通知在启用时**无需用户批准**即可执行。
-  启用即意味着授权该操作。
+- **启用即生效**：发送桌面通知在启用后即可执行。启用即意味着授权该操作。
 - **禁用即关闭**：禁用该 capability 后，通知发送 fail-closed 拒绝。
 
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `systemNotify` ON）→ 通知发送进入 Stage-1 免批列表。
+- 启用（capability `systemNotify` ON）→ 通知发送可用。
 - 禁用 → 通知发送 fail-closed 拒绝；systemPrompt 工具清单不列出相关工具，agent 不可调。
 
 ## 等价包重亮 / Re-enabling

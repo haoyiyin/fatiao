@@ -30,7 +30,7 @@ const check = (cond, label) => {
 
 // ── verbatim copies from pluginManifest.ts / pluginsStore.ts / pluginRuntime.ts / denyList.ts ──
 
-const DESKTOP_BRIDGE_SLUG = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/
+const DESKTOP_BRIDGE_SLUG = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/
 const DENIED_TOOL_NAMES = new Set(['process.kill'])
 
 function isSafeSlug(s) { return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s) }
@@ -81,7 +81,14 @@ function slugAndToolFromName(name) {
 function validatePluginToolSpec(tool) {
   if (!tool || typeof tool !== 'object') return { ok: false, message: 'invalid tool' }
   const t = tool
-  if (typeof t.name !== 'string' || !isSafeSlug(t.name)) {
+  if (typeof t.name !== 'string') {
+    return { ok: false, message: 'tool name must be a safe slug' }
+  }
+  // Mirror of pluginToolSpec.ts: name shape branches by kind. Desktop tools
+  // name themselves with dotted registry names (mouse.moveTo) whose segments
+  // may be camelCase; all other kinds keep the kebab slug.
+  const nameIsSafe = t.kind === 'desktop' ? DESKTOP_BRIDGE_SLUG.test(t.name) : isSafeSlug(t.name)
+  if (!nameIsSafe) {
     return { ok: false, message: 'tool name must be a safe slug' }
   }
   if (typeof t.description !== 'string' || t.description.trim().length === 0) {
@@ -190,6 +197,11 @@ check(!validatePluginToolSpec({ name: 'g', description: 'd', kind: 'desktop', ta
 check(!validatePluginToolSpec({ name: 'g', description: 'd', kind: 'desktop', target: 'key press' }).ok, 'space target rejected')
 check(!validatePluginToolSpec({ name: 'g', description: 'd', kind: 'desktop', target: 'key.' }).ok, 'trailing-dot target rejected')
 check(validatePluginToolSpec({ name: 'g', description: 'd', kind: 'desktop', target: 'process.kill' }).ok, 'process.kill passes regex (denied only at execute)')
+
+// ── name-shape branch (kind === 'desktop' → DESKTOP_BRIDGE_SLUG, else isSafeSlug) ──
+check(validatePluginToolSpec({ name: 'mouse.moveTo', description: 'd', kind: 'desktop', target: 'mouse.moveTo' }).ok, 'desktop dotted camelCase name mouse.moveTo + camelCase target ok')
+check(validatePluginToolSpec({ name: 'my-text-tool', description: 'd', kind: 'text', text: 'hello' }).ok, 'kebab instance name (non-desktop) still validates')
+check(!validatePluginToolSpec({ name: 'mouse-move', description: 'd', kind: 'desktop', target: 'mouse.moveTo' }).ok, 'hyphen desktop name rejected')
 
 // ── execute gate order ──
 const desk1Dir = join(root, 'desk1')

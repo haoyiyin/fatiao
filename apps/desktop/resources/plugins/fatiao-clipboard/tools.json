@@ -1,0 +1,29 @@
+{
+  "tools": [
+    {
+      "name": "clipboard.get",
+      "description": "读取剪贴板文本内容。当需要获取用户复制到剪贴板的内容时使用 / Use when you need to read the text the user has copied to the clipboard.",
+      "kind": "desktop",
+      "target": "clipboard.get",
+      "risk": "none",
+      "parameters": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "clipboard.set",
+      "description": "写入文本到剪贴板。当需要把内容复制到剪贴板供用户粘贴时使用 / Use when you need to copy text to the clipboard for the user to paste.",
+      "kind": "desktop",
+      "target": "clipboard.set",
+      "risk": "none",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" }
+        },
+        "required": ["text"]
+      }
+    }
+  ]
+}

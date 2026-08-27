@@ -15,6 +15,6 @@ ebooklib
 striprtf
 Pillow
 pytesseract
-chromadb
+chromadb==1.5.9
 extract-msg
 llama-cpp-python

@@ -1,0 +1,20 @@
+{
+  "tools": [
+    {
+      "name": "file.search",
+      "description": "在本地数据目录中按文件名/路径模糊搜索文件（sessions/agent/skills/workspace 等）。查文件在不在、路径是什么时用这个，比 find / 快。",
+      "parameters": { "type": "object", "properties": { "query": { "type": "string" }, "path": { "type": "string" }, "limit": { "type": "number" } }, "required": ["query"] },
+      "kind": "desktop",
+      "target": "file.search",
+      "risk": "none"
+    },
+    {
+      "name": "file.grep",
+      "description": "在本地数据目录中搜索文件内容（纯文本或正则）。想确认某段内容出现在哪个文件时用这个，比 bash grep 快。",
+      "parameters": { "type": "object", "properties": { "query": { "type": "string" }, "path": { "type": "string" }, "regex": { "type": "boolean" }, "context": { "type": "number" }, "limit": { "type": "number" } }, "required": ["query"] },
+      "kind": "desktop",
+      "target": "file.grep",
+      "risk": "none"
+    }
+  ]
+}

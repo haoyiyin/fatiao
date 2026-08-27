@@ -14,15 +14,12 @@ import type { ShellRuntime } from './shellDetect'
 import {
   STAGE1_FREE_TOOLS,
   AGENT_BRIDGE_DENY,
-  WEB_TOOL_SET,
-  BROWSER_TOOL_SET,
-  KOFFI_TOOL_SET,
-  CAPABILITY_TOOL_SETS,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
 import { capabilityEnabled, listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
+import { familyToolNames, readFamilyDecls } from '../tools/familyTools'
 
 // ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
 
@@ -34,49 +31,44 @@ function apiList(ids: readonly string[]): string {
   return ids.map(api).join(' / ')
 }
 
-// Remaining koffi-related prefixes only; app/clipboard/system/file/browser families are
-// now capability-gated and merged dynamically (see desktopFreeLine / familyStatusLine).
-const DESKTOP_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['window', 'vision'].some((p) => id.startsWith(`${p}.`)),
-)
+// Static Stage-1 file/artifact/knowledge/plugin tools (capability-independent).
+// The six capability-gated families are NOT staged here — they render on their
+// own lines via familyToolsLines (owner tools.json declarations).
 const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
   ['artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
 )
 
 const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
 
-/**
- * Stage-1 desktop free line. Static Stage-1 desktop tools are always present;
- * capability-gated families (clipboard/systemNotify) are merged in only when
- * their capability is enabled (no dataRoot → open). web/browser are handled on
- * their own lines; windowsOps is kept on its own Windows操作 status line so the
- * koffi family is listed exactly once (ON → 免批, OFF → 停用).
- */
-function desktopFreeLine(dataRoot?: string): string {
-  const ids: string[] = [...DESKTOP_FREE]
-  for (const entry of CAPABILITY_TOOL_SETS) {
-    if (entry.cap === 'web' || entry.cap === 'browser' || entry.cap === 'windowsOps') continue
-    if (capabilityEnabled(dataRoot, entry.cap)) ids.push(...entry.set)
-  }
-  return apiList(ids)
+// Six capability-gated desktop tool families, in familyTools.FAMILY_ORDER. The
+// enabled/disabled status + tool list come from the owner packs' tools.json via
+// readFamilyDecls (cap ON + owner pack enabled on disk ⇒ declared); no dataRoot
+// → fail-closed 已停用.
+const FAMILY_LABELS: Array<[CapabilityKey, string]> = [
+  ['windowsOps', 'Windows操作'],
+  ['file', '文件搜索'],
+  ['clipboard', '剪贴板'],
+  ['systemNotify', '桌面通知'],
+  ['browser', '内置浏览器'],
+  ['web', '联网搜索'],
+]
+
+/** One bullet per family: 启用 → `label：tools；已启用（免批）`，停用 → `label=已停用（插件未启用，相关工具不可调）`. */
+function familyToolsLines(dataRoot?: string): string {
+  const enabledNames = dataRoot ? familyToolNames(dataRoot) : new Set<string>()
+  const decls = dataRoot ? readFamilyDecls(dataRoot) : []
+  return FAMILY_LABELS.map(([cap, label]) => {
+    const tools = decls
+      .filter((d) => d.cap === cap && enabledNames.has(d.name))
+      .map((d) => d.name)
+    const body =
+      tools.length > 0
+        ? `${label}：${apiList(tools)}；已启用（免批）`
+        : `${label}=已停用（插件未启用，相关工具不可调）`
+    return `- ${body}`
+  }).join('\n')
 }
 
-/** One-line status for the five capability-gated tool families (剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索). */
-function familyStatusLine(dataRoot?: string): string {
-  const rows: Array<[string, CapabilityKey]> = [
-    ['剪贴板', 'clipboard'],
-    ['桌面通知', 'systemNotify'],
-    ['联网搜索', 'web'],
-    ['内置浏览器', 'browser'],
-    ['文件搜索', 'file'],
-  ]
-  return rows
-    .map(([label, cap]) => {
-      const on = capabilityEnabled(dataRoot, cap)
-      return `${label}=${on ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}`
-    })
-    .join('；')
-}
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
@@ -113,28 +105,12 @@ function kernelBuiltinsLine(dataRoot?: string): string {
 
 /** Kernel prompt: registry-generated tool list + sandbox permission model. */
 export function buildKernelPrompt(dataRoot?: string): string {
-  const koffiOn = capabilityEnabled(dataRoot, 'windowsOps')
-  const webTools = capabilityEnabled(dataRoot, 'web')
-    ? apiList(WEB_TOOL_SET)
-    : '已停用（插件未启用，相关工具不可调）'
-  const browserTools = capabilityEnabled(dataRoot, 'browser')
-    ? apiList(BROWSER_TOOL_SET)
-    : '已停用（插件未启用，相关工具不可调）'
-  // koffi family listed once here (Windows操作 line only). ON → tool list + 免批;
-  // OFF → 停用 copy, tool names omitted. Keeps the family present exactly once.
-  const koffiTools = koffiOn
-    ? `${apiList(KOFFI_TOOL_SET)}；已启用（免批）`
-    : '已停用（插件未启用，相关工具不可调）'
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
-- 桌面操作（剪贴板/通知/窗口查询/视觉）：${desktopFreeLine(dataRoot)}
-- 上网与搜索：${webTools}
-- 内置浏览器：${browserTools}
 - 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
-- Windows操作（mouse/key/vision/window/提示音）：${koffiTools}
-- 剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索（随插件启用）：${familyStatusLine(dataRoot)}
+${familyToolsLines(dataRoot)}
 
 **需批准（Stage-2/3）：** 无静态固定清单；运行时 \`plugin.<slug>.*\` 实例工具仍需审批。
 → 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
@@ -148,7 +124,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
 - 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 自动放行（无人值守）。拒绝 ≠ 无工具，勿谎称无权限。`
 }
 
-/** Default kernel prompt (dataRoot unset → all capabilities open). */
+/** Default kernel prompt (dataRoot unset → all families fail-closed 已停用). */
 export const KERNEL_PROMPT = buildKernelPrompt()
 
 function formatRuntimeEnv(runtime: ShellRuntime): string {

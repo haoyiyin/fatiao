@@ -6,7 +6,9 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerCoreTools, registerFileSearchTools, registerKnowledgeTools, setKnowledgeSidecar, registerBrowserTools } from './tools'
+import { registerKnowledgeTools, setKnowledgeSidecar } from './tools'
+import { syncFamilyRegistrations } from './tools/familyTools'
+import { setBridgeDataRoot } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -228,9 +230,11 @@ if (gotLock) {
     }
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
-    registerCoreTools(() => mainWindow)
-    registerFileSearchTools()
-    registerBrowserTools()
+    // Desktop family tools now register from the enabled owner packs (idempotent diff).
+    void syncFamilyRegistrations(dataRoot)
+    // Startup wiring: bridgePolicy's toolCapability/riskForTool read the
+    // module-level dataRoot. app has a single global dataRoot, so set once.
+    setBridgeDataRoot(dataRoot)
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
@@ -263,6 +267,18 @@ if (gotLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
+  })
+}
+
+// CI smoke: FATIAO_CI_SMOKE=1 → boot main (real whenReady chain above already ran),
+// log marker, then hard-exit 0. Placed AFTER the if(gotLock) chain so the real boot
+// path runs first; app.exit() overrides macOS window-close keep-alive, deterministic
+// on all 3 OSes. Skipped when packaged (isPackaged) so a packaged build with the env
+// var set never hard-exits itself.
+if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
+  app.whenReady().then(() => {
+    console.log('[ci-smoke] main ready, exiting')
+    setTimeout(() => app.exit(0), 3000)
   })
 }
 

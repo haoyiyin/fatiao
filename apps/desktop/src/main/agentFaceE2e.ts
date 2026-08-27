@@ -12,7 +12,8 @@ import { app } from 'electron'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { registerCoreTools, registerFileSearchTools, registerBrowserTools, registerKnowledgeTools, listTools, invokeTool } from './tools'
+import { registerSkillTools, registerPluginTools, listTools, invokeTool } from './tools'
+import { registerFamilyToolsForTest } from './tools/familyTools'
 import { getTool } from './tools/registry'
 import { allBridgedRegistryNames, isDeniedTool } from './agent/bridgePolicy'
 import { listBridgedToolNames } from './agent/piTools'
@@ -46,10 +47,9 @@ async function main(): Promise<number> {
   process.env['PI_CODING_AGENT_DIR'] = agentDir
 
   // ── registry: same init order as main/index.ts ──
-  registerCoreTools(() => null)
-  registerFileSearchTools()
-  registerBrowserTools()
-  registerKnowledgeTools()
+  registerSkillTools()
+  registerPluginTools()
+  await registerFamilyToolsForTest()
 
   // ── 1. bridged tool face: every name resolves in registry, none denied ──
   // listBridgedToolNames() returns API-safe names; the registry keys bridged

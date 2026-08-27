@@ -7,6 +7,7 @@
     "nav.settings": "Ajustes",
     "nav.sider.collapse": "Contraer barra lateral",
     "nav.sider.expand": "Expandir barra lateral",
+    "nav.err.running": "La sesión está en ejecución. Detenla antes de eliminarla.",
     "task.defaultTitle": "Nueva tarea",
     "composer.placeholder": "Describe lo que quieres hacer… (@ base de conocimiento, adjuntar archivos)",
     "composer.needTask": "Crea o selecciona una tarea primero",

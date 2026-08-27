@@ -7,18 +7,18 @@ native family. These are bridged into the agent only while this plugin's
 
 ## 风险告知 / Risk notice
 
-- **免批执行（Stage-1）**：键鼠注入（mouse.\* / key.\*）、窗口写操作
-  （window.set\* / bind / clickClient）与截屏读取（vision.\*）在启用时**无需用户
-  批准**即可执行。启用即意味着授权这些操作。
+- **启用即生效**：键鼠注入（mouse.\* / key.\*）、窗口写操作
+  （window.set\* / bind / clickClient）与截屏读取（vision.\*）在启用时即生效。
+  启用即意味着授权这些操作。
 - **process.kill 永拒**：该工具被硬性加入 deny 名单，任何情况下都不会桥接给 agent。
-- **读取类同样免批**：vision.capture（截屏）、key.getState、window.getState 等
+- **读取类同样启用即生效**：vision.capture（截屏）、key.getState、window.getState 等
   读取在启用时也直接放行——它们可观察用户当前屏幕与输入状态。
 - **提示音随包开关**：`system.beep` / `system.playSound` 与键鼠/窗口/视觉同一门控，启用随包放行、禁用随包关闭。
 - 语义为**启用即放开，禁用即全关**：不存在部分启用。
 
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `windowsOps` ON）→ koffi 全家族进入 Stage-1 免批列表。
+- 启用（capability `windowsOps` ON）→ koffi 全家族工具可用。
 - 禁用 → 全家族 fail-closed 拒绝；systemPrompt 工具清单不列出相关工具，agent 不可调。
 
 ## 等价包重亮 / Re-enabling

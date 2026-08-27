@@ -6,6 +6,6 @@
   "descriptionEn": "Web fetching and search: headless page capture (web.fetch) plus multi-engine free search (web.search).",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["i18n"],
+  "bricks": ["i18n", "tools"],
   "capabilities": { "web": true }
 }

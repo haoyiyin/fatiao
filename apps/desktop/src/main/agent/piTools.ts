@@ -87,7 +87,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
           ? await requestApproval(rid, {
               toolName: def.name,
               args: params,
-              risk: riskForTool(def.name),
+              risk: riskForTool(def.name, dataRoot),
             })
           : 'rejected'
         if (decision !== 'approved') {
@@ -149,7 +149,7 @@ function bridgeTool(def: { name: string; description: string }) {
           ? await requestApproval(rid, {
               toolName: def.name,
               args: params,
-              risk: riskForTool(def.name),
+              risk: riskForTool(def.name, dataRoot),
             })
           : 'rejected'
         if (decision !== 'approved') {

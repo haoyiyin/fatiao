@@ -66,6 +66,7 @@ export function setAnyPluginEnabled(
   if (capabilityEnabled(dataRoot, 'model')) {
     void import('../agent/modelAuth').then((m) => m.ensureCustomProvidersRegistered())
   }
+  void import('../tools/familyTools').then((m) => m.syncFamilyRegistrations(dataRoot))
   return tagKind(row)
 }
 
@@ -76,6 +77,7 @@ export async function removeAnyPlugin(
   const row = getPlugin(dataRoot, pluginIdOrSlug)
   if (row) runDispose(row.slug)
   await removePlugin(dataRoot, pluginIdOrSlug)
+  void import('../tools/familyTools').then((m) => m.syncFamilyRegistrations(dataRoot))
 }
 
 export function pushDisposer(slug: string, d: Disposer): void {

@@ -13,6 +13,7 @@ import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { importSessionCwdFile } from './artifact/tools'
 import { registerCoreTools, listTools, invokeTool } from './tools'
+import { registerFamilyToolsForTest } from './tools/familyTools'
 import { setCurrentAgentSessionId } from './agent/runContext'
 import type { Observation } from './tools'
 
@@ -83,6 +84,10 @@ async function main(): Promise<number> {
   mkdirSync(join(dataRoot, 'sessions'), { recursive: true })
 
   registerCoreTools(() => null)
+  // process.kill only lives in CORE_TOOLS (adapters), so registerCoreTools stays.
+  // clipboard/file/browser/notify come from the family packs → register the full
+  // family surface (reads bundled packs; idempotent, skips the adapters' windows/web).
+  await registerFamilyToolsForTest()
 
   // Headless Electron has no HWND: clipboard.writeText + SendInput both flake.
   const hostWin = new BrowserWindow({

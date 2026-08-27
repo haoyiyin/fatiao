@@ -7,15 +7,15 @@ capability is enabled.
 
 ## 风险告知 / Risk notice
 
-- **全族免批（Stage-1）**：包括**写类操作**——click（点击）、type（输入）等，在
-  启用时**无需用户批准**即可执行。**用户安装即接受**，启用即意味着授权 agent 直接
-  操作网页（导航、点击、输入、截图、刷新等）。
+- **启用即生效**：包括**写类操作**——click（点击）、type（输入）等，启用即生效、
+  无需逐个确认。**用户安装即接受**，启用即意味着授权 agent 直接操作网页（导航、
+  点击、输入、截图、刷新等）。
 - **禁用即全部关闭**：禁用该 capability 后，整个浏览器工具族 fail-closed 拒绝；
   systemPrompt 工具清单不列出相关工具，agent 不可调。不存在部分启用。
 
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `browser` ON）→ 9 工具全家族进入 Stage-1 免批列表。
+- 启用（capability `browser` ON）→ 9 个工具全家族可用。
 - 禁用 → 全家族 fail-closed 拒绝；agent 无法调用任何内置浏览器工具。
 
 ## 等价包重亮 / Re-enabling

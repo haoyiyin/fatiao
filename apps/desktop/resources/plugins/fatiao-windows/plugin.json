@@ -6,6 +6,6 @@
   "descriptionEn": "Desktop automation tools: mouse, keyboard, vision, window control and sound alerts.",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["i18n"],
+  "bricks": ["i18n", "tools"],
   "capabilities": { "windowsOps": true }
 }

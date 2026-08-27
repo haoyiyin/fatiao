@@ -512,6 +512,27 @@ body,
   display: block;
   color: var(--ft-text-secondary) !important;
 }
+.ft-session-item .ft-session-delete {
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity var(--ft-ease);
+  pointer-events: none;
+}
+.ft-session-item:hover .ft-session-delete,
+.ft-session-item .ft-session-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ft-session-spinner {
+  margin-left: 4px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ft-text-secondary);
+}
+.ft-session-item.running .ft-session-spinner {
+  color: var(--ft-text-title);
+}
 .ft-sidebar-footer {
   padding: 8px 16px 14px;
   border-top: none;

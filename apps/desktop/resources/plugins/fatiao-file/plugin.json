@@ -6,6 +6,6 @@
   "descriptionEn": "Search inside the Fatiao data directory by filename or content (file.search by name, file.grep by content, backed by the native fff index).",
   "version": "1.0.0",
   "api": 2,
-  "bricks": ["i18n"],
+  "bricks": ["i18n", "tools"],
   "capabilities": { "file": true }
 }
