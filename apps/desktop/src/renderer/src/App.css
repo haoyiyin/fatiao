@@ -1085,10 +1085,6 @@ body,
   max-width: 100%;
   overflow: hidden;
 }
-.ft-composer-card:focus-within {
-  border-color: var(--ft-focus);
-  box-shadow: var(--ft-focus-ring);
-}
 .ft-composer-left-rail {
   display: flex;
   flex-direction: column;
@@ -2137,7 +2133,12 @@ body,
   border: 0;
   background: #fff;
 }
-.ft-word-canvas:empty::before {.ft-word-toolbar {
+.ft-word-canvas:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ft-text-muted);
+  pointer-events: none;
+}
+.ft-word-toolbar {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -2869,6 +2870,13 @@ body,
   word-break: break-word;
   outline: none;
   cursor: text;
+}
+.ft-composer-card:focus-within,
+.ft-composer-card :focus,
+.ft-composer-card :focus-visible,
+[contenteditable]:focus,
+[contenteditable]:focus-visible {
+  outline: none !important;
 }
 .ft-composer-card .ft-composer-chip-input {
   min-height: 88px;
