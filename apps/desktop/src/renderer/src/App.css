@@ -144,8 +144,43 @@ body,
 
 /* shell hooks for step 2 */
 .ft-shell {
-  height: 100vh;
   background: var(--ft-bg-canvas);
+}
+
+/* window draggable title bar (titleBarStyle: hidden) */
+.ft-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  height: 36px;
+  background: var(--ft-bg-elevated);
+  border-bottom: var(--ft-border);
+  user-select: none;
+  -webkit-app-region: drag;
+}
+.ft-titlebar button {
+  -webkit-app-region: no-drag;
+}
+.ft-titlebar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  cursor: default;
+  transition: background-color var(--ft-ease), color var(--ft-ease);
+}
+.ft-titlebar-btn:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-titlebar-close:hover {
+  background: #e81123;
+  color: #ffffff;
 }
 .ft-sider.ant-layout-sider {
   background: var(--ft-bg-elevated) !important;

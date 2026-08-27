@@ -104,6 +104,10 @@ export type MessageKey =
   | 'settings.language'
   | 'settings.langZh'
   | 'settings.langEn'
+  | 'titlebar.minimize'
+  | 'titlebar.maximize'
+  | 'titlebar.restore'
+  | 'titlebar.close'
   | 'settings.permissionRelaxedNotice'
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
@@ -185,7 +189,6 @@ export type MessageKey =
   | 'plugins.enabled'
   | 'plugins.disabled'
   | 'plugins.create'
-  | 'plugins.paneStealConfirm'
   | 'plugins.factoryGroup'
   | 'common.ok'
   | 'plugins.createTemplate'
@@ -440,6 +443,10 @@ const zh: Record<MessageKey, string> = {
   'settings.language': '语言',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
+  'titlebar.minimize': '最小化',
+  'titlebar.maximize': '最大化',
+  'titlebar.restore': '还原',
+  'titlebar.close': '关闭',
   'settings.permissionRelaxedNotice': '权限模型已更新：默认（需审批）/ 完全（免审批）两档。',
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
@@ -524,7 +531,6 @@ const zh: Record<MessageKey, string> = {
   'plugins.enabled': '已启用',
   'plugins.disabled': '已禁用',
   'plugins.create': '制作插件',
-  'plugins.paneStealConfirm': '启用后可能占用已有面板，确定继续？关闭出厂能力不删磁盘数据。',
   'plugins.factoryGroup': '出厂',
   'common.ok': '确定',
   'plugins.createTemplate': '帮我做一个插件：',
@@ -782,6 +788,10 @@ const en: Record<MessageKey, string> = {
   'settings.language': 'Language',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
+  'titlebar.minimize': 'Minimize',
+  'titlebar.maximize': 'Maximize',
+  'titlebar.restore': 'Restore',
+  'titlebar.close': 'Close',
   'settings.permissionRelaxedNotice': 'Permission model updated: Default (asks approval) / Full (no approval).',
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
@@ -866,7 +876,6 @@ const en: Record<MessageKey, string> = {
   'plugins.enabled': 'Enabled',
   'plugins.disabled': 'Disabled',
   'plugins.create': 'Create plugin',
-  'plugins.paneStealConfirm': 'Enabling may take over a pane. Factory disable keeps disk data. Continue?',
   'plugins.factoryGroup': 'Built-in',
   'common.ok': 'OK',
   'plugins.createTemplate': 'Help me make a plugin: ',

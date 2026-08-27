@@ -116,6 +116,14 @@ automationPing: () => Promise<unknown>
     settingsGet: () => Promise<unknown>
     settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
+    traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
+    // Window
+    platform: string
+    windowMinimize: () => Promise<{ ok: boolean }>
+    windowMaximizeToggle: () => Promise<{ ok: boolean; maximized?: boolean }>
+    windowClose: () => Promise<{ ok: boolean }>
+    windowIsMaximized: () => Promise<{ ok: boolean; maximized?: boolean }>
+    onWindowMaximizedChanged: (cb: (payload: { maximized: boolean }) => void) => (() => void)
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>

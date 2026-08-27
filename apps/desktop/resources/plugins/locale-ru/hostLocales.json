@@ -85,6 +85,7 @@
     "settings.theme": "Оформление",
     "settings.themeDark": "Тёмная",
     "settings.themeLight": "Светлая",
+    "settings.themeSystem": "Как в системе",
     "settings.language": "Язык",
     "settings.langZh": "Русский",
     "settings.langEn": "Английский",
@@ -167,7 +168,6 @@
     "plugins.enabled": "Включён",
     "plugins.disabled": "Выключен",
     "plugins.create": "Создать плагин",
-    "plugins.paneStealConfirm": "Включение может занять панель. Заводское отключение сохраняет данные на диске. Продолжить?",
     "plugins.factoryGroup": "Встроенные",
     "plugins.removeFactory": "Удалить встроенный плагин",
     "plugins.removeFactoryConfirm": "Действие необратимо — плагин и его данные будут удалены. Удалить?",
@@ -329,6 +329,10 @@
     "artifact.format.sheet": "Таблица",
     "artifact.format.app": "Приложение",
     "artifact.draft": "Черновик",
-    "artifact.err.notFound": "Артефакт не найден"
+    "artifact.err.notFound": "Артефакт не найден",
+    "titlebar.minimize": "Свернуть",
+    "titlebar.maximize": "Развернуть",
+    "titlebar.restore": "Восстановить",
+    "titlebar.close": "Закрыть"
   }
 }

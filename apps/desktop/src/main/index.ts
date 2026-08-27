@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme } from 'electron'
+import { z } from 'zod'
 import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync, existsSync } from 'fs'
@@ -10,7 +11,7 @@ import { registerKnowledgeTools, setKnowledgeSidecar, registerSkillTools, regist
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
-import { registerAgentIpc } from './agentIpc'
+import { registerAgentIpc, isTrustedSender } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
@@ -35,12 +36,13 @@ import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setAutomationsDataRoot } from './automations/schema'
 import { startScheduler, stopScheduler } from './automations/scheduler'
-import { listPluginJobs } from './automations/schema'
 import * as KBStore from './knowledge/kbStore'
 import * as KBService from './knowledge/sidecarManager'
 import { registerKnowledgeIpc } from './knowledge/kbIpc'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
+import { registerWindowIpc } from './windowIpc'
+import { setupTray, setTrayLocale, destroyTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
 import './automation/native/input' // fires INPUT size assert at startup
 
@@ -110,6 +112,7 @@ if (maybeRelaunchViaSteam()) {
 }
 
 let mainWindow: BrowserWindow | null = null
+let isQuitting = false
 
 function resolveWindowIcon(): string | undefined {
   const candidates = [join(__dirname, '../../build/icon.ico'), join(app.getAppPath(), 'build/icon.ico')]
@@ -124,6 +127,8 @@ function createWindow(): void {
     minHeight: 560,
     show: false,
     title: '发条',
+    titleBarStyle: 'hidden',
+    titleBarOverlay: false,
     icon: resolveWindowIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -142,6 +147,21 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
+  })
+
+  // Close-to-tray: hide instead of destroying the window unless quitting.
+  mainWindow.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault()
+      mainWindow?.hide()
+    }
+  })
+
+  // Windows: OS session end (logoff/shutdown) must not be blocked by the close
+  // interceptor — mark quitting so windows close normally.
+  mainWindow.on('session-end', () => {
+    isQuitting = true
+    app.quit()
   })
 
   mainWindow.on('closed', () => {
@@ -186,6 +206,7 @@ if (gotLock) {
   app.on('second-instance', () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
       mainWindow.focus()
     }
   })
@@ -281,9 +302,33 @@ if (gotLock) {
     }, 4000)
 
     createWindow()
+    // Fake title bar window controls (minimize/maximize/close + maximize-state sync).
+    registerWindowIpc(() => mainWindow)
+
+    // System tray: singleton here; quit state stays owned by index.ts.
+    setupTray({
+      getMainWindow: () => mainWindow,
+      requestQuit: () => {
+        isQuitting = true
+        app.quit()
+      },
+    })
+
+    ipcMain.handle('tray:setLocale', async (e, params: unknown): Promise<{ ok: boolean; message?: string }> => {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, mainWindow?.webContents)) {
+        return { ok: false, message: '拒绝：IPC 发送方不是主窗口' }
+      }
+      const parsed = z.object({ locale: z.string().max(16).regex(/^[a-z]{2,3}(-[A-Za-z0-9]+)*$/i) }).safeParse(params)
+      if (!parsed.success) {
+        return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+      }
+      setTrayLocale(parsed.data.locale)
+      return { ok: true }
+    })
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      else mainWindow?.show()
     })
   })
 }
@@ -300,17 +345,17 @@ if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
   })
 }
 
+app.on('before-quit', () => {
+  isQuitting = true
+  stopScheduler()
+  stopPluginHost()
+  destroyTray()
+})
+
+// Removed the old headless-keep-alive branch: close-to-tray hides the window
+// (never destroys it), so window-all-closed only fires during a real quit.
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
-    // ponytail: v1 keeps a headless process alive when enabled `kind:'agent'`
-    // jobs exist so the scheduler keeps firing after the window closes. No tray /
-    // minimize-to-tray UX yet — user must relaunch or kill via task manager.
-    const hasEnabledAgentJobs = listPluginJobs().some(
-      (j) => j.enabled && j.kind === 'agent'
-    )
-    if (hasEnabledAgentJobs) return
-    stopScheduler()
-    stopPluginHost()
-    app.quit()
+    if (!isQuitting) app.quit()
   }
 })

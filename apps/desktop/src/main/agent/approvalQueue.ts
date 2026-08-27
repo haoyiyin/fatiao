@@ -59,6 +59,13 @@ export function setApprovalWindowGetter(fn: () => BrowserWindow | null): void {
   getMainWindow = fn
 }
 
+let notifyPending: (() => void) | null = null
+
+/** Tray hook: invoked after each approval request is emitted (additive, no-op when null). */
+export function setApprovalPendingNotify(fn: (() => void) | null): void {
+  notifyPending = fn
+}
+
 export function beginApprovalRunContext(
   sessionId: string,
   runId: string,
@@ -154,6 +161,8 @@ export function requestApproval(
     } else {
       getMainWindow?.()?.webContents.send('agent:log', event)
     }
+
+    notifyPending?.()
   })
 }
 

@@ -85,6 +85,7 @@
     "settings.theme": "Giao diện",
     "settings.themeDark": "Tối",
     "settings.themeLight": "Sáng",
+    "settings.themeSystem": "Theo hệ thống",
     "settings.language": "Ngôn ngữ",
     "settings.langZh": "Tiếng Việt",
     "settings.langEn": "English",
@@ -167,7 +168,6 @@
     "plugins.enabled": "Đã bật",
     "plugins.disabled": "Đã tắt",
     "plugins.create": "Tạo plugin",
-    "plugins.paneStealConfirm": "Bật có thể chiếm một bảng. Tắt bản gốc vẫn giữ dữ liệu đĩa. Tiếp tục?",
     "plugins.factoryGroup": "Có sẵn",
     "plugins.removeFactory": "Gỡ plugin có sẵn",
     "plugins.removeFactoryConfirm": "Hành động này không thể hoàn tác — plugin và dữ liệu của nó sẽ bị xóa. Xóa?",
@@ -329,6 +329,10 @@
     "artifact.format.sheet": "Bảng tính",
     "artifact.format.app": "Ứng dụng",
     "artifact.draft": "Nháp",
-    "artifact.err.notFound": "Không tìm thấy sản phẩm"
+    "artifact.err.notFound": "Không tìm thấy sản phẩm",
+    "titlebar.minimize": "Thu nhỏ",
+    "titlebar.maximize": "Phóng to",
+    "titlebar.restore": "Khôi phục",
+    "titlebar.close": "Đóng"
   }
 }

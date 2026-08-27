@@ -115,16 +115,6 @@ export default function PluginsPanel({
           setToggling(null)
         }
       }
-      if (row.kind !== 'factory' && enabled) {
-        modal.confirm({
-          title: t(locale, 'plugins.paneStealConfirm'),
-          content: row.name,
-          okText: t(locale, 'common.ok'),
-          cancelText: t(locale, 'common.cancel'),
-          onOk: () => run(),
-        })
-        return
-      }
       await run()
     },
     [locale, msg, modal],

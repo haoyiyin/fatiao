@@ -6,6 +6,7 @@ import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
 import SettingsPanel from './SettingsPanel'
+import TitleBar from './TitleBar'
 import { OPEN_PLUGIN_CONFIG_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
 import { useSession } from '../state/SessionContext'
@@ -267,7 +268,9 @@ export default function AppShell(): JSX.Element {
   )
 
   return (
-    <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ height: '100vh' }}>
+    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+      <TitleBar />
+      <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
       <Sider
         collapsible
         collapsed={layout.siderCollapsed}
@@ -360,6 +363,7 @@ export default function AppShell(): JSX.Element {
         locale={settings.locale}
         onResolve={onApprovalResolve}
       />
-    </Layout>
+      </Layout>
+    </div>
   )
 }

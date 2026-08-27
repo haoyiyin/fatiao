@@ -156,6 +156,26 @@ const api = {
   // fire-and-forget: main only mirrors mode → nativeTheme.themeSource, no result needed
   themeSet: (mode: 'light' | 'dark' | 'system'): void => ipcRenderer.send('theme:set', mode),
 
+  // ── Tray ──
+  traySetLocale: (locale: string): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke('tray:setLocale', { locale }),
+
+  // ── Window ──
+  platform: process.platform,
+  windowMinimize: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('window:minimize'),
+  windowMaximizeToggle: (): Promise<{ ok: boolean; maximized?: boolean }> =>
+    ipcRenderer.invoke('window:maximizeToggle'),
+  windowClose: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('window:close'),
+  windowIsMaximized: (): Promise<{ ok: boolean; maximized?: boolean }> =>
+    ipcRenderer.invoke('window:isMaximized'),
+  onWindowMaximizedChanged: (cb: (payload: { maximized: boolean }) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown) => cb(payload as { maximized: boolean })
+    ipcRenderer.on('window:maximized-changed', handler)
+    return () => { ipcRenderer.removeListener('window:maximized-changed', handler) }
+  },
+
   // ── Model Auth ──
   modelAuthStatus: (): Promise<unknown> => ipcRenderer.invoke('modelAuth:status'),
   modelAuthListProviders: (query?: string): Promise<unknown> =>

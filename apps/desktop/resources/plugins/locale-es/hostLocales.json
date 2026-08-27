@@ -85,6 +85,7 @@
     "settings.theme": "Apariencia",
     "settings.themeDark": "Oscuro",
     "settings.themeLight": "Claro",
+    "settings.themeSystem": "Usar el del sistema",
     "settings.language": "Idioma",
     "settings.langZh": "Español",
     "settings.langEn": "English",
@@ -167,7 +168,6 @@
     "plugins.enabled": "Habilitado",
     "plugins.disabled": "Deshabilitado",
     "plugins.create": "Crear complemento",
-    "plugins.paneStealConfirm": "Habilitar puede ocupar un panel. Deshabilitar las capacidades de fábrica conserva los datos en disco. ¿Continuar?",
     "plugins.factoryGroup": "Integrado",
     "plugins.removeFactory": "Eliminar complemento integrado",
     "plugins.removeFactoryConfirm": "Esta acción es irreversible y eliminará el complemento integrado y sus datos. ¿Eliminar?",
@@ -329,6 +329,10 @@
     "artifact.format.sheet": "Hoja de cálculo",
     "artifact.format.app": "Aplicación",
     "artifact.draft": "Borrador",
-    "artifact.err.notFound": "Artefacto no encontrado"
+    "artifact.err.notFound": "Artefacto no encontrado",
+    "titlebar.minimize": "Minimizar",
+    "titlebar.maximize": "Maximizar",
+    "titlebar.restore": "Restaurar",
+    "titlebar.close": "Cerrar"
   }
 }
