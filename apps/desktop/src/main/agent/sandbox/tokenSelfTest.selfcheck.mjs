@@ -17,6 +17,15 @@ import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 
+// Token hardening (winToken.ts) is Windows-only: on non-win32
+// verifyTokenHardening returns { ok: true, mismatches: [] }, so the
+// failure-mode assertions below would spuriously FAIL on macos/ubuntu CI.
+// Self-gate: skip + exit 0 on other platforms; win32 behavior is unchanged.
+if (process.platform !== 'win32') {
+  console.log(`SKIP: token hardening is Windows-only; skipping on ${process.platform}`)
+  process.exit(0)
+}
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@fatiao/shared') {

@@ -4,13 +4,40 @@
  * jiti (same loader the .ts selfchecks use), asserts aggregation/clamp rules.
  * Run: node apps/desktop/src/main/agent/subagent/subagentPolicy.selfcheck.mjs
  */
-import { rmSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const JITI_URL = 'file:///C:/Users/example/fatiao/node_modules/jiti/lib/jiti.mjs'
-const POLICY_TS =
-  'C:/Users/example/fatiao/apps/desktop/src/main/agent/subagent/subagentPolicy.ts'
+// Resolve the repo root at runtime (walk up from this file until the monorepo
+// pnpm-workspace.yaml marker is found) instead of hardcoded local paths
+// (C:\Users\example\fatiao) that break on CI runners with a different checkout dir.
+function findRepoRoot(fromDir) {
+  let dir = fromDir
+  for (;;) {
+    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir
+    const parent = dirname(dir)
+    if (parent === dir) {
+      throw new Error(`could not find pnpm-workspace.yaml walking up from ${fromDir}`)
+    }
+    dir = parent
+  }
+}
+
+const REPO_ROOT = findRepoRoot(dirname(fileURLToPath(import.meta.url)))
+const JITI_URL = pathToFileURL(
+  join(REPO_ROOT, 'node_modules', 'jiti', 'lib', 'jiti.mjs'),
+).href
+const POLICY_TS = join(
+  REPO_ROOT,
+  'apps',
+  'desktop',
+  'src',
+  'main',
+  'agent',
+  'subagent',
+  'subagentPolicy.ts',
+)
 
 function assert(cond, label) {
   if (!cond) {
