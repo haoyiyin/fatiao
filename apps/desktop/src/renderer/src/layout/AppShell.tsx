@@ -43,7 +43,7 @@ function clampOverlayPct(pct: number): number {
 }
 
 export default function AppShell(): JSX.Element {
-  const { settings } = useSettings()
+  const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
   const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun } = useAgentBridge()
   const [mainView, setMainView] = useState<MainView>('chat')
@@ -274,7 +274,7 @@ export default function AppShell(): JSX.Element {
         onCollapse={handleCollapse}
         width={240}
         collapsedWidth={52}
-        theme={settings.theme}
+        theme={theme}
         className="ft-sider"
         trigger={null}
         style={isExpanded ? { display: 'none' } : undefined}

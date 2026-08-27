@@ -7,6 +7,7 @@ import { loadSettings, saveSettings, migratePermissionMode } from './storage'
 
 interface SettingsContextValue {
   settings: AppSettings
+  theme: 'dark' | 'light'
   sandboxAvailable: boolean
   setTheme: (theme: ThemeMode) => void
   setLocale: (locale: AppLocale) => void
@@ -25,6 +26,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     return { ...loaded, lastPermissionMode: migratePermissionMode(loaded.lastPermissionMode) }
   })
   const [sandboxAvailable, setSandboxAvailable] = useState(false)
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
+
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => setSystemDark(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  const effectiveTheme = settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
 
   // Hydrate agentSandbox + sandboxAvailable from main on mount
   useEffect(() => {
@@ -55,7 +66,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   // Sync data-theme attribute on documentElement
   useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme
+    document.documentElement.dataset.theme = effectiveTheme
+  }, [effectiveTheme])
+
+  // Push resolved theme mode to main's nativeTheme on mount + change
+  useEffect(() => {
+    try {
+      window.api.themeSet(settings.theme)
+    } catch (err) {
+      console.warn('[theme] themeSet failed', err)
+    }
   }, [settings.theme])
 
   const setTheme = useCallback((theme: ThemeMode) => {
@@ -143,6 +163,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     <SettingsContext.Provider
       value={{
         settings,
+        theme: effectiveTheme,
         sandboxAvailable,
         setTheme,
         setLocale,

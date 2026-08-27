@@ -2,7 +2,7 @@ import type { AppLocale } from '../i18n/i18n'
 import { detectLocale } from '../i18n/i18n'
 import type { SessionPermissionMode } from './session'
 
-export type ThemeMode = 'light' | 'dark'
+export type ThemeMode = 'light' | 'dark' | 'system'
 
 export interface LastChatModel {
   providerId: string
@@ -24,7 +24,7 @@ export interface AppSettings {
 
 export const defaultSettings: AppSettings = {
   version: 1,
-  theme: 'dark',
+  theme: 'system',
   locale: detectLocale(),
   agentSandbox: false,
   agentMemory: true,

@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { ipcMain, nativeTheme } from 'electron'
 import { z } from 'zod'
 import { getMainSettings, setMainSettings, getDataRoot, type MainSettings } from './settings/store'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
@@ -91,5 +91,12 @@ export function registerSettingsIpc(): void {
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
+  })
+}
+
+// theme is renderer-owned (localStorage); main keeps session-only themeSource.
+export function registerThemeIpc(): void {
+  ipcMain.on('theme:set', (_e, mode: unknown) => {
+    if (mode === 'light' || mode === 'dark' || mode === 'system') nativeTheme.themeSource = mode
   })
 }

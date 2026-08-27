@@ -100,6 +100,7 @@ export type MessageKey =
   | 'settings.theme'
   | 'settings.themeDark'
   | 'settings.themeLight'
+  | 'settings.themeSystem'
   | 'settings.language'
   | 'settings.langZh'
   | 'settings.langEn'
@@ -435,6 +436,7 @@ const zh: Record<MessageKey, string> = {
   'settings.theme': '外观',
   'settings.themeDark': '深色',
   'settings.themeLight': '浅色',
+  'settings.themeSystem': '跟随系统',
   'settings.language': '语言',
   'settings.langZh': '中文',
   'settings.langEn': 'English',
@@ -776,6 +778,7 @@ const en: Record<MessageKey, string> = {
   'settings.theme': 'Appearance',
   'settings.themeDark': 'Dark',
   'settings.themeLight': 'Light',
+  'settings.themeSystem': 'System',
   'settings.language': 'Language',
   'settings.langZh': '中文',
   'settings.langEn': 'English',

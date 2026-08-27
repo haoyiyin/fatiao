@@ -115,6 +115,7 @@ automationPing: () => Promise<unknown>
     // Settings
     settingsGet: () => Promise<unknown>
     settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
+    themeSet: (mode: 'light' | 'dark' | 'system') => void
     // Model Auth
     modelAuthStatus: () => Promise<unknown>
     modelAuthListProviders: (query?: string) => Promise<unknown>

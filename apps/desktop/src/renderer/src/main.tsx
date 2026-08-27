@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { App as AntdApp, ConfigProvider, theme } from 'antd'
+import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import App from './App'
@@ -66,14 +66,14 @@ const lightTokens: Record<string, string | number> = {
 }
 
 function ThemedApp() {
-  const { settings } = useSettings()
+  const { settings, theme } = useSettings()
 
-  const algorithm = settings.theme === 'dark' ? theme.darkAlgorithm : theme.defaultAlgorithm
+  const algorithm = theme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm
   const antdLocale = settings.locale === 'zh' ? zhCN : enUS
-  const token = settings.theme === 'dark' ? darkTokens : lightTokens
+  const token = theme === 'dark' ? darkTokens : lightTokens
 
   const components = {
-    Button: settings.theme === 'dark'
+    Button: theme === 'dark'
       ? {
           primaryColor: '#0a0a0a',
           algorithm: true as const
@@ -82,7 +82,7 @@ function ThemedApp() {
           primaryColor: '#fafafa',
           algorithm: true as const
         },
-    Layout: settings.theme === 'dark'
+    Layout: theme === 'dark'
       ? {
           bodyBg: '#0d0d0d',
           siderBg: '#171717',
@@ -93,7 +93,7 @@ function ThemedApp() {
           siderBg: '#ffffff',
           headerBg: '#ffffff'
         },
-    Input: settings.theme === 'dark'
+    Input: theme === 'dark'
       ? {
           colorBgContainer: '#1a1a1a',
           activeBorderColor: '#60a5fa',
@@ -106,30 +106,30 @@ function ThemedApp() {
         },
     Modal: {
       boxShadow: 'none',
-      contentBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff',
-      headerBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff',
-      footerBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      contentBg: theme === 'dark' ? '#1a1a1a' : '#ffffff',
+      headerBg: theme === 'dark' ? '#1a1a1a' : '#ffffff',
+      footerBg: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },
     Drawer: {
-      colorBgElevated: settings.theme === 'dark' ? '#171717' : '#ffffff'
+      colorBgElevated: theme === 'dark' ? '#171717' : '#ffffff'
     },
     Dropdown: {
-      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },
     Select: {
-      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },
     Popover: {
-      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },
     Tooltip: {
-      colorBgSpotlight: settings.theme === 'dark' ? '#262626' : '#171717'
+      colorBgSpotlight: theme === 'dark' ? '#262626' : '#171717'
     },
     Message: {
-      contentBg: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      contentBg: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     },
     Notification: {
-      colorBgElevated: settings.theme === 'dark' ? '#1a1a1a' : '#ffffff'
+      colorBgElevated: theme === 'dark' ? '#1a1a1a' : '#ffffff'
     }
   }
 

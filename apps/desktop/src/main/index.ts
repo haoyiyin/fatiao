@@ -1,7 +1,7 @@
-import { app, BrowserWindow, Menu, shell, ipcMain, session } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme } from 'electron'
 import { join } from 'path'
 import { homedir } from 'os'
-import { appendFileSync, mkdirSync } from 'fs'
+import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
@@ -16,7 +16,7 @@ import { setArtifactDataRoot } from './artifact/store'
 import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
-import { registerSettingsIpc } from './settingsIpc'
+import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
@@ -111,6 +111,11 @@ if (maybeRelaunchViaSteam()) {
 
 let mainWindow: BrowserWindow | null = null
 
+function resolveWindowIcon(): string | undefined {
+  const candidates = [join(__dirname, '../../build/icon.ico'), join(app.getAppPath(), 'build/icon.ico')]
+  return candidates.find((p) => existsSync(p))
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 900,
@@ -119,6 +124,7 @@ function createWindow(): void {
     minHeight: 560,
     show: false,
     title: '发条',
+    icon: resolveWindowIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -249,6 +255,7 @@ if (gotLock) {
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
     registerSettingsIpc()
+    registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)

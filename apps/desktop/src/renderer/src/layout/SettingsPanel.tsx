@@ -60,8 +60,9 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
                 value={settings.theme}
                 onChange={(val) => setTheme(val as ThemeMode)}
                 options={[
-                  { label: t(locale, 'settings.themeDark'), value: 'dark' },
-                  { label: t(locale, 'settings.themeLight'), value: 'light' }
+                  { label: t(locale, 'settings.themeSystem'), value: 'system' },
+                  { label: t(locale, 'settings.themeLight'), value: 'light' },
+                  { label: t(locale, 'settings.themeDark'), value: 'dark' }
                 ]}
                 block
               />
