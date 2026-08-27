@@ -7,22 +7,51 @@
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { loadHarnessState, saveHarnessState, _syncFromDisk } from './harnessStore.ts'
-import { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot, listSkills } from '../../skillsStore.ts'
-import {
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+
+// skillsStore.ts imports './pluginHost/capabilityRegistry' extensionless; without
+// a resolve hook that sibling .ts import fails with ERR_MODULE_NOT_FOUND. Register
+// the scoped extensionless→.ts hook (same pattern as tokenSelfTest.selfcheck.mjs)
+// before loading the real modules.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@fatiao/shared') {
+      return nextResolve(
+        pathToFileURL(join(process.cwd(), 'packages/shared/src/index.ts')).href,
+        context,
+      )
+    }
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
+      (context.parentURL?.includes('/apps/desktop/') ||
+        context.parentURL?.includes('/packages/shared/'))
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+// .ts module imports must be dynamic so the resolve hook above is already active
+// when they load (static imports would resolve before registerHooks runs).
+const { loadHarnessState, saveHarnessState, _syncFromDisk } = await import('./harnessStore.ts')
+const { isFactorySlug, isSafeSlug, parseFrontmatter, removeSkill, skillsRoot, listSkills } = await import('../../skillsStore.ts')
+const {
   writeEvolutionSkill,
   writeEvolutionSubagent,
   removeEvolutionEntry,
   evolutionSkillsRoot,
   evolutionSubagentsRoot,
-} from './evolutionStore.ts'
-import {
+} = await import('./evolutionStore.ts')
+const {
   listHarnessOps,
   getHarnessOp,
   upsertHarnessOp,
   removeHarnessOp,
   authorSkillOp,
-} from './harnessOps.ts'
+} = await import('./harnessOps.ts')
 
 function assert(cond, label) {
   if (!cond) throw new Error(`assertion failed: ${label}`)

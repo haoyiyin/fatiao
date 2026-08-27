@@ -26,6 +26,9 @@ registerHooks({
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
+      // Skip node_modules parents: extensionless relative imports inside deps
+      // (e.g. semver's ./internal/re) must NOT be rewritten to .ts.
+      !context.parentURL?.includes('/node_modules/') &&
       (context.parentURL?.includes('/apps/desktop/') ||
         context.parentURL?.includes('/packages/shared/'))
     ) {

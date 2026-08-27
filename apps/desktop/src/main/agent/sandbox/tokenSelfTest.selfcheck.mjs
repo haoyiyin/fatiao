@@ -53,14 +53,21 @@ registerHooks({
     if (url.includes('/node_modules/electron/')) {
       return {
         format: 'module',
-        source: 'export const ipcMain = {}; export const BrowserWindow = class {};',
+        source:
+          'export const ipcMain = {};\n' +
+          'export const dialog = {};\n' +
+          'export const BrowserWindow = class {};',
         shortCircuit: true,
       }
     }
     if (url.includes('/agent/subagent/subagentStore.ts')) {
       return {
         format: 'module',
-        source: 'export function cancelAllSubagents() {}',
+        source:
+          'export function cancelAllSubagents() {}\n' +
+          // sessionIpc.ts imports clearSubagentSession from subagentStore.ts;
+          // provide a matching minimal stub (real signature: (sessionId: string) => void).
+          'export function clearSubagentSession(sessionId) {}',
         shortCircuit: true,
       }
     }

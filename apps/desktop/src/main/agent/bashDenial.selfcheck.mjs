@@ -9,7 +9,7 @@
  * been removed — the jail is a plain whitelist with no widening branches.
  */
 import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 registerHooks({
@@ -23,6 +23,10 @@ registerHooks({
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.(ts|mjs|cjs|js|json)$/.test(specifier) &&
+      // Skip node_modules parents: extensionless relative imports inside deps
+      // (e.g. semver's ./internal/re, pulled via fsJail's createRequire) must
+      // NOT be rewritten to .ts.
+      !context.parentURL?.includes('/node_modules/') &&
       (context.parentURL?.includes('/apps/desktop/') ||
         context.parentURL?.includes('/packages/shared/'))
     ) {
@@ -31,6 +35,12 @@ registerHooks({
     return nextResolve(specifier, context)
   },
 })
+
+// bashGuard.ts uses `createRequire(__filename)` at module top level (it runs as
+// CJS in Electron). Under Node ESM `__filename` is undefined, so define the CJS
+// globals to point at the real module file before importing it.
+globalThis.__filename = fileURLToPath(new URL('./bashGuard.ts', import.meta.url))
+globalThis.__dirname = fileURLToPath(new URL('.', import.meta.url))
 
 const { buildSandboxDenialText, detectSandboxDenial } = await import('./bashGuard.ts')
 const { installFsJail, uninstallFsJail } = await import('./sandbox/fsJail.ts')
