@@ -34,7 +34,7 @@ jobs:
         run: pnpm --filter fatiao-desktop build
       - name: Run selfcheck modules
         run: |
-          node -e "const{execSync}=require('child_process');const fs=require('fs'),p=require('path');const files=[];(function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory())walk(f);else if(e.name.endsWith('.selfcheck.mjs'))files.push(f)}})(p.join('apps','desktop','src'));for(const f of files){console.log('== '+f);execSync('node '+f,{stdio:'inherit'})}"
+          node -e "const{execSync}=require('child_process');const fs=require('fs'),p=require('path');const files=[];(function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const f=p.join(d,e.name);if(e.isDirectory())walk(f);else if(e.name.endsWith('.selfcheck.mjs'))files.push(f)}})(p.join('apps','desktop','src'));const failed=[];let pass=0;for(const f of files){console.log('== '+f);try{execSync('node '+f,{stdio:'inherit'});pass++}catch(e){failed.push(f+' (exit '+e.status+')')}}console.log('SELFCHECK SUMMARY: '+pass+' ok / '+failed.length+' failed');for(const f of failed)console.log(' - '+f);if(failed.length)process.exit(1)"
       - name: CI smoke (main)
         if: runner.os != 'Linux'
         env:

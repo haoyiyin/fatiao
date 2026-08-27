@@ -11,13 +11,20 @@
  * Part 1 (this file) covers plugin.json + locales.json. Part 2 (client.js
  * checks) will be appended by another worker.
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packDir =
   process.argv[2] ||
-  join(process.env.APPDATA, 'Fatiao', 'agent', 'plugins', 'voice-input')
+  join(process.env.APPDATA ?? '', 'Fatiao', 'agent', 'plugins', 'voice-input')
+
+// CI / fresh machines: no user pack installed → skip (packDir is a dev-machine
+// user plugin, not bundled in repo).
+if (!process.argv[2] && !existsSync(packDir)) {
+  console.log('SKIP voice-input user pack not installed (CI-safe)')
+  process.exit(0)
+}
 
 let failed = 0
 function check(name, cond) {
