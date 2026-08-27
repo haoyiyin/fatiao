@@ -349,10 +349,7 @@ export default function ChatComposer({
     }
   }, [store.activeSessionId, focusChipInput])
 
-  // Re-focus when run ends so caret returns after Stop/done.
-  useEffect(() => {
-    if (!running) return scheduleComposerFocus(focusChipInput, { attempts: 4, gapMs: 30 })
-  }, [running, focusChipInput])
+  // ponytail: run-end auto-focus removed 2026-08-27 — it stole caret from model dropdown / text selection; re-add only as explicit user action if ever wanted.
 
   // Legacy suggestion chip fill (kept for other fillers). New hero chips auto-send via onSend.
 

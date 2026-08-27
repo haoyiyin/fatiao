@@ -108,6 +108,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const initialTextRef = useRef(initialText)
     const savedRangeRef = useRef<Range | null>(null)
     const knownIdsRef = useRef<string[]>(kbIds)
+    const builtRef = useRef(false)
     const composingRef = useRef(false)
     const onTextChangeRef = useRef(onTextChange)
     const onKbIdsChangeRef = useRef(onKbIdsChange)
@@ -233,6 +234,16 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         return
       }
       const text = root.childNodes.length > 0 ? readText(root) : initialTextRef.current
+      // Nothing to build: empty root + empty chips + no segments. Skip on first
+      // mount only when there is no initial draft (avoids auto-focus ring);
+      // always skip after the first build (post-send clear must not resurrect
+      // the draft or steal focus). Prevents the every-render rebuild+addRange
+      // focus-steal storm (kbIds is a fresh [] identity per parent render).
+      const emptyKb = kbIds.length === 0 && (!initialSegments || initialSegments.length === 0)
+      if (root.childNodes.length === 0 && emptyKb && (builtRef.current || initialTextRef.current === '')) {
+        knownIdsRef.current = kbIds
+        return
+      }
       if (root.childNodes.length === 0 && initialSegments && initialSegments.length > 0) {
         rebuildFromSegments(root, initialSegments)
       } else {
@@ -240,6 +251,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       }
       knownIdsRef.current = kbIds
       onTextChangeRef.current?.(text)
+      builtRef.current = true
     }, [kbIds, rebuildDom, rebuildFromSegments, initialSegments])
 
     // Sync chip labels once kbOptions finish loading.

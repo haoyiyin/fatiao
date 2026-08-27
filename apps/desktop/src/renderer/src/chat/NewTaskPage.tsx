@@ -7,7 +7,6 @@ import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
 import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } from '../types/session'
 import {
-  FOCUS_COMPOSER_EVENT,
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
   requestComposerFill,
@@ -200,20 +199,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       off?.()
     }
   }, [loadModelsFactory])
-
-  // Mount + explicit requestComposerFocus (new task when already on hero).
-  useEffect(() => {
-    let stop = scheduleComposerFocus(focusChipInput)
-    const onReq = () => {
-      stop()
-      stop = scheduleComposerFocus(focusChipInput)
-    }
-    window.addEventListener(FOCUS_COMPOSER_EVENT, onReq)
-    return () => {
-      stop()
-      window.removeEventListener(FOCUS_COMPOSER_EVENT, onReq)
-    }
-  }, [focusChipInput])
 
   useEffect(() => {
     const onFill = (e: Event) => {
