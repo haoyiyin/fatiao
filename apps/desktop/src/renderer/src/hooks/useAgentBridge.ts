@@ -5,7 +5,6 @@ import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import { getKbIds, type SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
-import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
@@ -24,6 +23,18 @@ export type TodoSnapshot = {
 export type SubagentSnapshot = {
   agents: SubagentAgentView[]
   ts?: number
+}
+
+/** Inline ask-user prompt shape shared with the host ask-card renderer. */
+type AskUserPrompt = {
+  requestId: string
+  sessionId: string
+  runId: string
+  askKind: 'select' | 'input' | 'confirm'
+  title: string
+  options?: string[]
+  placeholder?: string
+  message?: string
 }
 
 const ERR_KEYS = new Set([
