@@ -77,14 +77,20 @@ try {
 
   // ── ingest a Windows reserved name → ok:false with Chinese message ──
   // (reuse the same session so uploads/ already exists; ensureSessionDir is idempotent)
-  const reserved = await ingestSessionFiles('selfcheck-sess-md', [
-    { name: 'CON.txt', bytes: new TextEncoder().encode('x') },
-  ])
-  check('reserved name ingest ok:false', reserved.ok === false)
-  check(
-    'reserved name ingest Chinese error message',
-    reserved.ok === false && typeof reserved.message === 'string' && reserved.message.length > 0,
-  )
+  // NOTE: product code only enforces WINDOWS_RESERVED_NAME on win32, so this check is
+  // win32-only. On mac/linux the file ingests ok:true, which would false-fail here.
+  if (process.platform === 'win32') {
+    const reserved = await ingestSessionFiles('selfcheck-sess-md', [
+      { name: 'CON.txt', bytes: new TextEncoder().encode('x') },
+    ])
+    check('reserved name ingest ok:false', reserved.ok === false)
+    check(
+      'reserved name ingest Chinese error message',
+      reserved.ok === false && typeof reserved.message === 'string' && reserved.message.length > 0,
+    )
+  } else {
+    console.log('SKIP  reserved-name ingest is win32-only')
+  }
 
   // sanity: uploads/ dir was created
   const { existsSync } = await import('node:fs')
