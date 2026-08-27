@@ -383,5 +383,63 @@ try {
   console.log(`FAIL  unexpected error (part 2) — ${e?.message ?? e}`)
 }
 
+// --- part 6: cloud tier contract (OpenAI-compatible /v1/audio/transcriptions) ---
+
+try {
+  const opts = readJson('options.json')
+  const locales = readJson('locales.json')
+  const cloudCode = readFileSync(join(packDir, 'ui', 'client.js'), 'utf8')
+  const optByKey = (k) =>
+    Array.isArray(opts.options) ? opts.options.find((o) => o.key === k) : null
+
+  // 1. options.json cloud fields: type string + defaults.
+  check("options.json cloudBaseUrl is 'string' with default 'https://api.openai.com'",
+    optByKey('cloudBaseUrl')?.type === 'string' && optByKey('cloudBaseUrl')?.default === 'https://api.openai.com')
+  check("options.json cloudApiKey is 'string' with default ''",
+    optByKey('cloudApiKey')?.type === 'string' && optByKey('cloudApiKey')?.default === '')
+  check("options.json cloudModel is 'string' with default 'whisper-1'",
+    optByKey('cloudModel')?.type === 'string' && optByKey('cloudModel')?.default === 'whisper-1')
+
+  // 2. multipart/form-data markers.
+  check('client.js multipart boundary prefix present', cloudCode.includes('multipart/form-data; boundary='))
+  check('client.js multipart file part header present',
+    cloudCode.includes('Content-Disposition: form-data; name="file"'))
+  check('client.js multipart audio.wav filename present', cloudCode.includes('audio.wav'))
+
+  // 3. cloud endpoint + net fetch.
+  check('client.js cloud endpoint /v1/audio/transcriptions', cloudCode.includes('/v1/audio/transcriptions'))
+  check('client.js cloud posts via net.fetch or window.api.pluginsNetFetch',
+    cloudCode.includes('ctx.net.fetch') || cloudCode.includes('window.api.pluginsNetFetch'))
+
+  // 4. cloud model tier: MODELS.cloud + downloadedModelKeys skip + remove guard.
+  check('client.js MODELS.cloud = { cloud: true }', cloudCode.includes('cloud: { cloud: true }'))
+  check('client.js downloadedModelKeys skips cloud (key === cloud)', cloudCode.includes("if (key === 'cloud')"))
+  check('client.js remove button guards cloud (key !== cloud)',
+    cloudCode.includes("key !== 'base' && key !== 'cloud'"))
+
+  // 5. cloud bypasses local ONNX pipeline.
+  check("client.js ensureEngine early-returns null for cloud",
+    cloudCode.includes("if (currentModel === 'cloud') return null"))
+  const cloudBranchIdx = cloudCode.indexOf("if (currentModel === 'cloud') {")
+  const ensureCallIdx = cloudCode.indexOf('const asr = await ensureEngine()')
+  check('client.js onstop cloud branch precedes ensureEngine() call',
+    cloudBranchIdx !== -1 && ensureCallIdx !== -1 && cloudBranchIdx < ensureCallIdx)
+
+  // 6. cloud failure resets phase.
+  check('client.js error.cloudFailed literal present', cloudCode.includes('error.cloudFailed'))
+  check('client.js error.cloudNoKey literal present', cloudCode.includes('error.cloudNoKey'))
+  const cloudFailedAt = cloudCode.indexOf('error.cloudFailed')
+  check("client.js setPhaseRef('idle') occurs after error.cloudFailed",
+    cloudFailedAt !== -1 && cloudCode.slice(cloudFailedAt).includes("setPhaseRef('idle')"))
+
+  // 7. locale parity for cloud keys.
+  const cloudLocales = ['config.cloud', 'error.cloudFailed', 'error.cloudNoKey']
+  check('locales zh cloud keys present', cloudLocales.every((k) => locales.zh?.[k]))
+  check('locales en cloud keys present', cloudLocales.every((k) => locales.en?.[k]))
+} catch (e) {
+  failed++
+  console.log(`FAIL  unexpected error (part 6) — ${e?.message ?? e}`)
+}
+
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)
