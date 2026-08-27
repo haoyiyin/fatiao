@@ -128,11 +128,9 @@ async function main(): Promise<number> {
     name: 'registry.coverage',
     pass: missing.length === 0,
     expect: `all ${EXPECTED.length} tools registered`,
-    observation: {
-      ok: missing.length === 0,
-      message: missing.length ? `missing: ${missing.join(',')}` : undefined,
-      value: { count: listed.length, extra, missing },
-    },
+    observation: missing.length === 0
+      ? { ok: true, value: { count: listed.length, extra, missing } }
+      : { ok: false, message: `missing: ${missing.join(',')}` },
     ms: 0,
   })
   console.log(
@@ -171,9 +169,9 @@ async function main(): Promise<number> {
     if (clipObs.ok && clipObs.value === marker) break
   }
   {
-    const pass = clipObs.ok === true && clipObs.value === marker
+    const pass = clipObs.ok ? clipObs.value === marker : false
     results.push({ name: 'clipboard.get', pass, expect: 'get matches set', observation: clipObs, ms: 0 })
-    console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.get (retry) expect=get matches set | ok value=${JSON.stringify(clipObs.value ?? null).slice(0, 120)}`)
+    console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.get (retry) expect=get matches set | ok value=${JSON.stringify(clipObs.ok ? clipObs.value : null).slice(0, 120)}`)
   }
 
   // system
@@ -227,7 +225,9 @@ async function main(): Promise<number> {
       name: 'vision.capture.fileExists',
       pass: existsSync(absCap),
       expect: 'bmp on disk',
-      observation: { ok: existsSync(absCap), value: absCap },
+      observation: existsSync(absCap)
+        ? { ok: true, value: absCap }
+        : { ok: false, message: 'bmp not on disk' },
       ms: 0,
     })
     console.log(existsSync(absCap) ? `PASS vision.capture.fileExists ${absCap}` : `FAIL vision.capture.fileExists`)
@@ -287,7 +287,9 @@ async function main(): Promise<number> {
     name: 'window.find.notepad',
     pass: hwnd > 0,
     expect: 'hwnd > 0',
-    observation: { ok: hwnd > 0, value: hwnd },
+    observation: hwnd > 0
+      ? { ok: true, value: hwnd }
+      : { ok: false, message: 'notepad hwnd not found' },
     ms: 0,
   })
   console.log(hwnd > 0 ? `PASS window.find.notepad hwnd=${hwnd}` : 'FAIL window.find.notepad')
@@ -480,11 +482,9 @@ async function main(): Promise<number> {
     name: 'coverage.allToolsInvoked',
     pass: uncovered.length === 0,
     expect: 'every tool invoked ≥1',
-    observation: {
-      ok: uncovered.length === 0,
-      value: { covered: toolsCovered.length, uncovered },
-      message: uncovered.length ? uncovered.join(',') : undefined,
-    },
+    observation: uncovered.length === 0
+      ? { ok: true, value: { covered: toolsCovered.length, uncovered } }
+      : { ok: false, message: uncovered.join(',') },
     ms: 0,
   })
   console.log(
@@ -554,6 +554,6 @@ app.whenReady().then(async () => {
   }
 })
 
-app.on('window-all-closed', (e: Event) => {
-  e.preventDefault()
+app.on('window-all-closed', () => {
+  /* keep alive; app.exit(code) in finally */
 })
