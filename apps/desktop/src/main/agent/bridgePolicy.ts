@@ -14,6 +14,7 @@ import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
 import type { ApprovalPolicy } from '@fatiao/shared'
 import { familyToolNames, familyRiskMap, readFamilyDecls } from '../tools/familyTools'
+import { getTool } from '../tools/registry'
 
 export type { ToolRisk }
 
@@ -217,4 +218,14 @@ export function allBridgedRegistryNames(dataRoot: string | undefined = process.e
   const base = [...staticBridged].filter((n) => !denySet.has(n))
   const extra = [...familySet(dataRoot)].filter((n) => !denySet.has(n))
   return extra.length > 0 ? [...base, ...extra] : base
+}
+
+/** Boot fail-fast: every bridged registry name must have a ToolDef. */
+export function assertBridgedRegistryComplete(
+  dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined,
+): void {
+  const missing = allBridgedRegistryNames(dataRoot).filter((n) => !getTool(n))
+  if (missing.length > 0) {
+    throw new Error(`bridged tool registry incomplete: ${missing.join(', ')}`)
+  }
 }

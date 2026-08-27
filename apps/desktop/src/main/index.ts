@@ -6,9 +6,9 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import * as AutomationBackend from './automation/backend'
-import { registerKnowledgeTools, setKnowledgeSidecar } from './tools'
+import { registerKnowledgeTools, setKnowledgeSidecar, registerSkillTools, registerPluginTools } from './tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
-import { setBridgeDataRoot } from './agent/bridgePolicy'
+import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
 import { registerAgentIpc } from './agentIpc'
 import { setSettingsDataRoot } from './settings/store'
@@ -230,8 +230,19 @@ if (gotLock) {
     }
     // Register IPC handlers
     registerAutomationIpc(AutomationBackend)
-    // Desktop family tools now register from the enabled owner packs (idempotent diff).
+    // Fatiao host tools: static STAGE1 skill.* / plugin.* defs — registered once
+    // here (was lost when registerCoreTools left the boot path in f91c405).
+    registerSkillTools()
+    registerPluginTools()
+    // Desktop family tools register from the enabled owner packs (idempotent
+    // diff, async). Fail-fast AFTER the sync resolves so the assert never races
+    // the family registration.
     void syncFamilyRegistrations(dataRoot)
+      .then(() => assertBridgedRegistryComplete(dataRoot))
+      .catch((err) => {
+        console.error('[boot] bridged tool registry incomplete:', err)
+        app.exit(1)
+      })
     // Startup wiring: bridgePolicy's toolCapability/riskForTool read the
     // module-level dataRoot. app has a single global dataRoot, so set once.
     setBridgeDataRoot(dataRoot)
