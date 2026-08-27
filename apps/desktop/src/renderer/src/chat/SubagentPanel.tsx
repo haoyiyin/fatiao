@@ -1,20 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { DownOutlined, UpOutlined, LoadingOutlined } from '@ant-design/icons'
-import { useSettings } from '../state/SettingsContext'
-import { t } from '../i18n/i18n'
-import type { AppLocale } from '../i18n/i18n'
 import type { SubagentAgentView } from '../../../main/agent/types'
 
-/** Map internal cancel codes to locale UI copy. */
-function friendlyError(error: string | undefined, locale: AppLocale): string | undefined {
+/** Map internal cancel codes to UI copy. */
+function friendlyError(error: string | undefined): string | undefined {
   if (!error) return undefined
   const key = error.trim().toLowerCase()
   if (!key) return undefined
   if (key === 'parent_abort' || key === 'cancelled' || key === 'parent_end') {
-    return t(locale, 'subagent.err.stopped')
+    return '已停止'
   }
-  if (key === 'session_delete') return t(locale, 'subagent.err.sessionDeleted')
-  if (key === 'superseded') return t(locale, 'subagent.err.superseded')
+  if (key === 'session_delete') return '会话已删除'
+  if (key === 'superseded') return '已被新任务取代'
   return error
 }
 
@@ -44,10 +41,10 @@ function statusIcon(status: SubagentAgentView['status']): JSX.Element | string {
   return '○'
 }
 
-function AgentCard({ agent, locale }: { agent: SubagentAgentView; locale: AppLocale }): JSX.Element {
+function AgentCard({ agent }: { agent: SubagentAgentView }): JSX.Element {
   const preRef = useRef<HTMLPreElement>(null)
   const stickRef = useRef(true)
-  const errText = friendlyError(agent.error, locale)
+  const errText = friendlyError(agent.error)
 
   useEffect(() => {
     const el = preRef.current
@@ -89,9 +86,6 @@ export default function SubagentPanel({
   snapshot: SubagentSnapshot | null
   sessionId?: string
 }): JSX.Element | null {
-  const { settings } = useSettings()
-  const locale = settings.locale
-
   const storedCollapsed = sessionId ? (collapseMap.get(sessionId) ?? false) : false
   const [collapsedState, setCollapsed] = useState(storedCollapsed)
 
@@ -133,18 +127,18 @@ export default function SubagentPanel({
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') toggle()
         }}
-        aria-label={collapsedState ? t(locale, 'subagent.expand') : t(locale, 'subagent.collapse')}
-        title={collapsedState ? t(locale, 'subagent.expand') : t(locale, 'subagent.collapse')}
+        aria-label={collapsedState ? '展开小助理' : '折叠小助理'}
+        title={collapsedState ? '展开小助理' : '折叠小助理'}
       >
         <span>
-          {t(locale, 'subagent.heading')} ({running}/{total})
+          小助理 ({running}/{total})
         </span>
         {collapsedState ? <UpOutlined /> : <DownOutlined />}
       </div>
       {!collapsedState && (
         <div className="ft-subagent-list">
           {snapshot.agents.map((agent) => (
-            <AgentCard key={agent.id} agent={agent} locale={locale} />
+            <AgentCard key={agent.id} agent={agent} />
           ))}
         </div>
       )}

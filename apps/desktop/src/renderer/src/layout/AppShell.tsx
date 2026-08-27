@@ -5,7 +5,6 @@ import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
 import PluginsPanel from '../plugins/PluginsPanel'
-import KnowledgePanel from '../knowledge/KnowledgePanel'
 import SettingsPanel from './SettingsPanel'
 import { OPEN_PLUGIN_CONFIG_EVENT, type SettingsTabKey } from './settingsNav'
 import OutputPanel from '../output/OutputPanel'
@@ -80,39 +79,8 @@ export default function AppShell(): JSX.Element {
   const outputVisible = hasActiveTask && isOpened
 
   const isExpanded = rightExpanded && outputVisible && mainView === 'chat'
-  const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
   const automationTaken = useSlotHasOccupant('shell.main.automation')
-  const [kbFactoryOn, setKbFactoryOn] = useState(true)
-  useEffect(() => {
-    const read = async (): Promise<void> => {
-      try {
-        const res = (await window.api.pluginsList()) as {
-          ok?: boolean
-          value?: Array<{ slug?: string; enabled?: boolean; capabilities?: Record<string, boolean> }>
-        }
-        const rows = res?.value ?? []
-        const kbPresent = rows.some(
-          (r) => r.enabled && (r.capabilities?.knowledge === true),
-        )
-        setKbFactoryOn(kbPresent)
-      } catch {
-        /* keep */
-      }
-    }
-    void read()
-    const off =
-      typeof window.api.onPluginsChanged === 'function'
-        ? window.api.onPluginsChanged(() => {
-            void read()
-          })
-        : undefined
-    return () => {
-      off?.()
-    }
-  }, [])
-  useEffect(() => {
-    if (!kbFactoryOn && mainView === 'knowledge') setMainView('chat')
-  }, [kbFactoryOn, mainView])
+  const knowledgeTaken = useSlotHasOccupant('shell.main.knowledge')
 
   const handleResize = useCallback((sizes: number[]) => {
     if (rightExpanded) return
@@ -327,18 +295,14 @@ export default function AppShell(): JSX.Element {
             initialSelectedId={pluginConfigTarget ?? undefined}
             onCreate={handleCreatePlugin}
           />
-        ) : mainView === 'knowledge' ? (
-          knowledgeTaken ? (
-            <HostSlotOutlet name="shell.main.knowledge" />
-          ) : (
-            <KnowledgePanel />
-          )
         ) : mainView === 'automation' ? (
           automationTaken ? (
             <HostSlotOutlet name="shell.main.automation" />
           ) : (
             <Empty description="自动化插件未启用" style={{ marginTop: 64 }} />
           )
+        ) : mainView === 'knowledge' && knowledgeTaken ? (
+          <HostSlotOutlet name="shell.main.knowledge" />
         ) : mainView === 'settings' ? (
           <SettingsPanel tab={settingsTab} onTabChange={setSettingsTab} />
         ) : (

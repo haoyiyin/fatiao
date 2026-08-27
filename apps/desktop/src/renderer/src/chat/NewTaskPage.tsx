@@ -13,7 +13,6 @@ import {
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { openPluginConfigPage } from '../layout/settingsNav'
 import { PermissionControls } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
@@ -54,8 +53,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const [kbIds, setKbIds] = useState<string[]>([])
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
   const [kbFactoryOn, setKbFactoryOn] = useState(true)
-  const [modelsFactoryOn, setModelsFactoryOn] = useState(false)
-  const [modelsFactorySlug, setModelsFactorySlug] = useState<string | null>(null)
 
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
@@ -170,35 +167,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     })
     return off
   }, [loadKbs])
-
-  // "Add custom model" option is gated by an enabled pack that declares the
-  // 'model' runtime port (not by a hardcoded slug). Off until a load confirms.
-  const loadModelsFactory = useCallback(async () => {
-    try {
-      const res = (await window.api.pluginsList()) as {
-        ok?: boolean
-        value?: { slug?: string; enabled?: boolean; capabilities?: Record<string, boolean> }[]
-      }
-      if (res?.ok === false) return
-      const rows = Array.isArray(res?.value) ? res.value : []
-      const modelRow = rows.find((r) => r.enabled && (r.capabilities?.model === true)) ?? null
-      setModelsFactoryOn(modelRow !== null)
-      setModelsFactorySlug(modelRow?.slug ?? null)
-    } catch {
-      // keep conservative default (off) until a load succeeds
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadModelsFactory()
-    const off =
-      typeof window.api.onPluginsChanged === 'function'
-        ? window.api.onPluginsChanged(() => void loadModelsFactory())
-        : undefined
-    return () => {
-      off?.()
-    }
-  }, [loadModelsFactory])
 
   useEffect(() => {
     const onFill = (e: Event) => {
@@ -407,20 +375,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             size="small"
             value={resolved}
             onChange={(val) => {
-              if (val === '__add_custom_model__') {
-                if (modelsFactorySlug) openPluginConfigPage('plugin:' + modelsFactorySlug)
-                return
-              }
               setModelVal(val)
             }}
             options={[
               ...options.map((o) => ({ label: o.label, value: o.value })),
-              ...(modelsFactoryOn
-                ? [{
-                    label: t(locale, 'composer.model.addCustom'),
-                    value: '__add_custom_model__',
-                  }]
-                : []),
             ]}
             placeholder={
               options.length === 0

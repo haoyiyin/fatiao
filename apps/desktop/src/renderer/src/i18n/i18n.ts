@@ -17,7 +17,6 @@ export type MessageKey =
   | 'nav.newTask'
   | 'nav.emptyTasks'
   | 'nav.skills'
-  | 'nav.automation'
   | 'nav.settings'
   | 'nav.sider.collapse'
   | 'nav.sider.expand'
@@ -37,12 +36,8 @@ export type MessageKey =
   | 'composer.model.required'
   | 'composer.model.noneConfigured'
   | 'composer.model.placeholder'
-  | 'composer.model.addCustom'
   | 'composer.model.deleted'
-  | 'composer.kbPlaceholder'
-  | 'composer.kbEmpty'
   | 'composer.kbLabel'
-  | 'composer.kbButton'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
   | 'hero.emptyTask.title'
@@ -157,56 +152,8 @@ export type MessageKey =
   | 'common.save'
   | 'common.confirm'
   | 'common.delete'
-  | 'automation.title'
-  | 'automation.new'
-  | 'automation.empty'
-  | 'automation.name'
-  | 'automation.goal'
-  | 'automation.goalPlaceholder'
-  | 'automation.schedule'
-  | 'automation.confirmEnable'
-  | 'automation.edit'
-  | 'automation.scheduleInterval'
-  | 'automation.scheduleIntervalSec'
-  | 'automation.scheduleDaily'
-  | 'automation.scheduleDailyShort'
-  | 'automation.scheduleKindInterval'
-  | 'automation.scheduleKindDaily'
-  | 'automation.scheduleKindOnce'
-  | 'automation.scheduleKindWeekly'
-  | 'automation.scheduleOnce'
-  | 'automation.scheduleWeekly'
-  | 'automation.onceAt'
-  | 'automation.weekDays'
-  | 'automation.timeZone'
-  | 'automation.timeZoneSystem'
-  | 'automation.day0'
-  | 'automation.day1'
-  | 'automation.day2'
-  | 'automation.day3'
-  | 'automation.day4'
-  | 'automation.day5'
-  | 'automation.day6'
-  | 'automation.every'
-  | 'automation.minutes'
-  | 'automation.maxRuns'
-  | 'automation.unlimited'
-  | 'automation.notes'
-  | 'automation.notesPlaceholder'
-  | 'automation.history'
   | 'automation.historyEmpty'
-  | 'automation.historyBack'
-  | 'automation.runCount'
-  | 'automation.openFail'
   | 'automation.deleteFail'
-  | 'automation.deleteSuccess'
-  | 'automation.statusOk'
-  | 'automation.statusFail'
-  | 'automation.statusCancelled'
-  | 'automation.statusRunning'
-  | 'automation.never'
-  | 'automation.saveFail'
-  | 'automation.enableFail'
   | 'skills.title'
   | 'skills.empty'
   | 'skills.uninstall'
@@ -307,100 +254,17 @@ export type MessageKey =
   | 'workshop.agreementAction'
   | 'workshop.agreementHint'
   | 'workshop.agreementOpenFailed'
-  | 'nav.knowledge'
-  | 'kb.title'
-  | 'kb.empty'
-  | 'kb.create'
-  | 'kb.createPlaceholder'
-  | 'kb.nameRequired'
-  | 'kb.deleteConfirmTitle'
-  | 'kb.deleteConfirmBody'
-  | 'kb.deleteFile'
-  | 'kb.deleteFileConfirmTitle'
-  | 'kb.deleteFileConfirmBody'
-  | 'kb.files'
-  | 'kb.noFiles'
-  | 'kb.statusPending'
-  | 'kb.statusDone'
-  | 'kb.statusError'
-  | 'kb.serviceStatus'
-  | 'kb.serviceLoading'
-  | 'kb.serviceIdle'
-  | 'kb.serviceBooting'
-  | 'kb.serviceReady'
-  | 'kb.serviceFailed'
-  | 'kb.upload'
-  | 'kb.uploading'
-  | 'kb.parsing'
-  | 'kb.uploadDone'
-  | 'kb.uploadFailed'
-  | 'kb.uploadHint'
-  | 'kb.back'
-  | 'kb.save'
-  | 'kb.saveSuccess'
-  | 'kb.rename'
-  | 'kb.renamePlaceholder'
-  | 'kb.unsavedTitle'
-  | 'kb.unsavedBody'
-  | 'kb.draftAdded'
-  | 'kb.commitFailed'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
-  | 'settings.memory'
-  | 'settings.memoryDesc'
-  | 'settings.memory.userSection'
-  | 'settings.memory.globalSection'
-  | 'settings.memory.failureSection'
-  | 'settings.memory.empty'
-  | 'settings.memory.count'
-  | 'settings.memory.loadError'
-  | 'settings.memory.deleteConfirm'
-  | 'settings.memory.deleteSuccess'
-  | 'settings.memory.deleteError'
-  | 'settings.memory.sqliteSoftWarn'
-  | 'settings.memory.edit'
-  | 'settings.memory.editTitle'
-  | 'settings.memory.save'
-  | 'settings.memory.saveSuccess'
-  | 'settings.memory.saveError'
-  | 'settings.memory.editEmpty'
-  | 'settings.evolution.desc'
-  | 'settings.evolution.selfImprove'
-  | 'settings.evolution.empty'
-  | 'settings.evolution.loadError'
-  | 'settings.evolution.statPrompt'
-  | 'settings.evolution.statSkill'
-  | 'settings.evolution.statSubagent'
-
-  | 'settings.evolution.statTotalRefinements'
-  | 'settings.evolution.tabs.prompt'
-  | 'settings.evolution.tabs.skill'
-  | 'settings.evolution.tabs.subagent'
-  | 'settings.evolution.sectionCurrent'
-  | 'settings.evolution.sectionHistory'
-  | 'settings.evolution.emptyEntries'
-  | 'settings.evolution.remove'
-  | 'settings.evolution.removeConfirm'
-  | 'settings.evolution.removeSuccess'
-  | 'settings.evolution.removeError'
-  | 'settings.evolution.rollback'
-  | 'settings.evolution.rollbackConfirm'
-  | 'settings.evolution.rollbackSuccess'
-  | 'settings.evolution.rollbackError'
   | 'settings.model'
   | 'settings.model.current'
   | 'settings.model.select'
   | 'settings.model.refresh'
   | 'settings.model.configured'
   | 'settings.model.add'
-  | 'settings.model.addModel'
   | 'settings.model.add.mode.builtin'
   | 'settings.model.add.mode.custom'
-  | 'settings.model.custom.contextWindow'
-  | 'settings.model.custom.maxTokens'
-  | 'settings.model.custom.modeDefault'
-  | 'settings.model.custom.modeCustom'
   | 'settings.model.configuredEmpty'
   | 'settings.model.search'
   | 'settings.model.login'
@@ -425,24 +289,8 @@ export type MessageKey =
   | 'settings.model.logoutConfirm'
   | 'settings.model.logoutDenyEnv'
   | 'settings.model.noModels'
-  | 'settings.model.custom'
-  | 'settings.model.custom.add'
-  | 'settings.model.custom.edit'
-  | 'settings.model.custom.remove'
-  | 'settings.model.custom.name'
-  | 'settings.model.custom.baseUrl'
-  | 'settings.model.custom.modelId'
-  | 'settings.model.custom.hasKey'
-  | 'settings.model.custom.noKey'
-  | 'settings.model.custom.saveOk'
-  | 'settings.model.custom.removeOk'
-  | 'settings.model.custom.removeConfirm'
-  | 'settings.model.custom.invalidUrl'
-  | 'settings.model.custom.duplicateName'
   | 'settings.tabGeneral'
   | 'settings.tabModel'
-  | 'settings.tabMemory'
-  | 'settings.tabEvolution'
   | 'settings.tabAbout'
   | 'settings.about.title'
   | 'settings.about.copyright'
@@ -492,12 +340,6 @@ export type MessageKey =
   | 'todo.collapse'
   | 'todo.expand'
   | 'todo.more'
-  | 'subagent.heading'
-  | 'subagent.collapse'
-  | 'subagent.expand'
-  | 'subagent.err.stopped'
-  | 'subagent.err.sessionDeleted'
-  | 'subagent.err.superseded'
   | 'hooks.trigger.fileWatch'
   | 'hooks.trigger.hotkey'
   | 'hooks.trigger.imap'
@@ -514,13 +356,12 @@ const zh: Record<MessageKey, string> = {
   'nav.newTask': '新建任务',
   'nav.emptyTasks': '暂无任务',
   'nav.skills': '技能',
-  'nav.automation': '自动化',
   'nav.settings': '设置',
   'nav.sider.collapse': '收起侧栏',
   'nav.sider.expand': '展开侧栏',
   'nav.err.running': '会话运行中，请先停止后再删除。',
   'task.defaultTitle': '新任务',
-  'composer.placeholder': '一句话描述你想做的事…（可 @ 知识库、上传附件）',
+  'composer.placeholder': '一句话描述你想做的事…（上传附件）',
   'composer.needTask': '请先新建或选择任务',
   'composer.upload': '上传文件',
   'composer.removeAttachment': '移除附件',
@@ -534,12 +375,8 @@ const zh: Record<MessageKey, string> = {
   'composer.model.required': '请选择模型',
   'composer.model.noneConfigured': '请先在设置中添加模型',
   'composer.model.placeholder': '选择模型',
-  'composer.model.addCustom': '添加自定义模型…',
   'composer.model.deleted': '已删除',
-  'composer.kbPlaceholder': '知识库（可选）',
-  'composer.kbEmpty': '暂无知识库，可在侧栏创建',
   'composer.kbLabel': '知识库',
-  'composer.kbButton': '@ 知识库',
   'hero.noSelection.title': '新建任务',
   'hero.noSelection.sub': '一句话描述你的目标，发条直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
   'hero.emptyTask.title': '新建任务',
@@ -614,7 +451,7 @@ const zh: Record<MessageKey, string> = {
   'chat.cancelled': '已取消',
   'chat.failed': '执行失败',
   'chat.unknownError': '未知错误',
-  'chat.err.E_NO_CREDENTIALS': '未配置模型密钥。请打开设置 → 模型，登录或添加自定义模型后再试。',
+  'chat.err.E_NO_CREDENTIALS': '未配置模型密钥。请打开设置 → 模型，登录后再试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
   'chat.err.E_NO_RESPONSE': '模型无响应。请检查网络与模型配置后重试。',
   'chat.err.E_MODEL_AUTH': '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
@@ -635,7 +472,7 @@ const zh: Record<MessageKey, string> = {
   'chat.permissionFullShort': '完全',
   'chat.permissionFullConfirmTitle': '开启完全授权？',
   'chat.permissionFullConfirmDesc':
-    '完全授权后，fatiao 鼠标/键盘、窗口操作、浏览器点击等敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
+    '完全授权后，fatiao 执行敏感操作时将不再逐次询问确认，并可读写本机文件。建议仅对可信任务开启。',
   'chat.permissionFullConfirmOk': '我已了解风险，开启',
   'chat.followUps.label': '追问建议',
   'chat.copy': '复制',
@@ -655,56 +492,8 @@ const zh: Record<MessageKey, string> = {
   'common.save': '保存',
   'common.confirm': '确认',
   'common.delete': '删除',
-  'automation.title': '自动化',
-  'automation.new': '新建自动化',
-  'automation.empty': '暂无自动化。创建后可定时跑任务。',
-  'automation.name': '名称',
-  'automation.goal': '任务目标',
-  'automation.goalPlaceholder': '用自然语言描述要执行的任务…',
-  'automation.schedule': '计划',
-  'automation.confirmEnable': '自动化可能调用真实桌面工具，确认启用？',
-  'automation.edit': '编辑自动化',
-  'automation.scheduleInterval': '每 {n} 分钟',
-  'automation.scheduleIntervalSec': '每 {n} 秒',
-  'automation.scheduleDaily': '每天 {time}',
-  'automation.scheduleDailyShort': '时间',
-  'automation.scheduleKindInterval': '间隔',
-  'automation.scheduleKindDaily': '每天',
-  'automation.scheduleKindOnce': '一次',
-  'automation.scheduleKindWeekly': '每周',
-  'automation.scheduleOnce': '{time} 执行一次',
-  'automation.scheduleWeekly': '每周 {days} {time}',
-  'automation.onceAt': '执行时间',
-  'automation.weekDays': '星期',
-  'automation.timeZone': '时区',
-  'automation.timeZoneSystem': '系统默认',
-  'automation.day0': '日',
-  'automation.day1': '一',
-  'automation.day2': '二',
-  'automation.day3': '三',
-  'automation.day4': '四',
-  'automation.day5': '五',
-  'automation.day6': '六',
-  'automation.every': '每',
-  'automation.minutes': '分钟',
-  'automation.maxRuns': '最大运行次数（可选）',
-  'automation.unlimited': '不限制',
-  'automation.notes': '备注（可选）',
-  'automation.notesPlaceholder': '备注',
-  'automation.history': '历史',
   'automation.historyEmpty': '暂无运行历史',
-  'automation.historyBack': '返回列表',
-  'automation.runCount': '{n} 次',
-  'automation.openFail': '打开会话失败',
   'automation.deleteFail': '删除失败',
-  'automation.deleteSuccess': '已删除',
-  'automation.statusOk': '成功',
-  'automation.statusFail': '失败',
-  'automation.statusCancelled': '已取消',
-  'automation.statusRunning': '运行中',
-  'automation.never': '从未',
-  'automation.saveFail': '保存失败',
-  'automation.enableFail': '启用失败（需任务目标）',
   'skills.title': '技能',
   'skills.empty': '暂无已安装技能',
   'skills.uninstall': '卸载',
@@ -806,100 +595,17 @@ const zh: Record<MessageKey, string> = {
   'workshop.agreementAction': '去同意协议',
   'workshop.agreementHint': '已在内置浏览器打开协议页，请点击 Agree 后返回重试',
   'workshop.agreementOpenFailed': '打开协议页失败，请手动访问',
-  'nav.knowledge': '知识库',
-  'kb.title': '知识库',
-  'kb.empty': '暂无知识库，点击下方创建',
-  'kb.create': '新建知识库',
-  'kb.createPlaceholder': '知识库名称',
-  'kb.nameRequired': '名称不能为空',
-  'kb.deleteConfirmTitle': '删除知识库',
-  'kb.deleteConfirmBody': '删除后其中已索引的文件将不可检索，确定删除「{name}」？',
-  'kb.deleteFile': '删除文件',
-  'kb.deleteFileConfirmTitle': '删除文件',
-  'kb.deleteFileConfirmBody': '确定从「{name}」删除该文件？删除后其内容将不可检索。',
-  'kb.files': '文件',
-  'kb.noFiles': '暂无文件',
-  'kb.statusPending': '待处理',
-  'kb.statusDone': '已索引',
-  'kb.statusError': '失败',
-  'kb.serviceStatus': '服务状态',
-  'kb.serviceLoading': '模型加载中',
-  'kb.serviceIdle': '未启动',
-  'kb.serviceBooting': '启动中',
-  'kb.serviceReady': '就绪',
-  'kb.serviceFailed': '失败',
-  'kb.upload': '上传文件',
-  'kb.uploading': '上传中',
-  'kb.parsing': '解析中',
-  'kb.uploadDone': '已索引',
-  'kb.uploadFailed': '失败',
-  'kb.uploadHint':
-    '支持 txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/图片/音频，单文件 ≤5MB',
-  'kb.back': '返回',
-  'kb.save': '保存',
-  'kb.saveSuccess': '已保存',
-  'kb.rename': '重命名',
-  'kb.renamePlaceholder': '知识库名称',
-  'kb.unsavedTitle': '丢弃未保存的更改？',
-  'kb.unsavedBody': '加入或删除的文件尚未入库。离开后草稿丢弃。',
-  'kb.draftAdded': '待保存',
-  'kb.commitFailed': '保存失败',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
-  'settings.memory': '记忆',
-  'settings.memoryDesc': '让 Fatiao 记住你的偏好和习惯，记忆仅你本人可见。',
-  'settings.memory.userSection': '用户偏好',
-  'settings.memory.globalSection': '全局记忆',
-  'settings.memory.failureSection': '失败教训',
-  'settings.memory.empty': '暂无记忆条目',
-  'settings.memory.count': '{n} 条',
-  'settings.memory.loadError': '加载记忆失败',
-  'settings.memory.deleteConfirm': '确定删除这条记忆？',
-  'settings.memory.deleteSuccess': '已删除',
-  'settings.memory.deleteError': '删除失败',
-  'settings.memory.sqliteSoftWarn': '已从文件删除；搜索索引可能稍后同步',
-  'settings.memory.edit': '编辑',
-  'settings.memory.editTitle': '编辑记忆',
-  'settings.memory.save': '保存',
-  'settings.memory.saveSuccess': '已保存',
-  'settings.memory.saveError': '保存失败',
-  'settings.memory.editEmpty': '内容不能为空',
-  'settings.evolution.desc': '让 Fatiao 从每次执行结果中自我进化，自动沉淀提示词、技能与小助理。',
-  'settings.evolution.selfImprove': '自我进化',
-  'settings.evolution.empty': '暂无进化记录',
-  'settings.evolution.loadError': '加载进化记录失败',
-  'settings.evolution.statPrompt': '提示词',
-  'settings.evolution.statSkill': '技能',
-  'settings.evolution.statSubagent': '小助理',
-  'settings.evolution.statTotalRefinements': '累计进化',
-  'settings.evolution.tabs.prompt': '提示词',
-  'settings.evolution.tabs.skill': '技能',
-  'settings.evolution.tabs.subagent': '小助理',
-  'settings.evolution.sectionCurrent': '当前沉淀',
-  'settings.evolution.sectionHistory': '进化历史',
-  'settings.evolution.emptyEntries': '暂无沉淀',
-  'settings.evolution.remove': '删除',
-  'settings.evolution.removeConfirm': '确定删除这条沉淀？',
-  'settings.evolution.removeSuccess': '已删除',
-  'settings.evolution.removeError': '删除失败',
-  'settings.evolution.rollback': '回滚',
-  'settings.evolution.rollbackConfirm': '确定回滚这条进化？',
-  'settings.evolution.rollbackSuccess': '已回滚',
-  'settings.evolution.rollbackError': '回滚失败',
   'settings.model': '模型',
   'settings.model.current': '当前模型',
   'settings.model.select': '选择模型',
   'settings.model.refresh': '刷新',
   'settings.model.configured': '已配置',
   'settings.model.add': '添加提供商',
-  'settings.model.addModel': '添加模型',
   'settings.model.add.mode.builtin': '内置提供商',
   'settings.model.add.mode.custom': '自定义',
-  'settings.model.custom.contextWindow': '上下文长度',
-  'settings.model.custom.maxTokens': '最大输出 Tokens',
-  'settings.model.custom.modeDefault': '默认',
-  'settings.model.custom.modeCustom': '自定义',
   'settings.model.configuredEmpty': '添加模型后，在对话中选择',
   'settings.model.search': '搜索提供商…',
   'settings.model.login': '登录',
@@ -924,24 +630,8 @@ const zh: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': '确定退出该提供商登录？',
   'settings.model.logoutDenyEnv': '环境来源不可退出',
   'settings.model.noModels': '暂无可用模型',
-  'settings.model.custom': '自定义模型',
-  'settings.model.custom.add': '添加自定义模型',
-  'settings.model.custom.edit': '编辑自定义模型',
-  'settings.model.custom.remove': '删除',
-  'settings.model.custom.name': '名称',
-  'settings.model.custom.baseUrl': '接口地址',
-  'settings.model.custom.modelId': '模型 ID',
-  'settings.model.custom.hasKey': '已配置密钥',
-  'settings.model.custom.noKey': '未配置密钥',
-  'settings.model.custom.saveOk': '已保存',
-  'settings.model.custom.removeOk': '已删除',
-  'settings.model.custom.removeConfirm': '确定删除该自定义模型？',
-  'settings.model.custom.invalidUrl': '请输入有效的 HTTP(S) 地址',
-  'settings.model.custom.duplicateName': '自定义模型名称已存在',
   'settings.tabGeneral': '通用',
   'settings.tabModel': '模型',
-  'settings.tabMemory': '记忆',
-  'settings.tabEvolution': '进化',
   'settings.tabAbout': '关于',
   'settings.about.title': '关于发条',
   'settings.about.copyright': '© {year} fatiao. 保留所有权利。',
@@ -991,12 +681,6 @@ const zh: Record<MessageKey, string> = {
   'todo.collapse': '折叠待办',
   'todo.expand': '展开待办',
   'todo.more': '另有 {n} 项',
-  'subagent.heading': '小助理',
-  'subagent.collapse': '折叠小助理',
-  'subagent.expand': '展开小助理',
-  'subagent.err.stopped': '已停止',
-  'subagent.err.sessionDeleted': '会话已删除',
-  'subagent.err.superseded': '已被新任务取代',
   'hooks.trigger.fileWatch': '文件监听',
   'hooks.trigger.hotkey': '热键',
   'hooks.trigger.imap': '邮件',
@@ -1017,13 +701,12 @@ const en: Record<MessageKey, string> = {
   'nav.newTask': 'New Task',
   'nav.emptyTasks': 'No tasks',
   'nav.skills': 'Skills',
-  'nav.automation': 'Automation',
   'nav.settings': 'Settings',
   'nav.sider.collapse': 'Collapse sidebar',
   'nav.sider.expand': 'Expand sidebar',
   'nav.err.running': 'The session is running. Stop it before deleting.',
   'task.defaultTitle': 'New Task',
-  'composer.placeholder': 'Describe what you want done… (@ KB, attach files)',
+  'composer.placeholder': 'Describe what you want done… (attach files)',
   'composer.needTask': 'Create or select a task first',
   'composer.upload': 'Upload files',
   'composer.removeAttachment': 'Remove attachment',
@@ -1037,12 +720,8 @@ const en: Record<MessageKey, string> = {
   'composer.model.required': 'Select a model',
   'composer.model.noneConfigured': 'Add a model in Settings first',
   'composer.model.placeholder': 'Select model',
-  'composer.model.addCustom': 'Add custom model…',
   'composer.model.deleted': 'deleted',
-  'composer.kbPlaceholder': 'Knowledge bases (optional)',
-  'composer.kbEmpty': 'No KBs yet — create one in the sidebar',
   'composer.kbLabel': 'KB',
-  'composer.kbButton': '@ KB',
   'hero.noSelection.title': 'New Task',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',
   'hero.emptyTask.title': 'New Task',
@@ -1117,7 +796,7 @@ const en: Record<MessageKey, string> = {
   'chat.cancelled': 'Cancelled',
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
-  'chat.err.E_NO_CREDENTIALS': 'Model credentials not configured. Open Settings → Model to sign in or add a custom model.',
+  'chat.err.E_NO_CREDENTIALS': 'Model credentials not configured. Open Settings → Model to sign in.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
   'chat.err.E_NO_RESPONSE': 'No response from the model. Check network and model settings, then retry.',
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',
@@ -1138,7 +817,7 @@ const en: Record<MessageKey, string> = {
   'chat.permissionFullShort': 'Full',
   'chat.permissionFullConfirmTitle': 'Enable full access?',
   'chat.permissionFullConfirmDesc':
-    'With full access, fatiao will no longer ask before mouse/keyboard, window actions, browser clicks, and other sensitive operations, and may read/write local files. Only enable for trusted tasks.',
+    'With full access, fatiao will no longer ask before sensitive operations, and may read/write local files. Only enable for trusted tasks.',
   'chat.permissionFullConfirmOk': 'I understand the risks, enable',
   'chat.followUps.label': 'Follow-ups',
   'chat.copy': 'Copy',
@@ -1158,56 +837,8 @@ const en: Record<MessageKey, string> = {
   'common.save': 'Save',
   'common.confirm': 'Confirm',
   'common.delete': 'Delete',
-  'automation.title': 'Automation',
-  'automation.new': 'New Automation',
-  'automation.empty': 'No automation yet. Create one to schedule tasks.',
-  'automation.name': 'Name',
-  'automation.goal': 'Goal',
-  'automation.goalPlaceholder': 'Describe the task in natural language…',
-  'automation.schedule': 'Schedule',
-  'automation.confirmEnable': 'Automation may invoke real desktop tools. Enable?',
-  'automation.edit': 'Edit Automation',
-  'automation.scheduleInterval': 'Every {n} min',
-  'automation.scheduleIntervalSec': 'Every {n} s',
-  'automation.scheduleDaily': 'Daily at {time}',
-  'automation.scheduleDailyShort': 'Time',
-  'automation.scheduleKindInterval': 'Interval',
-  'automation.scheduleKindDaily': 'Daily',
-  'automation.scheduleKindOnce': 'Once',
-  'automation.scheduleKindWeekly': 'Weekly',
-  'automation.scheduleOnce': 'Once at {time}',
-  'automation.scheduleWeekly': '{days} {time}',
-  'automation.onceAt': 'Run at',
-  'automation.weekDays': 'Weekdays',
-  'automation.timeZone': 'Time zone',
-  'automation.timeZoneSystem': 'System default',
-  'automation.day0': 'Sun',
-  'automation.day1': 'Mon',
-  'automation.day2': 'Tue',
-  'automation.day3': 'Wed',
-  'automation.day4': 'Thu',
-  'automation.day5': 'Fri',
-  'automation.day6': 'Sat',
-  'automation.every': 'Every',
-  'automation.minutes': 'min',
-  'automation.maxRuns': 'Max runs (optional)',
-  'automation.unlimited': 'Unlimited',
-  'automation.notes': 'Notes (optional)',
-  'automation.notesPlaceholder': 'Note',
-  'automation.history': 'History',
   'automation.historyEmpty': 'No run history yet',
-  'automation.historyBack': 'Back to list',
-  'automation.runCount': '{n} runs',
-  'automation.openFail': 'Failed to open session',
   'automation.deleteFail': 'Delete failed',
-  'automation.deleteSuccess': 'Deleted',
-  'automation.statusOk': 'OK',
-  'automation.statusFail': 'Failed',
-  'automation.statusCancelled': 'Cancelled',
-  'automation.statusRunning': 'Running',
-  'automation.never': 'Never',
-  'automation.saveFail': 'Save failed',
-  'automation.enableFail': 'Enable failed (goal required)',
   'skills.title': 'Skills',
   'skills.empty': 'No installed skills',
   'skills.uninstall': 'Uninstall',
@@ -1310,100 +941,17 @@ const en: Record<MessageKey, string> = {
   'workshop.agreementAction': 'Open Agreement',
   'workshop.agreementHint': 'Opened in the embedded browser — click Agree, then retry',
   'workshop.agreementOpenFailed': 'Failed to open the agreement page',
-  'nav.knowledge': 'Knowledge',
-  'kb.title': 'Knowledge Bases',
-  'kb.empty': 'No knowledge bases yet — create one below',
-  'kb.create': 'New KB',
-  'kb.createPlaceholder': 'KB name',
-  'kb.nameRequired': 'Name required',
-  'kb.deleteConfirmTitle': 'Delete KB',
-  'kb.deleteConfirmBody': 'Delete KB 「{name}」? Indexed files become unsearchable.',
-  'kb.deleteFile': 'Delete file',
-  'kb.deleteFileConfirmTitle': 'Delete file',
-  'kb.deleteFileConfirmBody': 'Delete file "{name}"? Its content will no longer be searchable.',
-  'kb.files': 'Files',
-  'kb.noFiles': 'No files',
-  'kb.statusPending': 'pending',
-  'kb.statusDone': 'indexed',
-  'kb.statusError': 'failed',
-  'kb.serviceStatus': 'Service',
-  'kb.serviceLoading': 'Loading models',
-  'kb.serviceIdle': 'idle',
-  'kb.serviceBooting': 'starting',
-  'kb.serviceReady': 'ready',
-  'kb.serviceFailed': 'failed',
-  'kb.upload': 'Upload files',
-  'kb.uploading': 'uploading',
-  'kb.parsing': 'parsing',
-  'kb.uploadDone': 'indexed',
-  'kb.uploadFailed': 'failed',
-  'kb.uploadHint':
-    'Supports txt/md/pdf/docx/pptx/xlsx/csv/html/json/yaml/epub/rtf/msg/ipynb/images/audio, ≤5MB each',
-  'kb.back': 'Back',
-  'kb.save': 'Save',
-  'kb.saveSuccess': 'Saved',
-  'kb.rename': 'Rename',
-  'kb.renamePlaceholder': 'KB name',
-  'kb.unsavedTitle': 'Discard unsaved changes?',
-  'kb.unsavedBody': 'Added or removed files are not indexed yet. Leaving discards the draft.',
-  'kb.draftAdded': 'unsaved',
-  'kb.commitFailed': 'Save failed',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',
-  'settings.memory': 'Memory',
-  'settings.memoryDesc': 'Let Fatiao remember your preferences and habits. Memory is visible only to you.',
-  'settings.memory.userSection': 'User preferences',
-  'settings.memory.globalSection': 'Global memory',
-  'settings.memory.failureSection': 'Failure lessons',
-  'settings.memory.empty': 'No memory entries yet',
-  'settings.memory.count': '{n} entries',
-  'settings.memory.loadError': 'Failed to load memory',
-  'settings.memory.deleteConfirm': 'Delete this memory entry?',
-  'settings.memory.deleteSuccess': 'Deleted',
-  'settings.memory.deleteError': 'Failed to delete',
-  'settings.memory.sqliteSoftWarn': 'Removed from file; search index may sync later',
-  'settings.memory.edit': 'Edit',
-  'settings.memory.editTitle': 'Edit memory',
-  'settings.memory.save': 'Save',
-  'settings.memory.saveSuccess': 'Saved',
-  'settings.memory.saveError': 'Failed to save',
-  'settings.memory.editEmpty': 'Content cannot be empty',
-  'settings.evolution.desc': 'Let Fatiao self-evolve from each run by evolving prompts, skills, and subagents.',
-  'settings.evolution.selfImprove': 'Self-evolve',
-  'settings.evolution.empty': 'No evolution records yet',
-  'settings.evolution.loadError': 'Failed to load evolution records',
-  'settings.evolution.statPrompt': 'Prompts',
-  'settings.evolution.statSkill': 'Skills',
-  'settings.evolution.statSubagent': 'Assistants',
-  'settings.evolution.statTotalRefinements': 'Total evolutions',
-  'settings.evolution.tabs.prompt': 'Prompts',
-  'settings.evolution.tabs.skill': 'Skills',
-  'settings.evolution.tabs.subagent': 'Assistants',
-  'settings.evolution.sectionCurrent': 'Current distillations',
-  'settings.evolution.sectionHistory': 'Evolution history',
-  'settings.evolution.emptyEntries': 'No distillations yet',
-  'settings.evolution.remove': 'Delete',
-  'settings.evolution.removeConfirm': 'Delete this entry?',
-  'settings.evolution.removeSuccess': 'Deleted',
-  'settings.evolution.removeError': 'Failed to delete',
-  'settings.evolution.rollback': 'Rollback',
-  'settings.evolution.rollbackConfirm': 'Rollback this evolution?',
-  'settings.evolution.rollbackSuccess': 'Rolled back',
-  'settings.evolution.rollbackError': 'Rollback failed',
   'settings.model': 'Model',
   'settings.model.current': 'Current model',
   'settings.model.select': 'Select model',
   'settings.model.refresh': 'Refresh',
   'settings.model.configured': 'Configured',
   'settings.model.add': 'Add provider',
-  'settings.model.addModel': 'Add model',
   'settings.model.add.mode.builtin': 'Built-in provider',
   'settings.model.add.mode.custom': 'Custom',
-  'settings.model.custom.contextWindow': 'Context length',
-  'settings.model.custom.maxTokens': 'Max output tokens',
-  'settings.model.custom.modeDefault': 'Default',
-  'settings.model.custom.modeCustom': 'Custom',
   'settings.model.configuredEmpty': 'Add a model, then pick it in chat',
   'settings.model.search': 'Search providers…',
   'settings.model.login': 'Login',
@@ -1428,24 +976,8 @@ const en: Record<MessageKey, string> = {
   'settings.model.logoutConfirm': 'Log out of this provider?',
   'settings.model.logoutDenyEnv': 'Cannot logout environment-sourced auth',
   'settings.model.noModels': 'No models available',
-  'settings.model.custom': 'Custom Models',
-  'settings.model.custom.add': 'Add custom model',
-  'settings.model.custom.edit': 'Edit custom model',
-  'settings.model.custom.remove': 'Delete',
-  'settings.model.custom.name': 'Name',
-  'settings.model.custom.baseUrl': 'Base URL',
-  'settings.model.custom.modelId': 'Model ID',
-  'settings.model.custom.hasKey': 'Key configured',
-  'settings.model.custom.noKey': 'No key',
-  'settings.model.custom.saveOk': 'Saved',
-  'settings.model.custom.removeOk': 'Deleted',
-  'settings.model.custom.removeConfirm': 'Delete this custom model?',
-  'settings.model.custom.invalidUrl': 'Enter a valid HTTP(S) URL',
-  'settings.model.custom.duplicateName': 'Custom model name already exists',
   'settings.tabGeneral': 'General',
   'settings.tabModel': 'Model',
-  'settings.tabMemory': 'Memory',
-  'settings.tabEvolution': 'Evolution',
   'settings.tabAbout': 'About',
   'settings.about.title': 'About fatiao',
   'settings.about.copyright': '© {year} fatiao. All rights reserved.',
@@ -1495,12 +1027,6 @@ const en: Record<MessageKey, string> = {
   'todo.collapse': 'Collapse todos',
   'todo.expand': 'Expand todos',
   'todo.more': '+{n} more',
-  'subagent.heading': 'Assistants',
-  'subagent.collapse': 'Collapse assistants',
-  'subagent.expand': 'Expand assistants',
-  'subagent.err.stopped': 'Stopped',
-  'subagent.err.sessionDeleted': 'Session deleted',
-  'subagent.err.superseded': 'Replaced by a newer run',
   'hooks.trigger.fileWatch': 'File Watch',
   'hooks.trigger.hotkey': 'Hotkey',
   'hooks.trigger.imap': 'Email',
