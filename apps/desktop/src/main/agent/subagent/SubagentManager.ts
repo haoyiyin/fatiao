@@ -37,8 +37,11 @@ export class SubagentManager {
   private lastEmit = 0
   private emitTimer: ReturnType<typeof setTimeout> | null = null
   private closed = false
+  private readonly opts: ManagerOpts
 
-  constructor(private opts: ManagerOpts) {
+  constructor(opts: ManagerOpts) {
+    this.opts = opts
+
     if (opts.signal.aborted) {
       this.closed = true
     } else {
