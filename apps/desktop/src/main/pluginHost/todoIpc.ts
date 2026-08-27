@@ -7,7 +7,7 @@
 // Routes to the existing todo store for the ACTIVE agent session — the same
 // sessionId source the host todo panel uses via agent:todo events
 // (getCurrentTodoSessionId spans ALS + single-context fallback). All mutations
-// emit a fresh snapshot so the host TodoPanel re-renders.
+// emit a fresh snapshot so the todo dock occupant re-renders.
 //
 // ipcMain is injected (not imported at top level) so this module stays free of
 // a runtime electron import and remains unit-testable under plain node.

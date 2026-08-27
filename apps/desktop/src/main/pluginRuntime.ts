@@ -479,7 +479,7 @@ async function invokePluginToolInner(
     // Mirror todoIpc: route to the ACTIVE todo session via ALS (+ single-context
     // fallback); fall back to the explicit agent session id. The builtin
     // `todo` tool runs through the SAME executor (applyTaskMutation +
-    // setTodoState + emitTodoSnapshot), so the host TodoPanel re-renders.
+    // setTodoState + emitTodoSnapshot), so the todo dock occupant re-renders.
     const sid = getCurrentTodoSessionId() ?? session.id
     if (!sid) return { ok: false, message: 'no active todo session' }
     const todoArgs = normalizeTodoArgs(argObj)
