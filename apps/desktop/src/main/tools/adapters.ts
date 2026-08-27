@@ -342,7 +342,7 @@ export const CORE_TOOLS: ToolDef[] = [
     }),
     fn: (args) => {
       const a = args as { hwnd: number; state: string }
-      return numResult(b.setWindowState(a.hwnd, a.state))
+      return numResult(b.setWindowState(a.hwnd, a.state as Parameters<typeof b.setWindowState>[1]))
     }
   },
   {

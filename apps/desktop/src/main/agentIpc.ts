@@ -552,7 +552,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
         beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
         try {
-          const result = await run(goalStr, { steps, runId: handle.runId, onLog, signal: handle.controller.signal, kbs })
+          const result = await run(goalStr, { steps: steps as { name: string; args?: unknown }[] | undefined, runId: handle.runId, onLog, signal: handle.controller.signal, kbs })
           const kind: AgentEventKind = handle.controller.signal.aborted
             ? 'cancelled'
             : result.ok

@@ -175,7 +175,7 @@ function bridgeTool(def: { name: string; description: string }) {
 
       // Record result for circuit breaker.
       if (sid && rid) {
-        recordResult(sid, rid, def.name, observation.ok, observation.message);
+        recordResult(sid, rid, def.name, observation.ok, observation.ok ? undefined : observation.message);
       }
 
       if (!observation.ok) {

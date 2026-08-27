@@ -156,7 +156,7 @@ async function run(): Promise<void> {
 
   console.log('\n--- fs.promises writes: allowed inside session root ---')
   await assertAsync('promises.writeFile inside', () => fs.promises.writeFile(path.join(SESSION, 'pro-a.txt'), 'hi'))
-  await assertAsync('promises.mkdir inside', () => fs.promises.mkdir(path.join(SESSION, 'pro-sub'), { recursive: true }))
+  await assertAsync('promises.mkdir inside', async () => { await fs.promises.mkdir(path.join(SESSION, 'pro-sub'), { recursive: true }) })
   await assertAsync('promises.rename inside', async () => {
     await fs.promises.writeFile(path.join(SESSION, 'pro-src.txt'), 'x')
     await fs.promises.rename(path.join(SESSION, 'pro-src.txt'), path.join(SESSION, 'pro-dst.txt'))

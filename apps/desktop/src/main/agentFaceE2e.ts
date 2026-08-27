@@ -27,6 +27,18 @@ import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setDataRoot } from './automation/backend'
 import { setSettingsDataRoot } from './settings/store'
 
+// createBashWithHardTimeout returns pi's bash AgentTool, but bashGuard types it
+// as `unknown`/`{}` (pi-coding-agent type erasure) — declare the execute face we
+// rely on below and cast at the call site.
+type BashToolLike = {
+  execute: (
+    sessionId: string,
+    args: { command: string; timeout?: number },
+    signal: AbortSignal,
+    extra?: unknown,
+  ) => Promise<{ content: Array<{ text?: string }> }>
+}
+
 type Case = { name: string; pass: boolean; detail: string }
 const results: Case[] = []
 let failed = 0
@@ -76,7 +88,7 @@ async function main(): Promise<number> {
   check('bridge.parameters.cacheWarm', bridged.every((n) => typeof parametersForRegistry(toReg(n)) === 'object'), 'cached')
 
   // bash.execute THROWS on timeout (expected) — catch and assert it fired fast.
-  const bashTool = createBashWithHardTimeout(dataRoot)
+  const bashTool = createBashWithHardTimeout(dataRoot) as BashToolLike
   if (bashTool && typeof bashTool.execute === 'function') {
     const t0 = Date.now()
     let killed = false

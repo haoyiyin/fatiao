@@ -3,14 +3,18 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
-import type { AgentEvent } from '../../../main/agent/types'
+import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
 import { getKbIds, type SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { AskUserPrompt } from '../chat/AskUserModal'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 import type { TodoSnapshot } from '../chat/TodoPanel'
 import { gcTodoCollapseMap } from '../chat/TodoPanel'
-import type { SubagentSnapshot } from '../chat/SubagentPanel'
-import { gcSubagentCollapseMap } from '../chat/SubagentPanel'
+
+/** Snapshot of active subagents for a session. */
+export type SubagentSnapshot = {
+  agents: SubagentAgentView[]
+  ts?: number
+}
 
 const ERR_KEYS = new Set([
   'E_NO_CREDENTIALS',
@@ -373,7 +377,7 @@ export function useAgentBridge() {
   }, [approvalPrompt, store.activeSessionId])
   const todoBySessionRef = useRef(new Map<string, TodoSnapshot>())
   const [todoTick, setTodoTick] = useState(0)
-  type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
+type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   const subagentBySessionRef = useRef(new Map<string, SubagentSnapshotWithRun>())
   const [subagentTick, setSubagentTick] = useState(0)
 
@@ -411,7 +415,6 @@ export function useAgentBridge() {
       }
     }
     gcTodoCollapseMap(ids)
-    gcSubagentCollapseMap(ids)
     if (changed) setTodoTick((t) => t + 1)
     if (subChanged) setSubagentTick((t) => t + 1)
     if (askChanged) setAskUserTick((t) => t + 1)
