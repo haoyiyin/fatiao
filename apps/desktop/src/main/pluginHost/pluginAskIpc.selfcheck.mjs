@@ -99,8 +99,8 @@ function scenario(name, packs, fn) {
   }
 }
 
-// ── gate: no dataRoot → open (dev/test, no user data dir) ──
-check('no dataRoot: gate open', pluginAskGateAllows(undefined) === true)
+// ── gate: no dataRoot → closed (fail-closed; missing dataRoot never opens a cap) ──
+check('no dataRoot: gate closed', pluginAskGateAllows(undefined) === false)
 
 // ── gate: askUser:true enabled → open ──
 scenario('ask-on', [{ slug: 'p', capabilities: { askUser: true } }], (dr) => {

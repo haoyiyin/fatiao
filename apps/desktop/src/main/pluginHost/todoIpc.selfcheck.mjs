@@ -83,8 +83,8 @@ function scenario(name, packs, fn) {
   }
 }
 
-// ── gate: no dataRoot → open (dev/test, no user data dir) ──
-check('no dataRoot: gate open', todoGateAllows(undefined) === true)
+// ── gate: no dataRoot → closed (fail-closed; missing dataRoot never opens a cap) ──
+check('no dataRoot: gate closed', todoGateAllows(undefined) === false)
 
 // ── gate: todo:true enabled → open ──
 scenario('todo-on', [{ slug: 'p', capabilities: { todo: true } }], (dr) => {

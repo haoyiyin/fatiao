@@ -16,6 +16,7 @@ import {
   AGENT_BRIDGE_DENY,
   WEB_TOOL_SET,
   BROWSER_TOOL_SET,
+  KOFFI_TOOL_SET,
   CAPABILITY_TOOL_SETS,
 } from './bridgePolicy'
 import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
@@ -119,6 +120,11 @@ export function buildKernelPrompt(dataRoot?: string): string {
   const browserTools = capabilityEnabled(dataRoot, 'browser')
     ? apiList(BROWSER_TOOL_SET)
     : '已停用（插件未启用，相关工具不可调）'
+  // koffi family listed once here (Windows操作 line only). ON → tool list + 免批;
+  // OFF → 停用 copy, tool names omitted. Keeps the family present exactly once.
+  const koffiTools = koffiOn
+    ? `${apiList(KOFFI_TOOL_SET)}；已启用（免批）`
+    : '已停用（插件未启用，相关工具不可调）'
   return `## 可调工具（清单由注册表自动生成，勿手抄）
 
 **免批准（Stage-1）：**
@@ -127,7 +133,7 @@ export function buildKernelPrompt(dataRoot?: string): string {
 - 内置浏览器：${browserTools}
 - 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
 - ${kernelBuiltinsLine(dataRoot)}
-- Windows操作（mouse/key/vision/window/提示音）：${koffiOn ? '已启用（免批）' : '已停用（插件未启用，相关工具不可调）'}
+- Windows操作（mouse/key/vision/window/提示音）：${koffiTools}
 - 剪贴板/桌面通知/联网搜索/内置浏览器/文件搜索（随插件启用）：${familyStatusLine(dataRoot)}
 
 **需批准（Stage-2/3）：** 无静态固定清单；运行时 \`plugin.<slug>.*\` 实例工具仍需审批。
