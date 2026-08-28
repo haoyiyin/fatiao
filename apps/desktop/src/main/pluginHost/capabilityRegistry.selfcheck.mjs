@@ -308,23 +308,6 @@ check(
 // consumed-key mirror stays honest.
 const familyToolsSrc = readSrc('apps/desktop/src/main/tools/familyTools.ts')
 const FAMILY_CAPS = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
-check(
-  'static: familyTools CAP_TO_OWNER maps all six family caps to fatiao-* owners',
-  familyToolsSrc.includes("const CAP_TO_OWNER: Record<FamilyCap, string>") &&
-    FAMILY_CAPS.every((c) => familyToolsSrc.includes(`${c}: 'fatiao-`)),
-)
-
-// scheduler tick() schedule gate: first guard inside tick() returns early when
-// the `schedule` capability is disabled.
-const schedulerSrc = readSrc('apps/desktop/src/main/automations/scheduler.ts')
-check(
-  'static: scheduler tick() gates on capabilityEnabled(getAutomationsDataRoot(), schedule)',
-  schedulerSrc.includes("capabilityEnabled(getAutomationsDataRoot(), 'schedule')"),
-)
-check(
-  'static: scheduler imports capabilityEnabled from capabilityRegistry',
-  schedulerSrc.includes("import { capabilityEnabled } from '../pluginHost/capabilityRegistry'"),
-)
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

@@ -32,6 +32,7 @@ const STUBS = {
     'export const ipcMain = { handle() {} }; export const BrowserWindow = class BrowserWindow {};',
   '../agentIpc': 'export const isTrustedSender = undefined;',
   '../pluginRuntime': 'export const getPluginToolDef = undefined;',
+  '../plugins/hostBridge': 'export const invokePluginService = undefined;',
   '../automations/schema':
     'export const listPluginJobs = undefined; export const upsertPluginJob = undefined; export const removePluginJob = undefined; export const patchPluginJob = undefined; export const getPluginJob = undefined;',
 }

@@ -27,6 +27,7 @@ import {
 } from './pluginManifest'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
+import { emitHostLifecycle } from './plugins/hostBridge'
 
 // ── Types ──
 
@@ -1257,7 +1258,7 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
       break
     case 'jobs':
       try {
-        const { clearPluginJobs } = await import('./automations/schema')
+        const { clearPluginJobs } = await import('./pluginHost/purgeJobs')
         clearPluginJobs(dataRoot)
       } catch (e) {
         console.warn('[plugins] clearPluginJobs failed on uninstall', e)
@@ -1314,6 +1315,24 @@ export function setPluginEnabled(
     void drainRunningSubagents(dataRoot, 'plugin_disable')
   }
 
+  // S8: on enable, load the pack's backend and emit 'plugin-enabled' so the pack
+  // can start its own tick; on disable, dispose the backend then emit
+  // 'plugin-disabled' (stops the pack tick). Both are idempotent. setPluginEnabled
+  // stays synchronous (callers expect a PluginRow), so the backend load + emit are
+  // fire-and-forget and failures are non-fatal. Dynamic import avoids a static
+  // cycle (pluginRuntime imports pluginsStore).
+  if (enabled) {
+    void import('./pluginRuntime')
+      .then((rt) => rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug))
+      .then(() => emitHostLifecycle({ type: 'plugin-enabled' }))
+      .catch((err) => console.error(`[plugins] enable backend for ${row.slug} failed:`, err))
+  } else {
+    void import('./pluginRuntime')
+      .then((rt) => rt.disposePackBackend(row.slug))
+      .then(() => emitHostLifecycle({ type: 'plugin-disabled' }))
+      .catch((err) => console.error(`[plugins] disable backend for ${row.slug} failed:`, err))
+  }
+
   return getPlugin(dataRoot, row.slug)!
 }
 
@@ -1366,6 +1385,16 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   if (isSubagentCapability && !purgeKeys.includes('subagents')) {
     purgeKeys.push('subagents')
   }
+
+  // S8: dispose the pack's backend (stops its tick via the returned disposer)
+  // BEFORE purging its data. The purge itself stays on the host store
+  // (clearPluginJobs in pluginHost/purgeJobs) per the S8 plan — once the pack is
+  // uninstalled its backend is gone and its service unreachable, so purge must
+  // NOT go through the pack. Dynamic import avoids a static cycle with
+  // pluginRuntime.
+  await import('./pluginRuntime')
+    .then((rt) => rt.disposePackBackend(slug))
+    .catch((err) => console.error(`[plugins] dispose backend for ${slug} on uninstall failed:`, err))
 
   // Dispatch cleanup hooks by declarative purge key. Each hook is non-fatal:
   // log and continue so the uninstall still completes.

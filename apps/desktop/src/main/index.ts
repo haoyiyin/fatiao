@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
-import { invokePluginService } from './plugins/hostBridge'
+import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, setKnowledgeSidecar, registerSkillTools, registerPluginTools } from './tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
@@ -34,8 +34,8 @@ import { seedBundledPlugins } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
-import { setAutomationsDataRoot } from './automations/schema'
-import { startScheduler, stopScheduler } from './automations/scheduler'
+import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
+import { loadEnabledPackBackends } from './pluginRuntime'
 import * as KBStore from './knowledge/kbStore'
 import * as KBService from './knowledge/sidecarManager'
 import { registerKnowledgeIpc } from './knowledge/kbIpc'
@@ -270,6 +270,21 @@ if (gotLock) {
     void syncFamilyRegistrations(dataRoot)
       .then(() => assertBridgedRegistryComplete(dataRoot))
       .then(() => invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {}))
+      .then(async () => {
+        // S8: load every enabled pack's backend (incl. fatiao-automation), set
+        // its data root, then emit 'app-ready' — this starts the pack-owned 15s
+        // tick (automation pack). Idempotent per-slug (family packs already
+        // loaded above). Failures are logged, never fatal to the rest of boot.
+        try {
+          await loadEnabledPackBackends(dataRoot)
+          await invokePluginService('fatiao-automation', 'setDataRoot', { root: dataRoot }).catch(
+            (err) => console.error('[boot] fatiao-automation setDataRoot failed:', err),
+          )
+          await emitHostLifecycle({ type: 'app-ready' })
+        } catch (err) {
+          console.error('[boot] pack backend load / lifecycle failed:', err)
+        }
+      })
       .catch((err) => {
         console.error('[boot] bridged tool registry incomplete:', err)
         app.exit(1)
@@ -296,7 +311,8 @@ if (gotLock) {
     registerMemoryIpc(dataRoot, () => mainWindow)
     registerHarnessIpc(dataRoot, () => mainWindow)
     registerBrowserIpc(() => mainWindow)
-    startScheduler()
+    // S8: host scheduler removed — the fatiao-automation pack owns its own 15s
+    // tick, started by emitHostLifecycle({ type: 'app-ready' }) above.
     // Workshop: opportunistically sync Steam-downloaded subscribed items into
     // SoR on startup (no polling, no timer). Best-effort, fail-closed.
     setTimeout(() => {
@@ -351,7 +367,9 @@ if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
 
 app.on('before-quit', () => {
   isQuitting = true
-  stopScheduler()
+  void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
+    console.error('[before-quit] lifecycle emit failed:', err),
+  )
   stopPluginHost()
   destroyTray()
 })

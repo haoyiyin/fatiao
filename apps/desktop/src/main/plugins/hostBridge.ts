@@ -41,6 +41,11 @@ export type HostBridge = {
   registerService(name: string, fn: PluginServiceHandler): void
   registerRetrieval(fn: PluginRetrievalHandler): void
   onLifecycle(fn: PluginLifecycleHandler): void
+  // Controlled host-services port (S7b). Packs CALL host functions through this
+  // thin wrapper over callHostService. Fail-closed: only allowlisted services
+  // are reachable; unknown names throw. Host provides them at boot via
+  // provideHostService (pluginRuntime.provideHostServices).
+  host: { call(name: string, args: unknown): Promise<any> }
 }
 
 // ── Registry ──
@@ -122,6 +127,54 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
   }
 }
 
+// ── Host services port (S7b) ──
+//
+// SECURITY: this allowlist is the trust boundary for host-function calls from a
+// pack. A pack runs in-process in the host main process and may ONLY invoke the
+// allowlisted host services via bridge.host.call — anything else (runAgentGoal,
+// invokePluginTool, etc. by arbitrary name) is unreachable. Widening the list
+// without review breaks the sandbox model.
+type HostServiceFn = (args: unknown) => unknown | Promise<unknown>
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir'] as const
+const hostServices = new Map<string, HostServiceFn>()
+
+/**
+ * Register a host function the packs may call via bridge.host.call. Only
+ * allowlisted names are accepted (throw otherwise). Idempotent: a second
+ * registration of the same name is skipped with a single-line log.
+ */
+export function provideHostService(name: string, fn: HostServiceFn): void {
+  if (!(HOST_SERVICE_ALLOWLIST as readonly string[]).includes(name)) {
+    throw new Error(
+      `[hostBridge] provideHostService denied: '${name}' not in HOST_SERVICE_ALLOWLIST [${HOST_SERVICE_ALLOWLIST.join(', ')}]`,
+    )
+  }
+  if (hostServices.has(name)) {
+    console.log(`[hostBridge] host service already provided (skip): ${name}`)
+    return
+  }
+  hostServices.set(name, fn)
+  console.log(`[hostBridge] host service provided: ${name}`)
+}
+
+/**
+ * Invoke a host-provided service from a pack. Fail-closed: throws if the name
+ * is not allowlisted or not currently provided (no silent no-op). Returns the
+ * host function's result.
+ */
+export async function callHostService(name: string, args: unknown): Promise<any> {
+  if (!(HOST_SERVICE_ALLOWLIST as readonly string[]).includes(name)) {
+    throw new Error(
+      `[hostBridge] callHostService denied: '${name}' not in HOST_SERVICE_ALLOWLIST [${HOST_SERVICE_ALLOWLIST.join(', ')}]`,
+    )
+  }
+  const fn = hostServices.get(name)
+  if (!fn) {
+    throw new Error(`[hostBridge] host service not provided: ${name}`)
+  }
+  return fn(args)
+}
+
 // ── Bridge factory ──
 
 /**
@@ -154,6 +207,8 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
     slug,
 
     require: makeHostRequire(slug),
+
+    host: { call: (name: string, args: unknown) => callHostService(name, args) },
 
     registerTool(name, fn, meta) {
       if (e.tools.has(name)) {
@@ -233,6 +288,25 @@ export async function disposePackBackend(slug: string): Promise<void> {
     }
   }
   activePackBackends.delete(slug)
+}
+
+// ── Lifecycle emit ──
+//
+// Emits a lifecycle event to EVERY active pack backend. Used by the host boot
+// (app-ready), quit (before-quit), and enable/disable paths (plugin-enabled /
+// plugin-disabled) to drive pack-owned behavior such as the automation pack's
+// 15s tick. Each handler is awaited; a throwing handler is logged and skipped
+// so one misbehaving pack can't block the others.
+export async function emitHostLifecycle(event: PluginLifecycleEvent): Promise<void> {
+  for (const entry of activePackBackends.values()) {
+    for (const fn of entry.lifecycle) {
+      try {
+        await fn(event)
+      } catch (err) {
+        console.error(`[hostBridge ${entry.slug}] lifecycle ${event.type}:`, err)
+      }
+    }
+  }
 }
 
 // ── Invocation ──

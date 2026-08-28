@@ -17,6 +17,7 @@ import {
   createHostBridge,
   disposePackBackend,
   invokePluginService,
+  provideHostService,
   type HostBridge,
   type PluginLifecycleEvent,
 } from './plugins/hostBridge'
@@ -621,3 +622,34 @@ async function invokePluginToolInner(
 
   return httpInvoke(spec.http!, argObj, config, sessionCtx)
 }
+
+// ── Host services port (S7b) ──
+//
+// Provide the 4 host services the automation pack backend calls via
+// bridge.host.call: agentRun, invokePluginTool, getPluginToolDef,
+// ensureSessionDir. Dynamic imports (runAgentGoal, ensureSessionDir,
+// getAutomationsDataRoot) avoid load-order cycles — pluginRuntime is imported by
+// scheduler.ts today. Idempotent via provideHostService skip-with-log.
+export async function provideHostServices(): Promise<void> {
+  const { runAgentGoal } = await import('./agent/runAgentGoal')
+  const { ensureSessionDir } = await import('./session/store')
+  const { getAutomationsDataRoot } = await import('./pluginHost/purgeJobs')
+  provideHostService('agentRun', (args) => runAgentGoal(args as Parameters<typeof runAgentGoal>[0]))
+  provideHostService('invokePluginTool', (args) => {
+    const a = args as { name: string; args: unknown; ctx: { id: string; runId?: string } }
+    return invokePluginTool(getAutomationsDataRoot(), a.name, a.args, a.ctx)
+  })
+  provideHostService('getPluginToolDef', (args) => {
+    const a = args as { name: string }
+    return getPluginToolDef(getAutomationsDataRoot(), a.name)
+  })
+  provideHostService('ensureSessionDir', (args) => {
+    const a = args as { sessionId: string }
+    return ensureSessionDir(a.sessionId)
+  })
+}
+
+// Provide once at module init (host owns these services; the pack merely calls
+// them). Fire-and-forget: registration failures are logged, never fatal.
+void provideHostServices().catch(console.error)
+

@@ -22,16 +22,11 @@ import { readPluginManifestFile } from '../pluginManifest'
 import { listPlugins, pluginsRoot } from '../pluginsStore'
 import { isTrustedSender } from '../agentIpc'
 import { getPluginToolDef } from '../pluginRuntime'
+import { invokePluginService } from '../plugins/hostBridge'
 import { FatiaoErrorCode } from '@fatiao/shared'
-import type { AutomationSchedule } from '../automations/schema'
-import {
-  listPluginJobs,
-  upsertPluginJob,
-  removePluginJob,
-  patchPluginJob,
-  getPluginJob,
-  type PluginJob,
-} from '../automations/schema'
+// PluginJob row type lives in purgeJobs.ts (S9 host home for the row type +
+// purge + dataRoot). Type-only import — no runtime coupling to the pack store.
+import type { PluginJob } from './purgeJobs'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -144,8 +139,15 @@ export function registerScheduleIpc(
       // c + d. capability + slug ownership
       const gate = assertScheduleSlug(dataRoot, parsed.data.pluginSlug)
       if (!gate.ok) return gate
-      // e. list this plugin's jobs only
-      const jobs = listPluginJobs().filter((j) => j.pluginSlug === parsed.data.pluginSlug)
+      // e. list this plugin's jobs only (delegate to the pack store)
+      let jobs: PluginJob[]
+      try {
+        jobs = (await invokePluginService('fatiao-automation', 'listPluginJobs', {})).filter(
+          (j: PluginJob) => j.pluginSlug === parsed.data.pluginSlug,
+        )
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err), 'E_SCHEDULE_DENIED')
+      }
       return success(jobs)
     },
   )
@@ -179,7 +181,7 @@ export function registerScheduleIpc(
         }
       }
       try {
-        const job = upsertPluginJob({
+        const job = await invokePluginService('fatiao-automation', 'upsertPluginJob', {
           id: v.id,
           kind: v.kind,
           pluginSlug: v.pluginSlug,
@@ -188,7 +190,7 @@ export function registerScheduleIpc(
           skillSlug: v.skillSlug ?? null,
           modelOverride: v.modelOverride ?? null,
           toolName: v.toolName,
-          schedule: v.schedule as AutomationSchedule,
+          schedule: v.schedule,
           enabled: v.enabled ?? false,
         })
         return success(job)
@@ -209,11 +211,20 @@ export function registerScheduleIpc(
       const gate = assertScheduleSlug(dataRoot, parsed.data.pluginSlug)
       if (!gate.ok) return gate
       // g. ownership: the job must exist AND belong to this plugin
-      const job = getPluginJob(parsed.data.id)
+      let job: PluginJob | undefined
+      try {
+        job = await invokePluginService('fatiao-automation', 'getPluginJob', { id: parsed.data.id })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err), 'E_SCHEDULE_DENIED')
+      }
       if (!job || job.pluginSlug !== parsed.data.pluginSlug) {
         return failure('任务不存在或不属于该插件', 'E_SCHEDULE_DENIED')
       }
-      removePluginJob(parsed.data.id)
+      try {
+        await invokePluginService('fatiao-automation', 'removePluginJob', { id: parsed.data.id })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err), 'E_SCHEDULE_DENIED')
+      }
       return success(true)
     },
   )
@@ -229,11 +240,24 @@ export function registerScheduleIpc(
       const gate = assertScheduleSlug(dataRoot, parsed.data.pluginSlug)
       if (!gate.ok) return gate
       // ownership check on the stored row
-      const job = getPluginJob(parsed.data.id)
+      let job: PluginJob | undefined
+      try {
+        job = await invokePluginService('fatiao-automation', 'getPluginJob', { id: parsed.data.id })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err), 'E_SCHEDULE_DENIED')
+      }
       if (!job || job.pluginSlug !== parsed.data.pluginSlug) {
         return failure('任务不存在或不属于该插件', 'E_SCHEDULE_DENIED')
       }
-      const updated = patchPluginJob(parsed.data.id, { enabled: parsed.data.enabled })
+      let updated: PluginJob | null
+      try {
+        updated = await invokePluginService('fatiao-automation', 'patchPluginJob', {
+          id: parsed.data.id,
+          patch: { enabled: parsed.data.enabled },
+        })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err), 'E_SCHEDULE_DENIED')
+      }
       if (!updated) return failure('任务不存在', 'E_SCHEDULE_DENIED')
       return success(updated)
     },
