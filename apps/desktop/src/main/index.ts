@@ -7,7 +7,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
-import { registerKnowledgeTools, setKnowledgeSidecar, registerSkillTools, registerPluginTools } from './tools'
+import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
@@ -36,9 +36,7 @@ import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
 import { loadEnabledPackBackends } from './pluginRuntime'
-import * as KBStore from './knowledge/kbStore'
-import * as KBService from './knowledge/sidecarManager'
-import { registerKnowledgeIpc } from './knowledge/kbIpc'
+import { registerKnowledgeIpc } from './pluginHost/knowledgeShell'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
 import { registerWindowIpc } from './windowIpc'
@@ -240,23 +238,8 @@ if (gotLock) {
     // the fatiao-knowledge pack off disk before the knowledge gate below.
     seedBundledPlugins(dataRoot)
     if (knowledgeWanted(dataRoot)) {
-      KBStore.init(dataRoot)
-      KBService.initSidecarManager({ dataRoot })
-      setKnowledgeSidecar(KBService)
       registerKnowledgeTools()
-      registerKnowledgeIpc({
-        getMainWindow: () => mainWindow,
-        dataRoot,
-        kbStore: KBStore,
-        sidecar: KBService
-      })
-      // Prewarm the KB sidecar in the background so knowledge calls never wait
-      // on a cold start (first-ever boot may download models — async, non-blocking).
-      setTimeout(() => {
-        void KBService.ensureReady().catch(() => {
-          // silent — on-demand ensureReady retries on the next real call
-        })
-      }, 3000)
+      registerKnowledgeIpc()
     }
     // Register IPC handlers
     registerAutomationIpc()
@@ -279,6 +262,11 @@ if (gotLock) {
           await loadEnabledPackBackends(dataRoot)
           await invokePluginService('fatiao-automation', 'setDataRoot', { root: dataRoot }).catch(
             (err) => console.error('[boot] fatiao-automation setDataRoot failed:', err),
+          )
+          // S11: point the fatiao-knowledge pack at the data root BEFORE app-ready
+          // emits — its app-ready lifecycle inits the store + sidecar and needs it.
+          await invokePluginService('fatiao-knowledge', 'setDataRoot', { root: dataRoot }).catch(
+            (err) => console.error('[boot] fatiao-knowledge setDataRoot failed:', err),
           )
           await emitHostLifecycle({ type: 'app-ready' })
         } catch (err) {

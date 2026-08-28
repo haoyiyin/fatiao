@@ -1250,7 +1250,7 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
       break
     case 'knowledge':
       try {
-        const { clearKnowledgeData } = await import('./knowledge/kbStore')
+        const { clearKnowledgeData } = await import('./pluginHost/purgeJobs')
         clearKnowledgeData(dataRoot)
       } catch (e) {
         console.warn('[plugins] clearKnowledgeData failed on uninstall', e)

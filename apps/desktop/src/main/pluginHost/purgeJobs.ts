@@ -95,3 +95,16 @@ export function clearPluginJobs(dataRoot: string): void {
   rmSync(join(dataRoot, 'pluginJobs.json'), { force: true })
   rmSync(join(dataRoot, 'automations.json'), { force: true })
 }
+
+// ── Knowledge purge (plugin uninstall) ──
+//
+// S12: relocated verbatim from knowledge/kbStore.ts (which the S12 step deletes).
+// Pure fs — wipes agent/knowledge + chroma dirs. No dependency on the rest of
+// kbStore, so it lives here beside clearPluginJobs (S9 purgeJobs pattern).
+
+/** Wipe all knowledge-base data (agent/knowledge + chroma) on plugin uninstall.
+ * Idempotent: missing dirs are a no-op. */
+export function clearKnowledgeData(dataRoot: string): void {
+  rmSync(join(dataRoot, 'knowledge'), { recursive: true, force: true })
+  rmSync(join(dataRoot, 'chroma'), { recursive: true, force: true })
+}

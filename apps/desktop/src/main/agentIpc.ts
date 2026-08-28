@@ -33,13 +33,37 @@ import {
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
-import { getNames, isIngested } from './knowledge/kbStore'
+import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
 
 const TODO_STATE_FILE = 'todo-state.json'
+
+/** KB name lookup via the fatiao-knowledge pack (S11). Returns null on pack-missing. */
+async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | null> {
+  try {
+    return (await invokePluginService('fatiao-knowledge', 'kbGetNames', { ids })) as
+      | Record<string, string>
+      | null
+  } catch {
+    return null
+  }
+}
+
+/** True iff every given KB exists and has at least one ingested (done) file. */
+async function kbAllIngested(ids: string[]): Promise<boolean> {
+  for (const id of ids) {
+    try {
+      const ok = await invokePluginService('fatiao-knowledge', 'kbIsIngested', { kbId: id })
+      if (!ok) return false
+    } catch {
+      return false
+    }
+  }
+  return true
+}
 
 function resolveSessionStateDir(sessionId: string): string | null {
   try {
@@ -264,20 +288,20 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           fatiaoCode: PLUGIN_ERR.DISABLED,
         }
       }
-      const names = getNames(knowledgeBaseIds)
+      const names = (await safeKbGetNames(knowledgeBaseIds)) ?? {}
       const missing = knowledgeBaseIds.find((id) => !names[id])
       if (missing) {
         return { ok: false, message: '知识库不存在', fatiaoCode: 'E_KB_NOT_FOUND' }
       }
-      const notIngested = knowledgeBaseIds.find((id) => !isIngested(id))
-      if (notIngested) {
+      const ingestedOk = await kbAllIngested(knowledgeBaseIds)
+      if (!ingestedOk) {
         return {
           ok: false,
           message: '知识库尚未入库文档，请先上传文件',
           fatiaoCode: FatiaoErrorCode.KB_NOT_INGESTED,
         }
       }
-      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] }))
+      kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
     }
 
     if (attachments && attachments.length > 0) {
@@ -748,7 +772,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Mirror agent:run's KB resolution so the warm identity matches a real run.
     let kbs: Array<{ id: string; name: string }> | undefined
     if (norm.kbIds && norm.kbIds.length > 0 && knowledgeWanted(dr)) {
-      const names = getNames(norm.kbIds)
+      const names = (await safeKbGetNames(norm.kbIds)) ?? {}
       kbs = norm.kbIds.map((id) => ({ id, name: names[id] ?? id }))
     }
     const { warmupPool, getWarmupPromise } = await import('./agent/sandbox/workerHost')

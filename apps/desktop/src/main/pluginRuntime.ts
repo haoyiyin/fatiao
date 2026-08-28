@@ -623,7 +623,7 @@ async function invokePluginToolInner(
   return httpInvoke(spec.http!, argObj, config, sessionCtx)
 }
 
-// ── Host services port (S7b) ──
+// ── Host services injection point (S7b) ──
 //
 // Provide the 4 host services the automation pack backend calls via
 // bridge.host.call: agentRun, invokePluginTool, getPluginToolDef,
