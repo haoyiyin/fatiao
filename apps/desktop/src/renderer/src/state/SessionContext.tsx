@@ -203,19 +203,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
               return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
             })
           }
-          const opened = s.openedArtifactIds ?? []
-          const autoOpen = Boolean(a.format) && !opened.includes(a.id)
+          // Artifacts are never auto-opened: cards appear in chat only; the
+          // user opens them explicitly via ui/selectArtifact (card click).
           return {
             ...s,
             updatedAt: action.silent ? s.updatedAt : now,
             artifacts: [...s.artifacts, a],
             messages: nextMessages,
-            openedArtifactIds: autoOpen ? [...opened, a.id] : opened,
-            activeArtifactId: autoOpen ? a.id : s.activeArtifactId,
-            activeBrowserTabId: autoOpen ? null : s.activeBrowserTabId,
-            workspaceTabOrder: autoOpen
-              ? appendTab(ensureOrder(s), { kind: 'artifact', id: a.id })
-              : s.workspaceTabOrder,
           }
         })
       }

@@ -1,6 +1,5 @@
 import { useRef, useState, useCallback, useEffect, type PointerEvent as ReactPointerEvent } from 'react'
-import { FloatButton, Layout, Empty } from 'antd'
-import { GlobalOutlined } from '@ant-design/icons'
+import { Layout, Empty } from 'antd'
 import LeftSidebar from './LeftSidebar'
 import ChatPanel from '../chat/ChatPanel'
 import SkillsPanel from '../skills/SkillsPanel'
@@ -62,11 +61,6 @@ export default function AppShell(): JSX.Element {
     isValidSizes(layout.splitterSizes) ? [layout.splitterSizes[0], layout.splitterSizes[1]] : [70, 30]
   )
   const overlayHostRef = useRef<HTMLDivElement>(null)
-
-  // Tracks the most recent visible body (browser tab or artifact) so the
-  // FloatButton can reopen to the same place after a collapse.
-  type LastBody = { kind: 'browser'; tabId: string } | { kind: 'artifact'; artifactId: string } | null
-  const lastBodyRef = useRef<LastBody>(null)
 
   // Per-session open tracking (default collapsed)
   const [openedMap, setOpenedMap] = useState<Record<string, true>>({})
@@ -152,14 +146,6 @@ export default function AppShell(): JSX.Element {
 
   const handleCollapseOutput = useCallback(() => {
     if (!store.activeSessionId) return
-    // Snapshot the current body before collapsing so the FloatButton can reopen it.
-    if (activeSession?.activeBrowserTabId) {
-      lastBodyRef.current = { kind: 'browser', tabId: activeSession.activeBrowserTabId }
-    } else if (activeSession?.activeArtifactId) {
-      lastBodyRef.current = { kind: 'artifact', artifactId: activeSession.activeArtifactId }
-    } else {
-      lastBodyRef.current = null
-    }
     // Collapse drops the selected artifact so the panel stays closed until the user re-opens.
     // The browser tab stays alive: the view is only hidden (detached) in main, not blanked.
     if (activeSession?.activeArtifactId) {
@@ -177,7 +163,7 @@ export default function AppShell(): JSX.Element {
         return next
       })
     }
-  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, activeSession?.activeBrowserTabId, dispatch])
+  }, [store.activeSessionId, rightExpanded, activeSession?.activeArtifactId, dispatch])
 
   const handleShowOutput = useCallback(() => {
     if (!store.activeSessionId) return
@@ -197,16 +183,6 @@ export default function AppShell(): JSX.Element {
     })
     return unsub
   }, [handleShowOutput, store.activeSessionId, dispatch])
-
-  // SoR for last body: mirror the active body whenever it changes (not only collapse).
-  useEffect(() => {
-    if (!activeSession) return
-    if (activeSession.activeBrowserTabId) {
-      lastBodyRef.current = { kind: 'browser', tabId: activeSession.activeBrowserTabId }
-    } else if (activeSession.activeArtifactId) {
-      lastBodyRef.current = { kind: 'artifact', artifactId: activeSession.activeArtifactId }
-    }
-  }, [activeSession?.activeBrowserTabId, activeSession?.activeArtifactId])
 
   // Composer "add custom model" → Plugins panel with the target plugin's config selected
   useEffect(() => {
@@ -334,29 +310,6 @@ export default function AppShell(): JSX.Element {
                   onEnsureOpen={handleShowOutput}
                 />
               </div>
-            ) : null}
-            {!showOverlay && mainView === 'chat' && (activeSession?.openedBrowserTabs?.length ?? 0) > 0 ? (
-              <FloatButton
-                className="ft-browser-reopen"
-                icon={<GlobalOutlined />}
-                tooltip={t(settings.locale, 'output.browserReopen')}
-                onClick={() => {
-                  handleShowOutput()
-                  const last = lastBodyRef.current
-                  const sid = store.activeSessionId
-                  if (!sid) return
-                  if (last?.kind === 'browser' && (activeSession?.openedBrowserTabs ?? []).some((tb) => tb.id === last.tabId)) {
-                    dispatch({ type: 'ui/selectBrowserTab', sessionId: sid, tabId: last.tabId })
-                    void window.api.browser.focus({ tabId: last.tabId })
-                  } else if (last?.kind === 'artifact' && (activeSession?.openedArtifactIds ?? []).includes(last.artifactId)) {
-                    dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: last.artifactId })
-                  } else if ((activeSession?.openedBrowserTabs?.length ?? 0) > 0) {
-                    const tb = activeSession!.openedBrowserTabs![activeSession!.openedBrowserTabs!.length - 1]
-                    dispatch({ type: 'ui/selectBrowserTab', sessionId: sid, tabId: tb.id })
-                    void window.api.browser.focus({ tabId: tb.id })
-                  }
-                }}
-              />
             ) : null}
           </div>
         )}
