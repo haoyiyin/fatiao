@@ -24,7 +24,6 @@ import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './agent/a
 import { todoExtension, TODO_TOOL_NAME } from './agent/todo/todoTool'
 import { memoryExtension, MEMORY_TOOL_NAMES } from './agent/memory/memoryTools'
 import { probeBetterSqlite3 } from './agent/hermesTools'
-import { setDataRoot } from './automation/backend'
 import { setSettingsDataRoot } from './settings/store'
 
 // createBashWithHardTimeout returns pi's bash AgentTool, but bashGuard types it
@@ -52,7 +51,9 @@ function check(name: string, pass: boolean, detail: string): void {
 async function main(): Promise<number> {
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-agentface-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot
-  setDataRoot(dataRoot)
+  // pack backend reads FATIAO_DATA_ROOT lazily; best-effort propagate via service.
+  const { invokePluginService } = await import('./plugins/hostBridge')
+  await invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
   setSettingsDataRoot(dataRoot)
   const agentDir = join(dataRoot, 'agent')
   mkdirSync(agentDir, { recursive: true })

@@ -8,7 +8,6 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { setDataRoot } from './automation/backend'
 import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { importSessionCwdFile } from './artifact/tools'
@@ -77,7 +76,9 @@ async function main(): Promise<number> {
 
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-tools-e2e-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot
-  setDataRoot(dataRoot)
+  // pack backend reads FATIAO_DATA_ROOT lazily; best-effort propagate via service.
+  const { invokePluginService } = await import('./plugins/hostBridge')
+  await invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
   setSessionsDataRoot(dataRoot)
   setArtifactDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })

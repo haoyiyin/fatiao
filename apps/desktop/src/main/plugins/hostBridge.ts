@@ -1,0 +1,260 @@
+// plugins/hostBridge.ts — host-side bridge a pack backend.js registers against.
+//
+// PRECURSOR (S1): the bridge + registry are wired as infrastructure only. No
+// pack backend.js is authored yet, so nothing calls these beyond the loader in
+// pluginRuntime.ts. Fail-closed: every registerX validates its inputs and
+// stores handlers strictly under the calling pack's slug (cross-slug access is
+// forbidden — there is no API to reach another slug's handlers).
+
+import type { WebFrameMain } from 'electron'
+import type { PluginManifest } from '../pluginManifest'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+// ── Types ──
+
+export type PluginLifecycleEvent = {
+  type: 'app-ready' | 'before-quit' | 'plugin-enabled' | 'plugin-disabled'
+}
+
+export type PluginToolHandler = (args: any) => Promise<any>
+export type PluginIpcHandler = (
+  payload: any,
+  ctx: { senderFrame: WebFrameMain | null },
+) => Promise<any> | any
+export type PluginServiceHandler = (args: any) => Promise<any> | any
+export type PluginRetrievalHandler = (sessionId: string, args: any) => Promise<any>
+export type PluginLifecycleHandler = (event: PluginLifecycleEvent) => void | Promise<void>
+
+export type HostBridge = {
+  slug: string
+  // Controlled host require port (S2b). Resolves `id` from the HOST app root
+  // (not the pack dir), so a packaged pack with no node_modules above it can
+  // still load host-bundled libs. Allowlist-enforced — see REQUIRE_ALLOWLIST.
+  require(id: string): Promise<any>
+  registerTool(name: string, fn: PluginToolHandler, meta?: { description?: string }): void
+  registerIpcChannel(
+    channel: string,
+    handler: PluginIpcHandler,
+  ): void
+  registerService(name: string, fn: PluginServiceHandler): void
+  registerRetrieval(fn: PluginRetrievalHandler): void
+  onLifecycle(fn: PluginLifecycleHandler): void
+}
+
+// ── Registry ──
+
+type PackBackend = {
+  slug: string
+  tools: Map<string, { fn: PluginToolHandler; meta?: { description?: string } }>
+  channels: Map<string, PluginIpcHandler>
+  services: Map<string, PluginServiceHandler>
+  retrieval: PluginRetrievalHandler | null
+  lifecycle: PluginLifecycleHandler[]
+  disposers: Array<() => void | Promise<void>>
+  backendUrl?: string
+}
+
+/**
+ * Active pack backends, keyed by slug. Exported so the loader (pluginRuntime)
+ * can guard "load once per slug" and later steps (S8/S11) can invoke handlers.
+ * Everything inside is slug-scoped — there is no cross-slug accessor.
+ */
+export const activePackBackends = new Map<string, PackBackend>()
+
+// ── Host require port (S2b) ──
+
+//
+// SECURITY: this allowlist is the trust boundary. Packs run in-process in the
+// host main process, so bridge.require is containment-by-convention: a pack may
+// ONLY require these host-bundled modules. Anything not listed (fs, child_process,
+// node:fs, koffi-abuse paths, etc.) is unreachable through this port. Widening the
+// list without review breaks the sandbox model — packs must not gain arbitrary
+// module access.
+type AllowedRequireId = 'koffi' | 'linkedom' | 'turndown' | '@mozilla/readability' | 'electron' | '@ff-labs/fff-node'
+const REQUIRE_ALLOWLIST: readonly AllowedRequireId[] = [
+  'koffi',
+  'linkedom',
+  'turndown',
+  '@mozilla/readability',
+  'electron',
+  // S3: fatiao-file pack backend imports the native fff indexer lazily via
+  // hostRequire('@ff-labs/fff-node') — resolves from the HOST app root so its
+  // bundled native DLL loads in dev and packaged builds (matches web tools).
+  '@ff-labs/fff-node',
+]
+
+/**
+ * Resolve the host app root. In the Electron main process that is app.getAppPath()
+ * (packaged build → resources/app; dev → the source dir). Outside Electron (a
+ * non-Electron test harness) fall back to process.cwd() so the port still resolves
+ * against the repo's node_modules.
+ */
+function resolveAppRoot(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { app } = require('electron') as typeof import('electron')
+    if (typeof app?.getAppPath === 'function') return app.getAppPath()
+  } catch {
+    /* electron not present (non-Electron test context) */
+  }
+  return process.cwd()
+}
+
+/**
+ * Builds the per-pack `bridge.require(id)` resolver. It resolves `id` through a
+ * require rooted at the HOST app root (via createRequire + pathToFileURL import),
+ * then dynamically imports that absolute path so BOTH CJS and ESM host modules load.
+ * Non-allowlisted ids throw immediately. Each success is logged (slug + id).
+ */
+function makeHostRequire(slug: string): (id: string) => Promise<any> {
+  const req = createRequire(join(resolveAppRoot(), 'package.json'))
+  return async (id: string): Promise<any> => {
+    if (!(REQUIRE_ALLOWLIST as readonly string[]).includes(id)) {
+      throw new Error(
+        `[hostBridge ${slug}] require denied: '${id}' not in HostBridge allowlist [${REQUIRE_ALLOWLIST.join(', ')}]`,
+      )
+    }
+    console.log(`[hostBridge ${slug}] require ${id}`)
+    const resolved = req.resolve(id)
+    return import(pathToFileURL(resolved).href)
+  }
+}
+
+// ── Bridge factory ──
+
+/**
+ * Builds a hostBridge for one pack slug. Creates the registry entry if absent
+ * (the loader guarantees a fresh slug, so existing entries mean a re-activation
+ * that should be skipped). Every registerX validates and records a disposer
+ * that removes exactly its own handler.
+ */
+export function createHostBridge(slug: string, _manifest: PluginManifest | null): HostBridge {
+  let entry = activePackBackends.get(slug)
+  if (!entry) {
+    entry = {
+      slug,
+      tools: new Map(),
+      channels: new Map(),
+      services: new Map(),
+      retrieval: null,
+      lifecycle: [],
+      disposers: [],
+    }
+    activePackBackends.set(slug, entry)
+  }
+  const e = entry
+
+  const addDisposer = (d: () => void | Promise<void>) => {
+    e.disposers.push(d)
+  }
+
+  return {
+    slug,
+
+    require: makeHostRequire(slug),
+
+    registerTool(name, fn, meta) {
+      if (e.tools.has(name)) {
+        throw new Error(`[hostBridge ${slug}] duplicate tool: ${name}`)
+      }
+      e.tools.set(name, { fn, meta })
+      addDisposer(() => {
+        e.tools.delete(name)
+      })
+    },
+
+    registerIpcChannel(channel, handler) {
+      if (!channel.startsWith(`${slug}:`)) {
+        throw new Error(
+          `[hostBridge ${slug}] ipc channel must start with '${slug}:': ${channel}`,
+        )
+      }
+      if (e.channels.has(channel)) {
+        throw new Error(`[hostBridge ${slug}] duplicate ipc channel: ${channel}`)
+      }
+      e.channels.set(channel, handler)
+      addDisposer(() => {
+        e.channels.delete(channel)
+      })
+    },
+
+    registerService(name, handler) {
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name)) {
+        throw new Error(
+          `[hostBridge ${slug}] invalid service name (must match /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/): ${name}`,
+        )
+      }
+      if (e.services.has(name)) {
+        throw new Error(`[hostBridge ${slug}] duplicate service: ${name}`)
+      }
+      e.services.set(name, handler)
+      addDisposer(() => {
+        e.services.delete(name)
+      })
+    },
+
+    registerRetrieval(fn) {
+      if (e.retrieval) {
+        throw new Error(`[hostBridge ${slug}] retrieval already registered`)
+      }
+      e.retrieval = fn
+      addDisposer(() => {
+        e.retrieval = null
+      })
+    },
+
+    onLifecycle(fn) {
+      e.lifecycle.push(fn)
+      addDisposer(() => {
+        const i = e.lifecycle.indexOf(fn)
+        if (i >= 0) e.lifecycle.splice(i, 1)
+      })
+    },
+  }
+}
+
+// ── Dispose ──
+
+/**
+ * Runs every disposer the pack registered (each registerX contributed one that
+ * removes its own handler), then drops the slug entry. Idempotent: a second
+ * call on an already-removed slug is a no-op.
+ */
+export async function disposePackBackend(slug: string): Promise<void> {
+  const entry = activePackBackends.get(slug)
+  if (!entry) return
+  for (const d of entry.disposers) {
+    try {
+      await d()
+    } catch (err) {
+      console.error(`[hostBridge] disposer error for ${slug}:`, err)
+    }
+  }
+  activePackBackends.delete(slug)
+}
+
+// ── Invocation ──
+
+/**
+ * Invokes a pack-registered service. Throws when the slug is not active or the
+ * service name is not registered (fail-closed). No suitable E_* code exists in
+ * packages/shared for "plugin backend not active", so a clear plain Error is
+ * used per the migration plan.
+ */
+export async function invokePluginService(
+  slug: string,
+  name: string,
+  args: any,
+): Promise<any> {
+  const entry = activePackBackends.get(slug)
+  if (!entry) {
+    throw new Error(`[hostBridge] plugin backend not active: ${slug}`)
+  }
+  const fn = entry.services.get(name)
+  if (!fn) {
+    throw new Error(`[hostBridge] plugin service not registered: ${slug}/${name}`)
+  }
+  return fn(args)
+}

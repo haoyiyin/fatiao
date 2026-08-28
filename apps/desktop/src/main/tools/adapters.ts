@@ -1,71 +1,16 @@
 import type { BrowserWindow } from 'electron'
-import { app } from 'electron'
-import { existsSync } from 'fs'
-import { dirname, join, resolve, sep } from 'path'
-import koffi from 'koffi'
 import { z } from 'zod'
-import type { Observation, ToolDef } from './types'
+import type { ToolDef } from './types'
 import { register } from './registry'
-import * as b from '../automation/backend'
-import { messageBeep } from '../automation/native/win32'
 import { registerSkillTools } from './skillTools'
 import { registerPluginTools } from './pluginTools'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
-// ── Result mapping helpers ──
-
-/** Backend numeric: 1 → ok, 0 → fail */
-function numResult(n: number): Observation {
-  return n === 1 ? { ok: true } : { ok: false, message: 'operation failed' }
-}
-
-// ── System feedback ──
-function findSoundFile(name: string): string | null {
-  // Trust-boundary guard: `name` is tool input joined into paths. Allow only a
-  // plain basename, and re-verify the resolved path stays inside the sounds
-  // dir before touching the filesystem.
-  if (!/^[a-z0-9_-]+\.wav$/.test(name)) return null
-  const candidates: string[] = []
-  try {
-    if (app?.isPackaged && typeof process.resourcesPath === 'string') candidates.push(join(process.resourcesPath, 'sounds', name))
-    if (typeof app?.getAppPath === 'function') {
-      const appPath = app.getAppPath()
-      candidates.push(join(appPath, 'resources', 'sounds', name))
-      candidates.push(join(appPath, '..', 'resources', 'sounds', name))
-      candidates.push(join(appPath, '..', '..', 'resources', 'sounds', name))
-    }
-  } catch { /* electron app not available */ }
-  const cwd = process.cwd()
-  candidates.push(join(cwd, 'resources', 'sounds', name))
-  candidates.push(join(cwd, 'apps', 'desktop', 'resources', 'sounds', name))
-  for (const p of candidates) {
-    try {
-      const full = resolve(p)
-      if (!full.startsWith(resolve(dirname(p)) + sep)) continue
-      if (existsSync(full)) return full
-    } catch { /* ignore */ }
-  }
-  return null
-}
-const SND_ASYNC = 0x0001
-const SND_FILENAME = 0x00020000
-// Cached winmm handle: PlaySoundW with SND_ASYNC returns immediately, so one
-// module-level koffi.load beats a DLL reload per beep and never blocks the
-// event loop waiting for playback.
-let cachedWinmm: ReturnType<typeof koffi.load> | null = null
-function winPlaySound(path: string): boolean {
-  if (process.platform !== 'win32') return false
-  try {
-    cachedWinmm ??= koffi.load('winmm.dll')
-    const fn = cachedWinmm.stdcall('PlaySoundW', 'bool', ['str16', 'void *', 'uint32']) as (p: string, hmod: null, flags: number) => boolean
-    return fn(path, null, SND_FILENAME | SND_ASYNC)
-  } catch { return false }
-}
-
-/** findPicOp/findColorOp: ret=0 → found, ret=-1 → miss */
-function findResult(r: { ret: number; x: number; y: number }): Observation {
-  if (r.ret === 0) return { ok: true, value: { ret: r.ret, x: r.x, y: r.y } }
-  return { ok: false, message: 'not found', fatiaoCode: 'FIND_FAIL' }
+// Fail-closed guard: windowsOps executors are overlaid at registration time by the
+// fatiao-windows pack backend (familyTools.loadFamilyExecutors). If the pack is
+// absent the family is never registered, so this only fires as a last-resort guard.
+const throwUnavailable = (): never => {
+  throw new Error('[windowsOps] executor unavailable: fatiao-windows pack backend not active')
 }
 
 // ── Tool definitions ──
@@ -76,73 +21,73 @@ export const CORE_TOOLS: ToolDef[] = [
     name: 'mouse.moveTo',
     description: '移动鼠标到绝对坐标。当需要把鼠标移动到屏幕指定坐标操作目标时使用 / Use when you need to move the mouse to an exact screen position to act on a target.',
     schema: z.object({ x: z.number(), y: z.number() }),
-    fn: (args) => numResult(b.moveTo((args as { x: number; y: number }).x, (args as { x: number; y: number }).y))
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.moveR',
     description: '相对移动鼠标。当需要从当前位置按相对偏移移动鼠标时使用 / Use when you need to move the mouse by a relative offset from its current position.',
     schema: z.object({ rx: z.number(), ry: z.number() }),
-    fn: (args) => numResult(b.moveR((args as { rx: number; ry: number }).rx, (args as { rx: number; ry: number }).ry))
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.leftClick',
     description: '鼠标左键单击。当需要点击鼠标左键触发一次操作时使用 / Use when you need to click the left mouse button to trigger an action.',
     schema: z.object({}),
-    fn: () => numResult(b.leftClick())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.rightClick',
     description: '鼠标右键单击。当需要点击鼠标右键打开上下文菜单时使用 / Use when you need to click the right mouse button to open a context menu.',
     schema: z.object({}),
-    fn: () => numResult(b.rightClick())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.middleClick',
     description: '鼠标中键单击。当需要点击鼠标中键时使用 / Use when you need to click the middle mouse button.',
     schema: z.object({}),
-    fn: () => numResult(b.middleClick())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.leftDown',
     description: '鼠标左键按下。当需要按住左键不放以进行拖拽或连续选择时使用 / Use when you need to press and hold the left button for dragging or continuous selection.',
     schema: z.object({}),
-    fn: () => numResult(b.leftDown())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.leftUp',
     description: '鼠标左键弹起。当需要松开左键完成拖拽或选择时使用 / Use when you need to release the left button to finish a drag or selection.',
     schema: z.object({}),
-    fn: () => numResult(b.leftUp())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.rightDown',
     description: '鼠标右键按下。当需要按住右键不放时使用 / Use when you need to press and hold the right mouse button.',
     schema: z.object({}),
-    fn: () => numResult(b.rightDown())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.rightUp',
     description: '鼠标右键弹起。当需要松开右键时使用 / Use when you need to release the right mouse button.',
     schema: z.object({}),
-    fn: () => numResult(b.rightUp())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.wheelUp',
     description: '滚轮向上。当需要向上滚动页面或列表时使用 / Use when you need to scroll up a page or list.',
     schema: z.object({}),
-    fn: () => numResult(b.wheelUp())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.wheelDown',
     description: '滚轮向下。当需要向下滚动页面或列表时使用 / Use when you need to scroll down a page or list.',
     schema: z.object({}),
-    fn: () => numResult(b.wheelDown())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'mouse.doubleClick',
     description: '鼠标左键双击。当需要双击打开文件或程序时使用 / Use when you need to double-click to open a file or app.',
     schema: z.object({}),
-    fn: () => b.doubleClick().then((n) => numResult(n))
+    fn: () => throwUnavailable(),
   },
 
   // ── Keyboard ──
@@ -150,28 +95,25 @@ export const CORE_TOOLS: ToolDef[] = [
     name: 'key.press',
     description: '按键按下并弹起。当需要模拟一次完整按键（按下后弹起）时使用 / Use when you need to simulate a full keystroke (press then release).',
     schema: z.object({ vk: z.number() }),
-    fn: (args) => numResult(b.keyPress((args as { vk: number }).vk))
+    fn: () => throwUnavailable(),
   },
   {
     name: 'key.down',
     description: '按键按下。当需要按住某个键不放时使用 / Use when you need to press and hold a key.',
     schema: z.object({ vk: z.number() }),
-    fn: (args) => numResult(b.keyDown((args as { vk: number }).vk))
+    fn: () => throwUnavailable(),
   },
   {
     name: 'key.up',
     description: '按键弹起。当需要松开之前按下的键时使用 / Use when you need to release a key you held down.',
     schema: z.object({ vk: z.number() }),
-    fn: (args) => numResult(b.keyUp((args as { vk: number }).vk))
+    fn: () => throwUnavailable(),
   },
   {
     name: 'key.getState',
     description: '获取按键状态（按下为 true，弹起为 false）。当需要判断某个键当前是否被按下时使用 / Use when you need to check whether a key is currently held down.',
     schema: z.object({ vk: z.number() }),
-    fn: (args) => {
-      const v = b.getKeyState((args as { vk: number }).vk)
-      return { ok: true as const, value: v }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'key.sendText',
@@ -181,10 +123,7 @@ export const CORE_TOOLS: ToolDef[] = [
       title: z.string().optional(),
       hwnd: z.number().optional()
     }),
-    fn: (args) => {
-      const a = args as { text: string; title?: string; hwnd?: number }
-      return b.sendText(a.text, a.hwnd, a.title)
-    }
+    fn: () => throwUnavailable(),
   },
 
   // ── Vision ──
@@ -192,19 +131,13 @@ export const CORE_TOOLS: ToolDef[] = [
     name: 'vision.capture',
     description: '截取指定区域保存到文件。当需要把屏幕某区域截图保存下来时使用 / Use when you need to capture a screen region and save it to a file.',
     schema: z.object({ x1: z.number(), y1: z.number(), x2: z.number(), y2: z.number(), file: z.string() }),
-    fn: (args) => {
-      const a = args as { x1: number; y1: number; x2: number; y2: number; file: string }
-      return numResult(b.capture(a.x1, a.y1, a.x2, a.y2, a.file))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'vision.getColor',
     description: '获取指定坐标颜色。当需要读取屏幕上某个点的颜色值时使用 / Use when you need to read the color value at a specific point on screen.',
     schema: z.object({ x: z.number(), y: z.number() }),
-    fn: (args) => {
-      const a = args as { x: number; y: number }
-      return { ok: true as const, value: b.getColor(a.x, a.y) }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'vision.findPic',
@@ -215,10 +148,7 @@ export const CORE_TOOLS: ToolDef[] = [
       deltaColor: z.string().optional().default(''),
       sim: z.number().optional().default(0.9)
     }),
-    fn: (args) => {
-      const a = args as { x1: number; y1: number; x2: number; y2: number; picName: string; deltaColor?: string; sim?: number }
-      return findResult(b.findPicOp(a.x1, a.y1, a.x2, a.y2, a.picName, a.deltaColor ?? '', a.sim ?? 0.9))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'vision.findColor',
@@ -228,10 +158,7 @@ export const CORE_TOOLS: ToolDef[] = [
       color: z.string(),
       sim: z.number().optional().default(0.9)
     }),
-    fn: (args) => {
-      const a = args as { x1: number; y1: number; x2: number; y2: number; color: string; sim?: number }
-      return findResult(b.findColorOp(a.x1, a.y1, a.x2, a.y2, a.color, a.sim ?? 0.9))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'vision.cmpColor',
@@ -241,11 +168,7 @@ export const CORE_TOOLS: ToolDef[] = [
       color: z.string(),
       sim: z.number().optional().default(0.9)
     }),
-    fn: (args) => {
-      const a = args as { x: number; y: number; color: string; sim?: number }
-      const r = b.cmpColorOp(a.x, a.y, a.color, a.sim ?? 0.9)
-      return { ok: true as const, value: r === 1 }
-    }
+    fn: () => throwUnavailable(),
   },
 
   // ── Window ──
@@ -256,11 +179,7 @@ export const CORE_TOOLS: ToolDef[] = [
       className: z.string().optional(),
       title: z.string().optional()
     }),
-    fn: (args) => {
-      const a = args as { className?: string; title?: string }
-      const hwnd = b.findWindow(a.className ?? null, a.title ?? null)
-      return { ok: true as const, value: hwnd }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.bind',
@@ -272,66 +191,43 @@ export const CORE_TOOLS: ToolDef[] = [
       keypad: z.string().optional().default('normal'),
       public: z.boolean().optional().default(false)
     }),
-    fn: (args) => {
-      const a = args as { hwnd: number; display?: string; mouse?: string; keypad?: string; public?: boolean }
-      const mode = a.public ? 1 : 0
-      return numResult(b.bindWindow(a.hwnd, a.display ?? 'normal', a.mouse ?? 'normal', a.keypad ?? 'normal', mode))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.unbind',
     description: '解除窗口绑定。当需要解除当前窗口绑定以恢复前台操作时使用 / Use when you need to unbind the current window and return to normal foreground operation.',
     schema: z.object({}),
-    fn: () => numResult(b.unBindWindow())
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.isBind',
     description: '检查窗口是否已绑定。当需要确认某个窗口是否处于绑定状态时使用 / Use when you need to check whether a window is bound.',
     schema: z.object({ hwnd: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number }
-      return { ok: true as const, value: b.isBind(a.hwnd) === 1 }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.getTitle',
     description: '获取窗口标题。当需要读取窗口的标题文本时使用 / Use when you need to read the title text of a window.',
     schema: z.object({ hwnd: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number }
-      const value = b.getWindowTitle(a.hwnd)
-      return { ok: true as const, value }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.getClientRect',
     description: '获取窗口客户区屏幕坐标。当需要获取窗口客户区在屏幕上的位置与尺寸时使用 / Use when you need the on-screen position and size of the client area.',
     schema: z.object({ hwnd: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number }
-      const rect = b.getClientRect(a.hwnd)
-      if (!rect.ok) return { ok: false as const, message: '获取窗口客户区失败' }
-      return { ok: true as const, value: { x1: rect.x1, y1: rect.y1, x2: rect.x2, y2: rect.y2 } }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.getMousePointWindow',
     description: '获取鼠标所在窗口句柄。当需要知道鼠标当前悬停的窗口时使用 / Use when you need to find which window the mouse is currently over.',
     schema: z.object({}),
-    fn: () => {
-      const hwnd = b.getMousePointWindow()
-      return { ok: true as const, value: hwnd }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.getState',
     description: '获取窗口状态（是否存在、激活、最小化、最大化、置顶、挂起等）。当需要查询窗口的显示与激活状态时使用 / Use when you need to query the visible and active state of a window.',
     schema: z.object({ hwnd: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number }
-      const value = b.getWindowState(a.hwnd)
-      return { ok: true as const, value }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setState',
@@ -340,55 +236,37 @@ export const CORE_TOOLS: ToolDef[] = [
       hwnd: z.number(),
       state: z.enum(['close', 'topmost', 'untopmost', 'lock', 'unlock', 'hide', 'show', 'minimize', 'maximize'])
     }),
-    fn: (args) => {
-      const a = args as { hwnd: number; state: string }
-      return numResult(b.setWindowState(a.hwnd, a.state as Parameters<typeof b.setWindowState>[1]))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setPos',
     description: '设置窗口位置。当需要把窗口移动到指定屏幕坐标时使用 / Use when you need to move a window to a specific screen position.',
     schema: z.object({ hwnd: z.number(), x: z.number(), y: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number; x: number; y: number }
-      return numResult(b.setWindowPos(a.hwnd, a.x, a.y))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setSize',
     description: '设置窗口大小。当需要调整窗口的外框尺寸时使用 / Use when you need to resize a window by its outer frame.',
     schema: z.object({ hwnd: z.number(), width: z.number(), height: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number; width: number; height: number }
-      return numResult(b.setWindowSize(a.hwnd, a.width, a.height))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setClientSize',
     description: '设置窗口客户区大小。当需要调整窗口客户区的宽高时使用 / Use when you need to resize the client area of a window.',
     schema: z.object({ hwnd: z.number(), width: z.number(), height: z.number() }),
-    fn: (args) => {
-      const a = args as { hwnd: number; width: number; height: number }
-      return numResult(b.setWindowClientSize(a.hwnd, a.width, a.height))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setTitle',
     description: '设置窗口标题。当需要修改窗口的标题文本时使用 / Use when you need to change the title text of a window.',
     schema: z.object({ hwnd: z.number(), title: z.string().max(2048) }),
-    fn: (args) => {
-      const a = args as { hwnd: number; title: string }
-      return numResult(b.setWindowTitle(a.hwnd, a.title))
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'window.setTransparent',
     description: '设置窗口透明度（0=完全透明/不可见，255=完全不透明）。当需要让窗口半透明或完全透明时使用 / Use when you need to make a window semi-transparent or fully invisible.',
     schema: z.object({ hwnd: z.number(), alpha: z.number().min(0).max(255) }),
-    fn: (args) => {
-      const a = args as { hwnd: number; alpha: number }
-      return numResult(b.setTransparent(a.hwnd, a.alpha))
-    }
+    fn: () => throwUnavailable(),
   },
 
   // ── Click convenience ──
@@ -402,26 +280,7 @@ export const CORE_TOOLS: ToolDef[] = [
       percentY: z.number().min(0).max(100),
       button: z.enum(['left', 'right']).optional().default('left')
     }),
-    fn: (args) => {
-      const a = args as { hwnd?: number; title?: string; percentX: number; percentY: number; button?: 'left' | 'right' }
-      let h = a.hwnd
-      if (h == null || !b.isWindow(h)) {
-        if (a.title) {
-          h = b.findWindow(null, a.title)
-        }
-      }
-      if (!h || !b.isWindow(h)) {
-        return { ok: false as const, message: 'window not found' }
-      }
-      const rect = b.getClientRect(h)
-      if (!rect.ok) return { ok: false as const, message: 'getClientRect failed' }
-      const sx = rect.x1 + (rect.x2 - rect.x1) * a.percentX / 100
-      const sy = rect.y1 + (rect.y2 - rect.y1) * a.percentY / 100
-      b.moveTo(Math.round(sx), Math.round(sy))
-      const btn = a.button ?? 'left'
-      const clickR = btn === 'right' ? b.rightClick() : b.leftClick()
-      return numResult(clickR)
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'vision.clickPic',
@@ -435,17 +294,7 @@ export const CORE_TOOLS: ToolDef[] = [
       offsetY: z.number().optional().default(0),
       button: z.enum(['left', 'right']).optional().default('left')
     }),
-    fn: (args) => {
-      const a = args as { x1: number; y1: number; x2: number; y2: number; picName: string; deltaColor?: string; sim?: number; offsetX?: number; offsetY?: number; button?: 'left' | 'right' }
-      const fr = b.findPicOp(a.x1, a.y1, a.x2, a.y2, a.picName, a.deltaColor ?? '', a.sim ?? 0.9)
-      if (fr.ret !== 0) return { ok: false as const, message: 'not found', fatiaoCode: 'FIND_FAIL' }
-      const cx = fr.x + (a.offsetX ?? 0)
-      const cy = fr.y + (a.offsetY ?? 0)
-      b.moveTo(cx, cy)
-      const btn = a.button ?? 'left'
-      const clickR = btn === 'right' ? b.rightClick() : b.leftClick()
-      return { ok: true as const, value: { x: fr.x, y: fr.y } }
-    }
+    fn: () => throwUnavailable(),
   },
 
   // ── System ──
@@ -455,30 +304,14 @@ export const CORE_TOOLS: ToolDef[] = [
     schema: z.object({
       times: z.number().int().min(1).max(10).optional().default(1)
     }),
-    fn: async (args) => {
-      const a = args as { times?: number }
-      const n = a.times ?? 1
-      for (let i = 0; i < n; i++) {
-        messageBeep(0)
-        if (i < n - 1) await new Promise((r) => setTimeout(r, 150))
-      }
-      return { ok: true as const }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'system.playSound',
     description: '播放提示音（done/error/notify，三连音，间隔 150ms）。当需要播放完成、错误或通知的提示音时使用 / Use when you need to play a done, error, or notify chime.',
     // `volume` is best-effort: PlaySoundW ignores it. Schema kept for API stability.
     schema: z.object({ name: z.enum(['done', 'error', 'notify']).optional().default('done'), volume: z.number().min(0).max(1).optional() }),
-    fn: async (args) => {
-      const a = args as { name?: 'done' | 'error' | 'notify'; volume?: number }
-      const wav = a.name === 'done' ? findSoundFile('done.wav') : null
-      for (let i = 0; i < 3; i++) {
-        if (!wav || !winPlaySound(wav)) (messageBeep as unknown as (t: number) => boolean)(0)
-        if (i < 2) await new Promise((r) => setTimeout(r, 150))
-      }
-      return { ok: true as const }
-    }
+    fn: () => throwUnavailable(),
   },
   {
     name: 'process.kill',

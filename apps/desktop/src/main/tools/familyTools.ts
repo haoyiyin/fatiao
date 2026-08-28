@@ -15,6 +15,9 @@ import { capabilityEnabled, type CapabilityKey } from '../pluginHost/capabilityR
 import { listEnabledPluginMetas, pluginsRoot } from '../pluginsStore'
 import { validatePluginToolSpec, type PluginToolSpec } from '../pluginToolSpec'
 import type { ToolRisk } from '../agent/types'
+// activePackBackends is cycle-free here (hostBridge → pluginManifest only); used
+// to read the fatiao-web pack backend's registered tool handlers for overlay.
+import { activePackBackends } from '../plugins/hostBridge'
 
 // The six families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
 // owner table is total without listing every (unrelated) manifest capability.
@@ -187,10 +190,61 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
   if (needs((n) => /^(mouse|key|vision|window)\./.test(n) || n === 'system.beep' || n === 'system.playSound')) {
     const m = await import('./adapters')
     addAll(m.CORE_TOOLS)
+    // S5b prefer-pack: overlay fatiao-windows pack backend handlers over the
+    // host koffi executors when the pack ships a backend.js. loadPackBackend is
+    // pulled via dynamic import (breaks the pluginRuntime → bridgePolicy →
+    // familyTools cycle). Fail-closed: an import/register failure throws and
+    // fails the whole sync. The host ToolDef's schema/description/risk are
+    // preserved; only fn is replaced by the pack handler, so arg validation
+    // stays identical. (system.beep / system.playSound live in this same host
+    // registration and are covered by the same loop — the pack registers both.)
+    const { loadPackBackend } = await import('../pluginRuntime')
+    const root = findBundledPackRoot()
+    if (root) {
+      await loadPackBackend(join(root, 'fatiao-windows'), 'fatiao-windows')
+      const be = activePackBackends.get('fatiao-windows')
+      if (be) {
+        const winNs = /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/
+        for (const def of m.CORE_TOOLS) {
+          // only windowsOps-family host defs — CORE_TOOLS also carries
+          // process.kill + web tools owned by other families.
+          if (!winNs.test(def.name)) continue
+          const pack = be.tools.get(def.name)
+          const host = map.get(def.name)
+          if (pack && host) map.set(def.name, { ...host, fn: pack.fn })
+        }
+      }
+    }
   }
   if (needs((n) => n.startsWith('clipboard.') || n === 'system.notify')) {
     const m = await import('./clipboardNotifyTools')
     addAll(m.CLIPBOARD_NOTIFY_TOOLS)
+    // S4 prefer-pack: overlay fatiao-clipboard + fatiao-notify pack backend
+    // handlers over the host executors when the packs ship a backend.js.
+    // loadPackBackend is pulled via dynamic import (breaks the pluginRuntime →
+    // bridgePolicy → familyTools cycle). Fail-closed: an import/register failure
+    // throws and fails the whole sync. The host ToolDef's schema/description/risk
+    // are preserved; only fn is replaced by the pack handler.
+    const { loadPackBackend } = await import('../pluginRuntime')
+    const root = findBundledPackRoot()
+    if (root) {
+      await loadPackBackend(join(root, 'fatiao-clipboard'), 'fatiao-clipboard')
+      const cb = activePackBackends.get('fatiao-clipboard')
+      if (cb) {
+        for (const name of ['clipboard.get', 'clipboard.set']) {
+          const pack = cb.tools.get(name)
+          const host = map.get(name)
+          if (pack && host) map.set(name, { ...host, fn: pack.fn })
+        }
+      }
+      await loadPackBackend(join(root, 'fatiao-notify'), 'fatiao-notify')
+      const nf = activePackBackends.get('fatiao-notify')
+      if (nf) {
+        const pack = nf.tools.get('system.notify')
+        const host = map.get('system.notify')
+        if (pack && host) map.set('system.notify', { ...host, fn: pack.fn })
+      }
+    }
   }
   if (needs((n) => n.startsWith('browser.'))) {
     const m = await import('./browserTools')
@@ -199,11 +253,49 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
   if (needs((n) => n.startsWith('file.'))) {
     const m = await import('./fileSearch')
     addAll(m.FILE_SEARCH_TOOLS)
+    // S3 prefer-pack: overlay fatiao-file pack backend handlers over the host
+    // executors when the pack ships a backend.js. loadPackBackend is pulled via
+    // dynamic import (breaks the pluginRuntime → bridgePolicy → familyTools
+    // cycle). It is fail-closed: an import/register failure throws and fails the
+    // whole sync. The host ToolDef's schema/description/risk are preserved; only
+    // fn is replaced by the pack handler, so arg validation stays identical.
+    const { loadPackBackend } = await import('../pluginRuntime')
+    const root = findBundledPackRoot()
+    if (root) {
+      await loadPackBackend(join(root, 'fatiao-file'), 'fatiao-file')
+      const be = activePackBackends.get('fatiao-file')
+      if (be) {
+        for (const def of m.FILE_SEARCH_TOOLS) {
+          const pack = be.tools.get(def.name)
+          const host = map.get(def.name)
+          if (pack && host) map.set(def.name, { ...host, fn: pack.fn })
+        }
+      }
+    }
   }
   if (needs((n) => n.startsWith('web.'))) {
     // webTools re-exports WEB_SEARCH_TOOL from webSearch, so one import yields both.
     const m = await import('./webTools')
     addAll([m.WEB_FETCH_TOOL, m.WEB_SEARCH_TOOL])
+    // S2 prefer-pack: overlay fatiao-web pack backend handlers over the host
+    // executors when the pack ships a backend.js. loadPackBackend is pulled via
+    // dynamic import (breaks the pluginRuntime → bridgePolicy → familyTools
+    // cycle). It is fail-closed: an import/register failure throws and fails the
+    // whole sync. The host ToolDef's schema/description/risk are preserved; only
+    // fn is replaced by the pack handler, so arg validation stays identical.
+    const { loadPackBackend } = await import('../pluginRuntime')
+    const root = findBundledPackRoot()
+    if (root) {
+      await loadPackBackend(join(root, 'fatiao-web'), 'fatiao-web')
+      const be = activePackBackends.get('fatiao-web')
+      if (be) {
+        for (const name of [m.WEB_FETCH_TOOL.name, m.WEB_SEARCH_TOOL.name]) {
+          const pack = be.tools.get(name)
+          const host = map.get(name)
+          if (pack && host) map.set(name, { ...host, fn: pack.fn })
+        }
+      }
+    }
   }
   return map
 }

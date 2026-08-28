@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { isAbsolute, join, relative, resolve, sep } from 'path'
+import { pathToFileURL } from 'url'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import {
   listEnabledPluginMetas,
@@ -11,6 +12,24 @@ import { validatePluginToolSpec, type PluginToolSpec } from './pluginToolSpec'
 export { validatePluginToolSpec } from './pluginToolSpec'
 export type { PluginToolSpec } from './pluginToolSpec'
 import { readPluginManifestFile, DESKTOP_BRIDGE_SLUG } from './pluginManifest'
+import {
+  activePackBackends,
+  createHostBridge,
+  disposePackBackend,
+  invokePluginService,
+  type HostBridge,
+  type PluginLifecycleEvent,
+} from './plugins/hostBridge'
+// Re-exported so callers (S8/S11 enable/disable wiring) reach the registry and
+// invocation helpers from one module.
+//
+// TODO(S11): call disposePackBackend(slug) on the disable/uninstall path
+// (plugin.setEnabled(false) / plugin.remove in pluginTools.ts, plugins:setEnabled
+// in pluginsIpc.ts). pluginRuntime.ts itself owns no disable/remove handler, so
+// no hook is added here in S1 (per the plan: do not add new hooks in other
+// files in this step).
+export { disposePackBackend, invokePluginService, activePackBackends, createHostBridge }
+export type { HostBridge, PluginLifecycleEvent }
 import { assertSafeUrl, assertResolvedIp } from './tools/urlGuard'
 import { resolveSessionCwd } from './session/store'
 import { withInputMutex } from './agent/inputMutex'
@@ -102,6 +121,90 @@ function slugAndToolFromName(name: string): { slug: string; tool: string } | nul
   const m = /^plugin\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(name)
   if (!m) return null
   return { slug: m[1], tool: m[2] }
+}
+
+// ── Pack backend loader (S1 precursor) ──
+//
+// A pack MAY ship a `backend.js` next to plugin.json. It is OPTIONAL: when the
+// file is absent the loader returns silently and no behavior changes. The
+// loader is wired as infrastructure only in this step — no enabled-pack path
+// calls it yet. The actual enable/disable call sites (syncFamilyRegistrations
+// in familyTools.ts, plugin.setEnabled / plugin.remove in pluginTools.ts) are
+// touched in later steps (S8/S11); see TODOs below.
+
+/**
+ * Loads a pack's backend.js (if present) and runs its `register(bridge)` once.
+ * Returns without throwing when the backend file is absent (backends optional).
+ * Throws (pack-attributed) when the import fails or the module has no usable
+ * register export — tool/service registration failures must surface, not be
+ * swallowed (AGENTS.md rule).
+ *
+ * Resolution: manifest `backend` field overrides the filename; otherwise the
+ * loader falls back to `backend.js`. `pathToFileURL` is MANDATORY on win32 so
+ * the file: URL import resolves correctly.
+ */
+export async function loadPackBackend(packRoot: string, slug: string): Promise<void> {
+  // Guard: load once per slug; skip if already active.
+  if (activePackBackends.has(slug)) return
+
+  const manifest = readPluginManifestFile(packRoot)
+  const backendFile = manifest?.backend ?? 'backend.js'
+  const backendPath = join(packRoot, backendFile)
+  if (!existsSync(backendPath)) return // backends optional; silent
+
+  let mod: { register?: unknown; default?: unknown }
+  try {
+    mod = (await import(pathToFileURL(backendPath).href)) as typeof mod
+  } catch (err) {
+    throw new Error(
+      `[pluginRuntime] failed to import backend for pack '${slug}' at ${backendPath}: ${err instanceof Error ? err.message : String(err)}`,
+    )
+  }
+
+  const registerFn = resolveRegister(mod)
+  if (typeof registerFn !== 'function') {
+    throw new Error(
+      `[pluginRuntime] backend for pack '${slug}' has no register export (expected named export 'register' or a default exporting a register function)`,
+    )
+  }
+
+  const bridge = createHostBridge(slug, manifest)
+  try {
+    const extra = await registerFn(bridge)
+    if (typeof extra === 'function') {
+      // register() may return a disposer fn; keep it as an extra disposer.
+      activePackBackends.get(slug)?.disposers.push(extra as () => void | Promise<void>)
+    }
+  } catch (err) {
+    // Roll back any partial registration before rethrowing.
+    await disposePackBackend(slug).catch(() => {})
+    throw new Error(
+      `[pluginRuntime] backend register() failed for pack '${slug}': ${err instanceof Error ? err.message : String(err)}`,
+    )
+  }
+}
+
+/** Accepts named `register`, a default function, or a default object with `.register`. */
+function resolveRegister(mod: { register?: unknown; default?: unknown }): unknown {
+  if (typeof mod.register === 'function') return mod.register
+  if (typeof mod.default === 'function') return mod.default
+  const def = mod.default as { register?: unknown } | undefined
+  if (def && typeof def.register === 'function') return def.register
+  return undefined
+}
+
+/**
+ * Enumerates enabled packs and loads each backend once. Additive helper for
+ * the enable flow; NOT called by any existing path in this step.
+ *
+ * TODO(S8): call from syncFamilyRegistrations (familyTools.ts) after family
+ * tool registration, so a freshly enabled pack's backend boots.
+ */
+export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
+  for (const row of listEnabledPluginMetas(dataRoot)) {
+    if (activePackBackends.has(row.slug)) continue
+    await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug)
+  }
 }
 
 // ── Load ──

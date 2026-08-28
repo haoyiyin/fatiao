@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
-import * as AutomationBackend from './automation/backend'
+import { invokePluginService } from './plugins/hostBridge'
 import { registerKnowledgeTools, setKnowledgeSidecar, registerSkillTools, registerPluginTools } from './tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
@@ -44,7 +44,6 @@ import { registerBrowserIpc } from './browser/ipc'
 import { registerWindowIpc } from './windowIpc'
 import { setupTray, setTrayLocale, destroyTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
-import './automation/native/input' // fires INPUT size assert at startup
 
 // ── Global error capture ──────────────────────────────────────────────────────
 // No handler ⇒ Electron shows the modal "A JavaScript error occurred in the main
@@ -232,7 +231,6 @@ if (gotLock) {
       process.env['FATIAO_DATA_ROOT']?.trim() || join(app.getPath('appData'), 'Fatiao')
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     migrateAgentLayoutIfNeeded(dataRoot)
-    AutomationBackend.setDataRoot(dataRoot)
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
     setSessionsDataRoot(dataRoot)
@@ -261,7 +259,7 @@ if (gotLock) {
       }, 3000)
     }
     // Register IPC handlers
-    registerAutomationIpc(AutomationBackend)
+    registerAutomationIpc()
     // Fatiao host tools: static STAGE1 skill.* / plugin.* defs — registered once
     // here (was lost when registerCoreTools left the boot path in f91c405).
     registerSkillTools()
@@ -271,6 +269,7 @@ if (gotLock) {
     // the family registration.
     void syncFamilyRegistrations(dataRoot)
       .then(() => assertBridgedRegistryComplete(dataRoot))
+      .then(() => invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {}))
       .catch((err) => {
         console.error('[boot] bridged tool registry incomplete:', err)
         app.exit(1)

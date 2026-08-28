@@ -1,0 +1,160 @@
+// fatiao-file/backend.js — pack backend for the file family (S3).
+//
+// Plain ESM. Reimplements the host fileSearch executors (file.search /
+// file.grep) so the family layer can overlay pack handlers over host
+// executors. Loaded by pluginRuntime.loadPackBackend via pathToFileURL import;
+// the host bridge forwards registerTool('file.search'|'file.grep', fn) handlers.
+//
+// The native indexer @ff-labs/fff-node is pulled via the host require port
+// (S2b): captured at register() time from bridge.require so the module resolves
+// from the HOST app root (packaged packs have no node_modules of their own).
+// Bare dynamic imports are replaced. The fff native DLL is loaded lazily on the
+// first tool call (getFinder), never at register() time.
+//
+// Packs cannot import @fatiao/shared or host TS modules, so the host
+// capabilityEnabled(dataRoot,'memory') gate is reimplemented below over node:fs.
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// Host require port (S2b). Captured at register() time from bridge.require so
+// lib imports resolve from the HOST app root (packaged packs have no node_modules
+// of their own). Bare dynamic imports are replaced everywhere below.
+let hostRequire = null
+
+// ── Host-port equivalents (no host module import) ──
+
+function dataRoot() {
+  return process.env['FATIAO_DATA_ROOT'] ?? ''
+}
+
+// Mirror of host capabilityEnabled(dataRoot, 'memory'): the memory capability is
+// open iff some ENABLED plugin manifest declares a truthy `capabilities.memory`
+// (object-typed caps are open merely by being present). Reimplemented over
+// node:fs because packs cannot import host TS modules; reads the same SoR the
+// host reads — agent/plugins/<slug>/plugin.json plus disabled.json.
+function memoryCapabilityEnabled(root) {
+  if (!root) return false
+  try {
+    const pluginsDir = join(root, 'agent', 'plugins')
+    if (!existsSync(pluginsDir)) return false
+    let disabled = new Set()
+    const disabledPath = join(pluginsDir, 'disabled.json')
+    if (existsSync(disabledPath)) {
+      try {
+        const raw = JSON.parse(readFileSync(disabledPath, 'utf-8'))
+        if (Array.isArray(raw)) disabled = new Set(raw.filter((x) => typeof x === 'string'))
+      } catch {
+        // corrupt disabled.json ⇒ treat as empty (fail toward closed)
+      }
+    }
+    for (const name of readdirSync(pluginsDir)) {
+      if (disabled.has(name)) continue
+      const manifestPath = join(pluginsDir, name, 'plugin.json')
+      if (!existsSync(manifestPath)) continue
+      let manifest
+      try {
+        manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'))
+      } catch {
+        continue
+      }
+      const mem = manifest && manifest.capabilities && manifest.capabilities.memory
+      if (mem === undefined || mem === null) continue
+      if (typeof mem === 'object') return true
+      if (Boolean(mem)) return true
+    }
+  } catch {
+    // any fs error ⇒ capability closed (fail-closed, matches host)
+  }
+  return false
+}
+
+// Memory package disabled => hide agent/memory/ results from file.search/file.grep.
+// Results are relative to dataRoot, so compare against the relative marker.
+function memoryHiddenFilter() {
+  if (!dataRoot() || memoryCapabilityEnabled(dataRoot())) return () => true
+  const marker = 'agent/memory/'
+  return (p) => !p.toLowerCase().replace(/\\/g, '/').startsWith(marker)
+}
+
+// ── Lazy native finder singleton ──
+
+let finderPromise = null
+let initError = null
+
+async function getFinder() {
+  if (initError) throw new Error(initError)
+  if (!finderPromise) {
+    finderPromise = (async () => {
+      const root = dataRoot()
+      if (!root) throw new Error('FATIAO_DATA_ROOT 未设置，无法初始化本地搜索')
+      // Resolves from the HOST app root (S2b bridge.require). fff-node's loader
+      // locates its native DLL relative to its own node_modules entry, so the
+      // host-path resolution is what makes the native load work in both dev and
+      // packaged builds.
+      const mod = await hostRequire('@ff-labs/fff-node')
+      const r = await mod.FileFinder.create({ basePath: root, aiMode: true })
+      if (!r.ok) {
+        initError = `本地搜索索引初始化失败: ${String(r.error).slice(0, 200)}`
+        throw new Error(initError)
+      }
+      return r.value
+    })().catch((e) => {
+      finderPromise = null
+      throw e
+    })
+  }
+  return finderPromise
+}
+
+// ── file.search ──
+
+async function fileSearch(args) {
+  const finder = await getFinder()
+  const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
+  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  const pathFilter = args.path ? (p) => p.startsWith(args.path) : () => true
+  const memFilter = memoryHiddenFilter()
+  const items = r.value.items
+    .filter((it) => pathFilter(it.relativePath) && memFilter(it.relativePath))
+    .slice(0, args.limit ?? 20)
+    .map((it) => ({ path: it.relativePath, size: it.size, modified: it.modified }))
+  return {
+    ok: true,
+    value: { query: args.query, total: items.length, indexedFiles: r.value.totalFiles, items },
+  }
+}
+
+// ── file.grep ──
+
+async function fileGrep(args) {
+  const finder = await getFinder()
+  const r = await finder.grep(args.query, {
+    mode: args.regex ? 'regex' : 'plain',
+    smartCase: true,
+    pageSize: args.limit ?? 20,
+    beforeContext: args.context ?? 0,
+    afterContext: args.context ?? 0,
+    maxMatchesPerFile: 20,
+    timeBudgetMs: 8000,
+  })
+  if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
+  const pathFilter = args.path ? (p) => p.startsWith(args.path) : () => true
+  const memFilter = memoryHiddenFilter()
+  const items = r.value.items
+    .filter((m) => pathFilter(m.relativePath) && memFilter(m.relativePath))
+    .slice(0, args.limit ?? 20)
+    .map((m) => ({ path: m.relativePath, line: m.lineNumber, content: m.lineContent }))
+  return {
+    ok: true,
+    value: { query: args.query, total: items.length, items },
+  }
+}
+
+// ── Registration ──
+
+export function register(bridge) {
+  hostRequire = bridge.require
+  bridge.registerTool('file.search', fileSearch)
+  bridge.registerTool('file.grep', fileGrep)
+}

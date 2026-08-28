@@ -1,34 +1,11 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-
-export type AutomationBackend = {
-  moveTo(x: number, y: number): number
-  moveR(rx: number, ry: number): number
-  leftClick(): number
-  leftDown(): number
-  leftUp(): number
-  rightClick(): number
-  rightDown(): number
-  rightUp(): number
-  middleClick(): number
-  wheelUp(): number
-  wheelDown(): number
-  keyPress(vk: number): number
-  keyDown(vk: number): number
-  keyUp(vk: number): number
-  bindWindow(hwnd: number, display: string, mouse: string, keypad: string, mode: number): number
-  unBindWindow(): number
-  isBind(hwnd: number): number
-  findWindow(className: string | null, title: string | null): number
-  getWindowTitle(hwnd: number): string
-  getClientRect(hwnd: number): { ok: boolean; x1: number; y1: number; x2: number; y2: number }
-  getMousePointWindow(): number
-  capture(x1: number, y1: number, x2: number, y2: number, file: string): number
-  getColor(x: number, y: number): string
-  findPicOp(x1: number, y1: number, x2: number, y2: number, picName: string, deltaColor: string, sim: number): { ret: number; x: number; y: number }
-  findColorOp(x1: number, y1: number, x2: number, y2: number, colorStr: string, sim: number): { ret: number; x: number; y: number }
-  cmpColorOp(x: number, y: number, colorStr: string, sim: number): number
-}
+// S5b: read the active fatiao-windows pack backend so renderer-facing
+// automation calls can resolve through its tool handlers (hostBridge is a
+// cycle-free leaf — automationIpc is imported only by index.ts). Preferring
+// the pack keeps the shippable koffi engine as source of truth with host
+// fallback when the pack is absent.
+import { activePackBackends, invokePluginService } from './plugins/hostBridge'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -106,8 +83,59 @@ function mapError(err: unknown): { message: string; fatiaoCode?: string; zod?: b
   return { message }
 }
 
+// ── Pack-backed resolution (S5b) ──
+// Route renderer-facing automation calls through the fatiao-windows pack backend's
+// tool handlers (the same koffi engine, shippable independently). Fail-closed: if
+// the pack backend is inactive or the tool is absent, throw (the caller maps the
+// error onto a failure response). Pack tool handlers return Observation shapes;
+// obsToResult maps them onto the {ok, value} contract the renderer already
+// consumes so behavior is identical.
+type PackObs = { ok: boolean; value?: unknown; message?: string; fatiaoCode?: string }
+
+function obsToResult(obs: PackObs): Result<unknown> {
+  return obs.ok
+    ? success(obs.value)
+    : failure({ message: obs.message ?? 'pack tool failed', fatiaoCode: obs.fatiaoCode })
+}
+
+async function resolveWindowsTool(
+  toolId: string,
+  args: Record<string, unknown>,
+): Promise<Result<unknown>> {
+  const be = activePackBackends.get('fatiao-windows')
+  const t = be?.tools.get(toolId)
+  if (!be || !t) {
+    throw new Error('[automationIpc] fatiao-windows pack backend not active')
+  }
+  try {
+    const obs = (await t.fn(args)) as PackObs
+    return obsToResult(obs)
+  } catch (err) {
+    return failure(mapError(err))
+  }
+}
+
+// ── Pack-backed resolution (S6b) ──
+// Backend-function-level services (fatiao-windows pack) for the 5 Win32 ops that
+// have no tool-layer equivalent (isBind/getClientRect/findPicOp/findColorOp/
+// cmpColorOp). Service arg/return shapes are byte-identical to host backend.ts,
+// so the same success()/error wrapping applies unchanged around the returned
+// value. Fail-closed: if the pack backend is inactive or the service is
+// unregistered, throw (caller maps to failure). Mid-execution errors propagate.
+async function resolveWindowsService(
+  name: string,
+  args: Record<string, unknown>,
+): Promise<Result<unknown>> {
+  const be = activePackBackends.get('fatiao-windows')
+  if (!be || !be.services.has(name)) {
+    throw new Error('[automationIpc] fatiao-windows pack backend not active')
+  }
+  // Service present: run it. Mid-execution errors propagate (no host fallback).
+  return success(await invokePluginService('fatiao-windows', name, args))
+}
+
 // ── Register handlers ──
-export function registerAutomationIpc(backend: AutomationBackend): void {
+export function registerAutomationIpc(): void {
   // Dashboard connectivity probe (preload automationPing / App.tsx)
   ipcMain.handle('automation:ping', async () => success({ pong: true as const }))
 
@@ -116,7 +144,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:moveTo', async (_e, params: unknown) => {
     try {
       const { x, y } = MoveToSchema.parse(params)
-      return success(backend.moveTo(x, y))
+      return await resolveWindowsTool('mouse.moveTo', { x, y })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -125,7 +153,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:moveR', async (_e, params: unknown) => {
     try {
       const { rx, ry } = MoveRSchema.parse(params)
-      return success(backend.moveR(rx, ry))
+      return await resolveWindowsTool('mouse.moveR', { rx, ry })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -133,7 +161,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:leftClick', async () => {
     try {
-      return success(backend.leftClick())
+      return await resolveWindowsTool('mouse.leftClick', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -141,7 +169,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:leftDown', async () => {
     try {
-      return success(backend.leftDown())
+      return await resolveWindowsTool('mouse.leftDown', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -149,7 +177,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:leftUp', async () => {
     try {
-      return success(backend.leftUp())
+      return await resolveWindowsTool('mouse.leftUp', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -157,7 +185,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:rightClick', async () => {
     try {
-      return success(backend.rightClick())
+      return await resolveWindowsTool('mouse.rightClick', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -165,7 +193,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:rightDown', async () => {
     try {
-      return success(backend.rightDown())
+      return await resolveWindowsTool('mouse.rightDown', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -173,7 +201,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:rightUp', async () => {
     try {
-      return success(backend.rightUp())
+      return await resolveWindowsTool('mouse.rightUp', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -181,7 +209,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:middleClick', async () => {
     try {
-      return success(backend.middleClick())
+      return await resolveWindowsTool('mouse.middleClick', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -189,7 +217,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:wheelUp', async () => {
     try {
-      return success(backend.wheelUp())
+      return await resolveWindowsTool('mouse.wheelUp', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -197,7 +225,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:wheelDown', async () => {
     try {
-      return success(backend.wheelDown())
+      return await resolveWindowsTool('mouse.wheelDown', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -208,7 +236,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:keyPress', async (_e, params: unknown) => {
     try {
       const { vk } = KeySchema.parse(params)
-      return success(backend.keyPress(vk))
+      return await resolveWindowsTool('key.press', { vk })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -217,7 +245,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:keyDown', async (_e, params: unknown) => {
     try {
       const { vk } = KeySchema.parse(params)
-      return success(backend.keyDown(vk))
+      return await resolveWindowsTool('key.down', { vk })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -226,7 +254,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:keyUp', async (_e, params: unknown) => {
     try {
       const { vk } = KeySchema.parse(params)
-      return success(backend.keyUp(vk))
+      return await resolveWindowsTool('key.up', { vk })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -240,7 +268,10 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
       if (isDxBind(p)) {
         return failure({ message: 'Bind DX mode not supported', fatiaoCode: 'E_BIND_DX' })
       }
-      return success(backend.bindWindow(p.hwnd, p.display, p.mouse, p.keypad, p.mode))
+      return await resolveWindowsTool(
+        'window.bind',
+        { hwnd: p.hwnd, display: p.display, mouse: p.mouse, keypad: p.keypad, public: p.mode === 1 }
+      )
     } catch (err) {
       return failure(mapError(err))
     }
@@ -248,7 +279,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:unBindWindow', async () => {
     try {
-      return success(backend.unBindWindow())
+      return await resolveWindowsTool('window.unbind', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -257,7 +288,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:isBind', async (_e, params: unknown) => {
     try {
       const { hwnd } = IsBindSchema.parse(params)
-      return success(backend.isBind(hwnd))
+      return await resolveWindowsService('isBind', { hwnd })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -268,7 +299,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:findWindow', async (_e, params: unknown) => {
     try {
       const { class_name, title } = FindWindowSchema.parse(params)
-      return success(backend.findWindow(class_name, title))
+      return await resolveWindowsTool('window.find', { className: class_name, title })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -277,7 +308,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:getWindowTitle', async (_e, params: unknown) => {
     try {
       const { hwnd } = HwndSchema.parse(params)
-      return success(backend.getWindowTitle(hwnd))
+      return await resolveWindowsTool('window.getTitle', { hwnd })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -286,7 +317,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:getClientRect', async (_e, params: unknown) => {
     try {
       const { hwnd } = HwndSchema.parse(params)
-      return success(backend.getClientRect(hwnd))
+      return await resolveWindowsService('getClientRect', { hwnd })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -294,7 +325,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
 
   ipcMain.handle('automation:getMousePointWindow', async () => {
     try {
-      return success(backend.getMousePointWindow())
+      return await resolveWindowsTool('window.getMousePointWindow', {})
     } catch (err) {
       return failure(mapError(err))
     }
@@ -305,7 +336,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:capture', async (_e, params: unknown) => {
     try {
       const p = CaptureSchema.parse(params)
-      return success(backend.capture(p.x1, p.y1, p.x2, p.y2, p.file))
+      return await resolveWindowsTool('vision.capture', { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, file: p.file })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -314,7 +345,7 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:getColor', async (_e, params: unknown) => {
     try {
       const p = GetColorSchema.parse(params)
-      return success(backend.getColor(p.x, p.y))
+      return await resolveWindowsTool('vision.getColor', { x: p.x, y: p.y })
     } catch (err) {
       return failure(mapError(err))
     }
@@ -323,7 +354,10 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:findPic', async (_e, params: unknown) => {
     try {
       const p = FindPicSchema.parse(params)
-      return success(backend.findPicOp(p.x1, p.y1, p.x2, p.y2, p.pic_name, p.delta_color, p.sim))
+      return await resolveWindowsService(
+        'findPicOp',
+        { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, picName: p.pic_name, deltaColor: p.delta_color, sim: p.sim }
+      )
     } catch (err) {
       return failure(mapError(err))
     }
@@ -332,7 +366,10 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:findColor', async (_e, params: unknown) => {
     try {
       const p = FindColorSchema.parse(params)
-      return success(backend.findColorOp(p.x1, p.y1, p.x2, p.y2, p.color, p.sim))
+      return await resolveWindowsService(
+        'findColorOp',
+        { x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, colorStr: p.color, sim: p.sim }
+      )
     } catch (err) {
       return failure(mapError(err))
     }
@@ -341,7 +378,10 @@ export function registerAutomationIpc(backend: AutomationBackend): void {
   ipcMain.handle('automation:cmpColor', async (_e, params: unknown) => {
     try {
       const p = CmpColorSchema.parse(params)
-      return success(backend.cmpColorOp(p.x, p.y, p.color, p.sim))
+      return await resolveWindowsService(
+        'cmpColorOp',
+        { x: p.x, y: p.y, colorStr: p.color, sim: p.sim }
+      )
     } catch (err) {
       return failure(mapError(err))
     }

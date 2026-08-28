@@ -114,6 +114,17 @@ const PluginManifestSchema = z
     // seat name → default pinned (before any user override in chrome.json).
     // Pack-declared defaults replace the old host-side DEFAULT_PINS table.
     pins: z.record(z.string(), z.boolean()).optional(),
+    // Optional backend loader entrypoint override. When present it MUST be a
+    // basename-only .js file (no path separators); the loader resolves it next
+    // to plugin.json. Absent → the loader falls back to 'backend.js' when that
+    // file exists. Defaults are applied in the loader, not here.
+    backend: z
+      .string()
+      .regex(
+        /^[a-zA-Z0-9._-]+\.js$/,
+        'backend must be a basename-only .js file (no path separators)',
+      )
+      .optional(),
   })
   .strict()
 
