@@ -58,10 +58,12 @@ const EMPTY_STATE: BrowserState = {
 
 // ── Session-level handlers (wired ONCE, not per tab) ──
 
+const BROWSER_SESSION_PARTITION = 'persist:fatiao-browser' // persisted session: renaming orphans user cookies — DO NOT change value
+
 function wireSessionHandlers(): void {
   if (sessionHandlersWired) return
   sessionHandlersWired = true
-  const s = session.fromPartition('persist:fatiao-browser')
+  const s = session.fromPartition(BROWSER_SESSION_PARTITION)
   s.setPermissionRequestHandler((_wc, _permission, callback) => {
     callback(false)
   })
@@ -186,7 +188,7 @@ export function createTab(url?: string): { ok: true; tabId: string; state: Brows
   const tabId = randomUUID()
   const view = new WebContentsView({
     webPreferences: {
-      partition: 'persist:fatiao-browser',
+      partition: BROWSER_SESSION_PARTITION,
       backgroundThrottling: false,
       sandbox: true,
       contextIsolation: true,

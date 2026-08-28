@@ -9,7 +9,7 @@
 import type { WebFrameMain } from 'electron'
 import type { PluginManifest } from '../pluginManifest'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // ── Types ──
@@ -123,6 +123,13 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
     }
     console.log(`[hostBridge ${slug}] require ${id}`)
     const resolved = req.resolve(id)
+    // require.resolve('electron') in the Electron main process returns the
+    // builtin marker 'electron' (not a path); importing the bare specifier
+    // resolves Electron's builtin. Any other non-absolute/bare resolution is
+    // handled the same way so we never feed pathToFileURL a bogus relative URL.
+    if (resolved === id || !isAbsolute(resolved)) {
+      return import(id)
+    }
     return import(pathToFileURL(resolved).href)
   }
 }

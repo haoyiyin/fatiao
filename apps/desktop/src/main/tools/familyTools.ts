@@ -10,9 +10,9 @@ import { existsSync, readFileSync } from 'fs'
 import { dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'node:url'
 import type { ToolDef } from './types'
-import { register, unregister, isRegistered } from './registry'
-import { capabilityEnabled, type CapabilityKey } from '../pluginHost/capabilityRegistry'
-import { listEnabledPluginMetas, pluginsRoot } from '../pluginsStore'
+import { register, unregister, isRegistered, replaceTool, getTool } from './registry'
+import { listPluginCapabilities, type CapabilityKey } from '../pluginHost/capabilityRegistry'
+import { pluginsRoot } from '../pluginsStore'
 import { validatePluginToolSpec, type PluginToolSpec } from '../pluginToolSpec'
 import type { ToolRisk } from '../agent/types'
 // activePackBackends is cycle-free here (hostBridge → pluginManifest only); used
@@ -23,13 +23,50 @@ import { activePackBackends } from '../plugins/hostBridge'
 // owner table is total without listing every (unrelated) manifest capability.
 type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser' | 'web'
 
-const CAP_TO_OWNER: Record<FamilyCap, string> = {
+// Seed-layout pack dir names (resources/plugins/<slug>). Used ONLY as the
+// pre-dataRoot fallback for enumerating the bundled seed layout (readFamilyDeclsFromRoot,
+// registerFamilyToolsForTest) — NOT a runtime owner map. At runtime the owner is
+// derived from pack manifests via resolveFamilyOwners.
+const SEED_FAMILY_DIRS: Record<FamilyCap, string> = {
   windowsOps: 'fatiao-windows',
   file: 'fatiao-file',
   clipboard: 'fatiao-clipboard',
   systemNotify: 'fatiao-notify',
   browser: 'fatiao-browser',
   web: 'fatiao-web',
+}
+
+// A family's owner is the ENABLED plugin whose manifest declares the
+// corresponding capability (the same rule capabilityRegistry uses for gating).
+// Deterministic: when several packs declare the same family cap, the
+// slug-sorted-first wins — mirroring listPluginCapabilities' ordering rule for
+// multi-declarers. Null means no enabled pack declares the cap (family closed).
+function resolveFamilyOwners(dataRoot: string): Record<FamilyCap, string | null> {
+  const out = {} as Record<FamilyCap, string | null>
+  for (const cap of FAMILY_ORDER) out[cap] = null
+  const rows = listPluginCapabilities(dataRoot)
+    .slice()
+    .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
+  for (const { slug, capabilities } of rows) {
+    for (const cap of FAMILY_ORDER) {
+      if (out[cap]) continue
+      const v = (capabilities as Record<string, unknown>)[cap]
+      if (v === undefined || v === null) continue
+      if (typeof v === 'object') {
+        out[cap] = slug
+        continue
+      }
+      if (v) out[cap] = slug
+    }
+  }
+  return out
+}
+
+// Pre-dataRoot owner map for the test-only escape hatch (no manifest scan).
+function seedFamilyOwners(): Record<FamilyCap, string | null> {
+  const out = {} as Record<FamilyCap, string | null>
+  for (const cap of FAMILY_ORDER) out[cap] = SEED_FAMILY_DIRS[cap]
+  return out
 }
 
 const FAMILY_ORDER: FamilyCap[] = ['windowsOps', 'file', 'clipboard', 'systemNotify', 'browser', 'web']
@@ -158,20 +195,19 @@ function findBundledPackRoot(): string | null {
 function readFamilyDeclsFromRoot(packRoot: string): FamilyDecl[] {
   const out: FamilyDecl[] = []
   for (const cap of FAMILY_ORDER) {
-    out.push(...toFamilyDecls(readFamilySpecsAt(packRoot, CAP_TO_OWNER[cap]), cap))
+    out.push(...toFamilyDecls(readFamilySpecsAt(packRoot, SEED_FAMILY_DIRS[cap]), cap))
   }
   return out
 }
 
 export function readFamilyDecls(dataRoot: string): FamilyDecl[] {
   const out: FamilyDecl[] = []
-  const enabled = new Set(listEnabledPluginMetas(dataRoot).map((r) => r.slug))
+  const owners = resolveFamilyOwners(dataRoot)
   for (const cap of FAMILY_ORDER) {
-    const owner = CAP_TO_OWNER[cap]
-    // Capability on AND owner pack present + enabled on disk. listEnabledPluginMetas
-    // peers at the disk already, so presence+enabled collapses to "slug in enabled".
-    if (!capabilityEnabled(dataRoot, cap)) continue
-    if (!enabled.has(owner)) continue
+    const owner = owners[cap]
+    // Owner present ⇒ an enabled pack declares the family capability; both the
+    // capability gate and the owner-present+enabled gate collapse into this.
+    if (!owner) continue
     out.push(...toFamilyDecls(readFamilySpecs(dataRoot, owner), cap))
   }
   return out
@@ -179,7 +215,10 @@ export function readFamilyDecls(dataRoot: string): FamilyDecl[] {
 
 // ── Executor binding ──
 
-async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef>> {
+async function loadFamilyExecutors(
+  names: string[],
+  owners: Record<FamilyCap, string | null>,
+): Promise<Map<string, ToolDef>> {
   const want = new Set(names)
   const needs = (pred: (n: string) => boolean) => [...want].some(pred)
   const map = new Map<string, ToolDef>()
@@ -200,9 +239,10 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
     // registration and are covered by the same loop — the pack registers both.)
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
-    if (root) {
-      await loadPackBackend(join(root, 'fatiao-windows'), 'fatiao-windows')
-      const be = activePackBackends.get('fatiao-windows')
+    const owner = owners.windowsOps
+    if (root && owner) {
+      await loadPackBackend(join(root, owner), owner)
+      const be = activePackBackends.get(owner)
       if (be) {
         const winNs = /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/
         for (const def of m.CORE_TOOLS) {
@@ -227,9 +267,10 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
     // are preserved; only fn is replaced by the pack handler.
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
-    if (root) {
-      await loadPackBackend(join(root, 'fatiao-clipboard'), 'fatiao-clipboard')
-      const cb = activePackBackends.get('fatiao-clipboard')
+    const cbOwner = owners.clipboard
+    if (root && cbOwner) {
+      await loadPackBackend(join(root, cbOwner), cbOwner)
+      const cb = activePackBackends.get(cbOwner)
       if (cb) {
         for (const name of ['clipboard.get', 'clipboard.set']) {
           const pack = cb.tools.get(name)
@@ -237,8 +278,11 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
           if (pack && host) map.set(name, { ...host, fn: pack.fn })
         }
       }
-      await loadPackBackend(join(root, 'fatiao-notify'), 'fatiao-notify')
-      const nf = activePackBackends.get('fatiao-notify')
+    }
+    const nfOwner = owners.systemNotify
+    if (root && nfOwner) {
+      await loadPackBackend(join(root, nfOwner), nfOwner)
+      const nf = activePackBackends.get(nfOwner)
       if (nf) {
         const pack = nf.tools.get('system.notify')
         const host = map.get('system.notify')
@@ -261,9 +305,10 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
     // fn is replaced by the pack handler, so arg validation stays identical.
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
-    if (root) {
-      await loadPackBackend(join(root, 'fatiao-file'), 'fatiao-file')
-      const be = activePackBackends.get('fatiao-file')
+    const owner = owners.file
+    if (root && owner) {
+      await loadPackBackend(join(root, owner), owner)
+      const be = activePackBackends.get(owner)
       if (be) {
         for (const def of m.FILE_SEARCH_TOOLS) {
           const pack = be.tools.get(def.name)
@@ -285,9 +330,10 @@ async function loadFamilyExecutors(names: string[]): Promise<Map<string, ToolDef
     // fn is replaced by the pack handler, so arg validation stays identical.
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
-    if (root) {
-      await loadPackBackend(join(root, 'fatiao-web'), 'fatiao-web')
-      const be = activePackBackends.get('fatiao-web')
+    const owner = owners.web
+    if (root && owner) {
+      await loadPackBackend(join(root, owner), owner)
+      const be = activePackBackends.get(owner)
       if (be) {
         for (const name of [m.WEB_FETCH_TOOL.name, m.WEB_SEARCH_TOOL.name]) {
           const pack = be.tools.get(name)
@@ -318,16 +364,22 @@ export function syncFamilyRegistrations(dataRoot: string): Promise<void> {
 async function doSyncFamilyRegistrations(dataRoot: string): Promise<void> {
   const desired = readFamilyDecls(dataRoot).map((d) => d.name)
   const desiredSet = new Set(desired)
-  const defs = await loadFamilyExecutors(desired)
+  const defs = await loadFamilyExecutors(desired, resolveFamilyOwners(dataRoot))
 
   for (const n of desired) {
-    if (isRegistered(n)) {
-      managed.add(n)
-      continue
-    }
     const def = defs.get(n)
     if (!def) {
       console.warn(`[familyTools] no executor def for ${n}; skipping`)
+      continue
+    }
+    if (isRegistered(n)) {
+      // S5b/S4/S3/S2 overlay: a core/host placeholder (fail-closed) may already
+      // be registered; if the family executor's fn differs, replace it so the
+      // pack-backed fn takes effect instead of the stub. See replaceTool() in
+      // registry.ts. If fns match, leave the existing registration untouched.
+      const existing = getTool(n)
+      if (existing && existing.fn !== def.fn) replaceTool(def)
+      managed.add(n)
       continue
     }
     register(def)
@@ -374,12 +426,19 @@ export async function registerFamilyToolsForTest(): Promise<void> {
   const packRoot = findBundledPackRoot()
   if (!packRoot) throw new Error('[familyTools] registerFamilyToolsForTest: cannot locate bundled plugin packs')
   const names = readFamilyDeclsFromRoot(packRoot).map((d) => d.name)
-  const defs = await loadFamilyExecutors(names)
+  const defs = await loadFamilyExecutors(names, seedFamilyOwners())
   for (const n of names) {
-    if (isRegistered(n)) continue
     const def = defs.get(n)
     if (!def) {
       console.warn(`[familyTools] no executor def for ${n}; skipping`)
+      continue
+    }
+    if (isRegistered(n)) {
+      // S5b/S4/S3/S2 overlay: a core/host placeholder (fail-closed) may already
+      // be registered by registerCoreTools; if the family executor's fn differs,
+      // replace it so the pack-backed fn takes effect. See replaceTool().
+      const existing = getTool(n)
+      if (existing && existing.fn !== def.fn) replaceTool(def)
       continue
     }
     register(def)

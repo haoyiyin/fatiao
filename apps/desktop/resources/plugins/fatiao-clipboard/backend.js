@@ -24,7 +24,7 @@ const electronMod = async () => {
 
 const clipboardGetFn = async () => {
   const { clipboard } = await electronMod()
-  return { ok: true, value: clipboard.readText() }
+  return { ok: true, value: await clipboard.readText() }
 }
 
 // ── clipboard.set ──
@@ -32,7 +32,7 @@ const clipboardGetFn = async () => {
 const clipboardSetFn = async (args) => {
   const { clipboard } = await electronMod()
   try {
-    clipboard.writeText(args.text)
+    await clipboard.writeText(args.text)
     return { ok: true }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

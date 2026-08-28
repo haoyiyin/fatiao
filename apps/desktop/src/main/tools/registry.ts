@@ -17,6 +17,16 @@ export function register(def: ToolDef): void {
   registry.set(def.name, def)
 }
 
+/** Unconditionally set a registry entry; returns true if it replaced an
+ * existing def. Used to overlay a pack backend fn over an already-registered
+ * core/host placeholder (e.g. windowsOps tools registered before family sync).
+ * register() stays strict-throw; this is the explicit-override escape hatch. */
+export function replaceTool(def: ToolDef): boolean {
+  const existed = registry.has(def.name)
+  registry.set(def.name, def)
+  return existed
+}
+
 export function listTools(): { name: string; description: string }[] {
   return [...registry.values()].map((d) => ({ name: d.name, description: d.description }))
 }

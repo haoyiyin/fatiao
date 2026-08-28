@@ -19,6 +19,9 @@ const MAX_DOM_HTML = 8 * 1024 * 1024 // cap before markdown conversion
 let active = 0
 let waiters: Array<() => void> = []
 let sharedSession: Session | null = null
+// Separate Electron session from the tab pool: ephemeral fetch session (no
+// persisted cookies), distinct partition name. DO NOT change value.
+const BROWSER_FETCH_PARTITION = 'fatiao-browser-fetch'
 
 async function acquire(): Promise<void> {
   if (active < MAX_CONCURRENT) {
@@ -36,7 +39,7 @@ function release(): void {
 
 function getSharedSession(): Session {
   if (!sharedSession) {
-    sharedSession = session.fromPartition('fatiao-browser-fetch')
+    sharedSession = session.fromPartition(BROWSER_FETCH_PARTITION)
     // Reject every permission prompt (geolocation, notifications, …)
     sharedSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
     // Block non-https / private-IP requests anywhere in the page (frames, assets, XHR)
