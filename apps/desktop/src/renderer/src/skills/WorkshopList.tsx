@@ -45,6 +45,7 @@ export default function WorkshopList(props: {
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
   const [archUnsupported, setArchUnsupported] = useState(false)
+  const [helperMissing, setHelperMissing] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [localInstalled, setLocalInstalled] = useState<Record<string, boolean>>(() => ({ ...persistedInstalled }))
@@ -127,6 +128,7 @@ export default function WorkshopList(props: {
   const loadList = useCallback(async (cancelledRef: { current: boolean }) => {
     setOffline(false)
     setArchUnsupported(false)
+    setHelperMissing(false)
     setLoadFailed(false)
     // Do not wipe localInstalled/localUnsubscribed here — they are optimistic
     // overrides that must survive refresh() after subscribe/unsubscribe. Only
@@ -136,7 +138,13 @@ export default function WorkshopList(props: {
       const status = (await api().workshopStatus()) as IpcResult<{ available: boolean }>
       if (!status?.ok || !status.value?.available) {
         if (!cancelledRef.current) {
-          if (!status?.ok && status?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED') {
+          if (!status?.ok && status?.fatiaoCode === 'E_STEAM_HELPER_MISSING') {
+            setHelperMissing(true)
+          } else if (
+            !status?.ok &&
+            (status?.fatiaoCode === 'E_STEAM_HELPER_CRASHED' ||
+              status?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED')
+          ) {
             setArchUnsupported(true)
           } else {
             setOffline(true)
@@ -336,13 +344,20 @@ export default function WorkshopList(props: {
     />
   ) : null
 
-  if (offline || archUnsupported) {
+  if (offline || archUnsupported || helperMissing) {
     return (
       <>
         {agreementAlert}
         <Empty
           description={
-            t(locale, archUnsupported ? 'workshop.archUnsupported' : 'workshop.steamOffline')
+            t(
+              locale,
+              helperMissing
+                ? 'workshop.helperMissing'
+                : archUnsupported
+                  ? 'workshop.archUnsupported'
+                  : 'workshop.steamOffline',
+            )
           }
           style={{ marginTop: 12 }}
         />

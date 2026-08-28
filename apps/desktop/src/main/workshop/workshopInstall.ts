@@ -17,10 +17,15 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
 import {
-  getSteamClient,
+  getWorkshopClientAsync,
   isSteamArchUnsupported,
+  isHelperMode,
+  isSteamArchUnsupportedAsync,
+  E_STEAM_HELPER_MISSING,
+  E_STEAM_HELPER_CRASHED,
   parsePublishedFileId,
   itemReadyToImport,
+  type AsyncWorkshopClient,
 } from './steamClient'
 import {
   findSkillDirBySlug,
@@ -64,6 +69,38 @@ export class WorkshopError extends Error {
 
 export const WORKSHOP_NEEDS_AGREEMENT_CODE = 'E_WORKSHOP_NEEDS_AGREEMENT'
 export const WORKSHOP_NOT_OWNER_CODE = 'E_WORKSHOP_NOT_OWNER'
+
+/** Map a helper-host spawn/rpc rejection to a WorkshopError, or rethrow. */
+export function rethrowHelperError(err: unknown): never {
+  const code = (err as { code?: unknown })?.code
+  if (isHelperMode() && (code === E_STEAM_HELPER_MISSING || code === E_STEAM_HELPER_CRASHED)) {
+    throw new WorkshopError(
+      code,
+      (err as { message?: string })?.message ?? 'Steam helper unavailable',
+    )
+  }
+  throw err
+}
+
+/** Throw the right WorkshopError when no client is available (helper or not). */
+export async function throwSteamUnavailable(): Promise<never> {
+  if (isHelperMode()) {
+    if (await isSteamArchUnsupportedAsync()) {
+      throw new WorkshopError(
+        'E_STEAM_ARCH_UNSUPPORTED',
+        'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+      )
+    }
+    throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
+  }
+  if (isSteamArchUnsupported()) {
+    throw new WorkshopError(
+      'E_STEAM_ARCH_UNSUPPORTED',
+      'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+    )
+  }
+  throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
+}
 
 export function isWorkshopAgreementError(err: unknown): boolean {
   const msg = String((err as { message?: unknown })?.message ?? err ?? '')
@@ -239,16 +276,13 @@ async function installWorkshopItemInner(
   dataRoot: string,
   args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean },
 ): Promise<InstallResult> {
-  const client = getSteamClient()
-  if (client === null) {
-    if (isSteamArchUnsupported()) {
-      throw new WorkshopError(
-        'E_STEAM_ARCH_UNSUPPORTED',
-        'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
-      )
-    }
-    throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
+  let steam: AsyncWorkshopClient | null
+  try {
+    steam = await getWorkshopClientAsync()
+  } catch (err) {
+    rethrowHelperError(err)
   }
+  if (steam === null) throw await throwSteamUnavailable()
 
   let id: bigint
   try {
@@ -260,18 +294,17 @@ async function installWorkshopItemInner(
     )
   }
 
-  const steam = client as unknown as WorkshopClient
   const isSkill = args.kind === 'skill'
   const marker = isSkill ? 'SKILL.md' : 'plugin.json'
 
   await steam.workshop.subscribe(id)
-  steam.workshop.download(id, true)
+  await steam.workshop.download(id, true)
 
   const deadline = Date.now() + POLL_TIMEOUT_MS
   let info: { folder: string } | null = null
   while (Date.now() < deadline) {
-    const state = steam.workshop.state(id)
-    const candidate = steam.workshop.installInfo(id)
+    const state = await steam.workshop.state(id)
+    const candidate = await steam.workshop.installInfo(id)
     if (itemReadyToImport(state) && candidate?.folder) {
       info = candidate
       break
@@ -371,16 +404,22 @@ export async function unsubscribeWorkshopItem(
   // This must happen before unsubscribe because after unsubscribe installInfo/folder may vanish.
   let slug: string | undefined
   let slugKind: 'skill' | 'plugin' | undefined
-  const client = getSteamClient()
-  if (client !== null) {
-    const steam = client as unknown as WorkshopClient
+  let steam: AsyncWorkshopClient | null = null
+  try {
+    steam = await getWorkshopClientAsync()
+  } catch (err) {
+    console.warn(
+      `[workshop] unsubscribe helper unavailable (${(err as { message?: string })?.message ?? err}): proceeding to local delete`,
+    )
+  }
+  if (steam !== null) {
     const probeKinds: Array<'skill' | 'plugin'> =
       args.kind === 'skill' ? ['skill', 'plugin'] : ['plugin', 'skill']
     for (const probe of probeKinds) {
       try {
         const marker = probe === 'skill' ? 'SKILL.md' : 'plugin.json'
         const isSkillProbe = probe === 'skill'
-        const info = steam.workshop.installInfo(id)
+        const info = await steam.workshop.installInfo(id)
         if (info?.folder) {
           const root = resolvePackageRoot(info.folder, marker)
           if (root) {
@@ -408,8 +447,7 @@ export async function unsubscribeWorkshopItem(
   // Steam unsubscribe is best-effort: if Steam is off or the call fails we
   // still delete the local SoR copy and the subscription map so "退订" always
   // deletes. Only the legal-agreement error is surfaced as a WorkshopError.
-  if (client !== null) {
-    const steam = client as unknown as WorkshopClient
+  if (steam !== null) {
     try {
       await steam.workshop.unsubscribe(id)
     } catch (err) {
@@ -423,9 +461,7 @@ export async function unsubscribeWorkshopItem(
       console.warn(`[workshop] unsubscribe Steam failed (continuing to local delete): ${err instanceof Error ? err.message : String(err)}`)
     }
   } else {
-    if (isSteamArchUnsupported()) {
-      console.warn('[workshop] unsubscribe without Steam (ARM64): proceeding to local delete')
-    }
+    console.warn('[workshop] unsubscribe without Steam: proceeding to local delete')
   }
 
   removeSubscription(dataRoot, args.itemId)
@@ -477,12 +513,11 @@ export async function unsubscribeWorkshopItem(
  * workshop tab mounts. Fail-closed, never throws.
  */
 export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
-  const client = getSteamClient()
-  if (client === null) return { synced: 0 }
-  const steam = client as unknown as WorkshopClient
+  const steam = await getWorkshopClientAsync()
+  if (steam === null) return { synced: 0 }
   let ids: bigint[]
   try {
-    ids = steam.workshop.getSubscribedItems() ?? []
+    ids = (await steam.workshop.getSubscribedItems()) ?? []
   } catch {
     return { synced: 0 }
   }
@@ -506,14 +541,14 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
       const isSkill = kind === 'skill'
       let state: number
       try {
-        state = steam.workshop.state(id)
+        state = await steam.workshop.state(id)
       } catch {
         continue
       }
       if (!itemReadyToImport(state)) continue
       let info: { folder: string } | null
       try {
-        info = steam.workshop.installInfo(id)
+        info = await steam.workshop.installInfo(id)
       } catch {
         continue
       }

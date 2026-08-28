@@ -1,0 +1,79 @@
+# Windows-arm64 packager config. Mirrors electron-builder.yml (the x64/mac/linux
+# base) with two deltas:
+#   1. win.nsis arch = [arm64]
+#   2. extraResources stages the cached x64 Electron dist into
+#      resources/steam-helper-x64/ (populated by scripts/stage-helper-x64.mjs
+#      before this runs). The arm64 main process spawns that x64 electron.exe to
+#      load steamworks.js (win32-x64 native only).
+# Keep the rest byte-faithful to the base config.
+appId: com.fatiao.desktop
+productName: 发条
+electronVersion: 44.0.0
+directories:
+  output: dist-electron
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+  - build/icon.ico
+  - build/icon.png
+asar: true
+extraResources:
+  - from: resources/skills
+    to: skills
+  - from: kb-service
+    to: kb-service
+  - from: kb-models-bundle
+    to: kb-models
+  - from: kb-runtime
+    to: kb-runtime
+  # x64 Electron dist for the Steam helper child (win32-arm64 can't load it in-process).
+  - from: dist-helper-x64
+    to: steam-helper-x64
+asarUnpack:
+  - "**/*.node"
+  - "**/*.dylib"
+  - "**/koffi/**"
+  - "**/out/main/**"
+  - "**/node_modules/@earendil-works/**"
+  - "**/node_modules/better-sqlite3/**"
+  - "**/node_modules/ffi-rs/**"
+  - "**/node_modules/@ff-labs/**"
+  - "**/node_modules/@silvia-odwyer/**"
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - arm64
+  requestedExecutionLevel: asInvoker
+  # steam_api64.dll next to the exe: harmless on arm64 (helper uses the
+  # resources/steam-helper-x64 copy) and keeps 'x64host' fallback consistent.
+  extraFiles:
+    - from: resources/steam/steam_api64.dll
+      to: steam_api64.dll
+nsis:
+  oneClick: true
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: 发条
+mac:
+  icon: build/icon.icns
+  identity: null
+  hardenedRuntime: false
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+linux:
+  icon: build/icon.png
+  category: Utility
+  maintainer: fatiao <fatiao@example.com>
+  target:
+    - AppImage
+    - deb

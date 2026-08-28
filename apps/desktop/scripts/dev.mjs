@@ -28,8 +28,9 @@ if (process.platform === 'darwin') {
   delete env.ELECTRON_EXEC_PATH
 }
 
-// steamworks.js ships win32-x64 only. On ARM64 Windows, point Electron at a
-// cached x64 build so workshop init can load steam_api64.dll.
+// steamworks.js ships win32-x64 only. On ARM64 Windows keep the app on native
+// arm64 Electron; reserve the cached x64 Electron dist path for a future x64
+// Steam helper child process via STEAM_HELPER_ELECTRON.
 const isArm64Host = () =>
   process.arch === 'arm64' ||
   os.arch() === 'arm64' ||
@@ -52,10 +53,9 @@ if (process.platform === 'win32' && !env.ELECTRON_OVERRIDE_DIST_PATH && isArm64H
       .filter(Boolean)
       .at(-1)
     if (dest && existsSync(join(dest, 'electron.exe'))) {
-      env.ELECTRON_OVERRIDE_DIST_PATH = dest
-      // electron-vite reads ELECTRON_EXEC_PATH, not ELECTRON_OVERRIDE_DIST_PATH
-      env.ELECTRON_EXEC_PATH = join(dest, 'electron.exe')
-      console.log('dev: using x64 Electron for Steam', dest)
+      // App runs on native arm64 Electron; expose x64 dist to the future helper.
+      env.STEAM_HELPER_ELECTRON = dest
+      console.log('dev: reserved x64 Electron for Steam helper', dest)
     }
   }
 }
@@ -80,6 +80,11 @@ if (existsSync(steamDll)) {
   if (overrideDist && existsSync(overrideDist)) {
     copyFileSync(steamDll, join(overrideDist, 'steam_api64.dll'))
     writeFileSync(join(overrideDist, 'steam_appid.txt'), '1416190\n')
+  }
+  const steamHelperDist = env.STEAM_HELPER_ELECTRON
+  if (steamHelperDist && existsSync(steamHelperDist)) {
+    copyFileSync(steamDll, join(steamHelperDist, 'steam_api64.dll'))
+    writeFileSync(join(steamHelperDist, 'steam_appid.txt'), '1416190\n')
   }
 }
 

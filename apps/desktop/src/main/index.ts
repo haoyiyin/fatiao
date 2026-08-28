@@ -102,14 +102,39 @@ if (process.platform === 'darwin') {
 // taking the lock, or the relaunched second process loses the lock and the
 // first process keeps running Steam-less forever.
 let gotLock = false
-if (maybeRelaunchViaSteam()) {
-  app.quit()
-  // Remainder of this module must be guarded so no whenReady handler runs
+
+if (process.platform === 'win32' && process.arch === 'arm64') {
+  // Helper-mode (ARM64 Windows) relaunch check is async — it spawns the x64
+  // helper over RPC. Defer the single-instance lock until the check resolves,
+  // then bootstrap only if we hold the lock. Fail-open on any error.
+  void (async () => {
+    try {
+      const { maybeRelaunchViaSteamAsync } = await import('./workshop/steamClient')
+      if (await maybeRelaunchViaSteamAsync()) {
+        app.quit()
+        return
+      }
+    } catch {
+      // fail-open: continue normal launch
+    }
+    gotLock = app.requestSingleInstanceLock()
+    if (!gotLock) {
+      app.quit()
+      return
+    }
+    bootstrap()
+  })()
 } else {
-  gotLock = app.requestSingleInstanceLock()
-  if (!gotLock) {
+  if (maybeRelaunchViaSteam()) {
     app.quit()
     // Remainder of this module must be guarded so no whenReady handler runs
+  } else {
+    gotLock = app.requestSingleInstanceLock()
+    if (!gotLock) {
+      app.quit()
+      // Remainder of this module must be guarded so no whenReady handler runs
+    }
+    bootstrap()
   }
 }
 
@@ -202,8 +227,9 @@ function createWindow(): void {
   }
 }
 
-// Only register main-process handlers if we hold the instance lock
-if (gotLock) {
+// Only register main-process handlers if we hold the instance lock (invoked once
+// the lock is known — see the launch sequence above).
+function bootstrap(): void {
   // Focus/restore existing window when second instance launched
   app.on('second-instance', () => {
     if (mainWindow) {

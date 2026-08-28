@@ -44,6 +44,10 @@ export const FatiaoErrorCode = {
   PLUGIN_ASSET_TOO_LARGE: 'E_PLUGIN_ASSET_TOO_LARGE',
   MOUNT_UNKNOWN: 'E_MOUNT_UNKNOWN',
   SCHEDULE_DENIED: 'E_SCHEDULE_DENIED',
+  STEAM_HELPER_MISSING: 'E_STEAM_HELPER_MISSING',
+  STEAM_HELPER_CRASHED: 'E_STEAM_HELPER_CRASHED',
+  STEAM_HELPER_TIMEOUT: 'E_STEAM_HELPER_TIMEOUT',
+  STEAM_X64_DOWNLOAD_FAILED: 'E_STEAM_X64_DOWNLOAD_FAILED',
 } as const
 
 export type FatiaoErrorCode = (typeof FatiaoErrorCode)[keyof typeof FatiaoErrorCode]
@@ -94,4 +98,8 @@ export const FatiaoErrorMessageZh: Record<FatiaoErrorCode, string> = {
   E_PLUGIN_ASSET_TOO_LARGE: '资源/缓存超出大小限制',
   E_MOUNT_UNKNOWN: '未知的挂载类型',
   E_SCHEDULE_DENIED: '计划能力未启用或插件未授权',
+  E_STEAM_HELPER_MISSING: 'Steam 辅助进程缺失（helper 二进制或脚本未找到）',
+  E_STEAM_HELPER_CRASHED: 'Steam 辅助进程崩溃或超时',
+  E_STEAM_HELPER_TIMEOUT: 'Steam 辅助进程响应超时',
+  E_STEAM_X64_DOWNLOAD_FAILED: 'x64 Electron 下载失败',
 }

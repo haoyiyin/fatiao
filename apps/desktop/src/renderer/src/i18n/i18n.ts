@@ -212,6 +212,8 @@ export type MessageKey =
   | 'workshop.steamOffline'
   | 'workshop.archUnsupported'
   | 'workshop.uploadArchUnsupported'
+  | 'workshop.helperMissing'
+  | 'workshop.helperCrashed'
   | 'workshop.empty'
   | 'workshop.subscribe'
   | 'workshop.subscribing'
@@ -551,8 +553,10 @@ const zh: Record<MessageKey, string> = {
   'workshop.installedTab': '已安装',
   'workshop.steamOffline': 'Steam 未运行，无法浏览工坊',
   'workshop.archUnsupported':
-    '当前为 ARM64 原生 Electron，工坊仅支持 x64。请用 pnpm dev:desktop 重启（已自动下载 x64 Electron）',
-  'workshop.uploadArchUnsupported': '当前为 ARM64 原生 Electron，无法上传。请用 pnpm dev:desktop 重启',
+    '创意工坊组件不可用。请重启应用；若持续出现请重新安装发条。',
+  'workshop.uploadArchUnsupported': '创意工坊组件不可用，无法上传。请重启应用后重试。',
+  'workshop.helperMissing': '创意工坊组件缺失，请重新安装发条。',
+  'workshop.helperCrashed': '创意工坊组件启动失败，请重启应用后重试。',
   'workshop.empty': '暂无工坊内容',
   'workshop.subscribe': '订阅',
   'workshop.subscribing': '订阅中…',
@@ -896,9 +900,12 @@ const en: Record<MessageKey, string> = {
   'workshop.installedTab': 'Installed',
   'workshop.steamOffline': 'Steam is not running',
   'workshop.archUnsupported':
-    'Running native ARM64 Electron — Workshop requires x64. Restart via pnpm dev:desktop (x64 Electron already cached).',
+    'Workshop support component is unavailable. Restart the app; reinstall Fatiao if it persists.',
   'workshop.uploadArchUnsupported':
-    'Running native ARM64 Electron — Workshop requires x64. Restart via pnpm dev:desktop (x64 Electron already cached).',
+    'Workshop support component is unavailable — upload failed. Restart the app and try again.',
+  'workshop.helperMissing': 'Workshop support component is missing — please reinstall Fatiao.',
+  'workshop.helperCrashed':
+    'Workshop support component failed to start — restart the app and try again.',
   'workshop.empty': 'No workshop items',
   'workshop.subscribe': 'Subscribe',
   'workshop.subscribing': 'Subscribing…',

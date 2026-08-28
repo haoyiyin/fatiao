@@ -16,7 +16,9 @@
     "package:linux": "node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs --platform linux && node ./scripts/rebuild-native.mjs && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --linux",
     "rebuild:native": "node ./scripts/rebuild-native.mjs",
     "check:native-abi": "node ./scripts/check-native-abi.mjs",
-    "rebuild:native:package": "node ./scripts/rebuild-native.mjs --arch x64"
+    "rebuild:native:package": "node ./scripts/rebuild-native.mjs --arch x64",
+    "package:desktop:x64": "node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch x64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --config electron-builder.yml --win nsis",
+    "package:desktop:arm64": "node scripts/stage-helper-x64.mjs && node ../../scripts/sync-kb-models.mjs && node ../../scripts/build-kb-runtime.mjs && node ./scripts/rebuild-native.mjs --arch arm64 && node ../../node_modules/electron-vite/bin/electron-vite.js build && node ../../node_modules/electron-builder/cli.js --config electron-builder.arm64.yml --win nsis"
   },
   "dependencies": {
     "@ant-design/icons": "^5.6.1",

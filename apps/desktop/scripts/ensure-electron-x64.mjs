@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url))
 const desktopRoot = join(scriptsDir, '..')
@@ -29,13 +30,30 @@ function ready() {
   )
 }
 
+async function loadExtract() {
+  // modern @electron/get ships the scoped @electron-internal/extract-zip (ESM),
+  // while older trees expose the unscoped CJS extract-zip; resolve + import()
+  // works for both since import() honors each package's module type.
+  for (const name of ['@electron-internal/extract-zip', 'extract-zip']) {
+    try {
+      const resolved = requireFromElectron.resolve(name)
+      const mod = await import(pathToFileURL(resolved).href)
+      const fn = mod.default ?? mod.extract
+      if (typeof fn === 'function') return fn
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error('ensure-electron-x64: no extract-zip implementation found')
+}
+
 if (ready()) {
   console.log(dest)
   process.exit(0)
 }
 
 const { downloadArtifact } = requireFromElectron('@electron/get')
-const extract = requireFromElectron('extract-zip')
+const extract = await loadExtract()
 
 mkdirSync(dest, { recursive: true })
 console.error(`ensure-electron-x64: fetching electron@${version} win32-x64 …`)

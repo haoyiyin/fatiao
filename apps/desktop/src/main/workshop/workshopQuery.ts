@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  getSteamClient,
+  getWorkshopClientAsync,
   ITEM_STATE_SUBSCRIBED,
   publishedFileIdToString,
   STEAM_APP_ID,
@@ -95,10 +95,9 @@ export async function listWorkshopItems(
   tag: 'skill' | 'plugin',
   page?: number,
 ): Promise<{ available: boolean; items: WorkshopItem[] }> {
-  const client = getSteamClient()
-  if (client === null) return { available: false, items: [] }
+  const steam = await getWorkshopClientAsync()
+  if (steam === null) return { available: false, items: [] }
 
-  const steam = client as unknown as WorkshopClient
   const marker = tag === 'skill' ? 'SKILL.md' : 'plugin.json'
 
   try {
@@ -207,7 +206,7 @@ export async function listWorkshopItems(
     for (const raw of raws) {
       if (!raw || raw.publishedFileId == null) continue
       const id = BigInt(raw.publishedFileId)
-      const subscribed = (steam.workshop.state(id) & SUBSCRIBED_BIT) !== 0
+      const subscribed = ((await steam.workshop.state(id)) & SUBSCRIBED_BIT) !== 0
       const item: WorkshopItem = {
         itemId: publishedFileIdToString(id),
         title: raw.title,
@@ -217,7 +216,7 @@ export async function listWorkshopItems(
       if (raw.description) item.description = raw.description
 
       if (subscribed) {
-        const info = steam.workshop.installInfo(id)
+        const info = await steam.workshop.installInfo(id)
         if (info?.folder) {
           const root = resolvePackageRoot(info.folder, marker)
           if (root) {

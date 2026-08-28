@@ -67,3 +67,6 @@ ab_*.md
 
 # runtime native asset (not committed)
 apps/desktop/steam_api64.dll
+
+# x64 steam helper staging (packaged into arm64 installer via electron-builder.arm64.yml)
+apps/desktop/dist-helper-x64/

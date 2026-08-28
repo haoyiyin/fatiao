@@ -168,6 +168,10 @@ export default function WorkshopUploadButton(props: {
         msg.error(t(locale, 'workshop.uploadOffline'))
       } else if (res?.fatiaoCode === 'E_STEAM_ARCH_UNSUPPORTED') {
         msg.error(t(locale, 'workshop.uploadArchUnsupported'))
+      } else if (res?.fatiaoCode === 'E_STEAM_HELPER_MISSING') {
+        msg.error(t(locale, 'workshop.helperMissing'))
+      } else if (res?.fatiaoCode === 'E_STEAM_HELPER_CRASHED') {
+        msg.error(t(locale, 'workshop.helperCrashed'))
       } else if (res?.fatiaoCode === 'E_WORKSHOP_NOT_OWNER') {
         msg.error(t(locale, 'workshop.notOwner'))
       } else {

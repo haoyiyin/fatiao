@@ -58,6 +58,7 @@ export default defineConfig({
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
           browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
           reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
+          steamHelper: resolve('src/main/workshop/steamHelper/steamHelperEntry.ts'),
         },
         output: {
           entryFileNames: '[name].js',

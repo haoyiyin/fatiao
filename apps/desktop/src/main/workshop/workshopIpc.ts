@@ -1,6 +1,15 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-import { isSteamAvailable, isSteamArchUnsupported } from './steamClient'
+import {
+  isSteamAvailable,
+  isHelperMode,
+  getWorkshopClientAsync,
+  isSteamArchUnsupportedAsync,
+  E_STEAM_HELPER_MISSING,
+  E_STEAM_HELPER_CRASHED,
+  E_STEAM_HELPER_TIMEOUT,
+  type AsyncWorkshopClient,
+} from './steamClient'
 import { listWorkshopItems, type WorkshopItem } from './workshopQuery'
 import {
   installWorkshopItem,
@@ -64,15 +73,39 @@ const UploadSchema = z.object({
 export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
-    async (): Promise<Result<{ available: boolean }>> => {
-      if (isSteamArchUnsupported()) {
-        return failure(
-          'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
-          'E_STEAM_ARCH_UNSUPPORTED',
-        )
-      }
+    async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
       try {
-        return success({ available: isSteamAvailable() })
+        // Non-helper (x64 host / macOS / Linux): keep the existing sync check.
+        if (!isHelperMode()) {
+          return success({ available: isSteamAvailable(), helperMode: false })
+        }
+        // Helper mode (ARM64 Windows): resolve the async client. A null return
+        // means Steam not running (helper alive); a thrown host error (missing /
+        // crashed / timeout) surfaces its own fatiaoCode + message.
+        let client: AsyncWorkshopClient | null = null
+        try {
+          client = await getWorkshopClientAsync()
+        } catch (err) {
+          const code = (err as { code?: string })?.code
+          if (
+            code === E_STEAM_HELPER_MISSING ||
+            code === E_STEAM_HELPER_CRASHED ||
+            code === E_STEAM_HELPER_TIMEOUT
+          ) {
+            return failure((err as { message?: string })?.message ?? 'Steam 辅助进程错误', code)
+          }
+          // Non-host error: fall through to the arch/availability check below.
+        }
+        if (client) {
+          return success({ available: true, helperMode: true })
+        }
+        if (await isSteamArchUnsupportedAsync()) {
+          return failure(
+            'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
+            'E_STEAM_ARCH_UNSUPPORTED',
+          )
+        }
+        return failure('Steam 未运行或辅助进程初始化失败')
       } catch (err) {
         return failure(err instanceof Error ? err.message : String(err))
       }

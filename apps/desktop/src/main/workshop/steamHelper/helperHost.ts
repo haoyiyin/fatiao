@@ -1,0 +1,249 @@
+/**
+ * Main-side host that spawns the x64 Steam helper child and speaks JSONL RPC.
+ *
+ * The arm64 Windows main process cannot load steamworks.js (win32-x64
+ * native), so it lazily spawns a separate x64 Electron running steamHelper.js
+ * under ELECTRON_RUN_AS_NODE=1 and correlates request/response frames by id
+ * (see protocol.ts). Main process only — never exposed to preload/renderer.
+ *
+ * Step 2 only: host + spawn + RPC lives here. The real workshop call-site
+ * rewiring (index.ts / workshopIpc) lands in Step 3.
+ */
+import { spawn, type ChildProcess } from 'child_process'
+import { app } from 'electron'
+import {
+  readLoop,
+  writeFrame,
+  isReady,
+  isFatal,
+  type SteamHelperFrame,
+  type SteamHelperResponseOk,
+  type SteamHelperResponseErr
+} from './protocol'
+import { resolveSteamHelperPaths, type SteamHelperPaths } from './resolveHelperPaths'
+
+const READY_TIMEOUT_MS = 10_000
+const DEFAULT_CALL_TIMEOUT_MS = 30_000
+
+export const E_STEAM_HELPER_TIMEOUT = 'E_STEAM_HELPER_TIMEOUT'
+export const E_STEAM_HELPER_MISSING = 'E_STEAM_HELPER_MISSING'
+export const E_STEAM_HELPER_CRASHED = 'E_STEAM_HELPER_CRASHED'
+
+export interface SteamHelperError {
+  code: string
+  message?: string
+}
+
+interface Pending {
+  resolve: (value: unknown) => void
+  reject: (err: SteamHelperError) => void
+  timer: NodeJS.Timeout
+}
+
+function makeErr(code: string, message?: string): SteamHelperError {
+  return message ? { code, message } : { code }
+}
+
+class SteamHelperHost {
+  private child: ChildProcess | null = null
+  private ready = false
+  private spawning: Promise<void> | null = null
+  private spawnResolve: (() => void) | null = null
+  private spawnReject: ((err: SteamHelperError) => void) | null = null
+  private readonly pending = new Map<number, Pending>()
+  private nextId = 1
+  private crashed = false
+  private autoRespawnUsed = false
+  private disposed = false
+  private stderrTail = ''
+  private missingError: SteamHelperError | null = null
+
+  /**
+   * Lazily spawn + wait for the ready frame; resolves once the child is
+   * usable. A single automatic respawn is armed after a crash and spent on the
+   * following call (see handleCrash / startSpawn).
+   */
+  private ensureSpawned(): Promise<void> {
+    if (this.disposed) return Promise.reject(makeErr(E_STEAM_HELPER_CRASHED, 'host disposed'))
+    if (this.missingError) return Promise.reject(this.missingError)
+    if (this.ready && this.child && !this.child.killed) return Promise.resolve()
+    if (this.spawning) return this.spawning
+    // No live child, no in-flight spawn: start one, unless the single
+    // post-crash auto-respawn has already been spent.
+    if (this.child === null && this.crashed && this.autoRespawnUsed) {
+      return Promise.reject(makeErr(E_STEAM_HELPER_CRASHED, 'helper crashed; respawn exhausted'))
+    }
+    return this.startSpawn()
+  }
+
+  private startSpawn(): Promise<void> {
+    const paths: SteamHelperPaths = resolveSteamHelperPaths()
+    if (paths.mode === 'unsupported' || !paths.electronExe || !paths.helperScript) {
+      this.missingError = makeErr(
+        E_STEAM_HELPER_MISSING,
+        `steam helper unavailable: mode=${paths.mode} electronExe=${paths.electronExe ?? 'null'} helperScript=${paths.helperScript ?? 'null'} dllOk=${paths.dllOk} appidOk=${paths.appidOk}`
+      )
+      return Promise.reject(this.missingError)
+    }
+
+    // The respawn budget is consumed the moment we (re)spawn after a crash.
+    if (this.crashed) this.autoRespawnUsed = true
+
+    this.spawning = new Promise<void>((resolve, reject) => {
+      this.spawnResolve = resolve
+      this.spawnReject = reject
+    })
+    this.stderrTail = ''
+
+    const child = spawn(paths.electronExe, [paths.helperScript], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+    this.child = child
+
+    child.stderr?.on('error', () => {
+      /* pipe already closed */
+    })
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = chunk.toString()
+      process.stderr.write(`[steam-helper] ${text}`)
+      this.stderrTail = (this.stderrTail + text).slice(-2000)
+    })
+
+    child.on('error', (err: Error) => {
+      this.handleCrash(`spawn error: ${err.message}`)
+    })
+
+    if (child.stdout) {
+      child.stdout.on('error', () => {
+        /* pipe already closed */
+      })
+      readLoop(child.stdout, (frame: SteamHelperFrame) => this.onFrame(frame))
+    }
+
+    child.on('exit', (code: number | null, signal: string | null) => {
+      const tail = this.stderrTail ? ` — ${this.stderrTail.trim()}` : ''
+      this.handleCrash(
+        `child exited${code !== null ? ` code ${code}` : ''}${signal ? ` signal ${signal}` : ''}${tail}`
+      )
+    })
+
+    // If the child never signals ready, fail the spawn rather than hang.
+    const readyTimer = setTimeout(() => {
+      if (!this.ready) this.handleCrash(`timed out waiting for ready (${READY_TIMEOUT_MS}ms)`)
+    }, READY_TIMEOUT_MS)
+    this.spawning.finally(() => clearTimeout(readyTimer)).catch(() => {})
+
+    return this.spawning
+  }
+
+  private onFrame(frame: SteamHelperFrame): void {
+    if (isFatal(frame)) {
+      console.error(`[steam-helper] fatal ${frame.code}: ${frame.message}`)
+      this.handleCrash(`${frame.code}: ${frame.message}`)
+      return
+    }
+    if (isReady(frame)) {
+      this.ready = true
+      this.crashed = false
+      this.autoRespawnUsed = false
+      this.spawnResolve?.()
+      this.spawnResolve = null
+      this.spawnReject = null
+      this.spawning = null
+      return
+    }
+    // Host only ever receives responses; requests never arrive here.
+    if (!('ok' in frame)) return
+    const pending = this.pending.get(frame.id)
+    if (!pending) return
+    this.pending.delete(frame.id)
+    clearTimeout(pending.timer)
+    if (frame.ok) {
+      pending.resolve((frame as SteamHelperResponseOk).result)
+    } else {
+      const err = frame as SteamHelperResponseErr
+      pending.reject(makeErr(err.error.code, err.error.message))
+    }
+  }
+
+  private handleCrash(reason: string): void {
+    const err = makeErr(E_STEAM_HELPER_CRASHED, reason)
+    // Reject an in-flight spawn (child died before ready).
+    if (this.spawning && !this.ready) this.spawnReject?.(err)
+    this.spawnResolve = null
+    this.spawnReject = null
+    this.spawning = null
+    this.ready = false
+    this.crashed = true
+    this.child = null
+    // Reject every outstanding call.
+    for (const [id, p] of this.pending) {
+      clearTimeout(p.timer)
+      p.reject(err)
+      this.pending.delete(id)
+    }
+  }
+
+  /** Call a helper method. Lazily spawns on first use; rejects on timeout/crash/missing. */
+  call<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs: number = DEFAULT_CALL_TIMEOUT_MS
+  ): Promise<T> {
+    return this.ensureSpawned().then(() => {
+      if (!this.child || !this.child.stdin) {
+        return Promise.reject(makeErr(E_STEAM_HELPER_CRASHED, 'no child stdin'))
+      }
+      const id = this.nextId++
+      return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.pending.delete(id)
+          reject(makeErr(E_STEAM_HELPER_TIMEOUT))
+        }, timeoutMs)
+        this.pending.set(id, {
+          resolve: resolve as (v: unknown) => void,
+          reject,
+          timer
+        })
+        writeFrame(this.child!.stdin!, { id, method, params })
+      })
+    })
+  }
+
+  /** Convenience used pre-single-instance-lock later. */
+  restartCheck(): Promise<{ restart: boolean }> {
+    return this.call<{ restart: boolean }>('restartCheck')
+  }
+
+  /** Close stdin, kill child, reject all pending. Wired to app 'before-quit'. */
+  dispose(): void {
+    this.disposed = true
+    const err = makeErr(E_STEAM_HELPER_CRASHED, 'host disposed')
+    for (const [, p] of this.pending) {
+      clearTimeout(p.timer)
+      p.reject(err)
+    }
+    this.pending.clear()
+    if (this.child) {
+      try {
+        this.child.stdin?.end()
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.child.kill()
+      } catch {
+        /* ignore */
+      }
+      this.child = null
+    }
+    this.ready = false
+    this.spawning = null
+  }
+}
+
+export const steamHelperHost = new SteamHelperHost()
+
+// Tear the child down cleanly on app quit.
+app.on('before-quit', () => steamHelperHost.dispose())

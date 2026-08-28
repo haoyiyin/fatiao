@@ -1,3 +1,7 @@
+# Base packager config (win x64 + mac + linux). The Windows-arm64 build uses
+# electron-builder.arm64.yml instead (which duplicates this with nsis arch
+# [arm64] + the staged x64 Steam helper extraResource). Two files avoid the
+# unsupported per-arch conditional extraResources in a single config.
 appId: com.fatiao.desktop
 productName: 发条
 electronVersion: 44.0.0
@@ -21,6 +25,7 @@ extraResources:
     to: kb-runtime
 asarUnpack:
   - "**/*.node"
+  - "**/*.dylib"
   - "**/koffi/**"
   - "**/out/main/**"
   - "**/node_modules/@earendil-works/**"

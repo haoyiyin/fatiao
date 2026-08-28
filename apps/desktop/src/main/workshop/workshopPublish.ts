@@ -24,6 +24,8 @@ import {
   WORKSHOP_NEEDS_AGREEMENT_CODE,
   WORKSHOP_NOT_OWNER_CODE,
   isWorkshopAgreementError,
+  rethrowHelperError,
+  throwSteamUnavailable,
 } from './workshopInstall'
 import {
   findSkillDirBySlug,
@@ -35,11 +37,11 @@ import {
   isSafeSlug as isSafePluginSlug,
 } from '../pluginsStore'
 import {
-  getSteamClient,
-  isSteamArchUnsupported,
+  getWorkshopClientAsync,
   STEAM_APP_ID,
   publishedFileIdToString,
   parsePublishedFileId,
+  type AsyncWorkshopClient,
 } from './steamClient'
 
 export const WORKSHOP_AGREEMENT_URL =
@@ -201,17 +203,13 @@ export async function publishWorkshopItem(
   dataRoot: string,
   args: PublishArgs,
 ): Promise<PublishResult> {
-  const client = getSteamClient()
-  if (client === null) {
-    if (isSteamArchUnsupported()) {
-      throw new WorkshopError(
-        'E_STEAM_ARCH_UNSUPPORTED',
-        'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
-      )
-    }
-    throw new WorkshopError('E_STEAM_UNAVAILABLE', 'Steam is not running')
+  let steam: AsyncWorkshopClient | null
+  try {
+    steam = await getWorkshopClientAsync()
+  } catch (err) {
+    rethrowHelperError(err)
   }
-  const steam = client as unknown as PublishClient
+  if (steam === null) throw await throwSteamUnavailable()
 
   const { kind, slug } = args
   const safe = kind === 'skill' ? isSafeSkillSlug(slug) : isSafePluginSlug(slug)
@@ -279,7 +277,7 @@ export async function publishWorkshopItem(
   }
 
   // Ownership gate — runs before create/update, after map lookup.
-  const me = steam.localplayer.getSteamId().accountId
+  const me = (await steam.localplayer.getSteamId()).accountId
   if (itemId !== null) {
     // Only the original publisher may update a mapped item.
     // getItem null → deleted on the web (Steam returns null for missing items);
