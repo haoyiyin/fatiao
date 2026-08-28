@@ -108,25 +108,26 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   }
 
   if (collapsed) {
+    const collapsedUnfoldBtn = (
+      <Button
+        size="small"
+        type="text"
+        icon={<MenuUnfoldOutlined />}
+        onMouseDown={preventSidebarFocus}
+        onClick={onToggleCollapse}
+        title={t(locale, 'nav.sider.expand')}
+        aria-label={t(locale, 'nav.sider.expand')}
+        className="ft-sider-collapse-btn"
+      />
+    )
     return (
-      <>
+      <div className="ft-sidebar ft-sidebar--collapsed">
         <div className="ft-sidebar-collapsed">
-          <Button
-            size="small"
-            type="text"
-            icon={<MenuUnfoldOutlined />}
-            onMouseDown={preventSidebarFocus}
-            onClick={onToggleCollapse}
-            title={t(locale, 'nav.sider.expand')}
-            aria-label={t(locale, 'nav.sider.expand')}
-            className="ft-sider-collapse-btn"
-          />
-          <img
-            src={logo}
-            alt=""
-            className="ft-sidebar-logo ft-sidebar-logo-collapsed"
-          />
-          <div style={{ marginTop: 8 }}>
+          <div className="ft-sidebar-collapsed-brand">
+            {window.api.platform !== 'darwin' ? collapsedUnfoldBtn : null}
+          </div>
+          {window.api.platform === 'darwin' ? collapsedUnfoldBtn : null}
+          <div style={{ marginTop: 16 }}>
             <Button
               type="text"
               icon={<PlusOutlined />}
@@ -160,19 +161,20 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           </div>
           <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
+        <div className="ft-sidebar-footer">
           <HostSlotOutlet name="sidebar.footer.action" />
           <Button
             type="text"
             icon={<SettingOutlined />}
+            className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('settings')}
-            style={{ display: 'block', margin: '0 auto', color: mainView === 'settings' ? 'var(--ft-accent)' : undefined }}
+            style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
             title={t(locale, 'nav.settings')}
             aria-label={t(locale, 'nav.settings')}
           />
         </div>
-      </>
+      </div>
     )
   }
 
@@ -296,14 +298,15 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
         <div className="ft-sidebar-footer">
           <HostSlotOutlet name="sidebar.footer.action" />
           <Button
+            type="text"
             icon={<SettingOutlined />}
-            block
+            className="ft-sidebar-settings-btn"
             onMouseDown={preventSidebarFocus}
             onClick={() => onMainViewChange('settings')}
             style={mainView === 'settings' ? { color: 'var(--ft-accent)' } : undefined}
-          >
-            {t(locale, 'nav.settings')}
-          </Button>
+            title={t(locale, 'nav.settings')}
+            aria-label={t(locale, 'nav.settings')}
+          />
         </div>
       </div>
     </>

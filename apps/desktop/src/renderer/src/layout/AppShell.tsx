@@ -23,6 +23,9 @@ type MainView = 'chat' | 'skills' | 'plugins' | 'automation' | 'settings' | 'kno
 
 const { Sider } = Layout
 
+// Expose platform for chrome layout before first paint (constant; set at module load).
+document.documentElement.dataset.platform = window.api.platform
+
 const defaultLayout: LayoutState = {
   siderCollapsed: false,
   splitterSizes: [70, 30],
@@ -269,7 +272,6 @@ export default function AppShell(): JSX.Element {
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <TitleBar />
       <Layout className={`ft-shell${isExpanded ? ' ft-shell-expanded' : ''}`} style={{ flex: 1, minHeight: 0 }}>
       <Sider
         collapsible
@@ -290,6 +292,7 @@ export default function AppShell(): JSX.Element {
         />
       </Sider>
       <Layout className="ft-main">
+        <TitleBar />
         {mainView === 'skills' ? (
           <SkillsPanel onCreate={handleCreateSkill} />
         ) : mainView === 'plugins' ? (
