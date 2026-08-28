@@ -30,7 +30,11 @@ export const SRCCOPY = 0x00cc0020
 export const DIB_RGB_COLORS = 0
 export const PW_RENDERFULLCONTENT = 2
 
-type AnyFn = (...args: never[]) => never
+// koffi `stdcall()` returns a KoffiFunction (`(...args: any[]) => any`); the
+// call sites pass real arguments (numbers, pointers) and consume real return
+// values, so the stub/bind signatures must be a permissive callable type, not
+// `(...args: never[]) => never` (which poisoned every caller with `never`).
+type AnyFn = (...args: any[]) => any
 
 function stub(name: string): AnyFn {
   return (() => {

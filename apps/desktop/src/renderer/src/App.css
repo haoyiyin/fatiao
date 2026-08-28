@@ -1477,7 +1477,7 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-bg-active);
 }
 
-/* ── Step 5 — Automation Panel ── */
+/* ── Plugins / Automation config panel (shared shell classes) ── */
 .ft-auto-panel {
   height: 100%;
   display: flex;

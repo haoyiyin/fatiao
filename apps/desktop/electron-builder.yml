@@ -1,6 +1,6 @@
 appId: com.fatiao.desktop
 productName: 发条
-electronVersion: 37.10.3
+electronVersion: 44.0.0
 directories:
   output: dist-electron
   buildResources: build

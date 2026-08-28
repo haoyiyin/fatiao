@@ -57,7 +57,7 @@ const PACKS = [
     expected: [
       'browser.open', 'browser.read', 'browser.screenshot', 'browser.getState',
       'browser.back', 'browser.forward', 'browser.reload', 'browser.click',
-      'browser.type',
+      'browser.type', 'browser.listSiteTools', 'browser.callSiteTool',
     ],
   },
   { slug: 'web', expected: ['web.fetch', 'web.search'] },
@@ -159,11 +159,11 @@ check('clipboard: all risk none', ['clipboard.get', 'clipboard.set'].every((n) =
 check('notify: system.notify risk none', riskOf('notify', 'system.notify') === 'none')
 
 // browser
-check('browser: open/read/screenshot/getState risk network',
-  ['browser.open', 'browser.read', 'browser.screenshot', 'browser.getState']
+check('browser: open/read/screenshot/getState/listSiteTools risk network',
+  ['browser.open', 'browser.read', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
     .every((n) => riskOf('browser', n) === 'network'))
-check('browser: back/forward/reload/click/type risk input',
-  ['browser.back', 'browser.forward', 'browser.reload', 'browser.click', 'browser.type']
+check('browser: back/forward/reload/click/type/callSiteTool risk input',
+  ['browser.back', 'browser.forward', 'browser.reload', 'browser.click', 'browser.type', 'browser.callSiteTool']
     .every((n) => riskOf('browser', n) === 'input'))
 
 // web

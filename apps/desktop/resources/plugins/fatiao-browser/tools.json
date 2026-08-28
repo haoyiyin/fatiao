@@ -137,6 +137,39 @@
         "required": ["text"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "browser.listSiteTools",
+      "description": "List WebMCP tools registered on the current page (document.modelContext). Empty tools + reason webmcp-unavailable → use CDP click/type/read/screenshot.",
+      "kind": "desktop",
+      "target": "browser.listSiteTools",
+      "risk": "network",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "browser.callSiteTool",
+      "description": "Call a page-registered WebMCP tool by name + JSON input. Untrusted (page-authored). On webmcp-unavailable use CDP. Enable = accept this write.",
+      "kind": "desktop",
+      "target": "browser.callSiteTool",
+      "risk": "input",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "input": {
+            "type": "object"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
     }
   ]
 }

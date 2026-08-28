@@ -75,6 +75,11 @@ process.on('unhandledRejection', (reason) => {
   appendCrash('unhandledRejection', reason)
 })
 
+// WebMCP (Chromium M149–M156). Token hypothesized `WebMCP`; verify via
+// about://flags #enable-webmcp-testing then about://version flag-switches-begin/end.
+// If Chromium spelling differs, replace this string with the recorded token.
+app.commandLine.appendSwitch('enable-features', 'WebMCP')
+
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
 // CLI wrapper prepends flags before entry; appendSwitch covers packaged/non-wrapper.
 // Windows product path: no-op (GPU stays on).

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * Install better-sqlite3 prebuild for Electron ABI + arch.
- * Prefer local prebuild-install (no VS). Fall back to @electron/rebuild.
+ * better-sqlite3 13.x ships N-API binaries inside the npm tarball under
+ * prebuilds/{platform}-{arch}.node — load that first (no toolchain needed).
+ * Only fall back to electron-rebuild / prebuild-install if the bundled
+ * binary is missing for the target arch or fails to load under Electron.
  *
  * Usage (apps/desktop):
  *   pnpm rebuild:native
@@ -141,6 +144,41 @@ try {
   fail(`better-sqlite3 not found: ${err instanceof Error ? err.message : err}`)
 }
 console.log('better-sqlite3:', bsqliteDir)
+
+// better-sqlite3 13.x: N-API binary is bundled in the tarball.
+const platform = meta.platform || process.platform
+const bundledPrebuild = join(bsqliteDir, 'prebuilds', `${platform}-${targetArch}.node`)
+if (existsSync(bundledPrebuild)) {
+  console.log('N-API bundled prebuild present:', bundledPrebuild)
+  if (targetArch !== meta.arch) {
+    console.log(
+      `rebuild-native: bundled prebuild for arch=${targetArch} (not verified under Electron arch=${meta.arch})`,
+    )
+    process.exit(0)
+  }
+  const check = spawnSync(
+    electronBinary,
+    [
+      '-e',
+      "const D=require('better-sqlite3');const d=new D(':memory:');d.close();console.log('OK',process.versions.modules,process.arch,process.versions.electron)",
+    ],
+    {
+      cwd: desktopRoot,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8',
+      windowsHide: true,
+    },
+  )
+  if (check.stdout) process.stdout.write(check.stdout)
+  if (check.stderr) process.stderr.write(check.stderr)
+  if (check.status === 0 && /OK\s+\d+/.test(check.stdout || '')) {
+    console.log('rebuild-native: bundled prebuild OK')
+    process.exit(0)
+  }
+  console.warn(
+    'rebuild-native: bundled prebuild present but Electron load failed; trying electron-rebuild…',
+  )
+}
 
 const prebuildBin = resolvePrebuildInstallBin()
 if (!prebuildBin) {

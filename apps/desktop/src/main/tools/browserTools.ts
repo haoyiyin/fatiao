@@ -9,6 +9,7 @@ import { resolveSessionCwd } from '../session/store'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { browserViewHost } from '../browser/browserViewHost'
 import { completeNavigateUrl } from '../browser/completeNavigateUrl'
+import { WEBMCP_TOOLS } from './browserWebmcp'
 
 // ── URL guard ──
 // Agent tools are HTTPS-only: assertSafeUrl already rejects everything except
@@ -237,6 +238,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     schema: TypeSchema,
     fn: typeText,
   },
+  ...WEBMCP_TOOLS,
 ]
 
 export const BROWSER_TOOL_NAMES = BROWSER_TOOLS.map((t) => t.name)
