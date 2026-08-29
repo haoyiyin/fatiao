@@ -149,6 +149,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.followUps !== undefined) patch.followUps = action.followUps ?? undefined
       if (action.knowledgeBases !== undefined) patch.knowledgeBases = action.knowledgeBases ?? undefined
       if (action.kbSegments !== undefined) patch.kbSegments = action.kbSegments ?? undefined
+      if (action.toolOk !== undefined) patch.toolOk = action.toolOk
+      if (action.toolRunning !== undefined) patch.toolRunning = action.toolRunning
+      if (action.toolValue !== undefined) patch.toolValue = action.toolValue
       if (Object.keys(patch).length === 0) return state
       return {
         ...state,
@@ -163,6 +166,31 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
               }
             : s
         )
+      }
+    }
+    case 'message/toolFinalize': {
+      // Zero-loss guard: only update when a matching running row exists.
+      const now = Date.now()
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          let matched = false
+          const messages = s.messages.map((m) => {
+            if (
+              !matched &&
+              m.role === 'tool-call' &&
+              m.toolRunning &&
+              m.toolName === action.toolName
+            ) {
+              matched = true
+              return { ...m, toolRunning: false, toolOk: action.toolOk, toolValue: action.toolValue }
+            }
+            return m
+          })
+          if (!matched) return s
+          return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages }
+        })
       }
     }
     case 'message/truncateAfter': {

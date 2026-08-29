@@ -49,6 +49,10 @@ export interface Message {
   toolArgs?: unknown
   toolOk?: boolean
   toolValue?: unknown
+  /** tool-call row still executing (tool_start seen, no tool_end yet) */
+  toolRunning?: boolean
+  /** user message injected via steer (send-now / queue promote) */
+  steering?: boolean
   durationMs?: number
   artifactIds?: string[]
   followUps?: string[]
@@ -134,7 +138,8 @@ export type SessionAction =
     }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; silent?: boolean }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; silent?: boolean }
+  | { type: 'message/toolFinalize'; sessionId: string; toolName: string; toolOk: boolean; toolValue?: unknown; silent?: boolean }
   | { type: 'message/truncateAfter'; sessionId: string; id: string }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; format?: ArtifactFormat; editable?: boolean; downloadable?: boolean; silent?: boolean }

@@ -51,81 +51,23 @@ function UserRefSegments({
   )
 }
 
-/**
- * 1 code point / frame while `enabled`.
- * Target in ref — stream growth never cancels the loop.
- * `enabled=false` → always full text (history / session switch / finished).
- */
-function useTypewriter(text: string, enabled: boolean): { shown: string; caughtUp: boolean } {
-  // Remount with nonempty text seeds full text / full cp; enable flip does not rewind.
-  const [shown, setShown] = useState(() => (enabled && text.length === 0 ? '' : text))
-  const cpRef = useRef(enabled && text.length === 0 ? 0 : [...text].length)
-  const targetRef = useRef(text)
-  const enabledRef = useRef(enabled)
-  targetRef.current = text
-  enabledRef.current = enabled
 
-  useEffect(() => {
-    if (enabled) return
-    cpRef.current = [...text].length
-    setShown(text)
-  }, [text, enabled])
-
-  useEffect(() => {
-    if (!enabled) return
-    let raf = 0
-    let cancelled = false
-
-    const tick = (): void => {
-      if (cancelled || !enabledRef.current) return
-      const target = targetRef.current
-      const cps = [...target]
-      let i = cpRef.current
-      const prefix = cps.slice(0, Math.min(i, cps.length)).join('')
-      if (i > cps.length || (i > 0 && !target.startsWith(prefix))) i = 0
-      if (i < cps.length) {
-        i += 1
-        cpRef.current = i
-        setShown(cps.slice(0, i).join(''))
-      } else {
-        cpRef.current = cps.length
-      }
-      raf = window.requestAnimationFrame(tick)
-    }
-
-    raf = window.requestAnimationFrame(tick)
-    return () => {
-      cancelled = true
-      window.cancelAnimationFrame(raf)
-    }
-  }, [enabled])
-
-  if (!enabled) return { shown: text, caughtUp: true }
-  return { shown, caughtUp: text.length === 0 || shown === text }
-}
-
-/** Compact thinking pane: typewriter + stick bottom + edge fade. */
+/** Compact thinking pane: real-time text + stick bottom + edge fade. */
 function ThinkingScroll({
   text,
   animate,
-  collapsed,
-  onCaughtUp
+  collapsed
 }: {
   text: string
   animate: boolean
   collapsed?: boolean
-  onCaughtUp?: (ok: boolean) => void
 }): ReactNode {
+  void animate
   const ref = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   const fadeRafRef = useRef(0)
   const [fadeTop, setFadeTop] = useState(false)
   const [fadeBottom, setFadeBottom] = useState(false)
-  const { shown, caughtUp } = useTypewriter(text, animate)
-
-  useEffect(() => {
-    onCaughtUp?.(caughtUp)
-  }, [caughtUp, onCaughtUp])
 
   const applyFade = (): void => {
     const el = ref.current
@@ -172,7 +114,7 @@ function ThinkingScroll({
     if (!el) return
     if (stickRef.current) el.scrollTop = el.scrollHeight
     scheduleFade()
-  }, [shown, collapsed])
+  }, [text, collapsed])
 
   const cls =
     'ft-assistant-thinking-scroll' +
@@ -181,7 +123,7 @@ function ThinkingScroll({
 
   return (
     <div ref={ref} className={cls} style={collapsed ? { display: 'none' } : undefined}>
-      <div className="ft-assistant-thinking-body">{shown}</div>
+      <div className="ft-assistant-thinking-body">{text}</div>
     </div>
   )
 }
@@ -237,14 +179,12 @@ class MdSafe extends Component<{ text: string }, { failed: boolean }> {
 }
 
 function AssistantAnswer({ text, animate }: { text: string; animate: boolean }): ReactNode {
-  const { shown, caughtUp } = useTypewriter(text, animate)
+  // Real streaming: deltas land directly as markdown; no per-char typewriter.
+  // The `animate` prop remains for API compatibility (history always renders full).
+  void animate
   return (
     <div className="ft-assistant-response">
-      {!animate || caughtUp ? (
-        <MdSafe text={text} />
-      ) : (
-        <div className="ft-md ft-md-plain">{shown}</div>
-      )}
+      <MdSafe text={text} />
     </div>
   )
 }
@@ -379,41 +319,6 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
   // New live message with thinkingCollapsed undefined stays open.
   const thinkingCollapsed = message.thinkingCollapsed === true
 
-  // Remount of a live bubble that already has answer text: treat thinking as caught up
-  // so we do not re-hold (and re-pop) the already-shown body.
-  const [thinkingCaughtUp, setThinkingCaughtUp] = useState(() => !hasThinking || hasContent)
-  // Answer-gating: thinking done when caught up OR user collapsed it mid-stream.
-  const thinkingDone = thinkingCollapsed || thinkingCaughtUp
-  // Reset catch-up when this bubble enters a new live session / thinking appears.
-  const liveId = liveStream ? message.id : ''
-  useEffect(() => {
-    if (!liveId) return
-    setThinkingCaughtUp(!hasThinking || hasContent)
-  }, [liveId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Once answer was allowed to show, never hide it again (text-first then late thinking).
-  // hasContent survives remount — do not clear on the first liveStream=false paint.
-  const answerReleasedRef = useRef(hasContent)
-  if (!liveStream && !hasContent) answerReleasedRef.current = false
-  else if (!hasThinking || thinkingDone) answerReleasedRef.current = true
-
-  // Hold answer until thinking finished typing — unless already released.
-  // Remount-with-content is covered by thinkingCaughtUp + answerReleasedRef, not this clause.
-  const holdAnswer =
-    liveStream && hasThinking && !thinkingDone && !answerReleasedRef.current
-
-  // Keep animate true entire live lifetime — enable flip no longer rewinds.
-  const thinkingAnimate = liveStream && hasThinking
-  // After first thinking catch-up (or none / released): type answer while still live.
-  const answerAnimate = liveStream && !holdAnswer
-
-  const onThinkingCaughtUp = (ok: boolean): void => {
-    if (!liveStream) return
-    // If more thinking arrives later, caughtUp goes false again — re-type only that growth
-    // by keeping animate true while !caughtUp; answer stays if already released.
-    setThinkingCaughtUp(ok)
-  }
-
   const toggleThinking = (): void => {
     if (!store.activeSessionId) return
     dispatch({
@@ -432,7 +337,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
     const kbNames = new Map((message.knowledgeBases ?? []).map((kb) => [kb.id, kb.name]))
     const kbSegments = message.kbSegments
     const bodyBlock =
-      hasContent && !holdAnswer ? (
+      hasContent ? (
         isUser ? (
           kbSegments && kbSegments.length > 0 ? (
             <UserRefSegments segments={kbSegments} names={kbNames} className={roleClass(message.role)} />
@@ -442,7 +347,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             </div>
           )
         ) : (
-          <AssistantAnswer text={body} animate={answerAnimate} />
+          <AssistantAnswer text={body} animate={false} />
         )
       ) : null
 
@@ -471,12 +376,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             </span>
             <span>{t(locale, 'chat.thinking.label')}</span>
           </button>
-          <ThinkingScroll
-            text={thinkingRaw}
-            animate={thinkingAnimate}
-            collapsed={thinkingCollapsed}
-            onCaughtUp={onThinkingCaughtUp}
-          />
+          <ThinkingScroll text={thinkingRaw} animate={false} collapsed={thinkingCollapsed} />
         </div>
       ) : null
 
@@ -513,11 +413,11 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
     return (
       <div
-        className="ft-bubble-wrap ft-bubble-wrap-user ft-bubble-group"
+        className={`ft-bubble-wrap ft-bubble-group${message.steering ? ' ft-bubble-wrap-steering' : ''}`}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       >
-        <div className="ft-bubble-name">{name}</div>
+        <div className="ft-bubble-name">{message.steering ? `⤷ ${name}` : name}</div>
         {editing ? (
           <div className="ft-bubble-edit">
             <RefChipInput

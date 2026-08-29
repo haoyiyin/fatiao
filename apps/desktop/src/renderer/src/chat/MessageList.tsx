@@ -6,6 +6,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import MessageBubble from './MessageBubble'
+import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
 import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
@@ -184,6 +185,9 @@ export default function MessageList({
       ))}
       {visible.map((m, i) => (
         <React.Fragment key={m.id}>
+          {m.role === 'tool-call' ? (
+            <ToolCallRow message={m} />
+          ) : (
           <MessageBubble
             message={m}
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
@@ -196,6 +200,7 @@ export default function MessageList({
                 : undefined
             }
           />
+          )}
           {m.role === 'assistant' && m.artifactIds && m.artifactIds.length > 0 && (
             <div className="ft-artifact-card-group">
               {m.artifactIds.map((aid) => {

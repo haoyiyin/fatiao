@@ -112,6 +112,9 @@ export type MessageKey =
   | 'chat.thinking.label'
   | 'chat.thinking.expand'
   | 'chat.thinking.collapse'
+  | 'chat.toolRunning'
+  | 'chat.toolArgs'
+  | 'chat.toolResult'
   | 'chat.running'
   | 'chat.stop'
   | 'chat.cancelled'
@@ -455,6 +458,9 @@ const zh: Record<MessageKey, string> = {
   'chat.thinking.label': '思考过程',
   'chat.thinking.expand': '展开思考',
   'chat.thinking.collapse': '收起思考',
+  'chat.toolRunning': '执行中',
+  'chat.toolArgs': '参数',
+  'chat.toolResult': '结果',
   'chat.running': '运行中',
   'chat.stop': '停止',
   'chat.cancelled': '已取消',
@@ -804,6 +810,9 @@ const en: Record<MessageKey, string> = {
   'chat.thinking.label': 'Thinking',
   'chat.thinking.expand': 'Expand thinking',
   'chat.thinking.collapse': 'Collapse thinking',
+  'chat.toolRunning': 'Running',
+  'chat.toolArgs': 'Arguments',
+  'chat.toolResult': 'Result',
   'chat.running': 'Running',
   'chat.stop': 'Stop',
   'chat.cancelled': 'Cancelled',

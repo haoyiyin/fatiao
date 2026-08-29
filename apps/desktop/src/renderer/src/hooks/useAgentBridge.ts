@@ -148,12 +148,38 @@ function applyAgentEvent(
     return
   }
 
-  // tool_start: no chat bubble (internal). Artifacts still from tool_end.
+  // tool_start: create a dedicated tool-call row (running state). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      silent,
+      message: {
+        id: uuid(),
+        role: 'tool-call',
+        content: '',
+        createdAt: event.ts || Date.now(),
+        runId: event.runId,
+        toolName: event.call.name.replace(/_/g, '.'),
+        toolArgs: event.call.args,
+        toolOk: undefined,
+        toolRunning: true,
+      },
+    })
     return
   }
 
   if (event.kind === 'tool_end' && event.call) {
+    // Finalize the matching running tool-call row. Matching lives in the reducer
+    // (message/toolFinalize): last running row with same tool name in this session.
+    dispatch({
+      type: 'message/toolFinalize',
+      sessionId: sid,
+      toolName: event.call.name.replace(/_/g, '.'),
+      silent,
+      toolOk: event.ok ?? false,
+      toolValue: event.result,
+    })
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
     // Detect artifact tools BEFORE legacy path — emit new-format index entry, no chat bubble.
@@ -510,6 +536,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const cur = storeRef.current.sessions.find((s) => s.id === sid)
         const last = cur && cur.messages[cur.messages.length - 1]
         // Composer appends the same text locally before agent:run — dedupe.
+        // A locally-appended row was a normal send; a row created HERE (no local
+        // counterpart) came from queue consumption — steer / followUp auto-send /
+        // remote runs. Mark it steering so the stream renders it as an interjection.
         if (last && last.role === 'user' && last.content === event.text) return
         dispatch({
           type: 'message/append',
@@ -520,6 +549,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             content: event.text,
             createdAt: event.ts || Date.now(),
             runId: event.runId,
+            steering: true,
           },
         })
         // Remote runs (QQ plugin / automations) never trigger the composer's
