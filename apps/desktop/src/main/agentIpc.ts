@@ -7,7 +7,7 @@ import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
-import { runRegistry, type RunMode } from './agent/runRegistry'
+import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
 import { buildAttachmentContext } from './agent/attachmentContext'
@@ -224,6 +224,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   setResidentEventSink((e) => {
     getMainWindow()?.webContents.send('agent:log', e)
   })
+  // Phase 3 / Slice 3.1: same channel for sandboxed-worker resident forwarder frames.
+  // Dynamic import keeps workerHost (and its electron/modelAuth transitive deps)
+  // out of agentIpc's static graph so the schema selfcheck (which stubs electron)
+  // still loads.
+  import('./agent/sandbox/workerHost')
+    .then((m) => m.setSandboxEventSink((e) => getMainWindow()?.webContents.send('agent:log', e)))
+    .catch(() => {})
   setAskUserWindowGetter(getMainWindow)
   setApprovalWindowGetter(getMainWindow)
 
@@ -673,7 +680,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
-  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
+  ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
@@ -696,18 +703,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         // Otherwise pending until tryDrainQueue resolves this item
       })
 
-    // Phase 2 / Slice 2.2: streaming resident session → native follow-up.
-    // The mirror FIFO (runRegistry) stays as the sandbox / no-resident backstop
-    // until P3.1 promotes the worker's session to resident.
+    // Bake attachment prefix (mirror executeGoal) into the queued text once; both
+    // the inproc resident and the sandboxed worker consume it below. Native queue is
+    // string-only: no KB mounts travel here; the live run's KB scope is unchanged
+    // (streaming path ignores knowledgeBaseIds).
+    let text = goalStr
+    if (attachments && attachments.length > 0) {
+      text = text + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
+    }
+
+    // Phase 2 / Slice 2.2: streaming inproc resident session → native follow-up.
     const resident = getResident(sessionId)
     if (resident?.session.isStreaming) {
-      // Bake attachment prefix (mirror executeGoal) into the queued text. Native
-      // queue is string-only: no KB mounts travel here; the live run's KB scope
-      // is unchanged (streaming path ignores knowledgeBaseIds).
-      let text = goalStr
-      if (attachments && attachments.length > 0) {
-        text = text + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
-      }
       const r = await followUpResident(sessionId, text)
       if (r.ok) return r
       if (r.fatiaoCode === 'E_SESSION_IDLE') {
@@ -716,6 +723,19 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       } else {
         return r // 满员等
       }
+    }
+
+    // Phase 3 / Slice 3.1: sandboxed-worker resident session follow-up.
+    // Sandbox sessions have no main-side resident, so route a streaming sandbox
+    // session's follow-up to its resident worker (which now owns a native queue).
+    if (getMainSettings().agentSandbox && process.platform === 'win32') {
+      const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
+      const sb = await sandboxFollowUp(sessionId, text)
+      if (sb.ok) return { ok: true, queued: true }
+      if (sb.reason === 'full') {
+        return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+      }
+      // 'idle' | 'no-worker' | 'no-session' → fall through to mirror queue / executeGoal.
     }
 
     // Busy or non-empty queue → enqueue (FIFO). Kick drain if idle-but-queued
@@ -826,9 +846,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const { sessionId, text } = parsed.data
     const r = await promoteResident(sessionId, text)
     if (r.ok) return r
-    // Idle promote (QueueStrip ↑ on an idle session) → send as a plain goal.
-    if (r.fatiaoCode === 'E_SESSION_IDLE') {
-      return submitGoal(sessionId, text, undefined, undefined, normalizePermissionConfig('default'))
+    // Idle promote (QueueStrip ↑ on an idle session) → try the sandboxed worker;
+    // a non-streaming worker session falls through to a fresh goal.
+    if (r.fatiaoCode === 'E_SESSION_IDLE' || r.message === 'no-resident') {
+      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+        const { sandboxPromote } = await import('./agent/sandbox/workerHost')
+        const sb = await sandboxPromote(sessionId, text)
+        if (sb.ok) return { ok: true }
+        if (sb.reason === 'idle') {
+          return submitGoal(sessionId, text, undefined, undefined, normalizePermissionConfig('default'))
+        }
+        if (sb.reason === 'not-found') return { ok: false, message: '队列中无此条' }
+      }
     }
     return r
   })
@@ -843,7 +872,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
     const { sessionId } = parsed.data
-    return clearResidentQueue(sessionId)
+    const r = await clearResidentQueue(sessionId) // idempotent, no-op if no resident
+    // Also clear the sandboxed worker's native queue (idempotent, no-op if no worker).
+    if (getMainSettings().agentSandbox && process.platform === 'win32') {
+      const { sandboxClearQueue } = await import('./agent/sandbox/workerHost')
+      await sandboxClearQueue(sessionId)
+    }
+    return r
   })
 
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──

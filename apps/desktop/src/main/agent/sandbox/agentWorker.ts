@@ -12,6 +12,8 @@ import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
+// Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
+import { promoteQueue, QUEUE_MAX } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -108,6 +110,35 @@ function resolveDataRoot(): string {
 
 function send(msg: WorkerToHost): void {
   process.stdout.write(encode(msg))
+}
+
+// ── Slice 3.1: resident forwarder (session lives across runs) ────────────────
+type AnyMessage = { role?: string; content?: unknown }
+
+// Join only text parts of a user message; skip empty so image-only injections emit nothing.
+function extractUserText(message: AnyMessage): string {
+  const content = message.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((p: any) => p && p.type === 'text')
+    .map((p: any) => (typeof p.text === 'string' ? p.text : ''))
+    .join('')
+}
+
+// Attached ONCE at session creation (not per-run) so queue_update + user_message
+// from the resident session reach the renderer even between runs.
+function attachResidentForwarder(session: PiSessionHandle): void {
+  session.subscribe((e: AgentSessionEvent) => {
+    if (e.type === 'queue_update') {
+      send({ type: 'queueUpdate', steering: [...e.steering], followUp: [...e.followUp] })
+      return
+    }
+    if (e.type === 'message_end' && e.message && (e.message as AnyMessage).role === 'user') {
+      const text = extractUserText(e.message as AnyMessage)
+      if (text) send({ type: 'userMessage', text })
+    }
+  })
 }
 
 // ─── globals for the running session ──────────────────────────────────────────
@@ -380,14 +411,35 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
   }
 
-  const { session } = await createAgentSession({
-    cwd: sessionCwd,
-    model,
-    modelRuntime,
-    resourceLoader,
-    sessionManager,
-    settingsManager,
-  })
+  let session: PiSessionHandle
+  if (activeSession) {
+    // Slice 3.1: reuse the resident session across runs (no dispose between runs).
+    session = activeSession
+    // Model diff-apply: re-apply if the requested model identity (provider+id)
+    // differs. thinkingLevel has no per-run source (P1.2) — left at session default.
+    const cur = session.model
+    if (!cur || cur.provider !== model.provider || cur.id !== model.id) {
+      try {
+        await session.setModel(model)
+      } catch (err) {
+        const c = classifyAgentError(err instanceof Error ? err.message : String(err))
+        return { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code }
+      }
+    }
+  } else {
+    const created = await createAgentSession({
+      cwd: sessionCwd,
+      model,
+      modelRuntime,
+      resourceLoader,
+      sessionManager,
+      settingsManager,
+    })
+    session = created.session
+    // Attach the resident forwarder once; it survives the run (session is resident).
+    attachResidentForwarder(session)
+    activeSession = session
+  }
 
   // Agent-first: pi coding tools + Fatiao desktop extensions + harness
   session.setActiveToolsByName([
@@ -610,12 +662,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       }
     }
     parentAbort.abort()
-    session.dispose()
+    // Slice 3.1: session residency — do NOT dispose; process exit / pool eviction recycles it.
     bridge?.rejectAll('session ended')
     bridge = null
-    activeSession = null
-    activeSessionCwd = ''
-    activeSessionId = null
     activeParentAbort = null
     endTodoRunContext(sessionId)
     endSubagentRunContext(sessionId)
@@ -784,6 +833,63 @@ function main(): void {
           reason: String((e as { message?: string })?.message ?? e),
         })
       }
+      return
+    }
+
+    if (msg.type === 'followUp') {
+      if (!activeSession) {
+        send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+        return
+      }
+      if (!activeSession.isStreaming) {
+        send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'idle' })
+        return
+      }
+      if (activeSession.pendingMessageCount >= QUEUE_MAX) {
+        send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'full' })
+        return
+      }
+      try {
+        let ftext = msg.text
+        if (msg.attachments?.length) {
+          ftext = buildAttachmentContext(activeSessionCwd, msg.attachments) + '\n\n' + msg.text
+        }
+        await activeSession.followUp(ftext)
+        send({ type: 'followUp_ack', requestId: msg.requestId, ok: true, pending: activeSession.pendingMessageCount })
+      } catch (e) {
+        send({
+          type: 'followUp_ack',
+          requestId: msg.requestId,
+          ok: false,
+          reason: 'full',
+          message: String((e as { message?: string })?.message ?? e),
+        })
+      }
+      return
+    }
+
+    if (msg.type === 'promote') {
+      if (!activeSession) {
+        send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+        return
+      }
+      const r = await promoteQueue(activeSession, msg.text)
+      if (r.ok) {
+        send({ type: 'promote_ack', requestId: msg.requestId, ok: true })
+      } else {
+        send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: r.reason, message: r.message })
+      }
+      return
+    }
+
+    if (msg.type === 'clearQueue') {
+      const cleared = activeSession ? activeSession.clearQueue() : { steering: [], followUp: [] }
+      send({
+        type: 'clearQueue_ack',
+        requestId: msg.requestId,
+        steering: [...cleared.steering],
+        followUp: [...cleared.followUp],
+      })
       return
     }
   })

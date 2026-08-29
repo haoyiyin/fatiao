@@ -49,6 +49,10 @@ export type HostToWorker =
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
   // Slice 1b: worker branch wired here; inproc runPiGoal already handles steer in main.
   | { type: 'steer'; requestId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }
+  // Slice 3.1: resident worker queue ops (session lives across runs).
+  | { type: 'followUp'; requestId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }
+  | { type: 'promote'; requestId: string; text: string }
+  | { type: 'clearQueue'; requestId: string }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
@@ -58,6 +62,13 @@ export type WorkerToHost =
   | { type: 'subagents_cancelled'; runId?: string }
   // Slice 1b: worker branch wired here; inproc runPiGoal already handles steer in main.
   | { type: 'steer_result'; requestId: string; ok: boolean; reason?: string }
+  // Slice 3.1: acks for the resident worker queue ops (session lives across runs).
+  | { type: 'followUp_ack'; requestId: string; ok: boolean; reason?: 'idle' | 'full' | 'no-session'; pending?: number; message?: string }
+  | { type: 'promote_ack'; requestId: string; ok: boolean; reason?: 'no-session' | 'not-found' | 'idle' | 'steer-failed'; message?: string }
+  | { type: 'clearQueue_ack'; requestId: string; steering: string[]; followUp: string[] }
+  // Slice 3.1: resident forwarder frames — mirror residentSessions.setResidentEventSink.
+  | { type: 'queueUpdate'; steering: string[]; followUp: string[] }
+  | { type: 'userMessage'; text: string }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

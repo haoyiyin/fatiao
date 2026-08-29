@@ -1,6 +1,7 @@
 import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { AgentEvent } from './types'
 import { runRegistry, MAX_SESSION_QUEUE } from './runRegistry'
+import { promoteQueue } from './queueOps'
 
 // ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
 // One long-lived AgentSession per sessionId, kept open across runs.
@@ -214,19 +215,10 @@ export async function followUpResident(
   })
 }
 
-// Re-add a cleared native queue (best-effort) so a failed promote loses nothing.
-async function restoreNativeQueue(cleared: { steering: string[]; followUp: string[] }, session: AgentSession): Promise<void> {
-  for (const s of cleared.steering) {
-    try { await session.steer(s) } catch { /* best-effort */ }
-  }
-  for (const f of cleared.followUp) {
-    try { await session.followUp(f) } catch { /* best-effort */ }
-  }
-}
-
 // Promote a queued item to the front: clear native queue, steer promoted text
 // into the live stream, re-queue the rest (steering→steer, followUp→followUp).
 // Idle promote restores the rest + returns E_SESSION_IDLE → caller submitGoal.
+// Shared promote logic lives in queueOps.promoteQueue (also used by the worker).
 export async function promoteResident(
   sessionId: string,
   text: string,
@@ -235,38 +227,11 @@ export async function promoteResident(
   if (!resident) return { ok: false, message: 'no-resident' }
 
   return withResidentLock(sessionId, async () => {
-    const session = resident.session
-    const cleared = session.clearQueue()
-    const sIdx = cleared.steering.indexOf(text)
-    const fIdx = cleared.followUp.indexOf(text)
-    const inSteering = sIdx >= 0
-    const inFollowUp = fIdx >= 0
-    if (!inSteering && !inFollowUp) {
-      await restoreNativeQueue(cleared, session) // not present — put it back
-      return { ok: false, message: '队列中无此条' }
-    }
-    const restSteering = cleared.steering.filter((_, i) => !(inSteering && i === sIdx))
-    const restFollowUp = cleared.followUp.filter((_, i) => !(inFollowUp && i === fIdx))
-
-    if (session.isStreaming) {
-      try {
-        await session.steer(text) // deliver promoted text into the live stream
-      } catch (e) {
-        await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, session)
-        return { ok: false, message: e instanceof Error ? e.message : String(e) }
-      }
-      for (const s of restSteering) {
-        try { await session.steer(s) } catch { /* best-effort */ }
-      }
-      for (const f of restFollowUp) {
-        try { await session.followUp(f) } catch { /* best-effort */ }
-      }
-      return { ok: true }
-    }
-
-    // Idle: restore the rest, let the caller start a fresh run with `text`.
-    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, session)
-    return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
+    const r = await promoteQueue(resident.session, text)
+    if (r.ok) return { ok: true }
+    if (r.reason === 'idle') return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
+    if (r.reason === 'not-found') return { ok: false, message: '队列中无此条' }
+    return { ok: false, message: r.message ?? 'steer 失败' }
   })
 }
 

@@ -121,8 +121,8 @@ interface PoolEntry {
   resolveReady: (() => void) | null
   /** Rejects ready if the worker dies/closes before emitting 'ready'. */
   rejectReady: ((err: Error) => void) | null
-  /** Slice 1b: pending steer_result resolvers keyed by requestId. */
-  steerPending: Map<string, (r: { ok: boolean; reason?: string }) => void>
+  /** Slice 3.1: pending op resolvers keyed by requestId (steer + queue ops). */
+  pending: Map<string, (r: any) => void>
 }
 
 const workerPool = new Map<string, PoolEntry>()
@@ -269,6 +269,10 @@ function disposeEntry(sessionId: string): void {
   const e = workerPool.get(sessionId)
   if (!e) return
   workerPool.delete(sessionId)
+  // Flush any in-flight op waiters (steer / queue ops) so a dead worker can't hang
+  // the caller (replaces the old 30s steer timeout).
+  e.pending.forEach((r) => r({ ok: false, reason: 'no-active-run' }))
+  e.pending.clear()
   const qi = warmupQueue.indexOf(sessionId)
   if (qi !== -1) warmupQueue.splice(qi, 1)
   // Drop any in-flight warmup for this session so a later warmup re-spawns
@@ -338,7 +342,7 @@ function makeEntry(
     ready,
     resolveReady,
     rejectReady,
-    steerPending: new Map(),
+    pending: new Map(),
   }
   // Reject `ready` at most once — if the worker dies/closes before booting it
   // would otherwise hang forever (warmupPool awaits it without a timeout).
@@ -446,12 +450,34 @@ function makeEntry(
     }
 
     if (msg.type === 'steer_result') {
-      // Slice 1b: resolve the matching pending steer waiter; stale requestId → ignore.
-      const resolver = entry.steerPending.get(msg.requestId)
+      // Slice 3.1: resolve the matching pending op waiter; stale requestId → ignore.
+      const resolver = entry.pending.get(msg.requestId)
       if (resolver) {
-        entry.steerPending.delete(msg.requestId)
+        entry.pending.delete(msg.requestId)
         resolver({ ok: msg.ok, reason: msg.reason })
       }
+      return
+    }
+
+    // Slice 3.1: responses to sandbox queue ops (followUp/promote/clearQueue).
+    if (msg.type === 'followUp_ack' || msg.type === 'promote_ack' || msg.type === 'clearQueue_ack') {
+      const resolver = entry.pending.get(msg.requestId)
+      if (resolver) {
+        entry.pending.delete(msg.requestId)
+        resolver(msg)
+      }
+      return
+    }
+
+    // Slice 3.1: resident forwarder frames — must reach the renderer even between
+    // runs (idle followUp/clearQueue), so they bypass the run guard below.
+    if (msg.type === 'queueUpdate' || msg.type === 'userMessage') {
+      const runId = entry.run?.runId ?? ''
+      const event: AgentEvent =
+        msg.type === 'queueUpdate'
+          ? { sessionId: entry.sessionId, runId, kind: 'queue_update', ts: Date.now(), steering: [...msg.steering], followUp: [...msg.followUp] }
+          : { sessionId: entry.sessionId, runId, kind: 'user_message', ts: Date.now(), text: msg.text }
+      sandboxEventSink?.(event)
       return
     }
 
@@ -676,8 +702,8 @@ function runOnEntry(
         const h = runRegistry.getRun(sessionId)
         if (h) h.steer = undefined
       }
-      entry.steerPending.forEach((r) => r({ ok: false, reason: 'no-active-run' }))
-      entry.steerPending.clear()
+      entry.pending.forEach((r) => r({ ok: false, reason: 'no-active-run' }))
+      entry.pending.clear()
       ctx.resolve({ ok, message, ...(fatiaoCode ? { fatiaoCode } : {}) })
       // 15a: keep the worker process alive for the next run on this sessionId.
       entry.run = null
@@ -687,39 +713,14 @@ function runOnEntry(
     }
     ctx.finalize = finalize
 
-    // Slice 1b: steer a live sandbox run. Sends a 'steer' frame, resolves on the
-    // matching 'steer_result'. The worker enqueues via session.steer() and acks in
-    // milliseconds; the 30s cap only covers a dead/old worker (dropped frame or
-    // process death) so the renderer steer never hangs. On 'steer-timeout' the
-    // message may already be enqueued into the live session, so the renderer does
-    // NOT auto-return it to the queue (would double-inject).
+    // Slice 3.1: session is resident — steer acks the moment it is enqueued, so no
+    // 30s "wait for consume" timeout. A dead worker is resolved by disposeEntry's
+    // pending flush. Keeps the agent:steer sandbox link usable.
     const wireSteer = (): void => {
       const handle = runRegistry.getRun(sessionId)
       if (!handle || !runRegistry.isCurrent(sessionId, runId)) return
       const sendSteer: NonNullable<RunHandle['steer']> = (text, attachments) =>
-        new Promise<{ ok: boolean; reason?: string }>((resolve) => {
-          if (entry.child.exited()) {
-            resolve({ ok: false, reason: 'no-active-run' })
-            return
-          }
-          const requestId = randomUUID()
-          const timer = setTimeout(() => {
-            entry.steerPending.delete(requestId)
-            resolve({ ok: false, reason: 'steer-timeout' })
-          }, 30000)
-          if (typeof timer.unref === 'function') timer.unref()
-          entry.steerPending.set(requestId, (r) => {
-            clearTimeout(timer)
-            resolve(r)
-          })
-          try {
-            entry.child.stdin.write(encode({ type: 'steer', requestId, text, attachments }))
-          } catch {
-            clearTimeout(timer)
-            entry.steerPending.delete(requestId)
-            resolve({ ok: false, reason: 'no-active-run' })
-          }
-        })
+        sendSandboxOp(entry, 'steer', { text, ...(attachments ? { attachments } : {}) })
       handle.steer = sendSteer
     }
 
@@ -934,6 +935,71 @@ export function disposeAll(_reason?: string): void {
   // so the loop above still tears it down).
   warmupPromises.clear()
   warmupQueue.length = 0
+}
+
+// ── Slice 3.1: sandbox resident queue ops (session lives across runs) ──────────
+
+// Send a request frame to the worker and await its ack. The worker session is
+// resident and acks enqueue completion immediately, so no timeout — a dead worker
+// is resolved by disposeEntry's pending flush instead.
+function sendSandboxOp(
+  entry: PoolEntry,
+  type: string,
+  payload: Record<string, unknown>,
+): Promise<any> {
+  return new Promise((resolve) => {
+    if (entry.child.exited()) {
+      resolve({ ok: false, reason: 'no-active-run' })
+      return
+    }
+    const requestId = randomUUID()
+    entry.pending.set(requestId, resolve)
+    try {
+      entry.child.stdin.write(encode({ type, requestId, ...payload } as HostToWorker))
+    } catch {
+      entry.pending.delete(requestId)
+      resolve({ ok: false, reason: 'no-active-run' })
+    }
+  })
+}
+
+// Renderer sink for resident forwarder frames (queue_update / user_message).
+// Wired by agentIpc.registerAgentIpc to the same agent:log channel the inproc
+// resident uses — mirrors setResidentEventSink so sandbox sessions get the same
+// QueueStrip + ↑-button behavior.
+let sandboxEventSink: ((e: AgentEvent) => void) | null = null
+export function setSandboxEventSink(fn: (e: AgentEvent) => void): void {
+  sandboxEventSink = fn
+}
+
+/** Queue a follow-up into the live sandboxed worker session. */
+export async function sandboxFollowUp(
+  sessionId: string,
+  text: string,
+  attachments?: { name: string; relPath: string; size?: number }[],
+): Promise<{ ok: boolean; reason?: string; pending?: number }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
+  return sendSandboxOp(entry, 'followUp', { text, ...(attachments ? { attachments } : {}) })
+}
+
+/** Promote a queued item in the live sandboxed worker session. */
+export async function sandboxPromote(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: boolean; reason?: string; message?: string }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
+  return sendSandboxOp(entry, 'promote', { text })
+}
+
+/** Clear the sandboxed worker session's native queue (idempotent if no worker). */
+export async function sandboxClearQueue(
+  sessionId: string,
+): Promise<{ ok: boolean; steering?: string[]; followUp?: string[] }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: true, steering: [], followUp: [] }
+  return sendSandboxOp(entry, 'clearQueue', {})
 }
 
 /**
