@@ -1,4 +1,4 @@
-import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from './resolveModel'
 import { resolveLlmConfig } from './llmConfig'
@@ -52,6 +52,38 @@ import { createSessionCards } from './sessionCards'
 import { assistantMessageText } from './followUps'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
+// ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
+// One long-lived AgentSession per sessionId, kept open across runs.
+//
+// Why not dispose between runs: AgentSession.dispose() tears down the agent,
+// bash guard, extension runner, event listeners and session resources in full
+// (see agent-session dispose). Re-running would re-allocate all of it every
+// time. Instead each run prompts the resident session and only aborts the
+// in-flight prompt on completion; the session stays open so Phase 2 queue
+// semantics (enqueue a queued run → resubscribe the same session) can reuse it
+// without rebuild. This cache is the single source of truth that Phase 2's
+// queue will read from.
+//
+// Fingerprint rebuild is a TEMPORARY BRIDGE until Slice 1.2 implements setModel
+// diff-apply: a model id or enabled-skill change disposes the stale resident
+// session and rebuilds a fresh one. Behavior is correct; it just doesn't do the
+// cheap diff yet.
+interface ResidentPiSession {
+  session: AgentSession
+  manager: SessionManager
+  lastUsedAt: number
+  fingerprint: string
+}
+
+const residentSessions = new Map<string, ResidentPiSession>()
+
+function computeResidentFingerprint(
+  provider: string,
+  modelId: string,
+  enabledSkillPaths: string[],
+): string {
+  return `${provider}/${modelId}#${enabledSkillPaths.join('|')}`
+}
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -250,11 +282,63 @@ export async function runPiGoal(
   })
   await resourceLoader.reload()
 
-  const sessionManager = await openPiSessionManager(sessionCwd)
+  // Resident session cache: reuse the open AgentSession for this sessionId
+  // instead of disposing + recreating every run (Phase 1 / Slice 1.1).
+  const fingerprint = computeResidentFingerprint(llm.provider, llm.model, enabledSkillPaths)
+  const cached = residentSessions.get(sessionId)
+  let session: AgentSession
+  let sessionManager: SessionManager
+
+  if (cached && cached.fingerprint === fingerprint) {
+    // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
+    // the same sessionId, so a streaming resident session should never be
+    // re-entered. If it somehow is (registry race), refuse rather than prompt
+    // a busy session a second time.
+    if (cached.session.isStreaming) {
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' })
+      return { ok: false, message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' }
+    }
+    session = cached.session
+    sessionManager = cached.manager
+    cached.lastUsedAt = Date.now()
+  } else {
+    // Cold start, or model/skill change invalidated the fingerprint → rebuild.
+    // temporary until 1.2 setModel diff-apply: dispose + full recreate keeps
+    // behavior correct when the model or enabled skills differ.
+    if (cached) {
+      cached.session.dispose()
+      residentSessions.delete(sessionId)
+    }
+    sessionManager = await openPiSessionManager(sessionCwd)
+
+    try {
+      syncCustomModelsToModelsJson(dataRoot)
+    } catch {
+      // fail-open: model json sync is cosmetic; never block a run
+    }
+
+    const created = await createAgentSession({
+      cwd: sessionCwd,
+      model,
+      modelRuntime,
+      resourceLoader,
+      sessionManager,
+      settingsManager,
+    })
+    session = created.session
+    residentSessions.set(sessionId, {
+      session,
+      manager: sessionManager,
+      lastUsedAt: Date.now(),
+      fingerprint,
+    })
+  }
 
   // edit-last-user: abandon the stale original user turn by moving the leaf to
   // its parent, so the edited goal below becomes the original's sibling (the
   // stale turn + its assistant reply are excluded from replay context).
+  // Runs on both cached and rebuilt paths: the resident SessionManager state is
+  // the file leaf pointer, so resetLeaf/branch here is identical to the original.
   if (opts.editLastUser) {
     const lastUser = findLastUserEntryParentId(sessionManager)
     if (lastUser.kind === 'root') {
@@ -264,23 +348,9 @@ export async function runPiGoal(
     }
   }
 
-  try {
-    syncCustomModelsToModelsJson(dataRoot)
-  } catch {
-    // fail-open: model json sync is cosmetic; never block a run
-  }
-
-  const { session } = await createAgentSession({
-    cwd: sessionCwd,
-    model,
-    modelRuntime,
-    resourceLoader,
-    sessionManager,
-    settingsManager,
-  })
-
   // Register steer handle on the current run so the host can inject text into the
-  // live stream. Cleared in the finally-block before session.dispose().
+  // live stream. Cleared in the finally-block (handle.steer = undefined) after
+  // the run settles; the resident session itself stays open across runs.
   const handle = runRegistry.getRun(sessionId)
   if (handle) {
     const steer = async (
@@ -468,8 +538,11 @@ export async function runPiGoal(
     try {
       await finishLearn()
     } finally {
+      // Do NOT dispose(): the resident session stays open across runs
+      // (see residentSessions cache / computeResidentFingerprint).
       learnAbort.abort()
-      session.dispose()
+      const c = residentSessions.get(sessionId)
+      if (c) c.lastUsedAt = Date.now()
     }
     await cards.flush()
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
@@ -630,8 +703,29 @@ export async function runPiGoal(
     } finally {
       learnAbort.abort()           // AFTER learn
       if (handle) handle.steer = undefined
-      session.dispose()
+      // Do NOT dispose(): the resident session stays open across runs
+      // (Phase 1 / Slice 1.1 — queue single-source prep). The cache entry's
+      // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
       clearRun(sessionId, runId)
+      const c = residentSessions.get(sessionId)
+      if (c) c.lastUsedAt = Date.now()
     }
   }
+}
+
+/**
+ * Dispose the resident AgentSession for a sessionId and drop it from the cache.
+ * Caller responsibility (Phase 1.3 reaper / session deletion) — not invoked
+ * within this slice. Safe to call when no resident session exists.
+ */
+export function disposeResidentSession(sessionId: string): void {
+  const c = residentSessions.get(sessionId)
+  if (!c) return
+  c.session.dispose()
+  residentSessions.delete(sessionId)
+}
+
+/** Number of currently-cached resident sessions (for tests / reaper). */
+export function getResidentSessionCount(): number {
+  return residentSessions.size
 }
