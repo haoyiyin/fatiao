@@ -23,6 +23,7 @@ export type AgentEventKind =
   | 'assistant_text'
   | 'assistant_thinking'
   | 'user_message'
+  | 'queue_update'
   | 'ask_user_answered'
   | 'tool_start'
   | 'tool_end'
@@ -80,4 +81,7 @@ export type AgentEvent = {
   nextId?: number
   /** subagent panel snapshot (parent sessionId+runId) */
   agents?: SubagentAgentView[]
+  /** queue_update: current steering + follow-up prompts (Phase 2 / Slice 2.1) */
+  steering?: string[]
+  followUp?: string[]
 }

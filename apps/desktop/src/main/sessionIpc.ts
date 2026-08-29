@@ -193,7 +193,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         // on the deleted directory. Safe no-op when no resident session exists.
         // Dynamic import: keeps the heavy piSession graph (llmConfig → pluginsStore →
         // pluginsIpc) out of the static selfcheck load graph.
-        const { disposeResidentSession } = await import('./agent/piSession')
+        const { disposeResidentSession } = await import('./agent/residentSessions')
         disposeResidentSession(sessionId)
       }
       return success(result)

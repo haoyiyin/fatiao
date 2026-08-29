@@ -52,46 +52,17 @@ import { createSessionCards } from './sessionCards'
 import { assistantMessageText } from './followUps'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
-// ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
-// One long-lived AgentSession per sessionId, kept open across runs.
-//
-// Why not dispose between runs: AgentSession.dispose() tears down the agent,
-// bash guard, extension runner, event listeners and session resources in full
-// (see agent-session dispose). Re-running would re-allocate all of it every
-// time. Instead each run prompts the resident session and only aborts the
-// in-flight prompt on completion; the session stays open so Phase 2 queue
-// semantics (enqueue a queued run → resubscribe the same session) can reuse it
-// without rebuild. This cache is the single source of truth that Phase 2's
-// queue will read from.
-//
-// Resident session cache keyed by sessionId. Rebuild is triggered ONLY by a
-// change in the enabled-skill set (skillFingerprint). A model/thinkingLevel
-// change does NOT rebuild: it is hot-swapped on the resident session via
-// setModel/setThinkingLevel diff-apply in the cache-hit branch below.
-interface ResidentPiSession {
-  session: AgentSession
-  manager: SessionManager
-  lastUsedAt: number
-  // Enabled-skill set join — the sole rebuild trigger. Model/thinkingLevel
-  // live on the session and are diff-applied, never part of this key.
-  skillFingerprint: string
-}
-
-const residentSessions = new Map<string, ResidentPiSession>()
-
-// ── resident session reaper (Phase 1.3) ──
-// LRU past RESIDENT_SESSION_MAX or idle > RESIDENT_SESSION_IDLE_MS.
-// Skips streaming / pendingMessageCount>0 (would lose queued work).
-const RESIDENT_SESSION_IDLE_MS = 30 * 60_000
-const RESIDENT_SESSION_MAX = 8
-const RESIDENT_REAPER_INTERVAL_MS = 5 * 60_000
-
-// Skill set is the ONLY rebuild trigger. Model/thinkingLevel changes are
-// hot-swapped on the resident session via setModel/setThinkingLevel diff-apply
-// (see cache-hit branch), so they no longer belong in the fingerprint.
-function computeSkillFingerprint(enabledSkillPaths: string[]): string {
-  return enabledSkillPaths.join('|')
-}
+import {
+  attachResidentForwarder,
+  computeSkillFingerprint,
+  getResident,
+  setResident,
+  disposeResidentSession,
+} from './residentSessions'
+// Resident pi session cache (Phase 1 / Slice 1.1) + always-on queue forwarder
+// (Phase 2 / Slice 2.1) moved to ./residentSessions. The Map, reaper, and the
+// session-create attached forwarder all live there; this module routes through
+// getResident/setResident/deleteResident.
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -294,7 +265,7 @@ export async function runPiGoal(
   // instead of disposing + recreating every run (Phase 1 / Slice 1.1). Skill
   // set is the only rebuild trigger; model/thinkingLevel are hot-swapped.
   const skillFingerprint = computeSkillFingerprint(enabledSkillPaths)
-  const cached = residentSessions.get(sessionId)
+  const cached = getResident(sessionId)
   let session: AgentSession
   let sessionManager: SessionManager
 
@@ -328,13 +299,15 @@ export async function runPiGoal(
     session = cached.session
     sessionManager = cached.manager
     cached.lastUsedAt = Date.now()
+    // Resident forwarder attached once at session creation; on cache-hit reuse
+    // it only if not already attached (don't double-subscribe).
+    if (!cached.unsubForwarder) attachResidentForwarder(sessionId, session)
   } else {
     // Cold start, or the enabled-skill set changed → rebuild the resident
     // session. Model/thinkingLevel changes no longer rebuild: they are
     // hot-swapped via setModel/setThinkingLevel in the cache-hit branch above.
     if (cached) {
-      cached.session.dispose()
-      residentSessions.delete(sessionId)
+      disposeResidentSession(sessionId)
     }
     sessionManager = await openPiSessionManager(sessionCwd)
 
@@ -353,12 +326,14 @@ export async function runPiGoal(
       settingsManager,
     })
     session = created.session
-    residentSessions.set(sessionId, {
+    setResident(sessionId, {
       session,
       manager: sessionManager,
       lastUsedAt: Date.now(),
       skillFingerprint,
     })
+    // Attach the always-on forwarder at session creation (Phase 2 / Slice 2.1).
+    attachResidentForwarder(sessionId, session)
   }
 
   // edit-last-user: abandon the stale original user turn by moving the leaf to
@@ -568,7 +543,7 @@ export async function runPiGoal(
       // Do NOT dispose(): the resident session stays open across runs
       // (see residentSessions cache / computeSkillFingerprint).
       learnAbort.abort()
-      const c = residentSessions.get(sessionId)
+      const c = getResident(sessionId)
       if (c) c.lastUsedAt = Date.now()
     }
     await cards.flush()
@@ -734,65 +709,8 @@ export async function runPiGoal(
       // (see residentSessions cache / computeSkillFingerprint). The cache entry's
       // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
       clearRun(sessionId, runId)
-      const c = residentSessions.get(sessionId)
+      const c = getResident(sessionId)
       if (c) c.lastUsedAt = Date.now()
     }
   }
-}
-
-/**
- * Dispose the resident AgentSession for a sessionId and drop it from the cache.
- * Caller responsibility (Phase 1.3 reaper / session deletion) — not invoked
- * within this slice. Safe to call when no resident session exists.
- */
-export function disposeResidentSession(sessionId: string): void {
-  const c = residentSessions.get(sessionId)
-  if (!c) return
-  c.session.dispose()
-  residentSessions.delete(sessionId)
-}
-
-/** Number of currently-cached resident sessions (for tests / reaper). */
-export function getResidentSessionCount(): number {
-  return residentSessions.size
-}
-
-let reaperTimer: ReturnType<typeof setInterval> | null = null
-
-function reapResidentSessions(): void {
-  const now = Date.now()
-  const entries = [...residentSessions.entries()]
-  // LRU pass: shrink past the cap, oldest first, skipping busy sessions.
-  if (residentSessions.size > RESIDENT_SESSION_MAX) {
-    const ordered = entries
-      .filter(([, c]) => !c.session.isStreaming && c.session.pendingMessageCount === 0)
-      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
-    for (let i = 0; i < ordered.length && residentSessions.size > RESIDENT_SESSION_MAX; i++) {
-      const [sessionId] = ordered[i]
-      try {
-        disposeResidentSession(sessionId)
-        console.info(`[reaper] disposed resident session ${sessionId} (cap)`)
-      } catch {
-        // dispose should not throw
-      }
-    }
-  }
-  // Idle pass: dispose sessions untouched beyond the idle threshold.
-  for (const [sessionId, c] of residentSessions.entries()) {
-    if (c.session.isStreaming || c.session.pendingMessageCount > 0) continue
-    if (now - c.lastUsedAt <= RESIDENT_SESSION_IDLE_MS) continue
-    try {
-      disposeResidentSession(sessionId)
-      console.info(`[reaper] disposed resident session ${sessionId} (idle)`)
-    } catch {
-      // dispose should not throw
-    }
-  }
-}
-
-/** Start the reaper once at startup (idempotent). */
-export function startResidentSessionReaper(): void {
-  if (reaperTimer !== null) return
-  reaperTimer = setInterval(reapResidentSessions, RESIDENT_REAPER_INTERVAL_MS)
-  ;(reaperTimer as { unref?: () => void }).unref?.()
 }

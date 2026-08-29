@@ -32,6 +32,7 @@ import {
 } from './agent/approvalQueue'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
+import { setResidentEventSink } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
@@ -218,6 +219,11 @@ async function pickMode(steps: unknown[] | undefined, modelOverride?: { provider
 }
 
 export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): void {
+  // Phase 2 / Slice 2.1: forward resident session queue_update + user_message
+  // events to the renderer over the existing agent:log channel (no new IPC).
+  setResidentEventSink((e) => {
+    getMainWindow()?.webContents.send('agent:log', e)
+  })
   setAskUserWindowGetter(getMainWindow)
   setApprovalWindowGetter(getMainWindow)
 
