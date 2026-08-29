@@ -99,6 +99,14 @@ interface RunContext {
   abortTimer: ReturnType<typeof setTimeout> | null
   cwdPoller: ReturnType<typeof setInterval> | null
   resolve: (r: { ok: boolean; message: string; fatiaoCode?: string }) => void
+  /**
+   * Latest worker-emitted turn marker seen this run (from event/tool_call
+   * frames). Snapshotted by the cwd poller at DETECTION time so an async
+   * artifact.create card carries the turn current at source, never a mutable
+   * marker re-read after the next turn advances. Null until a marked frame
+   * arrives → poller stays markerless (fail-open) rather than misbind.
+   */
+  currentTurn: { turnId: string; turnSeq: number } | null
 }
 
 interface PoolEntry {
@@ -537,7 +545,17 @@ function makeEntry(
       const event: AgentEvent =
         msg.type === 'queueUpdate'
           ? { sessionId: entry.sessionId, runId, kind: 'queue_update', ts: Date.now(), steering: [...msg.steering], followUp: [...msg.followUp] }
-          : { sessionId: entry.sessionId, runId, kind: 'user_message', ts: Date.now(), text: msg.text }
+          : {
+              sessionId: entry.sessionId,
+              runId,
+              kind: 'user_message',
+              ts: Date.now(),
+              text: msg.text,
+              // Slice 2: preserve the worker's turn marker (parity with the
+              // in-process resident forwarder). The queue marker above stays
+              // only as the idle-routing runId fallback.
+              ...(msg.turnId !== undefined ? { turnId: msg.turnId, turnSeq: msg.turnSeq } : {}),
+            }
       if (!sandboxEventSink) {
         appendDiag(entry.dr, { phase: 'sandbox.sinkMissing', kind: msg.type, sessionId: entry.sessionId })
       } else {
@@ -555,6 +573,11 @@ function makeEntry(
 
     if (msg.type === 'event') {
       const e = { ...msg.event, sessionId: c.sessionId, runId: c.runId } as AgentEvent
+      // Track the latest turn marker this run so the cwd poller can snapshot it
+      // at artifact source time (decoupled from the async import completion).
+      if (e.turnId !== undefined && e.turnSeq !== undefined) {
+        c.currentTurn = { turnId: e.turnId, turnSeq: e.turnSeq }
+      }
       // Mirror worker todo state so next run can rehydrate.
       if (e.kind === 'todo' && Array.isArray(e.tasks) && typeof e.nextId === 'number') {
         setTodoState(c.sessionId, {
@@ -588,8 +611,23 @@ function makeEntry(
     }
 
     if (msg.type === 'tool_call') {
+      // Stamp the run's current-turn marker from the worker-generated frame so
+      // the poller can attribute artifact cards written during tool execution.
+      if (msg.turnId !== undefined && msg.turnSeq !== undefined) {
+        c.currentTurn = { turnId: msg.turnId, turnSeq: msg.turnSeq }
+      }
       // JSONL 'line' callbacks lose ALS — handleHostToolCall re-enters
       // withAgentSessionId/withAgentRunId itself; call it directly.
+      // Slice 2: stamp the worker's turn marker onto EVERY event the host
+      // synthesizes for this bridged call (tool_start/tool_end, deny/circuit/
+      // reject tool_end) so host rows stay distinct across same-runId
+      // multi-turn follow-ups. The marker is worker-generated (turn_start
+      // state); sessionId/runId are overridden by the host's own run context.
+      // Old frames without a marker fall through unchanged (markerless rows).
+      const onEvent: (e: AgentEvent) => void =
+        msg.turnId !== undefined
+          ? (e) => c.onEvent({ ...e, turnId: msg.turnId, turnSeq: msg.turnSeq })
+          : c.onEvent
       handleHostToolCall({
         callId: msg.callId,
         name: msg.name,
@@ -601,7 +639,7 @@ function makeEntry(
         allowAskUser: true, // ask_user stub bridges to host HITL
         allowHostExt: false, // todo/memory/harness run inside worker
         settled: () => c.settled,
-        onEvent: c.onEvent,
+        onEvent,
         reply: (replyMsg) => {
           if (!c.settled) entry.child.stdin.write(encode(replyMsg))
         },
@@ -734,6 +772,7 @@ function runOnEntry(
       finalize: () => {},
       abortTimer: null,
       cwdPoller: null,
+      currentTurn: null,
       resolve,
     }
 
@@ -842,6 +881,12 @@ function runOnEntry(
         const prev = seenTop.get(rel)
         if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue
         seenTop.set(rel, st)
+        // Source-time snapshot: capture the turn current at DETECTION (here,
+        // synchronously) into a const. The async import below must never re-read
+        // c.currentTurn at completion — doing so would bind the card to whatever
+        // turn is live by then (a later turn → wrong-turn association). Markerless
+        // when no marked frame has arrived yet (currentTurn still null).
+        const srcTurn = ctx.currentTurn ? { turnId: ctx.currentTurn.turnId, turnSeq: ctx.currentTurn.turnSeq } : null
         void importSessionCwdFile({
           absPath: join(sessionCwd, rel),
           sessionCwd,
@@ -857,6 +902,7 @@ function runOnEntry(
               call: { name: 'artifact.create', args: {} },
               ok: true,
               result: { id: meta.id, format: meta.format, title: meta.title, status: meta.status },
+              ...(srcTurn ? { turnId: srcTurn.turnId, turnSeq: srcTurn.turnSeq } : {}),
             })
           })
           .catch(() => {

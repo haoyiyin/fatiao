@@ -57,7 +57,10 @@ export type HostToWorker =
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
-  | { type: 'tool_call'; callId: string; name: string; args: unknown }
+  // Slice 2: optional turnId/turnSeq so host-synthesized tool_start/tool_end
+  // stay distinct across same-runId multi-turn follow-ups. Backward-compatible:
+  // old frames omit the marker (host emits markerless rows, as before).
+  | { type: 'tool_call'; callId: string; name: string; args: unknown; turnId?: string; turnSeq?: number }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
   | { type: 'subagents_cancelled'; runId?: string }
@@ -70,7 +73,9 @@ export type WorkerToHost =
   | { type: 'clearQueue_ack'; requestId: string; steering: string[]; followUp: string[] }
   // Slice 3.1: resident forwarder frames — mirror residentSessions.setResidentEventSink.
   | { type: 'queueUpdate'; steering: string[]; followUp: string[] }
-  | { type: 'userMessage'; text: string }
+  // Slice 2: optional turn identity (mirrors AgentEvent.turnId/turnSeq); old
+  // text-only frames remain parseable. Identity is NOT added to queueUpdate.
+  | { type: 'userMessage'; text: string; turnId?: string; turnSeq?: number }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

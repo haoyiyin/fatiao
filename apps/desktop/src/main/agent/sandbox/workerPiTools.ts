@@ -32,9 +32,22 @@ export class PendingToolBridge {
   >()
 
   private _send: ((msg: WorkerToHost) => void) | null = null
+  /**
+   * Resolver for the CURRENT turn marker (worker-generated from session event
+   * state — bumped on pi turn_start, never read from any inbound message).
+   * Set by the worker once; attached to every bridged tool_call frame so the
+   * host can correlate its synthesized tool_start/tool_end to the right turn.
+   * Returns null before the first turn_start (no marker yet).
+   */
+  private _turnResolver: (() => { turnId: string; turnSeq: number } | null) | null = null
 
   setSender(send: (msg: WorkerToHost) => void): void {
     this._send = send
+  }
+
+  /** Attach the worker's live turn-identity resolver (see _turnResolver). */
+  setTurnResolver(fn: () => { turnId: string; turnSeq: number } | null): void {
+    this._turnResolver = fn
   }
 
   async requestTool(
@@ -45,7 +58,16 @@ export class PendingToolBridge {
     timeoutMs = 120_000,
   ): Promise<{ ok: boolean; value?: unknown; message?: string }> {
     if (!this._send) throw new Error('Bridge sender not set')
-    this._send({ type: 'tool_call', callId, name, args })
+    const m = this._turnResolver?.() ?? null
+    // Stamp the worker's turn marker (no inbound trust — derived from session
+    // event state). Old host frames without the marker stay compatible.
+    this._send({
+      type: 'tool_call',
+      callId,
+      name,
+      args,
+      ...(m ? { turnId: m.turnId, turnSeq: m.turnSeq } : {}),
+    })
     return this.waitResult(callId, signal, timeoutMs)
   }
 

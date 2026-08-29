@@ -49,6 +49,8 @@ export interface Message {
   toolArgs?: unknown
   toolOk?: boolean
   toolValue?: unknown
+  /** HITL ask_user_question row: the question text (collapsed summary + detail) */
+  toolQuestion?: string
   /** tool-call row still executing (tool_start seen, no tool_end yet) */
   toolRunning?: boolean
   /** user message injected via steer (send-now / queue promote) */
@@ -59,6 +61,15 @@ export interface Message {
   attachments?: Attachment[]
   knowledgeBases?: { id: string; name: string }[]
   kbSegments?: KBTextSegment[]
+  /** Turn identity (Slice 3): producer turn marker; same runId splits into separate rows per turnId. */
+  turnId?: string
+  /** Ask trace identity (Slice 3): stable request id for ask_user_question HITL rows (idempotent dedupe). */
+  toolRequestId?: string
+  /** Assistant delta identity (Slice 1b): 1-based per-turn delta watermark of the
+   * contiguous prefix durably persisted into this row. Lets replay/live re-seed
+   * exact dedupe so a repeated chunk (a,b,b) stays abb instead of collapsing.
+   * Optional — old persisted messages without it stay valid. */
+  deltaSeq?: number
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'
@@ -138,10 +149,10 @@ export type SessionAction =
     }
   | { type: 'session/delete'; sessionId: string }
   | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; silent?: boolean }
-  | { type: 'message/toolFinalize'; sessionId: string; toolName: string; toolOk: boolean; toolValue?: unknown; silent?: boolean }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; silent?: boolean }
+  | { type: 'message/toolFinalize'; sessionId: string; toolName: string; toolOk: boolean; toolValue?: unknown; runId?: string; turnId?: string; silent?: boolean }
   | { type: 'message/truncateAfter'; sessionId: string; id: string }
-  | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; silent?: boolean }
+  | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; turnId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; format?: ArtifactFormat; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }
   | { type: 'agent/setRunning'; running: boolean; sessionId?: string | null }

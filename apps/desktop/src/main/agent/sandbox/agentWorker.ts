@@ -126,17 +126,74 @@ function extractUserText(message: AnyMessage): string {
     .join('')
 }
 
+// ── Slice 2: per-(sessionId,runId) ordered turn counter ───────────────
+// Mirrors residentSessions (Slice 1) so the sandboxed worker produces the SAME
+// turnId shape as the in-process path: first pi turn_start → #1 (matching the
+// host's canonical initial user_message), later turn_start increments, follow-ups
+// with identical text get distinct markers. Keyed by sessionId; runId embedded so
+// a new run resets to #1 (worker session is resident across runs). Never derived
+// from text/hash/time.
+interface WorkerTurnState {
+  runId: string
+  seq: number
+}
+const workerTurnStates = new Map<string, WorkerTurnState>()
+
+function workerTurnState(sessionId: string, runId: string): WorkerTurnState {
+  let s = workerTurnStates.get(sessionId)
+  if (!s || s.runId !== runId) {
+    s = { runId, seq: 0 }
+    workerTurnStates.set(sessionId, s)
+  }
+  return s
+}
+function workerResetTurn(sessionId: string, runId: string): void {
+  workerTurnStates.set(sessionId, { runId, seq: 0 })
+}
+function workerBumpTurn(sessionId: string, runId: string): void {
+  const s = workerTurnState(sessionId, runId)
+  s.seq = s.seq === 0 ? 1 : s.seq + 1
+}
+function workerCurrentTurnId(sessionId: string, runId: string): { turnId: string; turnSeq: number } | null {
+  const s = workerTurnStates.get(sessionId)
+  if (!s || s.runId !== runId || s.seq === 0) return null
+  return { turnId: `${sessionId}:${runId}#${s.seq}`, turnSeq: s.seq }
+}
+function workerStampEvent(sessionId: string, runId: string, ev: AgentEvent): AgentEvent {
+  const m = workerCurrentTurnId(sessionId, runId)
+  return m ? { ...ev, turnId: ev.turnId ?? m.turnId, turnSeq: ev.turnSeq ?? m.turnSeq } : ev
+}
+
 // Attached ONCE at session creation (not per-run) so queue_update + user_message
 // from the resident session reach the renderer even between runs.
 function attachResidentForwarder(session: PiSessionHandle): void {
   session.subscribe((e: AgentSessionEvent) => {
+    // Slice 2: bump the shared (sessionId,runId) turn counter on pi turn_start
+    // HERE. This forwarder is attached once at session creation — BEFORE the
+    // per-run subscriber in runGoal — so the marker update precedes both the
+    // forwarder's own user_message_end read below AND the run subscriber's
+    // assistant/tool delta stamping, regardless of subscription order. Single
+    // bump site → no double-increment. workerResetTurn at run start sets seq=0,
+    // so the first turn_start of a run → #1 (matches the host's canonical
+    // initial user_message); follow-up turn_start → #2, #3, …. Idle turn_start
+    // (actives cleared in finally) is skipped — the next run start re-resets.
+    if (e.type === 'turn_start') {
+      if (activeSessionId && activeRunId) workerBumpTurn(activeSessionId, activeRunId)
+      return
+    }
     if (e.type === 'queue_update') {
       send({ type: 'queueUpdate', steering: [...e.steering], followUp: [...e.followUp] })
       return
     }
     if (e.type === 'message_end' && e.message && (e.message as AnyMessage).role === 'user') {
       const text = extractUserText(e.message as AnyMessage)
-      if (text) send({ type: 'userMessage', text })
+      if (!text) return
+      // Slice 2: stamp with the current turn marker (mirrors residentSessions'
+      // attachResidentForwarder). Fires after the first pi turn_start so the
+      // initial message_end reuses turn #1 and collapses with the host's
+      // canonical initial user_message (same runId → identical turnId string).
+      const m = activeSessionId && activeRunId ? workerCurrentTurnId(activeSessionId, activeRunId) : null
+      send({ type: 'userMessage', text, ...(m ? { turnId: m.turnId, turnSeq: m.turnSeq } : {}) })
     }
   })
 }
@@ -153,6 +210,7 @@ let activeSession: PiSessionHandle | null = null
 let activeSessionCwd = ''
 let aborted = false
 let activeSessionId: string | null = null
+let activeRunId: string | null = null
 let activeParentAbort: AbortController | null = null
 
 // ─── P2 preload: eagerly import the heavy pi module off the first-start path ──
@@ -190,6 +248,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
   // Per-run: an abort of a previous run must not leak into a reused worker's next run.
   aborted = false
+  // Slice 2: reset the resident turn counter for this run (the worker session is
+  // resident across runs, so a new runId must restart turns at #1).
+  activeRunId = runId
+  workerResetTurn(sessionId, runId)
 
   // ── Network lock: install BEFORE any pi session / model init ──────────
   if (start.networkAllowlist && start.networkAllowlist.length > 0 && start.proxyPort && start.proxyPort > 0) {
@@ -310,6 +372,13 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   bridge = new PendingToolBridge()
   bridge.setSender(send)
+  // Slice 2: attach the worker's live turn resolver so every bridged tool_call
+  // frame carries the current turn marker (worker-generated from turn_start
+  // state — never trusted from inbound). Host synthesizes tool_start/tool_end
+  // with this marker so same-runId multi-turn tool calls stay distinct.
+  bridge.setTurnResolver(() =>
+    activeSessionId && activeRunId ? workerCurrentTurnId(activeSessionId, activeRunId) : null,
+  )
 
   // ── ask_user_question parent-only stub (bridged to host HITL) ──
   const askUserStubFactory = (pi: any) => {
@@ -423,7 +492,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         await session.setModel(model)
       } catch (err) {
         const c = classifyAgentError(err instanceof Error ? err.message : String(err))
-        return { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code }
+        return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       }
     }
   } else {
@@ -466,8 +535,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     })
   }
 
+  // Slice 2: stamp the current turn marker onto every forwarded event so the host
+  // conversion (workerHost) preserves parity with the in-process AgentEvent shape.
   const emit = (event: AgentEvent): void => {
-    send({ type: 'event', event })
+    send({ type: 'event', event: workerStampEvent(sessionId, runId, event) })
   }
 
   beginTodoRunContext(sessionId, runId, emit)
@@ -501,6 +572,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   let toolStartCount = 0
   let assistantTextChars = 0
   let assistantTextAccum = ''
+  // Slice 1b: per-turn assistant delta sequence (mirrors runPiGoal). 1-based,
+  // monotonic within turn, common across thinking + text; reset on turn_start.
+  let deltaSeq = 0
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
 
@@ -525,15 +599,27 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     : null
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
+    // Slice 2: pi's documented turn_start is the turn boundary, but the counter
+    // is bumped ONCE in attachResidentForwarder (subscribed before this per-run
+    // subscriber) so the marker update precedes the resident forwarder's
+    // user_message read and these delta stamps regardless of subscription order.
+    // This per-run subscriber must NOT re-bump (single bump site). It only
+    // resets its own per-turn delta sequence here.
+    if (e.type === 'turn_start') {
+      deltaSeq = 0
+      return
+    }
     if (e.type === 'message_update') {
       const ame = e.assistantMessageEvent
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
         assistantTextAccum += ame.delta
-        emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
+        deltaSeq++
+        emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta, deltaSeq })
       }
       if (ame.type === 'thinking_delta') {
-        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta })
+        deltaSeq++
+        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta, deltaSeq })
       }
     }
     if (e.type === 'message_end') {
@@ -622,17 +708,17 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Defer terminal emit until after busy=false so a back-to-back start
     // cannot race into 'worker busy'. Host finalizes on the event.
     if (aborted || lastStopReason === 'aborted') {
-      return { sessionId, runId, kind: 'cancelled', ts: Date.now() }
+      return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'cancelled', ts: Date.now() })
     }
     if (lastStopReason === 'error') {
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
-      return { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code }
+      return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
     if (toolStartCount === 0 && assistantTextChars === 0) {
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
-      return { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code }
+      return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
-    return { sessionId, runId, kind: 'done', ts: Date.now(), ok: true }
+    return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
     // ── End-of-run learn BEFORE any terminal emit ──
     if (memoryDeps && !learnDone) {
@@ -644,10 +730,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       learnDone = true
     }
     if (aborted) {
-      return { sessionId, runId, kind: 'cancelled', ts: Date.now() }
+      return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'cancelled', ts: Date.now() })
     }
     const c = classifyAgentError(err instanceof Error ? err.message : String(err))
-    return { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code }
+    return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()
     // Drain children first (host approval still owns gated tools via IPC bridge).
@@ -666,6 +752,14 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     bridge?.rejectAll('session ended')
     bridge = null
     activeParentAbort = null
+    // Slice 2: drop active run ownership TOGETHER so the resident forwarder
+    // (attached once, alive across runs) cannot stamp a later idle/queued
+    // user_message_end with this run's stale (runId,turnId). The resident
+    // session and the per-run turn states survive teardown; only the
+    // "currently owned" identity clears. Current-run stamping uses the runGoal
+    // params via workerStampEvent, never these globals, so it is unaffected.
+    activeSessionId = null
+    activeRunId = null
     endTodoRunContext(sessionId)
     endSubagentRunContext(sessionId)
   }

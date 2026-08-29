@@ -69,6 +69,74 @@ function extractUserText(message: AnyMessage): string {
     .join('')
 }
 
+// ── Slice 1: in-process turn identity ─────────────────────────────
+// Stable, ordered turn marker per (sessionId, runId). The SAME runId can now
+// carry ordered user/assistant turns distinguished by turnId — NOT by text/hash
+// dedupe (which wrongly collapsed two distinct turns sharing text). Old
+// consumers tolerate a missing turnId (optional field on AgentEvent).
+//
+// Canonical model (documented in comments across the producer files):
+//   • pi's documented `turn_start` event is the turn boundary. The counter
+//     bumps once per `turn_start` (see piSession.ts subscribe).
+//   • The host's DIRECT initial user_message (agentIpc executeGoal) is the
+//     canonical turn #1. The resident forwarder's echo of that SAME initial
+//     message_end(role=user) is emitted AFTER the first turn_start (pi fires
+//     turn_start → message_end), so currentTurnId is already #1 → the echo
+//     reuses turn #1. The two emissions collapse into ONE logical turn, which
+//     preserves the renderer's existing text-dedupe behavior until Slice 3.
+//   • Follow-up consumed user messages (steer / followUp / remote) arrive on
+//     later turn_start boundaries → fresh turns (#2, #3, …). Two logical turns
+//     with identical text get distinct markers (counter, not text).
+//   • turnId format `${sessionId}:${runId}#${seq}`; turnSeq is the 1-based order.
+// Fallback note: UserMessage carries no stable id (role/content/timestamp only),
+// so we deliberately use this session-scoped ordered counter keyed on pi's
+// documented turn_start rather than guessing an undocumented message field.
+export interface TurnMarker {
+  turnId: string
+  turnSeq: number
+}
+interface TurnState {
+  runId: string
+  seq: number
+  initialEmitted: boolean
+}
+const turnStates = new Map<string, TurnState>()
+
+function turnState(sessionId: string, runId: string): TurnState {
+  let s = turnStates.get(sessionId)
+  if (!s || s.runId !== runId) {
+    // New runId → turns restart at #1. Idle (runId '') consumption is scoped
+    // separately and stays legacy (no active turn) until a run starts.
+    s = { runId, seq: 0, initialEmitted: false }
+    turnStates.set(sessionId, s)
+  }
+  return s
+}
+
+// Host direct initial user_message (turn #1). Marks the run so the first pi
+// turn_start does not re-bump past #1. Literal #1 = the run's first turn.
+export function initialTurnId(sessionId: string, runId: string): TurnMarker {
+  const s = turnState(sessionId, runId)
+  s.initialEmitted = true
+  return { turnId: `${sessionId}:${runId}#1`, turnSeq: 1 }
+}
+
+// pi turn_start: bump to a new turn. First turn_start of a run → #1 (matches the
+// host's initial user_message); later ones increment. Same text ⇒ distinct seq.
+export function bumpTurn(sessionId: string, runId: string): TurnMarker {
+  const s = turnState(sessionId, runId)
+  s.seq = s.seq === 0 ? 1 : s.seq + 1
+  return { turnId: `${sessionId}:${runId}#${s.seq}`, turnSeq: s.seq }
+}
+
+// Current turn marker for assistant/tool/terminal events emitted between
+// turn_start boundaries. null when no turn has started yet (legacy tolerance).
+export function currentTurnId(sessionId: string, runId: string): TurnMarker | null {
+  const s = turnStates.get(sessionId)
+  if (!s || s.runId !== runId || s.seq === 0) return null
+  return { turnId: `${sessionId}:${runId}#${s.seq}`, turnSeq: s.seq }
+}
+
 export function attachResidentForwarder(sessionId: string, session: AgentSession): void {
   // Rebuild path: detach any existing forwarder before re-attaching.
   const existing = residentSessions.get(sessionId)
@@ -89,7 +157,25 @@ export function attachResidentForwarder(sessionId: string, session: AgentSession
     if (event.type === 'message_end' && event.message?.role === 'user') {
       const text = extractUserText(event.message as AnyMessage)
       if (!text) return
-      sink?.({ sessionId, runId, kind: 'user_message', ts: Date.now(), text })
+      // Slice 1.1: the resident forwarder is the SOLE owner of turn advancement and
+      // bumps the shared (sessionId,runId) counter HERE — right before forwarding
+      // message_end — so a follow-up user_message always gets a fresh marker (#2,
+      // #3, …) regardless of the runPiGoal subscriber's order. The host's direct
+      // initial user_message already claimed #1 via initialTurnId, so the forwarder's
+      // echo of that SAME initial message_end bumps to #1 too and the two collapse
+      // into one logical turn. Each follow-up consumed message_end is its own bump,
+      // so two turns sharing text still get distinct markers (counter, not text).
+      // runPiGoal must NOT bump on turn_start — that would double-count this advance.
+      // Legacy: no active run (runId '') keeps emitting markerless user_message.
+      const marker = runId ? bumpTurn(sessionId, runId) : null
+      sink?.({
+        sessionId,
+        runId,
+        kind: 'user_message',
+        ts: Date.now(),
+        text,
+        ...(marker ? { turnId: marker.turnId, turnSeq: marker.turnSeq } : {}),
+      })
     }
   })
   const c = residentSessions.get(sessionId)

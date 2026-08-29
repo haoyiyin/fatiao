@@ -75,7 +75,7 @@ export default function MessageList({
 
   const visible = active
     ? active.messages.filter(
-        (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system',
+        (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system' || m.role === 'tool-call',
       )
     : []
 

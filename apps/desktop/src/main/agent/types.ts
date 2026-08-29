@@ -84,4 +84,26 @@ export type AgentEvent = {
   /** queue_update: current steering + follow-up prompts (Phase 2 / Slice 2.1) */
   steering?: string[]
   followUp?: string[]
+  /**
+   * Turn identity (Slice 1): stable, ordered marker within (sessionId, runId) so
+   * the same runId can distinguish ordered user/assistant turns WITHOUT text/hash
+   * dedupe. Optional — old consumers (and legacy events) tolerate absence.
+   * Format: `${sessionId}:${runId}#${seq}`. Two logical turns with identical text
+   * get distinct turnId; the resident forwarder's echo of the host's initial
+   * user_message reuses turn #1 so it collapses into one logical turn.
+   */
+  turnId?: string
+  /** 1-based turn sequence within the run (ordering). Optional. */
+  turnSeq?: number
+  /**
+   * Assistant delta identity (Slice 1b): 1-based monotonic sequence of assistant
+   * text/thinking deltas WITHIN one logical turn (sessionId, runId, turnId). Lets
+   * the renderer replay/live-dedupe distinguish *legitimate* repeated deltas
+   * (e.g. a model re-emitting identical tokens, or an "a,b,b" stream) that share
+   * the same turnId + text — the text-overlap reconcile can no longer collapse
+   * them. The counter is per-turn and common across thinking/text events (not
+   * derived from text), reset on each turn_start. Optional — old events and
+   * consumers without deltaSeq remain valid.
+   */
+  deltaSeq?: number
 }

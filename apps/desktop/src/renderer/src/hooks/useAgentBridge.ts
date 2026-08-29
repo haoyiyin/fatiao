@@ -4,7 +4,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
-import { getKbIds, type SessionAction, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
+import { getKbIds, type SessionAction, type Message, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
@@ -66,85 +66,262 @@ const uuid = (): string => {
   return `${Date.now()}-${Math.random()}`
 }
 
-type StreamMap = Map<string, { messageId: string; text: string; thinking: string; firstTextTs: number; runId?: string }>
+type StreamEntry = {
+  messageId: string
+  text: string
+  thinking: string
+  firstTextTs: number
+  runId?: string
+  /** Persisted contiguous-prefix watermark (seeded from Message.deltaSeq at
+   * reattach). A delta seq <= this is already durable → skip on replay. Bounded:
+   * we never loop/seek on the raw number — it is only a watermark, not an index. */
+  deltaBase?: number
+  /** Runtime-delivered delta seqs for this turn (shared by live + replay; the set
+   * spans BOTH thinking and text because the producer counter is common within a
+   * turn). Same seq seen twice (replay+live race) is a single applied delta. */
+  deltaSeqs?: Set<number>
+}
+type StreamMap = Map<string, StreamEntry>
+
+/** Turn-aware stream key: producer turnId wins so same runId splits into separate rows per turn. Legacy (no turnId) falls back to runId. */
+function streamKeyFor(event: AgentEvent): string {
+  const sid = event.sessionId
+  if (event.turnId) return `${sid}:${event.turnId}`
+  return `${sid}:${event.runId}`
+}
+
+/** Resolve the active stream entry for a run (turn-aware keys may share a runId). Used by terminal/tool events whose own turnId is absent. */
+function activeStreamKey(map: Map<string, StreamEntry>, sid: string, runId?: string): string | undefined {
+  if (!runId) return undefined
+  let found: string | undefined
+  for (const [k, v] of map) {
+    if (k.startsWith(sid + ':') && v.runId === runId) found = k
+  }
+  return found
+}
+
+/** Close every active assistant stream entry for a run EXCEPT the next-turn key.
+ * A same-run multi-turn LIVE run emits turn #1 deltas, then turn #2 with one
+ * terminal `done` that only finalizes the current turn — leaving turn #1
+ * permanently running if we only delete the not-yet-open turn #2 key. Finalize
+ * each prior row with its captured text/thinking + durationMs via existing
+ * message/update fields; fabricate nothing. Deterministic (insertion order).
+ * `guard` keys (live-delivered turns, replay only) are never closed. */
+function closePriorTurnStreams(
+  map: Map<string, StreamEntry>,
+  dispatch: (a: SessionAction) => void,
+  sid: string,
+  runId: string | undefined,
+  exceptKey: string,
+  ts: number,
+  guard?: Set<string>,
+): void {
+  if (!runId) return
+  for (const [k, v] of map) {
+    if (k === exceptKey) continue
+    if (!k.startsWith(sid + ':')) continue
+    if (v.runId !== runId) continue
+    if (guard && guard.has(k)) continue
+    const patch: Record<string, unknown> = {
+      content: v.text,
+      durationMs: Math.max(0, ts - v.firstTextTs),
+    }
+    if (v.thinking.length > 0) {
+      patch.thinkingCollapsed = true
+      patch.thinking = v.thinking
+    }
+    dispatch({ type: 'message/update', sessionId: sid, messageId: v.messageId, silent: true, ...patch } as SessionAction)
+    map.delete(k)
+  }
+}
+
+/** Identity-based user_message dedupe shared by live + replay.
+ * - turnId present: same turnId adjacent → ignore; legacy local bubble (no turnId, matching content) → backfill turnId; else append a new marker row (never drop same-text rows whose marker differs).
+ * - legacy (no turnId): keep original content-match skip. */
+type UserMsgDecision =
+  | { action: 'ignore' }
+  | { action: 'backfill'; messageId: string; turnId: string }
+  | { action: 'append'; message: Message }
+
+function resolveUserMessageAction(
+  event: AgentEvent,
+  last: Message | undefined,
+  userMessages?: Message[],
+): UserMsgDecision {
+  if (event.turnId) {
+    // Scan ALL user rows, not just the reverse-most — a duplicate user_message
+    // arriving AFTER assistant/tool rows (live+replay race) must still be ignored.
+    // Same turnId must never append twice.
+    if (
+      (userMessages && userMessages.some((m) => m.role === 'user' && m.turnId === event.turnId)) ||
+      (last && last.role === 'user' && last.turnId === event.turnId)
+    ) {
+      return { action: 'ignore' }
+    }
+    if (last && last.role === 'user' && last.turnId === undefined && last.content === event.text) {
+      return { action: 'backfill', messageId: last.id, turnId: event.turnId }
+    }
+    return {
+      action: 'append',
+      message: {
+        id: uuid(),
+        role: 'user',
+        content: event.text!,
+        createdAt: event.ts || Date.now(),
+        runId: event.runId,
+        turnId: event.turnId,
+        steering: true,
+      },
+    }
+  }
+  if (last && last.role === 'user' && last.content === event.text) return { action: 'ignore' }
+  return {
+    action: 'append',
+    message: {
+      id: uuid(),
+      role: 'user',
+      content: event.text!,
+      createdAt: event.ts || Date.now(),
+      runId: event.runId,
+      steering: true,
+    },
+  }
+}
+
+/** Exact per-turn delta identity: has this delta seq already been durably
+ * applied (<= persisted watermark) or delivered this session (in the runtime
+ * set)? Used by both live and replay paths — either order dedupes. */
+function deltaApplied(entry: StreamEntry, seq: number): boolean {
+  if (entry.deltaBase !== undefined && seq <= entry.deltaBase) return true
+  return entry.deltaSeqs ? entry.deltaSeqs.has(seq) : false
+}
+function markDelta(entry: StreamEntry, seq: number): void {
+  if (!entry.deltaSeqs) entry.deltaSeqs = new Set<number>()
+  entry.deltaSeqs.add(seq)
+  // Advance the contiguous-prefix watermark. The persisted `deltaSeq` is this
+  // contiguous watermark, NEVER a non-contiguous highest seen seq — so a delayed
+  // in-order seq (reviewer repro: seq1, seq3, then late seq2) is never skipped
+  // on reload. Out-of-order seqs beyond the prefix stay in the runtime set until
+  // the prefix catches up, preserving exact identity without text-dedup.
+  let base = entry.deltaBase ?? 0
+  while (entry.deltaSeqs.has(base + 1)) {
+    entry.deltaSeqs.delete(base + 1)
+    base += 1
+  }
+  entry.deltaBase = base
+}
+
+/** Per-turn text reconciliation for LEGACY delta-less replay/live double-delivery.
+ * Kept ONLY for old events that carry no `deltaSeq` (the exact path handles the
+ * new producer). Finds the longest prefix of `delta` already present as a suffix
+ * of `current` and appends only the remainder, so a represented delta is never
+ * duplicated while a genuine new chunk (no overlap) is kept intact. No event cursor
+ * exists in the current data — this is bounded to ordered-delta reconstruction and
+ * may collapse a delta that is a repeat of the trailing text (extremely rare;
+ * true live streaming stays naive). New deltaSeq events must NOT use this — their
+ * exact identity path preserves repeated chunks (a,b,b => abb). */
+function reconcileStreamDelta(current: string, delta: string): string {
+  if (!delta) return current
+  if (!current) return delta
+  let p = 0
+  const max = Math.min(delta.length, current.length)
+  for (let i = 1; i <= max; i++) {
+    if (current.endsWith(delta.slice(0, i))) p = i
+  }
+  return current + delta.slice(p)
+}
+
+/** Apply one assistant thinking/text delta with EXACT per-turn identity.
+ * If the event carries a `deltaSeq` the turn already applied, the event is
+ * ignored entirely — no text-overlap reconcile, so a legitimate repeated chunk
+ * (a,b,b) stays abb, and the same delta delivered replay+live only once.
+ * Without `deltaSeq` (legacy events) we fall back to naive/per-call reconcile.
+ * `deltaSeq` is persisted on the initial append and every update so a later
+ * reattach can seed the watermark. */
+function applyAssistantDelta(
+  event: AgentEvent,
+  dispatch: (a: SessionAction) => void,
+  streamMsg: StreamMap,
+  opts?: { reconcile?: boolean; silent?: boolean },
+): void {
+  const kind = event.kind === 'assistant_thinking' ? 'thinking' : 'text'
+  const sid = event.sessionId
+  const key = streamKeyFor(event)
+  const prev = streamMsg.get(key)
+  const nowTs = event.ts || Date.now()
+  const seq = event.deltaSeq
+  // Same seq on the same turn → ignore the event entirely (replay+live dedupe).
+  if (prev && seq != null && deltaApplied(prev, seq)) return
+  if (!prev) {
+    const messageId = uuid()
+    // Seed the entry; if it carries a deltaSeq, advance the contiguous watermark
+    // (persisted below as `deltaSeq`, never the raw seq). A later reload seeds the
+    // contiguous applied prefix, so a delayed in-order seq (reviewer repro:
+    // seq1, seq3, then late seq2) is never skipped.
+    const entry: StreamEntry = {
+      messageId,
+      text: kind === 'text' ? event.text! : '',
+      thinking: kind === 'thinking' ? event.text! : '',
+      firstTextTs: nowTs,
+      runId: event.runId,
+      ...(seq != null ? { deltaSeqs: new Set<number>([seq]) } : {}),
+    }
+    if (seq != null) markDelta(entry, seq)
+    streamMsg.set(key, entry)
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      silent: !!opts?.silent,
+      message: {
+        id: messageId,
+        role: 'assistant',
+        content: kind === 'text' ? event.text! : '',
+        ...(kind === 'thinking' ? { thinking: event.text! } : {}),
+        createdAt: nowTs,
+        runId: event.runId,
+        ...(event.turnId ? { turnId: event.turnId } : {}),
+        ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
+      },
+    })
+    return
+  }
+  const curField = kind === 'thinking' ? prev.thinking : prev.text
+  const next = opts?.reconcile
+    ? reconcileStreamDelta(curField, event.text!)
+    : curField + event.text!
+  // Exact path: advance the contiguous watermark on the new entry and persist it
+  // (deltaSeq = contiguous base), never the raw seq. Repeated chunks stay intact.
+  const entry = { ...prev, [kind === 'thinking' ? 'thinking' : 'text']: next }
+  if (seq != null) markDelta(entry, seq)
+  streamMsg.set(key, entry)
+  dispatch({
+    type: 'message/update',
+    sessionId: sid,
+    messageId: prev.messageId,
+    silent: !!opts?.silent,
+    ...(kind === 'thinking' ? { thinking: next } : { content: next }),
+    ...(seq != null ? { deltaSeq: entry.deltaBase } : {}),
+  })
+}
 
 function applyAgentEvent(
   event: AgentEvent,
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
   locale: AppLocale,
-  opts?: { skipIfReplay?: boolean; silent?: boolean },
+  opts?: { skipIfReplay?: boolean; silent?: boolean; suppressEmptyBubble?: boolean; reconcile?: boolean },
 ): void {
   const sid = event.sessionId
   if (!sid) return
 
   const silent = !!opts?.silent
   if (event.kind === 'assistant_thinking' && event.text) {
-    const key = `${sid}:${event.runId}`
-    const prev = streamMsg.get(key)
-    const nowTs = event.ts || Date.now()
-    if (!prev) {
-      const messageId = uuid()
-      streamMsg.set(key, { messageId, text: '', thinking: event.text, firstTextTs: nowTs, runId: event.runId })
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        silent,
-        message: {
-          id: messageId,
-          role: 'assistant',
-          content: '',
-          thinking: event.text,
-          createdAt: nowTs,
-          runId: event.runId
-        }
-      })
-    } else {
-      const nextThinking = prev.thinking + event.text
-      streamMsg.set(key, { ...prev, thinking: nextThinking })
-      // Append thinking text; do NOT touch thinkingCollapsed — user collapse must win.
-      dispatch({
-        type: 'message/update',
-        sessionId: sid,
-        messageId: prev.messageId,
-        silent,
-        thinking: nextThinking
-      })
-    }
+    applyAssistantDelta(event, dispatch, streamMsg, opts)
     return
   }
 
   if (event.kind === 'assistant_text' && event.text) {
-    const key = `${sid}:${event.runId}`
-    const prev = streamMsg.get(key)
-    const nowTs = event.ts || Date.now()
-    if (!prev) {
-      const messageId = uuid()
-      streamMsg.set(key, { messageId, text: event.text, thinking: '', firstTextTs: nowTs, runId: event.runId })
-      dispatch({
-        type: 'message/append',
-        sessionId: sid,
-        silent,
-        message: {
-          id: messageId,
-          role: 'assistant',
-          content: event.text,
-          createdAt: nowTs,
-          runId: event.runId
-        }
-      })
-    } else {
-      const next = prev.text + event.text
-      streamMsg.set(key, { ...prev, text: next })
-      dispatch({
-        type: 'message/update',
-        sessionId: sid,
-        messageId: prev.messageId,
-        silent,
-        content: next
-      })
-    }
-    // Status stays thinking while streaming text; do not mirror body into composer chrome.
+    applyAssistantDelta(event, dispatch, streamMsg, opts)
     return
   }
 
@@ -164,6 +341,7 @@ function applyAgentEvent(
         toolArgs: event.call.args,
         toolOk: undefined,
         toolRunning: true,
+        ...(event.turnId ? { turnId: event.turnId } : {})
       },
     })
     return
@@ -179,6 +357,8 @@ function applyAgentEvent(
       silent,
       toolOk: event.ok ?? false,
       toolValue: event.result,
+      runId: event.runId,
+      ...(event.turnId ? { turnId: event.turnId } : {})
     })
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
@@ -193,7 +373,12 @@ function applyAgentEvent(
       if (result && typeof result.id === 'string' && result.id.length > 0 && result.format) {
         const fmt = result.format as import('../types/session').ArtifactFormat
         const runId = event.runId
-        const streamEntry = streamMsg.get(`${sid}:${runId}`)
+        // Turn-aware: when the event carries a turnId, only resolve the stream
+        // entry by that exact turn key — never fall back to the runId row of
+        // another turn (turn #2 artifact must not link to turn #1's bubble).
+        const streamEntry = event.turnId
+          ? streamMsg.get(streamKeyFor(event))
+          : streamMsg.get(streamKeyFor(event)) ?? streamMsg.get(`${sid}:${runId}`)
         const messageId = streamEntry?.messageId
         const now = event.ts || Date.now()
         dispatch({
@@ -201,6 +386,7 @@ function applyAgentEvent(
           runId,
           messageId,
           silent,
+          ...(event.turnId ? { turnId: event.turnId } : {}),
           artifact: {
             id: result.id,
             sessionId: sid,
@@ -268,7 +454,9 @@ function applyAgentEvent(
   }
 
   if (event.kind === 'done') {
-    const key = `${sid}:${event.runId}`
+    const key = event.turnId
+      ? `${sid}:${event.turnId}`
+      : (activeStreamKey(streamMsg, sid, event.runId) ?? `${sid}:${event.runId}`)
     const entry = streamMsg.get(key)
     if (entry) {
       const nowTs = event.ts || Date.now()
@@ -287,7 +475,7 @@ function applyAgentEvent(
         silent,
         ...patch
       } as SessionAction)
-    } else if (!opts?.skipIfReplay) {
+    } else if (!opts?.skipIfReplay && !opts?.suppressEmptyBubble) {
       const messageId = uuid()
       // Synthetic empty bubble only guards the re-typewriter path (durationMs 0).
       // Both dispatches stay silent so it never bumps updatedAt / pollutes
@@ -303,7 +491,9 @@ function applyAgentEvent(
   }
 
   if (event.kind === 'error' || event.kind === 'cancelled') {
-    const key = `${sid}:${event.runId}`
+    const key = event.turnId
+      ? `${sid}:${event.turnId}`
+      : (activeStreamKey(streamMsg, sid, event.runId) ?? `${sid}:${event.runId}`)
     const entry = streamMsg.get(key)
     if (entry) {
       const nowTs = event.ts || Date.now()
@@ -388,6 +578,8 @@ export function useAgentBridge() {
   const terminalLiveRef = useRef(new Set<string>())
   /** Sessions terminalized via onSend {ok:false} → onAgentLog skips duplicate. */
   const terminalSyncRef = useRef(new Set<string>())
+  // ask_user requests already traced into the stream (idempotency guard).
+  const answeredAskRef = useRef(new Set<string>())
   /** Cancel intent timestamps — block reattach setRunning(true) for 2s (onSend clears intent). */
   const cancelIntentRef = useRef(new Map<string, number>())
   /** Per-session run generation — stale finally/safety-net must not kill a newer run. */
@@ -535,22 +727,36 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const sid = event.sessionId
         const cur = storeRef.current.sessions.find((s) => s.id === sid)
         const last = cur && cur.messages[cur.messages.length - 1]
-        // Composer appends the same text locally before agent:run — dedupe.
-        // A locally-appended row was a normal send; a row created HERE (no local
-        // counterpart) came from queue consumption — steer / followUp auto-send /
-        // remote runs. Mark it steering so the stream renders it as an interjection.
-        if (last && last.role === 'user' && last.content === event.text) return
+        // Identity-based dedupe (shared with replay): same turnId → ignore; legacy
+        // local echo (no turnId + matching content) → backfill turnId; different
+        // marker → append (never drop a same-text row whose marker differs).
+        // Decide FIRST — a duplicate turn-marked event arriving AFTER assistant
+        // text must be ignored WITHOUT deleting the active assistant stream,
+        // otherwise later deltas open a duplicate assistant row.
+        const decision = resolveUserMessageAction(event, last, cur?.messages)
+        if (decision.action === 'ignore') return
+        if (decision.action === 'backfill') {
+          dispatch({ type: 'message/update', sessionId: sid, messageId: decision.messageId, turnId: decision.turnId, silent: true })
+          return
+        }
+        // Pi self-follow-up turns reuse the same runId as the run that spawned
+        // them. Same-run multi-turn LIVE runs: a new turn marker must FIRST close
+        // every PRIOR active assistant stream entry for this run (turn #1 stays
+        // permanently running if we only delete the not-yet-open turn #2 key).
+        // Finalize each prior row with its captured text/thinking + durationMs so
+        // it stops appearing live; do not fabricate text. The next assistant_text
+        // then opens a NEW bubble. Gated on an existing entry so a normal
+        // direct-send echo — which arrives before assistant output, so has no
+        // entry yet — is never touched even though it is deduped.
+        closePriorTurnStreams(streamMsgRef.current, dispatch, sid, event.runId, streamKeyFor(event), event.ts || Date.now())
+        if (streamMsgRef.current.has(streamKeyFor(event))) {
+          streamMsgRef.current.delete(streamKeyFor(event))
+        }
+        if (event.runId) streamMsgRef.current.delete(`${sid}:${event.runId}`)
         dispatch({
           type: 'message/append',
           sessionId: sid,
-          message: {
-            id: uuid(),
-            role: 'user',
-            content: event.text,
-            createdAt: event.ts || Date.now(),
-            runId: event.runId,
-            steering: true,
-          },
+          message: decision.message,
         })
         // Remote runs (QQ plugin / automations) never trigger the composer's
         // rename — name the session from the first user message here.
@@ -578,6 +784,42 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             setAskUserTick((t) => t + 1)
             break
           }
+        }
+        // Drop the in-flight stream entry (if any) for this run BEFORE appending the
+        // trace row, so the model's post-HITL continuation opens a NEW assistant
+        // bubble below the trace instead of appending to the pre-ask bubble.
+        // Resolve by active run entry (turn-aware keys may differ from runId).
+        const askKey =
+          activeStreamKey(streamMsgRef.current, event.sessionId, event.runId) ??
+          `${event.sessionId}:${event.runId}`
+        if (streamMsgRef.current.has(askKey)) {
+          streamMsgRef.current.delete(askKey)
+        }
+        // Permanent stream-trace row for the answered HITL exchange.
+        // Idempotent per requestId (answerAskUser + agent:answer QQ bridge may
+        // both emit); skip when the row already exists.
+        if (!answeredAskRef.current.has(event.requestId)) {
+          answeredAskRef.current.add(event.requestId)
+          dispatch({
+            type: 'message/append',
+            sessionId: event.sessionId,
+            silent: true,
+            message: {
+              id: uuid(),
+              role: 'tool-call',
+              content: event.text ?? '',
+              createdAt: event.ts || Date.now(),
+              runId: event.runId,
+              toolName: 'ask_user_question',
+              toolOk: event.ok ?? true,
+              toolRunning: false,
+              toolQuestion: event.title,
+              toolValue: event.text ?? '',
+              // Stable id so the reducer can semantic-dedupe across renderer reloads.
+              toolRequestId: event.requestId,
+              ...(event.turnId ? { turnId: event.turnId } : {}),
+            },
+          })
         }
         return
       }
@@ -692,7 +934,21 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         event.kind === 'error' && cancelIntentRef.current.has(event.sessionId)
           ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
           : event
-      applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current)
+      // Pi self-follow-up split: if the latest row is a same-run user turn with
+      // no trailing assistant text, `done` must NOT create a stray empty
+      // assistant bubble. Genuinely empty runs (no same-run user row) keep the
+      // synthetic re-typewriter guard.
+      const isTerminal =
+        mapped.kind === 'done' || mapped.kind === 'error' || mapped.kind === 'cancelled'
+      const sessMsgs = isTerminal
+        ? storeRef.current.sessions.find((s) => s.id === event.sessionId)?.messages ?? []
+        : []
+      const lastRow = sessMsgs[sessMsgs.length - 1]
+      const suppressEmptyBubble =
+        isTerminal && !!lastRow && lastRow.role === 'user' && lastRow.runId === event.runId
+      applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, {
+        suppressEmptyBubble,
+      })
       if (mapped.kind === 'done' || mapped.kind === 'error' || mapped.kind === 'cancelled') {
         sealedRunRef.current.add(runKey)
         cancelIntentRef.current.delete(mapped.sessionId)
@@ -767,7 +1023,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             }
           }
         }
-        // Replay guard: skip if local UI already has this run's content.
+        // Replay guard: skip if this exact ring was already painted/reattached.
         const key = runId ? `${sid}:${runId}` : sid
         if (replayedRunRef.current.has(key)) return
         const msgs = storeRef.current.sessions.find((s) => s.id === sid)?.messages ?? []
@@ -781,16 +1037,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           }
         }
 
-        // Local assistant exists for this runId, or any assistant after last user (legacy)
-        const localAssistantExists =
-          runId
-            ? msgs.some((m) => m.role === 'assistant' && m.runId === runId)
-            : lastUserIdx >= 0 &&
-              msgs.some((m, i) => i > lastUserIdx && m.role === 'assistant')
-
-        const isLive = runId ? streamMsgRef.current.has(`${sid}:${runId}`) : false
         const isTerminal = status === 'done' || status === 'error' || status === 'cancelled'
-        // thinking-only runs (empty content) must still skip replay
+        // thinking-only runs (empty content) must still skip follow_ups replay
         const terminalHasContent =
           isTerminal &&
           lastUserIdx >= 0 &&
@@ -801,11 +1049,87 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               (m.content.length > 0 || (m.thinking?.length ?? 0) > 0),
           )
 
-        const shouldSkip =
-          localAssistantExists ||
-          isLive ||
-          terminalHasContent ||
-          events.length === 0
+        // Local assistant exists for this runId, or any assistant after last user (legacy).
+        // Kept ONLY to gate follow_ups replay — NO LONGER a coarse whole-ring skip: a
+        // same-run multi-turn ring must reconstruct an uncovered follow-up turn even
+        // when an earlier turn's assistant row is already persisted.
+        const localAssistantExists =
+          runId
+            ? msgs.some((m) => m.role === 'assistant' && m.runId === runId)
+            : lastUserIdx >= 0 &&
+              msgs.some((m, i) => i > lastUserIdx && m.role === 'assistant')
+        const alreadyComplete = localAssistantExists || terminalHasContent
+
+        // Turn-aware identity keys for assistant rows already persisted at reattach
+        // start (turnId wins; legacy no-marker falls back to runId). Turns in this
+        // set reuse the persisted bubble; their deltas are NOT replayed (no dup),
+        // while a follow-up turn represented only by deltas is reconstructed.
+        // A persisted assistant is FINALIZED only when `durationMs !== undefined`
+        // (terminal done/error/cancelled is the completion marker). A partial row
+        // (durationMs === undefined) is NOT finalized merely because it exists —
+        // a terminal reattach must replay its ring suffix to complete it.
+        const persistedAssistantKeys = new Set<string>()
+        // Partial persisted assistant keys → { seeded text/thinking lengths } for
+        // prefix-trimmed ring replay (recover suffix without a second row).
+        const partialAssistantKeys = new Map<string, { textLen: number; thinkLen: number }>()
+        // Per-partial-key consumed ring lengths (advances through every delta in
+        // ring order, regardless of skip/trim, so mid-delta splits stay consistent).
+        const partialConsumed = new Map<string, { text: number; think: number }>()
+        for (const m of msgs) {
+          if (m.role !== 'assistant' || !m.runId) continue
+          // Only bind rows owned by the requested current run. A legacy markerless
+          // assistant from an older run must not bind under the current run key, and
+          // a turn-marked row may only bind when its own runId matches.
+          if (runId && m.runId !== runId) continue
+          const k = m.turnId ? `${sid}:${m.turnId}` : `${sid}:${m.runId}`
+          if (m.durationMs !== undefined) {
+            persistedAssistantKeys.add(k)
+          } else {
+            // Partial: seed lengths drive prefix-trimming of ring deltas below.
+            partialAssistantKeys.set(k, { textLen: m.content.length, thinkLen: (m.thinking ?? '').length })
+          }
+        }
+
+        // Live in-flight turn keys for this session (captured BEFORE seeding) — a
+        // turn still streaming live via onAgentLog owns its own deltas; do not
+        // double-replay those (live+replay delivery race).
+        const liveKeys = new Set(
+          [...streamMsgRef.current.keys()].filter((k) => k.startsWith(sid + ':')),
+        )
+
+        // Seed streamMsgRef for every persisted assistant row (turn-aware key;
+        // legacy fallback runId) BEFORE replay so live deltas after reattach
+        // continue the correct bubble and terminal/done finalize the right row.
+        for (const m of msgs) {
+          if (m.role !== 'assistant') continue
+          // Only seed rows owned by the requested current run. A legacy markerless
+          // assistant from an older run must never bind under the current
+          // `${sid}:${runId}` fallback key; a turn-marked row may only bind when its
+          // own runId matches. No current runId → nothing to bind to; skip entirely.
+          if (!runId || m.runId !== runId) continue
+          const k = m.turnId ? `${sid}:${m.turnId}` : `${sid}:${runId}`
+          if (!streamMsgRef.current.has(k)) {
+            // Seed the exact-dedupe watermark from the persisted contiguous-prefix
+            // marker (Message.deltaSeq). A partial row (durationMs undefined) in a
+            // TERMINAL reattach will replay its ring suffix via the exact path;
+            // a finalized row (durationMs set) is skipped entirely by the replay
+            // guard, so its watermark is only bookkeeping. Runtime set starts empty
+            // and is repopulated by live/replay delivery this session.
+            streamMsgRef.current.set(k, {
+              messageId: m.id,
+              text: m.content,
+              thinking: m.thinking ?? '',
+              firstTextTs: m.createdAt,
+              runId: m.runId,
+              ...(m.deltaSeq !== undefined ? { deltaBase: m.deltaSeq } : {}),
+              deltaSeqs: new Set<number>(),
+            })
+          }
+        }
+
+        // Mutable replay view (React dispatch is async): identity checks for
+        // user_message scan ALL rows, not just the reverse-most.
+        const replayMsgs: Message[] = msgs.slice()
 
         // Extract last todo/subagent snapshot regardless of skip guard
         let lastTodo: AgentEvent | undefined
@@ -846,10 +1170,27 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           })
           setAskUserTick((t) => t + 1)
         }
-        if (lastFollowUps && lastFollowUps.options?.length && !shouldSkip) {
-          // Replay follow_ups onto the last assistant (same runId guard as live path)
-          const lastAsst = [...msgs].reverse().find((m) => m.role === 'assistant')
-          if (lastAsst && lastAsst.runId === lastFollowUps.runId) {
+        if (lastFollowUps && lastFollowUps.options?.length) {
+          // Replay follow_ups onto the CORRECT target assistant for this run — NO
+          // coarse `!alreadyComplete` gate. A same-run assistant may already be
+          // persisted (alreadyComplete) yet still lack followUps; the ring
+          // suggestions must still be applied so reload preserves the chips.
+          // Prefer the exact turnId row when the event is turn-marked; otherwise
+          // the legacy last same-run assistant. Never attach to a DIFFERENT turn
+          // when the event carries a turnId, and never fabricate a row when no
+          // matching assistant exists yet. Skip when the target already holds
+          // non-empty followUps (no overwrite / no duplicate).
+          const target = lastFollowUps.turnId
+            ? msgs.find(
+                (m) =>
+                  m.role === 'assistant' &&
+                  m.turnId === lastFollowUps.turnId &&
+                  m.runId === lastFollowUps.runId,
+              )
+            : [...msgs].reverse().find(
+                (m) => m.role === 'assistant' && m.runId === lastFollowUps.runId,
+              )
+          if (target && (!target.followUps || target.followUps.length === 0)) {
             const cleaned = lastFollowUps.options
               .filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
               .map((o) => o.trim())
@@ -858,7 +1199,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               dispatch({
                 type: 'message/update',
                 sessionId: sid,
-                messageId: lastAsst.id,
+                messageId: target.id,
                 followUps: cleaned,
                 silent: true,
               })
@@ -866,32 +1207,160 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           }
         }
 
-        if (shouldSkip) {
-          replayedRunRef.current.add(key)
-          if (isTerminal && runId) sealedRunRef.current.add(`${sid}:${runId}`)
-          // Mid-run rebind: running + local assistant → rebind streamMsg so live
-          // deltas continue the existing bubble instead of appending a new one.
-          if (status === 'running' && localAssistantExists && runId) {
-            const lastAsst = [...msgs]
-              .reverse()
-              .find((m) => m.role === 'assistant' && m.runId === runId)
-            if (lastAsst && !streamMsgRef.current.has(`${sid}:${runId}`)) {
-              streamMsgRef.current.set(`${sid}:${runId}`, {
-                messageId: lastAsst.id,
-                text: lastAsst.content,
-                thinking: lastAsst.thinking ?? '',
-                firstTextTs: lastAsst.createdAt,
-                runId
+        // Ordered replay — NO coarse run-level skip. Each event is filtered
+        // turn-aware so an uncovered follow-up turn reconstructs while an already
+        // persisted turn is never duplicated.
+        for (const ev of events) {
+          // user_message: identity-based dedupe shares the live helper, but the
+          // turnId check must scan ALL user rows (not just reverse-most) so a
+          // persisted same-turn user row is never double-appended under the
+          // live+replay delivery race.
+          if (ev.kind === 'user_message' && ev.text) {
+            const last = replayMsgs[replayMsgs.length - 1]
+            // Identity-based dedupe shares the live helper; the turnId check scans
+            // ALL user rows (not just reverse-most) so a persisted same-turn user
+            // row is never double-appended under the live+replay delivery race.
+            const decision = resolveUserMessageAction(ev, last, replayMsgs)
+            if (decision.action === 'ignore') continue
+            if (decision.action === 'backfill') {
+              dispatch({ type: 'message/update', sessionId: sid, messageId: decision.messageId, turnId: decision.turnId, silent: true })
+              const bi = replayMsgs.findIndex((m) => m.id === decision.messageId)
+              if (bi >= 0) replayMsgs[bi] = { ...replayMsgs[bi], turnId: decision.turnId }
+              continue
+            }
+            // New turn marker: close every PRIOR active assistant stream entry for
+            // this run so earlier turns do not stay permanently running; never a
+            // live-delivered entry still owned by onAgentLog (liveKeys race guard).
+            // The next assistant turn then opens a NEW bubble.
+            closePriorTurnStreams(streamMsgRef.current, dispatch, sid, ev.runId, streamKeyFor(ev), ev.ts || Date.now(), liveKeys)
+            // Drop the in-flight NEW-turn key + legacy runId so the next assistant
+            // turn opens a fresh bubble, but never a live entry still owned by
+            // onAgentLog (race).
+            // Use the CURRENT stream map (not the snapshot `liveKeys`): a live
+            // stream that opened after the reattach snapshot must not be closed
+            // or deleted by replay. Only drop entries replay still owns.
+            const delKey = streamKeyFor(ev)
+            if (!streamMsgRef.current.has(delKey)) streamMsgRef.current.delete(delKey)
+            if (ev.runId) {
+              const runKey2 = `${sid}:${ev.runId}`
+              if (!streamMsgRef.current.has(runKey2)) streamMsgRef.current.delete(runKey2)
+            }
+            dispatch({ type: 'message/append', sessionId: sid, message: decision.message })
+            replayMsgs.push(decision.message)
+            continue
+          }
+          // Replay HITL answer trace rows — ALWAYS considered even when an earlier
+          // same-run assistant exists (coarse run-level skip is gone). Idempotent:
+          // answeredAskRef fast-path + reducer semantic-dedupe by toolRequestId
+          // (source of truth). ok:false cancel state preserved via toolOk.
+          if (ev.kind === 'ask_user_answered' && ev.requestId) {
+            if (!answeredAskRef.current.has(ev.requestId)) {
+              answeredAskRef.current.add(ev.requestId)
+              dispatch({
+                type: 'message/append',
+                sessionId: ev.sessionId,
+                silent: true,
+                message: {
+                  id: uuid(),
+                  role: 'tool-call',
+                  content: ev.text ?? '',
+                  createdAt: ev.ts || Date.now(),
+                  runId: ev.runId,
+                  toolName: 'ask_user_question',
+                  toolOk: ev.ok ?? true,
+                  toolRunning: false,
+                  toolQuestion: ev.title,
+                  toolValue: ev.text ?? '',
+                  toolRequestId: ev.requestId,
+                  ...(ev.turnId ? { turnId: ev.turnId } : {}),
+                },
               })
             }
+            continue
           }
-          return
-        }
-
-        for (const ev of events) {
+          // assistant text/thinking: skip FULL delta replay only for turns that
+          // already had a persisted, FINALIZED assistant row at reattach start
+          // (durationMs set) or a turn still streaming live (onAgentLog owns it).
+          // A follow-up turn represented only by deltas reconstructs. A PARTIAL
+          // persisted assistant (durationMs === undefined) in a TERMINAL reattach
+          // replays ring deltas (prefix-trimmed) to recover its suffix into the
+          // SAME seeded row, then terminal finalization stamps durationMs. An
+          // active (non-terminal) partial run keeps the old skip — live onAgentLog
+          // delivers the suffix to the seeded bubble.
+          if ((ev.kind === 'assistant_text' || ev.kind === 'assistant_thinking') && ev.text) {
+            const rk = ev.turnId ? `${sid}:${ev.turnId}` : `${sid}:${ev.runId}`
+            if (liveKeys.has(rk)) continue
+            if (persistedAssistantKeys.has(rk)) continue
+            // EXACT per-turn delta identity (new producer): dedupe by the event's
+            // 1-based deltaSeq, NOT by text overlap. The seeded row (or a fresh key
+            // for an uncovered turn) carries the watermark; applyAgentEvent skips a
+            // seq already applied and appends a new one — so a legitimate repeated
+            // chunk (a,b,b) stays abb and a seq delivered replay+live is applied
+            // exactly once. Safe for non-terminal partials too: if live later
+            // re-delivers the same seq, the runtime set dedupes it. Legacy
+            // delta-less events fall through to the prefix-trim reconcile below.
+            if (ev.deltaSeq != null) {
+              applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true, silent: true })
+              continue
+            }
+            const partial = partialAssistantKeys.get(rk)
+            if (partial) {
+              if (!isTerminal) continue
+              // Recover suffix: ring deltas concatenate to the final content and
+              // the persisted content is a prefix of it. Advance `consumed` per
+              // delta in ring order; replay only the part beyond the persisted
+              // prefix so the prefix is not duplicated. No per-delta cursor/event
+              // ID exists in current data — bounded to ordered-delta reconstruction.
+              let pc = partialConsumed.get(rk)
+              if (!pc) { pc = { text: 0, think: 0 }; partialConsumed.set(rk, pc) }
+              const isThink = ev.kind === 'assistant_thinking'
+              const seedLen = isThink ? partial.thinkLen : partial.textLen
+              const consumed = isThink ? pc.think : pc.text
+              const dlen = ev.text.length
+              if (consumed < seedLen && consumed + dlen > seedLen) {
+                // Delta straddles the persisted prefix → replay only its suffix.
+                if (isThink) pc.think = seedLen; else pc.text = seedLen
+                applyAgentEvent({ ...ev, text: ev.text.slice(seedLen - consumed) }, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true, silent: true, reconcile: true })
+              } else if (consumed + dlen <= seedLen) {
+                // Fully within the persisted prefix → skip (no duplicate).
+                if (isThink) pc.think = consumed + dlen; else pc.text = consumed + dlen
+              } else {
+                // Fully beyond the prefix → replay whole delta.
+                if (isThink) pc.think = consumed + dlen; else pc.text = consumed + dlen
+                applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true, silent: true, reconcile: true })
+              }
+            }
+            continue
+          }
+          // tool_start: skip duplicate replay when a matching persisted row exists
+          // (identity = turnId/runId + toolName + stable args JSON). tool_end still
+          // finalizes the exact row and dedupes artifact IDs.
+          if (ev.kind === 'tool_start' && ev.call) {
+            const tname = ev.call.name.replace(/_/g, '.')
+            const argsJson = ev.call.args ? JSON.stringify(ev.call.args) : ''
+            const dup = replayMsgs.some(
+              (m) =>
+                m.role === 'tool-call' &&
+                m.toolName === tname &&
+                (m.turnId ? m.turnId === ev.turnId : m.runId === ev.runId) &&
+                (m.toolArgs ? JSON.stringify(m.toolArgs) : '') === argsJson,
+            )
+            if (dup) continue
+          }
+          // Terminal finalize must not synthesize an empty assistant bubble for a
+          // user-only turn (suppressEmptyBubble); skipIfReplay already blocks the
+          // synth path but we keep the flag for parity with the live path.
+          const isTerminalEv = ev.kind === 'done' || ev.kind === 'error' || ev.kind === 'cancelled'
+          const suppressEmptyBubble =
+            isTerminalEv &&
+            (() => {
+              const lr = replayMsgs[replayMsgs.length - 1]
+              return !!lr && lr.role === 'user' && lr.runId === ev.runId
+            })()
           applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, {
             skipIfReplay: true,
             silent: true,
+            ...(isTerminalEv ? { suppressEmptyBubble } : {}),
           })
         }
         if (isTerminal && runId) sealedRunRef.current.add(`${sid}:${runId}`)

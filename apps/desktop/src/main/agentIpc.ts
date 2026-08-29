@@ -32,7 +32,7 @@ import {
 } from './agent/approvalQueue'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
-import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, initialTurnId } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
@@ -248,19 +248,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
     }
     const { requestId, value } = parsed.data
-    const result = answerAskUser(requestId, value === undefined ? null : value)
-    // Tell the renderer the question was answered externally (QQ bridge) so
-    // the ask modal dismisses instead of lingering until run end.
-    if (result.ok && result.sessionId) {
-      getMainWindow()?.webContents.send('agent:log', {
-        sessionId: result.sessionId,
-        runId: '',
-        kind: 'ask_user_answered',
-        requestId,
-        ts: Date.now(),
-      })
-    }
-    return result
+    // answerAskUser() emits a complete ask_user_answered event through the active
+    // ask context (runId + title + text); the renderer idempotently handles it by
+    // requestId (dismisses the modal + appends the trace row with question + answer).
+    // A second raw send here was redundant and incomplete (runId: ''), so it is
+    // removed — both events share the same agent:log transport, so the complete
+    // event cannot fail where the raw send would succeed.
+    return answerAskUser(requestId, value === undefined ? null : value)
   })
 
   // ── Core execution: run a single goal (beginRun → execute → finishRun) ──
@@ -455,7 +449,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       }
     }
 
-    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: goalStr, ts: Date.now() })
+    // Slice 1: the DIRECT initial user_message is the canonical turn #1 of the run.
+    // The resident forwarder's echo of the same message_end(role=user) reuses #1
+    // (counter already at seq 1 after the first pi turn_start), so they collapse
+    // into one logical turn — preserves the renderer's text-dedupe until Slice 3.
+    const initTurn = initialTurnId(sessionId, handle.runId)
+    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: goalStr, ts: Date.now(), turnId: initTurn.turnId, turnSeq: initTurn.turnSeq })
 
     try {
       return await withAgentSessionId(sessionId, () =>

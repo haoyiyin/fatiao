@@ -129,6 +129,40 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     }
     case 'message/append': {
       const now = Date.now()
+      const m = action.message
+      // Semantic dedupe: ask_user_question HITL trace rows are idempotent by
+      // (toolRequestId). Do NOT dedupe ordinary messages/tools. Keep the first
+      // complete row; merge only missing fields from a later (replay) copy.
+      if (m.toolName === 'ask_user_question' && m.toolRequestId) {
+        const sess = state.sessions.find((s) => s.id === action.sessionId)
+        const existing = sess?.messages.find(
+          (x) => x.toolName === 'ask_user_question' && x.toolRequestId === m.toolRequestId,
+        )
+        if (existing) {
+          const merged: Message = { ...existing }
+          let changed = false
+          if (merged.content === undefined && m.content !== undefined) { merged.content = m.content; changed = true }
+          if (merged.toolQuestion === undefined && m.toolQuestion !== undefined) { merged.toolQuestion = m.toolQuestion; changed = true }
+          if (merged.toolValue === undefined && m.toolValue !== undefined) { merged.toolValue = m.toolValue; changed = true }
+          if (merged.toolOk === undefined && m.toolOk !== undefined) { merged.toolOk = m.toolOk; changed = true }
+          if (merged.toolRunning === undefined && m.toolRunning !== undefined) { merged.toolRunning = m.toolRunning; changed = true }
+          if (merged.runId === undefined && m.runId !== undefined) { merged.runId = m.runId; changed = true }
+          if (merged.turnId === undefined && m.turnId !== undefined) { merged.turnId = m.turnId; changed = true }
+          if (!changed) return state
+          return {
+            ...state,
+            sessions: state.sessions.map((s) =>
+              s.id === action.sessionId
+                ? {
+                    ...s,
+                    updatedAt: action.silent ? s.updatedAt : now,
+                    messages: s.messages.map((x) => (x.id === existing.id ? merged : x)),
+                  }
+                : s,
+            ),
+          }
+        }
+      }
       return {
         ...state,
         sessions: state.sessions.map((s) =>
@@ -152,6 +186,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.toolOk !== undefined) patch.toolOk = action.toolOk
       if (action.toolRunning !== undefined) patch.toolRunning = action.toolRunning
       if (action.toolValue !== undefined) patch.toolValue = action.toolValue
+      if (action.turnId !== undefined) patch.turnId = action.turnId
+      if (action.toolRequestId !== undefined) patch.toolRequestId = action.toolRequestId
+      if (action.deltaSeq !== undefined) patch.deltaSeq = action.deltaSeq
       if (Object.keys(patch).length === 0) return state
       return {
         ...state,
@@ -170,7 +207,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     }
     case 'message/toolFinalize': {
       // Zero-loss guard: only update when a matching running row exists.
+      // Match by exact (toolName, runId, turnId) identity when the event carries
+      // markers; narrow legacy fallback (toolName + running only) when it does not.
       const now = Date.now()
+      const hasMarkers = action.runId !== undefined || action.turnId !== undefined
       return {
         ...state,
         sessions: state.sessions.map((s) => {
@@ -178,15 +218,19 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           let matched = false
           const messages = s.messages.map((m) => {
             if (
-              !matched &&
-              m.role === 'tool-call' &&
-              m.toolRunning &&
-              m.toolName === action.toolName
+              matched ||
+              m.role !== 'tool-call' ||
+              !m.toolRunning ||
+              m.toolName !== action.toolName
             ) {
-              matched = true
-              return { ...m, toolRunning: false, toolOk: action.toolOk, toolValue: action.toolValue }
+              return m
             }
-            return m
+            if (hasMarkers) {
+              if (action.runId !== undefined && action.runId !== m.runId) return m
+              if (action.turnId !== undefined && action.turnId !== m.turnId) return m
+            }
+            matched = true
+            return { ...m, toolRunning: false, toolOk: action.toolOk, toolValue: action.toolValue }
           })
           if (!matched) return s
           return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages }
@@ -218,11 +262,18 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           if (s.artifacts.some((x) => x.id === a.id)) return s
           const now = Date.now()
           // link artifact to message
+          // Resolution: explicit messageId wins; if the action carries a turnId
+          // we reverse-find the assistant row with that EXACT turnId — if none
+          // exists yet (artifact-only turn #2 with no assistant text), leave the
+          // artifact unlinked and NEVER fall back to another same-run turn's row.
+          // Legacy (markerless) events keep the runId reverse-fallback.
           const targetMsgId =
             msgId ||
-            (runId
-              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
-              : undefined)
+            (action.turnId
+              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
+              : runId
+                ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+                : undefined)
           let nextMessages = s.messages
           if (targetMsgId) {
             nextMessages = s.messages.map((m) => {

@@ -25,11 +25,16 @@ export function snapshotSessionCwd(cwd: string): Set<string> {
   return out
 }
 
+// Captured turn marker (optional fields: a null marker means no active turn yet,
+// i.e. the originating call fired before any turn started → legacy markerless card).
+type CapturedMarker = { turnId?: string; turnSeq?: number } | null
+
 function emitFakeCreateCard(
   onEvent: (e: AgentEvent) => void,
   sessionId: string,
   runId: string,
   meta: { id: string; format: string; title: string; status?: string },
+  marker: CapturedMarker,
 ): void {
   onEvent({
     sessionId,
@@ -39,6 +44,11 @@ function emitFakeCreateCard(
     call: { name: 'artifact.create' },
     ok: true,
     result: meta,
+    // Carry the ORIGINATING turn marker, captured at tool_execution_start frame
+    // time. The async import below may resolve after the run advanced to a later
+    // turn, so we must stamp source-time, not derive at promise completion.
+    ...(marker?.turnId !== undefined ? { turnId: marker.turnId } : {}),
+    ...(marker?.turnSeq !== undefined ? { turnSeq: marker.turnSeq } : {}),
   })
 }
 
@@ -47,17 +57,30 @@ export function createSessionCards(opts: {
   runId: string
   cwd: string
   onEvent: (e: AgentEvent) => void
+  // Source-time turn marker resolver. In-proc parent (runPiGoal) supplies
+  // currentTurnId; the sandboxed worker omits it → markerless legacy cards
+  // (fail-open). Resolved at onFrame time, never at async import completion.
+  getCurrentMarker?: () => CapturedMarker
 }): { onFrame: (frame: unknown) => void; flush: () => Promise<void> } {
   const writeArgsByCallId = new Map<string, { path?: string }>()
   const bashSnapByCallId = new Map<string, Set<string>>()
+  // Per originating call id → the turn marker captured when that call started.
+  const markerByCallId = new Map<string, CapturedMarker>()
   const pending: Promise<void>[] = []
 
   function toolName(frame: { toolName?: unknown }): string {
     return typeof frame.toolName === 'string' ? frame.toolName : ''
   }
 
-  function queueCard(n: string): void {
+  function captureMarker(id: string): void {
+    if (!id || markerByCallId.has(id)) return
+    markerByCallId.set(id, opts.getCurrentMarker ? opts.getCurrentMarker() : null)
+  }
+
+  function queueCard(n: string, callId?: string): void {
     if (!shouldAutoCard(n)) return
+    const marker = callId ? (markerByCallId.get(callId) ?? null) : null
+    if (callId) markerByCallId.delete(callId)
     pending.push(
       importSessionCwdFile({
         absPath: join(opts.cwd, n),
@@ -70,7 +93,7 @@ export function createSessionCards(opts: {
           format: meta.format,
           title: meta.title,
           status: meta.status,
-        })
+        }, marker)
       }).catch(() => { /* fail-open */ }),
     )
   }
@@ -92,19 +115,24 @@ export function createSessionCards(opts: {
       if (f.type === 'tool_execution_start' && id) {
         if (isWrite) writeArgsByCallId.set(id, f.args as { path?: string })
         if (isBash) bashSnapByCallId.set(id, snapshotSessionCwd(opts.cwd))
+        // Capture the originating turn marker at source time (turn #1 is current
+        // here). A late async import would otherwise see a later turn marker.
+        captureMarker(id)
         return
       }
       if (f.type !== 'tool_execution_end' || !id || f.isError) return
+      // Fallback capture if a start frame was missed (still source-time, safe).
+      captureMarker(id)
       try {
         if (isWrite) {
           const path = writeArgsByCallId.get(id)?.path
           writeArgsByCallId.delete(id)
-          if (typeof path === 'string' && path) queueCard(basename(path))
+          if (typeof path === 'string' && path) queueCard(basename(path), id)
         } else if (isBash) {
           const before = bashSnapByCallId.get(id) ?? new Set()
           bashSnapByCallId.delete(id)
           const after = snapshotSessionCwd(opts.cwd)
-          for (const n of after) if (!before.has(n)) queueCard(n)
+          for (const n of after) if (!before.has(n)) queueCard(n, id)
         }
       } catch {
         /* fail-open */

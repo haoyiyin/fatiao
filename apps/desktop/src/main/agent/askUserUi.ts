@@ -22,6 +22,8 @@ export type PendingAsk = {
   placeholder?: string
   message?: string
   resolve: (value: string | boolean | undefined) => void
+  /** Request-scoped emitter, captured at prompt time so the answer/cancel trace survives context deletion. */
+  emit?: (e: AgentEvent) => void
 }
 
 type RunCtx = { sessionId: string; runId: string; emit: (e: AgentEvent) => void }
@@ -45,9 +47,21 @@ export function beginAskUserRunContext(
 }
 
 export function endAskUserRunContext(sessionId: string): void {
-  // Reject any leftover prompts for this session
+  // Any still-pending prompt is a cancellation: emit one trace (request-scoped
+  // emitter survives context deletion) then reject. Already-answered prompts were
+  // removed from `pending` by answerAskUser, so they never reach here (no double trace).
   for (const [id, p] of pending) {
     if (p.sessionId === sessionId) {
+      p.emit?.({
+        sessionId,
+        runId: p.runId,
+        kind: 'ask_user_answered',
+        ts: Date.now(),
+        requestId: id,
+        title: p.title,
+        ok: false,
+        text: '已取消',
+      })
       p.resolve(undefined)
       pending.delete(id)
     }
@@ -81,11 +95,15 @@ export function answerAskUser(
   pending.delete(requestId)
   const sessionId = p.sessionId
   // null / undefined from cancel → undefined (dialog dismiss)
-  if (value === null || value === undefined) {
+  const cancelled = value === null || value === undefined
+  if (cancelled) {
     p.resolve(undefined)
   } else {
     p.resolve(value)
   }
+  // Stream-trace row via the request-scoped emitter (captured on the pending
+  // prompt) so it survives even if the run context was already torn down.
+  p.emit?.({ sessionId, runId: p.runId, kind: 'ask_user_answered', ts: Date.now(), requestId, title: p.title, ok: !cancelled, text: cancelled ? '已取消' : String(value) })
   return { ok: true, sessionId }
 }
 
@@ -104,6 +122,9 @@ function emitPrompt(p: PendingAsk): void {
     message: p.message,
   }
   if (ctx) {
+    // Capture the emitter on the prompt so answer/cancel traces survive even if
+    // the run context is deleted before the prompt resolves.
+    p.emit = ctx.emit
     ctx.emit(event)
     return
   }

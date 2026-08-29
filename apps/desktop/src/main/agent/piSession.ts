@@ -57,6 +57,7 @@ import {
   getResident,
   setResident,
   disposeResidentSession,
+  currentTurnId,
 } from './residentSessions'
 // Resident pi session cache (Phase 1 / Slice 1.1) + always-on queue forwarder
 // (Phase 2 / Slice 2.1) moved to ./residentSessions. The Map, reaper, and the
@@ -88,7 +89,14 @@ export async function runPiGoal(
     kbs?: Array<{ id: string; name: string }>
   },
 ): Promise<{ ok: boolean; message: string; fatiaoCode?: string }> {
-  const emit = (e: AgentEvent) => opts.onEvent(e)
+  const emitRaw = (e: AgentEvent) => opts.onEvent(e)
+  // Slice 1: stamp every in-process producer event with the current turn marker
+  // (no-op when no turn has started — legacy tolerance). The initial user_message
+  // is stamped by executeGoal; resident-forwarded user_message by the forwarder.
+  const emit = (e: AgentEvent) => {
+    const m = currentTurnId(sessionId, runId)
+    emitRaw({ ...e, turnId: e.turnId ?? m?.turnId, turnSeq: e.turnSeq ?? m?.turnSeq })
+  }
   const { sessionId, runId, signal } = opts
 
   const llm = resolveLlmConfig({ dataRoot: opts.dataRoot, override: opts.modelOverride })
@@ -375,7 +383,18 @@ export async function runPiGoal(
     handle.steer = steer
   }
 
-  const cards = createSessionCards({ sessionId, runId, cwd: sessionCwd, onEvent: emit })
+  // Slice: feed the live turn marker to the card importer so a synthetic
+  // artifact.create emitted by an async session cwd import keeps the EXACT
+  // turnId/turnSeq of its originating tool call (even if turn #2 begins before
+  // the import resolves). onFrame captures it source-time; emitRaw stays
+  // unstamped so the marker is carried verbatim, not re-derived late.
+  const cards = createSessionCards({
+    sessionId,
+    runId,
+    cwd: sessionCwd,
+    onEvent: emitRaw,
+    getCurrentMarker: () => currentTurnId(sessionId, runId),
+  })
 
   // Log session file for debugging
   const sessionFile = sessionManager.getSessionFile()
@@ -425,6 +444,10 @@ export async function runPiGoal(
       }
     : null
   let assistantTextAccum = ''
+  // Slice 1b: per-turn assistant delta sequence. 1-based, monotonic within
+  // (sessionId, runId, turnId); common across thinking + text events. Reset on
+  // each turn_start so the renderer can dedupe legitimate repeated deltas.
+  let deltaSeq = 0
   let learnDone = false
 
   async function finishLearn(): Promise<void> {
@@ -448,6 +471,17 @@ export async function runPiGoal(
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
     cards.onFrame(event)
+
+    // Slice 1.1: turn advancement moved to the resident forwarder, which bumps the
+    // shared (sessionId,runId) counter on each user message_end(role=user) — that
+    // subscriber is attached before this one, so the follow-up marker is fresh
+    // regardless of order. If runPiGoal bumped here too it would double-count that
+    // advance. runPiGoal only READS the current marker (via emit) and resets the
+    // per-turn delta sequence on turn_start.
+    if (event.type === 'turn_start') {
+      deltaSeq = 0
+      return
+    }
 
     // Capture stopReason / errorMessage from the AssistantMessage on message_end.
     // pi-agent-core AgentEvent.message_end carries { message: AgentMessage }.
@@ -477,10 +511,12 @@ export async function runPiGoal(
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
         assistantTextAccum += ame.delta
-        emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta })
+        deltaSeq++
+        emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta, deltaSeq })
       }
       if (ame.type === 'thinking_delta') {
-        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta })
+        deltaSeq++
+        emit({ sessionId, runId, kind: 'assistant_thinking', ts: Date.now(), text: ame.delta, deltaSeq })
       }
       return
     }

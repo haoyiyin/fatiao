@@ -24,6 +24,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
   const [open, setOpen] = useState(false)
   const running = message.toolRunning === true
   const ok = message.toolOk === true
+  const isAsk = message.toolName === 'ask_user_question'
   const argsText = (() => {
     try {
       return message.toolArgs != null ? JSON.stringify(message.toolArgs, null, 2) : ''
@@ -49,7 +50,19 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
         onClick={() => setOpen((v) => !v)}
       >
         <span className="ft-tool-row-icon">{running ? '◌' : ok ? '✓' : '✗'}</span>
-        <span className="ft-tool-row-name">{message.toolName}</span>
+        <span className="ft-tool-row-name">{isAsk ? t(locale, 'chat.askTrace') : message.toolName}</span>
+        {!running &&
+          isAsk
+            ? message.toolQuestion && (
+              <span className="ft-tool-row-summary" title={message.toolQuestion}>
+                {message.toolQuestion.slice(0, 60)}
+              </span>
+            )
+            : ok === false && message.content && (
+              <span className="ft-tool-row-summary" title={message.content}>
+                {message.content.slice(0, 60)}
+              </span>
+            )}
         {running && (
           <span className="ft-tool-row-summary" aria-label={t(locale, 'chat.toolRunning')}>
             {t(locale, 'chat.toolRunning')}
@@ -60,6 +73,12 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
       </button>
       {open && (
         <div className="ft-tool-row-detail">
+          {isAsk && message.toolQuestion && (
+            <>
+              <div className="ft-tool-row-detail-label">{t(locale, 'chat.askQuestion')}</div>
+              <pre className="ft-tool-row-pre">{message.toolQuestion}</pre>
+            </>
+          )}
           {argsText && (
             <>
               <div className="ft-tool-row-detail-label">{t(locale, 'chat.toolArgs')}</div>
