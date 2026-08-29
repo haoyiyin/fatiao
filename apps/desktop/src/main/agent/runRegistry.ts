@@ -178,24 +178,6 @@ class RunRegistry {
     if (!q || q.length === 0) return undefined
     return q[0]
   }
-
-  /** Called when queue drain fails to begin a run — put item back at front. */
-  requeueFront(sessionId: string, item: QueuedGoal): void {
-    const q = this.queues.get(sessionId)
-    if (!q) {
-      this.queues.set(sessionId, [item])
-      return
-    }
-    q.unshift(item)
-  }
-
-  /** @returns removed items so caller can settle their promises. Empty array if none. */
-  clearQueue(sessionId: string): QueuedGoal[] {
-    const q = this.queues.get(sessionId)
-    if (!q) return []
-    this.queues.delete(sessionId)
-    return q.splice(0)
-  }
 }
 
 export const runRegistry = new RunRegistry()
