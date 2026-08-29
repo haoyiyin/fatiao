@@ -746,6 +746,41 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     )
   })
 
+  // ── Steer (Slice 1a): inject text into a live inproc run ──
+  ipcMain.handle('agent:steer', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = z
+      .object({
+        sessionId: z.string().min(1),
+        text: z.string().min(1).max(200000),
+        attachments: z
+          .array(
+            z.object({
+              name: z.string().min(1),
+              relPath: z.string().min(1),
+              size: z.number().optional(),
+            }),
+          )
+          .max(20)
+          .optional(),
+      })
+      .safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, reason: 'invalid-params' }
+    }
+    const { sessionId, text, attachments } = parsed.data
+    const run = runRegistry.getRun(sessionId)
+    if (!run || run.status !== 'running') {
+      return { ok: false, reason: 'no-active-run' }
+    }
+    if (!run.steer) {
+      return { ok: false, reason: 'not-streaming' }
+    }
+    return run.steer(text, attachments)
+  })
+
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──
   ipcMain.handle('agent:warmup', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {

@@ -99,6 +99,10 @@ interface ChatComposerProps {
   messageQueue?: QueuedMessage[]
   onQueueUpdate?: (id: string, text: string) => boolean
   onQueueCancel?: (id: string) => void
+  /** Promote a queued message and steer now (busy session only). */
+  onQueueSendNow?: (id: string) => Promise<boolean>
+  /** Snapshot: whether this session's queue is busy. */
+  queueBusy?: boolean
 }
 
 export default function ChatComposer({
@@ -108,6 +112,8 @@ export default function ChatComposer({
   messageQueue,
   onQueueUpdate,
   onQueueCancel,
+  onQueueSendNow,
+  queueBusy,
 }: ChatComposerProps): JSX.Element {
   const { store, dispatch } = useSession()
   // Fresh snapshot of store read by stable callbacks (loadKbs) so they don't
@@ -572,6 +578,8 @@ export default function ChatComposer({
           locale={locale}
           onUpdate={onQueueUpdate}
           onCancel={onQueueCancel}
+          onSendNow={onQueueSendNow}
+          canSendNow={queueBusy}
         />
       )}
       {pendingAttachments.length > 0 && (

@@ -137,6 +137,7 @@
     "queue.delete": "キューから削除",
     "queue.full": "キューが満杯です（最大8件）",
     "queue.emptyReject": "空のメッセージは保存できません",
+    "queue.sendNow": "今すぐ送信",
     "common.deleteConfirm": "削除すると復元できません",
     "common.cancel": "キャンセル",
     "common.save": "保存",

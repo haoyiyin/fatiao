@@ -152,6 +152,7 @@ export type MessageKey =
   | 'queue.delete'
   | 'queue.full'
   | 'queue.emptyReject'
+  | 'queue.sendNow'
   | 'common.deleteConfirm'
   | 'common.cancel'
   | 'common.save'
@@ -494,6 +495,7 @@ const zh: Record<MessageKey, string> = {
   'queue.delete': '移出队列',
   'queue.full': '队列已满（最多 8 条）',
   'queue.emptyReject': '不能保存空消息',
+  'queue.sendNow': '立即发送',
   'common.deleteConfirm': '删除后不可恢复',
   'common.cancel': '取消',
   'common.save': '保存',
@@ -841,6 +843,7 @@ const en: Record<MessageKey, string> = {
   'queue.delete': 'Remove from queue',
   'queue.full': 'Queue full (max 8)',
   'queue.emptyReject': 'Cannot save empty message',
+  'queue.sendNow': 'Send now',
   'common.deleteConfirm': 'Cannot be recovered after deletion',
   'common.cancel': 'Cancel',
   'common.save': 'Save',

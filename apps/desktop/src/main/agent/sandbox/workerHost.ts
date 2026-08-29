@@ -11,6 +11,8 @@ import { fromApiToolName, listBridgedToolNames } from '../piTools'
 import { isPluginInstanceTool } from '../bridgePolicy'
 import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
+import { runRegistry } from '../runRegistry'
+import type { RunHandle } from '../runRegistry'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
@@ -119,6 +121,8 @@ interface PoolEntry {
   resolveReady: (() => void) | null
   /** Rejects ready if the worker dies/closes before emitting 'ready'. */
   rejectReady: ((err: Error) => void) | null
+  /** Slice 1b: pending steer_result resolvers keyed by requestId. */
+  steerPending: Map<string, (r: { ok: boolean; reason?: string }) => void>
 }
 
 const workerPool = new Map<string, PoolEntry>()
@@ -334,6 +338,7 @@ function makeEntry(
     ready,
     resolveReady,
     rejectReady,
+    steerPending: new Map(),
   }
   // Reject `ready` at most once — if the worker dies/closes before booting it
   // would otherwise hang forever (warmupPool awaits it without a timeout).
@@ -437,6 +442,16 @@ function makeEntry(
       // 'ready' fires once at process boot — start the run waiting on it.
       if (!c || c.started || c.settled) return
       c.sendStart()
+      return
+    }
+
+    if (msg.type === 'steer_result') {
+      // Slice 1b: resolve the matching pending steer waiter; stale requestId → ignore.
+      const resolver = entry.steerPending.get(msg.requestId)
+      if (resolver) {
+        entry.steerPending.delete(msg.requestId)
+        resolver({ ok: msg.ok, reason: msg.reason })
+      }
       return
     }
 
@@ -655,6 +670,14 @@ function runOnEntry(
         ctx.abortTimer = null
       }
       clearRun(sessionId, runId)
+      // Slice 1b: drop steer handle + resolve pending waiters so a renderer steer
+      // can't target a dead worker or hang on an unresolved pending.
+      if (runRegistry.isCurrent(sessionId, runId)) {
+        const h = runRegistry.getRun(sessionId)
+        if (h) h.steer = undefined
+      }
+      entry.steerPending.forEach((r) => r({ ok: false, reason: 'no-active-run' }))
+      entry.steerPending.clear()
       ctx.resolve({ ok, message, ...(fatiaoCode ? { fatiaoCode } : {}) })
       // 15a: keep the worker process alive for the next run on this sessionId.
       entry.run = null
@@ -664,10 +687,48 @@ function runOnEntry(
     }
     ctx.finalize = finalize
 
+    // Slice 1b: steer a live sandbox run. Sends a 'steer' frame, resolves on the
+    // matching 'steer_result'. The worker enqueues via session.steer() and acks in
+    // milliseconds; the 30s cap only covers a dead/old worker (dropped frame or
+    // process death) so the renderer steer never hangs. On 'steer-timeout' the
+    // message may already be enqueued into the live session, so the renderer does
+    // NOT auto-return it to the queue (would double-inject).
+    const wireSteer = (): void => {
+      const handle = runRegistry.getRun(sessionId)
+      if (!handle || !runRegistry.isCurrent(sessionId, runId)) return
+      const sendSteer: NonNullable<RunHandle['steer']> = (text, attachments) =>
+        new Promise<{ ok: boolean; reason?: string }>((resolve) => {
+          if (entry.child.exited()) {
+            resolve({ ok: false, reason: 'no-active-run' })
+            return
+          }
+          const requestId = randomUUID()
+          const timer = setTimeout(() => {
+            entry.steerPending.delete(requestId)
+            resolve({ ok: false, reason: 'steer-timeout' })
+          }, 30000)
+          if (typeof timer.unref === 'function') timer.unref()
+          entry.steerPending.set(requestId, (r) => {
+            clearTimeout(timer)
+            resolve(r)
+          })
+          try {
+            entry.child.stdin.write(encode({ type: 'steer', requestId, text, attachments }))
+          } catch {
+            clearTimeout(timer)
+            entry.steerPending.delete(requestId)
+            resolve({ ok: false, reason: 'no-active-run' })
+          }
+        })
+      handle.steer = sendSteer
+    }
+
     const sendStart = (): void => {
       try {
         entry.child.stdin.write(encode(buildStart()))
         ctx.started = true
+        // Slice 1b: run is live on this worker — arm the steer handle.
+        wireSteer()
       } catch (err) {
         // Registry not initialized / a bridged tool missing — surface a clean
         // error instead of an uncaught main-process exception (Electron popup).

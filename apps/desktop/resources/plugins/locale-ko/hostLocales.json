@@ -137,6 +137,7 @@
     "queue.delete": "대기열에서 제거",
     "queue.full": "대기열이 가득 찼습니다(최대 8개)",
     "queue.emptyReject": "빈 메시지를 저장할 수 없습니다",
+    "queue.sendNow": "지금 보내기",
     "common.deleteConfirm": "삭제하면 복구할 수 없습니다",
     "common.cancel": "취소",
     "common.save": "저장",

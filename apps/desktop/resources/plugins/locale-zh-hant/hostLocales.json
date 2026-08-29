@@ -137,6 +137,7 @@
     "queue.delete": "移出隊列",
     "queue.full": "隊列已滿（最多 8 條）",
     "queue.emptyReject": "不能保存空消息",
+    "queue.sendNow": "立即發送",
     "common.deleteConfirm": "刪除後不可恢復",
     "common.cancel": "取消",
     "common.save": "保存",

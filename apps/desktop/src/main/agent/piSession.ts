@@ -50,6 +50,8 @@ import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { createSessionCards } from './sessionCards'
 import { assistantMessageText } from './followUps'
+import { runRegistry } from './runRegistry'
+import { buildAttachmentContext } from './attachmentContext'
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -276,6 +278,31 @@ export async function runPiGoal(
     sessionManager,
     settingsManager,
   })
+
+  // Register steer handle on the current run so the host can inject text into the
+  // live stream. Cleared in the finally-block before session.dispose().
+  const handle = runRegistry.getRun(sessionId)
+  if (handle) {
+    const steer = async (
+      text: string,
+      attachments?: { name: string; relPath: string; size?: number }[],
+    ): Promise<{ ok: boolean; reason?: string }> => {
+      if (!session.isStreaming) return { ok: false, reason: 'not-streaming' }
+      try {
+        let steerText = text
+        if (attachments?.length) {
+          // Mirror agentIpc.ts:308 — attachments land in session dir + prefix text.
+          steerText = buildAttachmentContext(sessionCwd, attachments) + '\n\n' + text
+        }
+        // sessionCwd ≡ resolveSessionStateDir(sessionId) — executeGoal 不传 dataRoot，两条链同源自默认 dataRoot
+        await session.steer(steerText)
+        return { ok: true }
+      } catch (e) {
+        return { ok: false, reason: String((e as { message?: string })?.message ?? e) }
+      }
+    }
+    handle.steer = steer
+  }
 
   const cards = createSessionCards({ sessionId, runId, cwd: sessionCwd, onEvent: emit })
 
@@ -602,6 +629,7 @@ export async function runPiGoal(
       await finishLearn()          // no-op if already done
     } finally {
       learnAbort.abort()           // AFTER learn
+      if (handle) handle.steer = undefined
       session.dispose()
       clearRun(sessionId, runId)
     }

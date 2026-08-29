@@ -27,6 +27,10 @@ interface ChatPanelProps {
   messageQueue?: QueuedMessage[]
   updateQueuedMessage?: (id: string, text: string) => boolean
   cancelQueuedMessage?: (id: string) => void
+  /** Promote a queued message and steer now (busy session only). */
+  onQueueSendNow?: (id: string) => Promise<boolean>
+  /** Snapshot: whether this session's queue is busy. */
+  queueBusy?: boolean
   onEditSave?: (
   sessionId: string,
   messageId: string,
@@ -46,6 +50,8 @@ export default function ChatPanel({
   messageQueue,
   updateQueuedMessage,
   cancelQueuedMessage,
+  onQueueSendNow,
+  queueBusy,
   onEditSave,
 }: ChatPanelProps): JSX.Element {
   const { store } = useSession()
@@ -87,6 +93,8 @@ export default function ChatPanel({
         messageQueue={messageQueue ?? []}
         onQueueUpdate={updateQueuedMessage}
         onQueueCancel={cancelQueuedMessage}
+        onQueueSendNow={onQueueSendNow}
+        queueBusy={queueBusy}
       />
     </div>
   )

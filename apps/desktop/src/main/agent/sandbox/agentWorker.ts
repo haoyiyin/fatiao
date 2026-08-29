@@ -12,6 +12,8 @@ import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
+// Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
+import { buildAttachmentContext } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
   memoryExtension,
@@ -115,7 +117,9 @@ let bridge: PendingToolBridge | null = null
 type PiSessionHandle = Awaited<
   ReturnType<typeof import('@earendil-works/pi-coding-agent')['createAgentSession']>
 >['session']
-let currentSession: PiSessionHandle | null = null
+// Slice 1b: live session instance (id lives separately in activeSessionId below).
+let activeSession: PiSessionHandle | null = null
+let activeSessionCwd = ''
 let aborted = false
 let activeSessionId: string | null = null
 let activeParentAbort: AbortController | null = null
@@ -182,6 +186,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     mkdirSync(legacy, { recursive: true })
     return legacy
   })()
+  activeSessionCwd = sessionCwd
 
   // ── Startup dataRoot writes/reads — BEFORE fs jail (dataRoot is NOT a write root) ──
   sandboxDebug('runGoal:mkdirs:before')
@@ -399,7 +404,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
-  currentSession = session
+  activeSession = session
 
   // Rehydrate TaskState from host snapshot so todo tool sees prior run state
   if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
@@ -608,7 +613,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     session.dispose()
     bridge?.rejectAll('session ended')
     bridge = null
-    currentSession = null
+    activeSession = null
+    activeSessionCwd = ''
     activeSessionId = null
     activeParentAbort = null
     endTodoRunContext(sessionId)
@@ -679,7 +685,7 @@ function main(): void {
 
   let busy = false
 
-  rl.on('line', (line: string) => {
+  rl.on('line', async (line: string) => {
     const msg = parseLine(line)
     if (!msg) return
 
@@ -723,7 +729,7 @@ function main(): void {
       aborted = true
       if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
       activeParentAbort?.abort()
-      void currentSession?.abort().catch(() => {})
+      void activeSession?.abort().catch(() => {})
       return
     }
 
@@ -748,6 +754,36 @@ function main(): void {
           }
         }
       })()
+      return
+    }
+
+    if (msg.type === 'steer') {
+      // Slice 1b: inject into the live streaming session (mirrors main-side inproc steer).
+      if (!activeSession || !activeSession.isStreaming) {
+        send({
+          type: 'steer_result',
+          requestId: msg.requestId,
+          ok: false,
+          reason: activeSession ? 'not-streaming' : 'no-active-run',
+        })
+        return
+      }
+      try {
+        let steerText = msg.text
+        if (msg.attachments?.length) {
+          // Mirror agentIpc.ts:308 / inproc runPiGoal: attachments prefix the text.
+          steerText = buildAttachmentContext(activeSessionCwd, msg.attachments) + '\n\n' + msg.text
+        }
+        await activeSession.steer(steerText)
+        send({ type: 'steer_result', requestId: msg.requestId, ok: true })
+      } catch (e) {
+        send({
+          type: 'steer_result',
+          requestId: msg.requestId,
+          ok: false,
+          reason: String((e as { message?: string })?.message ?? e),
+        })
+      }
       return
     }
   })

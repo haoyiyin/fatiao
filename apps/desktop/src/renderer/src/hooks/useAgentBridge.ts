@@ -374,6 +374,8 @@ export function useAgentBridge() {
   const queueRef = useRef(new Map<string, QueuedMessage[]>())
   /** Per-session drain lock — sync claim before await runOne. */
   const drainLockRef = useRef(new Set<string>())
+  /** Per-message promote lock — prevents double-promote of the same queued item (keyed by messageId). */
+  const promotingRef = useRef(new Set<string>())
   /** Renderer-local busy: in-flight kickoff, drain lock, or pending queue. */
   const localBusy = (s: string): boolean =>
     kickoffRef.current.has(s) ||
@@ -1572,6 +1574,83 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     bumpQueue()
   }, [])
 
+  // ---- promoteQueuedMessage: pull one queued item out and steer it now ----
+  const promoteQueuedMessage = useCallback(
+    async (sessionId: string, messageId: string): Promise<boolean> => {
+      // per-item dedup: ignore concurrent re-promote of the same queued message
+      if (promotingRef.current.has(messageId)) return false
+      const q = queueRef.current.get(sessionId)
+      if (!q) return false
+      const idx = q.findIndex((m) => m.id === messageId)
+      if (idx === -1) return false
+      const item = q[idx]
+      // splice out; preserve original order of the remaining entries
+      const rest = [...q]
+      rest.splice(idx, 1)
+      if (rest.length === 0) {
+        queueRef.current.delete(sessionId)
+      } else {
+        queueRef.current.set(sessionId, rest)
+      }
+      bumpQueue()
+      promotingRef.current.add(messageId)
+      const putBack = () => {
+        // item was pulled from the queue, so it can never exceed MAX_QUEUE — no cap check
+        const cur = queueRef.current.get(sessionId) ?? []
+        queueRef.current.set(sessionId, [item, ...cur])
+        bumpQueue()
+      }
+      try {
+        const res = await window.api.agentSteer({
+          sessionId,
+          text: item.text,
+          attachments: item.attachments,
+        })
+        if (res?.ok === true) {
+          // Optimistic bubble: the steered text joins the live run at the next inner-loop
+          // boundary; show it in the transcript immediately (mirrors runOne's insert shape).
+          dispatch({
+            type: 'message/append',
+            sessionId,
+            message: {
+              id: uuid(),
+              role: 'user',
+              content: item.text,
+              createdAt: Date.now(),
+              ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+            },
+          })
+          return true
+        }
+        // steer-timeout: worker ack didn't arrive within 30s. The steer may have
+        // already been enqueued into the live session, so returning it to the
+        // queue would inject the same text twice. Drop it — QueueStrip only
+        // refreshes on the return value, so the entry simply disappears.
+        if (res?.ok === false && res.reason === 'steer-timeout') return false
+        // other rejections (not-streaming / no-active-run / invalid-params) → restore to head
+        putBack()
+        return false
+      } catch {
+        // IPC reject or unexpected error → restore to head
+        putBack()
+        return false
+      } finally {
+        promotingRef.current.delete(messageId)
+      }
+    },
+    [dispatch],
+  )
+
+  // ---- isQueueBusy: mirrors the onSend enqueue gate (idle-residual queues excluded) ----
+  const isQueueBusy = useCallback((sessionId: string): boolean => {
+    const session = storeRef.current.sessions.find((s) => s.id === sessionId)
+    return (
+      !!session?.running ||
+      kickoffRef.current.has(sessionId) ||
+      drainLockRef.current.has(sessionId)
+    )
+  }, [])
+
   const activeId = store.activeSessionId
   void todoTick
   void subagentTick
@@ -1593,6 +1672,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     todoSnapshot,
     subagentSnapshot,
     messageQueue,
+    promoteQueuedMessage,
+    isQueueBusy,
     updateQueuedMessage,
     cancelQueuedMessage,
     approvalPrompt,

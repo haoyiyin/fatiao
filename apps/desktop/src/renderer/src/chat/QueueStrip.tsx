@@ -1,6 +1,6 @@
 import { useState, useCallback, type KeyboardEvent } from 'react'
 import { Button, Input, App } from 'antd'
-import { EditOutlined, DeleteOutlined, CheckOutlined, CloseOutlined } from '@ant-design/icons'
+import { EditOutlined, DeleteOutlined, CheckOutlined, CloseOutlined, ArrowUpOutlined } from '@ant-design/icons'
 import type { AppLocale } from '../i18n/i18n'
 import { t } from '../i18n/i18n'
 import type { QueuedMessage } from '../types/session'
@@ -10,12 +10,17 @@ interface QueueStripProps {
   locale: AppLocale
   onUpdate: (id: string, text: string) => boolean
   onCancel: (id: string) => void
+  /** Promote a queued message and steer now (busy session only). */
+  onSendNow?: (id: string) => Promise<boolean>
+  /** Snapshot: whether this session's queue is busy (button gated on this). */
+  canSendNow?: boolean
 }
 
-export default function QueueStrip({ items, locale, onUpdate, onCancel }: QueueStripProps): JSX.Element | null {
+export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNow, canSendNow }: QueueStripProps): JSX.Element | null {
   const { message: msg } = App.useApp()
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
+  const [pendingId, setPendingId] = useState<string | null>(null)
 
   const startEdit = useCallback((item: QueuedMessage) => {
     setEditingId(item.id)
@@ -99,6 +104,26 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel }: QueueS
               <>
                 <span className="ft-queue-text">{item.text}</span>
                 <div className="ft-queue-actions">
+                  {onSendNow && canSendNow && (
+                    <Button
+                      className="ft-queue-btn"
+                      size="small"
+                      type="text"
+                      icon={<ArrowUpOutlined />}
+                      disabled={pendingId === item.id}
+                      onClick={async () => {
+                        if (pendingId === item.id) return
+                        setPendingId(item.id)
+                        try {
+                          await onSendNow(item.id)
+                        } finally {
+                          setPendingId(null)
+                        }
+                      }}
+                      title={t(locale, 'queue.sendNow')}
+                      aria-label={t(locale, 'queue.sendNow')}
+                    />
+                  )}
                   <Button
                     className="ft-queue-btn"
                     size="small"

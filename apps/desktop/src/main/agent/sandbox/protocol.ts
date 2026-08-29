@@ -47,6 +47,8 @@ export type HostToWorker =
   | { type: 'abort' }
   | { type: 'cancel_subagents'; runId?: string }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
+  // Slice 1b: worker branch wired here; inproc runPiGoal already handles steer in main.
+  | { type: 'steer'; requestId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
@@ -54,6 +56,8 @@ export type WorkerToHost =
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
   | { type: 'subagents_cancelled'; runId?: string }
+  // Slice 1b: worker branch wired here; inproc runPiGoal already handles steer in main.
+  | { type: 'steer_result'; requestId: string; ok: boolean; reason?: string }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

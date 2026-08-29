@@ -133,6 +133,7 @@
     "queue.delete": "Удалить из очереди",
     "queue.full": "Очередь заполнена (макс. 8)",
     "queue.emptyReject": "Нельзя сохранить пустое сообщение",
+    "queue.sendNow": "Отправить сейчас",
     "common.deleteConfirm": "После удаления восстановить нельзя",
     "common.cancel": "Отмена",
     "common.save": "Сохранить",

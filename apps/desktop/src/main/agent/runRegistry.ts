@@ -15,6 +15,8 @@ export interface RunHandle {
   /** Resolved when the run reaches a terminal status (done/error/cancelled). */
   done: Promise<void>
   resolveDone: () => void
+  /** Registered by runPiGoal while a stream is live; must be nulled (undefined) in runPiGoal finally before dispose. */
+  steer?: (text: string, attachments?: { name: string; relPath: string; size?: number }[]) => Promise<{ ok: boolean; reason?: string }>
 }
 
 const MAX_EVENTS = 500
