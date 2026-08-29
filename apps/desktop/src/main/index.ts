@@ -21,6 +21,7 @@ import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc } from './sessionIpc'
+import { startResidentSessionReaper } from './agent/piSession'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
@@ -313,6 +314,8 @@ function bootstrap(): void {
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
+    // Phase 1.3: idle/cap LRU reaper for the resident session cache.
+    startResidentSessionReaper()
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot, () => mainWindow)

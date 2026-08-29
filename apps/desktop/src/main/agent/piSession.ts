@@ -79,6 +79,13 @@ interface ResidentPiSession {
 
 const residentSessions = new Map<string, ResidentPiSession>()
 
+// ── resident session reaper (Phase 1.3) ──
+// LRU past RESIDENT_SESSION_MAX or idle > RESIDENT_SESSION_IDLE_MS.
+// Skips streaming / pendingMessageCount>0 (would lose queued work).
+const RESIDENT_SESSION_IDLE_MS = 30 * 60_000
+const RESIDENT_SESSION_MAX = 8
+const RESIDENT_REAPER_INTERVAL_MS = 5 * 60_000
+
 // Skill set is the ONLY rebuild trigger. Model/thinkingLevel changes are
 // hot-swapped on the resident session via setModel/setThinkingLevel diff-apply
 // (see cache-hit branch), so they no longer belong in the fingerprint.
@@ -748,4 +755,44 @@ export function disposeResidentSession(sessionId: string): void {
 /** Number of currently-cached resident sessions (for tests / reaper). */
 export function getResidentSessionCount(): number {
   return residentSessions.size
+}
+
+let reaperTimer: ReturnType<typeof setInterval> | null = null
+
+function reapResidentSessions(): void {
+  const now = Date.now()
+  const entries = [...residentSessions.entries()]
+  // LRU pass: shrink past the cap, oldest first, skipping busy sessions.
+  if (residentSessions.size > RESIDENT_SESSION_MAX) {
+    const ordered = entries
+      .filter(([, c]) => !c.session.isStreaming && c.session.pendingMessageCount === 0)
+      .sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
+    for (let i = 0; i < ordered.length && residentSessions.size > RESIDENT_SESSION_MAX; i++) {
+      const [sessionId] = ordered[i]
+      try {
+        disposeResidentSession(sessionId)
+        console.info(`[reaper] disposed resident session ${sessionId} (cap)`)
+      } catch {
+        // dispose should not throw
+      }
+    }
+  }
+  // Idle pass: dispose sessions untouched beyond the idle threshold.
+  for (const [sessionId, c] of residentSessions.entries()) {
+    if (c.session.isStreaming || c.session.pendingMessageCount > 0) continue
+    if (now - c.lastUsedAt <= RESIDENT_SESSION_IDLE_MS) continue
+    try {
+      disposeResidentSession(sessionId)
+      console.info(`[reaper] disposed resident session ${sessionId} (idle)`)
+    } catch {
+      // dispose should not throw
+    }
+  }
+}
+
+/** Start the reaper once at startup (idempotent). */
+export function startResidentSessionReaper(): void {
+  if (reaperTimer !== null) return
+  reaperTimer = setInterval(reapResidentSessions, RESIDENT_REAPER_INTERVAL_MS)
+  ;(reaperTimer as { unref?: () => void }).unref?.()
 }

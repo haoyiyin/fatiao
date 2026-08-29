@@ -880,10 +880,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Belt-and-suspenders: cancel children even if parent signal listener is late/missing
     // (sandbox race, end-context order). Per-session manager only.
     cancelAllSubagents(sessionId, 'parent_abort')
-    const cleared = runRegistry.clearQueue(sessionId)
-    for (const item of cleared) {
-      item.resolve({ ok: false, message: '队列已清空', fatiaoCode: 'E_QUEUE_CLEARED' })
-    }
+    // Align with pi session.abort() semantics: abort interrupts the current run but
+    // PRESERVES the queue (steering/followUp). Do NOT clear the per-session FIFO here
+    // — queued goals stay enqueued for the next drain (Phase 2 native queue).
     return aborted
       ? { ok: true }
       : { ok: true, value: { alreadyIdle: true } }

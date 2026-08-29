@@ -187,7 +187,15 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
       }
       const result = deleteSessionDir(sessionId)
-      if (result.removed) broadcastSessionChanged(sessionId, true)
+      if (result.removed) {
+        broadcastSessionChanged(sessionId, true)
+        // Drop the resident pi session (if any) so a same-id orphan can't respawn
+        // on the deleted directory. Safe no-op when no resident session exists.
+        // Dynamic import: keeps the heavy piSession graph (llmConfig → pluginsStore →
+        // pluginsIpc) out of the static selfcheck load graph.
+        const { disposeResidentSession } = await import('./agent/piSession')
+        disposeResidentSession(sessionId)
+      }
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
