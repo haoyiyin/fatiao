@@ -64,25 +64,26 @@ import { buildAttachmentContext } from './attachmentContext'
 // without rebuild. This cache is the single source of truth that Phase 2's
 // queue will read from.
 //
-// Fingerprint rebuild is a TEMPORARY BRIDGE until Slice 1.2 implements setModel
-// diff-apply: a model id or enabled-skill change disposes the stale resident
-// session and rebuilds a fresh one. Behavior is correct; it just doesn't do the
-// cheap diff yet.
+// Resident session cache keyed by sessionId. Rebuild is triggered ONLY by a
+// change in the enabled-skill set (skillFingerprint). A model/thinkingLevel
+// change does NOT rebuild: it is hot-swapped on the resident session via
+// setModel/setThinkingLevel diff-apply in the cache-hit branch below.
 interface ResidentPiSession {
   session: AgentSession
   manager: SessionManager
   lastUsedAt: number
-  fingerprint: string
+  // Enabled-skill set join — the sole rebuild trigger. Model/thinkingLevel
+  // live on the session and are diff-applied, never part of this key.
+  skillFingerprint: string
 }
 
 const residentSessions = new Map<string, ResidentPiSession>()
 
-function computeResidentFingerprint(
-  provider: string,
-  modelId: string,
-  enabledSkillPaths: string[],
-): string {
-  return `${provider}/${modelId}#${enabledSkillPaths.join('|')}`
+// Skill set is the ONLY rebuild trigger. Model/thinkingLevel changes are
+// hot-swapped on the resident session via setModel/setThinkingLevel diff-apply
+// (see cache-hit branch), so they no longer belong in the fingerprint.
+function computeSkillFingerprint(enabledSkillPaths: string[]): string {
+  return enabledSkillPaths.join('|')
 }
 
 function resolveDataRoot(dataRoot?: string): string {
@@ -283,13 +284,14 @@ export async function runPiGoal(
   await resourceLoader.reload()
 
   // Resident session cache: reuse the open AgentSession for this sessionId
-  // instead of disposing + recreating every run (Phase 1 / Slice 1.1).
-  const fingerprint = computeResidentFingerprint(llm.provider, llm.model, enabledSkillPaths)
+  // instead of disposing + recreating every run (Phase 1 / Slice 1.1). Skill
+  // set is the only rebuild trigger; model/thinkingLevel are hot-swapped.
+  const skillFingerprint = computeSkillFingerprint(enabledSkillPaths)
   const cached = residentSessions.get(sessionId)
   let session: AgentSession
   let sessionManager: SessionManager
 
-  if (cached && cached.fingerprint === fingerprint) {
+  if (cached && cached.skillFingerprint === skillFingerprint) {
     // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
     // the same sessionId, so a streaming resident session should never be
     // re-entered. If it somehow is (registry race), refuse rather than prompt
@@ -298,13 +300,31 @@ export async function runPiGoal(
       emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' })
       return { ok: false, message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' }
     }
+    // Diff-apply model change on the resident session (no rebuild). The cached
+    // model may be undefined before the first prompt, or differ from this run's
+    // target — hot-swap it so a user's model switch takes effect without
+    // disposing the open session (setModel records the change in the transcript).
+    const cur = cached.session.model
+    if (!cur || cur.provider !== llm.provider || cur.id !== llm.model) {
+      try {
+        await cached.session.setModel(model)
+      } catch (e) {
+        const raw = e instanceof Error ? e.message : String(e)
+        const c = classifyAgentError(raw || '模型切换失败')
+        emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+        return { ok: false, message: c.message, fatiaoCode: c.code }
+      }
+    }
+    // thinkingLevel: runPiGoal has no per-run thinkingLevel target source yet,
+    // so it follows the model (setModel) and is never independently re-applied
+    // here. Add a setThinkingLevel diff once a target (e.g. an opts field) exists.
     session = cached.session
     sessionManager = cached.manager
     cached.lastUsedAt = Date.now()
   } else {
-    // Cold start, or model/skill change invalidated the fingerprint → rebuild.
-    // temporary until 1.2 setModel diff-apply: dispose + full recreate keeps
-    // behavior correct when the model or enabled skills differ.
+    // Cold start, or the enabled-skill set changed → rebuild the resident
+    // session. Model/thinkingLevel changes no longer rebuild: they are
+    // hot-swapped via setModel/setThinkingLevel in the cache-hit branch above.
     if (cached) {
       cached.session.dispose()
       residentSessions.delete(sessionId)
@@ -330,7 +350,7 @@ export async function runPiGoal(
       session,
       manager: sessionManager,
       lastUsedAt: Date.now(),
-      fingerprint,
+      skillFingerprint,
     })
   }
 
@@ -539,7 +559,7 @@ export async function runPiGoal(
       await finishLearn()
     } finally {
       // Do NOT dispose(): the resident session stays open across runs
-      // (see residentSessions cache / computeResidentFingerprint).
+      // (see residentSessions cache / computeSkillFingerprint).
       learnAbort.abort()
       const c = residentSessions.get(sessionId)
       if (c) c.lastUsedAt = Date.now()
@@ -704,7 +724,7 @@ export async function runPiGoal(
       learnAbort.abort()           // AFTER learn
       if (handle) handle.steer = undefined
       // Do NOT dispose(): the resident session stays open across runs
-      // (Phase 1 / Slice 1.1 — queue single-source prep). The cache entry's
+      // (see residentSessions cache / computeSkillFingerprint). The cache entry's
       // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
       clearRun(sessionId, runId)
       const c = residentSessions.get(sessionId)
