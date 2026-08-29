@@ -463,7 +463,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     if (unsubRef.current) return
     unsubRef.current = window.api.onAgentLog((payload) => {
       const event = payload as AgentEvent
-      if (!event.sessionId || !event.runId) return
+      if (!event.sessionId) return
+      // queue_update / user_message are SESSION-scoped queue events, not run
+      // events: the host resident-forwarder emits them with runId '' whenever
+      // no run is active (promote/followUp consumed between runs). Dropping on
+      // empty runId silently lost promoted-message bubbles (the pi transcript
+      // showed consumption while the UI showed nothing).
+      if (!event.runId && event.kind !== 'queue_update' && event.kind !== 'user_message') return
       const runKey = `${event.sessionId}:${event.runId}`
       const live = liveRunRef.current.get(event.sessionId)
       if (event.kind === 'todo' && Array.isArray(event.tasks)) {

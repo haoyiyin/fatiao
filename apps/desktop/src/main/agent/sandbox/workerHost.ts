@@ -529,8 +529,11 @@ function makeEntry(
 
     // Slice 3.1: resident forwarder frames — must reach the renderer even between
     // runs (idle followUp/clearQueue), so they bypass the run guard below.
+    // runId: use the live run's id when one exists, else a queue-stable marker —
+    // the renderer gate accepts these kinds without a runId, but a non-empty,
+    // non-run id keeps downstream run-keyed dedupe paths from colliding.
     if (msg.type === 'queueUpdate' || msg.type === 'userMessage') {
-      const runId = entry.run?.runId ?? ''
+      const runId = entry.run?.runId ?? `queue:${entry.sessionId}`
       const event: AgentEvent =
         msg.type === 'queueUpdate'
           ? { sessionId: entry.sessionId, runId, kind: 'queue_update', ts: Date.now(), steering: [...msg.steering], followUp: [...msg.followUp] }
