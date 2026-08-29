@@ -128,6 +128,7 @@
     "chat.copied": "Copiado",
     "queue.label": "Cola de mensajes",
     "queue.edit": "Editar",
+    "queue.editHint": "Editar y enviar ahora",
     "queue.save": "Guardar",
     "queue.cancel": "Cancelar edición",
     "queue.delete": "Quitar de la cola",

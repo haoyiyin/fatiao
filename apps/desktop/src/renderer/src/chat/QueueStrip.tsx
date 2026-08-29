@@ -8,15 +8,18 @@ import type { QueuedMessage } from '../types/session'
 interface QueueStripProps {
   items: QueuedMessage[]
   locale: AppLocale
+  /** Mirror mode: edits the entry by promoting the original + sending the new text (edit = resend). */
   onUpdate: (id: string, text: string) => boolean
   onCancel: (id: string) => void
   /** Promote a queued message and steer now (busy session only). */
   onSendNow?: (id: string) => Promise<boolean>
   /** Snapshot: whether this session's queue is busy (button gated on this). */
   canSendNow?: boolean
+  /** Whether single-entry cancel is available. Mirror mode hides it (TODO(P3)). */
+  canCancel?: boolean
 }
 
-export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNow, canSendNow }: QueueStripProps): JSX.Element | null {
+export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNow, canSendNow, canCancel = true }: QueueStripProps): JSX.Element | null {
   const { message: msg } = App.useApp()
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
@@ -130,18 +133,20 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
                     type="text"
                     icon={<EditOutlined />}
                     onClick={() => startEdit(item)}
-                    title={t(locale, 'queue.edit')}
+                    title={t(locale, 'queue.editHint')}
                     aria-label={t(locale, 'queue.edit')}
                   />
-                  <Button
-                    className="ft-queue-btn"
-                    size="small"
-                    type="text"
-                    icon={<DeleteOutlined />}
-                    onClick={() => onCancel(item.id)}
-                    title={t(locale, 'queue.delete')}
-                    aria-label={t(locale, 'queue.delete')}
-                  />
+                  {canCancel && (
+                    <Button
+                      className="ft-queue-btn"
+                      size="small"
+                      type="text"
+                      icon={<DeleteOutlined />}
+                      onClick={() => onCancel(item.id)}
+                      title={t(locale, 'queue.delete')}
+                      aria-label={t(locale, 'queue.delete')}
+                    />
+                  )}
                 </div>
               </>
             )}

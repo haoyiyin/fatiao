@@ -370,19 +370,33 @@ export function useAgentBridge() {
   const stopTimerRef = useRef(new Map<string, number>())
   /** Sessions past setRunning(true) still in onSend path. Blocks reattach idle wipe. Not global sendLock. */
   const kickoffRef = useRef(new Set<string>())
-  /** Per-session deferred message queue (renderer-side, cap 8). */
-  const queueRef = useRef(new Map<string, QueuedMessage[]>())
-  /** Per-session drain lock — sync claim before await runOne. */
-  const drainLockRef = useRef(new Set<string>())
-  /** Per-message promote lock — prevents double-promote of the same queued item (keyed by messageId). */
-  const promotingRef = useRef(new Set<string>())
-  /** Renderer-local busy: in-flight kickoff, drain lock, or pending queue. */
-  const localBusy = (s: string): boolean =>
-    kickoffRef.current.has(s) ||
-    drainLockRef.current.has(s) ||
-    (queueRef.current.get(s)?.length ?? 0) > 0
-  const [queueTick, setQueueTick] = useState(0)
-  const bumpQueue = () => setQueueTick((t) => t + 1)
+  // Pi-native queue mirror: full snapshot per session, driven by agent:log
+  // 'queue_update' events (steering + followUp). The renderer never holds the
+  // queue body — main is the source of truth and drains it.
+  const queueMirrorRef = useRef(new Map<string, { steering: string[]; followUp: string[] }>())
+  /** Stable id for a mirror entry (sid + text). Never uuid — React key must not jitter across renders. */
+  const queueHash = (sid: string, text: string): string => {
+    let h = 0
+    const s = sid + '\u0000' + text
+    for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0
+    return 'q' + (h >>> 0).toString(36)
+  }
+  /** Renderer-local busy: in-flight kickoff only (drain now owned by main). */
+  const localBusy = (s: string): boolean => kickoffRef.current.has(s)
+  const [queueVersion, setQueueVersion] = useState(0)
+  const bumpQueue = () => setQueueVersion((t) => t + 1)
+  const applyQueueUpdate = (sid: string, steering: string[], followUp: string[]): void => {
+    queueMirrorRef.current.set(sid, { steering, followUp })
+    bumpQueue()
+  }
+  const mirrorTextById = (sid: string, id: string): string | undefined => {
+    const m = queueMirrorRef.current.get(sid)
+    if (!m) return undefined
+    for (const text of [...m.steering, ...m.followUp]) {
+      if (queueHash(sid, text) === id) return text
+    }
+    return undefined
+  }
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
   const [askUserTick, setAskUserTick] = useState(0)
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
@@ -430,13 +444,15 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         askChanged = true
       }
     }
-    // GC queue map
-    for (const k of queueRef.current.keys()) {
+    // GC queue mirror map
+    let queueGc = false
+    for (const k of queueMirrorRef.current.keys()) {
       if (!ids.has(k)) {
-        queueRef.current.delete(k)
-        drainLockRef.current.delete(k)
+        queueMirrorRef.current.delete(k)
+        queueGc = true
       }
     }
+    if (queueGc) bumpQueue()
     if (changed) setTodoTick((t) => t + 1)
     if (subChanged) setSubagentTick((t) => t + 1)
     if (askChanged) setAskUserTick((t) => t + 1)
@@ -513,6 +529,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
           }
         }
+        return
+      }
+      if (event.kind === 'queue_update') {
+        applyQueueUpdate(event.sessionId, event.steering ?? [], event.followUp ?? [])
         return
       }
       if (event.kind === 'ask_user_answered' && event.requestId) {
@@ -689,8 +709,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // idle must NOT clear local running during kickoff. Busy = run OR queue.
         const isBusy =
           kickoffRef.current.has(sid) ||
-          drainLockRef.current.has(sid) ||
-          (queueRef.current.get(sid)?.length ?? 0) > 0 ||
           (typeof busy === 'boolean'
             ? busy
             : status === 'running' || queueLength > 0)
@@ -851,72 +869,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     }
   }, [store.activeSessionId, dispatch])
 
-  // ---- Queue helpers ----
-  const MAX_QUEUE = 8
-
-  const enqueueFollowUp = (
-    sid: string,
-    text: string,
-    attachments?: Attachment[],
-    knowledgeBases?: { id: string; name: string }[],
-    kbSegments?: KBTextSegment[],
-    mounts?: Record<string, unknown>,
-  ): boolean => {
-    const q = queueRef.current.get(sid) ?? []
-    if (q.length >= MAX_QUEUE) return false
-    const entry: QueuedMessage = {
-      id: uuid(),
-      text,
-      createdAt: Date.now(),
-      ...(attachments?.length ? { attachments } : {}),
-      ...(knowledgeBases?.length ? { knowledgeBases } : {}),
-      ...(kbSegments?.length ? { kbSegments } : {}),
-      ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
-    }
-    queueRef.current.set(sid, [...q, entry])
-    bumpQueue()
-    return true
-  }
-
+  // ---- Queue helpers (mirror mode) ----
+  // The renderer no longer owns a queue. Pi-native queue is the source of truth;
+  // the mirror (queueMirrorRef) is refreshed by 'queue_update' events. Clearing
+  // pending entries (e.g. on edit&rerun context truncation) delegates to main.
   const clearSessionQueue = (sid: string): void => {
-    queueRef.current.delete(sid)
-    drainLockRef.current.delete(sid)
-    bumpQueue()
-  }
-
-  // ---- tryDrainQueue (plain, uses refs) ----
-  const tryDrainQueue = async (sid: string): Promise<void> => {
-    if (drainLockRef.current.has(sid)) return
-    // Do NOT gate on session.running — runOne finally still has running=true until
-    // async syncSessionBusy; kickoffRef is the in-flight guard (cleared before drain).
-    if (kickoffRef.current.has(sid)) return
-    const q = queueRef.current.get(sid)
-    if (!q || q.length === 0) return
-    const next = q[0]
-    if (!next.text.trim()) {
-      // drop empty entry, retry
-      const rest = q.slice(1)
-      queueRef.current.set(sid, rest)
-      bumpQueue()
-      await tryDrainQueue(sid)
-      return
-    }
-    // Sync claim: lock + shift before await
-    drainLockRef.current.add(sid)
-    const shifted = q.slice(1)
-    queueRef.current.set(sid, shifted)
-    bumpQueue()
-    try {
-      await runOne(sid, next.text, next.mounts ? { mounts: next.mounts } : undefined, next.attachments, next.knowledgeBases, next.kbSegments)
-    } finally {
-      drainLockRef.current.delete(sid)
-      // Continue serial drain. Do NOT compare runGen — runOne always bumps gen.
-      // Stop path sets cancelIntent + clears queue; that alone stops the chain.
-      // Nested tryDrain from runOne finally is no-op while lock held; we own continue here.
-      if (!cancelIntentRef.current.has(sid)) {
-        await tryDrainQueue(sid)
-      }
-    }
+    void window.api.agentQueueClear({ sessionId: sid })
   }
 
   // ---- runOne = current onSend body, extracted for drain reuse ----
@@ -1008,7 +966,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           })
           kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-          if (!cancelIntentRef.current.has(sid)) void tryDrainQueue(sid)
           return
         }
       }
@@ -1028,7 +985,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
         kickoffRef.current.delete(sid)
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        if (!cancelIntentRef.current.has(sid)) void tryDrainQueue(sid)
         return
       }
     }
@@ -1149,10 +1105,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         kickoffRef.current.delete(sid)
         liveRunRef.current.delete(sid)
         void syncSessionBusy(sid, dispatch, localBusy(sid))
-        // Drain queue after terminal (unless cancelled or gen bumped)
-        if (!cancelIntentRef.current.has(sid)) {
-          void tryDrainQueue(sid)
-        }
       }
     }
   }
@@ -1177,8 +1129,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     const sess = storeRef.current.sessions.find((s) => s.id === sessionId)
     const isBusy =
       sess?.running ||
-      kickoffRef.current.has(sessionId) ||
-      drainLockRef.current.has(sessionId)
+      kickoffRef.current.has(sessionId)
     if (isBusy) throw new Error('E_SESSION_RUNNING')
 
     // Drop pending queue entries — they reference context truncation will remove.
@@ -1252,7 +1203,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           })
           kickoffRef.current.delete(sessionId)
           dispatch({ type: 'agent/setRunning', running: false, sessionId })
-          if (!cancelIntentRef.current.has(sessionId)) void tryDrainQueue(sessionId)
           return
         }
       }
@@ -1272,7 +1222,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
         kickoffRef.current.delete(sessionId)
         dispatch({ type: 'agent/setRunning', running: false, sessionId })
-        if (!cancelIntentRef.current.has(sessionId)) void tryDrainQueue(sessionId)
         return
       }
     }
@@ -1384,10 +1333,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         kickoffRef.current.delete(sessionId)
         liveRunRef.current.delete(sessionId)
         void syncSessionBusy(sessionId, dispatch, localBusy(sessionId))
-        // Drain queue after terminal (unless cancelled or gen bumped)
-        if (!cancelIntentRef.current.has(sessionId)) {
-          void tryDrainQueue(sessionId)
-        }
       }
     }
   }
@@ -1446,33 +1391,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
       sendLockRef.current = false
 
-      // New session → always runOne (no queue before session exists)
-      if (justCreated) {
-        await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
-        return true
-      }
-
-      // Existing session: enqueue if running/kickoff/drainLock
-      const cur2 = storeRef.current
-      const session = cur2.sessions.find((s) => s.id === sid)
-      const isBusy =
-        session?.running ||
-        kickoffRef.current.has(sid) ||
-        drainLockRef.current.has(sid)
-
-      if (isBusy) {
-        return enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments, opts?.mounts)
-      }
-
-      // Idle but strip non-empty (stuck/orphan): never jump FIFO — enqueue + kick drain.
-      const pending = queueRef.current.get(sid)
-      if (pending && pending.length > 0) {
-        const ok = enqueueFollowUp(sid, trimmed, atts, opts?.knowledgeBases, opts?.kbSegments, opts?.mounts)
-        if (ok) void tryDrainQueue(sid)
-        return ok
-      }
-
-      // Idle → runOne directly
+      // Always run — main owns the queue (submitGoal routes streaming→followUp,
+      // idle→prompt). The renderer never holds or drains a local queue.
       await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
       return true
     },
@@ -1483,8 +1403,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     const cur = storeRef.current
     const sid = cur.activeSessionId
     if (!sid) return
-    // Clear renderer queue first — stop means discard pending.
-    clearSessionQueue(sid)
+    // Stop = abort the current run; keep queue entries. Pi-native abort preserves
+    // the queue so main continues draining it on the next run.
     // Allow cancelled agent:log through even if a prior sync fail marked the session.
     terminalSyncRef.current.delete(sid)
     cancelIntentRef.current.set(sid, Date.now())
@@ -1541,126 +1461,66 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     [],
   )
 
-  const updateQueuedMessage = useCallback((id: string, text: string): boolean => {
-    const sid = storeRef.current.activeSessionId
-    if (!sid) return false
-    const trimmed = text.trim()
-    if (!trimmed) return false
-    const q = queueRef.current.get(sid)
-    if (!q) return false
-    const idx = q.findIndex((m) => m.id === id)
-    if (idx === -1) return false
-    const next = [...q]
-    next[idx] = { ...next[idx], text: trimmed }
-    queueRef.current.set(sid, next)
-    bumpQueue()
-    return true
-  }, [])
-
-  const cancelQueuedMessage = useCallback((id: string): void => {
-    const sid = storeRef.current.activeSessionId
-    if (!sid) return
-    const q = queueRef.current.get(sid)
-    if (!q) return
-    const idx = q.findIndex((m) => m.id === id)
-    if (idx === -1) return
-    const next = [...q]
-    next.splice(idx, 1)
-    if (next.length === 0) {
-      queueRef.current.delete(sid)
-    } else {
-      queueRef.current.set(sid, next)
-    }
-    bumpQueue()
-  }, [])
-
-  // ---- promoteQueuedMessage: pull one queued item out and steer it now ----
-  const promoteQueuedMessage = useCallback(
-    async (sessionId: string, messageId: string): Promise<boolean> => {
-      // per-item dedup: ignore concurrent re-promote of the same queued message
-      if (promotingRef.current.has(messageId)) return false
-      const q = queueRef.current.get(sessionId)
-      if (!q) return false
-      const idx = q.findIndex((m) => m.id === messageId)
-      if (idx === -1) return false
-      const item = q[idx]
-      // splice out; preserve original order of the remaining entries
-      const rest = [...q]
-      rest.splice(idx, 1)
-      if (rest.length === 0) {
-        queueRef.current.delete(sessionId)
-      } else {
-        queueRef.current.set(sessionId, rest)
-      }
-      bumpQueue()
-      promotingRef.current.add(messageId)
-      const putBack = () => {
-        // item was pulled from the queue, so it can never exceed MAX_QUEUE — no cap check
-        const cur = queueRef.current.get(sessionId) ?? []
-        queueRef.current.set(sessionId, [item, ...cur])
-        bumpQueue()
-      }
-      try {
-        const res = await window.api.agentSteer({
-          sessionId,
-          text: item.text,
-          attachments: item.attachments,
-        })
-        if (res?.ok === true) {
-          // Optimistic bubble: the steered text joins the live run at the next inner-loop
-          // boundary; show it in the transcript immediately (mirrors runOne's insert shape).
-          dispatch({
-            type: 'message/append',
-            sessionId,
-            message: {
-              id: uuid(),
-              role: 'user',
-              content: item.text,
-              createdAt: Date.now(),
-              ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-            },
-          })
-          return true
-        }
-        // steer-timeout: worker ack didn't arrive within 30s. The steer may have
-        // already been enqueued into the live session, so returning it to the
-        // queue would inject the same text twice. Drop it — QueueStrip only
-        // refreshes on the return value, so the entry simply disappears.
-        if (res?.ok === false && res.reason === 'steer-timeout') return false
-        // other rejections (not-streaming / no-active-run / invalid-params) → restore to head
-        putBack()
-        return false
-      } catch {
-        // IPC reject or unexpected error → restore to head
-        putBack()
-        return false
-      } finally {
-        promotingRef.current.delete(messageId)
-      }
+  // Mirror-mode edit: main has no single-entry edit API. Promote (send) the original
+  // entry now, then send the edited text. Semantic = edit & resend. TODO(P3): replace
+  // with a main single-entry edit once the pi-native queue supports it.
+  const updateQueuedMessage = useCallback(
+    (id: string, text: string): boolean => {
+      const sid = storeRef.current.activeSessionId
+      if (!sid) return false
+      const oldText = mirrorTextById(sid, id)
+      if (!oldText) return false
+      const trimmed = text.trim()
+      if (!trimmed) return false
+      void window.api.agentQueuePromote({ sessionId: sid, text: oldText })
+      void onSend(trimmed)
+      return true
     },
-    [dispatch],
+    [onSend],
   )
 
-  // ---- isQueueBusy: mirrors the onSend enqueue gate (idle-residual queues excluded) ----
-  const isQueueBusy = useCallback((sessionId: string): boolean => {
-    const session = storeRef.current.sessions.find((s) => s.id === sessionId)
-    return (
-      !!session?.running ||
-      kickoffRef.current.has(sessionId) ||
-      drainLockRef.current.has(sessionId)
-    )
-  }, [])
+  // Mirror mode: the pi-native queue has no single-entry remove API. The QueueStrip
+  // cancel button is hidden (canCancel=false) in mirror mode. Kept for API parity;
+  // single-entry cancel needs main support. TODO(P3): main removeQueuedEntry.
+  const cancelQueuedMessage = useCallback((_id: string): void => {}, [])
+
+  // ---- promoteQueuedMessage: thin wrapper over the pi-native queue promote (↑ button). ----
+  // Main pulls the entry out of its queue and steers it now. The user_message event
+  // from main brings the bubble (with renderer-side dedupe already in place).
+  const promoteQueuedMessage = useCallback(
+    async (sessionId: string, messageId: string): Promise<boolean> => {
+      const text = mirrorTextById(sessionId, messageId)
+      if (!text) return false
+      try {
+        const res = (await window.api.agentQueuePromote({ sessionId, text })) as
+          | { ok?: boolean }
+          | undefined
+        return res?.ok === true
+      } catch {
+        return false
+      }
+    },
+    [],
+  )
 
   const activeId = store.activeSessionId
   void todoTick
   void subagentTick
-  void queueTick
+  void queueVersion
   void askUserTick
   const todoSnapshot = activeId ? (todoBySessionRef.current.get(activeId) ?? null) : null
   const subagentSnapshot = activeId ? (subagentBySessionRef.current.get(activeId) ?? null) : null
   const askUserPrompt = activeId ? (askUserBySessionRef.current.get(activeId) ?? null) : null
 
-  const messageQueue: QueuedMessage[] = activeId ? (queueRef.current.get(activeId) ?? []) : []
+  // Derive the display queue from the mirror (stable ids, no uuid jitter). Order:
+  // steering first, then followUp — matches the pi-native queue snapshot order.
+  const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined
+  const messageQueue: QueuedMessage[] = activeId && mirror
+    ? [
+        ...mirror.steering.map((text) => ({ id: queueHash(activeId, text), text, createdAt: 0 })),
+        ...mirror.followUp.map((text) => ({ id: queueHash(activeId, text), text, createdAt: 0 })),
+      ]
+    : []
 
   return {
     onSend,
@@ -1673,7 +1533,6 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     subagentSnapshot,
     messageQueue,
     promoteQueuedMessage,
-    isQueueBusy,
     updateQueuedMessage,
     cancelQueuedMessage,
     approvalPrompt,

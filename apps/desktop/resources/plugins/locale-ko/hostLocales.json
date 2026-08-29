@@ -132,6 +132,7 @@
     "chat.copied": "복사됨",
     "queue.label": "메시지 대기열",
     "queue.edit": "편집",
+    "queue.editHint": "편집하고 지금 보내기",
     "queue.save": "저장",
     "queue.cancel": "편집 취소",
     "queue.delete": "대기열에서 제거",

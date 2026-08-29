@@ -48,9 +48,9 @@ function clampOverlayPct(pct: number): number {
 export default function AppShell(): JSX.Element {
   const { settings, theme } = useSettings()
   const { store, dispatch } = useSession()
-  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun, promoteQueuedMessage, isQueueBusy } = useAgentBridge()
-  /** Snapshot: whether the active session's queue is busy (send-now gated on this). */
-  const queueBusy = isQueueBusy(store.activeSessionId ?? '')
+  const { onSend, onStop, running, messageQueue, updateQueuedMessage, cancelQueuedMessage, approvalPrompt, onApprovalResolve, editAndRerun, promoteQueuedMessage } = useAgentBridge()
+  /** Mirror mode: send-now (↑) is always available while the queue has entries. */
+  const queueBusy = messageQueue.length > 0
   const [mainView, setMainView] = useState<MainView>('chat')
   /** Controlled settings sub-tab — composer jump sets 'model' before mainView=settings. */
   const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('general')
