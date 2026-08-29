@@ -105,6 +105,10 @@ const api = {
     ipcRenderer.invoke('agent:run', params),
   agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }): Promise<{ ok: boolean; reason?: string }> =>
     ipcRenderer.invoke('agent:steer', params) as Promise<{ ok: boolean; reason?: string }>,
+  agentQueuePromote: (params: { sessionId: string; text: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:queuePromote', params),
+  agentQueueClear: (params: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:queueClear', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),
   agentSubscribe: (params: { sessionId: string }): Promise<unknown> =>

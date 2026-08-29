@@ -32,7 +32,7 @@ import {
 } from './agent/approvalQueue'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
-import { setResidentEventSink } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
@@ -696,6 +696,28 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         // Otherwise pending until tryDrainQueue resolves this item
       })
 
+    // Phase 2 / Slice 2.2: streaming resident session → native follow-up.
+    // The mirror FIFO (runRegistry) stays as the sandbox / no-resident backstop
+    // until P3.1 promotes the worker's session to resident.
+    const resident = getResident(sessionId)
+    if (resident?.session.isStreaming) {
+      // Bake attachment prefix (mirror executeGoal) into the queued text. Native
+      // queue is string-only: no KB mounts travel here; the live run's KB scope
+      // is unchanged (streaming path ignores knowledgeBaseIds).
+      let text = goalStr
+      if (attachments && attachments.length > 0) {
+        text = text + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
+      }
+      const r = await followUpResident(sessionId, text)
+      if (r.ok) return r
+      if (r.fatiaoCode === 'E_SESSION_IDLE') {
+        // Session settled between the isStreaming check and here → fall through
+        // to executeGoal (idle → fresh run; mirror queue still backs sandboxed).
+      } else {
+        return r // 满员等
+      }
+    }
+
     // Busy or non-empty queue → enqueue (FIFO). Kick drain if idle-but-queued
     // (orphan queue) so items are not stuck without an active run.
     // Race: two idle agent:run both pass isRunning → second beginRun null
@@ -785,6 +807,43 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, reason: 'not-streaming' }
     }
     return run.steer(text, attachments)
+  })
+
+  // ── Queue promote (Slice 2.2): bump a queued item to the front of the run ──
+  ipcMain.handle('agent:queuePromote', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = z
+      .object({
+        sessionId: z.string().min(1),
+        text: z.string().min(1).max(200000),
+      })
+      .safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, reason: 'invalid-params' }
+    }
+    const { sessionId, text } = parsed.data
+    const r = await promoteResident(sessionId, text)
+    if (r.ok) return r
+    // Idle promote (QueueStrip ↑ on an idle session) → send as a plain goal.
+    if (r.fatiaoCode === 'E_SESSION_IDLE') {
+      return submitGoal(sessionId, text, undefined, undefined, normalizePermissionConfig('default'))
+    }
+    return r
+  })
+
+  // ── Queue clear (Slice 2.2): drop all queued steering/follow-up items ──
+  ipcMain.handle('agent:queueClear', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = z.object({ sessionId: z.string().min(1) }).safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, message: parsed.error.issues.map((i) => i.message).join('; ') }
+    }
+    const { sessionId } = parsed.data
+    return clearResidentQueue(sessionId)
   })
 
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──

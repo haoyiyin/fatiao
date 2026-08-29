@@ -92,6 +92,8 @@ automationPing: () => Promise<unknown>
     // Agent
     agentRun: (params: { sessionId: string; goal?: string; steps?: { name: string; args?: unknown }[]; modelOverride?: { providerId: string; modelId: string }; permissionMode?: import('./types/session').SessionPermissionMode; editLastUser?: boolean; mounts?: Record<string, unknown>; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<unknown>
     agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<{ ok: boolean; reason?: string }>
+    agentQueuePromote: (params: { sessionId: string; text: string }) => Promise<unknown>
+    agentQueueClear: (params: { sessionId: string }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>

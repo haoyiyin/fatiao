@@ -1,6 +1,6 @@
 import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { AgentEvent } from './types'
-import { runRegistry } from './runRegistry'
+import { runRegistry, MAX_SESSION_QUEUE } from './runRegistry'
 
 // ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
 // One long-lived AgentSession per sessionId, kept open across runs.
@@ -166,6 +166,120 @@ export function startResidentSessionReaper(): void {
   if (reaperTimer !== null) return
   reaperTimer = setInterval(reapResidentSessions, RESIDENT_REAPER_INTERVAL_MS)
   ;(reaperTimer as { unref?: () => void }).unref?.()
+}
+
+// Phase 2 / Slice 2.2: serialize queue-touching ops per sessionId so overlapping
+// IPC can't interleave + drop items. Chain releases even on throw (finally).
+const residentLocks = new Map<string, Promise<void>>()
+
+async function withResidentLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = residentLocks.get(sessionId) ?? Promise.resolve()
+  let release!: () => void
+  const curr = new Promise<void>((r) => { release = r })
+  residentLocks.set(sessionId, prev.then(() => curr))
+  try {
+    await prev
+    return await fn()
+  } finally {
+    release()
+    if (residentLocks.get(sessionId) === curr) residentLocks.delete(sessionId)
+  }
+}
+
+// Queue a follow-up into a live inproc run. Idle → E_SESSION_IDLE (caller falls
+// through to executeGoal). No prompt kick: pi drains the native queue itself.
+export async function followUpResident(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: true; queued: true } | { ok: false; message?: string; fatiaoCode?: string }> {
+  return withResidentLock(sessionId, async () => {
+    const resident = getResident(sessionId)
+    // Checks must run inside the lock: a lock-external read could see streaming
+    // while the lock-internal state has already gone idle, exposing the race.
+    if (!resident || !resident.session.isStreaming) {
+      return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
+    }
+    if (resident.session.pendingMessageCount >= MAX_SESSION_QUEUE) {
+      return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
+    }
+    try {
+      // Native queue is string-only: no attachments/KB mounts travel here; the
+      // caller bakes any attachment prefix into `text`, and KB scope is unchanged
+      // (the current run's mounts stay fixed while streaming).
+      await resident.session.followUp(text)
+      return { ok: true, queued: true }
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) }
+    }
+  })
+}
+
+// Re-add a cleared native queue (best-effort) so a failed promote loses nothing.
+async function restoreNativeQueue(cleared: { steering: string[]; followUp: string[] }, session: AgentSession): Promise<void> {
+  for (const s of cleared.steering) {
+    try { await session.steer(s) } catch { /* best-effort */ }
+  }
+  for (const f of cleared.followUp) {
+    try { await session.followUp(f) } catch { /* best-effort */ }
+  }
+}
+
+// Promote a queued item to the front: clear native queue, steer promoted text
+// into the live stream, re-queue the rest (steering→steer, followUp→followUp).
+// Idle promote restores the rest + returns E_SESSION_IDLE → caller submitGoal.
+export async function promoteResident(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: boolean; fatiaoCode?: string; message?: string }> {
+  const resident = getResident(sessionId)
+  if (!resident) return { ok: false, message: 'no-resident' }
+
+  return withResidentLock(sessionId, async () => {
+    const session = resident.session
+    const cleared = session.clearQueue()
+    const sIdx = cleared.steering.indexOf(text)
+    const fIdx = cleared.followUp.indexOf(text)
+    const inSteering = sIdx >= 0
+    const inFollowUp = fIdx >= 0
+    if (!inSteering && !inFollowUp) {
+      await restoreNativeQueue(cleared, session) // not present — put it back
+      return { ok: false, message: '队列中无此条' }
+    }
+    const restSteering = cleared.steering.filter((_, i) => !(inSteering && i === sIdx))
+    const restFollowUp = cleared.followUp.filter((_, i) => !(inFollowUp && i === fIdx))
+
+    if (session.isStreaming) {
+      try {
+        await session.steer(text) // deliver promoted text into the live stream
+      } catch (e) {
+        await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, session)
+        return { ok: false, message: e instanceof Error ? e.message : String(e) }
+      }
+      for (const s of restSteering) {
+        try { await session.steer(s) } catch { /* best-effort */ }
+      }
+      for (const f of restFollowUp) {
+        try { await session.followUp(f) } catch { /* best-effort */ }
+      }
+      return { ok: true }
+    }
+
+    // Idle: restore the rest, let the caller start a fresh run with `text`.
+    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, session)
+    return { ok: false, fatiaoCode: 'E_SESSION_IDLE' }
+  })
+}
+
+// Clear the resident inproc session's native queue. Idempotent w/o resident.
+export async function clearResidentQueue(
+  sessionId: string,
+): Promise<{ ok: boolean; steering?: string[]; followUp?: string[] }> {
+  const resident = getResident(sessionId)
+  if (!resident) return { ok: true, steering: [], followUp: [] }
+  return withResidentLock(sessionId, async () => {
+    const cleared = resident.session.clearQueue()
+    return { ok: true, steering: cleared.steering, followUp: cleared.followUp }
+  })
 }
 
 export type { ResidentPiSession }
