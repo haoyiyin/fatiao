@@ -13,7 +13,7 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
-import { promoteQueue, QUEUE_MAX } from '../queueOps'
+import { promoteQueue, removeFromQueue, QUEUE_MAX } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -890,6 +890,20 @@ function main(): void {
         steering: [...cleared.steering],
         followUp: [...cleared.followUp],
       })
+      return
+    }
+
+    if (msg.type === 'remove') {
+      if (!activeSession) {
+        send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+        return
+      }
+      const r = await removeFromQueue(activeSession, msg.text)
+      if (r.ok) {
+        send({ type: 'remove_ack', requestId: msg.requestId, ok: true })
+      } else {
+        send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: r.reason })
+      }
       return
     }
   })

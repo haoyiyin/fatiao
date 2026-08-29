@@ -889,19 +889,32 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     knowledgeBases?: { id: string; name: string }[],
     kbSegments?: KBTextSegment[],
   ): Promise<void> => {
-    dispatch({
-      type: 'message/append',
-      sessionId: sid,
-      message: {
-        id: uuid(),
-        role: 'user',
-        content: text,
-        createdAt: Date.now(),
-        ...(attachments?.length ? { attachments } : {}),
-        ...(knowledgeBases?.length ? { knowledgeBases } : {}),
-        ...(kbSegments?.length ? { kbSegments } : {}),
-      },
-    })
+    // Busy split: if the session is already running on main (renderer-side
+    // running flag, synced from main's busy via agent:subscribe) OR this renderer
+    // still has an in-flight kickoff for this sid, do NOT append a local user
+    // bubble. The bubble is delivered later by main's user_message event when pi
+    // actually consumes the queued message (followUp path). This keeps the bubble
+    // in lockstep with real execution instead of appearing instantly.
+    // Conservative: erring toward busy (bubble delayed) is safe — an idle-miss
+    // still gets its bubble from the user_message event; only busy→idle misjudge
+    // (instant bubble for a queued message) is the bug we are fixing here.
+    const sess0 = storeRef.current.sessions.find((s) => s.id === sid)
+    const busy = (sess0?.running ?? false) || kickoffRef.current.has(sid)
+    if (!busy) {
+      dispatch({
+        type: 'message/append',
+        sessionId: sid,
+        message: {
+          id: uuid(),
+          role: 'user',
+          content: text,
+          createdAt: Date.now(),
+          ...(attachments?.length ? { attachments } : {}),
+          ...(knowledgeBases?.length ? { knowledgeBases } : {}),
+          ...(kbSegments?.length ? { kbSegments } : {}),
+        },
+      })
+    }
 
     // Clear followUps on all assistant messages in this session (new turn started)
     const curMsgs = storeRef.current.sessions.find((s) => s.id === sid)?.messages ?? []
@@ -1479,10 +1492,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     [onSend],
   )
 
-  // Mirror mode: the pi-native queue has no single-entry remove API. The QueueStrip
-  // cancel button is hidden (canCancel=false) in mirror mode. Kept for API parity;
-  // single-entry cancel needs main support. TODO(P3): main removeQueuedEntry.
-  const cancelQueuedMessage = useCallback((_id: string): void => {}, [])
+  // Mirror mode: single-entry remove now backed by main's agent:queueRemove. The
+  // QueueStrip cancel button is restored (canCancel=true). Do NOT splice the
+  // mirror locally — main emits a queue_update snapshot after removal and the
+  // mirror refreshes from that event.
+  const cancelQueuedMessage = useCallback((id: string): void => {
+    const sid = storeRef.current.activeSessionId
+    if (!sid) return
+    const text = mirrorTextById(sid, id)
+    if (!text) return
+    void window.api.agentQueueRemove({ sessionId: sid, text })
+  }, [dispatch])
 
   // ---- promoteQueuedMessage: thin wrapper over the pi-native queue promote (↑ button). ----
   // Main pulls the entry out of its queue and steers it now. The user_message event

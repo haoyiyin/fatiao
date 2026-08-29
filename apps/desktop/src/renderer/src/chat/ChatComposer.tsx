@@ -580,7 +580,6 @@ export default function ChatComposer({
           onCancel={onQueueCancel}
           onSendNow={onQueueSendNow}
           canSendNow={queueBusy}
-          canCancel={false}
         />
       )}
       {pendingAttachments.length > 0 && (

@@ -3,7 +3,7 @@
 // Pure functions with NO electron / runRegistry dependency — the sandbox
 // agentWorker is a separate build and cannot import main's runRegistry. Both the
 // inproc resident session (residentSessions.ts) and the sandbox worker
-// (agentWorker.ts) route through these so the promote logic cannot drift.
+// (agentWorker.ts) route through these so the promote / remove logic cannot drift.
 
 // Align with runRegistry.MAX_SESSION_QUEUE (8).
 export const QUEUE_MAX = 8
@@ -29,6 +29,57 @@ async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Prom
 }
 
 /**
+ * Shared primitive: clear the native queue, locate the first exact-text match
+ * across steering then followUp, and return the rest arrays (the matched entry
+ * removed) plus which layer it was found in. No replay — the caller decides what
+ * to do with the matched entry (steer it to the front, or drop it). Used by both
+ * promoteQueue and removeFromQueue so the clear→find→split mechanics live in one
+ * place (no dual-impl drift).
+ */
+function clearAndSplit(
+  host: QueueHost,
+  text: string,
+): {
+  found: boolean
+  inSteering: boolean
+  restSteering: string[]
+  restFollowUp: string[]
+} {
+  const cleared = host.clearQueue()
+  const sIdx = cleared.steering.indexOf(text)
+  const fIdx = cleared.followUp.indexOf(text)
+  const inSteering = sIdx >= 0
+  const found = inSteering || fIdx >= 0
+  return {
+    found,
+    inSteering,
+    restSteering: cleared.steering.filter((_, i) => !(inSteering && i === sIdx)),
+    restFollowUp: cleared.followUp.filter((_, i) => !(fIdx >= 0 && i === fIdx)),
+  }
+}
+
+/**
+ * Remove a single queued item (first exact-text match) from the live native
+ * queue: clear, splice the matched entry, re-queue the rest (steering→steer,
+ * followUp→followUp). The matched entry is NOT re-added. Returns { ok: true } on
+ * success; { ok: false, reason: 'not-found' } when `text` is absent (the cleared
+ * queue is restored intact).
+ */
+export async function removeFromQueue(
+  host: QueueHost,
+  text: string,
+): Promise<{ ok: true } | { ok: false; reason: 'not-found' }> {
+  const { found, restSteering, restFollowUp } = clearAndSplit(host, text)
+  if (!found) {
+    // Not present — put the whole queue back exactly as it was.
+    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+    return { ok: false, reason: 'not-found' }
+  }
+  await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+  return { ok: true }
+}
+
+/**
  * Promote a queued item to the front of the live native queue: clear native
  * queue, steer the promoted text into the live stream (when streaming), re-queue
  * the rest (steering→steer, followUp→followUp).
@@ -45,17 +96,11 @@ export async function promoteQueue(
   host: QueueHost,
   text: string,
 ): Promise<{ ok: true } | { ok: false; reason: 'not-found' | 'steer-failed' | 'idle'; message?: string }> {
-  const cleared = host.clearQueue()
-  const sIdx = cleared.steering.indexOf(text)
-  const fIdx = cleared.followUp.indexOf(text)
-  const inSteering = sIdx >= 0
-  const inFollowUp = fIdx >= 0
-  if (!inSteering && !inFollowUp) {
-    await restoreNativeQueue(cleared, host) // not present — put it all back
+  const { found, restSteering, restFollowUp } = clearAndSplit(host, text)
+  if (!found) {
+    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
     return { ok: false, reason: 'not-found' }
   }
-  const restSteering = cleared.steering.filter((_, i) => !(inSteering && i === sIdx))
-  const restFollowUp = cleared.followUp.filter((_, i) => !(inFollowUp && i === fIdx))
 
   if (host.isStreaming) {
     try {

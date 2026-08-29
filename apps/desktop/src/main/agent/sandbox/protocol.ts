@@ -52,6 +52,7 @@ export type HostToWorker =
   // Slice 3.1: resident worker queue ops (session lives across runs).
   | { type: 'followUp'; requestId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }
   | { type: 'promote'; requestId: string; text: string }
+  | { type: 'remove'; requestId: string; text: string }
   | { type: 'clearQueue'; requestId: string }
 
 export type WorkerToHost =
@@ -65,6 +66,7 @@ export type WorkerToHost =
   // Slice 3.1: acks for the resident worker queue ops (session lives across runs).
   | { type: 'followUp_ack'; requestId: string; ok: boolean; reason?: 'idle' | 'full' | 'no-session'; pending?: number; message?: string }
   | { type: 'promote_ack'; requestId: string; ok: boolean; reason?: 'no-session' | 'not-found' | 'idle' | 'steer-failed'; message?: string }
+  | { type: 'remove_ack'; requestId: string; ok: boolean; reason?: 'no-session' | 'not-found' }
   | { type: 'clearQueue_ack'; requestId: string; steering: string[]; followUp: string[] }
   // Slice 3.1: resident forwarder frames — mirror residentSessions.setResidentEventSink.
   | { type: 'queueUpdate'; steering: string[]; followUp: string[] }

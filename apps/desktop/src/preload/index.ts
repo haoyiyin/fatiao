@@ -109,6 +109,8 @@ const api = {
     ipcRenderer.invoke('agent:queuePromote', params),
   agentQueueClear: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:queueClear', params),
+  agentQueueRemove: (params: { sessionId: string; text: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:queueRemove', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),
   agentSubscribe: (params: { sessionId: string }): Promise<unknown> =>

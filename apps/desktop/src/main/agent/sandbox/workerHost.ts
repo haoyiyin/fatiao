@@ -459,8 +459,8 @@ function makeEntry(
       return
     }
 
-    // Slice 3.1: responses to sandbox queue ops (followUp/promote/clearQueue).
-    if (msg.type === 'followUp_ack' || msg.type === 'promote_ack' || msg.type === 'clearQueue_ack') {
+    // Slice 3.1: responses to sandbox queue ops (followUp/promote/clearQueue/remove).
+    if (msg.type === 'followUp_ack' || msg.type === 'promote_ack' || msg.type === 'clearQueue_ack' || msg.type === 'remove_ack') {
       const resolver = entry.pending.get(msg.requestId)
       if (resolver) {
         entry.pending.delete(msg.requestId)
@@ -1000,6 +1000,16 @@ export async function sandboxClearQueue(
   const entry = workerPool.get(sessionId)
   if (!entry || entry.child.exited()) return { ok: true, steering: [], followUp: [] }
   return sendSandboxOp(entry, 'clearQueue', {})
+}
+
+/** Remove a single queued item from the live sandboxed worker session. */
+export async function sandboxRemoveQueued(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: boolean; reason?: string; message?: string }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
+  return sendSandboxOp(entry, 'remove', { text })
 }
 
 /**

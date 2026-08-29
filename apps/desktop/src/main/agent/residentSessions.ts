@@ -1,7 +1,7 @@
 import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { AgentEvent } from './types'
 import { runRegistry, MAX_SESSION_QUEUE } from './runRegistry'
-import { promoteQueue } from './queueOps'
+import { promoteQueue, removeFromQueue } from './queueOps'
 
 // ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
 // One long-lived AgentSession per sessionId, kept open across runs.
@@ -244,6 +244,27 @@ export async function clearResidentQueue(
   return withResidentLock(sessionId, async () => {
     const cleared = resident.session.clearQueue()
     return { ok: true, steering: cleared.steering, followUp: cleared.followUp }
+  })
+}
+
+// Remove a single queued item (first exact-text match) from the resident inproc
+// session's native queue. Idempotent w/o resident. Returns { ok:false, message:
+// 'no-resident' } when the resident is absent (caller falls through to the sandbox
+// worker); { ok:false, message: '队列中无此条' } on a miss (caller may also try the
+// sandbox). The matched entry is dropped; the rest are re-queued (steering→steer,
+// followUp→followUp). Shared op lives in queueOps.removeFromQueue.
+export async function removeResidentQueued(
+  sessionId: string,
+  text: string,
+): Promise<{ ok: boolean; fatiaoCode?: string; message?: string }> {
+  const resident = getResident(sessionId)
+  if (!resident) return { ok: false, message: 'no-resident' }
+
+  return withResidentLock(sessionId, async () => {
+    const r = await removeFromQueue(resident.session, text)
+    if (r.ok) return { ok: true }
+    // removeFromQueue only fails with reason 'not-found'.
+    return { ok: false, message: '队列中无此条' }
   })
 }
 

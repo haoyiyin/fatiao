@@ -32,7 +32,7 @@ import {
 } from './agent/approvalQueue'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
-import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
@@ -879,6 +879,35 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       await sandboxClearQueue(sessionId)
     }
     return r
+  })
+
+  // ── Queue remove (single entry): drop one queued steering/followUp item ──
+  ipcMain.handle('agent:queueRemove', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = z
+      .object({
+        sessionId: z.string().min(1),
+        text: z.string().min(1).max(200000),
+      })
+      .safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, reason: 'invalid-params' }
+    }
+    const { sessionId, text } = parsed.data
+    const r = await removeResidentQueued(sessionId, text)
+    if (r.ok) return r
+    // Resident miss (no-resident) or a miss in main's queue → try the sandboxed
+    // worker (which owns its own native queue when agentSandbox is on).
+    if (r.message === 'no-resident' || r.message === '队列中无此条') {
+      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+        const { sandboxRemoveQueued } = await import('./agent/sandbox/workerHost')
+        const sb = await sandboxRemoveQueued(sessionId, text)
+        if (sb.ok) return { ok: true }
+      }
+    }
+    return { ok: false }
   })
 
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──

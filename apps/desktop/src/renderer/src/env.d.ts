@@ -94,6 +94,7 @@ automationPing: () => Promise<unknown>
     agentSteer: (params: { sessionId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }) => Promise<{ ok: boolean; reason?: string }>
     agentQueuePromote: (params: { sessionId: string; text: string }) => Promise<unknown>
     agentQueueClear: (params: { sessionId: string }) => Promise<unknown>
+    agentQueueRemove: (params: { sessionId: string; text: string }) => Promise<unknown>
     agentCancel: (params: { sessionId: string }) => Promise<unknown>
     agentSubscribe: (params: { sessionId: string }) => Promise<unknown>
     agentAnswer: (params: { requestId: string; value?: string | boolean | null }) => Promise<unknown>
