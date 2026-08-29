@@ -874,6 +874,8 @@ function main(): void {
         return
       }
       const r = await promoteQueue(activeSession, msg.text)
+      const reason = r.ok ? '' : r.reason
+      console.log(`[sandbox.worker] promote ack ok=${r.ok} reason=${reason}`)
       if (r.ok) {
         send({ type: 'promote_ack', requestId: msg.requestId, ok: true })
       } else {

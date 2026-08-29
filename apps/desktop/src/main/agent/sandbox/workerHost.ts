@@ -13,6 +13,7 @@ import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
 import { runRegistry } from '../runRegistry'
 import type { RunHandle } from '../runRegistry'
+import type { QueueSnapshot } from '../queueOps'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
@@ -123,9 +124,15 @@ interface PoolEntry {
   rejectReady: ((err: Error) => void) | null
   /** Slice 3.1: pending op resolvers keyed by requestId (steer + queue ops). */
   pending: Map<string, (r: any) => void>
+  /** Slice 3.1.x: queue salvaged from a killed worker (re-queued on next run). */
+  salvagedQueue?: QueueSnapshot
 }
 
 const workerPool = new Map<string, PoolEntry>()
+
+// Salvaged native queues, keyed by sessionId — survive a pooled worker's death
+// (disposeEntry) so the next run on the same sessionId can re-queue them.
+const salvagedQueues = new Map<string, QueueSnapshot>()
 
 // Warmup pool (P0): pre-spawn idle workers so the first real Send reuses a
 // pooled process instead of paying the cold spawn cost. Capped at 3 LRU by
@@ -152,6 +159,47 @@ function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> 
       },
     )
   })
+}
+
+// Best-effort: pull the live worker's native queue back (clearQueue frame) before
+// it is killed, so it can be re-queued into the next session. 300ms grace — a dead
+// worker yields nothing and we give up (no worse than today's unconditional loss).
+async function salvageQueue(entry: PoolEntry): Promise<void> {
+  if (entry.child.exited()) return
+  try {
+    const r = await withTimeout(sendSandboxOp(entry, 'clearQueue', {}), 300, 'clearQueue salvage timeout')
+    if (r && r.ok && Array.isArray(r.steering) && Array.isArray(r.followUp)) {
+      const snap: QueueSnapshot = { steering: [...r.steering], followUp: [...r.followUp] }
+      entry.salvagedQueue = snap
+      salvagedQueues.set(entry.sessionId, snap)
+    }
+  } catch {
+    /* best-effort: dead worker → nothing to recover */
+  }
+}
+
+// Re-queue a salvaged native queue into the freshly started worker session
+// (steering → steer, followUp → followUp). Best-effort; failures are dropped.
+async function applySalvagedQueue(entry: PoolEntry): Promise<void> {
+  const sal = entry.salvagedQueue
+  if (!sal) return
+  entry.salvagedQueue = undefined
+  salvagedQueues.delete(entry.sessionId)
+  if (entry.child.exited()) return
+  for (const s of sal.steering) {
+    try {
+      await sendSandboxOp(entry, 'steer', { text: s })
+    } catch {
+      /* best-effort */
+    }
+  }
+  for (const f of sal.followUp) {
+    try {
+      await sendSandboxOp(entry, 'followUp', { text: f })
+    } catch {
+      /* best-effort */
+    }
+  }
 }
 
 // LRU bookkeeping shared by warm + cold spawns: cap the worker pool at
@@ -265,10 +313,20 @@ async function computeWorkerIdentity(
   })
 }
 
-function disposeEntry(sessionId: string): void {
+function disposeEntry(sessionId: string, salvage = true): void {
   const e = workerPool.get(sessionId)
-  if (!e) return
+  if (!e) {
+    if (!salvage) salvagedQueues.delete(sessionId)
+    return
+  }
   workerPool.delete(sessionId)
+  // Persist any salvaged queue across the pool teardown so the next run on this
+  // sessionId can re-queue it. Session deletion (salvage=false) discards it.
+  if (salvage && e.salvagedQueue) {
+    salvagedQueues.set(sessionId, e.salvagedQueue)
+  } else {
+    salvagedQueues.delete(sessionId)
+  }
   // Flush any in-flight op waiters (steer / queue ops) so a dead worker can't hang
   // the caller (replaces the old 30s steer timeout).
   e.pending.forEach((r) => r({ ok: false, reason: 'no-active-run' }))
@@ -477,7 +535,12 @@ function makeEntry(
         msg.type === 'queueUpdate'
           ? { sessionId: entry.sessionId, runId, kind: 'queue_update', ts: Date.now(), steering: [...msg.steering], followUp: [...msg.followUp] }
           : { sessionId: entry.sessionId, runId, kind: 'user_message', ts: Date.now(), text: msg.text }
-      sandboxEventSink?.(event)
+      if (!sandboxEventSink) {
+        appendDiag(entry.dr, { phase: 'sandbox.sinkMissing', kind: msg.type, sessionId: entry.sessionId })
+      } else {
+        appendDiag(entry.dr, { phase: 'sandbox.sinkEvent', kind: msg.type, sessionId: entry.sessionId })
+        sandboxEventSink(event)
+      }
       return
     }
 
@@ -679,7 +742,12 @@ function runOnEntry(
         alreadyExited: entry.child.exited(),
       })
       ctx.abortTimer = setTimeout(() => {
-        if (!entry.child.exited()) entry.child.kill()
+        if (!entry.child.exited()) {
+          // 抢救队列：kill 前发 clearQueue 帧拿回（worker 在内存里还活着，pi abort 保队列）。
+          void salvageQueue(entry).then(() => {
+            if (!entry.child.exited()) entry.child.kill()
+          })
+        }
       }, 2000)
     }
 
@@ -730,6 +798,8 @@ function runOnEntry(
         ctx.started = true
         // Slice 1b: run is live on this worker — arm the steer handle.
         wireSteer()
+        // Slice 3.1.x: re-queue any queue salvaged from a previous (aborted/killed) worker.
+        void applySalvagedQueue(entry)
       } catch (err) {
         // Registry not initialized / a bridged tool missing — surface a clean
         // error instead of an uncaught main-process exception (Electron popup).
@@ -743,6 +813,13 @@ function runOnEntry(
     ctx.sendStart = sendStart
 
     entry.run = ctx
+
+    // Slice 3.1.x: pull any salvaged queue (from a prior pool death) onto this
+    // entry so the freshly started session above can re-queue it.
+    if (!entry.salvagedQueue) {
+      const m = salvagedQueues.get(sessionId)
+      if (m) entry.salvagedQueue = m
+    }
 
     if (signal.aborted) {
       onAbort()
@@ -924,7 +1001,7 @@ export const runPiGoalSandboxed = runSandboxedWorker
 
 /** Kill the pooled worker for a session (session delete / identity mismatch). */
 export function dispose(sessionId: string): void {
-  disposeEntry(sessionId)
+  disposeEntry(sessionId, false)
 }
 
 /** Kill every pooled worker (pool-affecting settings change, app teardown). */
@@ -989,8 +1066,13 @@ export async function sandboxPromote(
   text: string,
 ): Promise<{ ok: boolean; reason?: string; message?: string }> {
   const entry = workerPool.get(sessionId)
-  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
-  return sendSandboxOp(entry, 'promote', { text })
+  if (!entry || entry.child.exited()) {
+    appendDiag(resolveDataRoot(), { phase: 'sandbox.promoteAck', sessionId, ok: false, reason: 'no-worker' })
+    return { ok: false, reason: 'no-worker' }
+  }
+  const r = await sendSandboxOp(entry, 'promote', { text })
+  appendDiag(resolveDataRoot(), { phase: 'sandbox.promoteAck', sessionId, ok: r.ok, reason: r.reason })
+  return r
 }
 
 /** Clear the sandboxed worker session's native queue (idempotent if no worker). */

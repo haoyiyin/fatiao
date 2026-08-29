@@ -844,7 +844,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return { ok: false, reason: 'invalid-params' }
     }
     const { sessionId, text } = parsed.data
+    appendDiag(resolveLlmDataRoot(), { phase: 'queuePromote', sessionId, textLen: text.length })
     const r = await promoteResident(sessionId, text)
+    appendDiag(resolveLlmDataRoot(), {
+      phase: 'queuePromote.residentMiss',
+      message: r.message,
+      fatiaoCode: r.fatiaoCode,
+    })
     if (r.ok) return r
     // Idle promote (QueueStrip ↑ on an idle session) → try the sandboxed worker;
     // a non-streaming worker session falls through to a fresh goal.
@@ -852,11 +858,18 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       if (getMainSettings().agentSandbox && process.platform === 'win32') {
         const { sandboxPromote } = await import('./agent/sandbox/workerHost')
         const sb = await sandboxPromote(sessionId, text)
+        appendDiag(resolveLlmDataRoot(), { phase: 'queuePromote.sandbox', ok: sb.ok, reason: sb.reason })
         if (sb.ok) return { ok: true }
         if (sb.reason === 'idle') {
           return submitGoal(sessionId, text, undefined, undefined, normalizePermissionConfig('default'))
         }
         if (sb.reason === 'not-found') return { ok: false, message: '队列中无此条' }
+        // 以下分支之前会落到 resident 的 r（no-resident 失败），消息误导 —— 改回具体原因。
+        if (sb.reason === 'steer-failed') {
+          return { ok: false, message: '立即发送失败：worker 会话注入失败' + (sb.message ? `（${sb.message}）` : '') }
+        }
+        if (sb.reason === 'no-worker') return { ok: false, message: '立即发送失败：worker 进程不可用' }
+        if (sb.reason === 'no-session') return { ok: false, message: '立即发送失败：worker 会话不存在' }
       }
     }
     return r

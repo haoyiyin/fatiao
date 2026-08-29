@@ -96,7 +96,7 @@ export async function promoteQueue(
   host: QueueHost,
   text: string,
 ): Promise<{ ok: true } | { ok: false; reason: 'not-found' | 'steer-failed' | 'idle'; message?: string }> {
-  const { found, restSteering, restFollowUp } = clearAndSplit(host, text)
+  const { found, inSteering, restSteering, restFollowUp } = clearAndSplit(host, text)
   if (!found) {
     await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
     return { ok: false, reason: 'not-found' }
@@ -106,7 +106,11 @@ export async function promoteQueue(
     try {
       await host.steer(text) // deliver promoted text into the live stream
     } catch (e) {
-      await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+      // 失败必须零丢失：把被 promote 的目标放回其原层原位（steering 放最前，followUp 同理），
+      // 其余条目照常补回。steer 抛异常不能让目标凭空消失。
+      const steering = inSteering ? [text, ...restSteering] : restSteering
+      const followUp = inSteering ? restFollowUp : [text, ...restFollowUp]
+      await restoreNativeQueue({ steering, followUp }, host)
       return { ok: false, reason: 'steer-failed', message: e instanceof Error ? e.message : String(e) }
     }
     for (const s of restSteering) {
