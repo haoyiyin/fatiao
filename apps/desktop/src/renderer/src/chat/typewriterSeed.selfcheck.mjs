@@ -2398,9 +2398,11 @@ const spinnerAt = messageList.indexOf('{showPending && (')
 const latePendingAt = messageList.indexOf('{lastAssistantIdx < 0 && pendingPromotes.map')
 assert.ok(spinnerAt >= 0 && latePendingAt > spinnerAt, 'pending-after-showPending adjacency must be explicit')
 const dmStart = messageList.indexOf('const displayMessages =')
-const dmBlock = messageList.slice(dmStart, messageList.indexOf('const lastAssistantDisplayIdx', dmStart))
+const dmBlock = messageList.slice(dmStart, messageList.indexOf('const toolsByAssistantId', dmStart))
 assert.ok(dmBlock.includes('lastAssistantIdx < 0'), 'no-assistant branch must exclude pending from displayMessages')
 assert.ok(/lastAssistantIdx < 0\s*\?\s*transcript/.test(dmBlock), 'no-assistant displayMessages is transcript only (pending paints after spinner)')
+assert.ok(messageList.includes('nestedTools={m.role === \'assistant\' ? toolsByAssistantId.get(m.id) : undefined}'), 'assistant bubbles receive nested tool rows')
+assert.ok(messageList.includes('displayMessages.filter((m) => !nestedToolIds.has(m.id))'), 'nested tools are omitted from the top-level paint list')
 const placement = (hasAssistant, transcript, pending, show) => {
   const last = hasAssistant ? transcript.lastIndexOf('assistant') : -1
   return last < 0 ? [...transcript, ...(show ? ['spinner'] : []), ...pending] : [...transcript.slice(0, last + 1), ...pending, ...transcript.slice(last + 1)]

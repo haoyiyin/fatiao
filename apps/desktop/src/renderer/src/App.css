@@ -3073,6 +3073,19 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-accent-soft, rgba(79, 124, 255, 0.08));
 }
 
+/* Nested tool rows sit between thinking and the assistant answer. */
+.ft-nested-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+}
+.ft-nested-tools .ft-tool-row {
+  max-width: 100%;
+  margin-bottom: 0;
+}
+
 /* Tool-call row: single-line status row, expandable detail */
 .ft-tool-row {
   align-self: stretch;

@@ -148,7 +148,26 @@ export default function MessageList({
           ...pendingPromotes,
           ...transcript.slice(anchorIdx + 1),
         ]
-  const lastAssistantDisplayIdx = displayMessages.findLastIndex((m) => m.role === 'assistant')
+  // Tool-call rows are appended after the assistant stream starts, so they sit
+  // BELOW the finished answer in array order. Group them onto the owning
+  // assistant (same turnId, else same runId) so they render between thinking
+  // and the answer — after the run ends they stay visible with the bubble.
+  const toolsByAssistantId = new Map<string, typeof transcript>()
+  const nestedToolIds = new Set<string>()
+  const assistants = displayMessages.filter((m) => m.role === 'assistant')
+  for (const m of displayMessages) {
+    if (m.role !== 'tool-call') continue
+    const owner = m.turnId
+      ? assistants.findLast((a) => a.turnId === m.turnId)
+      : assistants.findLast((a) => a.runId && a.runId === m.runId)
+    if (!owner) continue
+    const list = toolsByAssistantId.get(owner.id) ?? []
+    list.push(m)
+    toolsByAssistantId.set(owner.id, list)
+    nestedToolIds.add(m.id)
+  }
+  const paintMessages = displayMessages.filter((m) => !nestedToolIds.has(m.id))
+  const lastAssistantDisplayIdx = paintMessages.findLastIndex((m) => m.role === 'assistant')
 
   // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
@@ -216,7 +235,7 @@ export default function MessageList({
           description={c.title ? c.body : undefined}
         />
       ))}
-      {displayMessages.map((m, i) => (
+      {paintMessages.map((m, i) => (
         <React.Fragment key={m.id}>
           {m.role === 'tool-call' ? (
             <ToolCallRow message={m} />
@@ -226,6 +245,7 @@ export default function MessageList({
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
             isLastAssistant={i === lastAssistantDisplayIdx}
             sessionId={active?.id}
+            nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
             onEditSave={
               onEditSave && active
                 ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>

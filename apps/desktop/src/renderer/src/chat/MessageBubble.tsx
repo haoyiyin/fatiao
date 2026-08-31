@@ -17,6 +17,7 @@ import { Markdown } from './Markdown'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
+import { ToolCallRow } from './StreamRows'
 
 /** Render user body with ref chips interleaved at their sent positions. */
 function UserRefSegments({
@@ -210,9 +211,10 @@ interface MessageBubbleProps {
   canEdit?: boolean
   isLastAssistant?: boolean
   sessionId?: string
+  nestedTools?: Message[]
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -400,6 +402,13 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
             <div className="ft-assistant-col">
               <div className="ft-bubble-name">{name}</div>
               {thinkingBlock}
+              {nestedTools && nestedTools.length > 0 && (
+                <div className="ft-nested-tools">
+                  {nestedTools.map((tm) => (
+                    <ToolCallRow key={tm.id} message={tm} />
+                  ))}
+                </div>
+              )}
               {bodyBlock}
               {metaBlock}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
