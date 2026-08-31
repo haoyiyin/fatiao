@@ -1036,6 +1036,10 @@ export function useAgentBridge() {
   const stopTimerRef = useRef(new Map<string, number>())
   /** Sessions past setRunning(true) still in onSend path. Blocks reattach idle wipe. Not global sendLock. */
   const kickoffRef = useRef(new Set<string>())
+  /** Per-session chain serializing the agent:run FIRE order: a fast second send
+   * must not overtake the first send's slow ensureDir/warmup preflight and
+   * become the run goal (main's submit gate only preserves main arrival order). */
+  const runFireChainRef = useRef(new Map<string, Promise<void>>())
   // Pi-native queue mirror: full snapshot per session, driven by agent:log
   // 'queue_update' events (steering + followUp). The renderer never holds the
   // queue body — main is the source of truth and drains it.
@@ -2086,6 +2090,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     liveRunRef.current.delete(sid)
     kickoffRef.current.add(sid)
 
+    // Serialize the agent:run FIRE order per session: a fast second send must not
+    // overtake the first send's slow ensureDir/warmup preflight and become the run
+    // goal (main's submit gate only preserves main arrival order, not renderer
+    // send order).
+    const prevFire = runFireChainRef.current.get(sid) ?? Promise.resolve()
+    let releaseFire!: () => void
+    const fireGate = new Promise<void>((r) => { releaseFire = r })
+    const chained = prevFire.then(() => fireGate)
+    runFireChainRef.current.set(sid, chained)
+    await prevFire
+    try {
     // Ensure per-session disk folder before agent:run
     try {
       const dirRes = (await window.api.sessionEnsureDir({
@@ -2180,18 +2195,21 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       } catch {
         // warmup is best-effort — never block Send on a warmup failure
       }
-      const res = (await window.api.agentRun({
+      const runPromise = window.api.agentRun({
         sessionId: sid,
         goal,
         modelOverride: mo,
         permissionMode,
         ...(mounts && Object.keys(mounts).length ? { mounts } : {}),
         attachments: attachments?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
-      })) as {
+      }) as Promise<{
         ok?: boolean
         message?: string
         fatiaoCode?: string
-      }
+      }>
+      // Next send may fire now — send order preserved by the chain.
+      releaseFire()
+      const res = await runPromise
       if (runGenRef.current.get(sid) !== runGen) return
       if (res && res.ok === false) {
         if (cancelIntentRef.current.has(sid)) {
@@ -2261,6 +2279,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         void syncSessionBusy(sid, dispatch, localBusy(sid))
       }
     }
+    } finally {
+      releaseFire()
+      if (runFireChainRef.current.get(sid) === chained) runFireChainRef.current.delete(sid)
+    }
   }
 
   // ---- editAndRerun: edit a user message in place, truncate after it, restart run ----
@@ -2323,6 +2345,15 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     liveRunRef.current.delete(sessionId)
     kickoffRef.current.add(sessionId)
 
+    // Serialize the agent:run FIRE order per session — same chain as runOne, so an
+    // edit-rerun cannot overtake an in-flight first send (or vice versa).
+    const prevFire = runFireChainRef.current.get(sessionId) ?? Promise.resolve()
+    let releaseFire!: () => void
+    const fireGate = new Promise<void>((r) => { releaseFire = r })
+    const chained = prevFire.then(() => fireGate)
+    runFireChainRef.current.set(sessionId, chained)
+    await prevFire
+    try {
     // Ensure per-session disk folder before agent:run
     try {
       const dirRes = (await window.api.sessionEnsureDir({
@@ -2407,7 +2438,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           modelId: mo.modelId,
         })
       }
-      const res = (await window.api.agentRun({
+      const runPromise = window.api.agentRun({
         sessionId,
         goal,
         modelOverride: mo,
@@ -2415,11 +2446,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         editLastUser: true,
         ...(Object.keys(mounts).length ? { mounts } : {}),
         attachments: editedAtts?.map((a) => ({ name: a.name, relPath: a.relPath, size: a.size })),
-      })) as {
+      }) as Promise<{
         ok?: boolean
         message?: string
         fatiaoCode?: string
-      }
+      }>
+      // Next send may fire now — send order preserved by the chain.
+      releaseFire()
+      const res = await runPromise
       if (runGenRef.current.get(sessionId) !== runGen) return
       if (res && res.ok === false) {
         if (cancelIntentRef.current.has(sessionId)) {
@@ -2488,6 +2522,10 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         liveRunRef.current.delete(sessionId)
         void syncSessionBusy(sessionId, dispatch, localBusy(sessionId))
       }
+    }
+    } finally {
+      releaseFire()
+      if (runFireChainRef.current.get(sessionId) === chained) runFireChainRef.current.delete(sessionId)
     }
   }
 

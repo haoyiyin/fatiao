@@ -2375,6 +2375,25 @@ console.log('PASS duplicate queue snapshot IDs')
 }
 console.log('PASS promoted queue items hide immediately + restore on release')
 
+// 14g. Renderer send-order serialization: a fast second send must not overtake
+// the first send's slow ensureDir/warmup preflight. runOne + editAndRerun both
+// chain on runFireChainRef and release right after the agentRun FIRE (not after
+// its result — otherwise queued sends would stall for the whole run).
+assert.ok(bridge.includes('const runFireChainRef = useRef(new Map<string, Promise<void>>())'), 'per-session fire chain ref exists')
+const rOneIdx = bridge.indexOf('const runOne = async')
+const editIdx = bridge.indexOf('const editAndRerun = async')
+const rOneBlock = bridge.slice(rOneIdx, editIdx > rOneIdx ? editIdx : bridge.length)
+const editBlock = bridge.slice(editIdx)
+for (const [label, block] of [['runOne', rOneBlock], ['editAndRerun', editBlock]]) {
+  assert.ok(block.includes('const prevFire = runFireChainRef.current.get('), label + ' awaits the previous fire chain')
+  assert.ok(block.includes('runFireChainRef.current.set('), label + ' registers its own fire gate')
+  assert.ok(block.includes('releaseFire()'), label + ' releases the gate')
+  const fireIdx = block.indexOf('releaseFire()')
+  const resIdx = block.indexOf('const res = await runPromise')
+  assert.ok(fireIdx !== -1 && resIdx !== -1 && fireIdx < resIdx, label + ' releases AFTER the agentRun fire and BEFORE awaiting its result')
+}
+console.log('PASS renderer send-order serialization (fire-before-result release)')
+
 // 14e. Event-before-React-visibility: reservation resolves exact row identity
 // even when optimistic append is not present in captured render state.
 {
