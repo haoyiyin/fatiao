@@ -212,9 +212,10 @@ interface MessageBubbleProps {
   isLastAssistant?: boolean
   sessionId?: string
   nestedTools?: Message[]
+  showAvatar?: boolean
 }
 
-export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools }: MessageBubbleProps): JSX.Element {
+export default function MessageBubble({ message, onEditSave, canEdit, isLastAssistant, sessionId, nestedTools, showAvatar = true }: MessageBubbleProps): JSX.Element {
   const { settings } = useSettings()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -389,16 +390,22 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
     if (isAssistant) {
       return (
-        <div className="ft-bubble-wrap ft-bubble-wrap-assistant">
+        <div
+          className="ft-bubble-wrap ft-bubble-wrap-assistant"
+          onMouseEnter={() => setHovered(true)}
+          onMouseLeave={() => setHovered(false)}
+        >
           <div className="ft-assistant-row">
-            <img
-              src={logo}
-              alt=""
-              className="ft-assistant-avatar"
-              width={28}
-              height={28}
-              draggable={false}
-            />
+            {showAvatar && (
+              <img
+                src={logo}
+                alt=""
+                className="ft-assistant-avatar"
+                width={28}
+                height={28}
+                draggable={false}
+              />
+            )}
             <div className="ft-assistant-col">
               <div className="ft-bubble-name">{name}</div>
               {thinkingBlock}
@@ -413,6 +420,27 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
               {metaBlock}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                 <HostSlotOutlet name="conversation.chat.assistant-actions" owner={{ isLast: isLastAssistant, sessionId }} />
+                <div
+                  ref={actionsRef}
+                  className="ft-bubble-actions"
+                  style={{
+                    opacity: hovered || focused ? 1 : 0,
+                    pointerEvents: hovered || focused ? 'auto' : 'none',
+                    transition: 'opacity 0.12s ease',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="ft-bubble-action"
+                    onClick={() => void copyContent()}
+                    onFocus={onActionFocus}
+                    onBlur={onActionBlur}
+                    title={t(locale, 'chat.copy')}
+                    aria-label={t(locale, 'chat.copy')}
+                  >
+                    <CopyOutlined />
+                  </button>
+                </div>
               </div>
             </div>
           </div>

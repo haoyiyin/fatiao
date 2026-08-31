@@ -235,17 +235,25 @@ export default function MessageList({
           description={c.title ? c.body : undefined}
         />
       ))}
-      {paintMessages.map((m, i) => (
-        <React.Fragment key={m.id}>
-          {m.role === 'tool-call' ? (
-            <ToolCallRow message={m} />
-          ) : (
+      {paintMessages.map((m, i) => {
+          // Show avatar only on the first assistant in a consecutive run.
+          const isConsecutiveAssistant =
+            m.role === 'assistant' &&
+            paintMessages
+              .slice(0, i)
+              .findLast((prev) => prev.role !== 'tool-call')?.role === 'assistant'
+          return (
+          <React.Fragment key={m.id}>
+            {m.role === 'tool-call' ? (
+              <ToolCallRow message={m} />
+            ) : (
           <MessageBubble
             message={m}
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
             isLastAssistant={i === lastAssistantDisplayIdx}
             sessionId={active?.id}
             nestedTools={m.role === 'assistant' ? toolsByAssistantId.get(m.id) : undefined}
+            showAvatar={!isConsecutiveAssistant}
             onEditSave={
               onEditSave && active
                 ? (messageId, content, kbIds, kbSegments, knowledgeBases) =>
@@ -289,7 +297,7 @@ export default function MessageList({
               </div>
             )}
         </React.Fragment>
-      ))}
+      )})}
       {showPending && (
         <div
           className="ft-bubble-wrap ft-bubble-wrap-assistant"
