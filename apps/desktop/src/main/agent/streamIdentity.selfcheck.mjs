@@ -627,4 +627,70 @@ function defer() {
   console.log('PASS legacy markerless remains valid and id-less')
 }
 
+// ── Native queue promotion ordering ───────────────────────────────
+// queueOps.ts is TypeScript, so this selfcheck guards shipped source wiring and
+// runs the same native append semantics with a tiny in-file queue host.
+{
+  const queueOpsSrc = read('queueOps.ts')
+  assert.ok(
+    /const fIdx = inSteering \? -1 : cleared\.followUp\.indexOf\(text\)/.test(queueOpsSrc),
+    'queue split must remove one occurrence from one native layer only',
+  )
+  const restoreIdx = queueOpsSrc.indexOf('for (const s of restSteering)')
+  const promoteIdx = queueOpsSrc.indexOf('await host.steer(text)', restoreIdx)
+  assert.ok(restoreIdx >= 0 && promoteIdx > restoreIdx, 'promote must restore steering before appending target')
+
+  const promote = (queue, text) => {
+    const steeringIndex = queue.steering.indexOf(text)
+    const inSteering = steeringIndex >= 0
+    const followUpIndex = inSteering ? -1 : queue.followUp.indexOf(text)
+    const restSteering = queue.steering.filter((_, i) => !(inSteering && i === steeringIndex))
+    const restFollowUp = queue.followUp.filter((_, i) => !(!inSteering && i === followUpIndex))
+    if (inSteering || followUpIndex >= 0) {
+      queue.steering = [...restSteering, text]
+      queue.followUp = restFollowUp
+    }
+    return inSteering || followUpIndex >= 0
+  }
+  const queue = { steering: ['S'], followUp: ['A', 'B', 'C'] }
+  assert.equal(promote(queue, 'A'), true)
+  assert.deepEqual(queue, { steering: ['S', 'A'], followUp: ['B', 'C'] })
+  assert.equal(promote(queue, 'B'), true)
+  assert.deepEqual(queue, { steering: ['S', 'A', 'B'], followUp: ['C'] })
+  console.log('PASS native promote keeps click order and steering precedence')
+
+  const duplicate = { steering: ['S', 'D'], followUp: ['D', 'F'] }
+  assert.equal(promote(duplicate, 'D'), true)
+  assert.deepEqual(duplicate, { steering: ['S', 'D'], followUp: ['D', 'F'] })
+  assert.equal(duplicate.followUp.filter((x) => x === 'D').length, 1, 'one duplicate occurrence remains')
+  console.log('PASS duplicate text promotion removes one occurrence from one layer')
+
+  const remove = (queue, text) => {
+    const steeringIndex = queue.steering.indexOf(text)
+    const inSteering = steeringIndex >= 0
+    const followUpIndex = inSteering ? -1 : queue.followUp.indexOf(text)
+    if (!inSteering && followUpIndex < 0) return false
+    if (inSteering) queue.steering.splice(steeringIndex, 1)
+    else queue.followUp.splice(followUpIndex, 1)
+    return true
+  }
+  const removed = { steering: ['S', 'D'], followUp: ['D', 'F'] }
+  assert.equal(remove(removed, 'D'), true)
+  assert.deepEqual(removed, { steering: ['S'], followUp: ['D', 'F'] })
+  assert.equal(remove(removed, 'missing'), false)
+  assert.deepEqual(removed, { steering: ['S'], followUp: ['D', 'F'] })
+  console.log('PASS remove preserves order and removes one exact occurrence')
+
+  const cleared = { steering: ['S', 'A'], followUp: ['B'] }
+  const clearQueue = (queue) => {
+    const snapshot = structuredClone(queue)
+    queue.steering = []
+    queue.followUp = []
+    return snapshot
+  }
+  assert.deepEqual(clearQueue(cleared), { steering: ['S', 'A'], followUp: ['B'] })
+  assert.deepEqual(cleared, { steering: [], followUp: [] })
+  console.log('PASS clear preserves snapshot and empties native layers')
+}
+
 console.log('PASSED')

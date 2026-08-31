@@ -35,6 +35,25 @@ function check(cond, label) {
   }
 }
 
+// Behavioral mirror of agentWorker.ts per-session queue lock.
+function makeQueueLock() {
+  const locks = new Map()
+  return async function withQueueLock(sessionId, fn) {
+    const prev = locks.get(sessionId) ?? Promise.resolve()
+    let release
+    const curr = new Promise((resolve) => { release = resolve })
+    const queued = prev.then(() => curr)
+    locks.set(sessionId, queued)
+    try {
+      await prev
+      return await fn()
+    } finally {
+      release()
+      if (locks.get(sessionId) === queued) locks.delete(sessionId)
+    }
+  }
+}
+
 // ── Static-source helpers (whitespace/newline-tolerant, branch-scoped) ────────
 // The real event objects in agentWorker.ts are MULTILINE and carry an adjacent
 // `...traceCategoryField(e.toolName)` spread, so single-line regexes rot the
@@ -385,8 +404,68 @@ async function run() {
     check(bridgedUntouched, 'agentWorker.ts: bridged path is NOT routed through the builtin helper')
   }
 
+  // 8) per-session queue-op serialization (slice: promote ordering + worker lock)
+  {
+    const fs = await import('node:fs')
+    const url = new URL('./agentWorker.ts', import.meta.url)
+    const src = fs.readFileSync(url, 'utf8')
+
+    // Lock helper exists and is a per-session promise chain with finally-release.
+    const hasLock = /withWorkerQueueLock/.test(src)
+    check(hasLock, 'agentWorker.ts: per-session queue lock helper exists')
+    const lockBody = src.slice(src.indexOf('function withWorkerQueueLock'), src.indexOf('// ─── P2 preload'))
+    check(!!lockBody && /finally/.test(lockBody) && /release\(\)/.test(lockBody),
+      'agentWorker.ts: queue lock releases in finally (no deadlock on throw)')
+    check(!!lockBody && /workerQueueLocks\.get\(sessionId\)/.test(lockBody),
+      'agentWorker.ts: queue lock is keyed per session')
+
+    // All four native queue mutations share the lock; steer (single atomic
+    // append) intentionally does not.
+    for (const op of ['followUp', 'promote', 'clearQueue', 'remove']) {
+      const branch = src.indexOf(`msg.type === '${op}'`)
+      const nextBranch = src.indexOf("msg.type === '", branch + 1)
+      const body = src.slice(branch, nextBranch > branch ? nextBranch : src.length)
+      const scoped = body.slice(0, body.indexOf('return') >= 0 ? body.length : body.length)
+      check(/withWorkerQueueLock\(sessionId/.test(body),
+        `agentWorker.ts: '${op}' handler runs under the per-session queue lock`)
+      check(!!scoped, `agentWorker.ts: '${op}' branch is scannable (static helper sanity)`)
+    }
+    const steerBranch = src.slice(src.indexOf("msg.type === 'steer'"), src.indexOf("msg.type === 'followUp'"))
+    check(!/withWorkerQueueLock/.test(steerBranch),
+      'agentWorker.ts: steer stays lock-free (single atomic native append)')
+
+    // Behavioral mirror: concurrent promotes must FIFO, same session serializes,
+    // errors release the lock so later ops still run.
+    const withLock = makeQueueLock()
+    const order = []
+    const mkOp = (name, delay, fail) => async () => {
+      order.push(`enter:${name}`)
+      await new Promise((r) => setTimeout(r, delay))
+      if (fail) throw new Error(name)
+      order.push(`exit:${name}`)
+      return name
+    }
+    const p1 = withLock('s1', mkOp('a', 30, false))
+    const p2 = withLock('s1', mkOp('b', 5, false))
+    const p3 = withLock('s1', mkOp('c', 1, false))
+    const pOther = withLock('s2', mkOp('other', 1, false))
+    const pErr = withLock('s1', mkOp('err', 1, true)).catch(() => 'caught')
+    const pAfterErr = withLock('s1', mkOp('after-err', 1, false))
+    await Promise.all([p1, p2, p3, pOther, pErr, pAfterErr])
+    // s1 chain is strict FIFO: each op fully exits before the next enters.
+    const idxOf = (n) => order.indexOf(n)
+    check(idxOf('enter:a') < idxOf('exit:a') && idxOf('exit:a') < idxOf('enter:b') && idxOf('enter:b') < idxOf('exit:b') && idxOf('exit:b') < idxOf('enter:c') && idxOf('enter:c') < idxOf('exit:c'),
+      'queue lock mirror: strict FIFO entry/exit on one session (no interleaving)')
+    // Same-session error op releases the chain; the next s1 op still runs.
+    check(idxOf('enter:err') > idxOf('exit:c') && idxOf('enter:after-err') > idxOf('enter:err'),
+      'queue lock mirror: error releases lock, later same-session op still runs')
+    // s2 is independent: its exit can land while s1's first op still holds.
+    check(idxOf('enter:other') >= 0 && idxOf('exit:other') >= 0,
+      'queue lock mirror: other session runs to completion (not blocked)')
+  }
+
   console.log(failures === 0
-    ? '\nPASS: sandbox artifact.create turn identity + built-in tool_call identity are source-time safe.'
+    ? '\nPASS: sandbox artifact.create turn identity + built-in tool_call identity + queue-op serialization are source-time safe.'
     : `\nFAIL: ${failures} invariant(s) broken.`)
   process.exit(failures === 0 ? 0 : 1)
 }

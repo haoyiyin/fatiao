@@ -47,14 +47,16 @@ function clearAndSplit(
 } {
   const cleared = host.clearQueue()
   const sIdx = cleared.steering.indexOf(text)
-  const fIdx = cleared.followUp.indexOf(text)
   const inSteering = sIdx >= 0
+  // Select one occurrence from steering first. Do not remove same-text entry
+  // from followUp too: text-only queue protocol has no occurrence ID.
+  const fIdx = inSteering ? -1 : cleared.followUp.indexOf(text)
   const found = inSteering || fIdx >= 0
   return {
     found,
     inSteering,
     restSteering: cleared.steering.filter((_, i) => !(inSteering && i === sIdx)),
-    restFollowUp: cleared.followUp.filter((_, i) => !(fIdx >= 0 && i === fIdx)),
+    restFollowUp: cleared.followUp.filter((_, i) => !(!inSteering && i === fIdx)),
   }
 }
 
@@ -103,18 +105,24 @@ export async function promoteQueue(
   }
 
   if (host.isStreaming) {
+    // pi steer appends to steering. Restore existing steering first, then
+    // append promoted target; target remains ahead of followUp without
+    // reversing earlier promotions.
+    for (const s of restSteering) {
+      try { await host.steer(s) } catch { /* best-effort */ }
+    }
     try {
       await host.steer(text) // deliver promoted text into the live stream
     } catch (e) {
-      // 失败必须零丢失：把被 promote 的目标放回其原层原位（steering 放最前，followUp 同理），
-      // 其余条目照常补回。steer 抛异常不能让目标凭空消失。
+      // Existing steering was already restored before target steer. Clear it
+      // before recovery, otherwise restSteering would be duplicated.
       const steering = inSteering ? [text, ...restSteering] : restSteering
       const followUp = inSteering ? restFollowUp : [text, ...restFollowUp]
+      host.clearQueue()
+      // 失败必须零丢失：把被 promote 的目标放回其原层原位（steering 放最前，followUp 同理），
+      // 其余条目照常补回。steer 抛异常不能让目标凭空消失。
       await restoreNativeQueue({ steering, followUp }, host)
       return { ok: false, reason: 'steer-failed', message: e instanceof Error ? e.message : String(e) }
-    }
-    for (const s of restSteering) {
-      try { await host.steer(s) } catch { /* best-effort */ }
     }
     for (const f of restFollowUp) {
       try { await host.followUp(f) } catch { /* best-effort */ }

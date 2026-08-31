@@ -233,6 +233,28 @@ let aborted = false
 let activeSessionId: string | null = null
 let activeRunId: string | null = null
 let activeParentAbort: AbortController | null = null
+// Stable resident identity stays available while run identity is cleared between runs.
+let residentSessionId: string | null = null
+
+// Serialize native queue mutations per resident session. Keep queue checks and
+// clear→restore salvage inside same critical section so overlapping requests
+// cannot observe or rebuild queue from stale snapshots.
+const workerQueueLocks = new Map<string, Promise<void>>()
+
+async function withWorkerQueueLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = workerQueueLocks.get(sessionId) ?? Promise.resolve()
+  let release!: () => void
+  const curr = new Promise<void>((resolve) => { release = resolve })
+  const queued = prev.then(() => curr)
+  workerQueueLocks.set(sessionId, queued)
+  try {
+    await prev
+    return await fn()
+  } finally {
+    release()
+    if (workerQueueLocks.get(sessionId) === queued) workerQueueLocks.delete(sessionId)
+  }
+}
 
 // ─── P2 preload: eagerly import the heavy pi module off the first-start path ──
 // Started at boot in main() so the dynamic import overlaps with host-side spawn
@@ -267,6 +289,8 @@ function startPiImport(): Promise<PiModule> {
 
 async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEvent | void> {
   const { goal, sessionId, runId, toolNames, toolParameters, toolDescriptions, provider, model: modelId } = start
+  // Queue lock identity survives run teardown because session remains resident.
+  residentSessionId = sessionId
   // Per-run: an abort of a previous run must not leak into a reused worker's next run.
   aborted = false
   // Slice 2: reset the resident turn counter for this run (the worker session is
@@ -983,25 +1007,44 @@ function main(): void {
     }
 
     if (msg.type === 'followUp') {
-      if (!activeSession) {
+      const sessionId = residentSessionId
+      if (!sessionId) {
         send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
         return
       }
-      if (!activeSession.isStreaming) {
-        send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'idle' })
-        return
-      }
-      if (activeSession.pendingMessageCount >= QUEUE_MAX) {
-        send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'full' })
-        return
-      }
       try {
-        let ftext = msg.text
-        if (msg.attachments?.length) {
-          ftext = buildAttachmentContext(activeSessionCwd, msg.attachments) + '\n\n' + msg.text
-        }
-        await activeSession.followUp(ftext)
-        send({ type: 'followUp_ack', requestId: msg.requestId, ok: true, pending: activeSession.pendingMessageCount })
+        await withWorkerQueueLock(sessionId, async () => {
+          const session = activeSession
+          if (!session) {
+            send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+            return
+          }
+          // Streaming and capacity checks must share lock with queue mutation.
+          if (!session.isStreaming) {
+            send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'idle' })
+            return
+          }
+          if (session.pendingMessageCount >= QUEUE_MAX) {
+            send({ type: 'followUp_ack', requestId: msg.requestId, ok: false, reason: 'full' })
+            return
+          }
+          try {
+            let ftext = msg.text
+            if (msg.attachments?.length) {
+              ftext = buildAttachmentContext(activeSessionCwd, msg.attachments) + '\n\n' + msg.text
+            }
+            await session.followUp(ftext)
+            send({ type: 'followUp_ack', requestId: msg.requestId, ok: true, pending: session.pendingMessageCount })
+          } catch (e) {
+            send({
+              type: 'followUp_ack',
+              requestId: msg.requestId,
+              ok: false,
+              reason: 'full',
+              message: String((e as { message?: string })?.message ?? e),
+            })
+          }
+        })
       } catch (e) {
         send({
           type: 'followUp_ack',
@@ -1015,42 +1058,85 @@ function main(): void {
     }
 
     if (msg.type === 'promote') {
-      if (!activeSession) {
+      const sessionId = residentSessionId
+      if (!sessionId) {
         send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
         return
       }
-      const r = await promoteQueue(activeSession, msg.text)
-      const reason = r.ok ? '' : r.reason
-      console.log(`[sandbox.worker] promote ack ok=${r.ok} reason=${reason}`)
-      if (r.ok) {
-        send({ type: 'promote_ack', requestId: msg.requestId, ok: true })
-      } else {
-        send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: r.reason, message: r.message })
+      try {
+        await withWorkerQueueLock(sessionId, async () => {
+          if (!activeSession) {
+            send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+            return
+          }
+          const r = await promoteQueue(activeSession, msg.text)
+          const reason = r.ok ? '' : r.reason
+          console.log(`[sandbox.worker] promote ack ok=${r.ok} reason=${reason}`)
+          if (r.ok) {
+            send({ type: 'promote_ack', requestId: msg.requestId, ok: true })
+          } else {
+            send({ type: 'promote_ack', requestId: msg.requestId, ok: false, reason: r.reason, message: r.message })
+          }
+        })
+      } catch (e) {
+        send({
+          type: 'promote_ack',
+          requestId: msg.requestId,
+          ok: false,
+          reason: 'steer-failed',
+          message: String((e as { message?: string })?.message ?? e),
+        })
       }
       return
     }
 
     if (msg.type === 'clearQueue') {
-      const cleared = activeSession ? activeSession.clearQueue() : { steering: [], followUp: [] }
-      send({
-        type: 'clearQueue_ack',
-        requestId: msg.requestId,
-        steering: [...cleared.steering],
-        followUp: [...cleared.followUp],
-      })
+      const sessionId = residentSessionId
+      if (!sessionId) {
+        send({ type: 'clearQueue_ack', requestId: msg.requestId, steering: [], followUp: [] })
+        return
+      }
+      try {
+        await withWorkerQueueLock(sessionId, async () => {
+          const cleared = activeSession ? activeSession.clearQueue() : { steering: [], followUp: [] }
+          send({
+            type: 'clearQueue_ack',
+            requestId: msg.requestId,
+            steering: [...cleared.steering],
+            followUp: [...cleared.followUp],
+          })
+        })
+      } catch (e) {
+        log('[sandbox.worker] clearQueue failed:', e instanceof Error ? e.message : String(e))
+        send({ type: 'clearQueue_ack', requestId: msg.requestId, steering: [], followUp: [] })
+      }
       return
     }
 
     if (msg.type === 'remove') {
-      if (!activeSession) {
+      const sessionId = residentSessionId
+      if (!sessionId) {
         send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
         return
       }
-      const r = await removeFromQueue(activeSession, msg.text)
-      if (r.ok) {
-        send({ type: 'remove_ack', requestId: msg.requestId, ok: true })
-      } else {
-        send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: r.reason })
+      try {
+        await withWorkerQueueLock(sessionId, async () => {
+          if (!activeSession) {
+            send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+            return
+          }
+          const r = await removeFromQueue(activeSession, msg.text)
+          if (r.ok) {
+            send({ type: 'remove_ack', requestId: msg.requestId, ok: true })
+          } else {
+            send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: r.reason })
+          }
+        })
+      } catch (e) {
+        // reason is a narrow union ('no-session' | 'not-found'); runtime errors
+        // must not widen it — carry the detail in the host log instead.
+        console.error('[sandbox.worker] remove failed:', e instanceof Error ? e.message : String(e))
+        send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'not-found' })
       }
       return
     }

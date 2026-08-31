@@ -1387,409 +1387,141 @@ assert.ok(sessionCtxSrc.includes("if (action.steeringPending !== undefined) patc
 }
 console.log('PASS pending flag + guarded remove (types + reducer)')
 
-// 13b. Pending identity: ONE-FLIGHT reservation per session (messageId + text) —
-//      reserved BEFORE the IPC and RETAINED past a successful ack, released ONLY
-//      when the real `user_message` upgrades the row this promote appended (live
-//      or replay) or when the promote fails / rejects. So a delayed same-text
-//      event can never upgrade another promote's row (no reverse scan, no
-//      cross-assignment), a second ↑ is rejected while the first is in flight, a
-//      late success appends no duplicate, and failure guarded-removes AND frees
-//      the slot.
-assert.ok(bridge.includes('function pendingUpgradePatch'), 'pendingUpgradePatch helper must exist')
-assert.ok(bridge.includes('function findPendingUpgrade'), 'findPendingUpgrade helper must exist')
-assert.ok(bridge.includes('function releasePendingPromote'), 'releasePendingPromote helper must exist')
-assert.ok(bridge.includes('function pendingPromoteReserved'), 'pendingPromoteReserved helper must exist')
-assert.ok(bridge.includes('type PendingPromote = {'), 'PendingPromote reservation type must exist')
-{
-  const ppStart = bridge.indexOf('function pendingUpgradePatch')
-  const ppEnd = bridge.indexOf('function findPendingUpgrade', ppStart)
-  const ppBlock = bridge.slice(ppStart, ppEnd > ppStart ? ppEnd : bridge.length)
-  assert.ok(ppBlock.includes("m.steeringPending !== true"), 'upgrade must apply ONLY to a still-pending row')
-  assert.ok(ppBlock.includes('m.content !== event.text'), 'upgrade must match text (two same-text turns stay distinct)')
-  assert.ok(ppBlock.includes("if (event.turnId !== undefined) patch.turnId = event.turnId"), 'upgrade backfills the EXACT turnId the producer shipped')
-  assert.ok(ppBlock.includes("if (event.runId !== undefined) patch.runId = event.runId"), 'upgrade backfills the EXACT runId the producer shipped')
-}
-{
-  // The reservation carries the promote's own row identity + its text (safety gate).
-  const tpStart = bridge.indexOf('type PendingPromote = {')
-  const tpEnd = bridge.indexOf('}', bridge.indexOf('text: string', tpStart))
-  const tpBlock = bridge.slice(tpStart, tpEnd > tpStart ? tpEnd : bridge.length)
-  assert.ok(tpBlock.includes('messageId: string'), 'reservation must carry its own row identity')
-  assert.ok(tpBlock.includes('text: string'), 'reservation carries the queue text (upgrade safety gate)')
-  assert.equal(tpBlock.includes('settled'), false, 'the reservation is NOT released at ack time (one flight through the upgrade)')
-}
-{
-  // EXPLICIT association by the ONE reservation: no reverse scan, no row scan.
-  const fuStart = bridge.indexOf('function findPendingUpgrade')
-  const fuEnd = bridge.indexOf('function releasePendingPromote', fuStart)
-  const fuBlock = bridge.slice(fuStart, fuEnd > fuStart ? fuEnd : bridge.length)
-  assert.equal(fuBlock.includes('for (let i = list.length - 1; i >= 0; i--)'), false, 'upgrade must NOT reverse-scan rows (reverse-most can cross-assign same-text promotes)')
-  assert.equal(/for \(let i = \w+\.length - 1; i >= 0; i--\)/.test(fuBlock), false, 'no reverse index scan anywhere in the upgrade lookup')
-  assert.ok(fuBlock.includes('if (!reserved) return undefined'), 'an event with no reservation can never consume a promoted row')
-  assert.ok(fuBlock.includes('if (reserved.text !== event.text) return undefined'), 'the reservation text gates the match (safety)')
-  assert.ok(fuBlock.includes('(userMessages ?? []).find((x) => x.id === reserved.messageId)'), 'the reservation resolves its row by EXACT id (never by text position)')
-  assert.equal(fuBlock.includes('for (const rec of records)'), false, 'upgrade must NOT walk a record list (one flight, one reservation)')
-  assert.equal(bridge.includes('function findPendingUpgrade(\n  userMessages: Message[] | undefined,\n  event: AgentEvent,\n): Message | undefined'), false, 'findPendingUpgrade must take the reservation (explicit association)')
-}
-{
-  // Ownership-guarded release: a promote can never free another promote's slot.
-  const rpStart = bridge.indexOf('function releasePendingPromote')
-  const rpEnd = bridge.indexOf('function pendingPromoteReserved', rpStart)
-  const rpBlock = bridge.slice(rpStart, rpEnd > rpStart ? rpEnd : bridge.length)
-  assert.ok(rpBlock.includes('cur.messageId === messageId'), 'release must be ownership-guarded (only the owner frees the slot)')
-  assert.ok(rpBlock.includes('pending.delete(sessionId)'), 'release must delete the reservation')
-}
-{
-  // Seeding (reload) adopts ONLY rows still marked pending — never a text scan.
-  const psStart = bridge.indexOf('function pendingPromoteReserved')
-  const psEnd = bridge.indexOf('function resolveUserMessageAction', psStart)
-  const psBlock = bridge.slice(psStart, psEnd > psStart ? psEnd : bridge.length)
-  assert.ok(psBlock.includes("m.steeringPending !== true"), 'seed must adopt ONLY rows still marked pending')
-  assert.equal(psBlock.includes('m.content === text'), false, 'seed must never match by an external text (no historical scan)')
-}
-{
-  // Both upgrade call sites (live + replay) share the ONE reservation and BOTH
-  // release it, so whichever path delivers the event ends the flight exactly once.
-  assert.equal(bridge.split('pendingPromoteReserved(').length - 1, 3, 'live + replay call sites and the helper definition must all exist')
-  assert.ok(bridge.includes('pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)'), 'live path must resolve the shared reservation')
-  assert.ok(bridge.includes('pendingPromoteRef.current,\n              sid,\n              replayMsgs,'), 'replay path must resolve the SAME shared reservation')
-  assert.equal(bridge.split('resolveUserMessageAction(event, last, cur?.messages, reservedPromote)').length - 1, 1, 'live path must pass the reservation (explicit association)')
-  assert.equal(bridge.split('resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)').length - 1, 1, 'replay path must pass the SAME reservation')
-  assert.equal(bridge.split('if (decision.clearPending) {').length - 1, 2, 'BOTH live and replay backfill callers must release the slot on upgrade')
-  assert.equal(bridge.split('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)').length - 1, 2, 'live and replay must release the slot for the upgraded row id')
-  {
-    // Each release must sit inside a USER_MESSAGE backfill caller of the same
-    // session — never in an unrelated branch.
-    const liveIdx = bridge.indexOf('resolveUserMessageAction(event, last, cur?.messages, reservedPromote)')
-    const liveRel = bridge.indexOf('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)', liveIdx)
-    const liveEnd = bridge.indexOf("if (event.kind === 'queue_update') {", liveIdx)
-    assert.ok(liveRel > liveIdx && liveRel < liveEnd, 'the LIVE user_message backfill must release the slot')
-    const repIdx = bridge.indexOf('resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)')
-    const repRel = bridge.indexOf('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)', repIdx)
-    const repEnd = bridge.indexOf('replayMsgs.push(decision.message)', repIdx)
-    assert.ok(repRel > repIdx && repRel < repEnd, 'the REPLAY user_message backfill must release the slot')
-  }
-}
+// 13b. Pending identity: FIFO records per session. Each exact-text event upgrades
+// the oldest matching record; different text and ordinary rows never cross-assign.
+assert.ok(bridge.includes('type PendingPromote = {'), 'PendingPromote record type must exist')
+assert.ok(bridge.includes("state: 'pending' | 'acked"), 'records must track pending/acked state')
+assert.ok(bridge.includes('type PendingPromoteRecords = Map<string, PendingPromote[]>'), 'pending records must be per-session FIFO arrays')
+assert.ok(bridge.includes('markPendingPromoteAcked'), 'successful ack must mark only own record')
+assert.ok(bridge.includes('const record = reserved?.find((r) => r.text === event.text)'), 'resolver must choose oldest exact-text record')
+assert.equal(bridge.includes('pendingPromoteRef.current.has(sessionId)) return false'), false, 'multiple promotes must not use one-flight block')
+assert.equal(bridge.includes('pendingPromoteRef.current.set(sessionId, reservation)'), false, 'records must append to session FIFO')
+assert.ok(bridge.includes('pendingPromoteRef.current.set(sessionId, [...records, reservation])'), 'promote must append record in click order')
+assert.ok(bridge.includes('pending.get(sessionId)?.find((r) => r.messageId === messageId)'), 'ack must target own record')
+assert.ok(bridge.includes('window.api.agentQueuePromote({ sessionId, text })'), 'native promote signature stays unchanged')
 {
   const prStart = bridge.indexOf('const promoteQueuedMessage = useCallback(')
   const prEnd = bridge.indexOf('const activeId = store.activeSessionId', prStart)
   const prBlock = bridge.slice(prStart, prEnd > prStart ? prEnd : bridge.length)
-  // Reservation precedes the IPC call itself (event-before-ack must find it).
-  const setIdx = prBlock.indexOf('pendingPromoteRef.current.set(sessionId, reservation)')
-  const ipcIdx = prBlock.indexOf('window.api.agentQueuePromote({ sessionId, text })')
-  const appIdx = prBlock.indexOf("type: 'message/append'")
-  const tryIdx = prBlock.indexOf('try {')
-  assert.ok(setIdx !== -1, 'promote must reserve the pending row id (pendingPromoteRef)')
-  assert.ok(ipcIdx !== -1, 'promote must still call agentQueuePromote')
-  assert.ok(appIdx !== -1, 'promote must dispatch the optimistic row')
-  assert.ok(setIdx < ipcIdx, 'the reservation must happen BEFORE the IPC call (event-before-ack can upgrade)')
-  assert.ok(setIdx < appIdx, 'the reservation must happen BEFORE the optimistic append')
-  // IMMEDIATE DISPLAY: the append is synchronously dispatched on click, before the
-  // native IPC is invoked or awaited — the row is visible without waiting for the ack.
-  assert.ok(appIdx < ipcIdx, 'optimistic append must be dispatched BEFORE the IPC call (immediate display)')
-  assert.ok(appIdx < tryIdx, 'optimistic append must happen before ANY await (no ack gating)')
-  assert.ok(tryIdx < ipcIdx, 'the native IPC must stay inside the async try block (deferred processing)')
-  // Exactly one native call, unchanged, and no abort/cancel touched.
-  assert.equal(prBlock.split('window.api.agentQueuePromote').length - 1, 1, 'exactly ONE agentQueuePromote call (native call/order unchanged)')
-  assert.equal(prBlock.split('window.api.agentQueuePromote({ sessionId, text })').length - 1, 1, 'the native call signature must be unchanged')
-  assert.equal(prBlock.includes('agentQueueRemove'), false, 'promote must not remove queue entries itself')
-  assert.equal(prBlock.includes('agentCancel'), false, 'promote must not abort the run')
-  assert.equal(prBlock.includes('drainQueue'), false, 'promote must not drain the queue itself (main owns it)')
-  assert.equal(prBlock.includes('AbortController'), false, 'promote must not abort anything')
-  // Optimistic append shape: one row, steering + pending.
-  assert.ok(prBlock.includes("role: 'user',"), 'optimistic row is a user row')
-  assert.ok(prBlock.includes('steering: true,'), 'optimistic row keeps the steering flag')
-  assert.ok(prBlock.includes('steeringPending: true,'), 'optimistic row carries the pending marker')
-  assert.ok(prBlock.includes('content: text,'), 'optimistic row carries the queue text verbatim')
-  assert.ok(prBlock.includes('id: pendingId,'), 'optimistic row identity is the reserved pendingId')
-  // Text-only: the queue payload has no attachment/KB metadata — invent none.
-  assert.equal(/attachments:/.test(prBlock), false, 'optimistic row must NOT invent attachments')
-  assert.equal(/knowledgeBases:/.test(prBlock), false, 'optimistic row must NOT invent knowledgeBases')
-  assert.equal(/kbSegments:/.test(prBlock), false, 'optimistic row must NOT invent kbSegments')
-  // Identity-based, NOT text-based: a historical same-text user row must never
-  // suppress this new row (two distinct same-text ordinary turns stay distinct).
-  assert.equal(prBlock.includes('storeRef.current.sessions.find((s) => s.id === sessionId)'), false, 'promote must NOT re-read the store to gate the append (no text scan)')
-  assert.equal(prBlock.includes("m.role === 'user' && m.content === text"), false, 'promote must NOT use a global historical same-text check to suppress the row')
-  assert.equal(prBlock.split("type: 'message/append'").length - 1, 1, 'exactly ONE append (no late duplicate path)')
-  // ONE FLIGHT: reject any new promote while the session holds a reservation —
-  // from reservation through the real `user_message` upgrade.
-  assert.ok(prBlock.includes('if (pendingPromoteRef.current.has(sessionId)) return false'), 'a second promote must be rejected while the session holds a reservation (one flight)')
-  const hasIdx = prBlock.indexOf('if (pendingPromoteRef.current.has(sessionId)) return false')
-  assert.ok(hasIdx < setIdx, 'the one-flight guard must run BEFORE the slot is reserved')
-  assert.ok(hasIdx < appIdx, 'the one-flight guard must run BEFORE ANY append (no orphan row)')
-  assert.ok(hasIdx < ipcIdx, 'the one-flight guard must run BEFORE the native call (no second queue call)')
-  // No simultaneous same-text promotes: a per-session slot, never a per-text key.
-  assert.equal(prBlock.includes('settled'), false, 'the slot must NOT be released at ack time (one flight through the upgrade)')
-  assert.equal(prBlock.includes('PENDING_PROMOTE_MAX'), false, 'no multi-record list: one reservation per session')
-  // Failed ack + rejected IPC both guarded-remove AND release; success keeps BOTH.
-  assert.equal(prBlock.split("type: 'message/removePending'").length - 1, 2, 'both failed-ack and rejected-IPC paths must guarded-remove')
-  assert.equal(prBlock.split('releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)').length - 1, 2, 'both failed-ack and rejected-IPC paths must release the slot')
-  // The successful branch must contain no dispatch at all (the real event owns the row).
-  const okIdx = prBlock.indexOf('if (res?.ok !== true) {')
-  const catchIdx = prBlock.indexOf('} catch {')
-  assert.ok(okIdx !== -1, 'failed ack must be detected via res?.ok !== true')
-  assert.ok(catchIdx > okIdx, 'failed-ack branch must live inside the try/catch')
-  // The successful branch is the tail of the try block: from the END of the
-  // failed-ack block (the `return false` that closes it) to `} catch {`.
-  const failEnd = prBlock.indexOf('return false', okIdx)
-  assert.ok(failEnd > okIdx && failEnd < catchIdx, 'failed-ack branch must return false inside the try block')
-  const okBranch = prBlock.slice(failEnd + 'return false'.length, catchIdx)
-  assert.ok(okBranch.includes('return true'), 'successful ack must resolve true')
-  assert.equal(okBranch.includes('dispatch('), false, 'a successful ack must NOT touch the row (real event upgrades it)')
-  // SUCCESS RETAINS the reservation: pi consumes the promoted text later, at a
-  // turn boundary, so the delayed real event still needs the identity.
-  assert.equal(okBranch.includes('releasePendingPromote('), false, 'a successful ack must NOT release the slot (the delayed real event still needs it)')
-  assert.equal(okBranch.includes('consumePendingPromote('), false, 'a successful ack must NOT consume the reservation')
-  // THE RACE FIX: no `finally` may release the slot after the ack — that freed
-  // the reservation BEFORE the delayed event arrived, letting a second same-text
-  // promote reserve and be cross-assigned. Release happens ONLY on upgrade/failure.
-  assert.equal(prBlock.includes('} finally {'), false, 'promote must NOT release the reservation in finally (ack is not consumption)')
-  assert.equal(prBlock.includes('pendingPromoteRef.current.delete(sessionId)'), false, 'promote must not delete the slot on the settled path (only upgrade/failure release it)')
+  const append = prBlock.indexOf("type: 'message/append'")
+  const ipc = prBlock.indexOf('window.api.agentQueuePromote({ sessionId, text })')
+  assert.ok(append < ipc, 'optimistic append must precede IPC')
+  assert.equal(prBlock.split("type: 'message/append'").length - 1, 1, 'each promote appends one row')
+  assert.equal(prBlock.split('window.api.agentQueuePromote').length - 1, 1, 'each promote makes one native call')
+  assert.ok(prBlock.includes("state: 'pending'"), 'record starts pending')
+  assert.equal(prBlock.includes('agentQueueRemove'), false, 'promote must not alter native queue')
 }
-console.log('PASS promote optimistic append + guarded removal (source)')
-
-// 13c. Native queue path unchanged: `updateQueuedMessage` stays non-optimistic and
-//      `queue_update` remains the mirror's source of truth.
-{
-  const uqStart = bridge.indexOf('const updateQueuedMessage = useCallback(')
-  const uqEnd = bridge.indexOf('const cancelQueuedMessage = useCallback(', uqStart)
-  const uqBlock = bridge.slice(uqStart, uqEnd > uqStart ? uqEnd : bridge.length)
-  assert.equal(uqBlock.includes('steeringPending'), false, 'updateQueuedMessage must stay non-optimistic (no pending row)')
-  assert.equal(uqBlock.includes('message/append'), false, 'updateQueuedMessage must not append an optimistic bubble')
-  assert.ok(uqBlock.includes('window.api.agentQueuePromote'), 'updateQueuedMessage still promotes the original entry')
-}
-assert.ok(bridge.includes("if (event.kind === 'queue_update'"), 'queue_update handler must exist')
-assert.ok(bridge.includes('queueMirrorRef.current.set(sid, { steering, followUp })'), 'queue_update snapshot must remain the mirror source of truth')
-{
-  // The derive step must read from the mirror only — never from an optimistic row.
-  const dqStart = bridge.indexOf('const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined')
-  const dqEnd = bridge.indexOf('return {', dqStart)
-  const dqBlock = bridge.slice(dqStart, dqEnd > dqStart ? dqEnd : bridge.length)
-  assert.equal(dqBlock.includes('steeringPending'), false, 'display queue must not be affected by the pending marker')
-}
-console.log('PASS native queue path + mirror source-of-truth unchanged')
-
-// 13d. Pure replica of the pending lifecycle (no framework/dependency). Proves the
-//      promote appends its row BEFORE the native IPC runs (immediate display), the
-//      real event upgrades it once, an event-before-ack still yields ONE row, a
-//      concurrent second promote is rejected without a duplicate, and a failed /
-//      rejected ack removes only a still-pending row.
+// Pure FIFO replica. Keeps records and rows independent, including identical text.
 function pendingUpgradePatch(m, event) {
-  if (m.role !== 'user') return undefined
-  if (m.steeringPending !== true) return undefined
-  if (m.content !== event.text) return undefined
+  if (m.role !== 'user' || m.steeringPending !== true || m.content !== event.text) return undefined
   const patch = {}
   if (event.turnId !== undefined) patch.turnId = event.turnId
   if (event.runId !== undefined) patch.runId = event.runId
   return patch
 }
-// One-flight pending-promote reservation (mirrors PendingPromote in useAgentBridge):
-// one session slot binds the real event to one exact optimistic row id. Text is
-// only a safety check because native queue events carry no pending id.
-function findPendingUpgrade(msgs, event, reserved) {
-  if (event.text === undefined || !reserved) return undefined
-  if (reserved.text !== event.text) return undefined
-  const m = (msgs ?? []).find((x) => x.id === reserved.messageId)
-  return m && pendingUpgradePatch(m, event) ? m : undefined
+function findPendingUpgrade(msgs, event, records) {
+  if (event.text === undefined) return undefined
+  const record = records?.find((r) => r.text === event.text)
+  if (!record) return undefined
+  const row = (msgs ?? []).find((m) => m.id === record.messageId)
+  return row && pendingUpgradePatch(row, event) ? row : undefined
 }
-function releasePendingPromote(pending, sessionId, messageId) {
-  const cur = pending.get(sessionId)
-  if (cur && cur.messageId === messageId) pending.delete(sessionId)
+function releasePendingPromote(records, messageId) {
+  const i = records.findIndex((r) => r.messageId === messageId)
+  if (i >= 0) records.splice(i, 1)
 }
-function pendingPromoteReserved(pending, sessionId, msgs) {
-  const existing = pending.get(sessionId)
-  if (existing) return existing
-  for (const m of msgs ?? []) {
-    if (m.role !== 'user' || m.steeringPending !== true) continue
-    const seeded = { messageId: m.id, text: m.content }
-    pending.set(sessionId, seeded)
-    return seeded
-  }
-  return undefined
+function pendingPromoteReserved(records, _sessionId, msgs) {
+  if (records.length > 0) return records
+  const seeded = (msgs ?? [])
+    .filter((m) => m.role === 'user' && m.steeringPending === true)
+    .map((m) => ({ messageId: m.id, text: m.content, state: 'pending' }))
+  records.push(...seeded)
+  return seeded.length > 0 ? seeded : undefined
 }
 function applyUpdate(msgs, messageId, patch) {
   return msgs.map((m) => (m.id === messageId ? { ...m, ...patch } : m))
 }
 function removePending(msgs, messageId) {
   const idx = msgs.findIndex((m) => m.id === messageId && m.steeringPending === true)
-  if (idx < 0) return msgs
-  return [...msgs.slice(0, idx), ...msgs.slice(idx + 1)]
+  return idx < 0 ? msgs : [...msgs.slice(0, idx), ...msgs.slice(idx + 1)]
 }
-function upgradeEvent(msgs, event, reserved, pending, sessionId) {
-  const row = findPendingUpgrade(msgs, event, reserved)
+function upgradeEvent(msgs, event, records) {
+  const row = findPendingUpgrade(msgs, event, records)
   if (!row) return { msgs, upgraded: false }
   const patch = pendingUpgradePatch(row, event)
-  if (!patch) return { msgs, upgraded: false }
   const next = applyUpdate(msgs, row.id, { ...patch, steeringPending: false })
-  // Mirrors BOTH live/replay backfill callers: clearPending + matching session
-  // releases the exact reservation, and no later event can reuse this row.
-  if (pending && sessionId !== undefined) releasePendingPromote(pending, sessionId, row.id)
-  return { msgs: next, upgraded: true }
+  releasePendingPromote(records, row.id)
+  return { msgs: next, upgraded: true, id: row.id }
 }
-
-// Click-order replica: reserve → immediate append → native IPC. Reservation stays
-// through successful ack; only real upgrade, cancellation + queue proof, or
-// failure/rejection releases it.
-function releaseAbortedPendingPromote(pending, queue, msgs, sessionId) {
-  const reserved = pending.get(sessionId)
-  if (!reserved) return true
-  const snapshot = queue.get(sessionId)
-  if (!snapshot) return false
-  if (snapshot.steering.includes(reserved.text) || snapshot.followUp.includes(reserved.text)) return false
-  const next = removePending(msgs, reserved.messageId)
-  releasePendingPromote(pending, sessionId, reserved.messageId)
-  return next
-}
-promoteReplica.seq = 0
-function promoteReplica(seed, sessionId, text, ipc, slot = new Map()) {
-  const trace = []
-  if (slot.has(sessionId)) return { msgs: seed, ok: false, trace }
-  const pendingId = 'p' + ++promoteReplica.seq
-  slot.set(sessionId, { messageId: pendingId, text })
-  trace.push('reserve')
-  let msgs = [
-    ...seed,
-    { id: pendingId, role: 'user', content: text, createdAt: 1, steering: true, steeringPending: true },
-  ]
-  trace.push('append')
+let seq = 0
+function promoteReplica(seed, sessionId, text, ipc, records = []) {
+  const id = 'p' + ++seq
+  records.push({ messageId: id, text, state: 'pending' })
+  const msgs = [...seed, { id, role: 'user', content: text, steering: true, steeringPending: true }]
+  const result = { msgs, records, pendingId: id, trace: ['reserve', 'append'] }
   try {
-    const res = ipc({ sessionId, text, pendingId, msgs, slot })
-    trace.push('ipc')
-    if (res?.ok !== true) {
-      msgs = removePending(msgs, pendingId)
-      releasePendingPromote(slot, sessionId, pendingId)
-      return { msgs, ok: false, trace, pendingId }
-    }
-    return { msgs, ok: true, trace, pendingId }
+    result.trace.push('ipc')
+    const ack = ipc({ sessionId, text, records, msgs })
+    if (ack?.ok !== true) throw Error('ack failed')
+    const record = records.find((r) => r.messageId === id)
+    if (record) record.state = 'acked'
+    result.ok = true
   } catch {
-    msgs = removePending(msgs, pendingId)
-    releasePendingPromote(slot, sessionId, pendingId)
-    return { msgs, ok: false, trace, pendingId }
+    result.msgs = removePending(msgs, id)
+    releasePendingPromote(records, id)
+    result.ok = false
   }
+  return result
 }
-
 {
-  // (1) Immediate append-before-IPC and native path unchanged.
-  const seed = [{ id: 'a1', role: 'assistant', content: 'hi' }]
-  let ipcArg = null
-  const afterAck = promoteReplica(seed, 'S1', 'Ship it', (arg) => {
-    ipcArg = { sessionId: arg.sessionId, text: arg.text }
-    assert.equal(arg.msgs[arg.msgs.length - 1].steeringPending, true, 'IPC sees already-appended pending row')
-    return { ok: true }
-  })
-  const pendingId = afterAck.pendingId
-  assert.deepEqual(ipcArg, { sessionId: 'S1', text: 'Ship it' }, 'native IPC keeps exact payload/order')
-  assert.equal(afterAck.msgs.filter((m) => m.role === 'user').length, 1, 'one pending user row displays on promote')
-  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).steeringPending, true, 'displayed row carries pending marker')
-  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).steering, true, 'displayed row keeps steering flag')
-  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).content, 'Ship it', 'displayed row shows promoted text')
-  assert.deepEqual(afterAck.trace, ['reserve', 'append', 'ipc'], 'ordering stays reserve → append → native IPC')
-
-  // (2) Reservation survives successful ack; second ↑ is rejected until upgrade.
-  const slot = new Map()
-  const first = promoteReplica(seed, 'S1', 'Ship it', () => ({ ok: true }), slot)
-  assert.equal(slot.get('S1').messageId, first.pendingId, 'successful ack retains first reservation')
-  const second = promoteReplica(first.msgs, 'S1', 'Ship it', () => ({ ok: true }), slot)
-  assert.equal(second.ok, false, 'second promote is rejected while first reservation remains')
-  assert.deepEqual(second.msgs, first.msgs, 'rejected second promote appends no row')
-  assert.deepEqual(second.trace, [], 'rejected second promote performs no native call')
-  const upgraded = upgradeEvent(first.msgs, { kind: 'user_message', text: 'Ship it', runId: 'R1', turnId: 'T1' }, slot.get('S1'), slot, 'S1')
-  assert.equal(upgraded.upgraded, true, 'real event upgrades reserved row')
-  assert.equal(slot.has('S1'), false, 'upgrade releases reservation')
-  assert.equal(upgraded.msgs.find((m) => m.id === first.pendingId).steeringPending, false, 'upgrade clears pending marker')
-  const later = promoteReplica(upgraded.msgs, 'S1', 'Ship it', () => ({ ok: true }), slot)
-  assert.equal(later.ok, true, 'new promote works after prior upgrade')
-
-  // (3) Successful ack + cancellation: queue still contains target, so keep
-  // reservation. Removal snapshot proves target gone, so remove row and free ↑.
-  const cancelSlot = new Map()
-  const cancelled = promoteReplica(seed, 'S1', 'Cancel me', () => ({ ok: true }), cancelSlot)
-  const queued = new Map([['S1', { steering: ['Cancel me'], followUp: [] }]])
-  assert.equal(
-    releaseAbortedPendingPromote(cancelSlot, queued, cancelled.msgs, 'S1'),
-    false,
-    'cancel keeps reservation while native queue still contains promoted text',
-  )
-  assert.equal(cancelSlot.has('S1'), true, 'queue-preserved cancellation keeps one-flight reservation')
-  const removed = new Map([['S1', { steering: [], followUp: [] }]])
-  const releasedRows = releaseAbortedPendingPromote(cancelSlot, removed, cancelled.msgs, 'S1')
-  assert.equal(cancelSlot.has('S1'), false, 'queue removal releases reservation')
-  assert.equal(releasedRows.some((m) => m.id === cancelled.pendingId), false, 'queue removal removes optimistic pending row')
-  const afterCancel = promoteReplica(seed, 'S1', 'Later ↑', () => ({ ok: true }), cancelSlot)
-  assert.equal(afterCancel.ok, true, 'later ↑ works after cancellation and proven queue removal')
-
-  // (4) Missing queue snapshot is not proof of removal.
-  const unknownSlot = new Map()
-  const unknown = promoteReplica(seed, 'S1', 'Unknown queue', () => ({ ok: true }), unknownSlot)
-  assert.equal(
-    releaseAbortedPendingPromote(unknownSlot, new Map(), unknown.msgs, 'S1'),
-    false,
-    'missing queue snapshot keeps reservation (no unsafe immediate release)',
-  )
-  assert.equal(unknownSlot.has('S1'), true, 'missing queue proof keeps one-flight reservation')
-
-  // (5) EVENT-BEFORE-ACK: event clears reservation; late ack leaves row untouched.
-  const racedSlot = new Map()
-  let seenAtIpc = null
-  const raced = promoteReplica(seed, 'S1', 'Race', (arg) => {
-    const reservation = arg.slot.get('S1')
-    seenAtIpc = upgradeEvent(arg.msgs, { kind: 'user_message', text: arg.text, runId: 'R2', turnId: 'T2' }, reservation, arg.slot, arg.sessionId)
-    assert.equal(arg.slot.has('S1'), false, 'event-before-ack releases reservation before ack settles')
-    return { ok: true }
-  }, racedSlot)
-  assert.equal(seenAtIpc.upgraded, true, 'event-before-ack upgrades reserved row')
-  assert.equal(seenAtIpc.msgs.filter((m) => m.role === 'user').length, 1, 'event-before-ack yields one user row')
-  assert.equal(raced.ok, true, 'late success resolves true')
-  assert.equal(raced.msgs.filter((m) => m.role === 'user').length, 1, 'late success appends no duplicate')
-  assert.equal(raced.msgs.find((m) => m.id === raced.pendingId).steeringPending, true, 'late ack does not mutate row; event owns clear')
-  assert.deepEqual(raced.trace, ['reserve', 'append', 'ipc'], 'event-before-ack keeps native order')
-
-  // (6) Failed and rejected IPC clean reservation + pending row.
-  const failed = promoteReplica(seed, 'S1', 'Fail', () => ({ ok: false }))
-  assert.equal(failed.ok, false, 'failed ack resolves false')
-  assert.deepEqual(failed.msgs, seed, 'failed ack removes only pending row')
-  assert.equal(failed.msgs.some((m) => m.id === failed.pendingId), false, 'failed ack leaves no stale pending row')
-  const rejectedSlot = new Map()
-  const rejected = promoteReplica(seed, 'S1', 'Reject', () => { throw new Error('ipc rejected') }, rejectedSlot)
-  assert.equal(rejected.ok, false, 'rejected IPC resolves false')
-  assert.deepEqual(rejected.msgs, seed, 'rejected IPC removes only pending row')
-  assert.equal(rejectedSlot.has('S1'), false, 'rejected IPC releases reservation')
-
-  // (7) A/B same-text cross-upgrade is impossible because one-flight rejects B.
-  const abSlot = new Map()
-  const a = promoteReplica(seed, 'S1', 'same', () => ({ ok: true }), abSlot)
-  const b = promoteReplica(a.msgs, 'S1', 'same', () => ({ ok: true }), abSlot)
-  assert.equal(b.ok, false, 'same-text B is rejected while A reservation exists')
-  const aEvent = upgradeEvent(a.msgs, { kind: 'user_message', text: 'same', turnId: 'TA' }, abSlot.get('S1'), abSlot, 'S1')
-  assert.equal(aEvent.msgs.find((m) => m.id === a.pendingId).turnId, 'TA', 'A event upgrades A exact row')
-  assert.equal(aEvent.msgs.filter((m) => m.role === 'user').length, 1, 'B cannot create a second same-text optimistic row')
-  assert.equal(findPendingUpgrade(aEvent.msgs, { text: 'same', turnId: 'TB' }, abSlot.get('S1')), undefined, 'B event has no reservation to consume')
-
-  // (8) Historical same-text row remains ordinary; markerless event still upgrades.
-  const history = [
-    { id: 'u1', role: 'user', content: 'Ship it', turnId: 'T0', runId: 'R0' },
-    { id: 'a1', role: 'assistant', content: 'ok' },
-  ]
-  const dup = promoteReplica(history, 'S1', 'Ship it', () => ({ ok: true }))
-  assert.equal(dup.msgs.filter((m) => m.role === 'user').length, 2, 'historical same-text row does not suppress new row')
-  assert.equal(dup.msgs.find((m) => m.id === 'u1').turnId, 'T0', 'historical row stays untouched')
-  const dupSlot = new Map([['S1', { messageId: dup.pendingId, text: 'Ship it' }]])
-  const markerless = upgradeEvent(dup.msgs, { kind: 'user_message', text: 'Ship it' }, dupSlot.get('S1'), dupSlot, 'S1')
-  const markerlessRow = markerless.msgs.find((m) => m.id === dup.pendingId)
-  assert.equal(markerless.upgraded, true, 'markerless event still upgrades reserved row')
-  assert.equal('turnId' in markerlessRow, false, 'undefined turnId is not materialized')
-  assert.equal(markerlessRow.steeringPending, false, 'markerless upgrade clears pending')
-
-  // Ordinary same-text rows cannot be selected without exact reservation.
-  const twoTurns = [
-    { id: 'u1', role: 'user', content: 'again', turnId: 'T1', runId: 'R1' },
-    { id: 'u2', role: 'user', content: 'again', turnId: 'T2', runId: 'R1' },
-  ]
-  assert.equal(findPendingUpgrade(twoTurns, { text: 'again', turnId: 'T9' }, undefined), undefined, 'no reservation means no pending upgrade')
-  const pending = [{ id: 'p', role: 'user', content: 'again', steeringPending: true }]
-  assert.equal(findPendingUpgrade(pending, { text: 'again', turnId: 'T9' }, { messageId: 'other', text: 'again' }), undefined, 'wrong exact id cannot cross-upgrade')
+  const seed = [{ id: 'a1', role: 'assistant', content: 'active' }]
+  const records = []
+  let calls = []
+  const a = promoteReplica(seed, 'S1', 'A', (x) => (calls.push(x.text), { ok: true }), records)
+  const b = promoteReplica(a.msgs, 'S1', 'B', (x) => (calls.push(x.text), { ok: true }), records)
+  assert.deepEqual(calls, ['A', 'B'], 'A/B native calls keep click order')
+  assert.deepEqual(records.map((r) => r.text), ['A', 'B'], 'records keep click order')
+  assert.deepEqual(b.msgs.slice(-2).map((m) => m.content), ['A', 'B'], 'rows keep click order')
+  const eventB = upgradeEvent(b.msgs, { text: 'B', turnId: 'TB' }, records)
+  assert.equal(eventB.id, b.pendingId, 'B event upgrades B row')
+  assert.equal(records[0].messageId, a.pendingId, 'A remains oldest pending record')
+  const eventA = upgradeEvent(eventB.msgs, { text: 'A', turnId: 'TA' }, records)
+  assert.equal(eventA.id, a.pendingId, 'A event upgrades A row')
+  assert.equal(records.length, 0, 'both records release independently')
 }
-console.log('PASS optimistic promote lifecycle (pure replica)')
+{
+  const records = []
+  const first = promoteReplica([], 'S1', 'same', () => ({ ok: true }), records)
+  const second = promoteReplica(first.msgs, 'S1', 'same', () => ({ ok: true }), records)
+  const firstEvent = upgradeEvent(second.msgs, { text: 'same', turnId: 'T1' }, records)
+  assert.equal(firstEvent.id, first.pendingId, 'same-text event uses FIFO first record')
+  const secondEvent = upgradeEvent(firstEvent.msgs, { text: 'same', turnId: 'T2' }, records)
+  assert.equal(secondEvent.id, second.pendingId, 'next same-text event uses FIFO second record')
+}
+{
+  const records = []
+  const seed = [{ id: 'old', role: 'user', content: 'same', turnId: 'old' }]
+  const promoted = promoteReplica(seed, 'S1', 'same', () => ({ ok: true }), records)
+  assert.equal(findPendingUpgrade(promoted.msgs, { text: 'same' }, undefined), undefined, 'ordinary event without records cannot consume row')
+  const failed = promoteReplica(promoted.msgs, 'S1', 'fail', () => ({ ok: false }), records)
+  assert.equal(failed.ok, false, 'failed promote returns false')
+  assert.ok(failed.msgs.some((m) => m.id === promoted.pendingId), 'failure removes only own row')
+  assert.equal(failed.msgs.some((m) => m.content === 'fail'), false, 'failed row is removed')
+  assert.equal(records.length, 1, 'failure leaves unrelated record intact')
+}
+{
+  // Event-before-ack: resolver sees reserved record before ack marks it acked.
+  const records = []
+  let upgraded
+  const raced = promoteReplica([], 'S1', 'race', ({ msgs }) => {
+    upgraded = upgradeEvent(msgs, { text: 'race', turnId: 'T' }, records)
+    return { ok: true }
+  }, records)
+  assert.equal(upgraded.id, raced.pendingId, 'event-before-ack resolves own record')
+  assert.equal(raced.ok, true, 'late ack still succeeds')
+  assert.equal(raced.msgs.length, 1, 'late ack appends no duplicate')
+}
+
 // 13-bis. NO GHOST PENDING MARKER ACROSS PERSISTENCE / RELOAD.
 //     `steeringPending` is an ephemeral optimistic marker: a row persisted with
 //     it still set survives a reload and re-seeds a pending-promote record, so a
@@ -1981,7 +1713,8 @@ assert.ok(
       },
     ],
   }).sessions[0].messages
-  const seeded = pendingPromoteReserved(new Map(), 'S1', reloaded)
+  const seededRecords = []
+  const seeded = pendingPromoteReserved(seededRecords, 'S1', reloaded)
   assert.equal(seeded, undefined, 'a reloaded ghost row seeds NO pending-promote record')
   assert.equal(
     findPendingUpgrade(reloaded, { kind: 'user_message', text: 'Ship it', turnId: 'T9' }, seeded),
@@ -2500,6 +2233,117 @@ console.log('PASS trace category + one bounded prompt row (source wiring)')
 console.log('PASS trace category fallback + one bounded prompt row (behavior)')
 console.log('PASS persisted prompt row + reload replay = one row (no duplicate)')
 
+// 14d. Queue mirror occurrence IDs: duplicate text stays independently addressable
+// inside each snapshot. Native queue remains text-only, so native duplicate
+// occurrences are not fully distinguishable after crossing IPC.
+const queueHashBlock = bridge.slice(bridge.indexOf('const queueHash ='), bridge.indexOf('/** Optimistic promote reservation'))
+assert.ok(queueHashBlock.includes("layer: 'steering' | 'followUp', index: number"), 'mirror ID must include queue layer and occurrence index')
+assert.ok(queueHashBlock.includes("layer + '\\u0000' + index"), 'mirror hash must encode occurrence identity')
+assert.ok(bridge.includes("queueHash(activeId, text, 'steering', index)"), 'steering mirror IDs must include index')
+assert.ok(bridge.includes("queueHash(activeId, text, 'followUp', index)"), 'followUp mirror IDs must include index')
+assert.ok(bridge.includes("queueHash(sid, text, 'steering', index)"), 'steering lookup must use exact generated ID')
+assert.ok(bridge.includes("queueHash(sid, text, 'followUp', index)"), 'followUp lookup must use exact generated ID')
+const mirrorId = (sid, text, layer, index) => {
+  let h = 0
+  const s = sid + '\\u0000' + layer + '\\u0000' + index + '\\u0000' + text
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0
+  return 'q' + (h >>> 0).toString(36)
+}
+assert.notEqual(mirrorId('S', 'same', 'steering', 0), mirrorId('S', 'same', 'steering', 1), 'same-layer duplicate queue occurrences need unique IDs')
+assert.notEqual(mirrorId('S', 'same', 'steering', 0), mirrorId('S', 'same', 'followUp', 0), 'cross-layer duplicate queue occurrences need unique IDs')
+console.log('PASS duplicate queue snapshot IDs')
+
+// 14d-2. Promoted queue items hide from QueueStrip IMMEDIATELY: each renderer
+// reservation consumes one same-text occurrence from the derived queue (text-count
+// matching, since the native queue is text-only), regardless of which native layer
+// the snapshot currently reports. Failure releases its record → occurrence reappears.
+// Real body sliced verbatim from useAgentBridge.ts so the assertions cannot rot.
+{
+  const fnStart = bridge.indexOf('function hideReservedQueueItems')
+  assert.ok(fnStart > -1, 'hideReservedQueueItems helper must exist')
+  const fnEnd = bridge.indexOf('/** Find oldest still-reserved promote', fnStart)
+  const body = bridge.slice(fnStart, fnEnd > fnStart ? fnEnd : bridge.length)
+  // Strip the TS signature: params + return type annotations are not valid JS.
+  // Mirror sliceFnFrom: match to the CLOSE PAREN, take the first body brace after.
+  const paren = body.indexOf('(')
+  let pd = 0
+  let closeParen = -1
+  for (let j = paren; j < body.length; j++) {
+    if (body[j] === '(') pd++
+    else if (body[j] === ')') {
+      pd--
+      if (pd === 0) { closeParen = j; break }
+    }
+  }
+  assert.ok(closeParen > -1, 'hideReservedQueueItems parameter list must be balanced')
+  const bodyOpen = body.indexOf('{', closeParen)
+  let depth = 0
+  let closeBrace = -1
+  for (let j = bodyOpen; j < body.length; j++) {
+    if (body[j] === '{') depth++
+    else if (body[j] === '}') {
+      depth--
+      if (depth === 0) { closeBrace = j; break }
+    }
+  }
+  assert.ok(closeBrace > -1, 'hideReservedQueueItems body must be balanced')
+  // The body keeps TS type annotations (Map<string, number>). Erase them so the
+  // plain-JS eval stays faithful: only `: Type` / `<...>` generics after known
+  // JS tokens are stripped — string literals and the data itself are untouched.
+  const fnBody = body
+    .slice(bodyOpen + 1, closeBrace)
+    .replace(/new Map<string, number>\(\)/g, 'new Map()')
+  const hideFn = new Function('items', 'records', fnBody)
+  const item = (id, text) => ({ id, text, createdAt: 0 })
+  const snapshot = [item('a1', 'A'), item('b1', 'B'), item('a2', 'A'), item('c1', 'C')]
+  // Click ↑ on the first A once → exactly one A hides, B/C and the second A stay.
+  assert.deepEqual(hideFn(snapshot, [{ messageId: 'r1', text: 'A', queueId: 'a1', state: 'pending' }]),
+    [item('b1', 'B'), item('a2', 'A'), item('c1', 'C')], 'one reservation hides exactly one matching occurrence')
+  // Two same-text reservations hide two occurrences; others stay visible.
+  assert.deepEqual(hideFn(snapshot, [
+    { messageId: 'r1', text: 'A', queueId: 'a1', state: 'acked' },
+    { messageId: 'r2', text: 'A', queueId: 'a2', state: 'pending' },
+  ]), [item('b1', 'B'), item('c1', 'C')], 'two reservations hide two same-text occurrences')
+  // Promoted text moving layers (steering → followUp rebuild) stays hidden: matching is by text count, not queueId.
+  assert.deepEqual(hideFn([item('a3', 'A'), item('b1', 'B')], [{ messageId: 'r1', text: 'A', queueId: 'a1', state: 'acked' }]),
+    [item('b1', 'B')], 'layer move keeps the promoted occurrence hidden')
+  // Failed promote: record released → the occurrence reappears.
+  assert.deepEqual(hideFn(snapshot, []), snapshot, 'released reservation restores every occurrence')
+  // More reservations than occurrences (already-consumed edge): hide what exists, no crash, no over-filter.
+  assert.deepEqual(hideFn([item('b1', 'B')], [{ messageId: 'r1', text: 'A', queueId: 'a1', state: 'acked' }]),
+    [item('b1', 'B')], 'reservation without a matching occurrence hides nothing else')
+}
+console.log('PASS promoted queue items hide immediately + restore on release')
+
+// 14e. Event-before-React-visibility: reservation resolves exact row identity
+// even when optimistic append is not present in captured render state.
+{
+  const records = [{ messageId: 'reserved', text: 'race', state: 'pending' }]
+  const decision = (() => {
+    const record = records.find((r) => r.text === 'race')
+    const row = undefined ?? { id: record.messageId, role: 'user', content: record.text, steeringPending: true }
+    return pendingUpgradePatch(row, { text: 'race', turnId: 'T' })
+      ? { action: 'backfill', messageId: row.id }
+      : { action: 'append' }
+  })()
+  assert.deepEqual(decision, { action: 'backfill', messageId: 'reserved' }, 'event before React visibility targets reserved row')
+  assert.ok(bridge.includes('const target = m ?? {'), 'missing optimistic row must resolve via reserved target')
+}
+console.log('PASS event-before-React-visibility one row')
+
+// 14f. Pending placement source/pure check: showPending must render before pending
+// rows when no persisted assistant exists; persisted assistant path stays adjacency.
+const messageList = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'MessageList.tsx'), 'utf8')
+const spinnerAt = messageList.indexOf('{showPending && (')
+const latePendingAt = messageList.indexOf('{lastAssistantIdx < 0 && pendingPromotes.map')
+assert.ok(spinnerAt >= 0 && latePendingAt > spinnerAt, 'pending-after-showPending adjacency must be explicit')
+const placement = (hasAssistant, transcript, pending, show) => {
+  const last = hasAssistant ? transcript.lastIndexOf('assistant') : -1
+  return last < 0 ? [...transcript, ...(show ? ['spinner'] : []), ...pending] : [...transcript.slice(0, last + 1), ...pending, ...transcript.slice(last + 1)]
+}
+assert.deepEqual(placement(false, ['user'], ['promote'], true), ['user', 'spinner', 'promote'], 'spinner precedes pending when assistant is ephemeral')
+assert.deepEqual(placement(true, ['user', 'assistant'], ['promote'], true), ['user', 'assistant', 'promote'], 'pending follows persisted assistant')
+console.log('PASS pending-after-showPending adjacency')
 
 // 15. Slice 4 (renderer): ONE ToolCallRow renders EVERY trace segment —
 //     tool / skill / plugin / terminal / prompt — each with its own distinct

@@ -78,11 +78,16 @@ export default function MessageList({
         (m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system' || m.role === 'tool-call',
       )
     : []
+  // Keep state order append-only for replay, but place optimistic promotes next
+  // to active assistant in display order. Native user_message later clears marker,
+  // putting row back into normal transcript without changing persisted order.
+  const pendingPromotes = visible.filter((m) => m.role === 'user' && m.steeringPending === true)
+  const transcript = visible.filter((m) => !(m.role === 'user' && m.steeringPending === true))
 
   const isRunning = running ?? active?.running ?? false
   const lastUserMessageId = (() => {
-    for (let i = visible.length - 1; i >= 0; i--) {
-      if (visible[i].role === 'user') return visible[i].id
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === 'user') return transcript[i].id
     }
     return null
   })()
@@ -90,32 +95,41 @@ export default function MessageList({
   // Ephemeral pending: agent running and no assistant reply after last user message.
   const showPending = ((): boolean => {
     if (!active?.running) return false
-    if (visible.length === 0) return true
+    if (transcript.length === 0) return true
     let lastUserIdx = -1
-    for (let i = visible.length - 1; i >= 0; i--) {
-      if (visible[i].role === 'user') {
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === 'user') {
         lastUserIdx = i
         break
       }
     }
     if (lastUserIdx === -1) {
-      return !visible.some((m) => m.role === 'assistant')
+      return !transcript.some((m) => m.role === 'assistant')
     }
-    return !visible.slice(lastUserIdx + 1).some((m) => m.role === 'assistant')
+    return !transcript.slice(lastUserIdx + 1).some((m) => m.role === 'assistant')
   })()
 
-  const lastMsg = visible[visible.length - 1]
+  const lastMsg = transcript[transcript.length - 1]
   const lastContentLen = lastMsg?.content?.length ?? 0
   // Thinking-only stream never bumps content length — pin must track thinking growth too.
   const lastThinkingLen = lastMsg?.thinking?.length ?? 0
 
   // Index of last assistant message (for follow-up chip placement)
   const lastAssistantIdx = (() => {
-    for (let i = visible.length - 1; i >= 0; i--) {
-      if (visible[i].role === 'assistant') return i
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      if (transcript[i].role === 'assistant') return i
     }
     return -1
   })()
+  const displayMessages =
+    lastAssistantIdx < 0
+      ? transcript
+      : [
+          ...transcript.slice(0, lastAssistantIdx + 1),
+          ...pendingPromotes,
+          ...transcript.slice(lastAssistantIdx + 1),
+        ]
+  const lastAssistantDisplayIdx = displayMessages.findLastIndex((m) => m.role === 'assistant')
 
   // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
@@ -183,7 +197,7 @@ export default function MessageList({
           description={c.title ? c.body : undefined}
         />
       ))}
-      {visible.map((m, i) => (
+      {displayMessages.map((m, i) => (
         <React.Fragment key={m.id}>
           {m.role === 'tool-call' ? (
             <ToolCallRow message={m} />
@@ -191,7 +205,7 @@ export default function MessageList({
           <MessageBubble
             message={m}
             canEdit={!isPreview && m.id === lastUserMessageId && !isRunning}
-            isLastAssistant={i === lastAssistantIdx}
+            isLastAssistant={i === lastAssistantDisplayIdx}
             sessionId={active?.id}
             onEditSave={
               onEditSave && active
@@ -219,7 +233,7 @@ export default function MessageList({
             </div>
           )}
           {/* Follow-up chips: only on last finished assistant with followUps */}
-          {i === lastAssistantIdx &&
+          {i === lastAssistantDisplayIdx &&
             !active?.running &&
             m.durationMs != null &&
             m.followUps &&
@@ -261,6 +275,16 @@ export default function MessageList({
           </div>
         </div>
       )}
+      {/* With no persisted assistant yet, keep promote rows below ephemeral output. */}
+      {lastAssistantIdx < 0 && pendingPromotes.map((m) => (
+        <MessageBubble
+          key={m.id}
+          message={m}
+          canEdit={false}
+          isLastAssistant={false}
+          sessionId={active?.id}
+        />
+      ))}
       {/* Unlinked artifact tray: artifacts with format but no messageId */}
       {active.artifacts.filter((a) => a.format && !a.messageId).length > 0 && (
         <div className="ft-artifact-tray">

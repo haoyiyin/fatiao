@@ -314,6 +314,8 @@ type UserMsgDecision =
       runId?: string
       /** Clear the ephemeral optimistic marker: the row is now real. */
       clearPending?: boolean
+      /** Event consumed before optimistic append became visible to React. */
+      consumedBeforeRender?: boolean
     }
   | { action: 'append'; message: Message }
 
@@ -343,106 +345,150 @@ function pendingUpgradePatch(
   return patch
 }
 
-/** One-flight pending-promote reservation: the optimistic row id plus the
- * queue text it was promoted from.
- * The native `user_message` event carries NO pending id, so the renderer keeps
- * ONE reservation per session: it is created BEFORE the IPC (the event can
- * arrive before the ack settles) and it OUTLIVES a successful ack — pi consumes
- * the text later, at a turn boundary, so `ok` is not a consumption signal.
- * The slot is released ONLY when the real `user_message` upgrades the row this
- * promote appended, or when the promote fails / rejects. That is what makes the
- * second ↑ click rejectable and makes cross-assignment impossible: a delayed
- * same-text event is matched by this reservation's EXACT row id, never by a
- * reverse scan over pending rows. Renderer-local, per-session, never persisted. */
+/** Renderer-local promote reservations. Native `user_message` carries no pending
+ * id, so records stay FIFO per session and resolve oldest exact-text record.
+ * `acked` means IPC succeeded; record still waits for real consumption. */
 type PendingPromote = {
-  /** Row id of the optimistic bubble this promote appended (exact identity). */
   messageId: string
-  /** Queue text verbatim — a SAFETY gate on upgrade, never the identity. */
   text: string
+  /** Exact queue occurrence clicked before native text-only IPC. */
+  queueId: string
+  state: 'pending' | 'acked'
+  /** Keep exact reservation until reducer-visible row closes event-before-render race. */
+  eventConsumed?: boolean
 }
 
-/** Find the ONE optimistic promote row this real `user_message` event upgrades.
- * Association is the session's single reservation, resolved by its EXACT pending
- * row id — never a reverse scan over pending rows and never a historical text
- * scan. So a delayed same-text event upgrades the row ITS OWN promote appended
- * and can never adopt a different same-text promote's row, and an ordinary
- * same-text event (duplicate echo, replayed older turn) holding no reservation
- * can never consume a promoted row.
- * `text` is re-checked on the RESERVATION and again on the ROW itself
- * (role / steeringPending / content), so an already-upgraded, removed or
- * non-pending row is never reused. */
+type PendingPromoteRecords = Map<string, PendingPromote[]>
+
+/** Hide one queue occurrence per renderer reservation. Native snapshots may move
+ * text between layers, so reservations match text by count after IPC. */
+function hideReservedQueueItems(items: QueuedMessage[], records: PendingPromote[] | undefined): QueuedMessage[] {
+  const hidden = new Map<string, number>()
+  for (const record of records ?? []) hidden.set(record.text, (hidden.get(record.text) ?? 0) + 1)
+  return items.filter((item) => {
+    const count = hidden.get(item.text) ?? 0
+    if (count === 0) return true
+    hidden.set(item.text, count - 1)
+    return false
+  })
+}
+
+/** Find oldest still-reserved promote for exact text. Native cannot disambiguate
+ * identical queue entries; renderer never scans historical rows or cross-assigns
+ * outside its own FIFO records. */
 function findPendingUpgrade(
   userMessages: Message[] | undefined,
   event: AgentEvent,
-  reserved: PendingPromote | undefined,
-): Message | undefined {
+  reserved: PendingPromote[] | undefined,
+): { message: Message; visible: boolean } | undefined {
   if (event.text === undefined) return undefined
-  if (!reserved) return undefined
-  if (reserved.text !== event.text) return undefined
-  const m = (userMessages ?? []).find((x) => x.id === reserved.messageId)
-  if (m && pendingUpgradePatch(m, event)) return m
-  return undefined
+  const record = reserved?.find((r) => r.text === event.text)
+  if (!record) return undefined
+  const m = (userMessages ?? []).find((x) => x.id === record.messageId)
+  if (record.eventConsumed && (!m || m.steeringPending === true)) {
+    const target = m ?? {
+      id: record.messageId,
+      role: 'user' as const,
+      content: record.text,
+      createdAt: 0,
+      steeringPending: true,
+    }
+    return { message: target, visible: !!m }
+  }
+  // React may not have rendered optimistic append yet. Reservation still owns
+  // row identity; reducer receives append before this update, so update lands
+  // on reserved row without duplicate append.
+  const target = m ?? {
+    id: record.messageId,
+    role: 'user' as const,
+    content: record.text,
+    createdAt: 0,
+    steeringPending: true,
+  }
+  return pendingUpgradePatch(target, event) ? { message: target, visible: !!m } : undefined
 }
 
-/** Release the one-flight reservation. Idempotent and ownership-guarded: the
- * slot is dropped only while it still belongs to `messageId`, so a promote can
- * never release another promote's identity. */
+/** Remove exactly one record by row id. */
 function releasePendingPromote(
-  pending: Map<string, PendingPromote>,
+  pending: PendingPromoteRecords,
   sessionId: string,
   messageId: string,
 ): void {
-  const cur = pending.get(sessionId)
-  if (cur && cur.messageId === messageId) pending.delete(sessionId)
+  const records = pending.get(sessionId)
+  if (!records) return
+  const next = records.filter((r) => r.messageId !== messageId)
+  if (next.length > 0) pending.set(sessionId, next)
+  else pending.delete(sessionId)
 }
 
-/** Release cancelled promote only after queue mirror proves text is gone.
- * Missing snapshot is not proof: keep reservation until queue_update arrives.
- * Queue ownership stays native; this only removes renderer optimism. */
+function markPendingPromoteAcked(
+  pending: PendingPromoteRecords,
+  sessionId: string,
+  messageId: string,
+): void {
+  const record = pending.get(sessionId)?.find((r) => r.messageId === messageId)
+  if (record && !record.eventConsumed) record.state = 'acked'
+}
+
+function markPendingPromoteEvent(
+  pending: PendingPromoteRecords,
+  sessionId: string,
+  messageId: string,
+): void {
+  const record = pending.get(sessionId)?.find((r) => r.messageId === messageId)
+  if (record) record.eventConsumed = true
+}
+
+/** Release cancelled promotes only after queue mirror proves each text is gone.
+ * Duplicate text remains reserved while any matching queue entry remains. */
 function releaseAbortedPendingPromote(
-  pending: Map<string, PendingPromote>,
+  pending: PendingPromoteRecords,
   queue: Map<string, { steering: string[]; followUp: string[] }>,
   dispatch: (a: SessionAction) => void,
   sessionId: string,
 ): boolean {
-  const reserved = pending.get(sessionId)
-  if (!reserved) return true
+  const records = pending.get(sessionId)
+  if (!records) return true
   const snapshot = queue.get(sessionId)
   if (!snapshot) return false
-  if (snapshot.steering.includes(reserved.text) || snapshot.followUp.includes(reserved.text)) return false
-  dispatch({ type: 'message/removePending', sessionId, messageId: reserved.messageId })
-  releasePendingPromote(pending, sessionId, reserved.messageId)
+  const queued = [...snapshot.steering, ...snapshot.followUp]
+  const keep = records.filter((r) => queued.includes(r.text))
+  for (const record of records) {
+    if (!keep.includes(record)) {
+      dispatch({ type: 'message/removePending', sessionId, messageId: record.messageId })
+    }
+  }
+  if (keep.length > 0) {
+    pending.set(sessionId, keep)
+    return false
+  }
+  pending.delete(sessionId)
   return true
 }
 
-/** The session's one-flight reservation, seeded from a row still marked pending
- * when the in-memory slot is empty — e.g. after a reload, where the renderer's
- * ref is gone but the persisted row still carries `steeringPending`. Seeding
- * adopts the FIRST pending row in message order (= promote order); it is never a
- * historical same-text scan, so an ordinary turn is never adopted. The seeded
- * slot is stored so the upgrade releases it exactly once, shared across the
- * live and replay paths. */
+/** Seed every pending row in message order. Persistence normally strips marker;
+ * this keeps reload handling correct without historical text matching. */
 function pendingPromoteReserved(
-  pending: Map<string, PendingPromote>,
+  pending: PendingPromoteRecords,
   sessionId: string,
   userMessages: Message[] | undefined,
-): PendingPromote | undefined {
+): PendingPromote[] | undefined {
   const existing = pending.get(sessionId)
   if (existing) return existing
-  for (const m of userMessages ?? []) {
-    if (m.role !== 'user' || m.steeringPending !== true) continue
-    const seeded: PendingPromote = { messageId: m.id, text: m.content }
-    pending.set(sessionId, seeded)
-    return seeded
-  }
-  return undefined
+  const seeded = (userMessages ?? [])
+    .filter((m) => m.role === 'user' && m.steeringPending === true)
+    // Reload-seeded rows predate queueId reservation; their queue occurrence is
+    // already consumed by pi (the row exists), so the id stays empty.
+    .map((m) => ({ messageId: m.id, text: m.content, queueId: '', state: 'pending' as const }))
+  if (seeded.length > 0) pending.set(sessionId, seeded)
+  return seeded.length > 0 ? seeded : undefined
 }
 
 function resolveUserMessageAction(
   event: AgentEvent,
   last: Message | undefined,
   userMessages?: Message[],
-  reserved?: PendingPromote,
+  reserved?: PendingPromote[],
 ): UserMsgDecision {
   // Optimistic promote upgrade runs BEFORE the ordinary turn/echo fallbacks so the
   // pending row is reused (never duplicated) and keeps its identity. Runs in BOTH
@@ -455,7 +501,7 @@ function resolveUserMessageAction(
   // upgraded twice — release is ownership-guarded and shared by both paths.
   const pending = findPendingUpgrade(userMessages, event, reserved)
   if (pending) {
-    const patch = pendingUpgradePatch(pending, event)
+    const patch = pendingUpgradePatch(pending.message, event)
     // turnId/runId are forwarded EXACTLY as the producer shipped them: an
     // undefined marker stays undefined (never coerced to '' or synthesized),
     // so the reducer leaves that field untouched. clearPending marks the row
@@ -463,10 +509,11 @@ function resolveUserMessageAction(
     if (patch) {
       return {
         action: 'backfill',
-        messageId: pending.id,
+        messageId: pending.message.id,
         turnId: patch.turnId,
         runId: patch.runId,
         clearPending: true,
+        ...(pending.visible ? {} : { consumedBeforeRender: true }),
       }
     }
   }
@@ -991,10 +1038,11 @@ export function useAgentBridge() {
   const queueMirrorRef = useRef(new Map<string, { steering: string[]; followUp: string[] }>())
   /** Cancellation observed while successful promote still awaits user_message. */
   const abortedPromoteRef = useRef(new Set<string>())
-  /** Stable id for a mirror entry (sid + text). Never uuid — React key must not jitter across renders. */
-  const queueHash = (sid: string, text: string): string => {
+  /** Stable id for one mirror occurrence. Queue has no native occurrence id, so
+   * layer + index disambiguate this snapshot while keeping unchanged snapshots stable. */
+  const queueHash = (sid: string, text: string, layer: 'steering' | 'followUp', index: number): string => {
     let h = 0
-    const s = sid + '\u0000' + text
+    const s = sid + '\u0000' + layer + '\u0000' + index + '\u0000' + text
     for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0
     return 'q' + (h >>> 0).toString(36)
   }
@@ -1009,8 +1057,11 @@ export function useAgentBridge() {
   const mirrorTextById = (sid: string, id: string): string | undefined => {
     const m = queueMirrorRef.current.get(sid)
     if (!m) return undefined
-    for (const text of [...m.steering, ...m.followUp]) {
-      if (queueHash(sid, text) === id) return text
+    for (const [index, text] of m.steering.entries()) {
+      if (queueHash(sid, text, 'steering', index) === id) return text
+    }
+    for (const [index, text] of m.followUp.entries()) {
+      if (queueHash(sid, text, 'followUp', index) === id) return text
     }
     return undefined
   }
@@ -1022,16 +1073,30 @@ export function useAgentBridge() {
    * promote's row. The slot is created BEFORE the IPC call (the event can arrive
    * before the ack settles) and SURVIVES a successful ack — pi consumes the text
    * later, at a turn boundary — so it is released only on upgrade (shared with
-   * replay) or on a failed / rejected promote. Keeping it across the ack is what
-   * enforces one flight: a second ↑ is rejected until this row is upgraded or the
-   * IPC fails. Never a source of truth for display (the message list is). */
-  const pendingPromoteRef = useRef(new Map<string, PendingPromote>())
+   * replay) or on a failed / rejected promote. Never a source of truth for
+   * display (the message list is). */
+  const pendingPromoteRef = useRef<PendingPromoteRecords>(new Map())
   /** Slice 2B: prompt rows already emitted, keyed by promptEventKey
    * (sessionId + runId + turnId). SHARED by the live onAgentLog path and the
    * reattach ring replay — the same event can arrive from both, and it must
    * collapse into ONE row. Renderer-local (never persisted) and hard-capped
    * (PROMPT_SEEN_MAX), so it cannot grow without bound. */
   const promptSeenRef = useRef(new Set<string>())
+  // Event-before-render records stay briefly reserved so live/replay duplicate
+  // delivery cannot append a second row before React exposes optimistic append.
+  useEffect(() => {
+    let changed = false
+    for (const [sid, records] of pendingPromoteRef.current) {
+      const rows = store.sessions.find((s) => s.id === sid)?.messages ?? []
+      for (const record of records) {
+        if (record.eventConsumed && rows.some((m) => m.id === record.messageId && m.steeringPending !== true)) {
+          releasePendingPromote(pendingPromoteRef.current, sid, record.messageId)
+          changed = true
+        }
+      }
+    }
+    if (changed) bumpQueue()
+  }, [store])
   /** Slice 2B-reload: LAZY reader of the rows currently persisted for a given
    * session, so a reload replay (fresh `promptSeenRef`, prompt row still on
    * screen) finds the existing row instead of appending a second one. Lazy on
@@ -1169,6 +1234,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const decision = resolveUserMessageAction(event, last, cur?.messages, reservedPromote)
         if (decision.action === 'ignore') return
         if (decision.action === 'backfill') {
+          if (decision.consumedBeforeRender) {
+            markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)
+          }
           // Forward turnId/runId ONLY when the producer shipped them: an
           // undefined marker must stay undefined (no '' / no synthesized id),
           // and clearPending promotes an optimistic row to real exactly once.
@@ -1181,13 +1249,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             ...(decision.clearPending ? { steeringPending: false } : {}),
             silent: true,
           })
-          // ONE-FLIGHT RELEASE (live): the real event upgraded this promote's row,
-          // so the reservation ends here — the next ↑ click may reserve again.
-          // Shared with replay: whichever path delivers the event first deletes
-          // the one slot, and the guarded release can never delete another's.
-          if (decision.clearPending) {
+          // Release only record whose row real event upgraded. Shared with replay:
+          // whichever path delivers event first removes same record.
+          if (decision.clearPending && !decision.consumedBeforeRender) {
             releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)
             abortedPromoteRef.current.delete(sid)
+            bumpQueue()
           }
           return
         }
@@ -1734,6 +1801,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             const decision = resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)
             if (decision.action === 'ignore') continue
             if (decision.action === 'backfill') {
+              if (decision.consumedBeforeRender) {
+                markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)
+              }
               // Same exact-forwarding contract as the live path: undefined
               // markers stay undefined; clearPending runs once per row.
               dispatch({
@@ -1745,11 +1815,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
                 ...(decision.clearPending ? { steeringPending: false } : {}),
                 silent: true,
               })
-              // ONE-FLIGHT RELEASE (replay): same guarded slot release as the live
-              // path — a replayed event that upgrades the row frees the session.
-              if (decision.clearPending) {
+              // Replay releases only record whose row real event upgraded.
+              if (decision.clearPending && !decision.consumedBeforeRender) {
                 releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)
                 abortedPromoteRef.current.delete(sid)
+                bumpQueue()
               }
               const bi = replayMsgs.findIndex((m) => m.id === decision.messageId)
               if (bi >= 0) {
@@ -2582,34 +2652,22 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   // entry at its next turn boundary, exactly as before. The row is only a
   // placeholder until the real `user_message` event upgrades it.
   //
-  // Race contract (ONE FLIGHT, event-before-ack + delayed event): the reservation
-  // is created BEFORE the IPC and the optimistic row, and it is NOT released when
-  // the ack succeeds — pi consumes the text later, at a turn boundary, so success
-  // is not a consumption signal. The real `user_message` event matches the
-  // reservation's EXACT pending row id (text re-checked as a safety gate) and
-  // upgrades exactly the row this promote appended, clearing steeringPending and
-  // releasing the slot. A late ack never appends and never touches the row, so no
-  // duplicate can appear in either arrival order and no same-text promote can be
-  // cross-assigned. A successful ack KEEPS the slot, so a second ↑ click is
-  // rejected until this promote's row is upgraded or its IPC fails/rejects.
+  // Each record survives successful ack until FIFO exact-text user_message
+  // backfill. Multiple records remain independent.
   const promoteQueuedMessage = useCallback(
     async (sessionId: string, messageId: string): Promise<boolean> => {
       const text = mirrorTextById(sessionId, messageId)
       if (!text) return false
-      // ONE FLIGHT PER SESSION — from reservation through the real
-      // `user_message` upgrade. Checked BEFORE any append and BEFORE the native
-      // call, so a second ↑ can never race the first promote's identity:
-      // simultaneous same-text promotes are not supported and no promote is ever
-      // cross-assigned to another promote's row.
-      if (pendingPromoteRef.current.has(sessionId)) return false
+      const records = pendingPromoteRef.current.get(sessionId) ?? []
+      // React can deliver a stale double-click before QueueStrip re-renders. The
+      // exact occurrence reservation makes that second click a no-op.
+      if (records.some((record) => record.queueId === messageId)) return false
       const pendingId = uuid()
-      const reservation: PendingPromote = { messageId: pendingId, text }
-      // Reserve BEFORE any async call (and before the append) so the
-      // event-before-ack window can never miss this row's identity. A fresh
-      // promote starts a new cancellation lifecycle; stale cancellation state
-      // must not inspect this new reservation.
+      const reservation: PendingPromote = { messageId: pendingId, text, queueId: messageId, state: 'pending' }
+      // Reserve and hide BEFORE append/IPC so event-before-ack can resolve this row.
       abortedPromoteRef.current.delete(sessionId)
-      pendingPromoteRef.current.set(sessionId, reservation)
+      pendingPromoteRef.current.set(sessionId, [...records, reservation])
+      bumpQueue()
       // Immediate display: dispatch BEFORE invoking/awaiting the IPC. Identity is
       // `pendingId` — NEVER a text/hash comparison — so an ordinary historical
       // user row with the same text is not a reason to suppress this row: two
@@ -2633,24 +2691,21 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           | { ok?: boolean }
           | undefined
         if (res?.ok !== true) {
-          // Failed ack: guarded-remove + release this promote's one-flight slot.
-          // Success does NOTHING to the row — the real `user_message` resolver
-          // upgrades (or already upgraded) it exactly once — and KEEPS the slot,
-          // so a second ↑ stays rejected until that upgrade (or this failure).
+          // Failed ack removes only this promote's still-pending row and record.
           dispatch({ type: 'message/removePending', sessionId, messageId: pendingId })
           releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)
+          bumpQueue()
           return false
         }
-        // SUCCESS RETAINS the reservation: pi consumes the promoted text later, at
-        // a turn boundary, so `ok` is not a consumption signal. The slot is
-        // released only when the real `user_message` upgrades this row (live or
-        // replay). The late ack itself never appends and never touches the row.
+        // Success retains record until pi emits real user_message.
+        markPendingPromoteAcked(pendingPromoteRef.current, sessionId, pendingId)
         return true
       } catch {
         // Rejected IPC: drop ONLY a row still marked pending. A row already
         // upgraded by the real event is a strict no-op.
         dispatch({ type: 'message/removePending', sessionId, messageId: pendingId })
         releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)
+        bumpQueue()
         return false
       }
     },
@@ -2670,10 +2725,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   // steering first, then followUp — matches the pi-native queue snapshot order.
   const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined
   const messageQueue: QueuedMessage[] = activeId && mirror
-    ? [
-        ...mirror.steering.map((text) => ({ id: queueHash(activeId, text), text, createdAt: 0 })),
-        ...mirror.followUp.map((text) => ({ id: queueHash(activeId, text), text, createdAt: 0 })),
-      ]
+    ? hideReservedQueueItems(
+        [
+          ...mirror.steering.map((text, index) => ({ id: queueHash(activeId, text, 'steering', index), text, createdAt: 0 })),
+          ...mirror.followUp.map((text, index) => ({ id: queueHash(activeId, text, 'followUp', index), text, createdAt: 0 })),
+        ],
+        pendingPromoteRef.current.get(activeId),
+      )
     : []
 
   return {
