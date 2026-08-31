@@ -43,15 +43,31 @@ export function classifyAgentError(raw: string | undefined | null): {
   if (/模型无响应|no response/i.test(msg)) {
     return { code: 'E_NO_RESPONSE', message: FRIENDLY_ZH.E_NO_RESPONSE }
   }
+  // Rate-limit BEFORE auth: gateways often wrap an upstream 429 in an outer 401
+  // (e.g. `401: {"message":"[codex/gpt-5.6-luna] [429]: The usage limit has
+  // been reached (reset after 18m)"}`), and an inner 402 Insufficient Balance is
+  // quota/upstream too — not the user's key. Matching auth first misreported
+  // every wrapped limit as 模型鉴权失败.
+  if (
+    /\b429\b|rate.?limit|too many requests|usage limit|quota|\b402\b|insufficient.{0,20}balance|余额不足|配额/i.test(
+      msg,
+    )
+  ) {
+    // Distinguish upstream balance exhaustion from transient rate limiting.
+    if (/insufficient.{0,20}balance|\b402\b|余额不足/i.test(msg)) {
+      return {
+        code: 'E_MODEL_RATE',
+        message: '模型服务余额不足（上游返回 402）。请充值或更换模型。',
+      }
+    }
+    return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }
+  }
   if (
     /\b401\b|\b403\b|Unauthorized|invalid.?api.?key|Incorrect API key|authentication|鉴权失败/i.test(
       msg,
     )
   ) {
     return { code: 'E_MODEL_AUTH', message: FRIENDLY_ZH.E_MODEL_AUTH }
-  }
-  if (/\b429\b|rate.?limit|too many requests|配额/i.test(msg)) {
-    return { code: 'E_MODEL_RATE', message: FRIENDLY_ZH.E_MODEL_RATE }
   }
   if (
     /ENOTFOUND|ECONNREFUSED|ECONNRESET|ECONN|EAI_AGAIN|ETIMEDOUT|fetch failed|getaddr|Connection error|connection (failed|refused|reset|timed|closed)|timed out|DNS|无法连接/i.test(
