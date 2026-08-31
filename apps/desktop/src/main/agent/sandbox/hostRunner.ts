@@ -325,6 +325,13 @@ export function handleHostToolCall(opts: {
   }
 
   // Host synthesizes tool_start/end with product/registry id
+  appendDiag(dataRoot, {
+    phase: 'sandbox.hostToolStart',
+    sessionId,
+    runId,
+    tool: registryName,
+    callId: callId.slice(0, 8),
+  })
   onEvent({
     sessionId,
     runId,
