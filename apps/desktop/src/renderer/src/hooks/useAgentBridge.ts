@@ -4,7 +4,20 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import type { AppLocale, MessageKey } from '../i18n/i18n'
 import type { AgentEvent, SubagentAgentView } from '../../../main/agent/types'
-import { getKbIds, type SessionAction, type Message, QueuedMessage, Artifact, Attachment, SessionPermissionMode, KBTextSegment } from '../types/session'
+import {
+  getKbIds,
+  type SessionAction,
+  type Message,
+  QueuedMessage,
+  Artifact,
+  Attachment,
+  SessionPermissionMode,
+  KBTextSegment,
+  // Slice 2B: local RENDERER trace taxonomy (types/session.ts). Never imported
+  // from main — the renderer owns its own copy, so a main refactor cannot break
+  // the UI's type surface.
+  type TraceCategory,
+} from '../types/session'
 import type { ApprovalPrompt, ApprovalResolveOpts } from '../chat/ApprovalModal'
 /** Snapshot of a session's todo list. */
 export type TodoSnapshot = {
@@ -90,6 +103,157 @@ function streamKeyFor(event: AgentEvent): string {
   return `${sid}:${event.runId}`
 }
 
+/** Slice 1B: exact pi tool-call identity copied verbatim from the event.
+ * Empty string when the producer supplied none (pre-1A events, mock/steps rows)
+ * — never synthesized from name/args/order, so the legacy path stays reachable.
+ *
+ * The id is OPAQUE: the exact source string is returned as-is — never trimmed,
+ * normalized, hashed or otherwise rewritten. Rewriting an opaque id can fold
+ * two distinct producer ids onto one identity, so only a genuinely empty
+ * string (or a missing / non-string value) counts as ID-less and falls back to
+ * the legacy name + run/turn matching path. */
+function toolCallIdOf(call: { toolCallId?: unknown } | undefined): string {
+  const id = call?.toolCallId
+  return typeof id === 'string' && id.length > 0 ? id : ''
+}
+
+/**
+ * Slice 2B: which visible trace segment a tool row belongs to.
+ *
+ * The producer (main) ships `call.traceCategory` computed from the RAW pi tool
+ * name; the renderer trusts it whenever it is a known category. When the field
+ * is absent (pre-2A events, bridged/legacy producers, mocks) we classify HERE
+ * from the raw `call.name` instead of dropping the metadata — otherwise every
+ * row from an older producer would lose its segment forever.
+ *
+ * Precedence, mirroring main/agent/traceEvents.classifyToolName (raw name only —
+ * the registry name is a producer-side detail and is NOT available here):
+ *   bash → terminal, skill.* / skill_* / skill_author → skill,
+ *   plugin.* / plugin_* → plugin, everything else → tool.
+ * The raw name is matched as-is: never trimmed/normalized, because the name is
+ * an opaque identity just like toolCallId.
+ */
+function traceCategoryOf(call: { name?: unknown; traceCategory?: unknown } | undefined): TraceCategory {
+  const shipped = call?.traceCategory
+  if (
+    shipped === 'terminal' ||
+    shipped === 'skill' ||
+    shipped === 'plugin' ||
+    shipped === 'tool'
+  ) {
+    return shipped
+  }
+  const name = typeof call?.name === 'string' ? call.name : ''
+  if (name === 'bash') return 'terminal'
+  if (name === 'skill_author') return 'skill'
+  if (name.startsWith('skill.') || name.startsWith('skill_')) return 'skill'
+  if (name.startsWith('plugin.') || name.startsWith('plugin_')) return 'plugin'
+  return 'tool'
+}
+
+/**
+ * Slice 2B: prompt trace rows are NOT tool calls, but every trace row renders
+ * through the same ToolCallRow component, which displays `Message.toolName`.
+ * A prompt row with no name would render as an unnamed/empty row, so it carries
+ * a stable, locale-neutral placeholder name instead — safe with the existing
+ * renderer and never confusable with a real pi tool name (no i18n key needed,
+ * no dependency on the message locale).
+ */
+const PROMPT_ROW_TOOL_NAME = 'system_prompt'
+
+/** Display cap for a prompt row headline (chars). Purely presentational — the
+ * producer-side redaction + 4096-byte cap is untouched, and the full bounded
+ * preview is still stored verbatim in `traceText`/`toolValue`. */
+const PROMPT_LABEL_MAX = 160
+
+/** Bounded growth: one dedupe key per run, and the set is renderer-local (never
+ * persisted). A pathological long-lived session cannot grow it without bound. */
+const PROMPT_SEEN_MAX = 1024
+
+/** Slice 2B: stable identity for one `prompt` AgentEvent within a run.
+ *
+ * The producer emits exactly one prompt event per run (at setup, before any
+ * session.prompt call — model retries are internal so it cannot fire twice),
+ * but the SAME event can reach the renderer twice via the live `onAgentLog`
+ * stream AND the reattach ring replay. Keying on (sessionId, runId, turnId) is
+ * therefore enough to make that double delivery collapse into ONE row, while a
+ * genuinely new run (new runId) still gets its own prompt row.
+ *
+ * Turn marker is forwarded EXACTLY: an undefined turnId stays undefined and
+ * never collapses onto ''. */
+function promptEventKey(event: AgentEvent): string {
+  return `${event.sessionId}:${event.runId}:${event.turnId ?? ''}`
+}
+
+/** Slice 2B: build the ONE prompt trace row for a run.
+ *
+ * Pure (no dispatch, no React) so both the live and the replay path construct a
+ * byte-identical row — the selfcheck can also exercise it directly.
+ *
+ * Bounded by construction: ONLY the producer's already-redacted, already-
+ * byte-capped `prompt.preview` is copied. The full composed system prompt never
+ * reaches the renderer (it is not in the event at all), and nothing is fetched,
+ * reconstructed or logged here. `traceTruncated` is forwarded verbatim so the UI
+ * can show that the preview is a CLIP of the real prompt — never the whole.
+ *
+ * Renderer compatibility: `role:'tool-call'` rows render through ToolCallRow,
+ * which prints `Message.toolName`. A nameless row would render blank/invisible,
+ * so the row carries a stable placeholder name (never a real pi tool name) and
+ * `toolOk:true` so it is not styled as a failure and never shows a summary line.
+ */
+function promptMessageFrom(event: AgentEvent): Message {
+  const preview = event.prompt
+  const text = typeof preview?.preview === 'string' ? preview.preview : ''
+  const truncated = preview?.truncated === true
+  const promptType = typeof preview?.promptType === 'string' ? preview.promptType : undefined
+  // Headline = first line, length-capped (presentational only; the bounded
+  // preview itself is stored verbatim below). Empty preview (withheld) falls
+  // back to the prompt subtype so the row still has a visible name.
+  const nl = text.indexOf('\n')
+  const head = nl === -1 ? text : text.slice(0, nl)
+  const clipped = head.length > PROMPT_LABEL_MAX ? `${head.slice(0, PROMPT_LABEL_MAX)}…` : head
+  const label = clipped.length > 0 ? clipped : (promptType ?? PROMPT_ROW_TOOL_NAME)
+  return {
+    id: uuid(),
+    role: 'tool-call',
+    content: '',
+    createdAt: event.ts || Date.now(),
+    runId: event.runId,
+    toolName: PROMPT_ROW_TOOL_NAME,
+    toolOk: true,
+    toolRunning: false,
+    toolValue: text,
+    traceCategory: 'prompt',
+    traceLabel: label,
+    traceText: text,
+    traceTruncated: truncated,
+    ...(promptType !== undefined ? { promptType } : {}),
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+  }
+}
+
+/** True when `m` is the persisted prompt row for the SAME identity as `event`.
+ *
+ * Identity is the stable key ONLY (runId + turnId) plus the row actually being a
+ * prompt row (`role:'tool-call'` + `traceCategory:'prompt'` — the category is
+ * what separates a prompt row from every other trace row sharing the run/turn).
+ * Text is NEVER part of the identity: a re-composed or re-clipped preview must
+ * still collapse onto the persisted row, while two runs that happen to share
+ * preview text stay two rows.
+ *
+ * Turn marker is forwarded EXACTLY (same contract as `promptEventKey`): an
+ * undefined turnId never matches an empty-string marker and never collapses
+ * onto a turn-marked row.
+ */
+function isPromptRowFor(event: AgentEvent, m: Message): boolean {
+  return (
+    m.role === 'tool-call' &&
+    m.traceCategory === 'prompt' &&
+    m.runId === event.runId &&
+    (m.turnId ? m.turnId === event.turnId : event.turnId === undefined)
+  )
+}
+
 /** Resolve the active stream entry for a run (turn-aware keys may share a runId). Used by terminal/tool events whose own turnId is absent. */
 function activeStreamKey(map: Map<string, StreamEntry>, sid: string, runId?: string): string | undefined {
   if (!runId) return undefined
@@ -140,14 +304,172 @@ function closePriorTurnStreams(
  * - legacy (no turnId): keep original content-match skip. */
 type UserMsgDecision =
   | { action: 'ignore' }
-  | { action: 'backfill'; messageId: string; turnId: string }
+  | {
+      action: 'backfill'
+      messageId: string
+      /** Exact producer turn marker, or undefined for marker-less events — never
+       * rewritten or defaulted, so a missing marker stays missing. */
+      turnId: string | undefined
+      /** Exact runId backfill (undefined leaves the existing value untouched). */
+      runId?: string
+      /** Clear the ephemeral optimistic marker: the row is now real. */
+      clearPending?: boolean
+    }
   | { action: 'append'; message: Message }
+
+/** Upgrade an optimistic promote row into the real one.
+ * Returns the patch (never mutates) when `m` is a renderer-owned pending row for
+ * this session whose text matches the event. The caller then clears
+ * `steeringPending` via message/update, which:
+ * - backfills the EXACT turnId/runId the producer shipped (no synthesized id),
+ * - removes the ephemeral pending marker so a later failed promote ack can no
+ *   longer delete the now-real row,
+ * - keeps the SAME row identity (id/createdAt/attachments) so the bubble does
+ *   not flicker or re-mount.
+ * Text is matched FIRST so two distinct same-text turns stay distinct: the row
+ * is only reusable while it is still pending. `m.turnId` is copied verbatim, so
+ * an event carrying a marker upgrades to that marker and a marker-less event
+ * leaves the row marker-less — never rewritten. */
+function pendingUpgradePatch(
+  m: Message,
+  event: AgentEvent,
+): { turnId?: string; runId?: string } | undefined {
+  if (m.role !== 'user') return undefined
+  if (m.steeringPending !== true) return undefined
+  if (m.content !== event.text) return undefined
+  const patch: { turnId?: string; runId?: string } = {}
+  if (event.turnId !== undefined) patch.turnId = event.turnId
+  if (event.runId !== undefined) patch.runId = event.runId
+  return patch
+}
+
+/** One-flight pending-promote reservation: the optimistic row id plus the
+ * queue text it was promoted from.
+ * The native `user_message` event carries NO pending id, so the renderer keeps
+ * ONE reservation per session: it is created BEFORE the IPC (the event can
+ * arrive before the ack settles) and it OUTLIVES a successful ack — pi consumes
+ * the text later, at a turn boundary, so `ok` is not a consumption signal.
+ * The slot is released ONLY when the real `user_message` upgrades the row this
+ * promote appended, or when the promote fails / rejects. That is what makes the
+ * second ↑ click rejectable and makes cross-assignment impossible: a delayed
+ * same-text event is matched by this reservation's EXACT row id, never by a
+ * reverse scan over pending rows. Renderer-local, per-session, never persisted. */
+type PendingPromote = {
+  /** Row id of the optimistic bubble this promote appended (exact identity). */
+  messageId: string
+  /** Queue text verbatim — a SAFETY gate on upgrade, never the identity. */
+  text: string
+}
+
+/** Find the ONE optimistic promote row this real `user_message` event upgrades.
+ * Association is the session's single reservation, resolved by its EXACT pending
+ * row id — never a reverse scan over pending rows and never a historical text
+ * scan. So a delayed same-text event upgrades the row ITS OWN promote appended
+ * and can never adopt a different same-text promote's row, and an ordinary
+ * same-text event (duplicate echo, replayed older turn) holding no reservation
+ * can never consume a promoted row.
+ * `text` is re-checked on the RESERVATION and again on the ROW itself
+ * (role / steeringPending / content), so an already-upgraded, removed or
+ * non-pending row is never reused. */
+function findPendingUpgrade(
+  userMessages: Message[] | undefined,
+  event: AgentEvent,
+  reserved: PendingPromote | undefined,
+): Message | undefined {
+  if (event.text === undefined) return undefined
+  if (!reserved) return undefined
+  if (reserved.text !== event.text) return undefined
+  const m = (userMessages ?? []).find((x) => x.id === reserved.messageId)
+  if (m && pendingUpgradePatch(m, event)) return m
+  return undefined
+}
+
+/** Release the one-flight reservation. Idempotent and ownership-guarded: the
+ * slot is dropped only while it still belongs to `messageId`, so a promote can
+ * never release another promote's identity. */
+function releasePendingPromote(
+  pending: Map<string, PendingPromote>,
+  sessionId: string,
+  messageId: string,
+): void {
+  const cur = pending.get(sessionId)
+  if (cur && cur.messageId === messageId) pending.delete(sessionId)
+}
+
+/** Release cancelled promote only after queue mirror proves text is gone.
+ * Missing snapshot is not proof: keep reservation until queue_update arrives.
+ * Queue ownership stays native; this only removes renderer optimism. */
+function releaseAbortedPendingPromote(
+  pending: Map<string, PendingPromote>,
+  queue: Map<string, { steering: string[]; followUp: string[] }>,
+  dispatch: (a: SessionAction) => void,
+  sessionId: string,
+): boolean {
+  const reserved = pending.get(sessionId)
+  if (!reserved) return true
+  const snapshot = queue.get(sessionId)
+  if (!snapshot) return false
+  if (snapshot.steering.includes(reserved.text) || snapshot.followUp.includes(reserved.text)) return false
+  dispatch({ type: 'message/removePending', sessionId, messageId: reserved.messageId })
+  releasePendingPromote(pending, sessionId, reserved.messageId)
+  return true
+}
+
+/** The session's one-flight reservation, seeded from a row still marked pending
+ * when the in-memory slot is empty — e.g. after a reload, where the renderer's
+ * ref is gone but the persisted row still carries `steeringPending`. Seeding
+ * adopts the FIRST pending row in message order (= promote order); it is never a
+ * historical same-text scan, so an ordinary turn is never adopted. The seeded
+ * slot is stored so the upgrade releases it exactly once, shared across the
+ * live and replay paths. */
+function pendingPromoteReserved(
+  pending: Map<string, PendingPromote>,
+  sessionId: string,
+  userMessages: Message[] | undefined,
+): PendingPromote | undefined {
+  const existing = pending.get(sessionId)
+  if (existing) return existing
+  for (const m of userMessages ?? []) {
+    if (m.role !== 'user' || m.steeringPending !== true) continue
+    const seeded: PendingPromote = { messageId: m.id, text: m.content }
+    pending.set(sessionId, seeded)
+    return seeded
+  }
+  return undefined
+}
 
 function resolveUserMessageAction(
   event: AgentEvent,
   last: Message | undefined,
   userMessages?: Message[],
+  reserved?: PendingPromote,
 ): UserMsgDecision {
+  // Optimistic promote upgrade runs BEFORE the ordinary turn/echo fallbacks so the
+  // pending row is reused (never duplicated) and keeps its identity. Runs in BOTH
+  // the turnId and legacy branches: the event-before-ack race can deliver the real
+  // user_message before the promote IPC promise settles, and producers without a
+  // turn marker must still upgrade rather than append a second bubble.
+  //
+  // Pure with respect to the reservation: the slot is released by the CALLER (live
+  // or replay) once `clearPending` is applied, so the same promote can never be
+  // upgraded twice — release is ownership-guarded and shared by both paths.
+  const pending = findPendingUpgrade(userMessages, event, reserved)
+  if (pending) {
+    const patch = pendingUpgradePatch(pending, event)
+    // turnId/runId are forwarded EXACTLY as the producer shipped them: an
+    // undefined marker stays undefined (never coerced to '' or synthesized),
+    // so the reducer leaves that field untouched. clearPending marks the row
+    // real so a later failed promote ack can no longer delete it.
+    if (patch) {
+      return {
+        action: 'backfill',
+        messageId: pending.id,
+        turnId: patch.turnId,
+        runId: patch.runId,
+        clearPending: true,
+      }
+    }
+  }
   if (event.turnId) {
     // Scan ALL user rows, not just the reverse-most — a duplicate user_message
     // arriving AFTER assistant/tool rows (live+replay race) must still be ignored.
@@ -309,12 +631,72 @@ function applyAgentEvent(
   dispatch: (a: SessionAction) => void,
   streamMsg: StreamMap,
   locale: AppLocale,
-  opts?: { skipIfReplay?: boolean; silent?: boolean; suppressEmptyBubble?: boolean; reconcile?: boolean },
+  opts?: {
+    skipIfReplay?: boolean
+    silent?: boolean
+    suppressEmptyBubble?: boolean
+    reconcile?: boolean
+    /** Slice 2B: live + replay share ONE dedupe set so the same prompt event
+     * delivered by the reattach ring AND the live onAgentLog stream collapses
+     * into a single row. Optional — callers without a set (harness selfchecks)
+     * get the append-only legacy behavior. */
+    promptSeen?: Set<string>
+    /** Slice 2B-reload: reader of the prompt rows already on screen for a
+     * session. LAZY (a function, not an array) for two reasons: it costs nothing
+     * for every other event kind, and it always reads the freshest rows instead
+     * of a snapshot captured before the event arrived.
+     *
+     * When supplied, a persisted prompt row matching the event identity is the
+     * AUTHORITY: the event is recorded in `promptSeen` and NO row is appended.
+     * That is what makes a renderer reload (fresh `promptSeenRef`, prompt row
+     * still persisted) replay to a no-op instead of a duplicate row. The lookup
+     * is a stable-identity scan — never text matching.
+     *
+     * Takes the sessionId so a BACKGROUND session's event can never be matched
+     * against the active session's rows. */
+    existingMessages?: (sid: string) => Message[]
+  },
 ): void {
   const sid = event.sessionId
   if (!sid) return
-
   const silent = !!opts?.silent
+
+  // Slice 2B: prompt metadata row — ONE per run, no raw prompt.
+  // The SAME branch serves the live and the replay path (replay reaches it via
+  // the generic `applyAgentEvent` call), so there is exactly ONE append site and
+  // no replay-side duplicate. Dedupe is a strict no-op when no set is supplied.
+  if (event.kind === 'prompt') {
+    const key = promptEventKey(event)
+    if (opts?.promptSeen) {
+      if (opts.promptSeen.has(key)) return
+      // Reload authority: the row may already be persisted from a PREVIOUS
+      // renderer mount, whose promptSeenRef died with it. The persisted scan is
+      // the authority, so this stays a no-op instead of a duplicate row.
+      if (opts.existingMessages?.(sid).some((m) => isPromptRowFor(event, m))) {
+        // Record the key so further deliveries of the same event short-circuit,
+        // evicting the oldest key (FIFO) at capacity. Safe ONLY because the
+        // persisted scan above is the authority: an evicted key can never
+        // resurrect a row that is already on screen.
+        if (opts.promptSeen.size >= PROMPT_SEEN_MAX) {
+          const oldest = opts.promptSeen.values().next()
+          if (!oldest.done) opts.promptSeen.delete(oldest.value)
+        }
+        opts.promptSeen.add(key)
+        return
+      }
+      // Bounded: a pathological long-lived session cannot grow this forever.
+      if (opts.promptSeen.size >= PROMPT_SEEN_MAX) return
+      opts.promptSeen.add(key)
+    }
+    dispatch({
+      type: 'message/append',
+      sessionId: sid,
+      silent,
+      message: promptMessageFrom(event),
+    })
+    return
+  }
+
   if (event.kind === 'assistant_thinking' && event.text) {
     applyAssistantDelta(event, dispatch, streamMsg, opts)
     return
@@ -327,6 +709,14 @@ function applyAgentEvent(
 
   // tool_start: create a dedicated tool-call row (running state). Artifacts still from tool_end.
   if (event.kind === 'tool_start' && event.call) {
+    // Slice 1B: persist the producer's exact tool-call id (conditional spread —
+    // id-less events keep the byte-identical legacy payload).
+    const startCallId = toolCallIdOf(event.call)
+    // Slice 2B: trace segment — producer category when valid, else classified
+    // here from the RAW pi name (pre-2A events keep their segment instead of
+    // losing it forever). Metadata only: every other field is unchanged.
+    const cat = traceCategoryOf(event.call)
+    const displayName = event.call.name.replace(/_/g, '.')
     dispatch({
       type: 'message/append',
       sessionId: sid,
@@ -337,10 +727,13 @@ function applyAgentEvent(
         content: '',
         createdAt: event.ts || Date.now(),
         runId: event.runId,
-        toolName: event.call.name.replace(/_/g, '.'),
+        toolName: displayName,
         toolArgs: event.call.args,
         toolOk: undefined,
         toolRunning: true,
+        traceCategory: cat,
+        traceLabel: displayName,
+        ...(startCallId ? { toolCallId: startCallId } : {}),
         ...(event.turnId ? { turnId: event.turnId } : {})
       },
     })
@@ -349,7 +742,10 @@ function applyAgentEvent(
 
   if (event.kind === 'tool_end' && event.call) {
     // Finalize the matching running tool-call row. Matching lives in the reducer
-    // (message/toolFinalize): last running row with same tool name in this session.
+    // (message/toolFinalize). Slice 1B: when the event carries a non-empty
+    // toolCallId, the reducer finalizes ONLY the row with that exact id —
+    // otherwise the legacy (toolName, runId, turnId) fallback applies.
+    const endCallId = toolCallIdOf(event.call)
     dispatch({
       type: 'message/toolFinalize',
       sessionId: sid,
@@ -358,6 +754,7 @@ function applyAgentEvent(
       toolOk: event.ok ?? false,
       toolValue: event.result,
       runId: event.runId,
+      ...(endCallId ? { toolCallId: endCallId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {})
     })
     // tool_end.result may be object (details) or JSON string (content text).
@@ -592,6 +989,8 @@ export function useAgentBridge() {
   // 'queue_update' events (steering + followUp). The renderer never holds the
   // queue body — main is the source of truth and drains it.
   const queueMirrorRef = useRef(new Map<string, { steering: string[]; followUp: string[] }>())
+  /** Cancellation observed while successful promote still awaits user_message. */
+  const abortedPromoteRef = useRef(new Set<string>())
   /** Stable id for a mirror entry (sid + text). Never uuid — React key must not jitter across renders. */
   const queueHash = (sid: string, text: string): string => {
     let h = 0
@@ -615,6 +1014,36 @@ export function useAgentBridge() {
     }
     return undefined
   }
+  /** Optimistic promote reservation: `sessionId` -> the ONE promote awaiting its
+   * real `user_message` event. The native queue carries no pending id, so this
+   * reservation is the renderer's ONLY association, and the real event is matched
+   * by the reserved row id (text is only a safety gate) — never by a reverse scan
+   * over pending rows, so a delayed same-text event can never upgrade another
+   * promote's row. The slot is created BEFORE the IPC call (the event can arrive
+   * before the ack settles) and SURVIVES a successful ack — pi consumes the text
+   * later, at a turn boundary — so it is released only on upgrade (shared with
+   * replay) or on a failed / rejected promote. Keeping it across the ack is what
+   * enforces one flight: a second ↑ is rejected until this row is upgraded or the
+   * IPC fails. Never a source of truth for display (the message list is). */
+  const pendingPromoteRef = useRef(new Map<string, PendingPromote>())
+  /** Slice 2B: prompt rows already emitted, keyed by promptEventKey
+   * (sessionId + runId + turnId). SHARED by the live onAgentLog path and the
+   * reattach ring replay — the same event can arrive from both, and it must
+   * collapse into ONE row. Renderer-local (never persisted) and hard-capped
+   * (PROMPT_SEEN_MAX), so it cannot grow without bound. */
+  const promptSeenRef = useRef(new Set<string>())
+  /** Slice 2B-reload: LAZY reader of the rows currently persisted for a given
+   * session, so a reload replay (fresh `promptSeenRef`, prompt row still on
+   * screen) finds the existing row instead of appending a second one. Lazy on
+   * purpose: it is only invoked for a `prompt` event, so the ordinary
+   * text/tool/terminal path pays nothing. Always reads the freshest store (no
+   * captured array), so a row appended moments ago by the replay is seen by the
+   * live path too — that is the live-vs-replay collapse, and it needs no
+   * seeding. Session-keyed: a background session's event never consults the
+   * active session's rows. */
+  const livePromptScanRef = useRef((sid: string): Message[] =>
+    storeRef.current.sessions.find((s) => s.id === sid)?.messages ?? [],
+  )
   const askUserBySessionRef = useRef(new Map<string, AskUserPrompt>())
   const [askUserTick, setAskUserTick] = useState(0)
   const [approvalPrompt, setApprovalPrompt] = useState<ApprovalPrompt | null>(null)
@@ -733,10 +1162,33 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         // Decide FIRST — a duplicate turn-marked event arriving AFTER assistant
         // text must be ignored WITHOUT deleting the active assistant stream,
         // otherwise later deltas open a duplicate assistant row.
-        const decision = resolveUserMessageAction(event, last, cur?.messages)
+        // Pending-promote records for this session: seeding scans only rows still
+        // marked pending (never a historical same-text scan), so an ordinary
+        // same-text event holds no record and cannot consume a promoted row.
+        const reservedPromote = pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)
+        const decision = resolveUserMessageAction(event, last, cur?.messages, reservedPromote)
         if (decision.action === 'ignore') return
         if (decision.action === 'backfill') {
-          dispatch({ type: 'message/update', sessionId: sid, messageId: decision.messageId, turnId: decision.turnId, silent: true })
+          // Forward turnId/runId ONLY when the producer shipped them: an
+          // undefined marker must stay undefined (no '' / no synthesized id),
+          // and clearPending promotes an optimistic row to real exactly once.
+          dispatch({
+            type: 'message/update',
+            sessionId: sid,
+            messageId: decision.messageId,
+            ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
+            ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
+            ...(decision.clearPending ? { steeringPending: false } : {}),
+            silent: true,
+          })
+          // ONE-FLIGHT RELEASE (live): the real event upgraded this promote's row,
+          // so the reservation ends here — the next ↑ click may reserve again.
+          // Shared with replay: whichever path delivers the event first deletes
+          // the one slot, and the guarded release can never delete another's.
+          if (decision.clearPending) {
+            releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)
+            abortedPromoteRef.current.delete(sid)
+          }
           return
         }
         // Pi self-follow-up turns reuse the same runId as the run that spawned
@@ -774,7 +1226,19 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         return
       }
       if (event.kind === 'queue_update') {
-        applyQueueUpdate(event.sessionId, event.steering ?? [], event.followUp ?? [])
+        const steering = event.steering ?? []
+        const followUp = event.followUp ?? []
+        applyQueueUpdate(event.sessionId, steering, followUp)
+        if (abortedPromoteRef.current.has(event.sessionId)) {
+          if (releaseAbortedPendingPromote(
+            pendingPromoteRef.current,
+            queueMirrorRef.current,
+            dispatch,
+            event.sessionId,
+          )) {
+            abortedPromoteRef.current.delete(event.sessionId)
+          }
+        }
         return
       }
       if (event.kind === 'ask_user_answered' && event.requestId) {
@@ -908,7 +1372,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             event.kind === 'error' && cancelIntentRef.current.has(event.sessionId)
               ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
               : event
-          applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, { skipIfReplay: true })
+          if (mapped.kind === 'cancelled') abortedPromoteRef.current.add(event.sessionId)
+          applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, {
+            skipIfReplay: true,
+            promptSeen: promptSeenRef.current,
+            existingMessages: livePromptScanRef.current,
+          })
           sealedRunRef.current.add(runKey)
           if (liveRunRef.current.get(event.sessionId) === event.runId) {
             liveRunRef.current.delete(event.sessionId)
@@ -924,6 +1393,16 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           setApprovalPrompt((cur) =>
             cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
           )
+          if (abortedPromoteRef.current.has(event.sessionId)) {
+            if (releaseAbortedPendingPromote(
+              pendingPromoteRef.current,
+              queueMirrorRef.current,
+              dispatch,
+              event.sessionId,
+            )) {
+              abortedPromoteRef.current.delete(event.sessionId)
+            }
+          }
           void syncSessionBusy(event.sessionId, dispatch, localBusy(event.sessionId))
           return
         }
@@ -934,6 +1413,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         event.kind === 'error' && cancelIntentRef.current.has(event.sessionId)
           ? ({ ...event, kind: 'cancelled' as const } satisfies AgentEvent)
           : event
+      if (mapped.kind === 'cancelled') abortedPromoteRef.current.add(event.sessionId)
       // Pi self-follow-up split: if the latest row is a same-run user turn with
       // no trailing assistant text, `done` must NOT create a stray empty
       // assistant bubble. Genuinely empty runs (no same-run user row) keep the
@@ -948,6 +1428,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         isTerminal && !!lastRow && lastRow.role === 'user' && lastRow.runId === event.runId
       applyAgentEvent(mapped, dispatch, streamMsgRef.current, localeRef.current, {
         suppressEmptyBubble,
+        // Slice 2B: live + replay share ONE prompt dedupe set. The persisted
+        // prompt rows are the AUTHORITY for whether this run already has one,
+        // so a reload replay cannot duplicate it.
+        promptSeen: promptSeenRef.current,
+        existingMessages: livePromptScanRef.current,
       })
       if (mapped.kind === 'done' || mapped.kind === 'error' || mapped.kind === 'cancelled') {
         sealedRunRef.current.add(runKey)
@@ -964,6 +1449,16 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         setApprovalPrompt((cur) =>
           cur && cur.sessionId === event.sessionId && cur.runId === event.runId ? null : cur,
         )
+        if (abortedPromoteRef.current.has(mapped.sessionId)) {
+          if (releaseAbortedPendingPromote(
+            pendingPromoteRef.current,
+            queueMirrorRef.current,
+            dispatch,
+            mapped.sessionId,
+          )) {
+            abortedPromoteRef.current.delete(mapped.sessionId)
+          }
+        }
         void syncSessionBusy(mapped.sessionId, dispatch, localBusy(mapped.sessionId))
       }
     })
@@ -1011,8 +1506,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           }
           if (runId) liveRunRef.current.set(sid, runId)
         } else if (status === 'done' || status === 'error' || status === 'cancelled') {
+          if (status === 'cancelled') abortedPromoteRef.current.add(sid)
           if (!kickoffRef.current.has(sid)) {
             dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
+          }
+          if (status === 'cancelled' && releaseAbortedPendingPromote(
+            pendingPromoteRef.current,
+            queueMirrorRef.current,
+            dispatch,
+            sid,
+          )) {
+            abortedPromoteRef.current.delete(sid)
           }
         } else if (status === 'idle') {
           // Sticky unlock: main has no run and no queue. Skip wipe during kickoff.
@@ -1220,12 +1724,43 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             // Identity-based dedupe shares the live helper; the turnId check scans
             // ALL user rows (not just reverse-most) so a persisted same-turn user
             // row is never double-appended under the live+replay delivery race.
-            const decision = resolveUserMessageAction(ev, last, replayMsgs)
+            // Same FIFO record list as the live path, so a record consumed by
+            // replay cannot be re-consumed by live (and vice versa).
+            const reservedPromote = pendingPromoteReserved(
+              pendingPromoteRef.current,
+              sid,
+              replayMsgs,
+            )
+            const decision = resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)
             if (decision.action === 'ignore') continue
             if (decision.action === 'backfill') {
-              dispatch({ type: 'message/update', sessionId: sid, messageId: decision.messageId, turnId: decision.turnId, silent: true })
+              // Same exact-forwarding contract as the live path: undefined
+              // markers stay undefined; clearPending runs once per row.
+              dispatch({
+                type: 'message/update',
+                sessionId: sid,
+                messageId: decision.messageId,
+                ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
+                ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
+                ...(decision.clearPending ? { steeringPending: false } : {}),
+                silent: true,
+              })
+              // ONE-FLIGHT RELEASE (replay): same guarded slot release as the live
+              // path — a replayed event that upgrades the row frees the session.
+              if (decision.clearPending) {
+                releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)
+                abortedPromoteRef.current.delete(sid)
+              }
               const bi = replayMsgs.findIndex((m) => m.id === decision.messageId)
-              if (bi >= 0) replayMsgs[bi] = { ...replayMsgs[bi], turnId: decision.turnId }
+              if (bi >= 0) {
+                const prev = replayMsgs[bi]
+                replayMsgs[bi] = {
+                  ...prev,
+                  ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
+                  ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
+                  ...(decision.clearPending ? { steeringPending: false } : {}),
+                }
+              }
               continue
             }
             // New turn marker: close every PRIOR active assistant stream entry for
@@ -1332,18 +1867,26 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             }
             continue
           }
-          // tool_start: skip duplicate replay when a matching persisted row exists
-          // (identity = turnId/runId + toolName + stable args JSON). tool_end still
+          // tool_start: skip duplicate replay when a matching persisted row exists.
+          // Slice 1B: an id-bearing start dedupes on the EXACT toolCallId within
+          // the same turn/run, so two same-name same-args calls with distinct ids
+          // are never collapsed. Id-less (pre-1A) events keep the legacy
+          // identity = turnId/runId + toolName + stable args JSON. tool_end still
           // finalizes the exact row and dedupes artifact IDs.
           if (ev.kind === 'tool_start' && ev.call) {
+            const startCallId = toolCallIdOf(ev.call)
             const tname = ev.call.name.replace(/_/g, '.')
             const argsJson = ev.call.args ? JSON.stringify(ev.call.args) : ''
             const dup = replayMsgs.some(
               (m) =>
                 m.role === 'tool-call' &&
-                m.toolName === tname &&
                 (m.turnId ? m.turnId === ev.turnId : m.runId === ev.runId) &&
-                (m.toolArgs ? JSON.stringify(m.toolArgs) : '') === argsJson,
+                (startCallId
+                  ? // Exact identity: only the very same call id collapses.
+                    m.toolCallId === startCallId
+                  : // Legacy identity (id-less producers): name + stable args JSON.
+                    m.toolName === tname &&
+                    (m.toolArgs ? JSON.stringify(m.toolArgs) : '') === argsJson),
             )
             if (dup) continue
           }
@@ -1357,9 +1900,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
               const lr = replayMsgs[replayMsgs.length - 1]
               return !!lr && lr.role === 'user' && lr.runId === ev.runId
             })()
+          // Slice 2B: the SAME promptSeen set as the live path — the ring replay
+          // and onAgentLog can both deliver the one prompt event, and it must
+          // collapse into a single row. No separate replay duplicate append.
+          // `replayMsgs` is the mutable replay view (React dispatch is async), so
+          // it also carries rows THIS replay just appended — that collapses a
+          // duplicate prompt event inside one replay.
           applyAgentEvent(ev, dispatch, streamMsgRef.current, localeRef.current, {
             skipIfReplay: true,
             silent: true,
+            promptSeen: promptSeenRef.current,
+            existingMessages: (s) => (s === sid ? replayMsgs : []),
             ...(isTerminalEv ? { suppressEmptyBubble } : {}),
           })
         }
@@ -1923,6 +2474,16 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     if (!sid) return
     // Stop = abort the current run; keep queue entries. Pi-native abort preserves
     // the queue so main continues draining it on the next run.
+    // Mark promote cancellation; queue_update decides whether text still exists.
+    abortedPromoteRef.current.add(sid)
+    if (releaseAbortedPendingPromote(
+      pendingPromoteRef.current,
+      queueMirrorRef.current,
+      dispatch,
+      sid,
+    )) {
+      abortedPromoteRef.current.delete(sid)
+    }
     // Allow cancelled agent:log through even if a prior sync fail marked the session.
     terminalSyncRef.current.delete(sid)
     cancelIntentRef.current.set(sid, Date.now())
@@ -2009,23 +2570,91 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     void window.api.agentQueueRemove({ sessionId: sid, text })
   }, [dispatch])
 
-  // ---- promoteQueuedMessage: thin wrapper over the pi-native queue promote (↑ button). ----
-  // Main pulls the entry out of its queue and steers it now. The user_message event
-  // from main brings the bubble (with renderer-side dedupe already in place).
+  // ---- promoteQueuedMessage: pi-native queue promote (↑ button) + optimistic row. ----
+  // Native call is UNCHANGED: same single `agentQueuePromote({sessionId, text})`,
+  // same order, no new IPC, no abort/cancel touched. Main stays the queue owner
+  // and `queue_update` remains the mirror's source of truth — this only adds a
+  // renderer-owned optimistic bubble so the peer sees its ↑ take effect at once.
+  //
+  // Display timing: the optimistic row is appended SYNCHRONOUSLY on click, before
+  // the IPC is even invoked — the promoted text is visible below the active output
+  // immediately. Native processing stays deferred: pi still consumes the steering
+  // entry at its next turn boundary, exactly as before. The row is only a
+  // placeholder until the real `user_message` event upgrades it.
+  //
+  // Race contract (ONE FLIGHT, event-before-ack + delayed event): the reservation
+  // is created BEFORE the IPC and the optimistic row, and it is NOT released when
+  // the ack succeeds — pi consumes the text later, at a turn boundary, so success
+  // is not a consumption signal. The real `user_message` event matches the
+  // reservation's EXACT pending row id (text re-checked as a safety gate) and
+  // upgrades exactly the row this promote appended, clearing steeringPending and
+  // releasing the slot. A late ack never appends and never touches the row, so no
+  // duplicate can appear in either arrival order and no same-text promote can be
+  // cross-assigned. A successful ack KEEPS the slot, so a second ↑ click is
+  // rejected until this promote's row is upgraded or its IPC fails/rejects.
   const promoteQueuedMessage = useCallback(
     async (sessionId: string, messageId: string): Promise<boolean> => {
       const text = mirrorTextById(sessionId, messageId)
       if (!text) return false
+      // ONE FLIGHT PER SESSION — from reservation through the real
+      // `user_message` upgrade. Checked BEFORE any append and BEFORE the native
+      // call, so a second ↑ can never race the first promote's identity:
+      // simultaneous same-text promotes are not supported and no promote is ever
+      // cross-assigned to another promote's row.
+      if (pendingPromoteRef.current.has(sessionId)) return false
+      const pendingId = uuid()
+      const reservation: PendingPromote = { messageId: pendingId, text }
+      // Reserve BEFORE any async call (and before the append) so the
+      // event-before-ack window can never miss this row's identity. A fresh
+      // promote starts a new cancellation lifecycle; stale cancellation state
+      // must not inspect this new reservation.
+      abortedPromoteRef.current.delete(sessionId)
+      pendingPromoteRef.current.set(sessionId, reservation)
+      // Immediate display: dispatch BEFORE invoking/awaiting the IPC. Identity is
+      // `pendingId` — NEVER a text/hash comparison — so an ordinary historical
+      // user row with the same text is not a reason to suppress this row: two
+      // distinct same-text turns must stay two distinct rows.
+      // Text-only on purpose: the queue payload carries no attachments/KB
+      // metadata, so none are invented here.
+      dispatch({
+        type: 'message/append',
+        sessionId,
+        message: {
+          id: pendingId,
+          role: 'user',
+          content: text,
+          createdAt: Date.now(),
+          steering: true,
+          steeringPending: true,
+        },
+      })
       try {
         const res = (await window.api.agentQueuePromote({ sessionId, text })) as
           | { ok?: boolean }
           | undefined
-        return res?.ok === true
+        if (res?.ok !== true) {
+          // Failed ack: guarded-remove + release this promote's one-flight slot.
+          // Success does NOTHING to the row — the real `user_message` resolver
+          // upgrades (or already upgraded) it exactly once — and KEEPS the slot,
+          // so a second ↑ stays rejected until that upgrade (or this failure).
+          dispatch({ type: 'message/removePending', sessionId, messageId: pendingId })
+          releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)
+          return false
+        }
+        // SUCCESS RETAINS the reservation: pi consumes the promoted text later, at
+        // a turn boundary, so `ok` is not a consumption signal. The slot is
+        // released only when the real `user_message` upgrades this row (live or
+        // replay). The late ack itself never appends and never touches the row.
+        return true
       } catch {
+        // Rejected IPC: drop ONLY a row still marked pending. A row already
+        // upgraded by the real event is a strict no-op.
+        dispatch({ type: 'message/removePending', sessionId, messageId: pendingId })
+        releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)
         return false
       }
     },
-    [],
+    [dispatch],
   )
 
   const activeId = store.activeSessionId

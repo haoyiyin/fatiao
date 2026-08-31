@@ -42,6 +42,23 @@ import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 
 const TODO_STATE_FILE = 'todo-state.json'
 
+/**
+ * Slice 1A: pass-through for the pi tool-call id on the plugin bus.
+ *
+ * agentIpc never mints an id — it only forwards the one the producer already
+ * attached to `event.call`, unchanged, so `tool:call` and `tool:result` for the
+ * same invocation carry the same value and plugin subscribers can join them.
+ * Conditional spread (not `toolCallId: event.call.toolCallId`) keeps the payload
+ * byte-identical for id-less rows, so pre-1A plugins see no schema change.
+ *
+ * Only the id travels — never `args` beyond what the bus already published, and
+ * never any secret-bearing field.
+ */
+function toolCallIdField(event: AgentEvent): { toolCallId?: string } | Record<string, never> {
+  const id = typeof event.call?.toolCallId === 'string' ? event.call.toolCallId : ''
+  return id ? { toolCallId: id } : {}
+}
+
 /** KB name lookup via the fatiao-knowledge pack (S11). Returns null on pack-missing. */
 async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | null> {
   try {
@@ -418,11 +435,15 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           ts: event.ts,
         })
       } else if (event.kind === 'tool_start' && event.call) {
+        // Slice 1A: forward the pi call id verbatim when present. Conditional
+        // spread keeps the payload byte-identical for id-less rows — no
+        // `toolCallId: undefined` key added to the bus envelope.
         pluginEvents.emit('tool:call', {
           sessionId,
           runId: event.runId,
           name: event.call.name,
           args: event.call.args,
+          ...toolCallIdField(event),
           ts: event.ts,
         })
       } else if (event.kind === 'tool_end' && event.call) {
@@ -432,6 +453,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           name: event.call.name,
           ok: event.ok,
           result: event.result,
+          ...toolCallIdField(event),
           ts: event.ts,
         })
         // Fake artifact.create tool_end (piSession emitFakeCreateCard / hostRunner) = artifact created.

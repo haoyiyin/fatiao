@@ -25,8 +25,16 @@ export function snapshotSessionCwd(cwd: string): Set<string> {
   return out
 }
 
-// Captured turn marker (optional fields: a null marker means no active turn yet,
-// i.e. the originating call fired before any turn started → legacy markerless card).
+// Captured source-time turn marker for ONE originating tool call. Best-effort: a
+// null marker means no active turn yet (the originating call fired before any
+// turn started) → the card still emits, just markerless, which every consumer
+// must tolerate.
+//
+// Deliberately turn-ONLY (no toolCallId). The synthetic `artifact.create` below
+// is NOT a real pi tool call, so it must never carry the originating write/bash
+// toolCallId: that would collide with the REAL tool:result identity on the
+// plugin bus. The originating call id stays a marker-map KEY here and is never
+// copied into the emitted event.
 type CapturedMarker = { turnId?: string; turnSeq?: number } | null
 
 function emitFakeCreateCard(
@@ -41,6 +49,10 @@ function emitFakeCreateCard(
     runId,
     kind: 'tool_end',
     ts: Date.now(),
+    // Slice 1A fix: synthetic card — NOT a real pi tool call. It must emit an
+    // id-less { name } call so it can never be attributed to (or collide with)
+    // the real write/bash tool:result identity on the plugin bus. The originating
+    // call id is a marker-map key only; it is never stamped onto this event.
     call: { name: 'artifact.create' },
     ok: true,
     result: meta,
@@ -74,13 +86,24 @@ export function createSessionCards(opts: {
 
   function captureMarker(id: string): void {
     if (!id || markerByCallId.has(id)) return
+    // Slice 1A fix: turn marker ONLY — no toolCallId folded in (see CapturedMarker).
+    // Captured at frame time (never at async import completion) so the marker can
+    // never drift to a later turn.
     markerByCallId.set(id, opts.getCurrentMarker ? opts.getCurrentMarker() : null)
   }
 
-  function queueCard(n: string, callId?: string): void {
+  // Consume the marker for ONE originating call. Called ONCE per call — never per
+  // generated file. A bash call that produces N files must stamp all N cards with
+  // the SAME source-time marker; consuming it inside the per-file loop is what
+  // previously left every file after the first markerless.
+  function takeMarker(id: string): CapturedMarker {
+    const m = markerByCallId.get(id) ?? null
+    markerByCallId.delete(id)
+    return m
+  }
+
+  function queueCard(n: string, marker: CapturedMarker): void {
     if (!shouldAutoCard(n)) return
-    const marker = callId ? (markerByCallId.get(callId) ?? null) : null
-    if (callId) markerByCallId.delete(callId)
     pending.push(
       importSessionCwdFile({
         absPath: join(opts.cwd, n),
@@ -127,12 +150,16 @@ export function createSessionCards(opts: {
         if (isWrite) {
           const path = writeArgsByCallId.get(id)?.path
           writeArgsByCallId.delete(id)
-          if (typeof path === 'string' && path) queueCard(basename(path), id)
+          if (typeof path === 'string' && path) queueCard(basename(path), takeMarker(id))
         } else if (isBash) {
           const before = bashSnapByCallId.get(id) ?? new Set()
           bashSnapByCallId.delete(id)
+          // ONE marker for the whole call: taken BEFORE the per-file scheduling
+          // loop and reused for every new file this call produced, so all of them
+          // share the exact captured source-time marker.
+          const marker = takeMarker(id)
           const after = snapshotSessionCwd(opts.cwd)
-          for (const n of after) if (!before.has(n)) queueCard(n, id)
+          for (const n of after) if (!before.has(n)) queueCard(n, marker)
         }
       } catch {
         /* fail-open */

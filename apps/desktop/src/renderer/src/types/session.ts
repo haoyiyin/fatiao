@@ -29,6 +29,11 @@ export type QueuedMessage = {
 
 export type MessageRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
 
+/** Trace-row category (Slice 4): what kind of auxiliary row this is, when the
+ * producer tagged one. Purely presentational metadata — optional, so every
+ * pre-Slice-4 producer payload and persisted row stays valid. */
+export type TraceCategory = 'tool' | 'skill' | 'plugin' | 'terminal' | 'prompt'
+
 export interface Attachment {
   id: string
   name: string
@@ -55,6 +60,14 @@ export interface Message {
   toolRunning?: boolean
   /** user message injected via steer (send-now / queue promote) */
   steering?: boolean
+  /** Optimistic renderer-only marker: this row was appended locally when the
+   * queue-promote IPC acked, BEFORE pi actually consumed the text at a turn
+   * boundary. The real `user_message` event upgrades it (backfills turnId/runId)
+   * and clears the flag; a failed/rejected promote removes ONLY rows still
+   * carrying this flag, so a real or already-upgraded row is never deleted.
+   * Ephemeral — persisted rows and live-delivered rows never set it (optional,
+   * so pre-existing sessions stay valid). */
+  steeringPending?: boolean
   durationMs?: number
   artifactIds?: string[]
   followUps?: string[]
@@ -65,11 +78,28 @@ export interface Message {
   turnId?: string
   /** Ask trace identity (Slice 3): stable request id for ask_user_question HITL rows (idempotent dedupe). */
   toolRequestId?: string
+  /** Tool-call identity (Slice 1B): the pi `toolCallId` copied verbatim from
+   * the tool_start event that created this row, when the producer supplied one.
+   * Two same-name same-args calls therefore stay two distinct rows, and each
+   * tool_end finalizes its own row. Optional — pre-1A persisted rows and
+   * id-less producers (mock/steps) omit it and keep the legacy name+run/turn
+   * matching path. Never synthesized from name/args/order. */
+  toolCallId?: string
   /** Assistant delta identity (Slice 1b): 1-based per-turn delta watermark of the
    * contiguous prefix durably persisted into this row. Lets replay/live re-seed
    * exact dedupe so a repeated chunk (a,b,b) stays abb instead of collapsing.
    * Optional — old persisted messages without it stay valid. */
   deltaSeq?: number
+  /** Trace category (Slice 4): absent on ordinary chat rows. */
+  traceCategory?: TraceCategory
+  /** Trace short label (Slice 4): e.g. the tool/skill/plugin name. */
+  traceLabel?: string
+  /** Trace body text (Slice 4): the details shown when the row is expanded. */
+  traceText?: string
+  /** Trace body was clipped to a producer-side length cap (Slice 4). */
+  traceTruncated?: boolean
+  /** Trace prompt subtype (Slice 4): which prompt variant this row records. */
+  promptType?: string
 }
 
 export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'
@@ -148,10 +178,45 @@ export type SessionAction =
       artifacts?: Artifact[]
     }
   | { type: 'session/delete'; sessionId: string }
-  | { type: 'message/append'; sessionId: string; message: Message; silent?: boolean }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; silent?: boolean }
-  | { type: 'message/toolFinalize'; sessionId: string; toolName: string; toolOk: boolean; toolValue?: unknown; runId?: string; turnId?: string; silent?: boolean }
+  | {
+      type: 'message/append'
+      sessionId: string
+      message: Message
+      silent?: boolean
+      /** Slice 4 trace metadata, mirrored onto the appended row. */
+      traceCategory?: TraceCategory
+      traceLabel?: string
+      traceText?: string
+      traceTruncated?: boolean
+      promptType?: string
+    }
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; /** Slice 4 trace metadata: omitted ⇒ untouched, so every pre-Slice-4 caller
+   * (streaming, tool finalize, follow-ups, …) stays valid. */
+      traceCategory?: TraceCategory | null; traceLabel?: string | null; traceText?: string | null; traceTruncated?: boolean | null; promptType?: string | null; /** Slice 3: clear the ephemeral optimistic-promote marker on a row the real
+   * `user_message` event just upgraded. Omitted ⇒ untouched, so every pre-Slice-3
+   * caller (streaming, tool finalize, follow-ups, …) stays valid. */
+      steeringPending?: boolean; silent?: boolean }
+  | {
+      type: 'message/toolFinalize'
+      sessionId: string
+      toolName: string
+      toolOk: boolean
+      toolValue?: unknown
+      runId?: string
+      turnId?: string
+      /** Slice 1B: exact tool-call identity. When non-empty the reducer matches
+       * ONLY the running row carrying this exact id — never another same-name
+       * row — and no-ops when no such row exists. Omitted/empty keeps the
+       * legacy name + run/turn fallback, so pre-1B callers stay valid. */
+      toolCallId?: string
+      silent?: boolean
+    }
   | { type: 'message/truncateAfter'; sessionId: string; id: string }
+  /** Guarded removal of an optimistic promote row: deletes the row ONLY when it
+   * exists in this session AND still carries `steeringPending === true`. A row
+   * already upgraded by the real `user_message` event (flag cleared) or a
+   * genuine user row is never touched. Non-matching = exact state no-op. */
+  | { type: 'message/removePending'; sessionId: string; messageId: string }
   | { type: 'artifact/append'; artifact: Artifact; messageId?: string; runId?: string; turnId?: string; silent?: boolean }
   | { type: 'artifact/update'; sessionId: string; artifactId: string; status?: 'draft' | 'final'; title?: string; format?: ArtifactFormat; editable?: boolean; downloadable?: boolean; silent?: boolean }
   | { type: 'artifact/clear'; sessionId: string }

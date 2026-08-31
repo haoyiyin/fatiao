@@ -189,6 +189,9 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.turnId !== undefined) patch.turnId = action.turnId
       if (action.toolRequestId !== undefined) patch.toolRequestId = action.toolRequestId
       if (action.deltaSeq !== undefined) patch.deltaSeq = action.deltaSeq
+      // Slice 3: the real `user_message` event upgrades an optimistic promote row
+      // by clearing its pending marker. Omitted by every other caller ⇒ untouched.
+      if (action.steeringPending !== undefined) patch.steeringPending = action.steeringPending
       if (Object.keys(patch).length === 0) return state
       return {
         ...state,
@@ -207,9 +210,31 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     }
     case 'message/toolFinalize': {
       // Zero-loss guard: only update when a matching running row exists.
-      // Match by exact (toolName, runId, turnId) identity when the event carries
-      // markers; narrow legacy fallback (toolName + running only) when it does not.
+      // Exact identity first (Slice 1B): a non-empty toolCallId matches ONLY the
+      // running row carrying that exact id — a same-name sibling row is never
+      // finalized, and an unknown/absent row is a strict no-op. Without an id,
+      // keep the legacy (toolName, runId, turnId) match with its narrow
+      // toolName + running fallback when the event carries no markers.
+      //
+      // The id is OPAQUE and compared verbatim — never trimmed, normalized,
+      // hashed or synthesized. It is the same string the producer shipped
+      // (see toolCallIdOf in useAgentBridge.ts), so trimming here would
+      // rewrite identity end-to-end: a padded id could fail to close its own
+      // row, and two ids differing only by whitespace would collapse onto one.
+      // Only an empty / missing / non-string id is ID-less (legacy fallback).
+      //
+      // Slice 1B-2: an id-bearing end is additionally scoped by the run/turn
+      // markers it SUPPLIES. Producer id uniqueness is only (sessionId, runId),
+      // so the same opaque id may legitimately recur across runs/turns — an end
+      // carrying runId/turnId must therefore close the row in THAT run/turn and
+      // never a same-id row from another run. A supplied marker is required to
+      // EQUAL the row's marker (never to be absent): an old/mixed event whose
+      // row or event lacks markers still finalizes by exact id alone.
       const now = Date.now()
+      const callId =
+        typeof action.toolCallId === 'string' && action.toolCallId.length > 0
+          ? action.toolCallId
+          : ''
       const hasMarkers = action.runId !== undefined || action.turnId !== undefined
       return {
         ...state,
@@ -225,7 +250,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             ) {
               return m
             }
-            if (hasMarkers) {
+            if (callId) {
+              // Exact identity + supplied run/turn scope: id-bearing end may
+              // only close its own row inside the run/turn it names.
+              if (m.toolCallId !== callId) return m
+              if (action.runId !== undefined && action.runId !== m.runId) return m
+              if (action.turnId !== undefined && action.turnId !== m.turnId) return m
+            } else if (hasMarkers) {
               if (action.runId !== undefined && action.runId !== m.runId) return m
               if (action.turnId !== undefined && action.turnId !== m.turnId) return m
             }
@@ -250,6 +281,27 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           return { ...s, updatedAt: now, messages: s.messages.slice(0, idx + 1) }
         })
       }
+    }
+    case 'message/removePending': {
+      // Guarded optimistic-rollback: only a row STILL marked steeringPending is
+      // removed, so a failed promote ack can never delete a real user row or one
+      // already upgraded by the pi `user_message` event (race: the event may land
+      // before the ack resolves). Exact state no-op when nothing matches.
+      let removed = false
+      const sessions = state.sessions.map((s) => {
+        if (s.id !== action.sessionId) return s
+        const idx = s.messages.findIndex(
+          (m) => m.id === action.messageId && m.steeringPending === true,
+        )
+        if (idx < 0) return s
+        removed = true
+        return {
+          ...s,
+          messages: [...s.messages.slice(0, idx), ...s.messages.slice(idx + 1)],
+        }
+      })
+      if (!removed) return state
+      return { ...state, sessions }
     }
     case 'artifact/append': {
       const a = action.artifact

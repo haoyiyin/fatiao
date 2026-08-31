@@ -1,4 +1,4 @@
-import type { SessionsStore, LayoutState, LegacyPermissionMode } from '../types/session'
+import type { Message, SessionsStore, LayoutState, LegacyPermissionMode } from '../types/session'
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -82,13 +82,54 @@ function stripRunning(store: SessionsStore): SessionsStore {
   }
 }
 
+/** Drop ONLY the ephemeral `steeringPending` marker from one message.
+ * Immutable: the key is removed by destructuring, so `content`, `steering`,
+ * `id`, `createdAt` and every other field survive byte-for-byte and the row is
+ * never deleted. A row without the key is returned by identity (no copy), so
+ * ordinary messages are provably untouched.
+ * The key is stripped whenever present — whatever its value — because every
+ * reader tests `=== true`, so a stale `true` left in storage is the only value
+ * that can hijack a later same-text `user_message` after a reload.
+ * Tolerates old/malformed JSON rows (null / non-object) instead of throwing.
+ *
+ * (Body is deliberately free of TypeScript syntax so the selfcheck can slice
+ * this block verbatim and run it as plain JS against the shipped source.)
+ */
+function stripMessageSteeringPending(m: Message): Message {
+  if (m === null || typeof m !== 'object') return m
+  if (!('steeringPending' in m)) return m
+  const { steeringPending: _pending, ...rest } = m
+  return rest
+}
+
+/** Strip the ephemeral marker across every session of a store. Sessions with no
+ * marked message keep their identity; `messages` array identity is preserved
+ * unless a strip actually happened. Robust against old JSON shapes.
+ *
+ * (Body deliberately free of TypeScript syntax — see above.)
+ */
+function stripSteeringPending(store: SessionsStore): SessionsStore {
+  if (store === null || typeof store !== 'object' || !Array.isArray(store.sessions)) return store
+  let changed = false
+  const sessions = store.sessions.map((s) => {
+    if (s === null || typeof s !== 'object' || !Array.isArray(s.messages)) return s
+    const dirty = s.messages.some(
+      (m) => m !== null && typeof m === 'object' && 'steeringPending' in m,
+    )
+    if (!dirty) return s
+    changed = true
+    return { ...s, messages: s.messages.map(stripMessageSteeringPending) }
+  })
+  return changed ? { ...store, sessions } : store
+}
+
 export function loadSessions(): SessionsStore | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SESSIONS)
     if (!raw) return null
     const parsed = JSON.parse(raw) as SessionsStore
     if (typeof parsed?.version !== 'number' || !Array.isArray(parsed?.sessions)) return null
-    return stripRunning(parsed)
+    return stripSteeringPending(stripRunning(parsed))
   } catch (err) {
     console.warn('Failed to load sessions from localStorage', err)
     return null
@@ -97,7 +138,7 @@ export function loadSessions(): SessionsStore | null {
 
 export function saveSessions(store: SessionsStore): void {
   try {
-    const capped = capMessagesAndArtifacts(capSessions(store))
+    const capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store)))
     localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(capped))
   } catch (err) {
     console.warn('Failed to save sessions to localStorage', err)
@@ -193,6 +234,27 @@ if (import.meta.env?.DEV) {
     const stripped = stripRunning(withRunning)
     if (stripped.sessions.some((s) => s.running)) {
       console.warn('[storage] stripRunning self-check failed')
+    }
+    // Marker never survives a save/load roundtrip; row + text are preserved.
+    const pending: SessionsStore = {
+      ...capped,
+      sessions: capped.sessions.map((s) => ({
+        ...s,
+        messages: [
+          ...s.messages,
+          { id: 'pend', role: 'user' as const, content: 'Ship it', createdAt: 1, steering: true, steeringPending: true },
+        ],
+      })),
+    }
+    const cleaned = stripSteeringPending(pending)
+    const row = cleaned.sessions[0].messages[cleaned.sessions[0].messages.length - 1]
+    if (
+      'steeringPending' in row ||
+      row.content !== 'Ship it' ||
+      row.steering !== true ||
+      row.id !== 'pend'
+    ) {
+      console.warn('[storage] stripSteeringPending self-check failed')
     }
   } finally {
     localStorage.removeItem(TEMP_KEY)

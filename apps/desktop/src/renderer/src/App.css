@@ -3118,6 +3118,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   font-weight: 600;
   font-family: var(--ft-mono, 'Consolas', monospace);
   font-size: 12px;
+  /* The category badge + kind chip now share the row: let the name shrink so a
+     long tool name can never push the summary/chevron out of the row. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ft-tool-row-summary {
   margin-left: auto;
@@ -3126,6 +3132,12 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* Shrinkable + single-line truncation (same rule as .ft-reason-row-summary)
+     so adding the badge/kind chip can never wrap the row onto a second line. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ft-tool-row-dots::after {
   content: '…';
@@ -3162,6 +3174,114 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   word-break: break-all;
   max-height: 240px;
   overflow: auto;
+}
+
+/* ── Trace category rows (tool / skill / plugin / terminal / prompt) ─────
+   Presentational only — the producer already decided the category and ships it
+   as `data-category`. Styling is bounded: a compact badge, a small kind chip,
+   notes and a status line. No layout changes to the row itself.
+   Colour never carries the segment on its own: every badge also renders its
+   glyph and its localized text label. */
+.ft-tool-row-cat {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--ft-radius-pill, 999px);
+  background: var(--ft-accent-muted, rgba(0, 0, 0, 0.06));
+  color: var(--ft-text-secondary, #555);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.ft-tool-row-cat > [aria-hidden='true'] {
+  font-size: 10px;
+  opacity: 0.85;
+}
+/* Mid-tone accents so the same value reads on both the dark and light theme. */
+.ft-tool-row[data-category='skill'] .ft-tool-row-cat {
+  color: #a855f7;
+  border-color: rgba(168, 85, 247, 0.35);
+  background: rgba(168, 85, 247, 0.1);
+}
+.ft-tool-row[data-category='plugin'] .ft-tool-row-cat {
+  color: #14b8a6;
+  border-color: rgba(20, 184, 166, 0.35);
+  background: rgba(20, 184, 166, 0.1);
+}
+.ft-tool-row[data-category='terminal'] .ft-tool-row-cat {
+  color: #d97706;
+  border-color: rgba(217, 119, 6, 0.35);
+  background: rgba(217, 119, 6, 0.1);
+}
+.ft-tool-row[data-category='prompt'] .ft-tool-row-cat {
+  color: #3b82f6;
+  border-color: rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+/* Prompt subtype chip (e.g. "system"): bounded so a long subtype cannot
+   stretch the row. */
+.ft-tool-row-kind {
+  flex: none;
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ft-accent-muted, rgba(0, 0, 0, 0.06));
+  color: var(--ft-text-muted, #888);
+  font-family: var(--ft-mono, 'Consolas', monospace);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+/* Truncated-preview / withheld-preview notice. */
+.ft-tool-row-note {
+  margin: 4px 0 0;
+  padding: 4px 8px;
+  border-left: 2px solid #d97706;
+  border-radius: 0 4px 4px 0;
+  background: rgba(217, 119, 6, 0.08);
+  color: var(--ft-text-secondary, #555);
+  font-size: 11px;
+}
+
+/* Terminal status line; tinted by the row's own ok/fail state. */
+.ft-tool-row-status {
+  font-size: 11.5px;
+  color: var(--ft-text-secondary, #555);
+}
+.ft-tool-row[data-state='ok'] .ft-tool-row-status {
+  color: var(--ft-ok, #2e9e5b);
+}
+.ft-tool-row[data-state='fail'] .ft-tool-row-status {
+  color: var(--ft-danger, #d5493a);
+}
+
+/* Expand/collapse is a real <button aria-expanded>: keep a visible ring.
+   Negative offset so the ring is not clipped by the row's overflow: hidden. */
+.ft-tool-row-head:focus-visible {
+  outline: 2px solid var(--ft-focus, #3b82f6);
+  outline-offset: -2px;
+}
+
+/* Prompt previews are prose, not JSON: break on long tokens only when needed
+   instead of the tool-args break-all rule, which mid-word-breaks sentences. */
+.ft-tool-row[data-category='prompt'] .ft-tool-row-pre {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Reasoning and tool rows are real <button aria-expanded> toggles: keep a
+   visible focus ring for keyboard users. Negative offset so the ring is not
+   clipped by the row's own overflow: hidden. */
+.ft-reason-row-head:focus-visible {
+  outline: 2px solid var(--ft-focus, #3b82f6);
+  outline-offset: -2px;
 }
 
 /* Reasoning row (dsh ReasoningRow): collapsed one-liner + expandable body */

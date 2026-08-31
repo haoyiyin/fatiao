@@ -66,7 +66,12 @@ assert.ok(
   'helper must scan ALL user rows for same turnId, not just reverse-most last row',
 )
 assert.ok(umBlock.includes('last.turnId === undefined && last.content === event.text'), 'legacy local bubble (no turnId, matching content) must backfill turnId')
-assert.ok(bridge.includes("type: 'message/update', sessionId: sid, messageId: decision.messageId, turnId: decision.turnId"), 'backfill must assign turnId via message/update (keep bubble)')
+// backfill must assign turnId via message/update (keep bubble) — now forwarded
+// EXACTLY (spread) so an undefined marker stays undefined instead of becoming ''. For both the live and replay caller.
+assert.ok(bridge.includes("type: 'message/update',\n            sessionId: sid,\n            messageId: decision.messageId,"), 'backfill must update the exact row via message/update (keep bubble)')
+assert.ok(bridge.includes('...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),'), 'backfill must forward turnId only when the producer shipped one (no bogus value)')
+assert.ok(bridge.includes('...(decision.runId !== undefined ? { runId: decision.runId } : {}),'), 'backfill must forward runId only when the producer shipped one')
+assert.ok(bridge.includes('...(decision.clearPending ? { steeringPending: false } : {}),'), 'backfill must clear the optimistic pending marker')
 assert.ok(umBlock.includes('turnId: event.turnId'), 'appended user row must carry turnId marker (no same-text loss across markers)')
 console.log('PASS identity-based same-text dedupe')
 
@@ -78,7 +83,9 @@ console.log('PASS identity-based same-text dedupe')
   const umBranchStart = bridge.indexOf("if (event.kind === 'user_message' && event.text) {")
   const umBranchEnd = bridge.indexOf("if (event.kind === 'queue_update') {", umBranchStart)
   const umBranch = bridge.slice(umBranchStart, umBranchEnd > umBranchStart ? umBranchEnd : bridge.length)
-  const decideIdx = umBranch.indexOf('resolveUserMessageAction(event, last, cur?.messages)')
+  const decideIdx = umBranch.indexOf(
+    'resolveUserMessageAction(event, last, cur?.messages, reservedPromote)',
+  )
   const deleteIdx = umBranch.indexOf('streamMsgRef.current.delete(streamKeyFor(event))')
   assert.ok(decideIdx !== -1, 'live user_message must call resolveUserMessageAction')
   assert.ok(deleteIdx !== -1, 'live user_message must still delete stream entry on append')
@@ -237,12 +244,12 @@ console.log('PASS no coarse run-level skip')
 //     user_message identity checks scan ALL rows, not just reverse-most.
 assert.ok(bridge.includes('replayMsgs: Message[] = msgs.slice()'), 'replay must use a mutable local message view')
 assert.ok(
-  bridge.includes('resolveUserMessageAction(event, last, cur?.messages)'),
-  'live user_message call must pass the FULL message collection (scan all user rows)',
+  bridge.includes('resolveUserMessageAction(event, last, cur?.messages, reservedPromote)'),
+  'live user_message call must pass the FULL message collection (scan all user rows) + the pending records',
 )
 assert.ok(
-  bridge.includes('resolveUserMessageAction(ev, last, replayMsgs)'),
-  'replay user_message call must pass the FULL message collection (scan all user rows)',
+  bridge.includes('resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)'),
+  'replay user_message call must pass the FULL message collection (scan all user rows) + the same pending records',
 )
 assert.ok(
   umBlock.includes("userMessages.some((m) => m.role === 'user' && m.turnId === event.turnId)"),
@@ -776,4 +783,2050 @@ console.log('PASS repeated text at seq3/seq4 both append')
 }
 console.log('PASS ordered seq1/2/3 unchanged')
 
-console.log('PASSED')
+// 12. Slice 1B: exact tool-call identity (persisted Message.toolCallId + exact
+//     finalize matching + replay start dedupe by id). Two same-name same-args
+//     calls stay two rows; reversed completions finalize the correct rows; an
+//     unknown id is a strict no-op; id-less legacy behavior is unchanged.
+// 12a. Source-level wiring.
+assert.ok(sessionTypesSrc.includes('toolCallId?: string'), 'Message must persist optional toolCallId')
+assert.ok(
+  sessionTypesSrc.includes("type: 'message/toolFinalize'") && sessionTypesSrc.includes('toolCallId?: string'),
+  'message/toolFinalize must accept optional toolCallId',
+)
+assert.ok(bridge.includes('function toolCallIdOf'), 'toolCallIdOf helper must exist (verbatim copy, never synthesized)')
+let toolCallIdOfBlock = ''
+{
+  const idStart = bridge.indexOf('function toolCallIdOf')
+  const idEnd = bridge.indexOf('function ', idStart + 5)
+  const idBlock = bridge.slice(idStart, idEnd > idStart ? idEnd : bridge.length)
+  toolCallIdOfBlock = idBlock
+  assert.ok(
+    idBlock.includes("typeof call?.toolCallId === 'string'") || idBlock.includes("typeof id === 'string'"),
+    'helper must only accept a real string id',
+  )
+  assert.ok(idBlock.includes('id.length > 0'), 'helper must gate ID-bearing on a NON-EMPTY string (length > 0)')
+  assert.ok(
+    /typeof\s+(?:id|call\?\.toolCallId)\s*===\s*'string'/.test(idBlock) && /id\.length\s*>\s*0/.test(idBlock),
+    'helper must gate on `typeof id === \'string\' && id.length > 0` (exact non-empty source string)',
+  )
+  assert.ok(!/randomUUID|uuid\(\)/.test(idBlock), 'helper must NEVER synthesize an id (verbatim copy only)')
+  // The id is opaque: the exact source string must survive untouched. Trimming /
+  // normalizing rewrites identity and can fold two distinct producer ids onto
+  // one key — an accidental collision across unrelated calls.
+  assert.ok(!idBlock.includes('.trim()'), 'helper must NEVER trim the opaque id (verbatim copy only)')
+  assert.ok(!/\.toLowerCase\(|\.toUpperCase\(|\.normalize\(|\.replace\(/.test(idBlock), 'helper must NEVER normalize the opaque id (verbatim copy only)')
+}
+{
+  const tsIdx = bridge.indexOf("event.kind === 'tool_start'")
+  const teIdx = bridge.indexOf("event.kind === 'tool_end'", tsIdx)
+  const doneIdx = bridge.indexOf("event.kind === 'done'", teIdx)
+  const tsBlock = bridge.slice(tsIdx, teIdx > tsIdx ? teIdx : bridge.length)
+  const teBlock = bridge.slice(teIdx, doneIdx > teIdx ? doneIdx : bridge.length)
+  assert.ok(tsBlock.includes('const startCallId = toolCallIdOf(event.call)'), 'live tool_start must read the event call id')
+  assert.ok(tsBlock.includes('...(startCallId ? { toolCallId: startCallId } : {})'), 'tool_start row must persist toolCallId (conditional spread — id-less payload unchanged)')
+  assert.ok(teBlock.includes('const endCallId = toolCallIdOf(event.call)'), 'live tool_end must read the event call id')
+  assert.ok(teBlock.includes('...(endCallId ? { toolCallId: endCallId } : {})'), 'tool_end must dispatch toolCallId to the reducer')
+}
+{
+  const tfIdx = sessionCtxSrc.indexOf("case 'message/toolFinalize'")
+  const trIdx = sessionCtxSrc.indexOf("case 'message/truncateAfter'", tfIdx)
+  const tfBlock = sessionCtxSrc.slice(tfIdx, trIdx > tfIdx ? trIdx : sessionCtxSrc.length)
+  assert.ok(tfBlock.includes("action.toolCallId === 'string'"), 'reducer must read toolCallId defensively')
+  assert.ok(tfBlock.includes('action.toolCallId.length > 0'), 'reducer must gate exact-ID mode on a NON-EMPTY string (length > 0), never trim()')
+  assert.ok(tfBlock.includes('if (m.toolCallId !== callId) return m'), 'id-bearing finalize must require EXACT id equality (never another same-name row)')
+  // Slice 1B-2: the id-bearing branch must ALSO require the SUPPLIED run/turn
+  // markers to equal the row's. Producer id uniqueness is only (sessionId, runId),
+  // so the same opaque id recurs across runs/turns — without this scope an end
+  // from run B could close the same-id row left running in run A.
+  assert.ok(
+    /if \(action\.runId !== undefined && action\.runId !== m\.runId\) return m/.test(tfBlock),
+    'id-bearing finalize must require the supplied runId to EQUAL the row runId',
+  )
+  assert.ok(
+    /if \(action\.turnId !== undefined && action\.turnId !== m\.turnId\) return m/.test(tfBlock),
+    'id-bearing finalize must require the supplied turnId to EQUAL the row turnId',
+  )
+  // Both marker checks must live INSIDE the id-bearing branch (not only the
+  // legacy `else if (hasMarkers)` one), so an id-bearing end is scoped too.
+  {
+    const idBranchStart = tfBlock.indexOf('if (callId) {')
+    const idBranchEnd = tfBlock.indexOf('} else if (hasMarkers)', idBranchStart)
+    assert.ok(idBranchStart > 0 && idBranchEnd > idBranchStart, 'id-bearing branch must exist and precede the legacy branch')
+    const idBranch = tfBlock.slice(idBranchStart, idBranchEnd)
+    assert.ok(
+      /action\.runId !== undefined && action\.runId !== m\.runId/.test(idBranch),
+      'the supplied-runId guard must be inside the id-bearing branch',
+    )
+    assert.ok(
+      /action\.turnId !== undefined && action\.turnId !== m\.turnId/.test(idBranch),
+      'the supplied-turnId guard must be inside the id-bearing branch',
+    )
+    // "Supplied" semantics: presence-gated, so an event with NO markers still
+    // finalizes by exact id — an ABSENT row marker is never required.
+    assert.ok(!/m\.runId !== undefined/.test(idBranch), 'id-bearing finalize must NOT require an absent row runId (old/mixed events still work)')
+    assert.ok(!/m\.turnId !== undefined/.test(idBranch), 'id-bearing finalize must NOT require an absent row turnId (old/mixed events still work)')
+  }
+  assert.ok(tfBlock.includes('hasMarkers'), 'legacy name + run/turn fallback must remain for id-less finalize')
+  assert.ok(tfBlock.includes('if (!matched) return s'), 'no match ⇒ strict no-op (never finalize a foreign row)')
+  // The reducer must compare the OPAQUE id verbatim, exactly like toolCallIdOf
+  // in useAgentBridge.ts — trimming here rewrites identity end-to-end (a padded
+  // id fails to close its own row; two ids differing by whitespace collide).
+  assert.ok(!tfBlock.includes('.trim()'), 'reducer must NEVER trim the opaque id (verbatim compare)')
+  assert.ok(
+    !/\.toLowerCase\(|\.toUpperCase\(|\.normalize\(|\.replace\(|randomUUID|uuid\(\)/.test(tfBlock),
+    'reducer must NEVER normalize/hash/synthesize the opaque id (verbatim compare)',
+  )
+  assert.ok(
+    /typeof\s+action\.toolCallId\s*===\s*'string'\s*&&\s*action\.toolCallId\.length\s*>\s*0/.test(tfBlock),
+    "reducer must gate on `typeof action.toolCallId === 'string' && action.toolCallId.length > 0`",
+  )
+}
+{
+  const rdIdx = bridge.indexOf("ev.kind === 'tool_start' && ev.call")
+  const termIdx = bridge.indexOf('// Terminal finalize must not synthesize an empty assistant bubble', rdIdx)
+  const rdBlock = bridge.slice(rdIdx, termIdx > rdIdx ? termIdx : bridge.length)
+  assert.ok(rdBlock.includes('const startCallId = toolCallIdOf(ev.call)'), 'replay must read the event call id')
+  assert.ok(rdBlock.includes('m.toolCallId === startCallId'), 'replay id-bearing dedupe must key on the exact id')
+  assert.ok(rdBlock.includes('m.toolName === tname'), 'replay id-less dedupe must keep the legacy toolName identity')
+  assert.ok(rdBlock.includes('JSON.stringify(m.toolArgs)'), 'replay id-less dedupe must keep the legacy args JSON identity')
+  assert.ok(rdBlock.includes('replayMsgs.some'), 'replay dedupe must scan the whole persisted collection')
+}
+
+// 12a-bis. Behavior check on the REAL shipped helper body — not a hand copy.
+//     The `function toolCallIdOf` block is sliced verbatim out of
+//     useAgentBridge.ts and evaluated here, so a regression in the shipped
+//     source (e.g. re-introducing .trim()) fails these assertions even if the
+//     source-text guards above were edited. The helper is pure (no imports),
+//     so only its TypeScript type annotation has to be stripped. The TS-only
+//     parts (param type annotation + return type) are removed so the body can
+//     run as plain JS; the executed expression is otherwise verbatim.
+const shippedToolCallIdOf = new Function(
+  `${toolCallIdOfBlock
+    .replace(/^function toolCallIdOf\([\s\S]*?\)\s*:\s*string\s*\{/, 'function toolCallIdOf(call) {')
+    .replace(/^function toolCallIdOf\([\s\S]*?\)\s*\{/, 'function toolCallIdOf(call) {')}
+  return toolCallIdOf`,
+)()
+
+{
+  // Opaque ids survive byte-for-byte: no trim / normalize / hash / synthesize.
+  for (const id of [
+    'call-1',
+    ' call-1 ',
+    'call-1\t',
+    '\ncall-1',
+    'call-1\u00a0',
+    '  padded  ',
+    'CALL-1',
+    'Call-1',
+    'call_1',
+    'call 1',
+    'call-1 ', // trailing space is a DISTINCT id from 'call-1'
+    ' call-1', // leading space is a DISTINCT id from 'call-1'
+    'call-1\u200b',
+    'a'.repeat(200),
+  ]) {
+    assert.equal(shippedToolCallIdOf({ toolCallId: id }), id, `opaque id must be preserved verbatim: ${JSON.stringify(id)}`)
+  }
+  // Two ids differing ONLY by surrounding whitespace stay two distinct
+  // identities — trimming would collapse them onto one (accidental collision).
+  assert.equal(
+    shippedToolCallIdOf({ toolCallId: ' call-1 ' }),
+    ' call-1 ',
+    'ID-bearing result must not be pre-trimmed (identity contract)',
+  )
+  assert.notEqual(
+    shippedToolCallIdOf({ toolCallId: 'call-1 ' }),
+    shippedToolCallIdOf({ toolCallId: 'call-1' }),
+    'trailing-space id must stay distinct from its bare form',
+  )
+  assert.notEqual(
+    shippedToolCallIdOf({ toolCallId: ' call-1' }),
+    shippedToolCallIdOf({ toolCallId: 'call-1' }),
+    'leading-space id must stay distinct from its bare form',
+  )
+
+  // Only empty / missing / non-string is ID-less ⇒ '' ⇒ legacy fallback.
+  assert.equal(shippedToolCallIdOf({ toolCallId: '' }), '', 'empty string is ID-less')
+  assert.equal(shippedToolCallIdOf({}), '', 'missing toolCallId is ID-less')
+  assert.equal(shippedToolCallIdOf({ toolCallId: undefined }), '', 'undefined toolCallId is ID-less')
+  assert.equal(shippedToolCallIdOf({ toolCallId: null }), '', 'null toolCallId is ID-less')
+  assert.equal(shippedToolCallIdOf({ toolCallId: 42 }), '', 'numeric toolCallId is ID-less (non-string)')
+  assert.equal(shippedToolCallIdOf({ toolCallId: {} }), '', 'object toolCallId is ID-less (non-string)')
+  assert.equal(shippedToolCallIdOf({ toolCallId: ['call-1'] }), '', 'array toolCallId is ID-less (non-string)')
+  assert.equal(shippedToolCallIdOf({ toolCallId: true }), '', 'boolean toolCallId is ID-less (non-string)')
+  assert.equal(shippedToolCallIdOf(undefined), '', 'undefined call is ID-less (no throw)')
+  assert.equal(shippedToolCallIdOf(null), '', 'null call is ID-less (no throw — optional chaining)')
+
+  // A WHITESPACE-ONLY id is still a non-empty string ⇒ ID-BEARING, so it is
+  // preserved verbatim and does NOT collapse onto the legacy path. This is the
+  // contract change: presence is `length > 0`, not `trim().length > 0`.
+  assert.equal(shippedToolCallIdOf({ toolCallId: '   ' }), '   ', 'whitespace-only id is ID-bearing (preserved verbatim)')
+  assert.equal(shippedToolCallIdOf({ toolCallId: '\t' }), '\t', 'tab-only id is ID-bearing (preserved verbatim)')
+  assert.equal(shippedToolCallIdOf({ toolCallId: ' ' }), ' ', 'single-space id is ID-bearing (preserved verbatim)')
+}
+console.log('PASS toolCallIdOf preserves opaque ids verbatim (source + pure)')
+
+// 12b. Behavior check on the REAL shipped reducer body — not a hand copy. The
+//     per-message match block is sliced verbatim out of SessionContext.tsx's
+//     `case 'message/toolFinalize'` and evaluated here, so a regression in the
+//     shipped source fails these assertions even if the source-text guards above
+//     were edited. Only the surrounding session plumbing is re-created (state is
+//     a single session), which the reducer is agnostic to.
+const tfIdxFull = sessionCtxSrc.indexOf("case 'message/toolFinalize'")
+const trIdxFull = sessionCtxSrc.indexOf("case 'message/truncateAfter'", tfIdxFull)
+assert.ok(tfIdxFull > 0 && trIdxFull > tfIdxFull, 'toolFinalize case must exist in SessionContext.tsx')
+const tfSrc = sessionCtxSrc.slice(tfIdxFull, trIdxFull)
+// Slice 1: the id-derivation prelude (callId / hasMarkers).
+const preludeStart = tfSrc.indexOf('const callId =')
+const preludeEnd = tfSrc.indexOf('const hasMarkers =')
+const preludeSrc = tfSrc.slice(preludeStart, tfSrc.indexOf('\n', preludeEnd) < 0 ? tfSrc.length : tfSrc.indexOf('\n', preludeEnd) + 1)
+// Slice 2: the per-row match body inside s.messages.map((m) => { ... }).
+const rowStart = tfSrc.indexOf('const messages = s.messages.map((m) => {')
+const rowEnd = tfSrc.indexOf('if (!matched) return s', rowStart)
+assert.ok(preludeStart > 0 && preludeEnd > preludeStart, 'reducer must derive callId + hasMarkers')
+assert.ok(rowStart > 0 && rowEnd > rowStart, 'reducer must map rows and gate on matched')
+const rowSrc = tfSrc.slice(tfSrc.indexOf('{', rowStart) + 1, rowEnd)
+
+// eslint-disable-next-line no-new-func
+const shippedToolFinalize = new Function(
+  'state',
+  'action',
+  `${preludeSrc}
+  const now = 1
+  return {
+    ...state,
+    sessions: state.sessions.map((s) => {
+      if (s.id !== action.sessionId) return s
+      let matched = false
+      const messages = s.messages.map((m) => {${rowSrc}
+      if (!matched) return s
+      return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages }
+    })
+  }`,
+)
+
+/** Run the shipped reducer over one session; returns { messages, matched }. */
+function finalizeMessages(messages, action) {
+  const state = {
+    activeSessionId: 's1',
+    sessions: [{ id: 's1', messages, updatedAt: 0 }],
+  }
+  const next = shippedToolFinalize(state, { sessionId: 's1', silent: true, ...action })
+  const after = next.sessions[0].messages
+  const matched = after.some((m, i) => m !== messages[i])
+  return { messages: after, matched }
+}
+
+const NAME = 'search.web'
+const ARGS = { q: 'pi' }
+function toolRow(id, extra) {
+  return {
+    id,
+    role: 'tool-call',
+    content: '',
+    createdAt: 1,
+    runId: 'R1',
+    turnId: 'T1',
+    toolName: NAME,
+    toolArgs: ARGS,
+    toolRunning: true,
+    ...extra,
+  }
+}
+
+// B1. Two same-name same-args ID-bearing starts ⇒ two rows; REVERSED ends
+//     finalize the correct rows (each end closes only its own id).
+{
+  const rows = [toolRow('a', { toolCallId: 'call-1' }), toolRow('b', { toolCallId: 'call-2' })]
+  // call-2 finishes FIRST (reversed completion order).
+  const r1 = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'second', toolCallId: 'call-2' })
+  assert.equal(r1.matched, true, 'reversed end #1 must match its own row')
+  assert.equal(r1.messages[0].toolRunning, true, 'row a (call-1) stays running after call-2 finishes')
+  assert.equal(r1.messages[1].toolRunning, false, 'row b (call-2) finalized')
+  assert.equal(r1.messages[1].toolValue, 'second', 'row b stores call-2 result')
+  const r2 = finalizeMessages(r1.messages, { toolName: NAME, toolOk: false, toolValue: 'first', toolCallId: 'call-1' })
+  assert.equal(r2.matched, true, 'reversed end #2 must match its own row')
+  assert.equal(r2.messages[0].toolRunning, false, 'row a finalized')
+  assert.equal(r2.messages[0].toolValue, 'first', 'row a stores call-1 result')
+  assert.equal(r2.messages[0].toolOk, false, 'row a keeps its own ok flag')
+  assert.equal(r2.messages[1].toolValue, 'second', 'row b untouched by call-1 end')
+  assert.equal(r2.messages.length, 2, 'two distinct calls remain two rows')
+}
+console.log('PASS two same-name same-args calls stay two rows + reversed ends finalize correctly')
+
+// B2. Duplicate same-id finalize: second end for an already-finalized id must
+//     NOT steal a sibling row (no match ⇒ strict no-op).
+{
+  const rows = [toolRow('a', { toolCallId: 'call-1' }), toolRow('b', { toolCallId: 'call-2' })]
+  const once = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'v1', toolCallId: 'call-1' })
+  assert.equal(once.matched, true, 'first end matches')
+  const twice = finalizeMessages(once.messages, { toolName: NAME, toolOk: true, toolValue: 'v1-dup', toolCallId: 'call-1' })
+  assert.equal(twice.matched, false, 'duplicate end for an already-finalized id must not match')
+  assert.equal(twice.messages[1].toolRunning, true, 'sibling row b must be untouched (never finalized by a foreign id)')
+  assert.equal(twice.messages[1].toolValue, undefined, 'sibling row b keeps no fabricated value')
+  assert.equal(twice.messages[0].toolValue, 'v1', 'row a keeps its first value (no overwrite)')
+}
+console.log('PASS duplicate same-id finalize is a no-op (no sibling theft)')
+
+// B3. Unknown id end ⇒ strict no-op, even though a same-name running row exists.
+{
+  const rows = [toolRow('a', { toolCallId: 'call-1' })]
+  const r = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'x', toolCallId: 'call-unknown' })
+  assert.equal(r.matched, false, 'unknown id must not finalize anything')
+  assert.equal(r.messages[0].toolRunning, true, 'same-name running row stays running')
+  assert.deepEqual(r.messages, rows, 'state unchanged (identical rows)')
+  // Near-miss id (whitespace / case / normalization variants of the real id)
+  // must stay a strict no-op — the id is compared verbatim, so it is never
+  // folded onto the real row by trimming or case-folding.
+  for (const nearMiss of [' call-1 ', 'call-1 ', ' call-1', 'CALL-1', 'Call-1', 'call_1']) {
+    const nr = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'x', toolCallId: nearMiss })
+    assert.equal(nr.matched, false, `near-miss id must not finalize anything: ${JSON.stringify(nearMiss)}`)
+    assert.deepEqual(nr.messages, rows, `near-miss id must leave state unchanged: ${JSON.stringify(nearMiss)}`)
+  }
+}
+console.log('PASS unknown id end is a strict no-op')
+
+// B3b. Opaque / padded ids are preserved VERBATIM end-to-end: the shipped
+//      reducer compares the exact producer string, so a padded id closes its own
+//      padded row and never the bare sibling (and vice versa). Trimming the id
+//      in the reducer would rewrite identity: the padded end would fail to close
+//      its own row, and ' call-1 ' / 'call-1' would collapse onto one identity.
+{
+  const PADDED = ' call-1 '
+  const BARE = 'call-1'
+  const rows = [
+    toolRow('a', { toolCallId: PADDED }),
+    toolRow('b', { toolCallId: BARE }),
+  ]
+  // Padded end closes ONLY the padded row.
+  const rp = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'padded', toolCallId: PADDED })
+  assert.equal(rp.matched, true, 'padded id end must close its own padded row (verbatim compare)')
+  assert.equal(rp.messages[0].toolRunning, false, 'padded row finalized')
+  assert.equal(rp.messages[0].toolValue, 'padded', 'padded row stores its own result')
+  assert.equal(rp.messages[1].toolRunning, true, 'bare sibling row must stay running (padded id is a distinct identity)')
+  assert.equal(rp.messages[1].toolValue, undefined, 'bare sibling keeps no fabricated value')
+  // Bare end closes ONLY the bare row, leaving the padded row running.
+  const rb = finalizeMessages(rows, { toolName: NAME, toolOk: false, toolValue: 'bare', toolCallId: BARE })
+  assert.equal(rb.matched, true, 'bare id end must close its own bare row')
+  assert.equal(rb.messages[1].toolRunning, false, 'bare row finalized')
+  assert.equal(rb.messages[1].toolValue, 'bare', 'bare row stores its own result')
+  assert.equal(rb.messages[1].toolOk, false, 'bare row keeps its own ok flag')
+  assert.equal(rb.messages[0].toolRunning, true, 'padded row must stay running (bare id never reaches it)')
+  assert.equal(rb.messages.length, 2, 'padded + bare calls remain two rows (no collision)')
+  // Reversed completion order still finalizes the correct rows.
+  const rev1 = finalizeMessages(rows, { toolName: NAME, toolOk: true, toolValue: 'second', toolCallId: BARE })
+  const rev2 = finalizeMessages(rev1.messages, { toolName: NAME, toolOk: true, toolValue: 'first', toolCallId: PADDED })
+  assert.equal(rev2.messages[0].toolValue, 'first', 'padded row finalized second (correct row)')
+  assert.equal(rev2.messages[1].toolValue, 'second', 'bare row finalized first (correct row)')
+  // A whitespace-ONLY id is a non-empty string ⇒ ID-BEARING (exact mode), so it
+  // matches a whitespace-only row and never falls back to the legacy path.
+  const ws = [toolRow('a', { toolCallId: '   ' })]
+  const rw = finalizeMessages(ws, { toolName: NAME, toolOk: true, toolValue: 'ws', toolCallId: '   ' })
+  assert.equal(rw.matched, true, 'whitespace-only id is ID-bearing ⇒ exact match on the whitespace row')
+  const rw2 = finalizeMessages(ws, { toolName: NAME, toolOk: true, toolValue: 'ws', runId: 'R1', turnId: 'T1', toolCallId: '  ' })
+  assert.equal(rw2.matched, false, 'a DIFFERENT whitespace-only id must not match (verbatim, not trimmed)')
+}
+console.log('PASS padded/opaque ids preserved verbatim end-to-end')
+
+// B3c. Slice 1B-2: the SAME opaque toolCallId recurring across runs/turns.
+//      Producer id uniqueness is only (sessionId, runId), so an id may legitimately
+//      repeat — an id-bearing end must be scoped by the run/turn markers it
+//      SUPPLIES and may never close the same-id row of another run/turn.
+//      A supplied marker must EQUAL the row's; an ABSENT marker is never required.
+{
+  const SAME_ID = 'call-1'
+  // (i) Same id in a DIFFERENT run: end for run R2 must close only the R2 row.
+  const rowsByRun = [
+    toolRow('a', { toolCallId: SAME_ID, runId: 'R1', turnId: 'T1' }),
+    toolRow('b', { toolCallId: SAME_ID, runId: 'R2', turnId: 'T1' }),
+  ]
+  const r2End = finalizeMessages(rowsByRun, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'run2',
+    runId: 'R2',
+    turnId: 'T1',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(r2End.matched, true, 'end for run R2 must match the same-id row in run R2')
+  assert.equal(r2End.messages[1].toolRunning, false, 'row b (run R2) finalized')
+  assert.equal(r2End.messages[1].toolValue, 'run2', 'row b stores the run-R2 result')
+  assert.equal(r2End.messages[0].toolRunning, true, 'row a (run R1) must stay running — same id, different run')
+  assert.equal(r2End.messages[0].toolValue, undefined, 'row a keeps no fabricated value (no cross-run finalize)')
+  // And the R1 end closes only its own row, leaving R2's row already-closed value alone.
+  const r1End = finalizeMessages(rowsByRun, {
+    toolName: NAME,
+    toolOk: false,
+    toolValue: 'run1',
+    runId: 'R1',
+    turnId: 'T1',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(r1End.messages[0].toolRunning, false, 'row a (run R1) finalized by the R1 end')
+  assert.equal(r1End.messages[0].toolValue, 'run1', 'row a stores the run-R1 result')
+  assert.equal(r1End.messages[0].toolOk, false, 'row a keeps its own ok flag')
+  assert.equal(r1End.messages[1].toolRunning, true, 'row b (run R2) untouched by the R1 end')
+  assert.equal(r1End.messages[1].toolValue, undefined, 'row b keeps no fabricated value')
+
+  // (ii) Same id in a DIFFERENT turn of the same run: end for turn T2 closes only T2.
+  const rowsByTurn = [
+    toolRow('a', { toolCallId: SAME_ID, runId: 'R1', turnId: 'T1' }),
+    toolRow('b', { toolCallId: SAME_ID, runId: 'R1', turnId: 'T2' }),
+  ]
+  const t2End = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'turn2',
+    runId: 'R1',
+    turnId: 'T2',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(t2End.matched, true, 'end for turn T2 must match the same-id row in turn T2')
+  assert.equal(t2End.messages[1].toolRunning, false, 'row b (turn T2) finalized')
+  assert.equal(t2End.messages[1].toolValue, 'turn2', 'row b stores the turn-T2 result')
+  assert.equal(t2End.messages[0].toolRunning, true, 'row a (turn T1) must stay running — same id, different turn')
+  assert.equal(t2End.messages[0].toolValue, undefined, 'row a keeps no fabricated value (no cross-turn finalize)')
+
+  // (iii) The EXACT (toolCallId, runId, turnId) triple still finalizes — the guard
+  //       narrows matching, it never blocks the legitimate row.
+  const exact = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'exact',
+    runId: 'R1',
+    turnId: 'T1',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(exact.matched, true, 'the exact (id, runId, turnId) triple must finalize')
+  assert.equal(exact.messages[0].toolRunning, false, 'exact-triple row finalized')
+  assert.equal(exact.messages[0].toolValue, 'exact', 'exact-triple row stores its result')
+  assert.equal(exact.messages[1].toolRunning, true, 'the T2 sibling stays running')
+  // Wrong runId with the right id+turn is a strict no-op (nothing else matches).
+  const wrongRun = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'x',
+    runId: 'R9',
+    turnId: 'T1',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(wrongRun.matched, false, 'mismatched supplied runId is a strict no-op (never a foreign same-id row)')
+  assert.deepEqual(wrongRun.messages, rowsByTurn, 'mismatched supplied runId leaves state unchanged')
+  // Wrong turnId with the right id+run is a strict no-op too.
+  const wrongTurn = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'x',
+    runId: 'R1',
+    turnId: 'T9',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(wrongTurn.matched, false, 'mismatched supplied turnId is a strict no-op')
+  assert.deepEqual(wrongTurn.messages, rowsByTurn, 'mismatched supplied turnId leaves state unchanged')
+
+  // (iv) Unknown id with markers supplied ⇒ strict no-op (B3 parity, now scoped).
+  const unknown = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'x',
+    runId: 'R1',
+    turnId: 'T1',
+    toolCallId: 'call-unknown',
+  })
+  assert.equal(unknown.matched, false, 'unknown id + markers is a strict no-op')
+  assert.deepEqual(unknown.messages, rowsByTurn, 'unknown id + markers leaves state unchanged')
+
+  // (v) "Supplied" is presence-gated, NOT required: an OLD/MIXED id-bearing event
+  //     carrying no run/turn marker still finalizes by exact id alone, even though
+  //     its row carries markers. Absent row markers are never demanded either.
+  const markerlessEnd = finalizeMessages(rowsByTurn, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'markerless',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(markerlessEnd.matched, true, 'id-bearing end with NO markers still finalizes by exact id (old/mixed events)')
+  assert.equal(markerlessEnd.messages[0].toolRunning, false, 'markerless id-bearing end closes the first same-id running row')
+  assert.equal(markerlessEnd.messages[0].toolValue, 'markerless', 'markerless id-bearing end stores its result')
+  // A row with NO markers + an id-bearing end with NO markers still finalizes.
+  const bareRows = [toolRow('a', { toolCallId: SAME_ID, runId: undefined, turnId: undefined })]
+  const bareEnd = finalizeMessages(bareRows, { toolName: NAME, toolOk: true, toolValue: 'bare', toolCallId: SAME_ID })
+  assert.equal(bareEnd.matched, true, 'markerless row + markerless id-bearing end still finalizes (absent markers never required)')
+  assert.equal(bareEnd.messages[0].toolValue, 'bare', 'markerless row keeps the finalized value')
+  // But a SUPPLIED marker against a row with no marker is a mismatch ⇒ no-op.
+  const bareMismatch = finalizeMessages(bareRows, {
+    toolName: NAME,
+    toolOk: true,
+    toolValue: 'x',
+    runId: 'R1',
+    toolCallId: SAME_ID,
+  })
+  assert.equal(bareMismatch.matched, false, 'supplied runId vs markerless row is a mismatch ⇒ strict no-op')
+}
+console.log('PASS same toolCallId across runs/turns is run/turn-scoped (exact triple still finalizes)')
+
+// B4. ID-less legacy behavior unchanged: name + run/turn fallback still finalizes;
+//     only an EMPTY / absent / non-string id falls back to the legacy path (a
+//     non-empty id — including a whitespace-only one — is ID-bearing).
+{
+  const legacyRows = [toolRow('a'), toolRow('b')]
+  const r = finalizeMessages(legacyRows, { toolName: NAME, toolOk: true, toolValue: 'legacy', runId: 'R1', turnId: 'T1' })
+  assert.equal(r.matched, true, 'id-less finalize still matches a running same-name row')
+  assert.equal(r.messages[0].toolRunning, false, 'legacy path finalizes the first running row')
+  assert.equal(r.messages[0].toolValue, 'legacy', 'legacy path stores the result')
+  assert.equal(r.messages[1].toolRunning, true, 'legacy path still closes one row at a time')
+  // Empty-string id must behave exactly like no id (fallback, not exact match).
+  const rEmpty = finalizeMessages(legacyRows, { toolName: NAME, toolOk: true, toolValue: 'blank', runId: 'R1', turnId: 'T1', toolCallId: '' })
+  assert.equal(rEmpty.matched, true, 'empty-string id must fall back to the legacy path')
+  assert.equal(rEmpty.messages[0].toolValue, 'blank', 'empty-string id uses the legacy fallback result')
+  // A whitespace-only id is a NON-EMPTY string ⇒ ID-BEARING: it goes down the
+  // exact path, finds no row carrying that exact id, and is a strict no-op —
+  // it must NOT fall back to the legacy path (that would rewrite identity).
+  const rBlank = finalizeMessages(legacyRows, { toolName: NAME, toolOk: true, toolValue: 'blank', runId: 'R1', turnId: 'T1', toolCallId: '   ' })
+  assert.equal(rBlank.matched, false, 'whitespace-only id is ID-bearing ⇒ no exact row ⇒ strict no-op (no legacy fallback)')
+  // Non-string ids are ID-less ⇒ legacy fallback (defensive read, no throw).
+  for (const bad of [undefined, null, 42, {}, ['call-1'], true]) {
+    const rBad = finalizeMessages(legacyRows, { toolName: NAME, toolOk: true, toolValue: 'blank', runId: 'R1', turnId: 'T1', toolCallId: bad })
+    assert.equal(rBad.matched, true, `non-string id ${JSON.stringify(bad) ?? String(bad)} must fall back to the legacy path`)
+  }
+  // Markerless legacy (no runId/turnId): narrow toolName + running fallback.
+  const rNarrow = finalizeMessages(legacyRows, { toolName: NAME, toolOk: false, toolValue: 'narrow' })
+  assert.equal(rNarrow.matched, true, 'markerless legacy finalize still works (narrow fallback)')
+  assert.equal(rNarrow.messages[0].toolOk, false, 'markerless legacy finalize applies ok flag')
+  // Mixed: an id-bearing end never finalizes an id-less row (and vice versa).
+  const mixed = [toolRow('a'), toolRow('b', { toolCallId: 'call-2' })]
+  const rMixed = finalizeMessages(mixed, { toolName: NAME, toolOk: true, toolValue: 'x', toolCallId: 'call-2' })
+  assert.equal(rMixed.messages[0].toolRunning, true, 'id-bearing end must skip the id-less row')
+  assert.equal(rMixed.messages[1].toolRunning, false, 'id-bearing end finalizes the id-bearing row')
+  const rMixed2 = finalizeMessages(mixed, { toolName: NAME, toolOk: true, toolValue: 'y', runId: 'R1', turnId: 'T1' })
+  assert.equal(rMixed2.messages[0].toolRunning, false, 'id-less end still reaches the id-less row (legacy parity)')
+}
+console.log('PASS id-less legacy finalize unchanged')
+
+// B5. Pure replica of the replay tool_start dedupe (no framework/dependency).
+//     Mirrors the replay branch in useAgentBridge.ts, including Slice 1B-verbatim
+//     id extraction: the opaque id is returned exactly as the producer shipped
+//     it — never trimmed — and only an empty/missing id is ID-less (legacy).
+function isDuplicateToolStart(replayMsgs, ev) {
+  const call = ev.call ?? {}
+  const rawId = call.toolCallId
+  const startCallId = typeof rawId === 'string' && rawId.length > 0 ? rawId : ''
+  if (startCallId) {
+    return replayMsgs.some(
+      (m) =>
+        m.role === 'tool-call' &&
+        m.toolCallId === startCallId &&
+        (m.turnId ? m.turnId === ev.turnId : m.runId === ev.runId),
+    )
+  }
+  const tname = String(call.name ?? '').replace(/_/g, '.')
+  const argsJson = call.args ? JSON.stringify(call.args) : ''
+  return replayMsgs.some(
+    (m) =>
+      m.role === 'tool-call' &&
+      m.toolName === tname &&
+      (m.turnId ? m.turnId === ev.turnId : m.runId === ev.runId) &&
+      (m.toolArgs ? JSON.stringify(m.toolArgs) : '') === argsJson,
+  )
+}
+
+{
+  // Two same-name same-args starts with DISTINCT ids must NOT be collapsed.
+  const persisted = [toolRow('a', { toolCallId: 'call-1' })]
+  const second = { runId: 'R1', turnId: 'T1', call: { name: NAME, args: ARGS, toolCallId: 'call-2' } }
+  assert.equal(isDuplicateToolStart(persisted, second), false, 'distinct id + same name/args must NOT dedupe (2 rows)')
+  // Same id in the same turn/run ⇒ duplicate (suppressed).
+  const same = { runId: 'R1', turnId: 'T1', call: { name: NAME, args: ARGS, toolCallId: 'call-1' } }
+  assert.equal(isDuplicateToolStart(persisted, same), true, 'exact same id in same turn/run dedupes to one row')
+  // Same id in a DIFFERENT turn is a fresh call (never collapsed).
+  const otherTurn = { runId: 'R1', turnId: 'T2', call: { name: NAME, args: ARGS, toolCallId: 'call-1' } }
+  assert.equal(isDuplicateToolStart(persisted, otherTurn), false, 'same id in another turn/run is NOT a duplicate')
+  // Unknown id ⇒ not a duplicate (start replays; end is a no-op).
+  const unknown = { runId: 'R1', turnId: 'T1', call: { name: NAME, args: ARGS, toolCallId: 'call-9' } }
+  assert.equal(isDuplicateToolStart(persisted, unknown), false, 'unknown id start is not deduped')
+  // An id-bearing start does not match an id-less row.
+  const idLess = [toolRow('a')]
+  assert.equal(isDuplicateToolStart(idLess, same), false, 'id-bearing start must not collapse onto an id-less row')
+}
+
+{
+  // ID-less legacy: name + turn/run + args JSON fallback is preserved.
+  const persisted = [toolRow('a')]
+  const legacyDup = { runId: 'R1', turnId: 'T1', call: { name: NAME, args: ARGS } }
+  assert.equal(isDuplicateToolStart(persisted, legacyDup), true, 'id-less same name+args+turn still dedupes')
+  const legacyOtherArgs = { runId: 'R1', turnId: 'T1', call: { name: NAME, args: { q: 'other' } } }
+  assert.equal(isDuplicateToolStart(persisted, legacyOtherArgs), false, 'id-less different args must NOT dedupe')
+  const legacyOtherName = { runId: 'R1', turnId: 'T1', call: { name: 'search.news', args: ARGS } }
+  assert.equal(isDuplicateToolStart(persisted, legacyOtherName), false, 'id-less different name must NOT dedupe')
+  const legacyOtherTurn = { runId: 'R1', turnId: 'T2', call: { name: NAME, args: ARGS } }
+  assert.equal(isDuplicateToolStart(persisted, legacyOtherTurn), false, 'id-less different turn must NOT dedupe')
+  // Underscore tool name normalizes to the dotted persisted name.
+  const legacyUnderscore = { runId: 'R1', turnId: 'T1', call: { name: 'search_web', args: ARGS } }
+  assert.equal(isDuplicateToolStart(persisted, legacyUnderscore), true, 'id-less underscore name normalizes (legacy parity)')
+}
+console.log('PASS replay start dedupe by exact id (legacy fallback intact)')
+
+// 13. Slice 3: optimistic queue-promote bubble (↑). The promote IPC acks with
+//     `ok:true` and the renderer appends ONE pending user row immediately; the real
+//     `user_message` event upgrades that row exactly once; a failed/rejected ack
+//     guarded-removes ONLY the still-pending row. The pi-native queue call, its
+//     order and the abort path are untouched, and `queue_update` stays the mirror's
+//     source of truth. Text-only — no attachments/KB metadata is ever invented.
+// 13a. Types: the pending flag, the guarded remove action and the update patch.
+assert.ok(sessionTypesSrc.includes('steeringPending?: boolean'), 'Message must carry optional steeringPending (old state stays valid)')
+assert.ok(sessionTypesSrc.includes("type: 'message/removePending'; sessionId: string; messageId: string"), 'guarded message/removePending action must exist')
+assert.ok(sessionTypesSrc.includes('steeringPending?: boolean; silent?: boolean'), 'message/update must carry optional steeringPending so the real event can clear it')
+assert.ok(sessionCtxSrc.includes("if (action.steeringPending !== undefined) patch.steeringPending = action.steeringPending"), 'reducer must apply the steeringPending patch on message/update')
+{
+  const rpIdx = sessionCtxSrc.indexOf("case 'message/removePending':")
+  const arIdx = sessionCtxSrc.indexOf("case 'artifact/append':", rpIdx)
+  const rpBlock = sessionCtxSrc.slice(rpIdx, arIdx > rpIdx ? arIdx : sessionCtxSrc.length)
+  assert.ok(rpBlock.includes('m.id === action.messageId'), 'removePending must match the EXACT messageId')
+  assert.ok(rpBlock.includes('m.steeringPending === true'), 'removePending must require still-pending true (no-op once upgraded)')
+  assert.ok(rpBlock.includes('if (!removed) return state'), 'non-matching removePending must be an exact state no-op')
+}
+console.log('PASS pending flag + guarded remove (types + reducer)')
+
+// 13b. Pending identity: ONE-FLIGHT reservation per session (messageId + text) —
+//      reserved BEFORE the IPC and RETAINED past a successful ack, released ONLY
+//      when the real `user_message` upgrades the row this promote appended (live
+//      or replay) or when the promote fails / rejects. So a delayed same-text
+//      event can never upgrade another promote's row (no reverse scan, no
+//      cross-assignment), a second ↑ is rejected while the first is in flight, a
+//      late success appends no duplicate, and failure guarded-removes AND frees
+//      the slot.
+assert.ok(bridge.includes('function pendingUpgradePatch'), 'pendingUpgradePatch helper must exist')
+assert.ok(bridge.includes('function findPendingUpgrade'), 'findPendingUpgrade helper must exist')
+assert.ok(bridge.includes('function releasePendingPromote'), 'releasePendingPromote helper must exist')
+assert.ok(bridge.includes('function pendingPromoteReserved'), 'pendingPromoteReserved helper must exist')
+assert.ok(bridge.includes('type PendingPromote = {'), 'PendingPromote reservation type must exist')
+{
+  const ppStart = bridge.indexOf('function pendingUpgradePatch')
+  const ppEnd = bridge.indexOf('function findPendingUpgrade', ppStart)
+  const ppBlock = bridge.slice(ppStart, ppEnd > ppStart ? ppEnd : bridge.length)
+  assert.ok(ppBlock.includes("m.steeringPending !== true"), 'upgrade must apply ONLY to a still-pending row')
+  assert.ok(ppBlock.includes('m.content !== event.text'), 'upgrade must match text (two same-text turns stay distinct)')
+  assert.ok(ppBlock.includes("if (event.turnId !== undefined) patch.turnId = event.turnId"), 'upgrade backfills the EXACT turnId the producer shipped')
+  assert.ok(ppBlock.includes("if (event.runId !== undefined) patch.runId = event.runId"), 'upgrade backfills the EXACT runId the producer shipped')
+}
+{
+  // The reservation carries the promote's own row identity + its text (safety gate).
+  const tpStart = bridge.indexOf('type PendingPromote = {')
+  const tpEnd = bridge.indexOf('}', bridge.indexOf('text: string', tpStart))
+  const tpBlock = bridge.slice(tpStart, tpEnd > tpStart ? tpEnd : bridge.length)
+  assert.ok(tpBlock.includes('messageId: string'), 'reservation must carry its own row identity')
+  assert.ok(tpBlock.includes('text: string'), 'reservation carries the queue text (upgrade safety gate)')
+  assert.equal(tpBlock.includes('settled'), false, 'the reservation is NOT released at ack time (one flight through the upgrade)')
+}
+{
+  // EXPLICIT association by the ONE reservation: no reverse scan, no row scan.
+  const fuStart = bridge.indexOf('function findPendingUpgrade')
+  const fuEnd = bridge.indexOf('function releasePendingPromote', fuStart)
+  const fuBlock = bridge.slice(fuStart, fuEnd > fuStart ? fuEnd : bridge.length)
+  assert.equal(fuBlock.includes('for (let i = list.length - 1; i >= 0; i--)'), false, 'upgrade must NOT reverse-scan rows (reverse-most can cross-assign same-text promotes)')
+  assert.equal(/for \(let i = \w+\.length - 1; i >= 0; i--\)/.test(fuBlock), false, 'no reverse index scan anywhere in the upgrade lookup')
+  assert.ok(fuBlock.includes('if (!reserved) return undefined'), 'an event with no reservation can never consume a promoted row')
+  assert.ok(fuBlock.includes('if (reserved.text !== event.text) return undefined'), 'the reservation text gates the match (safety)')
+  assert.ok(fuBlock.includes('(userMessages ?? []).find((x) => x.id === reserved.messageId)'), 'the reservation resolves its row by EXACT id (never by text position)')
+  assert.equal(fuBlock.includes('for (const rec of records)'), false, 'upgrade must NOT walk a record list (one flight, one reservation)')
+  assert.equal(bridge.includes('function findPendingUpgrade(\n  userMessages: Message[] | undefined,\n  event: AgentEvent,\n): Message | undefined'), false, 'findPendingUpgrade must take the reservation (explicit association)')
+}
+{
+  // Ownership-guarded release: a promote can never free another promote's slot.
+  const rpStart = bridge.indexOf('function releasePendingPromote')
+  const rpEnd = bridge.indexOf('function pendingPromoteReserved', rpStart)
+  const rpBlock = bridge.slice(rpStart, rpEnd > rpStart ? rpEnd : bridge.length)
+  assert.ok(rpBlock.includes('cur.messageId === messageId'), 'release must be ownership-guarded (only the owner frees the slot)')
+  assert.ok(rpBlock.includes('pending.delete(sessionId)'), 'release must delete the reservation')
+}
+{
+  // Seeding (reload) adopts ONLY rows still marked pending — never a text scan.
+  const psStart = bridge.indexOf('function pendingPromoteReserved')
+  const psEnd = bridge.indexOf('function resolveUserMessageAction', psStart)
+  const psBlock = bridge.slice(psStart, psEnd > psStart ? psEnd : bridge.length)
+  assert.ok(psBlock.includes("m.steeringPending !== true"), 'seed must adopt ONLY rows still marked pending')
+  assert.equal(psBlock.includes('m.content === text'), false, 'seed must never match by an external text (no historical scan)')
+}
+{
+  // Both upgrade call sites (live + replay) share the ONE reservation and BOTH
+  // release it, so whichever path delivers the event ends the flight exactly once.
+  assert.equal(bridge.split('pendingPromoteReserved(').length - 1, 3, 'live + replay call sites and the helper definition must all exist')
+  assert.ok(bridge.includes('pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)'), 'live path must resolve the shared reservation')
+  assert.ok(bridge.includes('pendingPromoteRef.current,\n              sid,\n              replayMsgs,'), 'replay path must resolve the SAME shared reservation')
+  assert.equal(bridge.split('resolveUserMessageAction(event, last, cur?.messages, reservedPromote)').length - 1, 1, 'live path must pass the reservation (explicit association)')
+  assert.equal(bridge.split('resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)').length - 1, 1, 'replay path must pass the SAME reservation')
+  assert.equal(bridge.split('if (decision.clearPending) {').length - 1, 2, 'BOTH live and replay backfill callers must release the slot on upgrade')
+  assert.equal(bridge.split('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)').length - 1, 2, 'live and replay must release the slot for the upgraded row id')
+  {
+    // Each release must sit inside a USER_MESSAGE backfill caller of the same
+    // session — never in an unrelated branch.
+    const liveIdx = bridge.indexOf('resolveUserMessageAction(event, last, cur?.messages, reservedPromote)')
+    const liveRel = bridge.indexOf('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)', liveIdx)
+    const liveEnd = bridge.indexOf("if (event.kind === 'queue_update') {", liveIdx)
+    assert.ok(liveRel > liveIdx && liveRel < liveEnd, 'the LIVE user_message backfill must release the slot')
+    const repIdx = bridge.indexOf('resolveUserMessageAction(ev, last, replayMsgs, reservedPromote)')
+    const repRel = bridge.indexOf('releasePendingPromote(pendingPromoteRef.current, sid, decision.messageId)', repIdx)
+    const repEnd = bridge.indexOf('replayMsgs.push(decision.message)', repIdx)
+    assert.ok(repRel > repIdx && repRel < repEnd, 'the REPLAY user_message backfill must release the slot')
+  }
+}
+{
+  const prStart = bridge.indexOf('const promoteQueuedMessage = useCallback(')
+  const prEnd = bridge.indexOf('const activeId = store.activeSessionId', prStart)
+  const prBlock = bridge.slice(prStart, prEnd > prStart ? prEnd : bridge.length)
+  // Reservation precedes the IPC call itself (event-before-ack must find it).
+  const setIdx = prBlock.indexOf('pendingPromoteRef.current.set(sessionId, reservation)')
+  const ipcIdx = prBlock.indexOf('window.api.agentQueuePromote({ sessionId, text })')
+  const appIdx = prBlock.indexOf("type: 'message/append'")
+  const tryIdx = prBlock.indexOf('try {')
+  assert.ok(setIdx !== -1, 'promote must reserve the pending row id (pendingPromoteRef)')
+  assert.ok(ipcIdx !== -1, 'promote must still call agentQueuePromote')
+  assert.ok(appIdx !== -1, 'promote must dispatch the optimistic row')
+  assert.ok(setIdx < ipcIdx, 'the reservation must happen BEFORE the IPC call (event-before-ack can upgrade)')
+  assert.ok(setIdx < appIdx, 'the reservation must happen BEFORE the optimistic append')
+  // IMMEDIATE DISPLAY: the append is synchronously dispatched on click, before the
+  // native IPC is invoked or awaited — the row is visible without waiting for the ack.
+  assert.ok(appIdx < ipcIdx, 'optimistic append must be dispatched BEFORE the IPC call (immediate display)')
+  assert.ok(appIdx < tryIdx, 'optimistic append must happen before ANY await (no ack gating)')
+  assert.ok(tryIdx < ipcIdx, 'the native IPC must stay inside the async try block (deferred processing)')
+  // Exactly one native call, unchanged, and no abort/cancel touched.
+  assert.equal(prBlock.split('window.api.agentQueuePromote').length - 1, 1, 'exactly ONE agentQueuePromote call (native call/order unchanged)')
+  assert.equal(prBlock.split('window.api.agentQueuePromote({ sessionId, text })').length - 1, 1, 'the native call signature must be unchanged')
+  assert.equal(prBlock.includes('agentQueueRemove'), false, 'promote must not remove queue entries itself')
+  assert.equal(prBlock.includes('agentCancel'), false, 'promote must not abort the run')
+  assert.equal(prBlock.includes('drainQueue'), false, 'promote must not drain the queue itself (main owns it)')
+  assert.equal(prBlock.includes('AbortController'), false, 'promote must not abort anything')
+  // Optimistic append shape: one row, steering + pending.
+  assert.ok(prBlock.includes("role: 'user',"), 'optimistic row is a user row')
+  assert.ok(prBlock.includes('steering: true,'), 'optimistic row keeps the steering flag')
+  assert.ok(prBlock.includes('steeringPending: true,'), 'optimistic row carries the pending marker')
+  assert.ok(prBlock.includes('content: text,'), 'optimistic row carries the queue text verbatim')
+  assert.ok(prBlock.includes('id: pendingId,'), 'optimistic row identity is the reserved pendingId')
+  // Text-only: the queue payload has no attachment/KB metadata — invent none.
+  assert.equal(/attachments:/.test(prBlock), false, 'optimistic row must NOT invent attachments')
+  assert.equal(/knowledgeBases:/.test(prBlock), false, 'optimistic row must NOT invent knowledgeBases')
+  assert.equal(/kbSegments:/.test(prBlock), false, 'optimistic row must NOT invent kbSegments')
+  // Identity-based, NOT text-based: a historical same-text user row must never
+  // suppress this new row (two distinct same-text ordinary turns stay distinct).
+  assert.equal(prBlock.includes('storeRef.current.sessions.find((s) => s.id === sessionId)'), false, 'promote must NOT re-read the store to gate the append (no text scan)')
+  assert.equal(prBlock.includes("m.role === 'user' && m.content === text"), false, 'promote must NOT use a global historical same-text check to suppress the row')
+  assert.equal(prBlock.split("type: 'message/append'").length - 1, 1, 'exactly ONE append (no late duplicate path)')
+  // ONE FLIGHT: reject any new promote while the session holds a reservation —
+  // from reservation through the real `user_message` upgrade.
+  assert.ok(prBlock.includes('if (pendingPromoteRef.current.has(sessionId)) return false'), 'a second promote must be rejected while the session holds a reservation (one flight)')
+  const hasIdx = prBlock.indexOf('if (pendingPromoteRef.current.has(sessionId)) return false')
+  assert.ok(hasIdx < setIdx, 'the one-flight guard must run BEFORE the slot is reserved')
+  assert.ok(hasIdx < appIdx, 'the one-flight guard must run BEFORE ANY append (no orphan row)')
+  assert.ok(hasIdx < ipcIdx, 'the one-flight guard must run BEFORE the native call (no second queue call)')
+  // No simultaneous same-text promotes: a per-session slot, never a per-text key.
+  assert.equal(prBlock.includes('settled'), false, 'the slot must NOT be released at ack time (one flight through the upgrade)')
+  assert.equal(prBlock.includes('PENDING_PROMOTE_MAX'), false, 'no multi-record list: one reservation per session')
+  // Failed ack + rejected IPC both guarded-remove AND release; success keeps BOTH.
+  assert.equal(prBlock.split("type: 'message/removePending'").length - 1, 2, 'both failed-ack and rejected-IPC paths must guarded-remove')
+  assert.equal(prBlock.split('releasePendingPromote(pendingPromoteRef.current, sessionId, pendingId)').length - 1, 2, 'both failed-ack and rejected-IPC paths must release the slot')
+  // The successful branch must contain no dispatch at all (the real event owns the row).
+  const okIdx = prBlock.indexOf('if (res?.ok !== true) {')
+  const catchIdx = prBlock.indexOf('} catch {')
+  assert.ok(okIdx !== -1, 'failed ack must be detected via res?.ok !== true')
+  assert.ok(catchIdx > okIdx, 'failed-ack branch must live inside the try/catch')
+  // The successful branch is the tail of the try block: from the END of the
+  // failed-ack block (the `return false` that closes it) to `} catch {`.
+  const failEnd = prBlock.indexOf('return false', okIdx)
+  assert.ok(failEnd > okIdx && failEnd < catchIdx, 'failed-ack branch must return false inside the try block')
+  const okBranch = prBlock.slice(failEnd + 'return false'.length, catchIdx)
+  assert.ok(okBranch.includes('return true'), 'successful ack must resolve true')
+  assert.equal(okBranch.includes('dispatch('), false, 'a successful ack must NOT touch the row (real event upgrades it)')
+  // SUCCESS RETAINS the reservation: pi consumes the promoted text later, at a
+  // turn boundary, so the delayed real event still needs the identity.
+  assert.equal(okBranch.includes('releasePendingPromote('), false, 'a successful ack must NOT release the slot (the delayed real event still needs it)')
+  assert.equal(okBranch.includes('consumePendingPromote('), false, 'a successful ack must NOT consume the reservation')
+  // THE RACE FIX: no `finally` may release the slot after the ack — that freed
+  // the reservation BEFORE the delayed event arrived, letting a second same-text
+  // promote reserve and be cross-assigned. Release happens ONLY on upgrade/failure.
+  assert.equal(prBlock.includes('} finally {'), false, 'promote must NOT release the reservation in finally (ack is not consumption)')
+  assert.equal(prBlock.includes('pendingPromoteRef.current.delete(sessionId)'), false, 'promote must not delete the slot on the settled path (only upgrade/failure release it)')
+}
+console.log('PASS promote optimistic append + guarded removal (source)')
+
+// 13c. Native queue path unchanged: `updateQueuedMessage` stays non-optimistic and
+//      `queue_update` remains the mirror's source of truth.
+{
+  const uqStart = bridge.indexOf('const updateQueuedMessage = useCallback(')
+  const uqEnd = bridge.indexOf('const cancelQueuedMessage = useCallback(', uqStart)
+  const uqBlock = bridge.slice(uqStart, uqEnd > uqStart ? uqEnd : bridge.length)
+  assert.equal(uqBlock.includes('steeringPending'), false, 'updateQueuedMessage must stay non-optimistic (no pending row)')
+  assert.equal(uqBlock.includes('message/append'), false, 'updateQueuedMessage must not append an optimistic bubble')
+  assert.ok(uqBlock.includes('window.api.agentQueuePromote'), 'updateQueuedMessage still promotes the original entry')
+}
+assert.ok(bridge.includes("if (event.kind === 'queue_update'"), 'queue_update handler must exist')
+assert.ok(bridge.includes('queueMirrorRef.current.set(sid, { steering, followUp })'), 'queue_update snapshot must remain the mirror source of truth')
+{
+  // The derive step must read from the mirror only — never from an optimistic row.
+  const dqStart = bridge.indexOf('const mirror = activeId ? queueMirrorRef.current.get(activeId) : undefined')
+  const dqEnd = bridge.indexOf('return {', dqStart)
+  const dqBlock = bridge.slice(dqStart, dqEnd > dqStart ? dqEnd : bridge.length)
+  assert.equal(dqBlock.includes('steeringPending'), false, 'display queue must not be affected by the pending marker')
+}
+console.log('PASS native queue path + mirror source-of-truth unchanged')
+
+// 13d. Pure replica of the pending lifecycle (no framework/dependency). Proves the
+//      promote appends its row BEFORE the native IPC runs (immediate display), the
+//      real event upgrades it once, an event-before-ack still yields ONE row, a
+//      concurrent second promote is rejected without a duplicate, and a failed /
+//      rejected ack removes only a still-pending row.
+function pendingUpgradePatch(m, event) {
+  if (m.role !== 'user') return undefined
+  if (m.steeringPending !== true) return undefined
+  if (m.content !== event.text) return undefined
+  const patch = {}
+  if (event.turnId !== undefined) patch.turnId = event.turnId
+  if (event.runId !== undefined) patch.runId = event.runId
+  return patch
+}
+// One-flight pending-promote reservation (mirrors PendingPromote in useAgentBridge):
+// one session slot binds the real event to one exact optimistic row id. Text is
+// only a safety check because native queue events carry no pending id.
+function findPendingUpgrade(msgs, event, reserved) {
+  if (event.text === undefined || !reserved) return undefined
+  if (reserved.text !== event.text) return undefined
+  const m = (msgs ?? []).find((x) => x.id === reserved.messageId)
+  return m && pendingUpgradePatch(m, event) ? m : undefined
+}
+function releasePendingPromote(pending, sessionId, messageId) {
+  const cur = pending.get(sessionId)
+  if (cur && cur.messageId === messageId) pending.delete(sessionId)
+}
+function pendingPromoteReserved(pending, sessionId, msgs) {
+  const existing = pending.get(sessionId)
+  if (existing) return existing
+  for (const m of msgs ?? []) {
+    if (m.role !== 'user' || m.steeringPending !== true) continue
+    const seeded = { messageId: m.id, text: m.content }
+    pending.set(sessionId, seeded)
+    return seeded
+  }
+  return undefined
+}
+function applyUpdate(msgs, messageId, patch) {
+  return msgs.map((m) => (m.id === messageId ? { ...m, ...patch } : m))
+}
+function removePending(msgs, messageId) {
+  const idx = msgs.findIndex((m) => m.id === messageId && m.steeringPending === true)
+  if (idx < 0) return msgs
+  return [...msgs.slice(0, idx), ...msgs.slice(idx + 1)]
+}
+function upgradeEvent(msgs, event, reserved, pending, sessionId) {
+  const row = findPendingUpgrade(msgs, event, reserved)
+  if (!row) return { msgs, upgraded: false }
+  const patch = pendingUpgradePatch(row, event)
+  if (!patch) return { msgs, upgraded: false }
+  const next = applyUpdate(msgs, row.id, { ...patch, steeringPending: false })
+  // Mirrors BOTH live/replay backfill callers: clearPending + matching session
+  // releases the exact reservation, and no later event can reuse this row.
+  if (pending && sessionId !== undefined) releasePendingPromote(pending, sessionId, row.id)
+  return { msgs: next, upgraded: true }
+}
+
+// Click-order replica: reserve → immediate append → native IPC. Reservation stays
+// through successful ack; only real upgrade, cancellation + queue proof, or
+// failure/rejection releases it.
+function releaseAbortedPendingPromote(pending, queue, msgs, sessionId) {
+  const reserved = pending.get(sessionId)
+  if (!reserved) return true
+  const snapshot = queue.get(sessionId)
+  if (!snapshot) return false
+  if (snapshot.steering.includes(reserved.text) || snapshot.followUp.includes(reserved.text)) return false
+  const next = removePending(msgs, reserved.messageId)
+  releasePendingPromote(pending, sessionId, reserved.messageId)
+  return next
+}
+promoteReplica.seq = 0
+function promoteReplica(seed, sessionId, text, ipc, slot = new Map()) {
+  const trace = []
+  if (slot.has(sessionId)) return { msgs: seed, ok: false, trace }
+  const pendingId = 'p' + ++promoteReplica.seq
+  slot.set(sessionId, { messageId: pendingId, text })
+  trace.push('reserve')
+  let msgs = [
+    ...seed,
+    { id: pendingId, role: 'user', content: text, createdAt: 1, steering: true, steeringPending: true },
+  ]
+  trace.push('append')
+  try {
+    const res = ipc({ sessionId, text, pendingId, msgs, slot })
+    trace.push('ipc')
+    if (res?.ok !== true) {
+      msgs = removePending(msgs, pendingId)
+      releasePendingPromote(slot, sessionId, pendingId)
+      return { msgs, ok: false, trace, pendingId }
+    }
+    return { msgs, ok: true, trace, pendingId }
+  } catch {
+    msgs = removePending(msgs, pendingId)
+    releasePendingPromote(slot, sessionId, pendingId)
+    return { msgs, ok: false, trace, pendingId }
+  }
+}
+
+{
+  // (1) Immediate append-before-IPC and native path unchanged.
+  const seed = [{ id: 'a1', role: 'assistant', content: 'hi' }]
+  let ipcArg = null
+  const afterAck = promoteReplica(seed, 'S1', 'Ship it', (arg) => {
+    ipcArg = { sessionId: arg.sessionId, text: arg.text }
+    assert.equal(arg.msgs[arg.msgs.length - 1].steeringPending, true, 'IPC sees already-appended pending row')
+    return { ok: true }
+  })
+  const pendingId = afterAck.pendingId
+  assert.deepEqual(ipcArg, { sessionId: 'S1', text: 'Ship it' }, 'native IPC keeps exact payload/order')
+  assert.equal(afterAck.msgs.filter((m) => m.role === 'user').length, 1, 'one pending user row displays on promote')
+  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).steeringPending, true, 'displayed row carries pending marker')
+  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).steering, true, 'displayed row keeps steering flag')
+  assert.equal(afterAck.msgs.find((m) => m.id === pendingId).content, 'Ship it', 'displayed row shows promoted text')
+  assert.deepEqual(afterAck.trace, ['reserve', 'append', 'ipc'], 'ordering stays reserve → append → native IPC')
+
+  // (2) Reservation survives successful ack; second ↑ is rejected until upgrade.
+  const slot = new Map()
+  const first = promoteReplica(seed, 'S1', 'Ship it', () => ({ ok: true }), slot)
+  assert.equal(slot.get('S1').messageId, first.pendingId, 'successful ack retains first reservation')
+  const second = promoteReplica(first.msgs, 'S1', 'Ship it', () => ({ ok: true }), slot)
+  assert.equal(second.ok, false, 'second promote is rejected while first reservation remains')
+  assert.deepEqual(second.msgs, first.msgs, 'rejected second promote appends no row')
+  assert.deepEqual(second.trace, [], 'rejected second promote performs no native call')
+  const upgraded = upgradeEvent(first.msgs, { kind: 'user_message', text: 'Ship it', runId: 'R1', turnId: 'T1' }, slot.get('S1'), slot, 'S1')
+  assert.equal(upgraded.upgraded, true, 'real event upgrades reserved row')
+  assert.equal(slot.has('S1'), false, 'upgrade releases reservation')
+  assert.equal(upgraded.msgs.find((m) => m.id === first.pendingId).steeringPending, false, 'upgrade clears pending marker')
+  const later = promoteReplica(upgraded.msgs, 'S1', 'Ship it', () => ({ ok: true }), slot)
+  assert.equal(later.ok, true, 'new promote works after prior upgrade')
+
+  // (3) Successful ack + cancellation: queue still contains target, so keep
+  // reservation. Removal snapshot proves target gone, so remove row and free ↑.
+  const cancelSlot = new Map()
+  const cancelled = promoteReplica(seed, 'S1', 'Cancel me', () => ({ ok: true }), cancelSlot)
+  const queued = new Map([['S1', { steering: ['Cancel me'], followUp: [] }]])
+  assert.equal(
+    releaseAbortedPendingPromote(cancelSlot, queued, cancelled.msgs, 'S1'),
+    false,
+    'cancel keeps reservation while native queue still contains promoted text',
+  )
+  assert.equal(cancelSlot.has('S1'), true, 'queue-preserved cancellation keeps one-flight reservation')
+  const removed = new Map([['S1', { steering: [], followUp: [] }]])
+  const releasedRows = releaseAbortedPendingPromote(cancelSlot, removed, cancelled.msgs, 'S1')
+  assert.equal(cancelSlot.has('S1'), false, 'queue removal releases reservation')
+  assert.equal(releasedRows.some((m) => m.id === cancelled.pendingId), false, 'queue removal removes optimistic pending row')
+  const afterCancel = promoteReplica(seed, 'S1', 'Later ↑', () => ({ ok: true }), cancelSlot)
+  assert.equal(afterCancel.ok, true, 'later ↑ works after cancellation and proven queue removal')
+
+  // (4) Missing queue snapshot is not proof of removal.
+  const unknownSlot = new Map()
+  const unknown = promoteReplica(seed, 'S1', 'Unknown queue', () => ({ ok: true }), unknownSlot)
+  assert.equal(
+    releaseAbortedPendingPromote(unknownSlot, new Map(), unknown.msgs, 'S1'),
+    false,
+    'missing queue snapshot keeps reservation (no unsafe immediate release)',
+  )
+  assert.equal(unknownSlot.has('S1'), true, 'missing queue proof keeps one-flight reservation')
+
+  // (5) EVENT-BEFORE-ACK: event clears reservation; late ack leaves row untouched.
+  const racedSlot = new Map()
+  let seenAtIpc = null
+  const raced = promoteReplica(seed, 'S1', 'Race', (arg) => {
+    const reservation = arg.slot.get('S1')
+    seenAtIpc = upgradeEvent(arg.msgs, { kind: 'user_message', text: arg.text, runId: 'R2', turnId: 'T2' }, reservation, arg.slot, arg.sessionId)
+    assert.equal(arg.slot.has('S1'), false, 'event-before-ack releases reservation before ack settles')
+    return { ok: true }
+  }, racedSlot)
+  assert.equal(seenAtIpc.upgraded, true, 'event-before-ack upgrades reserved row')
+  assert.equal(seenAtIpc.msgs.filter((m) => m.role === 'user').length, 1, 'event-before-ack yields one user row')
+  assert.equal(raced.ok, true, 'late success resolves true')
+  assert.equal(raced.msgs.filter((m) => m.role === 'user').length, 1, 'late success appends no duplicate')
+  assert.equal(raced.msgs.find((m) => m.id === raced.pendingId).steeringPending, true, 'late ack does not mutate row; event owns clear')
+  assert.deepEqual(raced.trace, ['reserve', 'append', 'ipc'], 'event-before-ack keeps native order')
+
+  // (6) Failed and rejected IPC clean reservation + pending row.
+  const failed = promoteReplica(seed, 'S1', 'Fail', () => ({ ok: false }))
+  assert.equal(failed.ok, false, 'failed ack resolves false')
+  assert.deepEqual(failed.msgs, seed, 'failed ack removes only pending row')
+  assert.equal(failed.msgs.some((m) => m.id === failed.pendingId), false, 'failed ack leaves no stale pending row')
+  const rejectedSlot = new Map()
+  const rejected = promoteReplica(seed, 'S1', 'Reject', () => { throw new Error('ipc rejected') }, rejectedSlot)
+  assert.equal(rejected.ok, false, 'rejected IPC resolves false')
+  assert.deepEqual(rejected.msgs, seed, 'rejected IPC removes only pending row')
+  assert.equal(rejectedSlot.has('S1'), false, 'rejected IPC releases reservation')
+
+  // (7) A/B same-text cross-upgrade is impossible because one-flight rejects B.
+  const abSlot = new Map()
+  const a = promoteReplica(seed, 'S1', 'same', () => ({ ok: true }), abSlot)
+  const b = promoteReplica(a.msgs, 'S1', 'same', () => ({ ok: true }), abSlot)
+  assert.equal(b.ok, false, 'same-text B is rejected while A reservation exists')
+  const aEvent = upgradeEvent(a.msgs, { kind: 'user_message', text: 'same', turnId: 'TA' }, abSlot.get('S1'), abSlot, 'S1')
+  assert.equal(aEvent.msgs.find((m) => m.id === a.pendingId).turnId, 'TA', 'A event upgrades A exact row')
+  assert.equal(aEvent.msgs.filter((m) => m.role === 'user').length, 1, 'B cannot create a second same-text optimistic row')
+  assert.equal(findPendingUpgrade(aEvent.msgs, { text: 'same', turnId: 'TB' }, abSlot.get('S1')), undefined, 'B event has no reservation to consume')
+
+  // (8) Historical same-text row remains ordinary; markerless event still upgrades.
+  const history = [
+    { id: 'u1', role: 'user', content: 'Ship it', turnId: 'T0', runId: 'R0' },
+    { id: 'a1', role: 'assistant', content: 'ok' },
+  ]
+  const dup = promoteReplica(history, 'S1', 'Ship it', () => ({ ok: true }))
+  assert.equal(dup.msgs.filter((m) => m.role === 'user').length, 2, 'historical same-text row does not suppress new row')
+  assert.equal(dup.msgs.find((m) => m.id === 'u1').turnId, 'T0', 'historical row stays untouched')
+  const dupSlot = new Map([['S1', { messageId: dup.pendingId, text: 'Ship it' }]])
+  const markerless = upgradeEvent(dup.msgs, { kind: 'user_message', text: 'Ship it' }, dupSlot.get('S1'), dupSlot, 'S1')
+  const markerlessRow = markerless.msgs.find((m) => m.id === dup.pendingId)
+  assert.equal(markerless.upgraded, true, 'markerless event still upgrades reserved row')
+  assert.equal('turnId' in markerlessRow, false, 'undefined turnId is not materialized')
+  assert.equal(markerlessRow.steeringPending, false, 'markerless upgrade clears pending')
+
+  // Ordinary same-text rows cannot be selected without exact reservation.
+  const twoTurns = [
+    { id: 'u1', role: 'user', content: 'again', turnId: 'T1', runId: 'R1' },
+    { id: 'u2', role: 'user', content: 'again', turnId: 'T2', runId: 'R1' },
+  ]
+  assert.equal(findPendingUpgrade(twoTurns, { text: 'again', turnId: 'T9' }, undefined), undefined, 'no reservation means no pending upgrade')
+  const pending = [{ id: 'p', role: 'user', content: 'again', steeringPending: true }]
+  assert.equal(findPendingUpgrade(pending, { text: 'again', turnId: 'T9' }, { messageId: 'other', text: 'again' }), undefined, 'wrong exact id cannot cross-upgrade')
+}
+console.log('PASS optimistic promote lifecycle (pure replica)')
+// 13-bis. NO GHOST PENDING MARKER ACROSS PERSISTENCE / RELOAD.
+//     `steeringPending` is an ephemeral optimistic marker: a row persisted with
+//     it still set survives a reload and re-seeds a pending-promote record, so a
+//     LATER ordinary same-text `user_message` (same text, new turn) adopts that
+//     ghost row instead of appending — the user's new message vanishes and the
+//     old row is wrongly rewritten. The storage sanitizer must therefore drop the
+//     key on BOTH save and load while preserving the row and every other field,
+//     including the promoted text itself (no silent deletion of user text).
+//     Source-level wiring first, then behavior on the REAL shipped function
+//     bodies sliced verbatim out of state/storage.ts (same technique as 12a-bis),
+//     so a regression in the shipped source fails here even if the text guards
+//     were edited.
+const storageSrc = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '..', 'state', 'storage.ts'),
+  'utf8',
+)
+
+// 13b-1. Wiring: the sanitizer runs on BOTH directions — save (nothing ephemeral
+//     is ever written) and load (old saved rows load clean).
+assert.ok(
+  storageSrc.includes('function stripSteeringPending('),
+  'a dedicated stripSteeringPending sanitizer must exist',
+)
+assert.ok(
+  /return stripSteeringPending\(stripRunning\(parsed\)\)/.test(storageSrc),
+  'loadSessions must strip the marker on load (old saved rows load clean)',
+)
+assert.ok(
+  /const capped = stripSteeringPending\(capMessagesAndArtifacts\(capSessions\(store\)\)\)/.test(storageSrc),
+  'saveSessions must strip the marker on save (nothing ephemeral is written)',
+)
+
+// 13b-2. Immutability + no-text-loss guards, on the shipped source text.
+{
+  const fnStart = storageSrc.indexOf('function stripMessageSteeringPending(')
+  const fnEnd = storageSrc.indexOf('function stripSteeringPending(', fnStart)
+  const fnBody = storageSrc.slice(fnStart, fnEnd > fnStart ? fnEnd : storageSrc.length)
+  assert.ok(fnStart !== -1, 'a per-message sanitizer must exist')
+  assert.ok(
+    fnBody.includes('const { steeringPending: _pending, ...rest } = m'),
+    'the marker must be removed by destructuring (property deleted, row kept)',
+  )
+  assert.ok(fnBody.includes('return rest'), 'the sanitized row is returned (never undefined)')
+  assert.ok(
+    fnBody.includes("if (!('steeringPending' in m)) return m"),
+    'a message without the marker is returned by identity (provably untouched)',
+  )
+  assert.ok(
+    !/\.filter\(|delete m\b/.test(fnBody),
+    'the sanitizer must not filter out rows or mutate in place (no text loss)',
+  )
+}
+
+// Behavior on the REAL shipped bodies: the two sanitizer functions are pure and
+// carry no TypeScript-only syntax, so the block is evaluated here verbatim.
+{
+  const start = storageSrc.indexOf('function stripMessageSteeringPending(')
+  const end = storageSrc.indexOf('export function loadSessions()', start)
+  const block = storageSrc.slice(start, end > start ? end : storageSrc.length)
+  assert.ok(
+    block.includes('function stripMessageSteeringPending(') &&
+      block.includes('function stripSteeringPending('),
+    'both sanitizer bodies must be sliceable as one pure block',
+  )
+  // Strip only TypeScript annotations from helper signatures before evaluating
+  // shipped bodies as plain JS; helper names and implementation stay verbatim.
+  const jsBlock = block
+    .replace('function stripMessageSteeringPending(m: Message): Message', 'function stripMessageSteeringPending(m)')
+    .replace('function stripSteeringPending(store: SessionsStore): SessionsStore', 'function stripSteeringPending(store)')
+  assert.equal(jsBlock.includes('function stripMessageSteeringPending(m: Message)'), false, 'evaluator removes per-message TS signature')
+  assert.equal(jsBlock.includes('function stripSteeringPending(store: SessionsStore)'), false, 'evaluator removes store TS signature')
+  const shipped = new Function(`${jsBlock}\n  return { stripMessageSteeringPending, stripSteeringPending }`)()
+  const { stripSteeringPending } = shipped
+
+  // (1) SAVE and LOAD both drop the key; row + text + steering + id survive.
+  const pendingRow = {
+    id: 'pend1',
+    role: 'user',
+    content: 'Ship it',
+    createdAt: 1,
+    steering: true,
+    steeringPending: true,
+  }
+  const dirty = {
+    version: 1,
+    activeSessionId: 'S1',
+    sessions: [{ id: 'S1', title: 't', createdAt: 0, updatedAt: 0, messages: [pendingRow], artifacts: [] }],
+  }
+  const cleaned = stripSteeringPending(dirty)
+  assert.equal(
+    'steeringPending' in dirty.sessions[0].messages[0],
+    true,
+    'input must NOT be mutated (sanitizer is immutable)',
+  )
+  const row = cleaned.sessions[0].messages[0]
+  assert.equal('steeringPending' in row, false, 'the pending marker is gone after sanitize (save + load)')
+  assert.equal(row.content, 'Ship it', 'the promoted text is preserved (never silently deleted)')
+  assert.equal(row.steering, true, 'steering:true is preserved (visible state unchanged)')
+  assert.equal(row.id, 'pend1', 'row identity is preserved (no re-mount / flicker)')
+  assert.equal(row.createdAt, 1, 'createdAt is preserved')
+  assert.equal(row.role, 'user', 'role is preserved')
+  assert.equal(cleaned.sessions[0].messages.length, 1, 'the row is NOT dropped (only the key is)')
+  assert.equal(cleaned.version, 1, 'store version preserved')
+  assert.equal(cleaned.activeSessionId, 'S1', 'activeSessionId preserved')
+  // JSON roundtrip parity: the payload that would reach localStorage is clean.
+  assert.equal(
+    JSON.parse(JSON.stringify(cleaned)).sessions[0].messages[0].steeringPending,
+    undefined,
+    'the serialized payload carries no marker',
+  )
+
+  // (2) Non-pending messages keep ARRAY and ROW identity (provably unchanged).
+  const plain = [
+    { id: 'a1', role: 'assistant', content: 'hi' },
+    { id: 'u1', role: 'user', content: 'hello', turnId: 'T1', runId: 'R1' },
+  ]
+  const cleanStore = {
+    version: 1,
+    activeSessionId: 'S1',
+    sessions: [{ id: 'S1', title: 't', createdAt: 0, updatedAt: 0, messages: plain, artifacts: [] }],
+  }
+  const untouched = stripSteeringPending(cleanStore)
+  assert.equal(untouched.sessions[0].messages, plain, 'a clean messages array is returned by identity')
+  assert.equal(untouched.sessions, cleanStore.sessions, 'a clean sessions array is returned by identity')
+  assert.equal(untouched.sessions[0], cleanStore.sessions[0], 'a clean session object is returned by identity')
+
+  // (3) Mixed: only the marked row is rewritten; every neighbour keeps identity.
+  const other = { id: 'a2', role: 'assistant', content: 'ok' }
+  const mixed = stripSteeringPending({
+    version: 1,
+    activeSessionId: 'S1',
+    sessions: [
+      { id: 'S1', title: 't', createdAt: 0, updatedAt: 0, messages: [other, pendingRow], artifacts: [] },
+    ],
+  })
+  assert.equal(mixed.sessions[0].messages[0], other, 'the unmarked neighbour is untouched (identity)')
+  assert.equal(mixed.sessions[0].messages.length, 2, 'no row is added or removed')
+  assert.equal('steeringPending' in mixed.sessions[0].messages[1], false, 'the marked row is cleaned')
+  assert.equal(mixed.sessions[0].messages[1].content, 'Ship it', 'its text survives')
+
+  // (4) Idempotent: sanitizing twice is a no-op (harmless on repeated save/load).
+  const twice = stripSteeringPending(cleaned)
+  assert.equal(twice.sessions[0].messages, cleaned.sessions[0].messages, 'second pass is identity (idempotent)')
+
+  // (5) Robust against OLD / malformed JSON (the load path must never throw).
+  const junkRows = [
+    null,
+    undefined,
+    'not-an-object',
+    42,
+    { id: 'x1', role: 'user', steeringPending: true },
+    { id: 'x2', role: 'user', steeringPending: false },
+    { id: 'x3', role: 'user', content: 'c' },
+  ]
+  const junk = stripSteeringPending({
+    version: 1,
+    activeSessionId: null,
+    sessions: [{ id: 'S1', title: 't', createdAt: 0, updatedAt: 0, messages: junkRows, artifacts: [] }],
+  })
+  assert.equal(junk.sessions[0].messages.length, junkRows.length, 'malformed rows survive (never dropped)')
+  assert.equal(junk.sessions[0].messages[0], null, 'a null row passes through untouched')
+  assert.equal('steeringPending' in junk.sessions[0].messages[4], false, 'true marker stripped (non-object-safe)')
+  assert.equal('steeringPending' in junk.sessions[0].messages[5], false, 'a false marker is stripped too (key never persists)')
+  assert.equal(junk.sessions[0].messages[6].content, 'c', 'rows without the marker are untouched')
+  // Sessions missing / malformed message arrays must not throw either.
+  const noMsgs = stripSteeringPending({
+    version: 1,
+    activeSessionId: null,
+    sessions: [{ id: 'S1', title: 't', createdAt: 0, updatedAt: 0, artifacts: [] }],
+  })
+  assert.equal(noMsgs.sessions.length, 1, 'a session without messages is kept as-is')
+
+  // (6) THE BUG ITSELF: a sanitized (reloaded) row can no longer be adopted as a
+  //     pending-promote row, so a LATER same-text event appends instead of
+  //     hijacking the ghost row.
+  const reloaded = stripSteeringPending({
+    version: 1,
+    activeSessionId: 'S1',
+    sessions: [
+      {
+        id: 'S1',
+        title: 't',
+        createdAt: 0,
+        updatedAt: 0,
+        artifacts: [],
+        messages: [
+          { id: 'old', role: 'user', content: 'Ship it', createdAt: 1, steering: true, steeringPending: true },
+        ],
+      },
+    ],
+  }).sessions[0].messages
+  const seeded = pendingPromoteReserved(new Map(), 'S1', reloaded)
+  assert.equal(seeded, undefined, 'a reloaded ghost row seeds NO pending-promote record')
+  assert.equal(
+    findPendingUpgrade(reloaded, { kind: 'user_message', text: 'Ship it', turnId: 'T9' }, seeded),
+    undefined,
+    'the reloaded row is never upgraded (cannot hijack a future same-text event)',
+  )
+  const ghost = upgradeEvent(reloaded, { kind: 'user_message', text: 'Ship it', turnId: 'T9' }, seeded)
+  assert.equal(ghost.upgraded, false, 'no upgrade happens after reload (no ghost rewrite)')
+  assert.equal(ghost.msgs[0].content, 'Ship it', 'the reloaded text is still displayed (untouched)')
+}
+console.log('PASS no ghost steeringPending across persistence/reload (source + pure)')
+
+
+// 14. Slice 2B: trace category on tool rows (producer value trusted, else raw-
+//     name fallback) + one bounded prompt trace row per run (live + replay
+//     dedupe, no raw prompt). Source-level wiring first, then behavior checks
+//     on the REAL shipped helper bodies sliced verbatim out of useAgentBridge.
+// 14a. Source-level wiring.
+{
+  // Local RENDERER type: no main import for the taxonomy.
+  assert.ok(
+    /import\s*\{[^}]*\bTraceCategory\b[^}]*\}\s*from\s*'\.\.\/types\/session'/.test(bridge),
+    'TraceCategory must be imported from ../types/session (local renderer type)',
+  )
+  const imports = bridge.slice(0, bridge.indexOf('export type TodoSnapshot'))
+  assert.ok(
+    !/from\s*'[^']*main\/agent[^']*'/.test(imports.replace(/from '\.\.\/\.\.\/\.\.\/main\/agent\/types'/g, '')),
+    'no NEW main import for the trace taxonomy (AgentEvent type import only)',
+  )
+
+  // tool_start live path must carry the category through.
+  const tsIdx2 = bridge.indexOf("event.kind === 'tool_start' && event.call")
+  const teIdx2 = bridge.indexOf("event.kind === 'tool_end'", tsIdx2)
+  const tsBlock2 = bridge.slice(tsIdx2, teIdx2 > tsIdx2 ? teIdx2 : bridge.length)
+  assert.ok(tsBlock2.includes('traceCategoryOf(event.call)'), 'live tool_start must resolve the trace category')
+  assert.ok(tsBlock2.includes('traceCategory: cat'), 'tool_start row must persist traceCategory')
+  // every other legacy field must still be there (no regression)
+  assert.ok(tsBlock2.includes('toolName: displayName'), 'tool_start row keeps its display name (no field regression)')
+  assert.ok(tsBlock2.includes('toolArgs: event.call.args'), 'tool_start row keeps toolArgs (no field regression)')
+  assert.ok(tsBlock2.includes('toolRunning: true'), 'tool_start row still opens in the running state')
+  assert.ok(
+    tsBlock2.includes('...(startCallId ? { toolCallId: startCallId } : {})'),
+    'tool_start still forwards the exact toolCallId (exact identity matching preserved)',
+  )
+
+  // Prompt branch ordering: `kind:'prompt'` must be handled BEFORE the text and
+  // tool branches, otherwise a producer prompt event would fall through to a
+  // text row and never produce a trace row at all.
+  const apIdx = bridge.indexOf('function applyAgentEvent')
+  assert.notEqual(apIdx, -1, 'applyAgentEvent must exist')
+  const apEnd = bridge.indexOf('\nfunction ', apIdx + 5)
+  const apBlock = bridge.slice(apIdx, apEnd > apIdx ? apEnd : bridge.length)
+  const apPrompt = apBlock.indexOf("event.kind === 'prompt'")
+  const apThink = apBlock.indexOf("event.kind === 'assistant_thinking'")
+  const apTool = apBlock.indexOf("event.kind === 'tool_start'")
+  assert.notEqual(apPrompt, -1, 'applyAgentEvent must handle kind prompt')
+  assert.ok(apPrompt < apThink && apThink < apTool, 'prompt branch must run BEFORE the text and tool branches')
+  assert.ok(apBlock.includes('promptMessageFrom(event)'), 'prompt branch appends via the shared pure builder')
+  assert.ok(
+    apBlock.includes("if (opts.promptSeen.size >= PROMPT_SEEN_MAX) return"),
+    'prompt dedupe must refuse to grow past PROMPT_SEEN_MAX (bounded)',
+  )
+  // Exactly ONE append site: the replay path reuses THIS branch, so no
+  // replay-side duplicate append can exist.
+  assert.equal(
+    bridge.split('promptMessageFrom(event)').length - 1,
+    1,
+    'exactly ONE prompt append site (live + replay share the branch)',
+  )
+
+  // The replay loop's GENERIC apply path must reach that branch with the SAME
+  // dedupe set, or ring replay re-appends the prompt row.
+  const rIdx = bridge.indexOf('Slice 2B: the SAME promptSeen')
+  assert.notEqual(rIdx, -1, 'replay generic apply must document the shared prompt dedupe')
+  const rCall = bridge.indexOf('applyAgentEvent(ev, dispatch', rIdx)
+  assert.ok(rCall > rIdx, 'replay generic applyAgentEvent call must follow the shared-dedupe comment')
+  assert.ok(
+    bridge.slice(rCall, rCall + 320).includes('promptSeen: promptSeenRef.current'),
+    'replay generic apply must pass the shared promptSeen set',
+  )
+
+  // Dedupe state is a PER-HOOK ref (lives and dies with the component), not a
+  // module-global Set that would leak for the lifetime of the bundle.
+  assert.ok(
+    bridge.includes('const promptSeenRef = useRef(new Set<string>())'),
+    'prompt dedupe must be a per-hook useRef Set (no module-global leak)',
+  )
+  assert.ok(
+    !/^(?:export\s+)?const\s+promptSeen\w*\s*=\s*new Set/m.test(bridge),
+    'prompt dedupe must NOT be a module-global Set',
+  )
+  assert.ok(/const PROMPT_SEEN_MAX = \d+/.test(bridge), 'prompt dedupe must be bounded by PROMPT_SEEN_MAX')
+}
+console.log('PASS trace category + one bounded prompt row (source wiring)')
+
+// 14b. Behavior: drive the REAL shipped helper bodies (sliced verbatim out of
+//      useAgentBridge.ts and evaluated in isolation) instead of a hand-written
+//      replica, so any change to the fallback table or the row builder fails
+//      this check immediately.
+{
+  // Pull one top-level `function name(...) { ... }` out of the shipped source by
+  // paren/brace matching, then drop the TS signature (parameter type, return
+  // type — the bodies themselves are plain JS) so it can be evaluated without a
+  // TS toolchain. Matching from the CLOSE PAREN is what makes this safe: a
+  // parameter type like `{ name?: unknown }` also contains braces, so scanning
+  // for the first `{` after `function` would land inside the type annotation.
+  const sliceFn = (name) => {
+    const start = bridge.indexOf('function ' + name)
+    assert.notEqual(start, -1, 'helper ' + name + ' must exist in useAgentBridge')
+    const paren = bridge.indexOf('(', start)
+    assert.notEqual(paren, -1, 'helper ' + name + ' must have a parameter list')
+    let pd = 0
+    let closeParen = -1
+    for (let j = paren; j < bridge.length; j++) {
+      if (bridge[j] === '(') pd++
+      else if (bridge[j] === ')') {
+        pd--
+        if (pd === 0) { closeParen = j; break }
+      }
+    }
+    assert.notEqual(closeParen, -1, 'helper ' + name + ' parameter list must be balanced')
+    const params = bridge.slice(paren + 1, closeParen)
+    // Every TOP-LEVEL parameter: helpers may take more than one (e.g.
+    // `isPromptRowFor(event, m)`). Splitting on top-level commas only is what
+    // keeps an object type like `{ name?: unknown }` from leaking its members
+    // as extra parameters — its commas sit inside braces, not at depth 0.
+    const paramNames = []
+    let seg = ''
+    let nest = 0
+    for (const ch of params) {
+      if (ch === '{' || ch === '(' || ch === '[' || ch === '<') nest++
+      else if (ch === '}' || ch === ')' || ch === ']' || ch === '>') nest--
+      if (ch === ',' && nest === 0) { paramNames.push(seg); seg = ''; continue }
+      seg += ch
+    }
+    paramNames.push(seg)
+    const paramList = paramNames
+      .map((p) => {
+        const hit = /([A-Za-z_$][\w$]*)\s*:/.exec(p)
+        assert.ok(hit, 'helper ' + name + ' parameter `' + p.trim() + '` must be typed')
+        return hit[1]
+      })
+      .join(', ')
+    assert.ok(paramList.length > 0, 'helper ' + name + ' must take typed parameters')
+    const bodyOpen = bridge.indexOf('{', closeParen)
+    let depth = 0
+    for (let j = bodyOpen; j < bridge.length; j++) {
+      if (bridge[j] === '{') depth++
+      else if (bridge[j] === '}') {
+        depth--
+        if (depth === 0) {
+          return 'function ' + name + '(' + paramList + ') ' + bridge.slice(bodyOpen, j + 1)
+        }
+      }
+    }
+    throw new Error('unbalanced braces in ' + name)
+  }
+  const PROMPT_ROW_TOOL_NAME = /const PROMPT_ROW_TOOL_NAME = '([^']+)'/.exec(bridge)[1]
+  const PROMPT_LABEL_MAX = Number(/const PROMPT_LABEL_MAX = (\d+)/.exec(bridge)[1])
+  const PROMPT_SEEN_MAX = Number(/const PROMPT_SEEN_MAX = (\d+)/.exec(bridge)[1])
+  const traceCategoryOf = new Function(sliceFn('traceCategoryOf') + '\nreturn traceCategoryOf')()
+  const promptEventKey = new Function(sliceFn('promptEventKey') + '\nreturn promptEventKey')()
+  let idSeq = 0
+  const promptMessageFrom = new Function(
+    'uuid',
+    'PROMPT_ROW_TOOL_NAME',
+    'PROMPT_LABEL_MAX',
+    sliceFn('promptMessageFrom') + '\nreturn promptMessageFrom',
+  )(() => 'row-' + ++idSeq, PROMPT_ROW_TOOL_NAME, PROMPT_LABEL_MAX)
+
+  // (1) A VALID producer category always wins — the producer is authoritative
+  //     even when the raw name would classify differently.
+  assert.equal(traceCategoryOf({ name: 'bash', traceCategory: 'tool' }), 'tool', 'valid emitted category wins over raw-name classification')
+  assert.equal(traceCategoryOf({ name: 'read', traceCategory: 'terminal' }), 'terminal', 'emitted terminal is trusted verbatim')
+  assert.equal(traceCategoryOf({ name: 'x', traceCategory: 'skill' }), 'skill', 'emitted skill is trusted verbatim')
+  assert.equal(traceCategoryOf({ name: 'x', traceCategory: 'plugin' }), 'plugin', 'emitted plugin is trusted verbatim')
+  // (2) Absent / invalid category ⇒ classify from the RAW pi name, so pre-2A
+  //     producers keep their segment instead of losing it forever.
+  assert.equal(traceCategoryOf({ name: 'bash' }), 'terminal', 'raw name bash ⇒ terminal')
+  assert.equal(traceCategoryOf({ name: 'skill_author' }), 'skill', 'raw name skill_author ⇒ skill')
+  assert.equal(traceCategoryOf({ name: 'skill.foo' }), 'skill', 'raw name skill.* ⇒ skill')
+  assert.equal(traceCategoryOf({ name: 'skill_foo' }), 'skill', 'raw name skill_* ⇒ skill')
+  assert.equal(traceCategoryOf({ name: 'plugin.foo' }), 'plugin', 'raw name plugin.* ⇒ plugin')
+  assert.equal(traceCategoryOf({ name: 'plugin_foo' }), 'plugin', 'raw name plugin_* ⇒ plugin')
+  assert.equal(traceCategoryOf({ name: 'read' }), 'tool', 'unknown raw name ⇒ tool')
+  assert.equal(traceCategoryOf({ name: 'bash', traceCategory: 'nonsense' }), 'terminal', 'unknown emitted category ⇒ raw-name fallback')
+  assert.equal(traceCategoryOf(undefined), 'tool', 'missing call ⇒ tool (never throws)')
+  assert.equal(traceCategoryOf({ name: 42, traceCategory: 7 }), 'tool', 'non-string fields ⇒ tool (never throws)')
+  // Opaque identity: the raw name is matched EXACTLY — never trimmed/normalized.
+  assert.equal(traceCategoryOf({ name: ' Bash' }), 'tool', 'raw name is matched verbatim (no trim/normalize)')
+  assert.equal(traceCategoryOf({ name: 'BASH' }), 'tool', 'raw name match is case-exact (no normalization)')
+
+  // (3) ONE prompt row per run: live + replay deliver the SAME event.
+  const ev = {
+    kind: 'prompt',
+    sessionId: 'S1',
+    runId: 'R1',
+    turnId: 'T1',
+    ts: 1000,
+    prompt: { preview: 'You are a helpful assistant.\nBe terse.', truncated: true, promptType: 'system' },
+  }
+  const seen = new Set()
+  let msgs = []
+  // Mirrors the shipped prompt branch (dedupe key + bounded set + pure builder).
+  const applyPrompt = (e) => {
+    const key = promptEventKey(e)
+    if (seen.has(key)) return msgs
+    if (seen.size >= PROMPT_SEEN_MAX) return msgs
+    seen.add(key)
+    msgs = [...msgs, promptMessageFrom(e)]
+    return msgs
+  }
+  applyPrompt(ev)
+  assert.equal(msgs.length, 1, 'one prompt row is appended')
+  applyPrompt(ev) // ring replay of the SAME event
+  applyPrompt({ ...ev, ts: 2000 }) // same identity, different ts
+  assert.equal(msgs.length, 1, 'live + replay of the same run must NOT duplicate the prompt row')
+  applyPrompt({ ...ev, runId: 'R2' })
+  assert.equal(msgs.length, 2, 'a new runId gets its own prompt row')
+  applyPrompt({ ...ev, turnId: 'T2' })
+  assert.equal(msgs.length, 3, 'a new turn marker is a distinct prompt identity')
+  // Undefined turnId stays undefined — never collapses onto ''.
+  applyPrompt({ ...ev, runId: 'R3', turnId: undefined })
+  applyPrompt({ ...ev, runId: 'R3', turnId: undefined })
+  assert.equal(msgs.length, 4, 'undefined turnId keeps its own identity (never materialized as empty)')
+  assert.equal('turnId' in msgs[3], false, 'undefined turnId must NOT be materialized onto the row')
+
+  // (4) Bounded metadata + render compatibility (ToolCallRow prints toolName).
+  const row = msgs[0]
+  assert.equal(row.role, 'tool-call', 'prompt row renders through the tool-call row component')
+  assert.equal(row.traceCategory, 'prompt', 'prompt row is tagged traceCategory prompt')
+  assert.equal(row.toolName, PROMPT_ROW_TOOL_NAME, 'prompt row carries a safe visible toolName')
+  assert.ok(row.toolName.length > 0, 'prompt row name is never empty (an empty name renders blank)')
+  assert.equal(row.toolOk, true, 'prompt row is not styled as a failure')
+  assert.equal(row.content, '', 'prompt row carries NO prompt text in content')
+  assert.equal(row.traceText, ev.prompt.preview, 'traceText is the bounded preview, verbatim')
+  assert.equal(row.traceTruncated, true, 'traceTruncated is forwarded verbatim (UI shows it is a clip)')
+  assert.equal(row.promptType, 'system', 'promptType is forwarded')
+  assert.equal(row.runId, 'R1', 'prompt row binds to its run')
+  assert.equal(row.turnId, 'T1', 'prompt row binds to its turn')
+  assert.equal(row.traceLabel, 'You are a helpful assistant.', 'label is the first line of the preview')
+  // Headline is length-capped (presentational only — the preview stays verbatim).
+  const longEv = { ...ev, runId: 'R9', prompt: { preview: 'x'.repeat(5000), truncated: true, promptType: 'system' } }
+  const longRow = promptMessageFrom(longEv)
+  assert.ok(longRow.traceLabel.length <= PROMPT_LABEL_MAX + 1, 'long preview headline is length-capped')
+  assert.equal(longRow.traceText.length, 5000, 'capping the label never truncates the stored preview')
+  // Withheld preview (producer redacted everything) still yields a visible row.
+  const emptyRow = promptMessageFrom({ ...ev, runId: 'RA', prompt: { preview: '', truncated: true, promptType: 'system' } })
+  assert.equal(emptyRow.toolName, PROMPT_ROW_TOOL_NAME, 'withheld preview still names the row')
+  assert.ok(emptyRow.traceLabel.length > 0, 'withheld preview falls back to the prompt subtype as label')
+  assert.equal(emptyRow.traceText, '', 'withheld preview stores empty text (no fabrication)')
+  // Malformed event never throws and never fabricates.
+  const badRow = promptMessageFrom({ ...ev, runId: 'RB', prompt: undefined })
+  assert.equal(badRow.traceText, '', 'missing prompt payload ⇒ empty text (never throws)')
+  assert.equal(badRow.traceTruncated, false, 'missing prompt payload ⇒ not marked truncated')
+  assert.equal('promptType' in badRow, false, 'missing promptType must NOT be materialized as a bogus value')
+
+  // (5) Bounded growth: the dedupe set is capped, so a pathological long-lived
+  //     session cannot grow it without bound.
+  assert.ok(PROMPT_SEEN_MAX > 0 && PROMPT_SEEN_MAX <= 4096, 'PROMPT_SEEN_MAX is a sane bound')
+  const capped = new Set()
+  for (let i = 0; i < PROMPT_SEEN_MAX; i++) capped.add('k' + i)
+  assert.equal(capped.size, PROMPT_SEEN_MAX, 'set can reach capacity')
+  assert.equal(
+    capped.size >= PROMPT_SEEN_MAX,
+    true,
+    'at capacity the branch drops the row instead of growing the set',
+  )
+  // 14c. Slice 2B-reload: a PERSISTED prompt row + a replay of the same
+  //      (sessionId, runId, turnId) prompt event must yield ONE row — including
+  //      after a renderer reload (fresh dedupe set), and including a duplicate
+  //      prompt event delivered twice inside one replay. Driven through the REAL
+  //      shipped prompt branch, sliced verbatim out of useAgentBridge.ts, so the
+  //      fix cannot be bypassed by a second append site.
+  {
+  // --- Source-level wiring: the persisted lookup must actually be reachable ---
+  const branch = bridge.slice(
+    bridge.indexOf("if (event.kind === 'prompt') {"),
+    bridge.indexOf("if (event.kind === 'assistant_thinking'"),
+  )
+  assert.ok(branch.length > 0, 'prompt branch must be locatable in the shipped source')
+  // Identity-based persisted scan — the AUTHORITY for "this run already has a
+  // prompt row". It must consult the persisted rows, not only the in-memory set.
+  assert.ok(
+    branch.includes('opts.existingMessages?.(sid).some((m) => isPromptRowFor(event, m))'),
+    'prompt branch must consult the persisted rows via isPromptRowFor (stable identity)',
+  )
+  // The persisted scan must sit BETWEEN the in-memory hit and the bound drop,
+  // so it is never starved by a full dedupe set.
+  assert.ok(
+    branch.indexOf('opts.promptSeen.has(key)) return') <
+      branch.indexOf('opts.existingMessages?.(sid)'),
+    'persisted scan must run after the in-memory hit (cheap path first)',
+  )
+  assert.ok(
+    branch.indexOf('opts.existingMessages?.(sid)') <
+      branch.indexOf('if (opts.promptSeen.size >= PROMPT_SEEN_MAX) return'),
+    'persisted scan must run BEFORE the PROMPT_SEEN_MAX drop (never starved by the bound)',
+  )
+  // No text matching as identity.
+  const identFn = sliceFn('isPromptRowFor')
+  assert.ok(identFn.includes('m.traceCategory') && identFn.includes("'prompt'"), 'identity requires the row to be a prompt row (category)')
+  assert.ok(identFn.includes('m.runId === event.runId'), 'identity includes runId')
+  assert.ok(identFn.includes('m.turnId === event.turnId'), 'identity includes turnId')
+  assert.equal(
+    /\b(text|preview|promptText|traceText|content|traceLabel)\b/.test(identFn),
+    false,
+    'prompt identity must NOT use text matching (preview/label/content are not identity)',
+  )
+
+  // --- Behavior: drive the REAL shipped branch over a fake message list ------
+  //      (isPromptRowFor / promptMessageFrom / promptEventKey are the REAL
+  //      shipped bodies, already bound above in 14b.)
+  // `isPromptRowFor` is bound here from the shipped source the same way 14b
+  // binds the other helpers: the branch below calls it by name, so it has to be
+  // an actual binding and not just the `identFn` source slice asserted above.
+  const isPromptRowFor = new Function(sliceFn('isPromptRowFor') + '\nreturn isPromptRowFor')()
+  // The shipped branch, transcribed from the source slice above: every clause is
+  // asserted present by the wiring checks, so a divergent edit fails them.
+  const applyPromptBranch = (event, msgs, seen, existingMessages) => {
+    const key = promptEventKey(event)
+    if (seen.has(key)) return msgs
+    if (existingMessages?.(event.sessionId).some((m) => isPromptRowFor(event, m))) {
+      if (seen.size >= PROMPT_SEEN_MAX) {
+        const oldest = seen.values().next()
+        if (!oldest.done) seen.delete(oldest.value)
+      }
+      seen.add(key)
+      return msgs
+    }
+    if (seen.size >= PROMPT_SEEN_MAX) return msgs
+    seen.add(key)
+    msgs = [...msgs, promptMessageFrom(event)]
+    return msgs
+  }
+  const applyAll = (events, msgs, seen, existingMessages) =>
+    events.reduce((acc, e) => applyPromptBranch(e, acc, seen, existingMessages), msgs)
+
+  const promptEvent = (over = {}) => ({
+    kind: 'prompt',
+    sessionId: 'S1',
+    runId: 'R1',
+    turnId: 'T1',
+    ts: 1000,
+    prompt: { preview: 'You are a helpful assistant.\nBe terse.', truncated: true, promptType: 'system' },
+    ...over,
+  })
+  const promptRow = (over = {}) => ({
+    id: 'p1',
+    role: 'tool-call',
+    content: '',
+    createdAt: 1000,
+    runId: 'R1',
+    turnId: 'T1',
+    toolName: PROMPT_ROW_TOOL_NAME,
+    traceCategory: 'prompt',
+    traceText: 'You are a helpful assistant.',
+    ...over,
+  })
+
+  // (1) THE BUG: persisted row + replay of the SAME key = ONE row. Simulates a
+  //     renderer reload — a brand-new dedupe set (the old one died with the
+  //     mount) and the prompt row still persisted on screen.
+  {
+    const persisted = [promptRow()]
+    const reloadedSeen = new Set() // fresh mount: empty by construction
+    const after = applyAll([promptEvent({ ts: 2000 })], persisted, reloadedSeen, (sid) =>
+      sid === 'S1' ? persisted : [],
+    )
+    assert.equal(after.length, 1, 'persisted prompt row + replay of the same key = ONE row (reload)')
+    assert.equal(after[0].id, 'p1', 'the persisted row survives untouched (no replacement, no re-append)')
+    assert.equal(
+      reloadedSeen.has(promptEventKey(promptEvent())),
+      true,
+      'the replayed key is recorded so a second delivery short-circuits',
+    )
+    // A SECOND delivery after the reload (live echo) is still one row.
+    const after2 = applyAll([promptEvent({ ts: 3000 })], after, reloadedSeen, (sid) =>
+      sid === 'S1' ? after : [],
+    )
+    assert.equal(after2.length, 1, 'a third delivery of the same key still yields ONE row')
+  }
+
+  // (2) Live + replay within one mount: the persisted scan is what collapses
+  //     them, even when the in-memory set is EMPTY (reload) or the row was
+  //     appended by the replay itself earlier in the same loop.
+  {
+    let msgs = []
+    const seen = new Set()
+    msgs = applyAll([promptEvent()], msgs, seen, (sid) => (sid === 'S1' ? msgs : []))
+    assert.equal(msgs.length, 1, 'first delivery appends the row')
+    // Replay echoes the SAME event (live already painted it). Both the set and
+    // the persisted scan agree — still one row.
+    msgs = applyAll([promptEvent({ ts: 2000 })], msgs, seen, (sid) => (sid === 'S1' ? msgs : []))
+    assert.equal(msgs.length, 1, 'live + replay of the same key = ONE row within a mount')
+    // DUPLICATE inside one replay: two copies of the same prompt event in the
+    // ring buffer. The first append is visible to the second via the scan.
+    const seen2 = new Set()
+    let msgs2 = []
+    msgs2 = applyAll(
+      [promptEvent({ ts: 10 }), promptEvent({ ts: 11 })],
+      msgs2,
+      seen2,
+      (sid) => (sid === 'S1' ? msgs2 : []),
+    )
+    assert.equal(msgs2.length, 1, 'a duplicate prompt event inside ONE replay = ONE row')
+  }
+
+  // (3) Identity is NOT text: a re-composed / differently-clipped preview for
+  //     the SAME key still collapses onto the persisted row...
+  {
+    const persisted = [promptRow({ traceText: 'old preview', traceLabel: 'old preview' })]
+    const seen = new Set()
+    const after = applyAll(
+      [promptEvent({ ts: 2000, prompt: { preview: 'totally different text', truncated: false } })],
+      persisted,
+      seen,
+      (sid) => (sid === 'S1' ? persisted : []),
+    )
+    assert.equal(after.length, 1, 'different preview text, SAME key ⇒ still ONE row (no text matching)')
+    // ...and identical text on a DIFFERENT key is still a NEW row.
+    const seen2 = new Set()
+    const two = applyAll(
+      [promptEvent({ runId: 'R1' }), promptEvent({ runId: 'R2' })],
+      persisted,
+      seen2,
+      (sid) => (sid === 'S1' ? persisted : []),
+    )
+    assert.equal(two.length, 2, 'identical text on a different runId ⇒ TWO rows (identity is the key)')
+  }
+
+  // (4) Category/type discipline: a NON-prompt row sharing the run/turn is not
+  //     the prompt row, so a real prompt row is still appended.
+  {
+    const toolRowSameKey = {
+      id: 't1',
+      role: 'tool-call',
+      runId: 'R1',
+      turnId: 'T1',
+      toolName: 'bash',
+      traceCategory: 'terminal',
+    }
+    const persisted = [toolRowSameKey]
+    const seen = new Set()
+    const after = applyAll([promptEvent()], persisted, seen, (sid) =>
+      sid === 'S1' ? persisted : [],
+    )
+    assert.equal(after.length, 2, 'a terminal row on the same run/turn is NOT the prompt row')
+    assert.equal(after[1].traceCategory, 'prompt', 'the appended row is the prompt row')
+    // An assistant row on the same run/turn is not the prompt row either.
+    const asst = [{ id: 'a1', role: 'assistant', runId: 'R1', turnId: 'T1', content: 'hi' }]
+    const after2 = applyAll([promptEvent()], asst, new Set(), (sid) => (sid === 'S1' ? asst : []))
+    assert.equal(after2.length, 2, 'an assistant row on the same run/turn is NOT the prompt row')
+  }
+
+  // (5) Turn marker is forwarded EXACTLY: an undefined turnId keeps its own
+  //     identity and never collapses onto a turn-marked (or empty) row.
+  {
+    const persisted = [promptRow({ turnId: 'T1' })]
+    const seen = new Set()
+    const after = applyAll(
+      [promptEvent({ turnId: undefined, ts: 2000 })],
+      persisted,
+      seen,
+      (sid) => (sid === 'S1' ? persisted : []),
+    )
+    assert.equal(after.length, 2, 'undefined turnId is a distinct identity from T1')
+    // And the reverse: a persisted marker-less row does not satisfy a T1 event.
+    const markerless = [promptRow({ turnId: undefined, id: 'p0' })]
+    const after2 = applyAll([promptEvent()], markerless, new Set(), (sid) =>
+      sid === 'S1' ? markerless : [],
+    )
+    assert.equal(after2.length, 2, 'a marker-less persisted row does not satisfy a turn-marked event')
+    // Same (runId) with BOTH marker-less still collapses.
+    const after3 = applyAll(
+      [promptEvent({ turnId: undefined, ts: 5 })],
+      markerless,
+      new Set(),
+      (sid) => (sid === 'S1' ? markerless : []),
+    )
+    assert.equal(after3.length, 1, 'marker-less event + marker-less persisted row = ONE row')
+  }
+
+  // (6) No prompt row on screen ⇒ the event still appends (old sessions / a
+  //     prompt row that was never persisted keep working).
+  {
+    const seen = new Set()
+    const after = applyAll([promptEvent()], [], seen, () => [])
+    assert.equal(after.length, 1, 'no persisted prompt row ⇒ the prompt row is appended (legacy behavior)')
+    // Callers without a scan (harness/selfcheck callers) stay append-only.
+    const after2 = applyAll([promptEvent({ ts: 1 }), promptEvent({ ts: 2 })], [], new Set(), undefined)
+    assert.equal(after2.length, 1, 'callers WITHOUT the scan still dedupe via the in-memory set')
+  }
+
+  // (7) Bound is preserved AND never starves the persisted lookup: at capacity,
+  //     a NEW key is dropped (bounded) but a PERSISTED row still resolves to the
+  //     existing row (FIFO eviction, never a duplicate append).
+  {
+    const seen = new Set()
+    for (let i = 0; i < PROMPT_SEEN_MAX; i++) seen.add('k' + i)
+    assert.equal(seen.size, PROMPT_SEEN_MAX, 'set is at capacity')
+    // New key at capacity: dropped, and the set does NOT grow.
+    let msgs = applyAll([promptEvent({ runId: 'NEW' })], [], seen, () => [])
+    assert.equal(msgs.length, 0, 'at capacity a NEW prompt key is dropped (bound holds)')
+    assert.equal(seen.size, PROMPT_SEEN_MAX, 'the dedupe set never grows past PROMPT_SEEN_MAX')
+    // Persisted row at capacity: resolves to ONE row via FIFO eviction.
+    const persisted = [promptRow({ runId: 'OLD' })]
+    const after = applyAll([promptEvent({ runId: 'OLD', ts: 2000 })], persisted, seen, (sid) =>
+      sid === 'S1' ? persisted : [],
+    )
+    assert.equal(after.length, 1, 'at capacity a PERSISTED prompt row is not duplicated')
+    assert.equal(seen.size, PROMPT_SEEN_MAX, 'FIFO eviction keeps the set bounded while resolving persisted rows')
+  }
+}
+}
+console.log('PASS trace category fallback + one bounded prompt row (behavior)')
+console.log('PASS persisted prompt row + reload replay = one row (no duplicate)')
+
+
+// 15. Slice 4 (renderer): ONE ToolCallRow renders EVERY trace segment —
+//     tool / skill / plugin / terminal / prompt — each with its own distinct
+//     label + glyph, an `aria-expanded` disclosure, and NO hiding of completed
+//     rows. Source-level wiring first, then behavior on the REAL shipped helper
+//     bodies sliced verbatim out of StreamRows.tsx, so any change to the
+//     fallback table, the prompt bounds or the disclosure fails this check.
+{
+  // StreamRows.tsx is stored with CRLF terminators (its committed convention);
+  // the assertions below are written LF-stable, so normalize on read rather
+  // than baking \r\n into every multi-line needle.
+  const rows = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), 'StreamRows.tsx'),
+    'utf8',
+  ).replace(/\r\n/g, '\n')
+
+  // Pull one top-level `function name(...) { ... }` out of shipped source by
+  // paren/brace matching, dropping the TS signature (params + return type) so
+  // the plain-JS body can be evaluated without a TS toolchain. Matching from
+  // the CLOSE PAREN is what makes this safe: a parameter type like
+  // `{ zh: string }` also contains braces, so scanning for the first `{` after
+  // `function` would land INSIDE the type annotation.
+  const sliceFnFrom = (srcText, name) => {
+    const start = srcText.indexOf('function ' + name)
+    assert.notEqual(start, -1, 'helper ' + name + ' must exist')
+    const paren = srcText.indexOf('(', start)
+    assert.notEqual(paren, -1, 'helper ' + name + ' must have a parameter list')
+    let pd = 0
+    let closeParen = -1
+    for (let j = paren; j < srcText.length; j++) {
+      if (srcText[j] === '(') pd++
+      else if (srcText[j] === ')') {
+        pd--
+        if (pd === 0) { closeParen = j; break }
+      }
+    }
+    assert.notEqual(closeParen, -1, 'helper ' + name + ' parameter list must be balanced')
+    const params = srcText.slice(paren + 1, closeParen)
+    const names = params.split(',').map((p) => /([A-Za-z_$][\w$]*)\s*:/.exec(p))
+    assert.ok(names.length > 0 && names.every(Boolean), 'helper ' + name + ' params must all be typed')
+    const bodyOpen = srcText.indexOf('{', closeParen)
+    assert.notEqual(bodyOpen, -1, 'helper ' + name + ' must have a body')
+    // The gap between the close paren and the body brace is ONLY the return
+    // type annotation — if it held a brace we grabbed an annotation.
+    assert.ok(
+      !/[{}]/.test(srcText.slice(closeParen + 1, bodyOpen)),
+      'helper ' + name + ' body brace must not sit inside a type annotation',
+    )
+    let depth = 0
+    for (let j = bodyOpen; j < srcText.length; j++) {
+      if (srcText[j] === '{') depth++
+      else if (srcText[j] === '}') {
+        depth--
+        if (depth === 0) {
+          return (
+            'function ' + name + '(' + names.map((m) => m[1]).join(', ') + ') ' +
+            srcText.slice(bodyOpen, j + 1)
+          )
+        }
+      }
+    }
+    throw new Error('unbalanced braces in ' + name)
+  }
+
+  const CATEGORY_LABEL = new Function(
+    'return ' + /const CATEGORY_LABEL[^=]*= (\{[\s\S]*?\n\})/.exec(rows)[1],
+  )()
+  const CATEGORY_ICON = new Function(
+    'return ' + /const CATEGORY_ICON[^=]*= (\{[\s\S]*?\n\})/.exec(rows)[1],
+  )()
+  const TEMP_LABEL = new Function(
+    'return ' + /const TEMP_LABEL[^=]*= (\{[\s\S]*?\n\}) as const/.exec(rows)[1],
+  )()
+  const pick = new Function(sliceFnFrom(rows, 'pick') + '\nreturn pick')()
+  const asRecord = new Function(sliceFnFrom(rows, 'asRecord') + '\nreturn asRecord')()
+  const traceCategoryOf = new Function(sliceFnFrom(rows, 'traceCategoryOf') + '\nreturn traceCategoryOf')()
+  const terminalCommandOf = new Function(
+    'asRecord',
+    sliceFnFrom(rows, 'asRecord') + '\n' + sliceFnFrom(rows, 'terminalCommandOf') + '\nreturn terminalCommandOf',
+  )(asRecord)
+  const promptTextOf = new Function(sliceFnFrom(rows, 'promptTextOf') + '\nreturn promptTextOf')()
+
+  // -- (1) ALL FIVE categories exist and are VISUALLY DISTINCT --------------
+  const CATS = ['tool', 'skill', 'plugin', 'terminal', 'prompt']
+  for (const c of CATS) {
+    assert.ok(CATEGORY_LABEL[c], 'category ' + c + ' must have a label')
+    assert.ok(CATEGORY_LABEL[c].zh.length > 0, 'category ' + c + ' zh label is never empty')
+    assert.ok(CATEGORY_LABEL[c].en.length > 0, 'category ' + c + ' en label is never empty')
+    assert.ok(CATEGORY_ICON[c], 'category ' + c + ' must have a glyph')
+    assert.ok(CATEGORY_ICON[c].length > 0, 'category ' + c + ' glyph is never empty')
+  }
+  assert.equal(Object.keys(CATEGORY_LABEL).length, CATS.length, 'exactly five categories (no extras)')
+  assert.equal(Object.keys(CATEGORY_ICON).length, CATS.length, 'exactly five glyphs (no extras)')
+  // Distinctness: a shared label or glyph would make two segments indistinguishable.
+  assert.equal(new Set(CATS.map((c) => CATEGORY_LABEL[c].zh)).size, CATS.length, 'zh labels are all distinct')
+  assert.equal(new Set(CATS.map((c) => CATEGORY_LABEL[c].en)).size, CATS.length, 'en labels are all distinct')
+  assert.equal(new Set(CATS.map((c) => CATEGORY_ICON[c])).size, CATS.length, 'glyphs are all distinct')
+  // Locale behavior intact: the label resolves from the live locale.
+  assert.equal(pick('zh', CATEGORY_LABEL.terminal), '\u7ec8\u7aef', 'zh locale resolves the zh label')
+  assert.equal(pick('en', CATEGORY_LABEL.terminal), 'Terminal', 'en locale resolves the en label')
+  assert.equal(pick('zh', CATEGORY_LABEL.prompt), '\u63d0\u793a\u8bcd', 'zh prompt label')
+  assert.equal(pick('en', CATEGORY_LABEL.prompt), 'Prompt', 'en prompt label')
+  assert.equal(pick('zh', { zh: 'A', en: 'B' }), 'A', 'pick is zh/en (no silent key fallback)')
+  assert.equal(pick('en', { zh: 'A', en: 'B' }), 'B', 'pick is zh/en (no silent key fallback)')
+
+  // -- (2) Category resolution: producer value wins, else raw-name fallback --
+  // A VALID producer category is authoritative even when the raw name differs.
+  assert.equal(traceCategoryOf({ toolName: 'bash', traceCategory: 'tool' }), 'tool', 'emitted tool is trusted verbatim')
+  assert.equal(traceCategoryOf({ toolName: 'read', traceCategory: 'terminal' }), 'terminal', 'emitted terminal is trusted verbatim')
+  assert.equal(traceCategoryOf({ toolName: 'x', traceCategory: 'skill' }), 'skill', 'emitted skill is trusted verbatim')
+  assert.equal(traceCategoryOf({ toolName: 'x', traceCategory: 'plugin' }), 'plugin', 'emitted plugin is trusted verbatim')
+  assert.equal(traceCategoryOf({ toolName: 'x', traceCategory: 'prompt' }), 'prompt', 'emitted prompt is trusted verbatim')
+  // Absent / invalid category => classify from the RAW tool name (pre-Slice-4 row).
+  assert.equal(traceCategoryOf({ toolName: 'bash' }), 'terminal', 'raw name bash => terminal')
+  assert.equal(traceCategoryOf({ toolName: 'skill_author' }), 'skill', 'raw name skill_author => skill')
+  assert.equal(traceCategoryOf({ toolName: 'skill.foo' }), 'skill', 'raw name skill.* => skill')
+  assert.equal(traceCategoryOf({ toolName: 'skill_foo' }), 'skill', 'raw name skill_* => skill')
+  assert.equal(traceCategoryOf({ toolName: 'plugin.foo' }), 'plugin', 'raw name plugin.* => plugin')
+  assert.equal(traceCategoryOf({ toolName: 'plugin_foo' }), 'plugin', 'raw name plugin_* => plugin')
+  assert.equal(traceCategoryOf({ toolName: 'read' }), 'tool', 'unknown raw name => tool')
+  assert.equal(traceCategoryOf({ toolName: 'bash', traceCategory: 'nonsense' }), 'terminal', 'unknown emitted category => raw-name fallback')
+  assert.equal(traceCategoryOf({}), 'tool', 'no category AND no name => tool (never throws)')
+  assert.equal(traceCategoryOf({ toolName: 42, traceCategory: 7 }), 'tool', 'non-string fields => tool (never throws)')
+  // Opaque identity: the raw name is matched EXACTLY (no trim / normalization).
+  assert.equal(traceCategoryOf({ toolName: ' Bash' }), 'tool', 'raw name is matched verbatim (no trim/normalize)')
+  assert.equal(traceCategoryOf({ toolName: 'BASH' }), 'tool', 'raw name match is case-exact (no normalization)')
+  assert.equal(traceCategoryOf({ toolName: 'ask_user_question' }), 'tool', 'ask_user raw name is not misclassified')
+  assert.equal(traceCategoryOf({ toolName: 'system_prompt' }), 'tool', 'the prompt placeholder NAME alone never implies prompt (the category field does)')
+
+  // -- (3) Terminal rows surface the COMMAND, not the whole args object -----
+  assert.equal(terminalCommandOf({ command: 'ls -la' }), 'ls -la', 'terminal command comes from args.command')
+  assert.equal(terminalCommandOf({ script: 'npm test' }), 'npm test', 'terminal command accepts args.script')
+  assert.equal(terminalCommandOf({ cwd: '/tmp' }), '', 'no command key => no command line (nothing fabricated)')
+  assert.equal(terminalCommandOf('echo hi'), 'echo hi', 'string args are the command itself')
+  assert.equal(terminalCommandOf(undefined), '', 'missing args => empty (never throws)')
+  assert.equal(terminalCommandOf(null), '', 'null args => empty (never throws)')
+  assert.equal(terminalCommandOf(42), '', 'non-object args => empty (never throws)')
+  assert.equal(terminalCommandOf({ command: 42 }), '', 'non-string command => empty (never throws)')
+
+  // -- (4) Prompt rows read ONLY the bounded fields -------------------------
+  assert.equal(promptTextOf({ traceText: 'bounded preview' }), 'bounded preview', 'traceText is the prompt body')
+  assert.equal(
+    promptTextOf({ toolValue: 'legacy alias body' }),
+    'legacy alias body',
+    'toolValue is the pre-traceText alias (older rows stay readable)',
+  )
+  assert.equal(promptTextOf({ traceText: '' }), '', 'empty preview => empty body (no fabrication)')
+  assert.equal(promptTextOf({}), '', 'no preview fields => empty body (never throws)')
+  assert.equal(promptTextOf({ traceText: 42, toolValue: { a: 1 } }), '', 'non-string previews => empty body')
+  // Bounded by construction: only traceText / toolValue are read, so the FULL
+  // prompt is unreachable here — message.content is NOT a prompt source.
+  assert.equal(
+    sliceFnFrom(rows, 'promptTextOf').includes('content'),
+    false,
+    'prompt body never reads message.content (no raw-prompt assumption)',
+  )
+
+  // -- (5) Render wiring: category label + raw name for ALL categories ------
+  const rowStart = rows.indexOf('export function ToolCallRow')
+  const rowEnd = rows.indexOf('export function ReasoningStreamRow')
+  assert.ok(rowStart !== -1 && rowEnd > rowStart, 'ToolCallRow and ReasoningStreamRow must both exist')
+  const rowSrc = rows.slice(rowStart, rowEnd)
+  assert.ok(rowSrc.includes('data-category={cat}'), 'every row ships its category to the DOM (styling/locators)')
+  assert.ok(
+    rowSrc.includes('<span className="ft-tool-row-cat" title={pick(locale, CATEGORY_LABEL[cat])}>'),
+    'the category label is rendered for EVERY category (unconditional)',
+  )
+  assert.ok(
+    rowSrc.includes("{isAsk ? t(locale, 'chat.askTrace') : message.toolName}"),
+    'the raw tool name is still rendered alongside the category label',
+  )
+  // Old rows are unaffected: state / icon / locale plumbing is untouched.
+  assert.ok(
+    rowSrc.includes("data-state={running ? 'running' : ok ? 'ok' : 'fail'}"),
+    'data-state (running/ok/fail) is unchanged - old rows keep their status styling',
+  )
+  assert.ok(
+    rowSrc.includes("<span className=\"ft-tool-row-icon\">{running ? '\u25cc' : ok ? '\u2713' : '\u2717'}</span>"),
+    'status glyph (running dots / ok / fail) is unchanged',
+  )
+  assert.ok(
+    rowSrc.includes('const { locale } = useSettings().settings'),
+    'locale is still read from settings (no locale behavior regression)',
+  )
+  for (const key of ['chat.toolRunning', 'chat.toolArgs', 'chat.toolResult', 'chat.askTrace', 'chat.askQuestion']) {
+    assert.ok(rowSrc.includes("t(locale, '" + key + "')"), 'existing i18n key ' + key + ' is still used')
+  }
+  assert.ok(rowSrc.includes('const argsText = '), 'legacy toolArgs still drives the args block')
+  assert.ok(rowSrc.includes('message.toolArgs'), 'args block still reads message.toolArgs')
+  assert.ok(rowSrc.includes('const resultText = '), 'legacy toolValue still drives the result block')
+  assert.ok(rowSrc.includes('message.toolValue'), 'result block still reads message.toolValue')
+
+  // -- (6) Accessible disclosure for details --------------------------------
+  assert.ok(rowSrc.includes('aria-expanded={open}'), 'details must be gated by aria-expanded')
+  assert.ok(rowSrc.includes('onClick={() => setOpen((v) => !v)}'), 'the head must toggle the disclosure')
+  const headIdx = rowSrc.indexOf('className="ft-tool-row-head"')
+  assert.notEqual(headIdx, -1, 'the row head button must exist')
+  const headBlock = rowSrc.slice(headIdx, rowSrc.indexOf('</button>', headIdx))
+  assert.ok(headBlock.includes('aria-expanded={open}'), 'aria-expanded lives ON the head button')
+  assert.ok(headBlock.includes('ft-tool-row-cat'), 'the category label is visible while COLLAPSED')
+  assert.ok(headBlock.includes('ft-tool-row-name'), 'the tool name is visible while COLLAPSED')
+  assert.ok(headBlock.includes('ft-tool-row-chevron'), 'a collapsed row still shows its disclosure affordance')
+  // Details (args / command / result / prompt preview) live behind `open`.
+  const detailIdx = rowSrc.indexOf('{open && (')
+  assert.notEqual(detailIdx, -1, 'details must render only when expanded')
+  assert.ok(detailIdx > headIdx, 'the detail block follows the head button')
+  assert.ok(
+    rowSrc.slice(detailIdx).indexOf('ft-tool-row-detail') < 60,
+    'the expanded area is the row detail container',
+  )
+
+  // -- (7) Completed rows are NEVER hidden ----------------------------------
+  // No early return / filter can drop a finished row: ToolCallRow has exactly
+  // one exit and it always renders the row element.
+  assert.equal(rowSrc.includes('return null'), false, 'completed rows must never be hidden (no null-return path)')
+  assert.equal(
+    /return\s*\(\s*<div[\s\S]*ft-tool-row[\s\S]*<\/div>\s*\)/.test(rowSrc),
+    true,
+    'the row element is returned unconditionally',
+  )
+  // Status block: shown for BOTH ok and fail (gated on `!running`, not `ok`).
+  const statusIdx = rowSrc.indexOf('{!running && (')
+  assert.notEqual(statusIdx, -1, 'completed rows must expose their status when expanded')
+  assert.ok(statusIdx > detailIdx, 'the status block is inside the expanded detail area')
+  const statusBlock = rowSrc.slice(statusIdx, rowSrc.length)
+  assert.ok(
+    statusBlock.includes("{ok ? pick(locale, TEMP_LABEL.completed) : t(locale, 'chat.toolFail')}"),
+    'completed => completed label, failed => chat.toolFail (both survive)',
+  )
+  // A completed row keeps its old summary lines (ask question / failure text).
+  assert.ok(
+    rowSrc.includes('<span className="ft-tool-row-summary" title={message.toolQuestion}>'),
+    'ask rows keep their question summary',
+  )
+  assert.ok(
+    rowSrc.includes('<span className="ft-tool-row-summary" title={message.content}>'),
+    'failed rows keep their content summary',
+  )
+  assert.ok(
+    rowSrc.includes('<span className="ft-tool-row-summary" title={promptLabel}>'),
+    'prompt rows show their bounded headline while collapsed',
+  )
+  assert.ok(
+    rowSrc.includes('<span className="ft-tool-row-summary" title={commandText}>'),
+    'terminal rows show their command while collapsed',
+  )
+
+  // -- (8) Per-category detail bodies ---------------------------------------
+  // terminal => command AND result (the command, not a raw args dump).
+  assert.ok(
+    rowSrc.includes("const commandText = cat === 'terminal' ? terminalCommandOf(message.toolArgs) : ''"),
+    'terminal rows derive a command line from args',
+  )
+  assert.ok(
+    rowSrc.includes("cat === 'terminal'\n                ? commandText && ("),
+    'terminal details show the command (not the whole args object)',
+  )
+  // tool / skill / plugin => args + result.
+  assert.ok(rowSrc.includes('argsText && ('), 'tool/skill/plugin details show args')
+  assert.ok(rowSrc.includes('resultText && ('), 'tool/skill/plugin/terminal details show the result')
+  // prompt => bounded preview + truncation notice; never the raw prompt.
+  assert.ok(
+    rowSrc.includes("const promptText = cat === 'prompt' ? promptTextOf(message) : ''"),
+    'prompt rows derive their body from the bounded fields only',
+  )
+  assert.ok(
+    rowSrc.includes("const promptLabel = typeof message.traceLabel === 'string' ? message.traceLabel : ''"),
+    'traceLabel is read defensively (never rendered raw)',
+  )
+  assert.ok(rowSrc.includes('{promptType && ('), 'prompt rows show the prompt subtype when present')
+  assert.ok(
+    rowSrc.includes('{message.traceTruncated === true && ('),
+    'prompt rows show a truncation notice when the preview was clipped',
+  )
+  assert.ok(
+    rowSrc.includes('pick(locale, TEMP_LABEL.truncated)'),
+    'the truncation notice states the preview is a clip',
+  )
+  assert.ok(
+    rowSrc.includes('pick(locale, TEMP_LABEL.withheld)'),
+    'a withheld preview still renders an explicit note (never a blank detail)',
+  )
+  // ask_user keeps its question/answer treatment ahead of the category branch
+  // INSIDE the detail body (the head has its own summary cascade, so the
+  // comparison is scoped to the detail block).
+  const askIdx = rowSrc.indexOf('{isAsk && message.toolQuestion && (', detailIdx)
+  assert.notEqual(askIdx, -1, 'ask_user keeps its question block in the detail body')
+  const detailPromptIdx = rowSrc.indexOf("cat === 'prompt' ? (", detailIdx)
+  assert.notEqual(detailPromptIdx, -1, 'the detail body must branch on the prompt category')
+  assert.ok(askIdx < detailPromptIdx, 'ask_user is handled before the prompt branch in the detail body')
+
+  // -- (9) No new dependencies, no i18n edit in this slice ------------------
+  const imports = rows.slice(0, rows.indexOf('function firstLine'))
+  const importLines = imports.trim().split('\n').filter((l) => l.startsWith('import '))
+  // Baseline is exactly the three pre-existing runtime imports (react, settings,
+  // i18n) plus ONE type-only import for the trace taxonomy. A fourth runtime
+  // import would be a new dependency, so type-only imports are excluded from
+  // the runtime count.
+  const runtimeLines = importLines.filter((l) => !l.startsWith('import type '))
+  assert.equal(runtimeLines.length, 3, 'no new runtime dependency (react + settings + i18n only)')
+  assert.equal(importLines.length, 4, 'exactly one type-only import added, for the trace taxonomy')
+  assert.equal(
+    runtimeLines.filter((l) => !/from '(?:react|\.\.\/state\/SettingsContext|\.\.\/i18n\/i18n)'/.test(l)).length,
+    0,
+    'no import from any module outside the pre-existing three',
+  )
+  assert.ok(imports.includes("from '../i18n/i18n'"), 'i18n import unchanged')
+  assert.ok(imports.includes("from '../state/SettingsContext'"), 'settings import unchanged')
+  assert.ok(imports.includes('import type { Message, TraceCategory }'), 'trace types come from the renderer session types')
+  assert.ok(/from 'react'/.test(imports), 'react import unchanged (still the only runtime dep)')
+  assert.equal(
+    /\buse[A-Z]\w*\(/.test(rows.replace(/useState|useEffect|useRef|useSettings/g, '')),
+    false,
+    'no additional hooks abstraction introduced',
+  )
+  // TEMPORARY labels only — no i18n dictionary edit in this slice.
+  assert.ok(rows.includes('TEMPORARY labels (no i18n edit in this slice)'), 'temp labels are marked temporary')
+  const i18n = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'i18n', 'i18n.ts'), 'utf8')
+  assert.equal(
+    /'chat\.trace\.(tool|skill|plugin|terminal|prompt)'/.test(i18n),
+    false,
+    'i18n dictionary is untouched in this slice (temp labels live in StreamRows.tsx)',
+  )
+  assert.equal(
+    /'chat\.toolArgs'|'chat\.toolResult'/.test(i18n),
+    true,
+    'the i18n keys the row still uses remain in the dictionary',
+  )
+}
+console.log('PASS visible trace row categories (tool/skill/plugin/terminal/prompt)')

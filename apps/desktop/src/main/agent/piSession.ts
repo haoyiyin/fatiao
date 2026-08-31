@@ -5,6 +5,7 @@ import { resolveLlmConfig } from './llmConfig'
 import { createRunModelRuntime, resolveLegacyRunOverride, syncCustomModelsToModelsJson } from './modelAuth'
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
+import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
@@ -71,6 +72,29 @@ function resolveDataRoot(dataRoot?: string): string {
     return join(process.env['APPDATA'] || join(homedir(), 'AppData', 'Roaming'), 'Fatiao')
   }
   return join(homedir(), '.fatiao')
+}
+
+/**
+ * Slice 1A: pi-side tool-call identity, copied verbatim — never fabricated.
+ *
+ * `@earendil-works/pi-agent-core` declares `toolCallId: string` (required) on
+ * `tool_execution_start` / `tool_execution_update` / `tool_execution_end`
+ * (`dist/types.d.ts`), so in practice every frame carries one. The guard below
+ * still exists for three reasons: (1) the field is read off a widened local
+ * shape rather than a fresh pi re-export, (2) an empty-string id is treated as
+ * absent so a degenerate producer never stamps a shared '' key that would
+ * collide across rows, and (3) no-id must degrade to the legacy markerless
+ * path, never to a synthesized id — correlating a row by name/args/order is
+ * exactly the fragility Slice 1A removes.
+ *
+ * Invariant: the value returned for a start frame is byte-identical to the one
+ * returned for its matching end frame, because both read the same pi field.
+ */
+function toolCallIdField(
+  event: { toolCallId?: unknown },
+): { toolCallId?: string } | Record<string, never> {
+  const id = typeof event.toolCallId === 'string' ? event.toolCallId : ''
+  return id ? { toolCallId: id } : {}
 }
 
 
@@ -168,6 +192,21 @@ export async function runPiGoal(
     ? formatPluginSubagentPresetsForPrompt(dataRoot)
     : ''
 
+  // Slice 2A: single source of truth for the composed system prompt. Declared
+  // AFTER every input (shellRuntime / memoryOn / harnessNotes /
+  // evolutionSubagents / pluginSubagentPresets) is assigned, so it is fully
+  // initialized before first call. Consumed by systemPromptOverride (per
+  // session reload) and once by the prompt preview event.
+  const composeSystemPrompt = (): string => {
+    const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs, dataRoot)
+    return (
+      (memoryOn ? base + buildMemoryPolicyAppendix() : base) +
+      harnessNotes +
+      evolutionSubagents +
+      pluginSubagentPresets
+    )
+  }
+
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
     phase: 'start',
@@ -261,12 +300,27 @@ export async function runPiGoal(
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs, dataRoot)
-      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents + pluginSubagentPresets
-    },
+    // Slice 2A: hoisted out of the closure so the SAME composition feeds both
+    // pi's system prompt and the bounded preview event — the two can never
+    // drift apart.
+    systemPromptOverride: () => composeSystemPrompt(),
   })
   await resourceLoader.reload()
+
+  // Slice 2A: exactly ONE prompt row per run, emitted here at setup (after
+  // composition vars exist, before any session.prompt call). Safe by
+  // construction: the preview is redacted + byte-capped inside
+  // safeSystemPromptPreview, and the FULL composed prompt is never stored,
+  // returned, or logged. model retries are internal to session.prompt, so this
+  // cannot fire twice for one runId.
+  const promptPreview = safeSystemPromptPreview(composeSystemPrompt)
+  emit({
+    sessionId,
+    runId,
+    kind: 'prompt',
+    ts: Date.now(),
+    prompt: { ...promptPreview, promptType: 'system' },
+  })
 
   // Resident session cache: reuse the open AgentSession for this sessionId
   // instead of disposing + recreating every run (Phase 1 / Slice 1.1). Skill
@@ -534,7 +588,15 @@ export async function runPiGoal(
         runId,
         kind: 'tool_start',
         ts: Date.now(),
-        call: { name, args: event.args },
+        // Slice 2A: category from the RAW pi name (event.toolName) so bash is
+        // 'terminal' and plugin_<slug>_<tool> is 'plugin' before registry
+        // mapping; `name` is only the fallback. toolCallId untouched.
+        call: {
+          name,
+          args: event.args,
+          ...toolCallIdField(event),
+          ...traceCategoryField(event.toolName, name),
+        },
       })
       return
     }
@@ -551,7 +613,7 @@ export async function runPiGoal(
         runId,
         kind: 'tool_end',
         ts: Date.now(),
-        call: { name },
+        call: { name, ...toolCallIdField(event), ...traceCategoryField(event.toolName, name) },
         ok: !event.isError,
         result: event.result,
         message: event.isError ? String(event.result) : undefined,

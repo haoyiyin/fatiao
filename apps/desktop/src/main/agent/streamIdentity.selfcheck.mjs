@@ -300,6 +300,60 @@ assert.ok(/emitFakeCreateCard\([\s\S]*?(marker|CapturedMarker)/.test(cardsSrc), 
 assert.ok(/turnId: marker\.turnId/.test(cardsSrc), 'fake create must attach turnId from captured marker')
 assert.ok(/turnSeq: marker\.turnSeq/.test(cardsSrc), 'fake create must attach turnSeq from captured marker')
 assert.ok(/onEvent: emitRaw/.test(piSrc), 'piSession cards must still use emitRaw (marker carried verbatim)')
+
+// ── Slice 1A fix: synthetic card must NOT claim a real toolCallId ──────────
+// The synthetic artifact.create is a card-import side effect, not a real pi tool
+// call. Stamping the originating write/bash toolCallId onto it collides with the
+// REAL tool:result identity on the plugin bus, so the fake event must emit an
+// id-less { name } call. The originating id stays a marker-map KEY only.
+assert.ok(
+  /call: \{ name: 'artifact\.create' \}/.test(cardsSrc),
+  'synthetic artifact.create must emit an id-less { name } call',
+)
+assert.ok(
+  !/toolCallId/.test(cardsSrc.match(/call: \{[^}]*\}/)[0]),
+  'synthetic artifact.create call must not carry toolCallId',
+)
+assert.ok(
+  !/toolCallId/.test(cardsSrc.match(/type CapturedMarker = [^\n]*/)[0]),
+  'CapturedMarker must be turn-only (no toolCallId member)',
+)
+assert.ok(
+  !/\{\s*\.\.\.m,\s*toolCallId:/.test(cardsSrc),
+  'captureMarker must not fold the originating toolCallId into the marker',
+)
+// The originating id is still the MAP KEY that ties a call to its marker.
+assert.ok(
+  /markerByCallId\.set\(id,[^)]*\)/.test(cardsSrc),
+  'marker map must remain keyed on the originating call id',
+)
+console.log('PASS source wiring: synthetic card carries no toolCallId')
+
+// ── Slice 1A fix: one bash call → marker captured ONCE, shared by all files ──
+// Deleting the marker per generated file left every file after the first
+// markerless. The marker must be taken once per CALL and reused across the whole
+// synchronous card-scheduling loop for that call.
+assert.ok(
+  !/if \(callId\) markerByCallId\.delete\(callId\)/.test(cardsSrc),
+  'queueCard must not delete the marker (per-file consumption drops the 2nd+ file marker)',
+)
+assert.ok(
+  /function takeMarker\(/.test(cardsSrc),
+  'sessionCards must take the marker once per originating call',
+)
+assert.ok(
+  /const marker = takeMarker\(id\)[\s\S]*?for \(const n of after\) if \(!before\.has\(n\)\) queueCard\(n, marker\)/.test(cardsSrc),
+  'bash loop must reuse ONE captured marker for every new file',
+)
+assert.ok(
+  /function queueCard\(n: string, marker: CapturedMarker\)/.test(cardsSrc),
+  'queueCard must receive the marker, not the call id',
+)
+assert.ok(
+  /queueCard\(basename\(path\), takeMarker\(id\)\)/.test(cardsSrc),
+  'write path must still take its marker once per call',
+)
+console.log('PASS source wiring: bash takes one marker for all generated files')
 assert.ok(
   /createSessionCards\([\s\S]*?getCurrentMarker: \(\) => currentTurnId\(sessionId, runId\)/.test(piSrc),
   'piSession must wire currentTurnId as the marker resolver for cards',
@@ -322,11 +376,20 @@ function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true, 
   let pending = []
   const captureMarker = (id) => {
     if (!id || markerByCallId.has(id)) return
+    // Turn marker ONLY — the synthetic card is not a real tool call, so the
+    // originating id is a map key and is never copied into the emitted event.
     markerByCallId.set(id, getCurrentMarker ? getCurrentMarker() : null)
+  }
+  // Consumed ONCE per originating call, never per generated file.
+  const takeMarker = (id) => {
+    const m = markerByCallId.get(id) ?? null
+    markerByCallId.delete(id)
+    return m
   }
   const emitFakeCreateCard = (meta, marker) => {
     emitted.push({
       kind: 'tool_end',
+      // No toolCallId: a synthetic card must never claim a real tool-call identity.
       call: { name: 'artifact.create' },
       ok: true,
       result: meta,
@@ -334,10 +397,8 @@ function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true, 
       ...(marker && marker.turnSeq !== undefined ? { turnSeq: marker.turnSeq } : {}),
     })
   }
-  const queueCard = (n, callId) => {
+  const queueCard = (n, marker) => {
     if (!shouldAutoCard(n)) return
-    const marker = callId ? (markerByCallId.get(callId) ?? null) : null
-    if (callId) markerByCallId.delete(callId)
     pending.push(
       importFile({ name: n }).then((meta) => {
         if (!meta) return
@@ -359,10 +420,12 @@ function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true, 
     if (name === 'write') {
       const path = writeArgsByCallId.get(id)?.path
       writeArgsByCallId.delete(id)
-      if (typeof path === 'string' && path) queueCard(basenameOf(path), id)
+      if (typeof path === 'string' && path) queueCard(basenameOf(path), takeMarker(id))
     } else if (name === 'bash') {
-      // mirrors the real snapshotSessionCwd before/after diff
-      for (const n of bashNewFiles(id)) queueCard(n, id)
+      // ONE marker for the whole call, taken BEFORE the per-file loop and reused
+      // for every new file — mirrors the real snapshotSessionCwd before/after diff.
+      const marker = takeMarker(id)
+      for (const n of bashNewFiles(id)) queueCard(n, marker)
     }
   }
   const flush = async () => { if (pending.length === 0) return; await Promise.all(pending.splice(0)) }
@@ -455,6 +518,113 @@ function defer() {
   assert.equal(cards.emitted[0].turnId, 'turn#1', 'bash card keeps originating turn #1')
   assert.equal(cards.emitted[0].turnSeq, 1)
   console.log('PASS bash new-file card keeps originating turn #1')
+}
+
+// ── Slice 1A fix: synthetic card never claims a real toolCallId ────────────
+// The originating write/bash toolCallId is a marker-map key, NOT an event field.
+// Copying it into the fake artifact.create would collide with the real tool:result
+// identity on the plugin bus.
+{
+  const d = defer()
+  const cards = makeCards({
+    getCurrentMarker: currentTurnId,
+    importFile: () => d.promise.then(() => ({ id: 'art-5', format: 'text', title: 'no-id.txt' })),
+  })
+  liveSeq = 1
+  const ORIGIN_ID = 'call-real-5'
+  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: ORIGIN_ID, args: { path: '/cwd/no-id.txt' } })
+  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: ORIGIN_ID, isError: false })
+  d.resolve()
+  await cards.flush()
+  assert.equal(cards.emitted.length, 1, 'one synthetic create emitted')
+  const ev = cards.emitted[0]
+  assert.ok(!('toolCallId' in ev.call), 'synthetic artifact.create must have NO toolCallId field')
+  assert.equal(ev.call.toolCallId, undefined, 'synthetic artifact.create toolCallId is undefined')
+  assert.notEqual(ev.call.toolCallId, ORIGIN_ID, 'synthetic card must not claim the originating call id')
+  assert.equal(ev.call.name, 'artifact.create', 'call name is preserved')
+  // turn association is STILL carried, so the fix does not regress slice-1 behavior
+  assert.equal(ev.turnId, 'turn#1', 'synthetic card keeps turn association without an id')
+  assert.equal(ev.turnSeq, 1)
+  console.log('PASS synthetic card has no toolCallId (turn marker preserved)')
+}
+
+// ── Slice 1A fix: two files from ONE bash call share the same turn marker ──
+// Previously the marker was deleted on the first generated file, so the second
+// card resolved markerless. Both must now get the exact captured source marker.
+{
+  const d = defer()
+  const cards = makeCards({
+    getCurrentMarker: currentTurnId,
+    importFile: ({ name }) => d.promise.then(() => ({ id: `art-${name}`, format: 'text', title: name })),
+    bashNewFiles: (id) => (id === 'call-6' ? ['one.txt', 'two.txt'] : []),
+  })
+  liveSeq = 1 // turn #1 active at capture time
+  cards.onFrame({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'call-6' })
+  cards.onFrame({ type: 'tool_execution_end', toolName: 'bash', toolCallId: 'call-6', isError: false })
+  assert.equal(cards.pending.length, 2, 'both new files queued')
+  liveSeq = 2 // turn #2 begins BEFORE the imports resolve
+  d.resolve()
+  await cards.flush()
+  assert.equal(cards.emitted.length, 2, 'two synthetic creates emitted')
+  for (const [i, ev] of cards.emitted.entries()) {
+    assert.equal(ev.turnId, 'turn#1', `bash file #${i + 1} keeps originating turn #1`)
+    assert.equal(ev.turnSeq, 1, `bash file #${i + 1} keeps originating turnSeq #1`)
+    assert.notEqual(ev.turnId, 'turn#2', `bash file #${i + 1} must not leak turn #2`)
+    assert.ok(!('toolCallId' in ev.call), `bash file #${i + 1} synthetic card has no toolCallId`)
+  }
+  assert.equal(
+    cards.emitted[0].turnId,
+    cards.emitted[1].turnId,
+    'two files from the same bash call share the exact same turn marker',
+  )
+  assert.equal(cards.emitted[0].turnSeq, cards.emitted[1].turnSeq, 'both share the same turnSeq')
+  console.log('PASS two files from one bash share the same source turn marker')
+}
+
+// ── Slice 1A fix: late resolution after the NEXT turn keeps the original marker ──
+// Extends the existing late-import case with the no-toolCallId invariant: the
+// marker is captured source-time, so advancing to turn #2 (and even resolving
+// after a further bump) cannot re-derive or drop it.
+{
+  const d = defer()
+  const cards = makeCards({
+    getCurrentMarker: currentTurnId,
+    importFile: () => d.promise.then(() => ({ id: 'art-7', format: 'text', title: 'late.txt' })),
+  })
+  liveSeq = 1
+  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-7', args: { path: '/cwd/late.txt' } })
+  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-7', isError: false })
+  liveSeq = 2 // next turn begins
+  liveSeq = 3 // and AGAIN — resolution is now two turns late
+  d.resolve()
+  await cards.flush()
+  assert.equal(cards.emitted.length, 1, 'one delayed synthetic create emitted')
+  const ev = cards.emitted[0]
+  assert.equal(ev.turnId, 'turn#1', 'card resolved two turns late still carries turn #1')
+  assert.equal(ev.turnSeq, 1)
+  assert.notEqual(ev.turnId, 'turn#3', 'card must not derive the now-current turn #3')
+  assert.ok(!('toolCallId' in ev.call), 'late card still carries no toolCallId')
+  console.log('PASS late resolution after the next turn keeps the original marker')
+}
+
+// ── Slice 1A fix: legacy markerless (no active turn) still emits, no id ────
+{
+  const d = defer()
+  const cards = makeCards({
+    getCurrentMarker: currentTurnId,
+    importFile: () => d.promise.then(() => ({ id: 'art-8', format: 'text', title: 'legacy.txt' })),
+  })
+  liveSeq = 0 // no active turn at capture time
+  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-8', args: { path: '/cwd/legacy.txt' } })
+  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-8', isError: false })
+  d.resolve()
+  await cards.flush()
+  assert.equal(cards.emitted.length, 1, 'markerless legacy still emits a card')
+  const ev = cards.emitted[0]
+  assert.equal(ev.turnId, undefined, 'legacy markerless: no turnId')
+  assert.equal(ev.turnSeq, undefined, 'legacy markerless: no turnSeq')
+  assert.ok(!('toolCallId' in ev.call), 'legacy markerless card still has no toolCallId')
+  console.log('PASS legacy markerless remains valid and id-less')
 }
 
 console.log('PASSED')

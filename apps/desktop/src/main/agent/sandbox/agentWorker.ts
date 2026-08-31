@@ -6,6 +6,7 @@ import { setSettingsDataRoot } from '../../settings/store'
 import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
+import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
 import type { AgentEvent } from '../types'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
@@ -162,6 +163,26 @@ function workerCurrentTurnId(sessionId: string, runId: string): { turnId: string
 function workerStampEvent(sessionId: string, runId: string, ev: AgentEvent): AgentEvent {
   const m = workerCurrentTurnId(sessionId, runId)
   return m ? { ...ev, turnId: ev.turnId ?? m.turnId, turnSeq: ev.turnSeq ?? m.turnSeq } : ev
+}
+
+/**
+ * Slice 1A (worker half): carry pi's own tool-call identity into `call.toolCallId`
+ * for BUILT-IN tools (read/bash/edit/write — the ones that execute inside this
+ * worker and whose tool_execution_* events we forward as tool_start/tool_end).
+ *
+ * Copied VERBATIM from the pi event (`toolCallId`), never synthesized and never
+ * derived from name/args/order, so the host-synthesized row and the worker-
+ * forwarded row for the same call share one identity. An empty/non-string id
+ * yields NO field at all (legacy markerless path) rather than a fabricated id —
+ * a degenerate producer must never be able to stamp one shared '' key across
+ * unrelated rows.
+ *
+ * Bridged tools (PendingToolBridge) are deliberately NOT touched: they already
+ * send their id over the wire as `callId` and the host stamps it in hostRunner.
+ */
+function builtinToolCallIdField(toolCallId: unknown): { toolCallId?: string } | Record<string, never> {
+  const id = typeof toolCallId === 'string' ? toolCallId : ''
+  return id ? { toolCallId: id } : {}
 }
 
 // Attached ONCE at session creation (not per-run) so queue_update + user_message
@@ -452,6 +473,14 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     ? await formatEvolutionSubagentsForPrompt(dataRoot)
     : ''
 
+  // Slice 2A: single source of truth for the composed system prompt (mirrors
+  // piSession). Declared after every input above is assigned; consumed by
+  // systemPromptOverride and once by the bounded preview event.
+  const composeSystemPrompt = (): string => {
+    const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs, dataRoot)
+    return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
+  }
+
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
     agentDir,
@@ -463,10 +492,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     noContextFiles: true,
     noPromptTemplates: true,
     noThemes: true,
-    systemPromptOverride: () => {
-      const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs, dataRoot)
-      return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
-    },
+    // Slice 2A: same composition for pi and for the preview event.
+    systemPromptOverride: () => composeSystemPrompt(),
   })
   await resourceLoader.reload()
 
@@ -540,6 +567,19 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   const emit = (event: AgentEvent): void => {
     send({ type: 'event', event: workerStampEvent(sessionId, runId, event) })
   }
+
+  // Slice 2A: exactly ONE bounded prompt row per run, emitted here (emit now
+  // exists; still well before session.prompt at the bottom, so no retry can
+  // double it). Built-ins-only mirror of piSession: bridged tool rows are
+  // synthesized host-side and stay host-authoritative, so no category is
+  // attached to them here.
+  emit({
+    sessionId,
+    runId,
+    kind: 'prompt',
+    ts: Date.now(),
+    prompt: { ...safeSystemPromptPreview(composeSystemPrompt), promptType: 'system' },
+  })
 
   beginTodoRunContext(sessionId, runId, emit)
 
@@ -659,7 +699,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           runId,
           kind: 'tool_start',
           ts: Date.now(),
-          call: { name: e.toolName, args: e.args },
+          call: {
+            name: e.toolName,
+            args: e.args,
+            ...builtinToolCallIdField(e.toolCallId),
+            // Slice 2A: worker built-ins only (read/bash/edit/write). bash →
+            // 'terminal' on THIS row; no separate terminal event is emitted,
+            // so bridged/host rows cannot double-count.
+            ...traceCategoryField(e.toolName),
+          },
         })
       }
     }
@@ -670,7 +718,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           runId,
           kind: 'tool_end',
           ts: Date.now(),
-          call: { name: e.toolName },
+          call: {
+            name: e.toolName,
+            ...builtinToolCallIdField(e.toolCallId),
+            ...traceCategoryField(e.toolName),
+          },
           ok: !e.isError,
           result: e.result,
           message: e.isError ? String(e.result) : undefined,

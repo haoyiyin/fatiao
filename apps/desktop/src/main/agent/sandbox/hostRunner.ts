@@ -18,6 +18,7 @@ import {
 import { isHostExtToolName, executeHostExtTool } from '../rpc/rpcHostExt'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
+import { traceCategoryField } from '../traceEvents'
 import { invokePluginTool } from '../../pluginRuntime'
 import { withAgentSessionId, withAgentRunId } from '../runContext'
 
@@ -119,6 +120,25 @@ export async function ensureLowIlLabels(dirs: string[], dataRoot: string): Promi
   }
 }
 
+/**
+ * Slice 1A: host-side tool-call identity for the sandboxed-worker path.
+ *
+ * The worker sends its own pi `toolCallId` as `callId` (agentWorker /
+ * workerPiTools: `const callId = _toolCallId || randomUUID()`), so every
+ * host-synthesized row can carry the SAME id the pi stream already used for
+ * that call. Copied verbatim — never regenerated, never derived from
+ * name/args/order. An empty/invalid `callId` degrades to the legacy
+ * markerless row (no field) rather than to a fabricated id, so a degenerate
+ * producer can never stamp a shared '' key across unrelated rows.
+ *
+ * `call.id` (if a caller ever populated one) is left untouched: this only ever
+ * ADDS `toolCallId` to the call payload. No queue / ordering changes.
+ */
+function toolCallIdField(callId: unknown): { toolCallId?: string } | Record<string, never> {
+  const id = typeof callId === 'string' ? callId : ''
+  return id ? { toolCallId: id } : {}
+}
+
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
   return new Promise((resolve) => {
     try {
@@ -180,6 +200,9 @@ export function handleHostToolCall(opts: {
   }) => void
 }): void {
   const { callId, name, args, sessionId, runId, dataRoot, onEvent, reply } = opts
+  // Slice 1A: one identity object, reused by EVERY synthesized start/end below
+  // so a row pair can never drift apart. Empty callId → {} (legacy markerless).
+  const idField = toolCallIdField(callId)
 
   // Socket 'data' callbacks lose executeGoal's ALS store — re-enter per call.
   const runBound = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -277,6 +300,12 @@ export function handleHostToolCall(opts: {
 
   // API-safe names (mouse_moveTo) map to dotted registry ids.
   const registryName = fromApiToolName(name)
+  // Slice 2A: host is AUTHORITATIVE for bridged-call categories — one field
+  // object reused by every synthesized row below (including the unknown-tool
+  // and every error path), so no bridged row can render unclassified.
+  // Classified from the RAW bridged name with the registry name as fallback,
+  // matching piSession's precedence.
+  const catField = traceCategoryField(name, registryName)
   const allowed = new Set(listBridgedToolNames())
 
   if (!allowed.has(name)) {
@@ -285,7 +314,7 @@ export function handleHostToolCall(opts: {
       runId,
       kind: 'tool_end',
       ts: Date.now(),
-      call: { name: registryName },
+      call: { name: registryName, ...idField, ...catField },
       ok: false,
       message: `unknown tool: ${name}`,
     })
@@ -301,7 +330,7 @@ export function handleHostToolCall(opts: {
     runId,
     kind: 'tool_start',
     ts: Date.now(),
-    call: { name: registryName, args },
+    call: { name: registryName, args, ...idField, ...catField },
   })
 
   // P0.2 circuit breaker: check before invoking.
@@ -313,7 +342,7 @@ export function handleHostToolCall(opts: {
       runId,
       kind: 'tool_end',
       ts: Date.now(),
-      call: { name: registryName },
+      call: { name: registryName, ...idField, ...catField },
       ok: false,
       message: cbCheck.message,
     })
@@ -333,7 +362,7 @@ export function handleHostToolCall(opts: {
           runId,
           kind: 'tool_end',
           ts: Date.now(),
-          call: { name: registryName },
+          call: { name: registryName, ...idField, ...catField },
           ok: false,
           message: denyMsg,
         })
@@ -353,7 +382,7 @@ export function handleHostToolCall(opts: {
             runId,
             kind: 'tool_end',
             ts: Date.now(),
-            call: { name: registryName },
+            call: { name: registryName, ...idField, ...catField },
             ok: false,
             message: `tool approval rejected: ${registryName}`,
           })
@@ -389,7 +418,7 @@ export function handleHostToolCall(opts: {
         runId,
         kind: 'tool_end',
         ts: Date.now(),
-        call: { name: registryName },
+        call: { name: registryName, ...idField, ...catField },
         ok: result.ok,
         result: result.ok ? result.value : undefined,
         message: result.ok ? undefined : result.message,
@@ -409,7 +438,7 @@ export function handleHostToolCall(opts: {
         runId,
         kind: 'tool_end',
         ts: Date.now(),
-        call: { name: registryName },
+        call: { name: registryName, ...idField, ...catField },
         ok: false,
         message: errMsg,
       })
