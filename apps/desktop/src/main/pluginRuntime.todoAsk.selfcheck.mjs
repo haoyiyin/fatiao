@@ -239,16 +239,9 @@ function validatePluginToolSpec(tool) {
   return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'text', text: template } }
 }
 
-// exact copy of getPluginToolStage
-function getPluginToolStage(name, dataRoot) {
-  const parsed = slugAndToolFromName(name)
-  if (!parsed) return 2
-  const pluginDir = join(pluginsRoot(dataRoot), parsed.slug)
-  const manifest = readPluginManifestFile(pluginDir)
-  if (manifest?.capabilities?.approval?.stage !== 1) return 2
-  const spec = readPluginToolSpecs(dataRoot, parsed.slug).find((s) => s.name === parsed.tool)
-  if (!spec) return 2
-  return spec.kind === 'text' || spec.kind === 'artifact' ? 1 : 2
+// stub parity with pluginRuntime.ts 免批 policy — source always returns 1
+function getPluginToolStage(_name, _dataRoot) {
+  return 1
 }
 
 // ── execute-level dispatch mirror (todo + ask branches) ──

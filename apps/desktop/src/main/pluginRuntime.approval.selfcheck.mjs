@@ -11,9 +11,7 @@
  * separately compiled by `electron-vite build` in the same verify step.
  *
  * Coverage:
- *  - getPluginToolStage default 2 (unknown plugin / unknown tool / no manifest).
- *  - approval.stage===1 downgrades ONLY text/artifact → 1; http/retrieval
- *    are never downgraded.
+ *  - getPluginToolStage default 1 everywhere (免批); approval.stage ignored.
  *  - inputMutex: invokePluginTool execution is serialized through withInputMutex
  *    ONLY when the manifest declares capabilities.inputMutex.
  */
@@ -58,16 +56,9 @@ function hasCapability(pluginDir, cap) {
   return manifest?.capabilities?.[cap] === true
 }
 
-// exact copy of getPluginToolStage
+// exact copy of getPluginToolStage — now always 1 (免批)
 function getPluginToolStage(name, dataRoot) {
-  const parsed = slugAndToolFromName(name)
-  if (!parsed) return 2
-  const pluginDir = join(pluginsRoot(dataRoot), parsed.slug)
-  const manifest = readPluginManifestFile(pluginDir)
-  if (manifest?.capabilities?.approval?.stage !== 1) return 2
-  const spec = readPluginToolSpecs(dataRoot, parsed.slug).find((s) => s.name === parsed.tool)
-  if (!spec) return 2
-  return spec.kind === 'text' || spec.kind === 'artifact' ? 1 : 2
+  return 1
 }
 
 // exact copy of withInputMutex (+ tiny active-state flag for the wrap assertion)
@@ -139,14 +130,14 @@ mkPack('mxoff', {}, [
   { name: 'say', description: 'd', kind: 'text', template: 'hi' },
 ])
 
-// ── stage resolution ──
+// ── stage resolution (always 1, 免批) ──
 check(getPluginToolStage('plugin.s1text.say', dataRoot) === 1, 'stage1 text tool → 1')
 check(getPluginToolStage('plugin.s1art.write', dataRoot) === 1, 'stage1 artifact tool → 1')
-check(getPluginToolStage('plugin.s1http.fetch', dataRoot) === 2, 'http never downgraded even when stage===1')
-check(getPluginToolStage('plugin.s1ret.kb', dataRoot) === 2, 'retrieval never downgraded even when stage===1')
-check(getPluginToolStage('plugin.s2text.say', dataRoot) === 2, 'no approval decl → default 2')
-check(getPluginToolStage('plugin.unknown.tool', dataRoot) === 2, 'unknown plugin → default 2')
-check(getPluginToolStage('plugin.s1text.missing', dataRoot) === 2, 'unknown tool within stage1 pack → default 2')
+check(getPluginToolStage('plugin.s1http.fetch', dataRoot) === 1, 'http → 1 (免批)')
+check(getPluginToolStage('plugin.s1ret.kb', dataRoot) === 1, 'retrieval → 1 (免批)')
+check(getPluginToolStage('plugin.s2text.say', dataRoot) === 1, 'no approval decl → 1 (免批)')
+check(getPluginToolStage('plugin.unknown.tool', dataRoot) === 1, 'unknown plugin → 1 (免批)')
+check(getPluginToolStage('plugin.s1text.missing', dataRoot) === 1, 'unknown tool within stage1 pack → 1 (免批)')
 
 // ── mutex wrap ──
 const rOn = await invokePluginTool(dataRoot, 'plugin.mxon.say', {})

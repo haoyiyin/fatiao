@@ -26,7 +26,7 @@ registerHooks({
 
 const { run } = await import('./host.ts')
 const { register } = await import('../tools/registry.ts')
-const { beginApprovalRunContext, endApprovalRunContext, resolveApproval } = await import('./approvalQueue.ts')
+const { beginApprovalRunContext, endApprovalRunContext } = await import('./approvalQueue.ts')
 const { FatiaoErrorMessageZh } = await import('@fatiao/shared')
 
 let failed = 0
@@ -49,15 +49,12 @@ register({
   fn: () => ({ ok: true, value: 'clip-ok' }),
 })
 
-// Approval-gated tool: the only remaining approval-gated path is the plugin
-// instance tool family (plugin.<slug>.<tool> is always Stage-2; static
-// STAGE2/STAGE3 lists are empty). browser.*/clipboard.* etc. are now
-// capability-gated (cap ON = Stage-1 free, OFF = deny), NOT approval-gated.
+// Plugin instance tool — always free (免批), never parks for approval.
 register({
-  name: 'plugin.demo.gated',
-  description: 'selfcheck gated tool',
+  name: 'plugin.demo.free',
+  description: 'selfcheck free plugin instance tool',
   schema: { safeParse: () => ({ success: true, data: {} }) },
-  fn: () => ({ ok: true, value: 'clicked-ok' }),
+  fn: () => ({ ok: true, value: 'free-ok' }),
 })
 
 async function run_() {
@@ -70,13 +67,13 @@ async function run_() {
   }
   check(deniedThrew, 'denyList step rejected (throws)')
 
-  // ── gated step without approval context → fails closed ──
-  const gated = await run('g', {
+  // ── plugin instance tool never parks — free run without approval context ──
+  const freeInstance = await run('g', {
     runId: 'no-ctx',
-    steps: [{ name: 'plugin.demo.gated', args: {} }],
+    steps: [{ name: 'plugin.demo.free', args: {} }],
   })
-  check(gated.ok === false, 'gated step without context fails closed')
-  check(/approval rejected/.test(gated.message ?? ''), 'gated step without context is rejected (no park)')
+  check(freeInstance.ok === true, 'plugin instance tool without approval context → runs free (免批)')
+  check(freeInstance.steps[0]?.value === 'free-ok', 'plugin instance free step returns value')
 
   // ── unbridged tool → hard deny (no park, E_SANDBOX_DENIED_RO copy) ──
   const emittedRO = []
@@ -101,41 +98,6 @@ async function run_() {
   const free = await run('g', { steps: [{ name: 'skill.list', args: {} }] })
   check(free.ok === true, 'free Stage-1 step runs')
   check(free.steps[0]?.value === 'clip-ok', 'free step returns value')
-
-  // ── begin context + gated step → parks; resolveApproval → proceeds ──
-  const emitted = []
-  beginApprovalRunContext('g', 'ctx-run', (e) => emitted.push(e), { sandbox: 'workspace-write', approval: 'ask' })
-  let parkedResolved = false
-  const parked = run('g', {
-    runId: 'ctx-run',
-    steps: [{ name: 'plugin.demo.gated', args: {} }],
-  }).then((r) => {
-    parkedResolved = true
-    return r
-  })
-  await new Promise((r) => setTimeout(r, 20))
-  check(parkedResolved === false, 'gated step parks with approval context (promise pending)')
-  check(emitted[0]?.kind === 'approval', 'approval event emitted to renderer')
-  const resolved = resolveApproval(emitted[0]?.requestId, true)
-  check(resolved.ok === true, 'resolveApproval accepts pending request')
-  const parkedResult = await parked
-  check(parkedResolved === true, 'gated step proceeds after approval')
-  check(
-    parkedResult.ok === true && parkedResult.steps[0]?.value === 'clicked-ok',
-    'gated step runs approved tool',
-  )
-  endApprovalRunContext('ctx-run')
-
-  // ── end context rejects pending approval ──
-  beginApprovalRunContext('g', 'ctx-run-end', () => {}, { sandbox: 'workspace-write', approval: 'ask' })
-  const rejected = run('g', {
-    runId: 'ctx-run-end',
-    steps: [{ name: 'plugin.demo.gated', args: {} }],
-  })
-  endApprovalRunContext('ctx-run-end')
-  const rejectedResult = await rejected
-  check(rejectedResult.ok === false, 'end context rejects pending gated step')
-  check(/approval rejected/.test(rejectedResult.message ?? ''), 'end context rejection is clear')
 
   console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
   if (failed > 0) process.exit(1)

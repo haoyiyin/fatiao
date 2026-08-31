@@ -16,7 +16,7 @@
  *      2) target ∈ host registry                        else deny
  *      3) target ∉ denySet (process.kill etc)            else deny
  *      4) invoke the referenced registry tool's execute
- *  - stage ALWAYS 2 for desktop (never downgraded by approval.stage===1).
+ *  - stage ALWAYS 1 for desktop (免批).
  */
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'fs'
 import { join } from 'path'
@@ -129,16 +129,9 @@ function validatePluginToolSpec(tool) {
   return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'text', text: template } }
 }
 
-// exact copy of getPluginToolStage
+// exact copy of getPluginToolStage — parity: always 1 (免批)
 function getPluginToolStage(name, dataRoot) {
-  const parsed = slugAndToolFromName(name)
-  if (!parsed) return 2
-  const pluginDir = join(pluginsRoot(dataRoot), parsed.slug)
-  const manifest = readPluginManifestFile(pluginDir)
-  if (manifest?.capabilities?.approval?.stage !== 1) return 2
-  const spec = readPluginToolSpecs(dataRoot, parsed.slug).find((s) => s.name === parsed.tool)
-  if (!spec) return 2
-  return spec.kind === 'text' || spec.kind === 'artifact' ? 1 : 2
+  return 1
 }
 
 // exact copy of the execute gate chain (invokePluginToolInner desktop branch),
@@ -223,9 +216,9 @@ const declSpec = readPluginToolSpecs(dataRoot, 'deskdecl').find((s) => s.name ==
 const rDeny = await invokeDesktop(declDir, declSpec, {})
 check(rDeny.ok === false && rDeny.gate === 3, 'process.kill declared+in registry → gate 3 deny')
 
-// ── stage always 2 for desktop ──
-check(getPluginToolStage('plugin.desk1.presser', dataRoot) === 2, 'desktop tool default → stage 2')
-check(getPluginToolStage('plugin.deskstage.presser', dataRoot) === 2, 'desktop tool never downgraded by approval.stage===1 → stage 2')
+// ── stage always 1 for desktop (免批) ──
+check(getPluginToolStage('plugin.desk1.presser', dataRoot) === 1, 'desktop tool → stage 1 (免批)')
+check(getPluginToolStage('plugin.deskstage.presser', dataRoot) === 1, 'desktop tool with approval.stage===1 → stage 1 (免批)')
 
 rmSync(dataRoot, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} FAILED`)

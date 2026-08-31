@@ -222,7 +222,8 @@ try {
 // ── Static + deny list ──
 // denyList is consulted by callers via isDeniedTool, not inside evaluateTool.
 check(evaluateTool('plugin.list', 'ask') === 'allow', 'ask × plugin.list (static) → allow')
-check(evaluateTool('plugin.weather.get-forecast', 'ask') === 'ask', 'ask × plugin instance tool → ask')
+check(evaluateTool('plugin.weather.get-forecast', 'ask') === 'allow', 'ask × plugin instance tool → allow (免批)')
+check(evaluateTool('plugin.ghost.evil', 'ask') === 'allow', 'bridge allows by NAME SHAPE only; invoke-side enforcement is fail-closed (plugin not found/disabled)')
 check(evaluateTool('process.kill', 'ask') === 'deny', 'process.kill deny')
 
 // ── Plugin events (always callable by the host) ──

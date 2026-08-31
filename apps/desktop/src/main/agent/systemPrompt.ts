@@ -112,16 +112,15 @@ export function buildKernelPrompt(dataRoot?: string): string {
 - ${kernelBuiltinsLine(dataRoot)}
 ${familyToolsLines(dataRoot)}
 
-**需批准（Stage-2/3）：** 无静态固定清单；运行时 \`plugin.<slug>.*\` 实例工具仍需审批。
-→ 直接 function call；UI 弹批准框；用户批准后才真执行；拒绝 → tool error。
+**需批准（Stage-2/3）：** 无。全部工具免批准：静态清单为空，运行时 \`plugin.<slug>.*\` 实例工具亦免批。
 **禁止**因「需批准」就谎称「无 mouse 权限/无工具」。无批准 ≠ 无工具。
 **永不**：${TOOL_DENY}。Stage-1 免批。
 
 ## 沙箱权限模型（三种模式）
-- **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；Stage-2/3 桌面工具（mouse/key/窗口写操作等）直接拒绝。
+- **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；写类桌面工具（mouse/key/窗口写操作等）直接拒绝。
 - **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/<slug>/（说明书，非任意盘）。
 - **danger-full-access（完全访问）**：无文件限制。
-- 批准策略（approval）：**ask** = 敏感工具弹批准框，批准后才执行；**never** = 自动放行（无人值守）。拒绝 ≠ 无工具，勿谎称无权限。`
+- 批准策略（approval）保留为机制钩子：当前无任何工具触发审批；ask/never 不再改变工具执行。ask_user_question 属独立 HITL。拒绝 ≠ 无工具，勿谎称无权限。`
 }
 
 /** Default kernel prompt (dataRoot unset → all families fail-closed 已停用). */

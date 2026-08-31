@@ -156,7 +156,7 @@ try {
   // 6) retrieval tool resolves via getPluginToolDef / getPluginToolStage
   const def = getPluginToolDef(dataRoot, 'plugin.clone-knowledge.ask')
   check('getPluginToolDef resolves plugin.clone-knowledge.ask', !!def && def.name === 'plugin.clone-knowledge.ask')
-  check('getPluginToolStage(plugin.clone-knowledge.ask) === 2', getPluginToolStage(dataRoot, 'plugin.clone-knowledge.ask') === 2)
+  check('getPluginToolStage(plugin.clone-knowledge.ask) === 1 (免批)', getPluginToolStage(dataRoot, 'plugin.clone-knowledge.ask') === 1)
   check('getPluginToolDef unknown tool null', getPluginToolDef(dataRoot, 'plugin.clone-knowledge.nope') === null)
 
   // 7) seat names registered exist in pluginSeats (same public seats factory used)

@@ -53,6 +53,7 @@ export const PluginCapabilitiesSchema = z
     promptAppendix: z.object({ template: z.string() }).optional(),
     artifacts: z.boolean().optional(),
     sessionFiles: z.boolean().optional(),
+    // deprecated: accepted for back-compat, ignored at runtime — all plugin tools are approval-free
     approval: z.object({ stage: z.union([z.literal(1), z.literal(2)]).default(2) }).optional(),
     inputMutex: z.boolean().optional(),
     composer: z.object({ draft: z.enum(['rw', 'ro']).optional(), attachments: z.boolean().optional() }).optional(),

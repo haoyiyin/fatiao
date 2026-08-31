@@ -87,20 +87,11 @@ function getMemoryCapability(pluginDir: string): { present: boolean; write: bool
 }
 
 /**
- * Approval Stage for a plugin instance tool (1 or 2). Default 2.
- * Downgrades to Stage-1 ONLY when the plugin manifest declares
- * `capabilities.approval.stage === 1` AND the tool spec kind is `text` or
- * `artifact`. http / retrieval / desktop kinds are never downgraded.
+ * All plugin instance tools are 免批 (Stage-1). Plugin enablement is the sole
+ * trust gate. Kept for selfcheck parity — always returns 1.
  */
-export function getPluginToolStage(name: string, dataRoot: string): 1 | 2 {
-  const parsed = slugAndToolFromName(name)
-  if (!parsed) return 2
-  const pluginDir = join(pluginsRoot(dataRoot), parsed.slug)
-  const manifest = readPluginManifestFile(pluginDir)
-  if (manifest?.capabilities?.approval?.stage !== 1) return 2
-  const spec = readPluginToolSpecs(dataRoot, parsed.slug).find((s) => s.name === parsed.tool)
-  if (!spec) return 2
-  return spec.kind === 'text' || spec.kind === 'artifact' ? 1 : 2
+export function getPluginToolStage(_name: string, _dataRoot: string): 1 | 2 {
+  return 1
 }
 
 // ── Name helpers ──

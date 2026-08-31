@@ -2,14 +2,13 @@
  * Agent bridge policy: tool allowlist stages, risk classification, and gating.
  *
  * Stage-1 (free):     read-only / safe desktop actions — no approval.
- * Stage-2 (mutators): window mutations, click helpers — need approval.
- * Stage-3 (injectors): mouse.* / key.* — need approval.
+ * Stage-2 (mutators): empty — hook point, no tool currently gated.
+ * Stage-3 (injectors): empty — hook point, no tool currently gated.
  * Deny:              process.kill must NEVER be bridged.
  */
 
 import { join, isAbsolute } from 'path'
 import { resolveSessionCwd } from '../session/store'
-import { getPluginToolStage } from '../pluginRuntime'
 import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
 import type { ToolRisk } from './types'
 import type { ApprovalPolicy } from '@fatiao/shared'
@@ -54,10 +53,10 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.remove',
 ] as const
 
-/** Stage-2: mutators — need user approval. */
+/** Stage-2: empty — hook point, no tool currently gated. */
 export const STAGE2_GATED_TOOLS = [] as const
 
-/** Stage-3: input injectors — need user approval. */
+/** Stage-3: empty — hook point, no tool currently gated. */
 export const STAGE3_GATED_TOOLS = [] as const
 
 // ── Capability-gated desktop families (declared via familyTools) ──
@@ -146,7 +145,7 @@ export function isDeniedTool(name: string): boolean {
 }
 
 /**
- * Runtime Stage-2 instance tools: plugin.<slug>.<tool> where slug and tool are
+ * Runtime instance tools (always Stage-1 免批): plugin.<slug>.<tool> where slug and tool are
  * safe slugs. Management tools (plugin.list / author / setEnabled / remove)
  * are static Stage-1 names and must NOT match this.
  */
@@ -170,10 +169,6 @@ export function isAgentBridgedTool(name: string, dataRoot: string | undefined = 
   return (staticBridged.has(name) || isPluginInstanceTool(name)) && !denySet.has(name)
 }
 
-export function requiresApproval(name: string): boolean {
-  return stage2Set.has(name) || stage3Set.has(name) || isPluginInstanceTool(name)
-}
-
 /**
  * Approval-aware gate decision. denyList is intentionally NOT consulted here —
  * callers must check isDeniedTool first (process.kill never reaches this).
@@ -181,22 +176,14 @@ export function requiresApproval(name: string): boolean {
 export type ToolGateDecision = 'allow' | 'ask' | 'deny'
 
 export function evaluateTool(name: string, approval: ApprovalPolicy, dataRoot: string | undefined = process.env.FATIAO_DATA_ROOT ?? undefined): ToolGateDecision {
-  // Family tools are declared (cap + owner pack enabled) → Stage-1 free; a
-  // name only exists in the set while enabled, so OFF → absent → fail-closed
-  // deny below.
   if (familySet(dataRoot).has(name)) return 'allow'
   const instance = isPluginInstanceTool(name)
-  // Plugin instance tools default to Stage-2; a manifest declaring
-  // approval.stage===1 downgrades ONLY its text/artifact kinds to Stage-1.
-  const stage = instance ? getPluginToolStage(name, dataRoot ?? '') : 2
-  const gated = stage2Set.has(name) || stage3Set.has(name) || (instance && stage === 2)
-  const known = stage1Set.has(name) || gated
-  // Fail closed: unlisted tool names never bridge (approval-bypass guard).
+  // ponytail: plugin instance tools are always Stage-1 (免批). Plugin
+  // enablement is the sole trust gate. Static lists stay (empty) as hooks.
+  const gated = stage2Set.has(name) || stage3Set.has(name)
+  const known = stage1Set.has(name) || gated || instance
   if (!known) return 'deny'
-  // Stage-1 tools are free regardless of approval policy.
   if (!gated) return 'allow'
-  // Stage-2/3 tools (incl. runtime plugin instance tools) need approval under
-  // 'ask'; 'never' bypasses the prompt.
   return approval === 'ask' ? 'ask' : 'allow'
 }
 

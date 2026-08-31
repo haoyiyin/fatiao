@@ -29,7 +29,7 @@ export async function run(goal: string, opts?: RunOpts): Promise<AgentResult> {
       throw new Error(`Denied tool: ${call.name}`)
     }
 
-    // P0.2: Stage-2/3 gate — same approval queue as registry tools.
+    // P0.2: bridge gate — deny only; approval path kept for back-compat, no tool currently gated.
     // Approval-aware: 'ask' parks gated tools; 'never' lets them through.
     const gate = evaluateTool(
       call.name,

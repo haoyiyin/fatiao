@@ -616,7 +616,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     dataRoot,
     model,
     modelRuntime,
-    permissionMode: 'full', // worker tools already gated on host approval queue
+    permissionMode: 'full', // host bridge gate denies unknown names; plugin instance tools are 免批 (no approval queue)
     shellPath: shellRuntime.shellPath ?? undefined,
     childExtensionFactories: childFactories,
     childActiveToolNames: childActiveTools,

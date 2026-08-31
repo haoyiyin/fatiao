@@ -490,8 +490,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           }
           const path = resolveRunPath(agentSandbox, elevated)
 
-          // Stage-2 tools (approval queue / ask-user questionnaire) reject
-          // runs without these host contexts, on BOTH paths.
+          // Approval/ask contexts are kept for the queue hook and ask_user HITL (independent); plugin instance tools are 免批.
           beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
           beginAskUserRunContext(sessionId, handle.runId, emit)
           // todo dock refresh needs the host context on BOTH paths: sandboxed

@@ -226,10 +226,10 @@ for (const [, label] of FAMILY_LABELS) {
 assert(TOOL_GATED === '', 'kernel: TOOL_GATED is empty (no static Stage-2/3 tools)')
 
 // ask-user routing marker (capability-gated → shown only when a seeded dataRoot enables askUser; asserted in the seeded block below)
-// Stage markers (as actually written: 免批准 + Stage-1, 需批准 + Stage-2/3)
+// Stage markers (all tools approval-free; plugin instance tools also 免批)
 assert(
-  KERNEL_PROMPT.includes('Stage-1') && KERNEL_PROMPT.includes('Stage-2/3'),
-  'kernel: Stage-1 + Stage-2/3 markers (as written)',
+  KERNEL_PROMPT.includes('免批') && KERNEL_PROMPT.includes('plugin.<slug>.*'),
+  'kernel: 免批 + plugin.<slug>.* markers',
 )
 assert(KERNEL_PROMPT.includes('免批准'), 'kernel: 免批准 marker')
 assert(KERNEL_PROMPT.includes('需批准'), 'kernel: 需批准 marker')

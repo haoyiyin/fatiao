@@ -1,5 +1,5 @@
 /**
- * Approval queue for gated agent tools (Stage-2 mutators / Stage-3 injectors).
+ * Approval queue (kept for back-compat; no tool currently gated — ask_user HITL is separate).
  *
  * Mirrors askUserUi pending Map pattern: every gated tool call parks here
  * and blocks until the renderer emits an approval decision via resolveApproval().

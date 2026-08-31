@@ -206,8 +206,10 @@ export const AGENT_BRIDGED_REGISTRY_NAMES = allBridgedRegistryNames(
 
 /**
  * Register Fatiao tools with pi agent.
- * Stage-1: free; Stage-2/3: gated by approval queue; koffi family gated by
- * the windowsOps capability. process.kill is denied — never bridged.
+ * Core registry tools: Stage-1 free, Stage-2/3 gated by approval queue;
+ * plugin instance tools 免批 (enablement is the trust gate); evaluateTool
+ * keeps the empty static hook lists. koffi family gated by the windowsOps
+ * capability. process.kill is denied — never bridged.
  *
  * Must be called after {@link registerCoreTools}.
  */
