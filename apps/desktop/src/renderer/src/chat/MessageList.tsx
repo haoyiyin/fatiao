@@ -121,13 +121,29 @@ export default function MessageList({
     }
     return -1
   })()
+  // Display assembly with promote relocation. Upgraded promote rows were moved
+  // to the state tail by moveToEnd at consumption time; pending rows are
+  // relocated relative to them so the visible order is:
+  //   [inner-loop output] [upgraded promote rows, FIFO] [pending rows, FIFO]
+  //   [output produced AFTER the promotes were consumed]
+  // The insertion anchor is the LAST upgraded steering row (or the last
+  // assistant when none): each promote's answer streams directly below it, so
+  // the next promote must slot above that answer, preserving click order.
+  const lastUpgradedSteeringIdx = (() => {
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      const m = transcript[i]
+      if (m.role === 'user' && m.steering === true) return i
+    }
+    return -1
+  })()
+  const anchorIdx = Math.max(lastAssistantIdx, lastUpgradedSteeringIdx)
   const displayMessages =
-    lastAssistantIdx < 0
-      ? transcript
+    anchorIdx < 0
+      ? [...transcript, ...pendingPromotes]
       : [
-          ...transcript.slice(0, lastAssistantIdx + 1),
+          ...transcript.slice(0, anchorIdx + 1),
           ...pendingPromotes,
-          ...transcript.slice(lastAssistantIdx + 1),
+          ...transcript.slice(anchorIdx + 1),
         ]
   const lastAssistantDisplayIdx = displayMessages.findLastIndex((m) => m.role === 'assistant')
 

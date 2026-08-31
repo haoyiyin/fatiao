@@ -1247,6 +1247,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
             ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
             ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
             ...(decision.clearPending ? { steeringPending: false } : {}),
+            // Promote relocation: tail-move keeps inner-loop output above the
+            // upgraded row and post-promote output below it.
+            ...(decision.clearPending ? { moveToEnd: true } : {}),
             silent: true,
           })
           // Release only record whose row real event upgraded. Shared with replay:
@@ -1813,6 +1816,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
                 ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
                 ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
                 ...(decision.clearPending ? { steeringPending: false } : {}),
+                // Same relocation contract as the live path: tail-move on upgrade.
+                ...(decision.clearPending ? { moveToEnd: true } : {}),
                 silent: true,
               })
               // Replay releases only record whose row real event upgraded.
@@ -1829,6 +1834,12 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
                   ...(decision.turnId !== undefined ? { turnId: decision.turnId } : {}),
                   ...(decision.runId !== undefined ? { runId: decision.runId } : {}),
                   ...(decision.clearPending ? { steeringPending: false } : {}),
+                }
+                // Mirror the reducer's moveToEnd: splice the upgraded row to the
+                // tail so later replay events resolve against the same sequence.
+                if (decision.clearPending) {
+                  const [moved] = replayMsgs.splice(bi, 1)
+                  replayMsgs.push(moved)
                 }
               }
               continue

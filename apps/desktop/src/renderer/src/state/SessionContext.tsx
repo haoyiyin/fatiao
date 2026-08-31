@@ -192,7 +192,31 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       // Slice 3: the real `user_message` event upgrades an optimistic promote row
       // by clearing its pending marker. Omitted by every other caller ⇒ untouched.
       if (action.steeringPending !== undefined) patch.steeringPending = action.steeringPending
-      if (Object.keys(patch).length === 0) return state
+      if (Object.keys(patch).length === 0 && !action.moveToEnd) return state
+      // Promote relocation (display semantics): an optimistic row appended during
+      // the spinner phase sits BEFORE the assistant stream that answered the
+      // prior turn; once the real user_message upgrades it, move it to the array
+      // tail so the still-streaming inner-loop output stays ABOVE it and the
+      // post-promote output appears below. Multiple promotes keep click order:
+      // already-upgraded steering rows (cleared marker, steering:true) keep their
+      // relative order ahead of the row being moved.
+      if (action.moveToEnd) {
+        return {
+          ...state,
+          sessions: state.sessions.map((s) => {
+            if (s.id !== action.sessionId) return s
+            const idx = s.messages.findIndex((m) => m.id === action.messageId)
+            if (idx < 0) return s
+            const row = { ...s.messages[idx], ...patch }
+            const rest = [...s.messages.slice(0, idx), ...s.messages.slice(idx + 1)]
+            return {
+              ...s,
+              updatedAt: action.silent ? s.updatedAt : now,
+              messages: [...rest, row],
+            }
+          }),
+        }
+      }
       return {
         ...state,
         sessions: state.sessions.map((s) =>

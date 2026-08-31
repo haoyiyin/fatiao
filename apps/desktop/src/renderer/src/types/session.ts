@@ -195,7 +195,7 @@ export type SessionAction =
       traceCategory?: TraceCategory | null; traceLabel?: string | null; traceText?: string | null; traceTruncated?: boolean | null; promptType?: string | null; /** Slice 3: clear the ephemeral optimistic-promote marker on a row the real
    * `user_message` event just upgraded. Omitted ⇒ untouched, so every pre-Slice-3
    * caller (streaming, tool finalize, follow-ups, …) stays valid. */
-      steeringPending?: boolean; silent?: boolean }
+      steeringPending?: boolean; /** Promote relocation: after upgrade, move the row to the array tail so inner-loop output stays above it. Omitted ⇒ in-place update. */ moveToEnd?: boolean; silent?: boolean }
   | {
       type: 'message/toolFinalize'
       sessionId: string

@@ -1375,7 +1375,7 @@ console.log('PASS replay start dedupe by exact id (legacy fallback intact)')
 // 13a. Types: the pending flag, the guarded remove action and the update patch.
 assert.ok(sessionTypesSrc.includes('steeringPending?: boolean'), 'Message must carry optional steeringPending (old state stays valid)')
 assert.ok(sessionTypesSrc.includes("type: 'message/removePending'; sessionId: string; messageId: string"), 'guarded message/removePending action must exist')
-assert.ok(sessionTypesSrc.includes('steeringPending?: boolean; silent?: boolean'), 'message/update must carry optional steeringPending so the real event can clear it')
+assert.ok(sessionTypesSrc.includes('moveToEnd?: boolean') && /steeringPending\?: boolean;[^\n]*moveToEnd\?: boolean;[^\n]*silent\?: boolean/.test(sessionTypesSrc), 'message/update must carry optional steeringPending + moveToEnd so the real event can clear and relocate')
 assert.ok(sessionCtxSrc.includes("if (action.steeringPending !== undefined) patch.steeringPending = action.steeringPending"), 'reducer must apply the steeringPending patch on message/update')
 {
   const rpIdx = sessionCtxSrc.indexOf("case 'message/removePending':")
@@ -1386,6 +1386,62 @@ assert.ok(sessionCtxSrc.includes("if (action.steeringPending !== undefined) patc
   assert.ok(rpBlock.includes('if (!removed) return state'), 'non-matching removePending must be an exact state no-op')
 }
 console.log('PASS pending flag + guarded remove (types + reducer)')
+
+// 13a-2. Promote relocation: upgrading an optimistic row moves it to the array
+// tail (moveToEnd) so inner-loop output stays ABOVE the promoted row and
+// post-promote output appears below it. Pure replica of the reducer branch.
+{
+  assert.ok(sessionTypesSrc.includes('moveToEnd?: boolean'), 'message/update must carry optional moveToEnd')
+  assert.ok(bridge.includes("...(decision.clearPending ? { moveToEnd: true } : {})"), 'live upgrade must request moveToEnd')
+  assert.ok(bridge.includes('// Same relocation contract as the live path: tail-move on upgrade.') &&
+    bridge.includes("...(decision.clearPending ? { moveToEnd: true } : {})"), 'replay upgrade must request moveToEnd too')
+  assert.ok(bridge.includes('Mirror the reducer\'s moveToEnd'), 'replay local mirror must splice the upgraded row to the tail')
+
+  // Pure replica of the reducer moveToEnd branch (state/session shape only).
+  const moveTo = (messages, messageId, patch) => {
+    const idx = messages.findIndex((m) => m.id === messageId)
+    if (idx < 0) return messages
+    const row = { ...messages[idx], ...patch }
+    const rest = [...messages.slice(0, idx), ...messages.slice(idx + 1)]
+    return [...rest, row]
+  }
+  // Scenario A (user-reported): promote clicked while the prior turn's essay is
+  // streaming. Optimistic row appended BEFORE the essay row got appended; the
+  // upgrade must relocate it so the essay (inner loop) stays above.
+  const midStream = [
+    { id: 'u-essay', role: 'user', content: '作文' },
+    { id: 'btc-pending', role: 'user', content: '比特币', steeringPending: true },
+    { id: 'a-essay', role: 'assistant', content: '天气与我们的日常…' },
+  ]
+  const upgraded = moveTo(midStream, 'btc-pending', { steeringPending: false })
+  assert.deepEqual(upgraded.map((m) => m.id), ['u-essay', 'a-essay', 'btc-pending'],
+    'upgraded promote moves below the still-streaming inner-loop output')
+  // Scenario C: two promotes A then B, both clicked during spinner phase. A is
+  // consumed first; B (still pending) is relocated by the DISPLAY layer ahead of
+  // it, so click order persists: essay → A → B.
+  const twoPromotes = [
+    { id: 'u-essay', role: 'user', content: '作文' },
+    { id: 'b-pending', role: 'user', content: 'B', steeringPending: true },
+    { id: 'a-ack', role: 'user', content: 'A', steering: true, steeringPending: true },
+    { id: 'a-essay', role: 'assistant', content: 'essay…' },
+  ]
+  const afterA = moveTo(twoPromotes, 'a-ack', { steeringPending: false })
+  assert.deepEqual(afterA.map((m) => m.id), ['u-essay', 'b-pending', 'a-essay', 'a-ack'],
+    'A consumed first moves to tail; B stays pending until consumed')
+  // The display layer (MessageList) still renders pending rows right after the
+  // last assistant, in state order → A (tail) then B (inserted) is WRONG only if
+  // pending rows are not kept in click order; the pendingPromotes filter keeps
+  // ARRAY order, and after A's move B sits before A in the array. The display
+  // filter must preserve click order, so pending B renders after A only when the
+  // filter is order-stable — assert the array order the filter sees:
+  assert.deepEqual(afterA.filter((m) => m.steeringPending === true).map((m) => m.id), ['b-pending'],
+    'only B remains pending after A upgrades')
+  // Once B is consumed too, both rows are real: A then B (click order preserved).
+  const afterB = moveTo(afterA, 'b-pending', { steeringPending: false })
+  assert.deepEqual(afterB.map((m) => m.id), ['u-essay', 'a-essay', 'a-ack', 'b-pending'],
+    'B consumed after A lands at the tail, preserving click order (A then B)')
+}
+console.log('PASS promote relocation (moveToEnd keeps inner-loop output above)')
 
 // 13b. Pending identity: FIFO records per session. Each exact-text event upgrades
 // the oldest matching record; different text and ordinary rows never cross-assign.
