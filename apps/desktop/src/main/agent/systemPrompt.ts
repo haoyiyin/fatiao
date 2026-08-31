@@ -88,6 +88,12 @@ export const INTENT_D_ASK = `复杂多步桌面操作成功完成且套路可复
 export const INTENT_D_HEADING = '### D. 可复用技能 → 直接保存'
 export const INTENT_D_HEADING_ASK = '### D. 可复用技能 → 询问用户'
 
+export function intentDSection(selfImproveOn: boolean): string {
+  const heading = selfImproveOn ? INTENT_D_HEADING : INTENT_D_HEADING_ASK
+  const body = selfImproveOn ? INTENT_D_SELF_IMPROVE : INTENT_D_ASK
+  return `${heading}\n${body}`
+}
+
 /** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the fatiao-prompt pack. */
 /**
  * Builtin tool list on the always-free Stage-1 line. `read/bash/edit/write`
@@ -225,10 +231,7 @@ function renderTemplate(
  * resolves, so callers always get a kernel-only prompt on any failure
  * (fail-open; never throws at spawn).
  */
-export function resolvePromptTemplate(
-  dataRoot: string | undefined,
-  selfImproveWanted: boolean,
-): string {
+export function resolvePromptTemplate(dataRoot: string | undefined): string {
   try {
     if (!dataRoot) return ''
     const declarers = listPluginCapabilities(dataRoot)
@@ -249,20 +252,9 @@ export function resolvePromptTemplate(
               ? d.options.find((o) => o.key === 'prompt')?.default
               : undefined) ?? '',
           )
-    // ASK limits were plain-value interpolations in the old constant — replace
-    // unconditionally (user may delete them from the template; absence is harmless).
-    let out = template
-      .replace(/\{\{ASK_LIMIT_TEXT\}\}/g, ASK_LIMIT_TEXT)
-      .replace(/\{\{ASK_OPTIONS_MIN\}\}/g, String(ASK_OPTIONS_MIN))
-      .replace(/\{\{ASK_OPTIONS_MAX\}\}/g, String(ASK_OPTIONS_MAX))
-    if (!out.includes('{{INTENT_D_HEADING}}') && !out.includes('{{INTENT_D_BODY}}')) {
-      return out
-    }
-    const heading = selfImproveWanted ? INTENT_D_HEADING : INTENT_D_HEADING_ASK
-    const body = selfImproveWanted ? INTENT_D_SELF_IMPROVE : INTENT_D_ASK
-    return out
-      .replace(/\{\{INTENT_D_HEADING\}\}/g, heading)
-      .replace(/\{\{INTENT_D_BODY\}\}/g, body)
+    const out = template
+    // stale {{TOKEN}} from old saved configs must not leak into the prompt
+    return out.replace(/\{\{[A-Z0-9_]+\}\}/g, '')
   } catch {
     return ''
   }
@@ -276,7 +268,7 @@ export function buildSystemPrompt(
   dataRoot?: string,
   mounts: Record<string, unknown> = {},
 ): string {
-  const base = buildKernelPrompt(dataRoot) + '\n\n' + resolvePromptTemplate(dataRoot, selfImproveOn)
+  const base = [buildKernelPrompt(dataRoot), intentDSection(selfImproveOn), resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
   const appendix = buildAppendixes(dataRoot, mounts, kbs)
   if (!runtime) return base + appendix
   return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${appendix}`

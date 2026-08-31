@@ -223,7 +223,7 @@ try {
     join(dataRoot, 'agent', 'plugins', 'clone-prompt', 'config.json'),
     JSON.stringify({ prompt: 'CUSTOM-CLONE-TOKEN' }, null, 2),
   )
-  const clonePrompt = resolvePromptTemplate(dataRoot, true)
+  const clonePrompt = resolvePromptTemplate(dataRoot)
   check('clone-prompt wins prompt slot via resolvePromptTemplate', clonePrompt.includes('CUSTOM-CLONE-TOKEN'))
   check('clone-prompt slot uses config.prompt (no default marker)', !clonePrompt.includes('DEFAULT-CLONE-PROMPT'))
 
@@ -243,7 +243,7 @@ try {
       join(drNoCap, 'agent', 'plugins', 'config-only', 'config.json'),
       JSON.stringify({ prompt: 'NOCAP-TOKEN' }, null, 2),
     )
-    const noCap = resolvePromptTemplate(drNoCap, true)
+    const noCap = resolvePromptTemplate(drNoCap)
     check('no-cap pack does NOT win slot despite config.prompt', !noCap.includes('NOCAP-TOKEN'))
   } finally {
     rmSync(drNoCap, { recursive: true, force: true })

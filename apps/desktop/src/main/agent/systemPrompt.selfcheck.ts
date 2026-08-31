@@ -1,31 +1,50 @@
-import {
+import { registerHooks } from 'node:module'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const {
   KERNEL_PROMPT,
   buildKernelPrompt,
   buildSystemPrompt,
   resolvePromptTemplate,
+  intentDSection,
   INTENT_D_SELF_IMPROVE,
   INTENT_D_ASK,
   INTENT_D_HEADING,
   INTENT_D_HEADING_ASK,
   ASK_LIMIT_TEXT,
-} from './systemPrompt'
-import { detectShellRuntime, type ShellRuntime } from './shellDetect'
-import {
+} = await import('./systemPrompt')
+const { detectShellRuntime } = await import('./shellDetect')
+import type { ShellRuntime } from './shellDetect'
+const {
   STAGE1_FREE_TOOLS,
   STAGE2_GATED_TOOLS,
   STAGE3_GATED_TOOLS,
   AGENT_BRIDGE_DENY,
-} from './bridgePolicy'
+} = await import('./bridgePolicy')
 import * as fs from 'fs'
 import * as path from 'path'
 import { tmpdir } from 'os'
-import { seedBundledPlugins } from '../seedPlugins'
-import { setPluginDisabledKey } from '../pluginsStore'
+const { seedBundledPlugins } = await import('../seedPlugins')
+const { setPluginDisabledKey } = await import('../pluginsStore')
 
 // The full product prompt is now split: KERNEL_PROMPT (tool list + sandbox
 // model) plus the fatiao-prompt pack template (product copy). Reconstitute the
 // full prompt the way the next stitch step will, so these content checks stay
 // meaningful.
+import { fileURLToPath } from 'node:url'
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
 const PACK_PROMPT_DEFAULT: string = (() => {
   try {
     const opts = JSON.parse(
@@ -41,14 +60,12 @@ const PACK_PROMPT_DEFAULT: string = (() => {
 })()
 
 function reconstitute(selfImproveOn: boolean): string {
-  const body = selfImproveOn ? INTENT_D_SELF_IMPROVE : INTENT_D_ASK
-  const head = selfImproveOn ? INTENT_D_HEADING : INTENT_D_HEADING_ASK
   return (
     KERNEL_PROMPT +
     '\n\n' +
-    PACK_PROMPT_DEFAULT.replace(/\{\{ASK_LIMIT_TEXT\}\}/g, ASK_LIMIT_TEXT)
-      .replace(/\{\{INTENT_D_HEADING\}\}/g, head)
-      .replace(/\{\{INTENT_D_BODY\}\}/g, body)
+    intentDSection(selfImproveOn) +
+    '\n\n' +
+    PACK_PROMPT_DEFAULT
   )
 }
 
@@ -247,8 +264,8 @@ assert(!/browser\.open|browser\.click|web\.fetch/.test(PACK_PROMPT_DEFAULT), 'de
 assert(PACK_PROMPT_DEFAULT.includes('意图分流'), 'default template: intent routing')
 assert(PACK_PROMPT_DEFAULT.includes('Artifact / 文档优先输出'), 'default template: artifact/deliverable rule')
 assert(
-  PACK_PROMPT_DEFAULT.includes('{{INTENT_D_HEADING}}') && PACK_PROMPT_DEFAULT.includes('{{INTENT_D_BODY}}'),
-  'default template: both INTENT_D sentinels present',
+  !PACK_PROMPT_DEFAULT.includes('{{INTENT_D_'),
+  'default template: no INTENT_D sentinels (self-contained)',
 )
 assert(PACK_PROMPT_DEFAULT.length > 500, 'default template: length > 500 chars (cleaned: plugin usage lives in tool descriptions)')
 
@@ -307,9 +324,7 @@ try {
   const neverEdited = buildSystemPrompt(fixture, true, [], tmpDataRoot)
   assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
   assert(neverEdited.includes(SELF_IMPROVE_HEADING), 'stitch: never-edited self-improve-on INTENT_D heading')
-  // no unresolved placeholder may reach the model (ASK_* are value-interpolated)
-  assert(!neverEdited.includes('{{ASK_'), 'stitch: never-edited ASK placeholders resolved')
-  assert(!neverEdited.includes('{{INTENT_D_'), 'stitch: never-edited INTENT_D sentinels resolved')
+  assert(!neverEdited.includes('{{INTENT_D_'), "stitch: never-edited no '{{INTENT_D_' leak")
 
   // 3b. config {"prompt":""} → kernel-only
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: '' }), 'utf8')
@@ -327,6 +342,23 @@ try {
   const plain = buildSystemPrompt(fixture, true, [], tmpDataRoot)
   assert(plain.includes('PLAIN-TOKEN-XYZ'), 'stitch: plain token (no sentinel) renders as-is')
   assert(!plain.includes('{{INTENT_D_HEADING}}') && !plain.includes('{{INTENT_D_BODY}}'), 'stitch: no sentinel leaked into output')
+
+  // D-section lives in kernel (not template): on/off headings + order before Artifact
+  // Restore default template (previous steps left PLAIN-TOKEN-XYZ in config)
+  seedBundledPlugins(tmpDataRoot)
+  const dOn = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const dOff = buildSystemPrompt(fixture, false, [], tmpDataRoot)
+  assert(dOn.includes(INTENT_D_HEADING) && dOn.includes(INTENT_D_SELF_IMPROVE), 'stitch: D section on contains heading+body')
+  assert(dOff.includes(INTENT_D_HEADING_ASK) && dOff.includes(INTENT_D_ASK), 'stitch: D section off contains heading+body')
+  if (dOn.includes('## Artifact')) assert(dOn.indexOf(INTENT_D_HEADING) < dOn.indexOf('## Artifact'), 'stitch: D section before Artifact (order)')
+  if (dOff.includes('## Artifact')) assert(dOff.indexOf(INTENT_D_HEADING_ASK) < dOff.indexOf('## Artifact'), 'stitch: D section (ask) before Artifact (order)')
+
+  // stale {{TOKEN}} strip: old saved config with INTENT_D sentinel must not leak {{
+  fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'STALE {{INTENT_D_HEADING}} TOKEN' }), 'utf8')
+  const stale = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  assert(!stale.includes('{{'), 'stitch: stale {{TOKEN}} stripped (no {{ leak)')
+  // restore for subsequent asserts (pack deleted test expects no custom token)
+  fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
 
   // 3d. pack dir deleted → kernel-only
   fs.rmSync(pluginDir, { recursive: true, force: true })
@@ -385,7 +417,7 @@ try {
       JSON.stringify({ prompt: '' }),
       'utf8',
     )
-    assert(resolvePromptTemplate(emptyCfgRoot, true) === '', 'stitch: winner config.prompt empty → kernel-only')
+    assert(resolvePromptTemplate(emptyCfgRoot) === '', 'stitch: winner config.prompt empty → kernel-only')
   } finally {
     fs.rmSync(emptyCfgRoot, { recursive: true, force: true })
   }
@@ -393,7 +425,7 @@ try {
   // 3h. no declarer → kernel-only (empty slot)
   const noDeclDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-nodecl-'))
   try {
-    assert(resolvePromptTemplate(noDeclDataRoot, true) === '', 'stitch: no declarer → kernel-only (empty slot)')
+    assert(resolvePromptTemplate(noDeclDataRoot) === '', 'stitch: no declarer → kernel-only (empty slot)')
   } finally {
     fs.rmSync(noDeclDataRoot, { recursive: true, force: true })
   }
