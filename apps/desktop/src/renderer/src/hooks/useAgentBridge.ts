@@ -530,6 +530,9 @@ function resolveUserMessageAction(
     if (last && last.role === 'user' && last.turnId === undefined && last.content === event.text) {
       return { action: 'backfill', messageId: last.id, turnId: event.turnId }
     }
+    // A reserved promote owns this exact text even if the row has not yet
+    // become visible. Never append a second bubble — wait for the reservation.
+    if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
     return {
       action: 'append',
       message: {
@@ -544,6 +547,7 @@ function resolveUserMessageAction(
     }
   }
   if (last && last.role === 'user' && last.content === event.text) return { action: 'ignore' }
+  if (reserved?.some((r) => r.text === event.text)) return { action: 'ignore' }
   return {
     action: 'append',
     message: {

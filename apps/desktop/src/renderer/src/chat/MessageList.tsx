@@ -137,9 +137,12 @@ export default function MessageList({
     return -1
   })()
   const anchorIdx = Math.max(lastAssistantIdx, lastUpgradedSteeringIdx)
+  // When no persisted assistant exists, pending rows render AFTER the spinner
+  // (see the lastAssistantIdx < 0 block below). Putting them in displayMessages
+  // here as well double-paints the same ↑ bubble above and below the output.
   const displayMessages =
-    anchorIdx < 0
-      ? [...transcript, ...pendingPromotes]
+    lastAssistantIdx < 0
+      ? transcript
       : [
           ...transcript.slice(0, anchorIdx + 1),
           ...pendingPromotes,

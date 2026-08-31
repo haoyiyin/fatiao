@@ -73,6 +73,10 @@ assert.ok(bridge.includes('...(decision.turnId !== undefined ? { turnId: decisio
 assert.ok(bridge.includes('...(decision.runId !== undefined ? { runId: decision.runId } : {}),'), 'backfill must forward runId only when the producer shipped one')
 assert.ok(bridge.includes('...(decision.clearPending ? { steeringPending: false } : {}),'), 'backfill must clear the optimistic pending marker')
 assert.ok(umBlock.includes('turnId: event.turnId'), 'appended user row must carry turnId marker (no same-text loss across markers)')
+assert.ok(
+  umBlock.includes('reserved?.some((r) => r.text === event.text)'),
+  'a reserved promote must ignore a same-text user_message instead of appending a second bubble',
+)
 console.log('PASS identity-based same-text dedupe')
 
 // 5e. Order contract: live path must decide dedupe BEFORE deleting the active
@@ -2393,6 +2397,10 @@ const messageList = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '
 const spinnerAt = messageList.indexOf('{showPending && (')
 const latePendingAt = messageList.indexOf('{lastAssistantIdx < 0 && pendingPromotes.map')
 assert.ok(spinnerAt >= 0 && latePendingAt > spinnerAt, 'pending-after-showPending adjacency must be explicit')
+const dmStart = messageList.indexOf('const displayMessages =')
+const dmBlock = messageList.slice(dmStart, messageList.indexOf('const lastAssistantDisplayIdx', dmStart))
+assert.ok(dmBlock.includes('lastAssistantIdx < 0'), 'no-assistant branch must exclude pending from displayMessages')
+assert.ok(/lastAssistantIdx < 0\s*\?\s*transcript/.test(dmBlock), 'no-assistant displayMessages is transcript only (pending paints after spinner)')
 const placement = (hasAssistant, transcript, pending, show) => {
   const last = hasAssistant ? transcript.lastIndexOf('assistant') : -1
   return last < 0 ? [...transcript, ...(show ? ['spinner'] : []), ...pending] : [...transcript.slice(0, last + 1), ...pending, ...transcript.slice(last + 1)]
@@ -2645,6 +2653,16 @@ console.log('PASS pending-after-showPending adjacency')
   assert.ok(
     rowSrc.includes('<span className="ft-tool-row-summary" title={commandText}>'),
     'terminal rows show their command while collapsed',
+  )
+  const collapsedHead = rowSrc.slice(rowSrc.indexOf('{running ? ('), rowSrc.indexOf('<span className="ft-tool-row-chevron">'))
+  assert.ok(
+    collapsedHead.includes('{ok ? pick(locale, TEMP_LABEL.completed) : t(locale, \'chat.toolFail\')}'),
+    'completed ordinary tool rows keep a collapsed status summary (not null)',
+  )
+  assert.equal(
+    /: null\s*\}\s*<span className="ft-tool-row-chevron">/.test(collapsedHead),
+    false,
+    'collapsed summary cascade must not fall through to null',
   )
 
   // -- (8) Per-category detail bodies ---------------------------------------

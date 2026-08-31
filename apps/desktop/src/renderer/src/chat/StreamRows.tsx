@@ -200,7 +200,11 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           <span className="ft-tool-row-summary" title={commandText}>
             {commandText.slice(0, 60)}
           </span>
-        ) : null}
+        ) : (
+          <span className="ft-tool-row-summary">
+            {ok ? pick(locale, TEMP_LABEL.completed) : t(locale, 'chat.toolFail')}
+          </span>
+        )}
         <span className="ft-tool-row-chevron">{open ? '▾' : '▸'}</span>
       </button>
       {open && (
