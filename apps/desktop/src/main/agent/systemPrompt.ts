@@ -72,28 +72,6 @@ function familyToolsLines(dataRoot?: string): string {
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
-export const INTENT_D_SELF_IMPROVE = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**不要 ask_user_question 问是否保存**，直接调用 **skill_author** 写入 agent/skills/<slug>/SKILL.md：
-- slug：kebab-case，≤3 词
-- description：一行「何时用」
-- body：分节写清 When to Use / Procedure / Pitfalls / Verification
-写完后回复用户**一句话**：技能已保存为 <slug>。/ 英文 "Skill saved as <slug>."
-无草稿档：落盘即正式技能，下次会话加载。**禁止**说「草稿/未确认/不能用」。
-琐碎/一次性/单步任务：**禁止**写技能。`
-
-export const INTENT_D_ASK = `复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），**至多一次** ask_user_question 「是否保存成技能以便下次复用？」/ "Save as a skill for next time?"：
-- header：**保存技能** / "Save skill"（≤16 字符）
-- options：保存成技能（推荐）/ 不需要（英文 "Save as a skill (recommended)" / "No, thanks"）
-用户选保存 → 再写入 agent/skills/<slug>/SKILL.md；琐碎/一次性/单步任务：**禁止**问。`
-
-export const INTENT_D_HEADING = '### D. 可复用技能 → 直接保存'
-export const INTENT_D_HEADING_ASK = '### D. 可复用技能 → 询问用户'
-
-export function intentDSection(selfImproveOn: boolean): string {
-  const heading = selfImproveOn ? INTENT_D_HEADING : INTENT_D_HEADING_ASK
-  const body = selfImproveOn ? INTENT_D_SELF_IMPROVE : INTENT_D_ASK
-  return `${heading}\n${body}`
-}
-
 /** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the fatiao-prompt pack. */
 /**
  * Builtin tool list on the always-free Stage-1 line. `read/bash/edit/write`
@@ -260,15 +238,14 @@ export function resolvePromptTemplate(dataRoot: string | undefined): string {
   }
 }
 
-/** Production system prompt: kernel + runtime env + shell probe rules. */
+/** Production system prompt: kernel + template + appendix + runtime env + shell probe. */
 export function buildSystemPrompt(
   runtime?: ShellRuntime,
-  selfImproveOn: boolean = true,
   kbs?: Array<{ id: string; name: string }>,
   dataRoot?: string,
   mounts: Record<string, unknown> = {},
 ): string {
-  const base = [buildKernelPrompt(dataRoot), intentDSection(selfImproveOn), resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
+  const base = [buildKernelPrompt(dataRoot), resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
   const appendix = buildAppendixes(dataRoot, mounts, kbs)
   if (!runtime) return base + appendix
   return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${appendix}`

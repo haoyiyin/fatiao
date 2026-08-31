@@ -7,6 +7,11 @@
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui", "i18n"],
-  "capabilities": { "selfImprove": true },
+  "capabilities": {
+    "selfImprove": true,
+    "promptAppendix": {
+      "template": "复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），直接调 skill_author 写入 agent/skills/<slug>/SKILL.md：slug kebab-case ≤3 词；description 一行何时用；body 分节 When to Use / Procedure / Pitfalls / Verification；落盘即正式技能；琐碎任务禁止写。"
+    }
+  },
   "purge": ["evolution"]
 }

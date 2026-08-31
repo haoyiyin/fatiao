@@ -501,7 +501,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // piSession). Declared after every input above is assigned; consumed by
   // systemPromptOverride and once by the bounded preview event.
   const composeSystemPrompt = (): string => {
-    const base = buildSystemPrompt(shellRuntime, selfImproveWanted, start.kbs, dataRoot)
+    const base = buildSystemPrompt(shellRuntime, start.kbs, dataRoot)
     return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
   }
 

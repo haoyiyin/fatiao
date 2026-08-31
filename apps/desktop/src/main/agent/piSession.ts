@@ -198,7 +198,7 @@ export async function runPiGoal(
   // initialized before first call. Consumed by systemPromptOverride (per
   // session reload) and once by the prompt preview event.
   const composeSystemPrompt = (): string => {
-    const base = buildSystemPrompt(shellRuntime, selfImproveWanted, opts.kbs, dataRoot)
+    const base = buildSystemPrompt(shellRuntime, opts.kbs, dataRoot)
     return (
       (memoryOn ? base + buildMemoryPolicyAppendix() : base) +
       harnessNotes +

@@ -17,11 +17,6 @@ const {
   buildKernelPrompt,
   buildSystemPrompt,
   resolvePromptTemplate,
-  intentDSection,
-  INTENT_D_SELF_IMPROVE,
-  INTENT_D_ASK,
-  INTENT_D_HEADING,
-  INTENT_D_HEADING_ASK,
   ASK_LIMIT_TEXT,
 } = await import('./systemPrompt')
 const { detectShellRuntime } = await import('./shellDetect')
@@ -59,19 +54,12 @@ const PACK_PROMPT_DEFAULT: string = (() => {
   }
 })()
 
-function reconstitute(selfImproveOn: boolean): string {
-  return (
-    KERNEL_PROMPT +
-    '\n\n' +
-    intentDSection(selfImproveOn) +
-    '\n\n' +
-    PACK_PROMPT_DEFAULT
-  )
+function reconstitute(): string {
+  return KERNEL_PROMPT + '\n\n' + PACK_PROMPT_DEFAULT
 }
 
 // Back-compat alias used by the checks below.
-const SYSTEM_PROMPT = reconstitute(true)
-const SYSTEM_PROMPT_ASK = reconstitute(false)
+const SYSTEM_PROMPT = reconstitute()
 
 function assert(cond: boolean, label: string): void {
   if (!cond) {
@@ -122,15 +110,11 @@ assert(!/\bhooks\b/.test(SYSTEM_PROMPT), 'no hooks product guidance')
 assert(!/脚本编辑器/.test(SYSTEM_PROMPT), 'does NOT contain 脚本编辑器 as capability')
 assert(!/不直接操控/.test(SYSTEM_PROMPT), 'does NOT contain 不直接操控')
 
-// Skill author guidance exists (not workflow)
-assert(/skill_author/.test(SYSTEM_PROMPT), 'contains skill_author save guidance')
-assert(/技能已保存为/.test(SYSTEM_PROMPT), 'success line is 技能已保存为')
+// Skill author guidance lives in the fatiao-evolution appendix, not in kernel/template.
+// Verify the appendix marker is present when the pack is enabled (isolated check below).
+// Kernel/template themselves must not carry the old D section.
+assert(!/可复用技能/.test(SYSTEM_PROMPT), 'kernel+template: no D heading (guidance lives in appendix)')
 assert(!/技能草稿|Skill draft|写草稿/.test(SYSTEM_PROMPT), 'no draft wording')
-assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'no skill-save ask guidance')
-assert(/When to Use/.test(SYSTEM_PROMPT), 'body guidance describes When to Use / Procedure / Pitfalls / Verification')
-assert(/可写 agent\/skills/.test(SYSTEM_PROMPT), 'sandbox may write agent/skills (kernel sandbox guidance)')
-assert(/agent\/skills\/<slug>\//.test(SYSTEM_PROMPT) || /agent\/skills\/<slug>/.test(SYSTEM_PROMPT), 'flat agent/skills/<slug> layout')
-assert(!/出厂技能在/.test(SYSTEM_PROMPT) && !/用户安装在 custom/.test(SYSTEM_PROMPT), 'no factory-vs-custom loading contrast')
 
 // 2. Generated tool lists stay in sync with bridge policy
 const bridgedAll = [
@@ -157,7 +141,7 @@ const fixture: ShellRuntime = {
   shellSource: 'git-bash',
   note: 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe inside bash',
 }
-const built = buildSystemPrompt(fixture, true)
+const built = buildSystemPrompt(fixture)
 console.log(`  base=${SYSTEM_PROMPT.length} chars, built=${built.length} chars`)
 assert(/platform: win32/.test(built), 'built has platform: win32')
 assert(/Runtime env/.test(built), 'built has Runtime env')
@@ -171,20 +155,10 @@ const cmdFixture: ShellRuntime = {
   shellSource: 'cmd',
   note: 'bash tool host=cmd.exe /d /s /c (restricted-token sandbox)',
 }
-const builtCmd = buildSystemPrompt(cmdFixture, true)
+const builtCmd = buildSystemPrompt(cmdFixture)
 assert(/cmd\.exe \/d \/s \/c/.test(builtCmd), 'cmd fixture names cmd.exe /d /s /c')
 assert(!/外层是 bash/.test(builtCmd), 'cmd fixture does not claim Git Bash outer shell')
 assert(/powershell\.exe/i.test(builtCmd), 'cmd fixture still mentions powershell.exe')
-
-// 3b. selfImprove capability (capabilities.selfImprove) gates the INTENT_D
-//   (self-improve) appendix: ON → direct-save guidance present (skill_author),
-//   OFF → direct-save guidance absent (ask-to-save instead). reconstitute()
-//   mirrors buildSystemPrompt(fixture, selfImproveOn) boolean gating (M2).
-assert(/skill_author/.test(SYSTEM_PROMPT), 'selfImproveOn: skill_author intent-D guidance present')
-assert(!/保存成技能|Save as a skill/.test(SYSTEM_PROMPT), 'selfImproveOn: no save-as-skill ask wording')
-assert(/保存成技能|Save as a skill/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: save-as-skill ask wording present')
-assert(/可复用技能 → 询问用户/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: ask-to-save heading')
-assert(!/可复用技能 → 直接保存/.test(SYSTEM_PROMPT_ASK), 'selfImproveOff: no direct-save heading (appendix absent)')
 
 // 4. detectShellRuntime smoke
 const live = detectShellRuntime()
@@ -269,6 +243,27 @@ assert(
 )
 assert(PACK_PROMPT_DEFAULT.length > 500, 'default template: length > 500 chars (cleaned: plugin usage lives in tool descriptions)')
 
+// ── Isolated appendix gate assert: fatiao-evolution promptAppendix ──
+// Must run in its own tmp root so later tmpDataRoot steps stay clean.
+{
+  const appendixRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-appendix-'))
+  try {
+    seedBundledPlugins(appendixRoot)
+    // Enabled → marker present.
+    const enabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
+    assert(enabledPrompt.includes('落盘即正式技能'), 'appendix gate: enabled → contains 落盘即正式技能')
+    assert(enabledPrompt.includes('skill_author'), 'appendix gate: enabled → contains skill_author')
+    assert(enabledPrompt.includes('When to Use'), 'appendix gate: enabled → contains When to Use')
+    // Disabled → marker absent.
+    setPluginDisabledKey(appendixRoot, 'fatiao-evolution', true)
+    const disabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
+    assert(!disabledPrompt.includes('落盘即正式技能'), 'appendix gate: disabled → no 落盘即正式技能')
+    assert(!disabledPrompt.includes('When to Use / Procedure'), 'appendix gate: disabled → no appendix skill guidance')
+  } finally {
+    fs.rmSync(appendixRoot, { recursive: true, force: true })
+  }
+}
+
 // Stitch semantics with a TEMP dataRoot (cleaned in finally)
 const tmpDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-'))
 try {
@@ -317,58 +312,46 @@ try {
   }
 
   const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt')
-  const DEFAULT_MARKER = '你是 fatiao（发条）'
-  const SELF_IMPROVE_HEADING = '### D. 可复用技能 → 直接保存'
 
-  // 3a. never-edited → default template + INTENT_D heading (self-improve-on)
-  const neverEdited = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  // 3a. never-edited → default template present, no stale sentinels
+  const neverEdited = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const DEFAULT_MARKER = '你是 fatiao（发条）'
   assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
-  assert(neverEdited.includes(SELF_IMPROVE_HEADING), 'stitch: never-edited self-improve-on INTENT_D heading')
   assert(!neverEdited.includes('{{INTENT_D_'), "stitch: never-edited no '{{INTENT_D_' leak")
 
   // 3b. config {"prompt":""} → kernel-only
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: '' }), 'utf8')
-  const emptyCfg = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const emptyCfg = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!emptyCfg.includes(DEFAULT_MARKER), 'stitch: empty config → kernel-only (no default)')
 
   // 3c. config custom token → present, default marker gone
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'CUSTOM-TOKEN-123' }), 'utf8')
-  const customCfg = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const customCfg = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(customCfg.includes('CUSTOM-TOKEN-123'), 'stitch: custom config token present')
   assert(!customCfg.includes(DEFAULT_MARKER), 'stitch: custom config → no default marker')
 
   // 4. sentinels: plain token (no sentinel) renders as-is, no leaked sentinels
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
-  const plain = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const plain = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(plain.includes('PLAIN-TOKEN-XYZ'), 'stitch: plain token (no sentinel) renders as-is')
   assert(!plain.includes('{{INTENT_D_HEADING}}') && !plain.includes('{{INTENT_D_BODY}}'), 'stitch: no sentinel leaked into output')
 
-  // D-section lives in kernel (not template): on/off headings + order before Artifact
-  // Restore default template (previous steps left PLAIN-TOKEN-XYZ in config)
-  seedBundledPlugins(tmpDataRoot)
-  const dOn = buildSystemPrompt(fixture, true, [], tmpDataRoot)
-  const dOff = buildSystemPrompt(fixture, false, [], tmpDataRoot)
-  assert(dOn.includes(INTENT_D_HEADING) && dOn.includes(INTENT_D_SELF_IMPROVE), 'stitch: D section on contains heading+body')
-  assert(dOff.includes(INTENT_D_HEADING_ASK) && dOff.includes(INTENT_D_ASK), 'stitch: D section off contains heading+body')
-  if (dOn.includes('## Artifact')) assert(dOn.indexOf(INTENT_D_HEADING) < dOn.indexOf('## Artifact'), 'stitch: D section before Artifact (order)')
-  if (dOff.includes('## Artifact')) assert(dOff.indexOf(INTENT_D_HEADING_ASK) < dOff.indexOf('## Artifact'), 'stitch: D section (ask) before Artifact (order)')
-
   // stale {{TOKEN}} strip: old saved config with INTENT_D sentinel must not leak {{
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'STALE {{INTENT_D_HEADING}} TOKEN' }), 'utf8')
-  const stale = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const stale = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!stale.includes('{{'), 'stitch: stale {{TOKEN}} stripped (no {{ leak)')
   // restore for subsequent asserts (pack deleted test expects no custom token)
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
 
   // 3d. pack dir deleted → kernel-only
   fs.rmSync(pluginDir, { recursive: true, force: true })
-  const deleted = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const deleted = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!deleted.includes('CUSTOM-TOKEN-123') && !deleted.includes(DEFAULT_MARKER), 'stitch: pack deleted → kernel-only')
 
   // 3e. disabled via real helper → kernel-only
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
   setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
-  const disabled = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const disabled = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → kernel-only')
 
   // 3f. multi-declarer determinism: slug-sorted first declarer wins. a-prompt
@@ -401,8 +384,8 @@ try {
   seedBundledPlugins(tmpDataRoot) // clean slate (fatiao-prompt + nothing extra)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
-  const multi1 = buildSystemPrompt(fixture, true, [], tmpDataRoot)
-  const multi2 = buildSystemPrompt(fixture, true, [], tmpDataRoot)
+  const multi1 = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const multi2 = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(multi1.includes('A-PROMPT-WINNER'), 'stitch: multi-declarer → a-prompt (slug-sorted) wins')
   assert(!multi1.includes('Z-PROMPT-LOSER'), 'stitch: multi-declarer → z-prompt does not win')
   assert(multi1 === multi2, 'stitch: multi-declarer result deterministic across two runs')
