@@ -3066,8 +3066,6 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .ft-bubble-wrap-steering {
   align-self: stretch;
   max-width: 86%;
-  border-left: 3px solid var(--ft-accent, #4f7cff);
-  padding-left: 8px;
 }
 .ft-bubble-wrap-steering .ft-bubble-user {
   background: var(--ft-accent-soft, rgba(79, 124, 255, 0.08));

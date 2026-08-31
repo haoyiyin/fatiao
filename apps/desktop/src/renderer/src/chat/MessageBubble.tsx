@@ -422,11 +422,11 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
     return (
       <div
-        className={`ft-bubble-wrap ft-bubble-group${message.steering ? ' ft-bubble-wrap-steering' : ''}`}
+        className={`ft-bubble-wrap ft-bubble-wrap-user ft-bubble-group${message.steering ? ' ft-bubble-wrap-steering' : ''}`}
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
       >
-        <div className="ft-bubble-name">{message.steering ? `⤷ ${name}` : name}</div>
+        <div className="ft-bubble-name">{name}</div>
         {editing ? (
           <div className="ft-bubble-edit">
             <RefChipInput
