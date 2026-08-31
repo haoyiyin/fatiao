@@ -285,6 +285,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     editLastUser = false,
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
+    onRunBegun?: () => void,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
@@ -375,6 +376,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         ts: Date.now(),
       })
     }
+    if (onRunBegun) onRunBegun()
 
     const win = getMainWindow()
     // Only buffer + push live events for this runId (stale async no-ops)
@@ -663,10 +665,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   // wrongly clears running (Stop button) while the next queued goal is about
   // to start.
   const drainingSessions = new Set<string>()
+  const submitChains = new Map<string, Promise<void>>()
   // Last sessionId seen by agent:subscribe (reattach) — diff = session switch.
   let lastPluginSessionId: string | null = null
   async function tryDrainQueue(sessionId: string): Promise<void> {
     if (drainingSessions.has(sessionId)) return
+    if (submitChains.has(sessionId)) return
     drainingSessions.add(sessionId)
     try {
       while (!runRegistry.isRunning(sessionId)) {
@@ -732,6 +736,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       text = text + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
     }
 
+    // Per-session submit gate: FCFS ordering for concurrent idle submissions.
+    // First submit to arrive owns the beginRun decision; later submits wait
+    // until it has registered the run (onRunBegun), then see isRunning→enqueue.
+    const prev = submitChains.get(sessionId)
+    if (prev) await prev
+    let releaseChain!: () => void
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      releaseChain()
+    }
+    const chain: Promise<void> = new Promise<void>((resolve) => {
+      releaseChain = resolve
+    })
+    submitChains.set(sessionId, chain)
+    try {
     // Phase 2 / Slice 2.2: streaming inproc resident session → native follow-up.
     const resident = getResident(sessionId)
     if (resident?.session.isStreaming) {
@@ -750,7 +771,27 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // session's follow-up to its resident worker (which now owns a native queue).
     if (getMainSettings().agentSandbox && process.platform === 'win32') {
       const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
-      const sb = await sandboxFollowUp(sessionId, text)
+      let sb = await sandboxFollowUp(sessionId, text)
+      // Kickoff window: the submit gate released at beginRun, but the worker's
+      // session.prompt has not started yet, so the first follow-up frame can
+      // beat the start frame and get 'no-session'. Retry briefly so the send
+      // lands in the NATIVE queue (visible in QueueStrip + consumed inside the
+      // live run) instead of falling through to the outer FIFO.
+      if (!sb.ok && sb.reason === 'no-session' && runRegistry.isRunning(sessionId)) {
+        for (let attempt = 0; attempt < 12; attempt++) {
+          await new Promise((r) => setTimeout(r, 250))
+          const again = await sandboxFollowUp(sessionId, text)
+          if (again.ok) {
+            sb = again
+            break
+          }
+          if (again.reason !== 'no-session' && again.reason !== 'no-worker') {
+            sb = again
+            break
+          }
+          sb = again
+        }
+      }
       if (sb.ok) return { ok: true, queued: true }
       if (sb.reason === 'full') {
         return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
@@ -770,12 +811,16 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return pending
     }
 
-    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments)
+    const result = await executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)
     if (!result.ok && result.fatiaoCode === 'E_SESSION_RUNNING') {
       return enqueueAwait()
     }
-    await tryDrainQueue(sessionId)
     return result
+    } finally {
+      release()
+      if (submitChains.get(sessionId) === chain) submitChains.delete(sessionId)
+      await tryDrainQueue(sessionId)
+    }
   }
 
   setAgentGoalRunner(async ({ sessionId, goal, permissionMode, modelOverride }) => {

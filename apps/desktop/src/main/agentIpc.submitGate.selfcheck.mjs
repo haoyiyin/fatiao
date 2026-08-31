@@ -1,0 +1,131 @@
+import { readFileSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const src = readFileSync(resolve(__dirname, 'agentIpc.ts'), 'utf8')
+function assert(cond, msg) {
+  if (!cond) { console.error('FAIL: ' + msg); process.exit(1) }
+  console.log('PASS: ' + msg)
+}
+
+// ── source assertions ──
+assert(src.includes('const submitChains = new Map<string, Promise<void>>()'), 'submitChains map exists')
+
+// submitGoal awaits prev and registers chain
+assert(/const prev = submitChains\.get\(sessionId\)/.test(src), 'submitGoal gets prev chain')
+assert(/if \(prev\) await prev/.test(src) || /if \(prev\)\s*\n?\s*await prev/.test(src), 'submitGoal awaits prev')
+assert(src.includes('submitChains.set(sessionId, chain)'), 'submitGoal registers chain')
+
+// onRunBegun passed to executeGoal
+assert(src.includes('onRunBegun?: () => void'), 'executeGoal has onRunBegun param')
+assert(src.includes('executeGoal(sessionId, goalStr, steps, modelOverride, permissionMode, editLastUser, knowledgeBaseIds, attachments, release)'), 'submitGoal passes release as onRunBegun')
+
+// executeGoal invokes only after successful beginRun and not on E_SESSION_RUNNING
+// check: beginRun null return is before onRunBegun call
+const egIdx = src.indexOf('async function executeGoal')
+const beginRunIdx = src.indexOf('runRegistry.beginRun', egIdx)
+const onRunBegunIdx = src.indexOf('if (onRunBegun) onRunBegun()', egIdx)
+const eRunningIdx = src.indexOf("fatiaoCode: 'E_SESSION_RUNNING'", egIdx)
+assert(beginRunIdx !== -1 && onRunBegunIdx !== -1 && beginRunIdx < onRunBegunIdx, 'onRunBegun after beginRun')
+assert(eRunningIdx < onRunBegunIdx, 'onRunBegun not reached on E_SESSION_RUNNING (early return before it)')
+// ensure the null-handle return is between beginRun and onRunBegun
+assert(eRunningIdx > beginRunIdx && eRunningIdx < onRunBegunIdx, 'E_SESSION_RUNNING return between beginRun and onRunBegun')
+
+// tryDrainQueue returns when chain pending
+assert(src.includes('if (submitChains.has(sessionId)) return'), 'tryDrainQueue returns when chain pending')
+// must be before drainingSessions.add
+const tdIdx = src.indexOf('async function tryDrainQueue')
+const chainGuardIdx = src.indexOf('if (submitChains.has(sessionId)) return', tdIdx)
+const drainAddIdx = src.indexOf('drainingSessions.add(sessionId)', tdIdx)
+assert(chainGuardIdx < drainAddIdx, 'chain guard before drainingSessions.add')
+
+// chain deleted before tail drain — order in submitGoal finally block
+// finally: release(), delete, await tryDrainQueue
+const submitGoalIdx = src.indexOf('async function submitGoal')
+const finallyIdx = src.indexOf('} finally {', submitGoalIdx)
+const deleteIdx = src.indexOf('submitChains.delete(sessionId)', finallyIdx)
+const tailDrainIdx = src.indexOf('await tryDrainQueue(sessionId)', finallyIdx)
+assert(deleteIdx !== -1 && tailDrainIdx !== -1 && deleteIdx < tailDrainIdx, 'chain deleted before tail drain')
+
+// kickoff-window retry: no-session + isRunning must retry sandboxFollowUp so
+// burst sends land in the native queue instead of the outer FIFO
+assert(src.includes("sb.reason === 'no-session' && runRegistry.isRunning(sessionId)"), 'kickoff retry gated on no-session + isRunning')
+assert(src.includes('attempt < 12; attempt++'), 'kickoff retry bounded (12 attempts)')
+assert(src.includes('sandboxFollowUp(sessionId, text)'), 'sandboxFollowUp retried in kickoff window')
+
+// no duplicate middle drain (should have exactly one await tryDrainQueue in submitGoal's finally, plus maybe others in file)
+const submitGoalBody = src.slice(submitGoalIdx, src.indexOf('\n  setAgentGoalRunner', submitGoalIdx))
+const drainsInSubmit = (submitGoalBody.match(/await tryDrainQueue/g) || []).length
+assert(drainsInSubmit === 1, `submitGoal has exactly 1 await tryDrainQueue in finally (found ${drainsInSubmit})`)
+
+// ── behavioral pure replica ──
+console.log('\n--- behavioral replica ---')
+
+// Minimal gate replica: mirrors the real ordering semantics.
+async function behavioralTest() {
+  const chains = new Map()
+  const order = []
+
+  async function fakeSubmit(id, preflightMs, shouldFailBeforeBeginRun = false) {
+    // gate preamble
+    const prev = chains.get('s1')
+    if (prev) await prev
+    let releaseChain
+    let released = false
+    const release = () => { if (released) return; released = true; releaseChain() }
+    const chain = new Promise((res) => { releaseChain = res })
+    chains.set('s1', chain)
+    try {
+      // simulate preflight awaits before beginRun
+      await new Promise((r) => setTimeout(r, preflightMs))
+      if (shouldFailBeforeBeginRun) {
+        // early error — no beginRun, release only via finally
+        order.push(id + ':early-error')
+        return
+      }
+      // beginRun success -> release
+      release()
+      order.push(id + ':beginRun')
+      // simulate run body (should NOT block next submit)
+      await new Promise((r) => setTimeout(r, 50))
+      order.push(id + ':finish')
+    } finally {
+      release()
+      if (chains.get('s1') === chain) chains.delete('s1')
+    }
+  }
+
+  // Three concurrent entries: first wins beginRun first, second/third queue FIFO.
+  // Use staggered start but overlapping preflight; durations chosen so
+  // without the gate the shortest preflight would win. With gate, arrival order wins.
+  const p1 = fakeSubmit('1', 30)
+  const p2 = fakeSubmit('2', 5)
+  const p3 = fakeSubmit('3', 5)
+  await Promise.all([p1, p2, p3])
+  const beginOrder = order.filter((x) => x.endsWith(':beginRun'))
+  assert(beginOrder[0] === '1:beginRun' && beginOrder[1] === '2:beginRun' && beginOrder[2] === '3:beginRun', 'FIFO beginRun order 1,2,3 (got ' + beginOrder.join(',') + ')')
+
+  // Release-on-early-error: first fails early, second should still proceed (not stall).
+  order.length = 0
+  chains.clear()
+  const q1 = fakeSubmit('A', 10, true)
+  const q2 = fakeSubmit('B', 5)
+  await Promise.all([q1, q2])
+  assert(order.includes('A:early-error'), 'early error recorded')
+  assert(order.includes('B:beginRun'), 'second proceeds after early error')
+  assert(order.indexOf('A:early-error') < order.indexOf('B:beginRun'), 'early error before second beginRun')
+
+  // Release on beginRun not on finish: B's beginRun should occur before A's finish
+  order.length = 0
+  chains.clear()
+  const r1 = fakeSubmit('X', 20)
+  const r2 = fakeSubmit('Y', 5)
+  await Promise.all([r1, r2])
+  assert(order.indexOf('Y:beginRun') < order.indexOf('X:finish'), 'Y beginRun before X finish (release on beginRun, not finish)')
+
+  console.log('PASS: behavioral replica')
+}
+
+await behavioralTest()
+console.log('\nAll checks passed')
