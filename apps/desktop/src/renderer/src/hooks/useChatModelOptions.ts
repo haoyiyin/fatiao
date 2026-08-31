@@ -33,7 +33,7 @@ let cachedOptions: ChatModelOption[] = []
 let inflight: Promise<ChatModelOption[]> | null = null
 
 async function fetchOptions(): Promise<ChatModelOption[]> {
-  const [listRes, customRes, statusRes] = await Promise.all([
+  const [listRes, customRes, statusRes, providersRes] = await Promise.all([
     asResult<{ models: Array<{ providerId: string; id: string; name?: string }> }>(
       await window.api.modelAuthListModels()
     ),
@@ -43,7 +43,18 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
     asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
       await window.api.modelAuthStatus()
     ),
+    asResult<{ providers: Array<{ providerId: string; name?: string }> }>(
+      await window.api.modelAuthListProviders()
+    ),
   ])
+
+  // Provider display-name map — plugin_* labels use provider name, not model name.
+  const providerNames = new Map<string, string>()
+  if (providersRes.ok && Array.isArray(providersRes.value.providers)) {
+    for (const p of providersRes.value.providers) {
+      if (p.name) providerNames.set(p.providerId, p.name)
+    }
+  }
 
   let configuredProviders: Set<string> | null = null
   if (statusRes.ok && Array.isArray(statusRes.value.credentials)) {
@@ -80,7 +91,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       seen.add(value)
       opts.push({
         label: m.providerId.startsWith('plugin_')
-          ? (m.name ?? m.id)
+          ? (providerNames.get(m.providerId) ?? m.name ?? m.id)
           : `${m.providerId} / ${m.name ?? m.id}`,
         value,
         providerId: m.providerId,
