@@ -5,7 +5,6 @@ import {
   APP_VERSION,
   APP_COPYRIGHT_YEAR,
   APP_PRODUCT_NAME,
-  APP_PRODUCT_ID,
   OPEN_SOURCE_NOTICES
 } from './openSourceNotices'
 
@@ -22,7 +21,7 @@ export default function AboutSection(): JSX.Element {
       </Title>
       <Paragraph style={{ marginBottom: 4 }}>
         <Text strong>
-          {APP_PRODUCT_NAME} / {APP_PRODUCT_ID}
+          {APP_PRODUCT_NAME}
         </Text>
       </Paragraph>
       <Paragraph type="secondary" style={{ marginBottom: 4 }}>
