@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { homedir, tmpdir } from 'os'
+import { cpus, homedir, tmpdir } from 'os'
 import { mkdirSync, readdirSync, statSync } from 'fs'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
@@ -981,8 +981,26 @@ export async function runSandboxedWorker(
   const warmupPromise = warmupPromises.get(sessionId)
   if (warmupPromise) {
     if (!signal.aborted) {
+      const WARMUP_JOIN_TIMEOUT_MS = 30000
+      let timedOut = false
       try {
-        await warmupPromise
+        await Promise.race([
+          warmupPromise,
+          new Promise<void>((resolve) =>
+            setTimeout(() => {
+              timedOut = true
+              resolve()
+            }, WARMUP_JOIN_TIMEOUT_MS),
+          ),
+        ])
+        if (timedOut) {
+          appendDiag(dr, {
+            phase: 'sandbox.warmup.joinTimeout',
+            sessionId,
+            runId,
+            timeoutMs: WARMUP_JOIN_TIMEOUT_MS,
+          })
+        }
       } catch {
         // warmup failed — fall through to a cold spawn below
       }
@@ -1218,10 +1236,19 @@ async function spawnFreshWorker(args: {
     for (const dir of [...globalStampDirs, sessionCwd, piSessionDir]) mkdirSync(dir, { recursive: true })
     // privateTmp + session dirs are per-run/per-session: label them per-spawn,
     // never part of the pay-once global stamp (see ensureLowIlLabels).
+    const icaclsT0 = Date.now()
+    appendDiag(dr, { phase: 'sandbox.icacls.begin', sessionId, runId })
     await applyLowIntegrityLabel(dr, privateTmp)
+    appendDiag(dr, { phase: 'sandbox.icacls.privateTmp.end', sessionId, runId, ms: Date.now() - icaclsT0 })
+    const scT0 = Date.now()
     await applyLowIntegrityLabel(dr, sessionCwd)
+    appendDiag(dr, { phase: 'sandbox.icacls.sessionCwd.end', sessionId, runId, ms: Date.now() - scT0 })
+    const piT0 = Date.now()
     await applyLowIntegrityLabel(dr, piSessionDir)
+    appendDiag(dr, { phase: 'sandbox.icacls.piSessionDir.end', sessionId, runId, ms: Date.now() - piT0 })
+    const gT0 = Date.now()
     await ensureLowIlLabels(globalStampDirs, dr)
+    appendDiag(dr, { phase: 'sandbox.icacls.global.end', sessionId, runId, ms: Date.now() - gT0, totalMs: Date.now() - icaclsT0 })
   }
 
   const envExtra: Record<string, string> = {
@@ -1235,6 +1262,8 @@ async function spawnFreshWorker(args: {
     envExtra['FATIAO_LLM_API_KEY'] = llm.apiKey
   }
 
+  appendDiag(dr, { phase: 'sandbox.token.begin', sessionId, runId })
+  const tokenT0 = Date.now()
   const spawned = spawnSandboxedWorker({ workerPath, envExtra, runId, cwd: sessionCwd })
   appendDiag(dr, {
     phase: spawned.ok ? 'sandbox.spawn' : spawned.phase,
@@ -1243,6 +1272,13 @@ async function spawnFreshWorker(args: {
     failRank: spawned.ok ? undefined : spawned.failRank,
     message: spawned.ok ? undefined : spawned.message,
     pid: spawned.ok ? spawned.child.pid : undefined,
+  })
+  appendDiag(dr, {
+    phase: 'sandbox.token.end',
+    sessionId,
+    runId,
+    ok: spawned.ok,
+    ms: Date.now() - tokenT0,
   })
   if (!spawned.ok) {
     await egressHandle?.close()
@@ -1336,7 +1372,10 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     })
     // Wait for worker boot ('ready') before treating it as warm. Leaves the
     // worker idle (no start message written) and arms the 8min idle timer.
+    const warmReadyT0 = Date.now()
+    appendDiag(dr, { phase: 'sandbox.ready.wait.begin', sessionId, warmRunId })
     await withTimeout(entry.ready, 15000, 'agentWorker ready timed out')
+    appendDiag(dr, { phase: 'sandbox.ready.wait.end', sessionId, warmRunId, ms: Date.now() - warmReadyT0 })
     entry.inUse = false
     entry.idleTimer = setTimeout(() => disposeEntry(sessionId), POOL_IDLE_MS)
     entry.idleTimer.unref()
