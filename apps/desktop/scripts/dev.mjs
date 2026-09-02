@@ -8,7 +8,7 @@
  *   wrapper on darwin (shebang works). Elsewhere use default electron binary.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -90,29 +90,38 @@ if (existsSync(steamDll)) {
   }
 }
 
-// Build self-contained agentWorker before dev so ELECTRON_RUN_AS_NODE boot succeeds.
-// electron.vite.worker.config.ts inlines pi tree into out/main/agentWorker.js.
-const workerCfg = join(desktopRoot, 'electron.vite.worker.config.ts')
-if (existsSync(workerCfg)) {
-  const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], {
-    cwd: desktopRoot,
-    env,
-    encoding: 'utf8',
-    windowsHide: true,
-  })
-  if (w.stdout) process.stdout.write(w.stdout)
-  if (w.stderr) process.stderr.write(w.stderr)
-  if (w.status !== 0) {
-    console.error('dev: worker build failed — agentWorker will be missing')
-  }
-}
-
 const child = spawn(process.execPath, [electronViteCli, 'dev', ...process.argv.slice(2)], {
   cwd: desktopRoot,
   env,
   stdio: 'inherit',
   windowsHide: false,
 })
+
+// Build agentWorker after electron-vite dev wipes outDir (emptyOutDir).
+// Poll out/main/index.js mtime stable for two 400ms ticks — rebuild agentWorker.js.
+const workerCfg = join(desktopRoot, 'electron.vite.worker.config.ts')
+if (existsSync(workerCfg)) {
+  const mainBundle = join(desktopRoot, 'out/main/index.js')
+  let lastMtime = -1, polls = 0
+  const iv = setInterval(() => {
+    if (++polls > 225) { // 90s
+      clearInterval(iv)
+      console.warn('dev: worker build timed out waiting for main bundle — stale worker may be in use (same as before this fix)')
+      return
+    }
+    try {
+      const m = statSync(mainBundle).mtimeMs
+      if (m === lastMtime) {
+        clearInterval(iv)
+        const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
+        if (w.stdout) process.stdout.write(w.stdout)
+        if (w.stderr) process.stderr.write(w.stderr)
+        if (w.status !== 0) console.error('dev: worker build failed — agentWorker will be missing')
+        else console.log('dev: agentWorker built (15.7MB)')
+      } else lastMtime = m
+    } catch {}
+  }, 400)
+}
 
 child.on('exit', (code, signal) => {
   if (signal) {
