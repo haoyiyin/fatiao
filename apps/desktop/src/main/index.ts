@@ -154,7 +154,7 @@ function createWindow(): void {
     minWidth: 800,
     minHeight: 560,
     show: false,
-    title: '发条',
+    title: 'Fatiao',
     titleBarStyle: 'hidden',
     titleBarOverlay: false,
     icon: resolveWindowIcon(),

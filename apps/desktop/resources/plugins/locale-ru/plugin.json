@@ -5,6 +5,6 @@
   "version": "1.0.0",
   "name": "Русский пакет",
   "nameEn": "Russian Pack",
-  "description": "安装后发条界面可切换为俄语",
+  "description": "安装后Fatiao界面可切换为俄语",
   "descriptionEn": "Adds Russian UI language to Fatiao."
 }

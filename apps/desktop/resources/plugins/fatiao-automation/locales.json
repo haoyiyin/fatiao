@@ -1,7 +1,7 @@
 {
   "zh": {
     "config.title": "自动化任务",
-    "config.subtitle": "定时让发条自动执行目标",
+    "config.subtitle": "定时让Fatiao自动执行目标",
     "nav.label": "自动化",
     "empty": "暂无自动化任务",
     "btn.add": "新建任务",

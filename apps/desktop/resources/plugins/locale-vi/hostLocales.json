@@ -109,7 +109,7 @@
     "chat.err.E_SANDBOX_DENIED_RO": "Hộp cát chỉ đọc: không cho phép ghi.",
     "chat.err.E_SANDBOX_DENIED": "Thao tác này vượt quá quyền hạn hộp cát hiện tại và bị từ chối.",
     "chat.toolFail": "Thất bại",
-    "chat.name.assistant": "fatiao",
+    "chat.name.assistant": "Fatiao",
     "chat.name.user": "Bạn",
     "chat.pending": "Đang phản hồi…",
     "chat.permissionMode": "Quyền",

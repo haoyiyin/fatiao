@@ -7,7 +7,7 @@
 #      load steamworks.js (win32-x64 native only).
 # Keep the rest byte-faithful to the base config.
 appId: com.fatiao.desktop
-productName: 发条
+productName: Fatiao
 electronVersion: 44.0.0
 directories:
   output: dist-electron
@@ -23,10 +23,6 @@ extraResources:
     to: skills
   - from: kb-service
     to: kb-service
-  - from: kb-models-bundle
-    to: kb-models
-  - from: kb-runtime
-    to: kb-runtime
   # x64 Electron dist for the Steam helper child (win32-arm64 can't load it in-process).
   - from: dist-helper-x64
     to: steam-helper-x64
@@ -42,6 +38,7 @@ asarUnpack:
   - "**/node_modules/@silvia-odwyer/**"
 win:
   icon: build/icon.ico
+  executableName: Fatiao
   target:
     - target: nsis
       arch:
@@ -59,7 +56,7 @@ nsis:
   allowToChangeInstallationDirectory: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 发条
+  shortcutName: Fatiao
 mac:
   icon: build/icon.icns
   identity: null

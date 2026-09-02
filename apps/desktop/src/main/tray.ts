@@ -61,7 +61,7 @@ function notifyApprovalPending(): void {
   // Notification already on screen for the hidden state; don't stack another.
   if (approvalNotified) return
   const t = dictionary[resolveLocale(locale)]
-  const title = '发条'
+  const title = 'Fatiao'
   const body = t.approval
   approvalNotified = true
   const n = new Notification({ title, body })
@@ -103,7 +103,7 @@ export function setupTray(opts: TrayOptions): void {
   const icon = resolveTrayIcon()
   if (!icon) return // no icon asset → no tray; app still runs headless-to-tray
   tray = new Tray(icon)
-  tray.setToolTip('发条')
+  tray.setToolTip('Fatiao')
   rebuildMenu()
   // win32 convention: single-click restores/focuses the window.
   tray.on('click', showMainWindow)

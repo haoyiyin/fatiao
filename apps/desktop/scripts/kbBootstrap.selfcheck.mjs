@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// kbBootstrap.selfcheck — verifies fatiao-knowledge backend on-demand bootstrap constants stay in sync.
+// Run from repo root: node apps/desktop/scripts/kbBootstrap.selfcheck.mjs
+
+import { readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+const repoRoot = join(import.meta.dirname, '..', '..', '..')
+const backendPath = join(repoRoot, 'apps/desktop/resources/plugins/fatiao-knowledge/backend.js')
+
+let passes = 0
+let fails = 0
+function assert(label, ok) {
+  if (ok) { console.log(`  pass: ${label}`); passes++ }
+  else { console.error(`  FAIL: ${label}`); fails++ }
+}
+
+let backend = ''
+try { backend = readFileSync(backendPath, 'utf8') }
+catch { console.error(`FAIL: backend.js not found at ${backendPath}`); fails++; backend = '' }
+
+assert('backend.js readable', backend.length > 0)
+
+for (const [label, hash] of [
+  ['win aarch64 PBS sha256', '57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26'],
+  ['win x86_64 PBS sha256', '15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1'],
+  ['mac aarch64 PBS sha256', '62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966'],
+  ['mac x86_64 PBS sha256', '65da7bc373ea36cb7e413f2a20bcced9eeb7e5a83fa554ce9f6ec79abb8d7e31'],
+  ['MODEL_SHA256', 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63'],
+]) assert(hash, backend.includes(hash))
+
+// PBS URL is templated as `.../releases/download/${PBS_RELEASE}` with PBS_RELEASE='20260825' — accept either literal or template+var.
+const hasPbsUrl =
+  backend.includes('python-build-standalone/releases/download/20260825') ||
+  (backend.includes('python-build-standalone/releases/download/${PBS_RELEASE}') && backend.includes("PBS_RELEASE = '20260825'")) ||
+  (backend.includes('python-build-standalone/releases/download/') && backend.includes('20260825'))
+assert('URL fragment: python-build-standalone/releases/download/20260825', hasPbsUrl)
+for (const frag of [
+  'cpython-3.12.14',
+  'ggml-org/embeddinggemma-300M-GGUF',
+  'abetlen.github.io/llama-cpp-python/whl/cpu',
+]) assert(`URL fragment: ${frag}`, backend.includes(frag))
+
+assert('FATIAO_KB_PYTHON_SRC in backend', backend.includes('FATIAO_KB_PYTHON_SRC'))
+assert('FATIAO_KB_MODEL_SRC in backend', backend.includes('FATIAO_KB_MODEL_SRC'))
+
+// Build/runtime helper scripts must stay in sync with backend constants.
+// build-kb-runtime owns PBS_RELEASE/PY_VER; sync-kb-models owns the GGUF filename.
+const scriptExpect = {
+  'scripts/build-kb-runtime.mjs': ['20260825', '3.12.14'],
+  'scripts/sync-kb-models.mjs': ['embeddinggemma-300M-Q8_0.gguf'],
+}
+for (const [rel, needles] of Object.entries(scriptExpect)) {
+  const p = join(repoRoot, rel)
+  if (!existsSync(p)) { assert(`${rel} exists`, false); continue }
+  const t = readFileSync(p, 'utf8')
+  for (const n of needles) assert(`${rel} contains ${n}`, t.includes(n))
+}
+// Cross-check: sync helper should still reference its HF prefix / build helper its PBS prefix
+{
+  const b = join(repoRoot, 'scripts/build-kb-runtime.mjs')
+  if (existsSync(b)) {
+    const t = readFileSync(b, 'utf8')
+    assert('scripts/build-kb-runtime.mjs PBS base', t.includes('python-build-standalone'))
+  }
+  const s = join(repoRoot, 'scripts/sync-kb-models.mjs')
+  if (existsSync(s)) {
+    const t = readFileSync(s, 'utf8')
+    assert('scripts/sync-kb-models.mjs HF model', t.includes('embeddinggemma'))
+  }
+}
+
+console.log(`kbBootstrap.selfcheck: ${passes} pass / ${fails} fail`)
+process.exit(fails ? 1 : 0)

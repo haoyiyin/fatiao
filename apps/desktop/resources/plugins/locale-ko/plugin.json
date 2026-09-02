@@ -2,7 +2,7 @@
   "id": "locale-ko",
   "name": "한국어 팩",
   "nameEn": "Korean Pack",
-  "description": "安装后发条界面可切换为韩语",
+  "description": "安装后Fatiao界面可切换为韩语",
   "descriptionEn": "Adds Korean UI language to Fatiao.",
   "version": "1.0.0",
   "api": 2,

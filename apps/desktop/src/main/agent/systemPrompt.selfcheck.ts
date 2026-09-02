@@ -315,7 +315,7 @@ try {
 
   // 3a. never-edited → default template present, no stale sentinels
   const neverEdited = buildSystemPrompt(fixture, [], tmpDataRoot)
-  const DEFAULT_MARKER = '你是 fatiao（发条）'
+  const DEFAULT_MARKER = '你是 Fatiao'
   assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
   assert(!neverEdited.includes('{{INTENT_D_'), "stitch: never-edited no '{{INTENT_D_' leak")
 

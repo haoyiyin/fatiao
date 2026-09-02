@@ -3,7 +3,7 @@
 # [arm64] + the staged x64 Steam helper extraResource). Two files avoid the
 # unsupported per-arch conditional extraResources in a single config.
 appId: com.fatiao.desktop
-productName: 发条
+productName: Fatiao
 electronVersion: 44.0.0
 directories:
   output: dist-electron
@@ -19,10 +19,6 @@ extraResources:
     to: skills
   - from: kb-service
     to: kb-service
-  - from: kb-models-bundle
-    to: kb-models
-  - from: kb-runtime
-    to: kb-runtime
 asarUnpack:
   - "**/*.node"
   - "**/*.dylib"
@@ -35,6 +31,7 @@ asarUnpack:
   - "**/node_modules/@silvia-odwyer/**"
 win:
   icon: build/icon.ico
+  executableName: Fatiao
   target:
     - target: nsis
       arch:
@@ -50,7 +47,7 @@ nsis:
   allowToChangeInstallationDirectory: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: 发条
+  shortcutName: Fatiao
 mac:
   icon: build/icon.icns
   identity: null

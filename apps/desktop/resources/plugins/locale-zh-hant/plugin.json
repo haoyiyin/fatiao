@@ -2,7 +2,7 @@
   "id": "locale-zh-hant",
   "name": "繁體中文包",
   "nameEn": "Traditional Chinese Pack",
-  "description": "安装后发条界面可切换为繁体中文",
+  "description": "安装后Fatiao界面可切换为繁体中文",
   "descriptionEn": "Adds Traditional Chinese UI language to Fatiao.",
   "version": "1.0.0",
   "api": 2,

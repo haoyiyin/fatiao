@@ -2,7 +2,7 @@
   "id": "locale-es",
   "name": "Paquete de español",
   "nameEn": "Spanish Pack",
-  "description": "安装后发条界面可切换为西班牙语",
+  "description": "安装后Fatiao界面可切换为西班牙语",
   "descriptionEn": "Adds Spanish UI language to Fatiao.",
   "version": "1.0.0",
   "api": 2,

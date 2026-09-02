@@ -22,6 +22,7 @@
 import {
   closeSync,
   createReadStream,
+  createWriteStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -33,10 +34,12 @@ import {
 } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { spawn, execFile } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
+import { get as httpsGet } from 'node:https'
+import { pipeline } from 'node:stream/promises'
 
 // ── Host require port (captured at register time) ──
 let hostRequire = null
@@ -287,6 +290,234 @@ let lastMessage = ''
 let lastCode = undefined
 let sidecarQuitHooked = false
 
+// ── PBS on-demand bootstrap (S11) ──
+const PBS_RELEASE = '20260825'
+const PY_VER = '3.12.14'
+const PBS_BASE = `https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}`
+const PBS_HASHES = {
+  'cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only.tar.gz':
+    '57dd692b459609127d1b2d448e2033606da7089b9c5d3f9868a54899a87fad26',
+  'cpython-3.12.14+20260825-x86_64-pc-windows-msvc-install_only.tar.gz':
+    '15d25c455ea25d6b24d7e58eabdf744fd0db3cfb977934ae08fd2237acd8ccc1',
+  'cpython-3.12.14+20260825-aarch64-apple-darwin-install_only.tar.gz':
+    '62eef3fcf48fa4f792d0d6d267c140b81aaea0edca4ae0641d8021854314f966',
+  'cpython-3.12.14+20260825-x86_64-apple-darwin-install_only.tar.gz':
+    '65da7bc373ea36cb7e413f2a20bcced9eeb7e5a83fa554ce9f6ec79abb8d7e31',
+}
+const EXTRA_INDEX_URL = 'https://abetlen.github.io/llama-cpp-python/whl/cpu'
+
+// ── embedding model on-demand (S11) ──
+const MODEL_FILENAME = 'embeddinggemma-300M-Q8_0.gguf'
+const MODEL_SHA256 = 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63'
+function kbModelUrl() {
+  const src = process.env['FATIAO_KB_MODEL_SRC']
+  if (src) {
+    if (src.endsWith('.gguf')) return src
+    return src.replace(/\/+$/, '') + '/' + MODEL_FILENAME
+  }
+  const hf = process.env['HF_ENDPOINT'] || 'https://huggingface.co'
+  return `${hf}/ggml-org/embeddinggemma-300M-GGUF/resolve/main/${MODEL_FILENAME}`
+}
+async function kbEnsureModel() {
+  const destDir = join(sidecarDataRoot, 'knowledge', 'models')
+  const dest = join(destDir, MODEL_FILENAME)
+  const part = dest + '.part'
+  mkdirSync(destDir, { recursive: true })
+  if (existsSync(dest)) {
+    lastMessage = '校验模型哈希…'
+    const got = await kbHashFile(dest)
+    if (got.toLowerCase() === MODEL_SHA256.toLowerCase()) return destDir
+    try { rmSync(dest, { force: true }) } catch {}
+    lastMessage = '模型哈希校验失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  const url = kbModelUrl()
+  const delays = [2000, 5000, 10000]
+  let lastErr = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      if (attempt === 0) lastMessage = '下载嵌入模型…'
+      let sz = 0
+      try { if (existsSync(part)) sz = (await stat(part)).size } catch {}
+      await kbHttpsDownload(url, part, sz)
+      lastMessage = '校验模型哈希…'
+      const got = await kbHashFile(part)
+      if (got.toLowerCase() !== MODEL_SHA256.toLowerCase()) {
+        try { rmSync(part, { force: true }) } catch {}
+        lastMessage = '模型哈希校验失败'
+        lastCode = 'E_KB_BOOTSTRAP_FAILED'
+        throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+      }
+      renameSync(part, dest)
+      break
+    } catch (e) {
+      lastErr = e
+      if (e && e.fatiaoCode === 'E_KB_BOOTSTRAP_FAILED') throw e
+      if (attempt === 2) break
+      await kbSleep(delays[attempt] ?? 5000)
+    }
+  }
+  if (!existsSync(dest)) {
+    if (lastErr && lastErr.fatiaoCode) throw lastErr
+    lastMessage = (lastErr && lastErr.message) || '下载嵌入模型失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  return destDir
+}
+function kbPbsAsset() {
+  const p = process.platform
+  const a = process.arch
+  let asset = null
+  if (p === 'win32' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
+  else if (p === 'win32' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-pc-windows-msvc-install_only.tar.gz`
+  else if (p === 'darwin' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-apple-darwin-install_only.tar.gz`
+  else if (p === 'darwin' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz`
+  else return null
+  const sha256 = PBS_HASHES[asset] ?? null
+  const base = process.env['FATIAO_KB_PYTHON_SRC'] || PBS_BASE
+  const url = `${base.replace(/\/+$/, '')}/${asset.replace('+', '%2B')}`
+  return { asset, url, sha256 }
+}
+function kbHttpsDownload(url, dest, resumeFrom) {
+  return new Promise((resolve, reject) => {
+    const headers = {}
+    if (resumeFrom > 0) headers['Range'] = `bytes=${resumeFrom}-`
+    const req = httpsGet(url, { headers }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        kbHttpsDownload(res.headers.location, dest, resumeFrom).then(resolve, reject)
+        return
+      }
+      if (res.statusCode !== 200 && res.statusCode !== 206) {
+        res.resume()
+        reject(new Error(`HTTP ${res.statusCode} for ${url}`))
+        return
+      }
+      const flags = res.statusCode === 206 ? 'a' : 'w'
+      const ws = createWriteStream(dest, { flags })
+      pipeline(res, ws).then(() => resolve(), reject)
+    })
+    req.on('error', reject)
+  })
+}
+async function kbHashFile(file) {
+  const h = createHash('sha256')
+  await pipeline(createReadStream(file), h)
+  return h.digest('hex')
+}
+async function kbBootstrapPbs() {
+  const info = kbPbsAsset()
+  if (!info || !info.sha256) return { ok: false }
+  const pbsRoot = join(sidecarDataRoot, 'knowledge', 'runtime', 'pbs')
+  const dest = join(pbsRoot, info.asset)
+  const part = dest + '.part'
+  const extracted = join(pbsRoot, 'extracted')
+  mkdirSync(pbsRoot, { recursive: true })
+  let skipDownload = false
+  if (existsSync(dest)) {
+    try {
+      const got = await kbHashFile(dest)
+      if (got.toLowerCase() === info.sha256.toLowerCase()) skipDownload = true
+      else try { rmSync(dest, { force: true }) } catch {}
+    } catch {}
+  }
+  const delays = [2000, 5000, 10000]
+  let lastErr = null
+  for (let attempt = 0; skipDownload ? false : attempt < 3; attempt++) {
+    try {
+      if (attempt === 0) lastMessage = '下载 Python 运行时…'
+      let sz = 0
+      try { if (existsSync(part)) sz = (await stat(part)).size } catch {}
+      await kbHttpsDownload(info.url, part, sz)
+      lastMessage = '校验哈希…'
+      const got = await kbHashFile(part)
+      if (got.toLowerCase() !== info.sha256.toLowerCase()) {
+        try { rmSync(part, { force: true }) } catch {}
+        lastMessage = '哈希校验失败'
+        lastCode = 'E_KB_BOOTSTRAP_FAILED'
+        throw Object.assign(new Error('哈希校验失败'), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
+      }
+      try { rmSync(dest, { force: true }) } catch {}
+      renameSync(part, dest)
+      break
+    } catch (e) {
+      lastErr = e
+      if (e && e.fatiaoCode === 'E_KB_BOOTSTRAP_FAILED') throw e
+      if (attempt === 2) break
+      await kbSleep(delays[attempt] ?? 5000)
+    }
+  }
+  if (!existsSync(dest)) {
+    if (lastErr && lastErr.fatiaoCode) throw lastErr
+    lastMessage = (lastErr && lastErr.message) || '下载 Python 运行时失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  lastMessage = '解压…'
+  mkdirSync(extracted, { recursive: true })
+  const tarBin = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : '/usr/bin/tar'
+  const tarRes = await kbRunFile(tarBin, ['-xzf', dest, '-C', extracted])
+  if (tarRes.code !== 0) {
+    // ponytail: pure-JS untar only if system tar missing
+    lastMessage = tarRes.stderr || '解压失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  let pyExe = null
+  const winExe = join(extracted, 'python', 'python.exe')
+  const posixExe = join(extracted, 'python', 'bin', 'python3')
+  const altPosix = join(extracted, 'python', 'bin', 'python3.12')
+  if (existsSync(winExe)) pyExe = winExe
+  else if (existsSync(posixExe)) pyExe = posixExe
+  else if (existsSync(altPosix)) pyExe = altPosix
+  else {
+    // fallback: search one level
+    try {
+      for (const e of readdirSync(extracted)) {
+        const c = join(extracted, e, 'python.exe')
+        const d = join(extracted, e, 'bin', 'python3')
+        if (existsSync(c)) { pyExe = c; break }
+        if (existsSync(d)) { pyExe = d; break }
+      }
+    } catch {}
+  }
+  if (!pyExe || !existsSync(pyExe)) {
+    lastMessage = '未找到解压后的 Python'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  lastMessage = '创建虚拟环境…'
+  const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
+  const venvCreate = await kbRunFile(pyExe, ['-m', 'venv', venvDir])
+  if (venvCreate.code !== 0) {
+    lastMessage = venvCreate.stderr || '创建 Python 虚拟环境失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  lastMessage = '安装依赖…'
+  const venvPython = kbVenvPythonPath()
+  const logDir = join(sidecarDataRoot, 'logs')
+  mkdirSync(logDir, { recursive: true })
+  const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL], {
+    stdio: ['ignore', pipLogFd, pipLogFd],
+    windowsHide: true,
+  })
+  const pipCode = await new Promise((resolve) => {
+    pip.once('exit', (c) => resolve(c ?? 0))
+    pip.once('error', () => resolve(1))
+  })
+  closeSync(pipLogFd)
+  if (pipCode !== 0) {
+    lastMessage = '安装知识库依赖失败'
+    lastCode = 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  return { ok: true }
+}
+
 async function kbSidecarInit(opts) {
   sidecarDataRoot = opts.dataRoot
   setDataRoot(opts.dataRoot)
@@ -409,6 +640,15 @@ async function kbEnsureVenv() {
   if (existsSync(venvPython)) return { ok: true }
   const py = await kbDiscoverPython()
   if (!py) {
+    try {
+      const boot = await kbBootstrapPbs()
+      if (boot.ok) return { ok: true }
+    } catch (e) {
+      sidecarState = 'failed'
+      lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
+      lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
+      return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+    }
     sidecarState = 'failed'
     lastMessage = pythonError || 'Python not found'
     lastCode = 'E_KB_PYTHON_NOT_FOUND'
@@ -424,7 +664,7 @@ async function kbEnsureVenv() {
   const logDir = join(sidecarDataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
   const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt')], {
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL], {
     stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true,
   })
@@ -478,6 +718,15 @@ function kbOnceExit(child) {
 async function kbSidecarStart() {
   modelsReady = false
   const venvPython = kbResolveKbPython()
+  let modelDir = null
+  try {
+    modelDir = kbBundledModelDir() ?? (await kbEnsureModel())
+  } catch (e) {
+    sidecarState = 'failed'
+    lastMessage = (e && e.message) || lastMessage || '模型哈希校验失败'
+    lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
+    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+  }
   const timeoutMs = hasBeenReady ? 10_000 : 120_000
   const backoff = [2000, 4000, 8000]
   for (let attempt = 0; attempt <= 3; attempt++) {
@@ -498,7 +747,7 @@ async function kbSidecarStart() {
           FATIAO_KB_DATA_ROOT: sidecarDataRoot,
           FATIAO_KB_TOKEN: token,
           FATIAO_KB_PORT: String(port),
-          ...(kbBundledModelDir() ? { FATIAO_KB_MODEL_DIR: kbBundledModelDir() } : {}),
+          ...(modelDir ? { FATIAO_KB_MODEL_DIR: modelDir } : {}),
         },
         stdio: ['ignore', sidecarLogFd, sidecarLogFd],
         windowsHide: true,
