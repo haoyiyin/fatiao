@@ -33,13 +33,13 @@ const piPackages = [
 // imports would compile to require() and fail at boot.
 const bundleIntoMain = ['zod', '@fatiao/shared', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs', 'jszip']
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   main: {
     // pi-hermes-memory removed — native memory tools under agent/memory/*.
     plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain })],
     build: {
       outDir: resolve(outDir, 'main'),
-      emptyOutDir: true,
+      emptyOutDir: mode === 'production',
       rollupOptions: {
         // photon-node ships a .wasm asset next to its CJS entry; bundling it into
         // out/main breaks the wasm read (bundle __dirname ≠ package dir) and read
@@ -87,4 +87,4 @@ export default defineConfig({
       emptyOutDir: true
     }
   }
-})
+}))

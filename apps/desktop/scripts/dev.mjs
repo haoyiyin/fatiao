@@ -93,19 +93,10 @@ if (existsSync(steamDll)) {
   }
 }
 
-const child = spawn(process.execPath, [electronViteCli, 'dev', ...process.argv.slice(2)], {
-  cwd: desktopRoot,
-  env,
-  stdio: 'inherit',
-  windowsHide: false,
-})
 
-// Build agentWorker after electron-vite dev wipes outDir (emptyOutDir).
-// Poll out/main/index.js mtime stable for two 400ms ticks — rebuild agentWorker.js.
+// Build self-contained agentWorker before dev (out/main preserved by emptyOutDir:false in dev).
 const workerCfg = join(desktopRoot, 'electron.vite.worker.config.ts')
 if (existsSync(workerCfg)) {
-  const mainBundle = join(desktopRoot, 'out/main/index.js')
-  let lastMtime = -1, polls = 0
   function buildWorkerVite() {
     const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
     if (w.stdout) process.stdout.write(w.stdout)
@@ -116,53 +107,48 @@ if (existsSync(workerCfg)) {
       try { sizeMB = (statSync(workerOut).size / (1024 * 1024)).toFixed(1) } catch {}
       console.log(`dev: agentWorker built (${sizeMB}MB)`)
     }
+    return w.status === 0
   }
-  const iv = setInterval(() => {
-    if (++polls > 225) { // 90s
-      clearInterval(iv)
-      console.warn('dev: worker build timed out waiting for main bundle — stale worker may be in use (same as before this fix)')
-      return
-    }
-    try {
-      const m = statSync(mainBundle).mtimeMs
-      if (m === lastMtime) {
-        clearInterval(iv)
-        // Fast esbuild path — fallback to vite on failure so dev never regresses.
-        const toPosix = (p) => p.replace(/\\/g, '/')
-        const t0 = Date.now()
-        const eb = spawnSync(process.execPath, [
-          toPosix(esbuildCli),
-          toPosix(workerEntry),
-          '--bundle',
-          '--platform=node',
-          '--format=cjs',
-          `--outfile=${toPosix(workerOut)}`,
-          '--external:electron',
-          '--external:koffi',
-          '--external:better-sqlite3',
-          '--external:ffi-rs',
-          '--external:@ff-labs/*',
-          '--external:steamworks.js',
-          '--external:@silvia-odwyer/photon-node',
-          '--external:node:*',
-          '--define:import.meta.url=import_meta_url',
-          '--banner:js=const import_meta_url = require("url").pathToFileURL(__filename).href;',
-        ], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
-        if (eb.stdout) process.stdout.write(eb.stdout)
-        if (eb.stderr) process.stderr.write(eb.stderr)
-        if (eb.status === 0) {
-          let sizeMB = '?.?'
-          try { sizeMB = (statSync(workerOut).size / (1024 * 1024)).toFixed(1) } catch {}
-          const ms = Date.now() - t0
-          console.log(`dev: agentWorker built (fast esbuild, ${sizeMB}MB, ${ms}ms)`)
-        } else {
-          console.error('dev: fast esbuild worker build failed — falling back to vite')
-          buildWorkerVite()
-        }
-      } else lastMtime = m
-    } catch {}
-  }, 400)
+  const toPosix = (p) => p.replace(/\\/g, '/')
+  const t0 = Date.now()
+  const eb = spawnSync(process.execPath, [
+    toPosix(esbuildCli),
+    toPosix(workerEntry),
+    '--bundle',
+    '--platform=node',
+    '--format=cjs',
+    `--outfile=${toPosix(workerOut)}`,
+    '--external:electron',
+    '--external:koffi',
+    '--external:better-sqlite3',
+    '--external:ffi-rs',
+    '--external:@ff-labs/*',
+    '--external:steamworks.js',
+    '--external:@silvia-odwyer/photon-node',
+    '--external:node:*',
+    '--define:import.meta.url=import_meta_url',
+    '--banner:js=const import_meta_url = require("url").pathToFileURL(__filename).href;',
+  ], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
+  if (eb.stdout) process.stdout.write(eb.stdout)
+  if (eb.stderr) process.stderr.write(eb.stderr)
+  if (eb.status === 0) {
+    let sizeMB = '?.?'
+    try { sizeMB = (statSync(workerOut).size / (1024 * 1024)).toFixed(1) } catch {}
+    const ms = Date.now() - t0
+    console.log(`dev: agentWorker built (fast esbuild, ${sizeMB}MB, ${ms}ms)`)
+  } else {
+    console.error('dev: fast esbuild worker build failed — falling back to vite')
+    const ok = buildWorkerVite()
+    if (!ok) console.error('dev: worker build failed — agentWorker will be missing (continuing dev)')
+  }
 }
+
+const child = spawn(process.execPath, [electronViteCli, 'dev', ...process.argv.slice(2)], {
+  cwd: desktopRoot,
+  env,
+  stdio: 'inherit',
+  windowsHide: false,
+})
 
 child.on('exit', (code, signal) => {
   if (signal) {
