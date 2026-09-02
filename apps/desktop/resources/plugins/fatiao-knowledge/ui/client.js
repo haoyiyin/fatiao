@@ -292,6 +292,319 @@ return (ctx) => {
     )
   }
 
+  const apiKb = (typeof window !== 'undefined' && window.api) || {}
+
+  const _I = (d, w, h, fw) => React.createElement('svg', { viewBox: '0 0 1024 1024', width: w, height: h, fill: fw || 'currentColor' }, React.createElement('path', { d }))
+  const iconBack = (w, h) => _I('M512 128L128 512l384 384 45.2-45.2L256.4 512l300.8-338.8z', w||16, h||16)
+  const iconPlus = (w, h) => _I('M482 152h60q8 0 8 8v336h336q8 0 8 8v60q0 8-8 8H550v336q0 8-8 8h-60q-8 0-8-8V552H148q-8 0-8-8v-60q0-8 8-8h336V160q0-8 8-8z', w||12, h||12)
+  const iconUpload = (w, h) => _I('M518 312c-3-3-7-4-10-4s-7 1-10 4L360 450c-5 5-5 13 0 18s13 5 18 0l105-105v312c0 7 6 13 13 13s13-6 13-13V363l105 105c5 5 13 5 18 0s5-13 0-18L518 312z M832 640c-7 0-13 6-13 13v128H205V653c0-7-6-13-13-13s-13 6-13 13v141c0 7 6 13 13 13h627c7 0 13-6 13-13V653c0-7-6-13-13-13z', w||16, h||16)
+  const iconTrash = (w, h) => _I('M360 184h304v-24c0-22-18-40-40-40H400c-22 0-40 18-40 40v24z M192 184h640v64H192z M256 248h512l-24 576H280z M432 336h64v400h-64z M528 336h64v400h-64z', w||14, h||14)
+  const iconEdit = (w, h) => _I('M832 512c0-7-5-12-12-12H640c-7 0-12 5-12 12v88c0 26-21 47-47 47H464c-26 0-47-21-47-47V464c0-26 21-47 47-47h88c7 0 12-5 12-12V224c0-7-5-12-12-12H336c-53 0-96 43-96 96v448c0 53 43 96 96 96h448c53 0 96-43 96-96V512z M688 128L512 304l176 176 176-176z', w||14, h||14)
+
+  const fmtSize = (b) => { if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB'; return Math.max(1, Math.round(b / 1024)) + ' KB' }
+
+  // KnowledgeDetail: single KB file management
+  const KnowledgeDetail = (props) => {
+    const kb = props.kb
+    const onBack = props.onBack
+    const onRefresh = props.onRefresh
+    const AppCtx = antd.App && antd.App.useApp ? antd.App.useApp() : null
+    const modal = AppCtx ? AppCtx.modal : antd.Modal
+    const mmsg = AppCtx ? AppCtx.message : antd.message
+    const [draftAdds, setDraftAdds] = React.useState([])
+    const [draftRemoveIds, setDraftRemoveIds] = React.useState([])
+    const [saving, setSaving] = React.useState(false)
+    const draftAddsRef = React.useRef(draftAdds)
+    draftAddsRef.current = draftAdds
+    const savingRef = React.useRef(false)
+    const [statusInfo, setStatusInfo] = React.useState(null)
+
+    const dirty = draftAdds.length > 0 || draftRemoveIds.length > 0
+
+    React.useEffect(() => {
+      const id = kb.id
+      return () => {
+        if (savingRef.current) return
+        const left = draftAddsRef.current.map(function(p){return p.pickId})
+        if (left.length > 0 && apiKb.kbDropPicks) { try{ void apiKb.kbDropPicks(id, left) } catch(e){} }
+      }
+    }, [kb.id])
+
+    const loadStatus = React.useCallback(() => {
+      if (!apiKb.kbStatus) return
+      Promise.resolve(apiKb.kbStatus()).then(function(res){
+        if (res && res.ok && res.value) setStatusInfo(res.value)
+      }).catch(function(){})
+    }, [])
+
+    React.useEffect(() => { loadStatus() }, [loadStatus, kb.id, draftAdds.length, draftRemoveIds.length])
+
+    const discardDraft = React.useCallback(() => {
+      if (savingRef.current) return
+      const ids = draftAdds.map(function(p){return p.pickId})
+      if (ids.length > 0 && apiKb.kbDropPicks) { try{ void apiKb.kbDropPicks(kb.id, ids) } catch(e){} }
+      setDraftAdds([])
+      setDraftRemoveIds([])
+      onBack()
+    }, [draftAdds, kb.id, onBack])
+
+    const requestBack = React.useCallback(() => {
+      if (savingRef.current) return
+      if (!dirty) { onBack(); return }
+      modal.confirm({
+        title: t('plugin.fatiao-knowledge.kb.unsavedTitle'),
+        content: t('plugin.fatiao-knowledge.kb.unsavedBody'),
+        okText: t('plugin.fatiao-knowledge.common.confirm'),
+        cancelText: t('plugin.fatiao-knowledge.common.cancel'),
+        centered: true,
+        onOk: function(){ discardDraft() },
+      })
+    }, [dirty, modal, onBack, discardDraft])
+
+    const handlePick = () => {
+      if (savingRef.current) return
+      if (!apiKb.kbPickFiles) { mmsg.error(t('plugin.fatiao-knowledge.kb.uploadFailed')); return }
+      Promise.resolve(apiKb.kbPickFiles(kb.id)).then(function(res){
+        if (!res || !res.ok) { mmsg.error((res && res.message) || t('plugin.fatiao-knowledge.kb.uploadFailed')); return }
+        const files = Array.isArray(res.value && res.value.files) ? res.value.files : []
+        const skipped = Array.isArray(res.value && res.value.skipped) ? res.value.skipped : []
+        if (skipped.length > 0) mmsg.error(skipped[0].error + (skipped.length > 1 ? ' \u00d7' + skipped.length : ''))
+        if (files.length === 0) return
+        setDraftAdds(function(prev){
+          const seen = new Set(prev.map(function(p){return p.pickId}))
+          return prev.concat(files.filter(function(f){ return f.pickId && !seen.has(f.pickId) }))
+        })
+      }).catch(function(){ mmsg.error(t('plugin.fatiao-knowledge.kb.uploadFailed')) })
+    }
+
+    const dropDraftAdd = (pickId) => {
+      setDraftAdds(function(prev){ return prev.filter(function(p){ return p.pickId !== pickId }) })
+      if (apiKb.kbDropPicks) { try{ void apiKb.kbDropPicks(kb.id, [pickId]) } catch(e){} }
+    }
+
+    const markRemove = (f) => {
+      modal.confirm({
+        title: t('plugin.fatiao-knowledge.kb.deleteFileConfirmTitle'),
+        content: (t('plugin.fatiao-knowledge.kb.deleteFileConfirmBody') || '').replace('{name}', f.name),
+        okText: t('plugin.fatiao-knowledge.common.delete'),
+        cancelText: t('plugin.fatiao-knowledge.common.cancel'),
+        okButtonProps: { danger: true },
+        centered: true,
+        onOk: function(){ setDraftRemoveIds(function(prev){ return prev.includes(f.id) ? prev : prev.concat([f.id]) }) },
+      })
+    }
+
+    const handleSave = () => {
+      if (!dirty || savingRef.current) return
+      savingRef.current = true
+      setSaving(true)
+      const addIds = draftAdds.map(function(p){return p.pickId})
+      Promise.resolve(apiKb.kbCommitFiles(kb.id, addIds, draftRemoveIds)).then(function(res){
+        const consumed = new Set(res && res.ok && res.value && Array.isArray(res.value.consumedPickIds) ? res.value.consumedPickIds : [])
+        const removed = new Set(res && res.ok && res.value && Array.isArray(res.value.removed) ? res.value.removed : [])
+        if (res && res.ok) {
+          setDraftAdds(function(prev){ return prev.filter(function(p){ return !consumed.has(p.pickId) }) })
+          setDraftRemoveIds(function(prev){ return prev.filter(function(id){ return !removed.has(id) }) })
+        }
+        return Promise.resolve(onRefresh ? onRefresh() : null).then(function(){
+          if (!res || !res.ok) { mmsg.error((res && res.message) || t('plugin.fatiao-knowledge.kb.commitFailed')); return }
+          mmsg.success(t('plugin.fatiao-knowledge.kb.saveSuccess'))
+        })
+      }).catch(function(){ mmsg.error(t('plugin.fatiao-knowledge.kb.commitFailed')) })
+        .finally(function(){ savingRef.current = false; setSaving(false); loadStatus() })
+    }
+
+    const visibleFiles = React.useMemo(function(){
+      const rem = new Set(draftRemoveIds)
+      return (kb.files || []).filter(function(f){ return !rem.has(f.id) })
+    }, [kb.files, draftRemoveIds])
+
+    const pendingCount = (kb.files || []).filter(function(f){ return f.status === 'pending' }).length
+    const statusText = pendingCount > 0
+      ? (t('plugin.fatiao-knowledge.kb.pending') || 'pending') + ' ' + pendingCount
+      : statusInfo ? (JSON.stringify(statusInfo).slice(0, 120)) : (t('plugin.fatiao-knowledge.kb.ready') || 'ready')
+
+    const allItems = visibleFiles.map(function(f){ return { kind: 'file', file: f } }).concat(draftAdds.map(function(p){ return { kind: 'draft', draft: p } }))
+
+    const listEl = allItems.length === 0
+      ? React.createElement(antd.Empty, { description: t('plugin.fatiao-knowledge.kb.noFiles'), style: { marginTop: 40 } })
+      : React.createElement(antd.List, {
+          size: 'small',
+          dataSource: allItems,
+          renderItem: function(item){
+            if (item.kind === 'draft') {
+              const p = item.draft
+              return React.createElement(antd.List.Item, null,
+                React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', flexWrap: 'wrap' } },
+                  React.createElement(antd.Typography.Text || 'span', { ellipsis: true, style: { maxWidth: 320 } }, p.name),
+                  React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + p.ext + ' \u00b7 ' + fmtSize(p.size)),
+                  React.createElement(antd.Tag, null, t('plugin.fatiao-knowledge.kb.draftAdded')),
+                  React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ dropDraftAdd(p.pickId) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.fatiao-knowledge.kb.deleteFile'), 'aria-label': t('plugin.fatiao-knowledge.kb.deleteFile') })
+                )
+              )
+            }
+            const f = item.file
+            const tag = f.status === 'pending'
+              ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.fatiao-knowledge.kb.uploading'))
+              : f.status === 'error'
+                ? React.createElement(antd.Tag, { color: 'error' }, f.error || t('plugin.fatiao-knowledge.kb.error'))
+                : React.createElement(antd.Tag, { color: 'success' }, t('plugin.fatiao-knowledge.kb.done'))
+            return React.createElement(antd.List.Item, null,
+              React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', flexWrap: 'wrap' } },
+                React.createElement(antd.Typography.Text || 'span', { ellipsis: true, style: { maxWidth: 280 } }, f.name),
+                React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + f.ext + ' \u00b7 ' + fmtSize(f.size)),
+                tag,
+                f.status === 'error' && f.error ? React.createElement(antd.Typography.Text || 'span', { type: 'danger', style: { fontSize: 12 } }, f.error) : null,
+                React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ markRemove(f) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.fatiao-knowledge.kb.deleteFile'), 'aria-label': t('plugin.fatiao-knowledge.kb.deleteFile') })
+              )
+            )
+          },
+        })
+
+    return React.createElement('div', { className: 'ft-auto-panel ft-skills-panel', style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' } },
+      React.createElement('div', { className: 'ft-skills-header', style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--ft-border, #eee)' } },
+        React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconBack(), onClick: requestBack, disabled: saving, title: t('plugin.fatiao-knowledge.kb.back'), 'aria-label': t('plugin.fatiao-knowledge.kb.back') }),
+        React.createElement(antd.Typography.Text || 'span', { strong: true, ellipsis: true, style: { fontSize: 14, flex: 1, minWidth: 0 } }, kb.name),
+        React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, statusText),
+        React.createElement(antd.Button, { size: 'small', icon: iconUpload(), onClick: handlePick, disabled: saving, title: t('plugin.fatiao-knowledge.kb.addFiles'), 'aria-label': t('plugin.fatiao-knowledge.kb.addFiles') }, t('plugin.fatiao-knowledge.kb.addFiles')),
+        React.createElement(antd.Button, { size: 'small', onClick: function(){ if(savingRef.current) return; const ids=draftAdds.map(function(p){return p.pickId}); if(ids.length>0&&apiKb.kbDropPicks)try{void apiKb.kbDropPicks(kb.id,ids)}catch(e){}; setDraftAdds([]); setDraftRemoveIds([]) }, disabled: !dirty || saving }, t('plugin.fatiao-knowledge.kb.discard')),
+        React.createElement(antd.Button, { size: 'small', type: 'primary', disabled: !dirty, loading: saving, onClick: handleSave }, t('plugin.fatiao-knowledge.kb.save'))
+      ),
+      React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12, padding: '4px 12px' } }, t('plugin.fatiao-knowledge.kb.files') + ': ' + visibleFiles.length + (draftAdds.length ? ' +' + draftAdds.length + ' draft' : '') + (draftRemoveIds.length ? ' -' + draftRemoveIds.length : '')),
+      React.createElement('div', { className: 'ft-skills-body', style: { flex: 1, overflow: 'auto', padding: '8px 12px' } }, listEl)
+    )
+  }
+
+  // KnowledgeMain wrapper: list + detail routing
+  const KnowledgeMain = () => {
+    const AppCtx2 = antd.App && antd.App.useApp ? antd.App.useApp() : null
+    const mmsg2 = AppCtx2 ? AppCtx2.message : antd.message
+    const modal2 = AppCtx2 ? AppCtx2.modal : antd.Modal
+    const [kbs, setKbs] = React.useState([])
+    const [loading, setLoading] = React.useState(false)
+    const [createName, setCreateName] = React.useState('')
+    const [selectedId, setSelectedId] = React.useState(null)
+    const [renamingId, setRenamingId] = React.useState(null)
+    const [renameValue, setRenameValue] = React.useState('')
+
+    const refresh = React.useCallback(() => {
+      setLoading(true)
+      return Promise.resolve(apiKb.kbList()).then(function(res){
+        if (!res || !res.ok) { mmsg2.error((res && res.message) || t('plugin.fatiao-knowledge.kb.loadError')); setKbs([]); return }
+        setKbs(Array.isArray(res.value) ? res.value : [])
+      }).catch(function(){ mmsg2.error(t('plugin.fatiao-knowledge.kb.loadError')) }).finally(function(){ setLoading(false) })
+    }, [])
+
+    React.useEffect(() => { void refresh() }, [refresh])
+    React.useEffect(() => {
+      if (!apiKb.onKbProgress) return
+      const off = apiKb.onKbProgress(function(){ void refresh() })
+      return function(){ if (typeof off === 'function') off() }
+    }, [refresh])
+
+    React.useEffect(() => {
+      const hasPending = kbs.some(function(kb){ return (kb.files||[]).some(function(f){ return f.status === 'pending' }) })
+      if (!hasPending) return
+      const id = setInterval(function(){ void refresh() }, 2000)
+      return function(){ clearInterval(id) }
+    }, [kbs, refresh])
+
+    React.useEffect(() => {
+      if (selectedId && !kbs.some(function(k){ return k.id === selectedId })) setSelectedId(null)
+    }, [kbs, selectedId])
+
+    const handleCreate = () => {
+      const name = createName.trim()
+      if (!name) { mmsg2.warning(t('plugin.fatiao-knowledge.kb.nameRequired')); return }
+      Promise.resolve(apiKb.kbCreate(name)).then(function(res){
+        if (res && res.ok) { setCreateName(''); void refresh() } else mmsg2.error((res && res.message) || t('plugin.fatiao-knowledge.kb.loadError'))
+      }).catch(function(){ mmsg2.error(t('plugin.fatiao-knowledge.kb.loadError')) })
+    }
+
+    const commitRename = (kb) => {
+      const name = renameValue.trim()
+      setRenamingId(null)
+      if (!name || name === kb.name) return
+      Promise.resolve(apiKb.kbRename(kb.id, name)).then(function(res){
+        if (res && res.ok) void refresh()
+        else mmsg2.error((res && res.message) || t('plugin.fatiao-knowledge.kb.loadError'))
+      }).catch(function(){ mmsg2.error(t('plugin.fatiao-knowledge.kb.loadError')) })
+    }
+
+    const handleDelete = (kb) => {
+      modal2.confirm({
+        title: t('plugin.fatiao-knowledge.kb.deleteConfirmTitle'),
+        content: (t('plugin.fatiao-knowledge.kb.deleteConfirmBody') || '').replace('{name}', kb.name),
+        okText: t('plugin.fatiao-knowledge.common.delete'),
+        cancelText: t('plugin.fatiao-knowledge.common.cancel'),
+        okButtonProps: { danger: true },
+        centered: true,
+        onOk: function(){
+          return Promise.resolve(apiKb.kbRemove(kb.id)).then(function(res){
+            if (res && res.ok) { if (selectedId === kb.id) setSelectedId(null); void refresh() }
+            else mmsg2.error((res && res.message) || t('plugin.fatiao-knowledge.kb.loadError'))
+          }).catch(function(){ mmsg2.error(t('plugin.fatiao-knowledge.kb.loadError')) })
+        },
+      })
+    }
+
+    const selected = selectedId ? kbs.find(function(k){ return k.id === selectedId }) : null
+    if (selected) {
+      return React.createElement(KnowledgeDetail, { key: selected.id, kb: selected, onBack: function(){ setSelectedId(null) }, onRefresh: refresh })
+    }
+
+    const listEl2 = loading && kbs.length === 0
+      ? React.createElement('div', { style: { display: 'flex', justifyContent: 'center', marginTop: 40 } }, React.createElement(antd.Spin, null))
+      : !loading && kbs.length === 0
+        ? React.createElement(antd.Empty, { description: t('plugin.fatiao-knowledge.kb.empty'), style: { marginTop: 40 } })
+        : React.createElement('div', { className: 'ft-auto-list' },
+            kbs.map(function(kb){
+              const isRenaming = renamingId === kb.id
+              return React.createElement('div', {
+                key: kb.id,
+                className: 'ft-auto-item',
+                role: 'button',
+                tabIndex: 0,
+                style: { cursor: isRenaming ? 'default' : 'pointer', display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', borderBottom: '1px solid var(--ft-border, #f0f0f0)' },
+                onClick: function(){ if (isRenaming) return; setSelectedId(kb.id) },
+                onKeyDown: function(e){ if ((e.key === 'Enter' || e.key === ' ') && !isRenaming) { e.preventDefault(); setSelectedId(kb.id) } },
+              },
+                React.createElement('div', { className: 'ft-auto-item-body', style: { flex: 1, minWidth: 0 } },
+                  isRenaming
+                    ? React.createElement(antd.Input, {
+                        size: 'small',
+                        autoFocus: true,
+                        value: renameValue,
+                        placeholder: t('plugin.fatiao-knowledge.kb.renamePlaceholder'),
+                        onChange: function(e){ setRenameValue(e.target.value) },
+                        onClick: function(e){ e.stopPropagation() },
+                        onPressEnter: function(){ commitRename(kb) },
+                        onBlur: function(){ commitRename(kb) },
+                        onKeyDown: function(e){ if (e.key === 'Escape') { e.stopPropagation(); setRenamingId(null) } },
+                      })
+                    : React.createElement('div', { className: 'ft-auto-item-name', style: { fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, kb.name),
+                  !isRenaming ? React.createElement('div', { className: 'ft-auto-item-meta', style: { fontSize: 12, color: '#999' } }, t('plugin.fatiao-knowledge.kb.files') + ': ' + (kb.files||[]).length + ((kb.files||[]).some(function(f){return f.status==='pending'}) ? ' \u00b7 ' + t('plugin.fatiao-knowledge.kb.pending') : '')) : null
+                ),
+                React.createElement(antd.Space, { size: 4, onClick: function(e){ e.stopPropagation() } },
+                  !isRenaming ? React.createElement(antd.Button, { type: 'text', size: 'small', icon: iconEdit(), title: t('plugin.fatiao-knowledge.kb.rename'), 'aria-label': t('plugin.fatiao-knowledge.kb.rename'), onClick: function(e){ e.stopPropagation(); setRenamingId(kb.id); setRenameValue(kb.name) } }) : null,
+                  React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), title: t('plugin.fatiao-knowledge.common.delete'), 'aria-label': t('plugin.fatiao-knowledge.common.delete'), onClick: function(e){ e.stopPropagation(); handleDelete(kb) } })
+                )
+              )
+            })
+          )
+
+    return React.createElement('div', { className: 'ft-auto-panel ft-skills-panel', style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' } },
+      React.createElement('div', { className: 'ft-skills-header', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px', borderBottom: '1px solid var(--ft-border, #eee)' } },
+        React.createElement(antd.Typography.Text || 'span', { strong: true, style: { fontSize: 14 } }, t('plugin.fatiao-knowledge.kb.title')),
+        React.createElement(antd.Space.Compact || 'div', { style: { display: 'flex' } },
+          React.createElement(antd.Input, { size: 'small', style: { width: 180 }, placeholder: t('plugin.fatiao-knowledge.kb.createPlaceholder'), value: createName, onChange: function(e){ setCreateName(e.target.value) }, onPressEnter: handleCreate }),
+          React.createElement(antd.Button, { size: 'small', type: 'primary', icon: iconPlus(), onClick: handleCreate, title: t('plugin.fatiao-knowledge.kb.create'), 'aria-label': t('plugin.fatiao-knowledge.kb.create') })
+        )
+      ),
+      React.createElement('div', { className: 'ft-skills-body', style: { flex: 1, overflow: 'auto' } }, listEl2)
+    )
+  }
+
   const disposers = []
   // UNGATED: config-page seat is always available while the plugin is enabled,
   // so no ctx.chrome gate wraps this registration (id === slug filter selects
@@ -336,6 +649,18 @@ return (ctx) => {
       ),
     )
   }
+  disposers.push(
+    slots.register(
+      {
+        name: 'shell.main.knowledge',
+        id: 'fatiao-knowledge',
+        order: 10,
+        registrant: 'fatiao-knowledge',
+        priority: 50,
+      },
+      KnowledgeMain,
+    ),
+  )
 
   return () => {
     for (const d of disposers) d()
