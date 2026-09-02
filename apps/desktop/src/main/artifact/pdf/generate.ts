@@ -304,7 +304,9 @@ let _pdfWindow: BrowserWindow | null = null
 let _pdfWindowReady: Promise<BrowserWindow> | null = null
 
 // Destroy the hidden window on app quit (safe to register before app.whenReady).
-app.on('will-quit', () => {
+// Guarded: this module is also pulled into the agentWorker bundle, where
+// require('electron') has no app object (ELECTRON_RUN_AS_NODE bare node).
+if (app) app.on('will-quit', () => {
   if (_pdfWindow && !_pdfWindow.isDestroyed()) {
     _pdfWindow.destroy()
     _pdfWindow = null

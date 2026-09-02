@@ -19,6 +19,8 @@ const electronViteCli = join(
   desktopRoot,
   '../../node_modules/electron-vite/bin/electron-vite.js',
 )
+// Plain vite CLI — the worker config is a bare vite config (electron-vite -c silently no-ops it).
+const viteCli = join(desktopRoot, '../../node_modules/vite/bin/vite.js')
 
 const env = { ...process.env }
 if (process.platform === 'darwin') {
@@ -85,6 +87,23 @@ if (existsSync(steamDll)) {
   if (steamHelperDist && existsSync(steamHelperDist)) {
     copyFileSync(steamDll, join(steamHelperDist, 'steam_api64.dll'))
     writeFileSync(join(steamHelperDist, 'steam_appid.txt'), '1416190\n')
+  }
+}
+
+// Build self-contained agentWorker before dev so ELECTRON_RUN_AS_NODE boot succeeds.
+// electron.vite.worker.config.ts inlines pi tree into out/main/agentWorker.js.
+const workerCfg = join(desktopRoot, 'electron.vite.worker.config.ts')
+if (existsSync(workerCfg)) {
+  const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], {
+    cwd: desktopRoot,
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+  })
+  if (w.stdout) process.stdout.write(w.stdout)
+  if (w.stderr) process.stderr.write(w.stderr)
+  if (w.status !== 0) {
+    console.error('dev: worker build failed — agentWorker will be missing')
   }
 }
 

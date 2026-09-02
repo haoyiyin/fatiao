@@ -33,70 +33,10 @@ const piPackages = [
 // imports would compile to require() and fail at boot.
 const bundleIntoMain = ['zod', '@fatiao/shared', 'turndown', '@mozilla/readability', 'docx', 'exceljs', 'pptxgenjs', 'jszip']
 
-// Fix: bundle pi tree into agentWorker only. Main keeps pi external so inproc
-// path's runtime import still resolves from unpacked node_modules. Worker
-// crashes in packaged builds because pi's transitive deps are missing.
-const piTransitiveForWorker = new Set([
-  'chalk', 'cross-spawn', 'diff', 'glob', 'highlight.js', 'hosted-git-info', 'ignore', 'jiti', 'minimatch', 'proper-lockfile', 'semver', 'typebox', 'undici', 'yaml', 'grok-mermaid', 'get-east-asian-width', 'marked',
-])
-function isPiRelatedId(id: string): boolean {
-  if (!id) return false
-  if (id.startsWith('@earendil-works/')) return true
-  if (id.includes('@earendil-works')) return true
-  const base = id.startsWith('@') ? id.split('/').slice(0, 2).join('/') : id.split('/')[0]!
-  return piTransitiveForWorker.has(base) || piTransitiveForWorker.has(id)
-}
-function workerPiBundlePlugin() {
-  return {
-    name: 'worker-pi-bundle',
-    configResolved(config: any) {
-      const ro = config.build?.rollupOptions
-      if (!ro) return
-      const inp: any = ro.input
-      const isMain = inp && typeof inp === 'object' && 'agentWorker' in inp
-      if (!isMain) return
-      const orig = ro.external
-      const origList: any[] = Array.isArray(orig) ? orig : orig ? [orig] : []
-      const isPiOrig = (e: any): boolean => {
-        if (typeof e === 'string') {
-          if (e.startsWith('@earendil-works/')) return true
-          if (e === '@silvia-odwyer/photon-node') return false
-          return piTransitiveForWorker.has(e as string)
-        }
-        if (e instanceof RegExp) {
-          return ['@earendil-works/pi-coding-agent', 'chalk', 'undici', 'typebox', 'yaml'].some((id) => {
-            try { return (e as RegExp).test(id) || (e as RegExp).test(id + '/foo') } catch { return false }
-          })
-        }
-        return false
-      }
-      const filtered = origList.filter((e) => !isPiOrig(e))
-      ro.external = (id: string, importer: string | undefined, isResolved: boolean): boolean => {
-        if (id === 'electron' || id.startsWith('node:')) return true
-        if (id === '@silvia-odwyer/photon-node' || id.startsWith('@silvia-odwyer/')) return true
-        // native .node keep external — fallback handles them via original list, but be explicit
-        if (isPiRelatedId(id)) {
-          if (!importer) return false
-          const norm = importer.replace(/\\/g, '/')
-          if (norm.includes('agentWorker')) return false
-          if (isPiRelatedId(norm) || norm.includes('@earendil-works') || norm.includes('pi-coding-agent') || norm.includes('pi-agent-core') || norm.includes('pi-ai') || norm.includes('pi-tui')) return false
-          return true
-        }
-        for (const e of filtered) {
-          if (typeof e === 'string') { if (id === e || id.startsWith(e + '/')) return true }
-          else if (e instanceof RegExp) { if (e.test(id)) return true }
-          else if (typeof e === 'function') { try { if ((e as any)(id, importer, isResolved)) return true } catch { /* ignore */ } }
-        }
-        return false
-      }
-    },
-  }
-}
-
 export default defineConfig({
   main: {
     // pi-hermes-memory removed — native memory tools under agent/memory/*.
-    plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain }), workerPiBundlePlugin()],
+    plugins: [externalizeDepsPlugin({ exclude: bundleIntoMain })],
     build: {
       outDir: resolve(outDir, 'main'),
       emptyOutDir: true,
@@ -110,7 +50,6 @@ export default defineConfig({
         external: ['@silvia-odwyer/photon-node', ...piPackages],
         input: {
           index: resolve('src/main/index.ts'),
-          agentWorker: resolve('src/main/agent/sandbox/agentWorker.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),

@@ -23,7 +23,9 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 let _pptxWindow: BrowserWindow | null = null
 let _pptxWindowReady: Promise<BrowserWindow> | null = null
 
-app.on('will-quit', () => {
+// Guarded: this module is also pulled into the agentWorker bundle, where
+// require('electron') has no app object (ELECTRON_RUN_AS_NODE bare node).
+if (app) app.on('will-quit', () => {
   if (_pptxWindow && !_pptxWindow.isDestroyed()) {
     _pptxWindow.destroy()
     _pptxWindow = null
