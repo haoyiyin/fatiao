@@ -10,7 +10,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url))
@@ -21,6 +21,9 @@ const electronViteCli = join(
 )
 // Plain vite CLI — the worker config is a bare vite config (electron-vite -c silently no-ops it).
 const viteCli = join(desktopRoot, '../../node_modules/vite/bin/vite.js')
+const esbuildCli = join(desktopRoot, '../../node_modules/esbuild/bin/esbuild')
+const workerEntry = resolve(desktopRoot, 'src/main/agent/sandbox/agentWorker.ts')
+const workerOut = resolve(desktopRoot, 'out/main/agentWorker.js')
 
 const env = { ...process.env }
 if (process.platform === 'darwin') {
@@ -103,6 +106,17 @@ const workerCfg = join(desktopRoot, 'electron.vite.worker.config.ts')
 if (existsSync(workerCfg)) {
   const mainBundle = join(desktopRoot, 'out/main/index.js')
   let lastMtime = -1, polls = 0
+  function buildWorkerVite() {
+    const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
+    if (w.stdout) process.stdout.write(w.stdout)
+    if (w.stderr) process.stderr.write(w.stderr)
+    if (w.status !== 0) console.error('dev: worker build failed — agentWorker will be missing')
+    else {
+      let sizeMB = '?.?'
+      try { sizeMB = (statSync(workerOut).size / (1024 * 1024)).toFixed(1) } catch {}
+      console.log(`dev: agentWorker built (${sizeMB}MB)`)
+    }
+  }
   const iv = setInterval(() => {
     if (++polls > 225) { // 90s
       clearInterval(iv)
@@ -113,11 +127,38 @@ if (existsSync(workerCfg)) {
       const m = statSync(mainBundle).mtimeMs
       if (m === lastMtime) {
         clearInterval(iv)
-        const w = spawnSync(process.execPath, [viteCli, 'build', '-c', workerCfg], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
-        if (w.stdout) process.stdout.write(w.stdout)
-        if (w.stderr) process.stderr.write(w.stderr)
-        if (w.status !== 0) console.error('dev: worker build failed — agentWorker will be missing')
-        else console.log('dev: agentWorker built (15.7MB)')
+        // Fast esbuild path — fallback to vite on failure so dev never regresses.
+        const toPosix = (p) => p.replace(/\\/g, '/')
+        const t0 = Date.now()
+        const eb = spawnSync(process.execPath, [
+          toPosix(esbuildCli),
+          toPosix(workerEntry),
+          '--bundle',
+          '--platform=node',
+          '--format=cjs',
+          `--outfile=${toPosix(workerOut)}`,
+          '--external:electron',
+          '--external:koffi',
+          '--external:better-sqlite3',
+          '--external:ffi-rs',
+          '--external:@ff-labs/*',
+          '--external:steamworks.js',
+          '--external:@silvia-odwyer/photon-node',
+          '--external:node:*',
+          '--define:import.meta.url=import_meta_url',
+          '--banner:js=const import_meta_url = require("url").pathToFileURL(__filename).href;',
+        ], { cwd: desktopRoot, env, encoding: 'utf8', windowsHide: true })
+        if (eb.stdout) process.stdout.write(eb.stdout)
+        if (eb.stderr) process.stderr.write(eb.stderr)
+        if (eb.status === 0) {
+          let sizeMB = '?.?'
+          try { sizeMB = (statSync(workerOut).size / (1024 * 1024)).toFixed(1) } catch {}
+          const ms = Date.now() - t0
+          console.log(`dev: agentWorker built (fast esbuild, ${sizeMB}MB, ${ms}ms)`)
+        } else {
+          console.error('dev: fast esbuild worker build failed — falling back to vite')
+          buildWorkerVite()
+        }
       } else lastMtime = m
     } catch {}
   }, 400)
