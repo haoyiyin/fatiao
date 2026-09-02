@@ -23,6 +23,8 @@ extraResources:
     to: skills
   - from: kb-service
     to: kb-service
+  - from: resources/plugins
+    to: plugins
   # x64 Electron dist for the Steam helper child (win32-arm64 can't load it in-process).
   - from: dist-helper-x64
     to: steam-helper-x64
