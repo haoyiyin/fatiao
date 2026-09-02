@@ -33,13 +33,17 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { spawn, execFile } from 'node:child_process'
 import { request as httpRequest } from 'node:http'
 import { get as httpsGet } from 'node:https'
 import { pipeline } from 'node:stream/promises'
+import { fileURLToPath } from 'node:url'
+
+// Pack root — backend.js always lives at <pack>/backend.js; kb-service sidecar ships inside the pack (S7 decouple).
+const here = dirname(fileURLToPath(import.meta.url))
 
 // ── Host require port (captured at register time) ──
 let hostRequire = null
@@ -543,23 +547,7 @@ function kbSidecarGetToken() {
   return currentToken
 }
 function kbServiceDir() {
-  return electronApp.isPackaged
-    ? join(process.resourcesPath, 'kb-service')
-    : join(electronApp.getAppPath(), 'kb-service')
-}
-function kbBundledModelDir() {
-  if (!electronApp.isPackaged) return null
-  const dir = join(process.resourcesPath, 'kb-models')
-  return existsSync(dir) ? dir : null
-}
-function kbBundledRuntimePython() {
-  if (!electronApp.isPackaged) return null
-  const rel =
-    process.platform === 'win32'
-      ? ['kb-runtime', 'python', 'python.exe']
-      : ['kb-runtime', 'python', 'bin', 'python3.12']
-  const exe = join(process.resourcesPath, ...rel)
-  return existsSync(exe) ? exe : null
+  return join(here, 'kb-service')
 }
 function kbVenvPythonPath() {
   const rel =
@@ -569,7 +557,7 @@ function kbVenvPythonPath() {
   return join(sidecarDataRoot, ...rel)
 }
 function kbResolveKbPython() {
-  return kbBundledRuntimePython() ?? kbVenvPythonPath()
+  return kbVenvPythonPath()
 }
 function kbRunFile(cmd, args) {
   return new Promise((resolve) => {
@@ -634,7 +622,6 @@ async function kbDiscoverPython() {
   return null
 }
 async function kbEnsureVenv() {
-  if (kbBundledRuntimePython()) return { ok: true }
   const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
   const venvPython = kbVenvPythonPath()
   if (existsSync(venvPython)) return { ok: true }
@@ -720,7 +707,7 @@ async function kbSidecarStart() {
   const venvPython = kbResolveKbPython()
   let modelDir = null
   try {
-    modelDir = kbBundledModelDir() ?? (await kbEnsureModel())
+    modelDir = await kbEnsureModel()
   } catch (e) {
     sidecarState = 'failed'
     lastMessage = (e && e.message) || lastMessage || '模型哈希校验失败'

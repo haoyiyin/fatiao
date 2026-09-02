@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..')
 // Guard: installer must NOT bundle KB sidecar. Fail if stale bundle dirs exist.
-const offenders = ['kb-runtime', 'resources/kb-runtime', 'kb-models-bundle']
+const offenders = ['kb-runtime', 'resources/kb-runtime', 'kb-models-bundle', 'resources/kb-service']
   .map(p => join(desktop, p))
   .filter(p => existsSync(p))
 

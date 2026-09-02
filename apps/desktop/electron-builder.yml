@@ -17,8 +17,6 @@ asar: true
 extraResources:
   - from: resources/skills
     to: skills
-  - from: kb-service
-    to: kb-service
   - from: resources/plugins
     to: plugins
 asarUnpack:
