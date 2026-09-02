@@ -422,7 +422,14 @@ return (ctx) => {
     const pendingCount = (kb.files || []).filter(function(f){ return f.status === 'pending' }).length
     const statusText = pendingCount > 0
       ? (t('plugin.fatiao-knowledge.kb.pending') || 'pending') + ' ' + pendingCount
-      : statusInfo ? (JSON.stringify(statusInfo).slice(0, 120)) : (t('plugin.fatiao-knowledge.kb.ready') || 'ready')
+      : statusInfo ? (function(s){
+          if (s.error) return (t('plugin.fatiao-knowledge.kb.status.errorLabel') || 'Error:') + String(s.error)
+          var m = { ready: 'plugin.fatiao-knowledge.kb.state.ready', initializing: 'plugin.fatiao-knowledge.kb.state.initializing', degraded: 'plugin.fatiao-knowledge.kb.state.degraded', error: 'plugin.fatiao-knowledge.kb.state.error' }
+          var k = s.state && m[s.state] ? m[s.state] : 'plugin.fatiao-knowledge.kb.state.unknown'
+          var label = t(k) || s.state || 'unknown'
+          if (s.modelsReady === false) label += ' \u00b7 ' + (t('plugin.fatiao-knowledge.kb.models.notReady') || 'embedding model not ready')
+          return label
+        })(statusInfo) : (t('plugin.fatiao-knowledge.kb.ready') || 'ready')
 
     const allItems = visibleFiles.map(function(f){ return { kind: 'file', file: f } }).concat(draftAdds.map(function(p){ return { kind: 'draft', draft: p } }))
 
