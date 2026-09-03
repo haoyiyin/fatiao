@@ -247,6 +247,7 @@
     "workshop.agreementBanner": "Hãy chấp nhận Thỏa thuận pháp lý Steam Workshop trước khi tải lên",
     "workshop.agreementAction": "Mở thỏa thuận",
     "workshop.agreementHint": "Đã mở trong trình duyệt tích hợp — nhấn Agree rồi thử lại",
+    "workshop.agreementRestartHint": "Nếu bạn vừa chấp nhận thỏa thuận nhưng vẫn báo chưa chấp nhận, hãy khởi động lại Fatiao và thử lại (máy khách Steam đã lưu trạng thái vào bộ nhớ đệm).",
     "workshop.agreementOpenFailed": "Mở trang thỏa thuận thất bại",
     "settings.sandbox": "Chế độ hộp cát",
     "settings.sandboxDesc": "Chạy Fatiao trong hộp cát cách ly để tránh hệ điều hành thật và tệp quan trọng.",

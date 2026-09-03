@@ -247,6 +247,7 @@
     "workshop.agreementBanner": "Acepta el acuerdo legal del Taller de Steam antes de subir",
     "workshop.agreementAction": "Abrir acuerdo",
     "workshop.agreementHint": "Abierto en el navegador integrado — pulsa Agree y vuelve a intentarlo",
+    "workshop.agreementRestartHint": "Si acabas de aceptar el acuerdo pero sigue indicando que no está aceptado, reinicia Fatiao y vuelve a intentarlo (el cliente de Steam tiene el estado en caché).",
     "workshop.agreementOpenFailed": "Error al abrir la página del acuerdo",
     "settings.sandbox": "Modo sandbox",
     "settings.sandboxDesc": "Ejecuta fatiao en un sandbox aislado para que no toque el sistema operativo real ni archivos importantes.",

@@ -251,6 +251,7 @@
     "workshop.agreementBanner": "需先同意 Steam 工坊法律協議才能上傳",
     "workshop.agreementAction": "去同意協議",
     "workshop.agreementHint": "已在內置瀏覽器打開協議頁，請點擊 Agree 後返回重試",
+    "workshop.agreementRestartHint": "如剛接受協議仍提示未同意，請重啟 Fatiao 後重試（Steam 客戶端快取了狀態）。",
     "workshop.agreementOpenFailed": "打開協議頁失敗，請手動訪問",
     "settings.sandbox": "沙箱模式",
     "settings.sandboxDesc": "讓 fatiao 運行在隔離的沙箱環境中，避免觸碰真實的操作系統、重要文件。",

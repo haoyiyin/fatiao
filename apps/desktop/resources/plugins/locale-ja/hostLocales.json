@@ -251,6 +251,7 @@
     "workshop.agreementBanner": "アップロード前にSteamワークショップの法的同意が必要です",
     "workshop.agreementAction": "同意ページを開く",
     "workshop.agreementHint": "組み込みブラウザで開きました。Agreeをクリックしてから再試行してください",
+    "workshop.agreementRestartHint": "同意したばかりなのに未同意と表示される場合は、Fatiaoを再起動して再試行してください（Steamクライアントが状態をキャッシュしています）。",
     "workshop.agreementOpenFailed": "同意ページを開けませんでした。手動でアクセスしてください",
     "settings.sandbox": "サンドボックスモード",
     "settings.sandboxDesc": "fatiaoを隔離されたサンドボックス環境で実行し、実際のOSや重要なファイルへのアクセスを防ぎます。",

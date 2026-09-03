@@ -251,6 +251,7 @@
     "workshop.agreementBanner": "업로드하려면 먼저 Steam 워크숍 이용 약관에 동의해야 합니다",
     "workshop.agreementAction": "약관 동의하러 가기",
     "workshop.agreementHint": "내장 브라우저에서 약관 페이지를 열었습니다. Agree를 누른 후 돌아와 다시 시도하세요",
+    "workshop.agreementRestartHint": "방금 동의했는데도 동의하지 않았다고 표시되면 Fatiao를 다시 시작하고 다시 시도하세요(Steam 클라이언트가 상태를 캐시하고 있습니다).",
     "workshop.agreementOpenFailed": "약관 페이지를 열지 못했습니다. 직접 방문하세요",
     "settings.sandbox": "샌드박스 모드",
     "settings.sandboxDesc": "fatiao를 격리된 샌드박스 환경에서 실행하여 실제 운영체제와 중요한 파일에 접근하지 않도록 합니다.",
