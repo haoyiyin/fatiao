@@ -382,6 +382,7 @@ export async function publishWorkshopItem(
         }
         needsAgree = needsAgree || createdItem.needsToAcceptAgreement
       } catch (e) {
+        console.error('[workshop] raw steamworks error for', kind, slug, ':', e instanceof Error ? e.message : String(e))
         if (isWorkshopAgreementError(e)) {
           // orphan possible only first-ever attempt, Steam-side — createItem already created numeric placeholder
           setAgreementPending(dataRoot)
@@ -413,6 +414,7 @@ export async function publishWorkshopItem(
         STEAM_APP_ID,
       )
     } catch (e) {
+      console.error('[workshop] raw steamworks error for', kind, slug, ':', e instanceof Error ? e.message : String(e))
       if (isWorkshopAgreementError(e)) {
         setAgreementPending(dataRoot)
         throw new WorkshopError(

@@ -107,8 +107,7 @@ export function isWorkshopAgreementError(err: unknown): boolean {
   return (
     /needsToAcceptAgreement/i.test(msg) ||
     /UserNeedsToAcceptWorkshopLegalAgreement/i.test(msg) ||
-    /workshoplegalagreement/i.test(msg) ||
-    /generic failure from the steamworks API/i.test(msg)
+    /workshoplegalagreement/i.test(msg)
   )
 }
 
