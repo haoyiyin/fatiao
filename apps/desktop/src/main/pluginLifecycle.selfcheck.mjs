@@ -141,13 +141,14 @@ check(
   'd. re-enabled: collectEnabledPluginLocales has weather again',
 )
 
-// ── e. remove → dir gone, not in list, no factory tombstone, not resurrected ──
+// ── e. remove → dir gone, not in list, tombstoned (all slugs), not resurrected ──
 removePlugin(dataRoot, 'weather')
 check(!existsSync(weatherDir), 'e. removePlugin deletes weather dir')
 check(!listPlugins(dataRoot).some((r) => r.slug === 'weather'), 'e. listPlugins no longer has weather')
 check(
-  !existsSync(join(pluginsRoot(dataRoot), 'uninstalled.json')),
-  'e. non-factory remove does NOT write uninstalled.json',
+  existsSync(join(pluginsRoot(dataRoot), 'uninstalled.json')) &&
+    JSON.parse(readFileSync(join(pluginsRoot(dataRoot), 'uninstalled.json'), 'utf-8')).includes('weather'),
+  'e. remove tombstones every slug (weather in uninstalled.json)',
 )
 // seedBundledPlugins only seeds bundled slugs; a user slug cannot be resurrected.
 seedBundledPlugins(dataRoot)

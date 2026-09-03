@@ -5,13 +5,12 @@
 // plugin.json → null (never throws, so list operations can't blow up).
 //
 // No electron import. slugCollides additionally pulls in pluginsRoot
-// (pluginsStore) and listBundledSlugs (seedPlugins) at call time.
+// (pluginsStore) at call time.
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 import { z } from 'zod'
 import { pluginsRoot } from './pluginsStore'
-import { listBundledSlugs } from './seedPlugins'
 
 // ── Patterns (mirrored into the Zod schema below) ──
 
@@ -135,39 +134,21 @@ export function isFactoryPluginId(id: string): boolean {
   return FACTORY_ID.test(id)
 }
 
-export type SlugCollisionReason = 'active' | 'tombstone' | 'seed'
+export type SlugCollisionReason = 'active'
 
 /**
- * Resolves whether `slug` collides with any existing plugin identity: an
- * active installed plugin dir, a tombstoned (user-uninstalled) factory slug
- * in uninstalled.json, or a bundled seed slug. Returns null when the slug is
- * free to claim.
+ * Resolves whether `slug` collides with an active installed plugin dir.
+ * Bundled seed slugs and tombstoned slugs are CLAIMABLE — bundled packs are
+ * ordinary plugins; uninstalled.json is read only by seedPlugins (seed skip),
+ * never a collision gate.
  *
- * Read failures are handled fail-closed: an unreadable uninstalled.json or an
- * unenumerable active root reports a collision (reject) rather than silently
- * letting a possibly-conflicting slug through. A missing dataRoot/active root
- * is a definite empty (no active plugins) and is NOT a collision.
+ * Read failures are handled fail-closed: an unenumerable active root reports
+ * a collision (reject) rather than silently letting a possibly-conflicting
+ * slug through. A missing dataRoot/active root is a definite empty (no active
+ * plugins) and is NOT a collision.
  */
 export function slugCollisionReason(dataRoot: string, slug: string): SlugCollisionReason | null {
-  // Bundled seed slugs (factory fatiao-* + locale-* language packs) are never
-  // claimable by a user pack. listBundledSlugs() probes the seed root and
-  // returns [] when none is found (definite empty — not a collision).
-  if (listBundledSlugs().includes(slug)) return 'seed'
-
   const root = pluginsRoot(dataRoot)
-
-  // Tombstoned factory slugs (user-uninstalled) cannot be re-claimed.
-  try {
-    const tombPath = join(root, 'uninstalled.json')
-    if (existsSync(tombPath)) {
-      const raw = JSON.parse(readFileSync(tombPath, 'utf-8')) as unknown
-      const slugs = Array.isArray(raw) ? raw : []
-      if (slugs.includes(slug)) return 'tombstone'
-    }
-  } catch {
-    // Unreadable tombstones → ambiguous state → fail closed (collision).
-    return 'tombstone'
-  }
 
   // Active installed plugin dir.
   if (!existsSync(root)) return null // definite empty: no active plugins
@@ -179,7 +160,7 @@ export function slugCollisionReason(dataRoot: string, slug: string): SlugCollisi
   return null
 }
 
-/** True when `slug` collides with an active, tombstoned, or seed slug. */
+/** True when `slug` collides with an active plugin dir. */
 export function slugCollides(dataRoot: string, slug: string): boolean {
   return slugCollisionReason(dataRoot, slug) !== null
 }

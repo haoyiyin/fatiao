@@ -96,6 +96,31 @@ function disabledPath(dataRoot: string): string {
   return join(skillsRoot(dataRoot), 'disabled.json')
 }
 
+function uninstalledPath(dataRoot: string): string {
+  return join(skillsRoot(dataRoot), 'uninstalled.json')
+}
+
+function readUninstalled(dataRoot: string): Set<string> {
+  const p = uninstalledPath(dataRoot)
+  if (!existsSync(p)) return new Set()
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (!Array.isArray(raw)) return new Set()
+    return new Set(
+      raw.filter((x): x is string => typeof x === 'string' && isSafeSlug(x)),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+function writeUninstalled(dataRoot: string, set: Set<string>): void {
+  const root = skillsRoot(dataRoot)
+  mkdirSync(root, { recursive: true })
+  const list = [...set].sort()
+  writeFileSync(uninstalledPath(dataRoot), JSON.stringify(list, null, 2), 'utf-8')
+}
+
 // ── Path jail ──
 
 function assertInside(absPath: string, root: string): string {
@@ -407,6 +432,10 @@ export function removeSkill(
   // also clean disabled entry if present
   const disabled = readDisabled(dataRoot)
   if (disabled.delete(slug)) writeDisabled(dataRoot, disabled)
+  // tombstone: removed skills must never be re-seeded
+  const uninstalled = readUninstalled(dataRoot)
+  uninstalled.add(slug)
+  writeUninstalled(dataRoot, uninstalled)
   return { removed: true }
 }
 
@@ -607,7 +636,10 @@ export function seedDefaultSkills(dataRoot: string): void {
     return
   }
 
+  // tombstone skip: removed skills must never be re-seeded
+  const uninstalled = readUninstalled(dataRoot)
   for (const slug of FACTORY_SKILLS) {
+    if (uninstalled.has(slug)) continue
     const destDir = join(root, slug)
     if (existsSync(join(destDir, 'SKILL.md'))) continue
 

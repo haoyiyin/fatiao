@@ -17,7 +17,7 @@
  *   (b) every pack key has zh AND en value (both shipped locales present)
  *   (c) W3 unprefixed registration → t('code', key) returns the pack value
  *   (d) no hardcoded `const <code>` dict in i18n.ts  (host has no cheat)
- *   (e) 'locale-<code>' is a bundled seed slug (slugCollides true, not user-claimable)
+ *   (e) 'locale-<code>' is a bundled seed slug (claimable when no active dir)
  *   (f) BIDIRECTIONAL parity: every zh key (MESSAGE_KEYS ∩ zh dict) exists in
  *       the pack with a non-empty value and placeholder tokens matching zh.
  */
@@ -150,9 +150,9 @@ for (const code of PACKS) {
   check(`(c) t('${code}', key) returns pack value for every key (${cOk}/${packKeys.length})`, cOk === packKeys.length)
   resetLocaleOverlays([code])
 
-  // ── (e) user-loadable slug ──
+  // ── (e) bundled slug is claimable (ordinary asset — no reserved slugs) ──
   check(`manifest id === 'locale-${code}'`, manifest.id === 'locale-' + code)
-  check(`slugCollides recognizes 'locale-${code}' as a bundled seed slug`, slugCollides('', 'locale-' + code) === true)
+  check(`'locale-${code}' is claimable when no active dir (bundled packs are ordinary)`, slugCollides('', 'locale-' + code) === false)
   let parsed = false
   try {
     parsePluginManifest(manifest)

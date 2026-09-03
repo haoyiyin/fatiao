@@ -348,24 +348,24 @@ check(authorFails('Bad_Slug', 'Bad', 'bad'), 'reject slug Bad_Slug')
 check(authorFails('UPPER', 'Bad', 'bad'), 'reject slug UPPER')
 check(authorFails('ok-slug', '', 'bad'), 'reject empty name')
 
-let reservedSlugFailed = false
-let reservedSlugMsg = ''
+// Bundled slugs are ordinary — authoring a seed slug succeeds (no reserved error)
+let seedSlugAuthorOk = false
 try {
-  authorPlugin(dataRoot, {
+  const r = authorPlugin(dataRoot, {
     slug: 'fatiao-models',
-    name: 'Bad',
-    description: 'bad',
+    name: 'Fatiao Models',
+    description: 'seed slug is claimable',
     tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
   })
+  seedSlugAuthorOk = r.slug === 'fatiao-models'
 } catch (e) {
-  reservedSlugFailed = true
-  reservedSlugMsg = e instanceof Error ? e.message : String(e)
+  seedSlugAuthorOk = false
 }
-check(reservedSlugFailed, 'author rejects reserved seed slug fatiao-models')
-check(
-  reservedSlugMsg.includes('E_PLUGIN_RESERVED_SLUG'),
-  'reserved slug error names E_PLUGIN_RESERVED_SLUG',
-)
+check(seedSlugAuthorOk, 'author succeeds for bundled seed slug fatiao-models (ordinary asset)')
+// cleanup so later counts not polluted
+try { await removePlugin(dataRoot, 'fatiao-models') } catch {}
+// suppress uninstalled.json tombstone for this synthetic author so later checks stay clean
+try { const p = join(dataRoot, 'agent', 'plugins', 'uninstalled.json'); if (existsSync(p)) { const t = JSON.parse(readFileSync(p,'utf-8')); const f=t.filter(s=>s!=='fatiao-models'); if(f.length===0) rmSync(p); else writeFileSync(p, JSON.stringify(f,null,2)) } } catch {}
 
 let missingToolsFailed = false
 try {
@@ -1437,25 +1437,24 @@ rmSync(importRoot, { recursive: true, force: true })
     'P1b getPluginDetail fatiao-knowledge works',
   )
 
-  // authorPlugin still rejects the reserved slug (no allowFactory path).
-  let fkAuthorFailed = false
-  let fkAuthorMsg = ''
+  // Bundled slugs are ordinary — authoring same slug succeeds (overwrite), not reserved.
+  let fkAuthorOk = false
   try {
-    authorPlugin(factoryRoot, {
+    const r = authorPlugin(factoryRoot, {
       slug: 'fatiao-knowledge',
-      name: 'Bad',
-      description: 'bad',
+      name: 'Overwrite',
+      description: 'overwrite bundled slug',
       tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
     })
-  } catch (e) {
-    fkAuthorFailed = true
-    fkAuthorMsg = e instanceof Error ? e.message : String(e)
+    fkAuthorOk = r.slug === 'fatiao-knowledge'
+  } catch { fkAuthorOk = false }
+  check(fkAuthorOk, 'P1b authorPlugin succeeds overwriting bundled slug fatiao-knowledge (ordinary asset)')
+  // restore factory dir for tombstone/seed checks below
+  {
+    fs.mkdirSync(join(fkDir, 'ui'), { recursive: true })
+    fs.writeFileSync(join(fkDir, 'plugin.json'), JSON.stringify({ id: 'fatiao.knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }), 'utf-8')
+    fs.writeFileSync(join(fkDir, 'ui', 'client.js'), seedClient, 'utf-8')
   }
-  check(fkAuthorFailed, 'P1b authorPlugin rejects reserved slug fatiao-knowledge')
-  check(
-    fkAuthorMsg.includes('E_PLUGIN_RESERVED_SLUG'),
-    'P1b reserved slug error names E_PLUGIN_RESERVED_SLUG',
-  )
 
   // removePlugin writes a tombstone; seedBundledPlugins then must NOT recreate it.
   removePlugin(factoryRoot, 'fatiao-knowledge')

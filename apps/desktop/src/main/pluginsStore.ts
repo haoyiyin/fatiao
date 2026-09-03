@@ -20,7 +20,6 @@ import {
   readPluginManifestFile,
   readPluginManifestFailure,
   formatZodIssues,
-  slugCollisionReason,
   SEMVER,
   PURGE_KEYS,
   type PurgeKey,
@@ -782,16 +781,8 @@ export function importPluginDir(
       `Plugin directory slug '${slug}' does not match manifest.id '${manifest.id}'`,
     )
   }
-  // Reject collisions that a user pack can never claim: a tombstoned factory
-  // slug or a bundled seed slug. A collision with an ACTIVE user plugin is
-  // allowed here — importPluginDir has same-slug overwrite/upgrade semantics
-  // (the existing dir is parked and replaced below).
-  const collision = slugCollisionReason(dataRoot, slug)
-  if (collision === 'tombstone' || collision === 'seed') {
-    throw new Error(
-      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`, // slug 冲突
-    )
-  }
+  // Bundled/tombstoned slugs are ordinary — same-slug import overwrites via
+  // park semantics; no reserved-slug rejection remains.
 
   // Validate bricks BEFORE parking dest so a bad pack cannot delete a live plugin.
   let tools: unknown[] = []
@@ -984,15 +975,8 @@ export function authorPlugin(
 ): PluginRow {
   const slug = input.slug.trim()
   if (!isSafeSlug(slug)) throw new Error('Invalid plugin slug')
-  // Reject collisions a user pack can never claim (tombstone / seed). A
-  // collision with an ACTIVE user plugin is allowed — authorPlugin overwrites
-  // in place to update the same slug.
-  const collision = slugCollisionReason(dataRoot, slug)
-  if (collision === 'tombstone' || collision === 'seed') {
-    throw new Error(
-      `${PLUGIN_ERR.RESERVED_SLUG}: ${PLUGIN_ERR_ZH.E_PLUGIN_RESERVED_SLUG}`, // slug 冲突
-    )
-  }
+  // Bundled/tombstoned slugs are ordinary — same-slug author overwrites in
+  // place; no reserved-slug rejection remains.
   const name = input.name.trim()
   const description = input.description.trim()
   if (!name) throw new Error('Plugin name is required')
@@ -1357,12 +1341,11 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
 
   rmSync(pluginDir, { recursive: true, force: true })
 
-  // Factory disk packs (fatiao-*) are seeded by seedBundledPlugins only on
-  // first install (existing plugin dir is a user asset, never overwritten);
-  // tombstone the slug so a user uninstall persists across future seeds.
+  // Tombstone every removed slug so future bundled seeds (any slug)
+  // never resurrect it. Bundled packs are ordinary assets — no privilege.
   // Written synchronously (before any purge await) so a non-awaited call
   // still leaves the tombstone before its promise resolves.
-  if (/^fatiao-/.test(slug)) {
+  {
     const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
     let slugs: string[] = []
     try {

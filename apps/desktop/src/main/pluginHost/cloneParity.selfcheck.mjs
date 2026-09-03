@@ -3,13 +3,11 @@
  * pluginHost/cloneParity selfcheck — run:
  *   node apps/desktop/src/main/pluginHost/cloneParity.selfcheck.mjs
  *
- * Clone-pack parity proof: a user-authored pack (own slug, no fatiao-*
- * privileges) reproduces every factory behavior exposed on the public
- * surfaces. The ONLY asymmetry is slug reservation — a user can never claim a
- * fatiao-* / fatiao. slug, so they cannot overwrite a factory pack. Everything
- * else (capability gate, manifest pins, default pins, retrieval
- * tool resolution, seat registration, client.js validation) behaves identically
- * for a non-factory slug.
+ * Clone-pack parity proof: a user-authored pack (own slug) reproduces every
+ * factory behavior exposed on the public surfaces. Bundled packs are ordinary
+ * assets — no reserved slugs; same-slug overwrite is allowed. Everything
+ * (capability gate, manifest pins, default pins, retrieval tool resolution,
+ * seat registration, client.js validation) behaves identically for any slug.
  */
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -182,16 +180,14 @@ try {
   check('validateClientJs passes clone-knowledge client.js', knowledgeValid)
   check('validateClientJs passes clone-models client.js', modelsValid)
 
-  // NEGATIVE: slug collision protection is the ONLY asymmetry — a user CANNOT
-  // claim a slug that collides with a bundled seed slug / factory pack.
-  check('collision: bundled seed slug fatiao-knowledge rejected', slugCollides(dataRoot, 'fatiao-knowledge') === true)
+  // Bundled packs are ordinary: without an active dir, their slug is free.
+  // Only an active dir causes a collision.
+  check('collision: bundled seed slug fatiao-knowledge is free (no active dir)', slugCollides(dataRoot, 'fatiao-knowledge') === false)
   check('collision: free slug clone-x passes', slugCollides(dataRoot, 'clone-x') === false)
   check('collision: active clone-knowledge rejected', slugCollides(dataRoot, 'clone-knowledge') === true)
   check('collision: active clone-models rejected', slugCollides(dataRoot, 'clone-models') === true)
 
-  // A factory-shaped slug on disk is still a collision — it can never be
-  // claimed as a new user pack (seed slug), even though readUserPluginRow
-  // itself no longer rejects on prefix reservation.
+  // A factory-shaped slug on disk IS an active collision (active dir exists).
   const reservedDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
   mkdirSync(join(reservedDir, 'ui'), { recursive: true })
   writeFileSync(
@@ -199,7 +195,7 @@ try {
     JSON.stringify({ id: 'fatiao-knowledge', name: 'x', version: '1.0.0', api: 2, bricks: ['ui'] }, null, 2),
   )
   writeFileSync(join(reservedDir, 'ui', 'client.js'), CLONE_MODELS_CLIENT)
-  check('factory slug on disk is a seed collision', slugCollides(dataRoot, 'fatiao-knowledge') === true)
+  check('factory slug on disk is an active collision', slugCollides(dataRoot, 'fatiao-knowledge') === true)
 
   // ── prompt-slot parity: a user pack with capabilities.prompt + the `prompt`
   // option + config.prompt WINS the system-prompt slot via resolvePromptTemplate

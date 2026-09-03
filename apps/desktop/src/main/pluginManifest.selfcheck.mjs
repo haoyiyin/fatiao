@@ -161,22 +161,25 @@ function makeDir(files) {
   check('isFactoryPluginId fatiao.workspace false', !isFactoryPluginId('fatiao.workspace'))
   check('isFactoryPluginId weather false', !isFactoryPluginId('weather'))
 
-  // ── slug collision (replaces prefix reservation): tombstone / seed reject,
-  //    ordinary free slug passes ──
+  // ── slug collision: only active installed dirs collide. Bundled seed
+  //    slugs and tombstoned slugs are CLAIMABLE (ordinary assets). ──
   const collisionRoot = mkdtempSync(join(tmpdir(), 'pluginManifest-collide-'))
   try {
     const agent = join(collisionRoot, 'agent', 'plugins')
-    // tombstoned factory slug cannot be re-claimed
     mkdirSync(agent, { recursive: true })
+    // tombstoned slug is claimable (no longer a collision)
     writeFileSync(join(agent, 'uninstalled.json'), JSON.stringify(['tomb-workspace'], null, 2))
-    check('collision: tombstoned slug rejected', slugCollides(collisionRoot, 'tomb-workspace') === true)
-    // bundled seed slug (factory fatiao-* / locale-* language pack) rejected
-    check('collision: bundled seed slug rejected', slugCollides(collisionRoot, 'locale-ja') === true)
+    check('collision: tombstoned slug is claimable (not a collision)', slugCollides(collisionRoot, 'tomb-workspace') === false)
+    // bundled seed slug is claimable (no active dir)
+    check('collision: bundled seed slug is claimable (no active dir)', slugCollides(collisionRoot, 'locale-ja') === false)
     // ordinary free slug passes
     check('collision: ordinary free slug passes', slugCollides(collisionRoot, 'weather') === false)
     // active installed slug collides
     mkdirSync(join(agent, 'mypack'), { recursive: true })
     check('collision: active installed slug rejected', slugCollides(collisionRoot, 'mypack') === true)
+    // tombstoned slug WITH active dir still collides via active
+    mkdirSync(join(agent, 'tomb-workspace'), { recursive: true })
+    check('collision: tombstoned slug with active dir still collides (active)', slugCollides(collisionRoot, 'tomb-workspace') === true)
   } finally {
     rmSync(collisionRoot, { recursive: true, force: true })
   }
