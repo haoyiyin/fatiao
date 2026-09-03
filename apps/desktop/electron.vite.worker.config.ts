@@ -1,11 +1,30 @@
 import { resolve } from 'path'
 import { defineConfig } from 'vite'
 
+const electronStub = resolve('src/main/agent/sandbox/electronStub.ts')
+const electronStubPlugin = () => ({
+  name: 'alias-electron-to-stub',
+  resolveId(id: string) {
+    if (id === 'electron' || id.startsWith('electron/')) return electronStub
+    return null
+  },
+})
+// Dynamic require('electron') is not intercepted by resolveId/alias (ESM import path only).
+// Use renderChunk to replace emitted require("electron") with an inline stub object
+// (all remaining sites are guarded by try/catch; object shim satisfies destructuring).
+const electronRequireStubPlugin = () => ({
+  name: 'stub-electron-requires',
+  renderChunk(code: string) {
+    if (!code.includes('require("electron")') && !code.includes("require('electron')")) return null
+    return code.replace(/require\(["']electron["']\)/g, '({ app: void 0 })')
+  },
+})
+
 function isWorkerExternal(id: string): boolean {
   // AllowList only — everything else bundled. Match bare + absolute paths.
   const has = (frag: string) => id === frag || id.startsWith(frag + '/') || id.includes('/' + frag + '/') || id.includes(frag)
   const bareOk = (frag: string) => id === frag || id.startsWith(frag + '/')
-  if (id === 'electron' || id.startsWith('electron/') || id.startsWith('node:') || has('node_modules/electron')) return true
+  if (id.startsWith('node:') || has('node_modules/electron')) return true
   if (bareOk('@silvia-odwyer/photon-node') || id.includes('@silvia-odwyer/photon-node')) return true
   if (bareOk('koffi') || id.includes('/koffi/')) return true
   if (bareOk('better-sqlite3') || id.includes('better-sqlite3')) return true
@@ -25,6 +44,8 @@ function isWorkerExternal(id: string): boolean {
 }
 
 export default defineConfig({
+  resolve: { alias: { electron: electronStub } },
+  plugins: [electronStubPlugin() as any, electronRequireStubPlugin() as any],
   ssr: { noExternal: true },
   build: {
     target: 'node20',
