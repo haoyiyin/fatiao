@@ -48,7 +48,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
     ),
   ])
 
-  // Provider display-name map — plugin_* labels use provider name, not model name.
+  // Provider display-name map — plugin_* labels use model name first, fallback to provider name.
   const providerNames = new Map<string, string>()
   if (providersRes.ok && Array.isArray(providersRes.value.providers)) {
     for (const p of providersRes.value.providers) {
@@ -91,7 +91,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
       seen.add(value)
       opts.push({
         label: m.providerId.startsWith('plugin_')
-          ? (providerNames.get(m.providerId) ?? m.name ?? m.id)
+          ? (m.name ?? m.id ?? providerNames.get(m.providerId))
           : `${m.providerId} / ${m.name ?? m.id}`,
         value,
         providerId: m.providerId,
