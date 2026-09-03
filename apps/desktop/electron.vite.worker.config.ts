@@ -15,8 +15,37 @@ const electronStubPlugin = () => ({
 const electronRequireStubPlugin = () => ({
   name: 'stub-electron-requires',
   renderChunk(code: string) {
-    if (!code.includes('require("electron")') && !code.includes("require('electron')")) return null
-    return code.replace(/require\(["']electron["']\)/g, '({ app: void 0 })')
+    let out = code
+    let changed = false
+    if (out.includes('require("electron")') || out.includes("require('electron')")) {
+      out = out.replace(/require\(["']electron["']\)/g, '({ app: void 0 })')
+      changed = true
+    }
+    // normalize trailing-slash core requires (e.g. readable-stream emits require("string_decoder/"))
+    // generic safe regex: only bare single-word core names with trailing slash, no @scoped or relative paths
+    if (/require\("[a-z_][a-z0-9_]*\/"\)/.test(out) || /require\('[a-z_][a-z0-9_]*\/'\)/.test(out)) {
+      out = out.replace(/require\("([a-z_][a-z0-9_]*)\/"\)/g, 'require("$1")')
+      out = out.replace(/require\('([a-z_][a-z0-9_]*)\/'\)/g, 'require("$1")')
+      changed = true
+    }
+    return changed ? out : null
+  },
+  generateBundle(_opts: unknown, bundle: Record<string, { type: string; code?: string }>) {
+    for (const chunk of Object.values(bundle)) {
+      if (chunk.type !== 'chunk' || !chunk.code) continue
+      let out = chunk.code
+      let changed = false
+      if (out.includes('require("electron")') || out.includes("require('electron')")) {
+        out = out.replace(/require\(["']electron["']\)/g, '({ app: void 0 })')
+        changed = true
+      }
+      if (/require\("[a-z_][a-z0-9_]*\/"\)/.test(out) || /require\('[a-z_][a-z0-9_]*\/'\)/.test(out)) {
+        out = out.replace(/require\("([a-z_][a-z0-9_]*)\/"\)/g, 'require("$1")')
+        out = out.replace(/require\('([a-z_][a-z0-9_]*)\/'\)/g, 'require("$1")')
+        changed = true
+      }
+      if (changed) chunk.code = out
+    }
   },
 })
 
