@@ -415,6 +415,8 @@ const api = {
     previewPath?: string
     extraTags?: string[]
   }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
+  workshopOpenExternal: (payload: { url: string }): Promise<unknown> =>
+    ipcRenderer.invoke('workshop:openExternal', payload),
 
   // ── Memory (hermes markdown) ──
   memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),

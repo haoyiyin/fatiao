@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Empty, List, Space, Tag, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
-import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 
 const { Text } = Typography
@@ -40,7 +39,6 @@ export default function WorkshopList(props: {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
-  const { store, dispatch } = useSession()
   const [items, setItems] = useState<WorkshopItem[]>([])
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -73,38 +71,16 @@ export default function WorkshopList(props: {
 
   const openAgreement = useCallback(async (): Promise<boolean> => {
     const url = activeAgreementUrl
-    let sid = store.activeSessionId
-    if (!sid) {
-      const uuid = (): string => {
-        if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
-        return `${Date.now()}-${Math.random()}`
-      }
-      const sid0 = uuid()
-      dispatch({ type: 'session/create', sessionId: sid0 })
-      sid = sid0
-    }
     try {
-      const created = await api().browser.create({ url })
-      if (!created.ok || !created.value?.tabId) {
-        msg.error(t(locale, 'workshop.agreementOpenFailed'))
-        return false
-      }
-      dispatch({
-        type: 'ui/openBrowserTab',
-        sessionId: sid,
-        tab: {
-          id: created.value.tabId,
-          title: created.value.state?.title ?? '',
-          url: created.value.state?.url ?? url,
-        },
-      })
+      await api().workshopOpenExternal({ url })
       msg.info(t(locale, 'workshop.agreementHint'))
+      msg.info(t(locale, 'workshop.agreementRestartHint'))
       return true
     } catch {
       msg.error(t(locale, 'workshop.agreementOpenFailed'))
       return false
     }
-  }, [activeAgreementUrl, locale, msg, store.activeSessionId, dispatch])
+  }, [activeAgreementUrl, locale, msg])
 
   useEffect(() => {
     if (!showAgreement) {
@@ -113,16 +89,11 @@ export default function WorkshopList(props: {
     }
     if (autoOpenedRef.current) return
     if (autoOpenedAgreementUrls.has(activeAgreementUrl)) return
-    // Defer until a session exists — on fresh boot activeSessionId is still null,
-    // and openAgreement would otherwise error (spurious toast) before any session.
-    if (!store.activeSessionId) return
     autoOpenedRef.current = true
     void openAgreement().then((ok) => {
-      // Only remember the URL once the tab actually opened, so a failed
-      // browser.create is retried on the next attempt rather than skipped.
       if (ok) autoOpenedAgreementUrls.add(activeAgreementUrl)
     })
-  }, [showAgreement, openAgreement, activeAgreementUrl, store.activeSessionId])
+  }, [showAgreement, openAgreement, activeAgreementUrl])
 
   const handleAgreementClose = useCallback(() => {
     setLocalAgreement(false)

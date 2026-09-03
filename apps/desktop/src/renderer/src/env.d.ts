@@ -240,6 +240,7 @@ automationPing: () => Promise<unknown>
     workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }) => Promise<unknown>
     workshopUnsubscribe: (args: { itemId: string; kind: 'skill' | 'plugin' }) => Promise<unknown>
     workshopSync: () => Promise<unknown>
+    workshopOpenExternal: (payload: { url: string }) => Promise<unknown>
     workshopUpload: (args: {
       kind: 'skill' | 'plugin'
       slug: string

@@ -266,6 +266,7 @@ export type MessageKey =
   | 'workshop.agreementBanner'
   | 'workshop.agreementAction'
   | 'workshop.agreementHint'
+  | 'workshop.agreementRestartHint'
   | 'workshop.agreementOpenFailed'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
@@ -616,6 +617,7 @@ const zh: Record<MessageKey, string> = {
   'workshop.agreementBanner': '需先同意 Steam 工坊法律协议才能上传',
   'workshop.agreementAction': '去同意协议',
   'workshop.agreementHint': '已在内置浏览器打开协议页，请点击 Agree 后返回重试',
+  'workshop.agreementRestartHint': '如刚接受协议仍提示未同意，请重启 Fatiao 后重试（Steam 客户端缓存了状态）',
   'workshop.agreementOpenFailed': '打开协议页失败，请手动访问',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
@@ -972,6 +974,7 @@ const en: Record<MessageKey, string> = {
   'workshop.agreementBanner': 'Accept the Steam Workshop Legal Agreement before uploading',
   'workshop.agreementAction': 'Open Agreement',
   'workshop.agreementHint': 'Opened in the embedded browser — click Agree, then retry',
+  'workshop.agreementRestartHint': 'If you just accepted the agreement but it still says not accepted, restart Fatiao and retry (the Steam client caches the state).',
   'workshop.agreementOpenFailed': 'Failed to open the agreement page',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',

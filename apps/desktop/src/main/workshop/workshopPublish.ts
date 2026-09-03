@@ -47,6 +47,31 @@ import {
 export const WORKSHOP_AGREEMENT_URL =
   'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
 export const UGC_VISIBILITY_PUBLIC = 0
+
+// ── Agreement pending marker (fail-fast) ──
+function agreementPendingPath(dataRoot: string): string {
+  return join(dataRoot, 'agent', 'workshop-agreement-pending.json')
+}
+export function isAgreementPending(dataRoot: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(agreementPendingPath(dataRoot), 'utf-8')) as unknown
+    return (raw as { pending?: unknown })?.pending === true
+  } catch {
+    return false
+  }
+}
+export function setAgreementPending(dataRoot: string): void {
+  const target = agreementPendingPath(dataRoot)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, JSON.stringify({ pending: true }, null, 2), 'utf-8')
+}
+export function clearAgreementPending(dataRoot: string): void {
+  try {
+    rmSync(agreementPendingPath(dataRoot), { force: true })
+  } catch {
+    // tolerate missing
+  }
+}
 export const UGC_VISIBILITY_FRIENDS = 1
 export const UGC_VISIBILITY_PRIVATE = 2
 
@@ -328,6 +353,14 @@ export async function publishWorkshopItem(
     }
   }
 
+  if (isAgreementPending(dataRoot)) {
+    throw new WorkshopError(
+      WORKSHOP_NEEDS_AGREEMENT_CODE,
+      '请先在 Steam 接受工坊法律协议',
+      WORKSHOP_AGREEMENT_URL,
+    )
+  }
+
   const staging = stageWorkshopPackage(kind, slug, contentPath)
   let created = false
   let needsAgree = false
@@ -340,6 +373,7 @@ export async function publishWorkshopItem(
         writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
         created = true
         if (createdItem.needsToAcceptAgreement === true) {
+          setAgreementPending(dataRoot)
           throw new WorkshopError(
             WORKSHOP_NEEDS_AGREEMENT_CODE,
             '请先在 Steam 接受工坊法律协议',
@@ -349,6 +383,8 @@ export async function publishWorkshopItem(
         needsAgree = needsAgree || createdItem.needsToAcceptAgreement
       } catch (e) {
         if (isWorkshopAgreementError(e)) {
+          // orphan possible only first-ever attempt, Steam-side — createItem already created numeric placeholder
+          setAgreementPending(dataRoot)
           throw new WorkshopError(
             WORKSHOP_NEEDS_AGREEMENT_CODE,
             '请先在 Steam 接受工坊法律协议',
@@ -378,6 +414,7 @@ export async function publishWorkshopItem(
       )
     } catch (e) {
       if (isWorkshopAgreementError(e)) {
+        setAgreementPending(dataRoot)
         throw new WorkshopError(
           WORKSHOP_NEEDS_AGREEMENT_CODE,
           '请先在 Steam 接受工坊法律协议',
@@ -387,6 +424,7 @@ export async function publishWorkshopItem(
       throw e
     }
     needsAgree = needsAgree || Boolean(updated.needsToAcceptAgreement)
+    clearAgreementPending(dataRoot)
   } finally {
     rmSync(staging, { recursive: true, force: true })
   }

@@ -2,7 +2,6 @@ import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { App, Button, Form, Input, Modal, Select, Typography } from 'antd'
 import { CloudUploadOutlined } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
-import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
 
 const { Text } = Typography
@@ -35,32 +34,7 @@ export default function WorkshopUploadButton(props: {
   const { message: msg } = App.useApp()
   const { settings } = useSettings()
   const { locale } = settings
-  const { store, dispatch } = useSession()
 
-  const openAgreementInBrowser = async (url: string): Promise<boolean> => {
-    let sid = store.activeSessionId
-    if (!sid) {
-      const genUuid = (): string => {
-        if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
-        return `${Date.now()}-${Math.random()}`
-      }
-      const sid0 = genUuid()
-      dispatch({ type: 'session/create', sessionId: sid0 })
-      sid = sid0
-    }
-    const created = await api().browser.create({ url })
-    if (!created.ok || !created.value?.tabId) return false
-    dispatch({
-      type: 'ui/openBrowserTab',
-      sessionId: sid,
-      tab: {
-        id: created.value.tabId,
-        title: created.value.state?.title ?? '',
-        url: created.value.state?.url ?? url,
-      },
-    })
-    return true
-  }
   const [open, setOpen] = useState(false)
   const [slug, setSlug] = useState<string>()
   const [title, setTitle] = useState('')
@@ -140,109 +114,28 @@ export default function WorkshopUploadButton(props: {
         if (res.value.needsToAcceptAgreement) {
           const url = res.value.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
           props.onNeedAgreement?.(url)
-          try {
-            await openAgreementInBrowser(url)
-          } catch {
-            // open failed — fall through to retry messaging below
-          }
-          // one-shot silent retry ~8s after agreement tab opened
-          await new Promise((r) => setTimeout(r, 8000))
-          try {
-            const retry = (await doUpload()) as IpcResult
-            if (retry?.ok && !retry.value.needsToAcceptAgreement) {
-              msg.success(
-                t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
-              )
-              props.onUploaded?.()
-              setOpen(false)
-              return
-            }
-            if (
-              (retry?.ok && retry.value.needsToAcceptAgreement) ||
-              (retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT'
-            ) {
-              const rUrl =
-                (retry as { agreementUrl?: string })?.agreementUrl ||
-                (retry as { value?: { agreementUrl?: string } })?.value?.agreementUrl ||
-                url
-              msg.warning(`${t(locale, 'workshop.legalAgreement')} ${rUrl}`)
-              // keep existing agreement messaging
-              if ((retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT') {
-                msg.warning(t(locale, 'workshop.agreementBanner'))
-              }
-              msg.info(t(locale, 'workshop.agreementHint'))
-              setOpen(false)
-              return
-            }
-            if (retry?.ok) {
-              msg.success(
-                t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
-              )
-              props.onUploaded?.()
-              setOpen(false)
-              return
-            }
-          } catch {
-            // retry threw — fall through to original agreement messaging
-          }
+          try { await api().workshopOpenExternal({ url }) } catch {}
           msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
           msg.info(t(locale, 'workshop.agreementHint'))
-        } else {
-          msg.success(
-            t(locale, res.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
-          )
-          props.onUploaded?.()
+          msg.info(t(locale, 'workshop.agreementRestartHint'))
+          setOpen(false)
+          return
         }
+        msg.success(
+          t(locale, res.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+        )
+        props.onUploaded?.()
         setOpen(false)
         return
       }
       if (res?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT') {
         const url = res.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
         props.onNeedAgreement?.(url)
-        try {
-          await openAgreementInBrowser(url)
-        } catch {
-          // open failed — fall through to retry
-        }
-        await new Promise((r) => setTimeout(r, 8000))
-        try {
-          const retry = (await doUpload()) as IpcResult
-          if (retry?.ok && !retry.value.needsToAcceptAgreement) {
-            msg.success(
-              t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
-            )
-            props.onUploaded?.()
-            setOpen(false)
-            return
-          }
-          if (
-            (retry?.ok && retry.value.needsToAcceptAgreement) ||
-            (retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT'
-          ) {
-            const rUrl =
-              (retry as { agreementUrl?: string })?.agreementUrl ||
-              (retry as { value?: { agreementUrl?: string } })?.value?.agreementUrl ||
-              url
-            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${rUrl}`)
-            msg.warning(t(locale, 'workshop.agreementBanner'))
-            msg.info(t(locale, 'workshop.agreementHint'))
-            setOpen(false)
-            return
-          }
-          if (retry?.ok) {
-            msg.success(
-              t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
-            )
-            props.onUploaded?.()
-            setOpen(false)
-            return
-          }
-        } catch {
-          // retry threw — fall through
-        }
+        try { await api().workshopOpenExternal({ url }) } catch {}
         msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
         msg.warning(t(locale, 'workshop.agreementBanner'))
         msg.info(t(locale, 'workshop.agreementHint'))
+        msg.info(t(locale, 'workshop.agreementRestartHint'))
         setOpen(false)
         return
       }

@@ -1,5 +1,6 @@
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, shell } from 'electron'
 import { z } from 'zod'
+import { isTrustedSender } from '../agentIpc'
 import {
   isSteamAvailable,
   isHelperMode,
@@ -215,4 +216,24 @@ export function registerWorkshopIpc(dataRoot: string): void {
       }
     },
   )
+
+  ipcMain.handle('workshop:openExternal', async (e, params: unknown) => {
+    const mainContents = BrowserWindow.getAllWindows()[0]?.webContents ?? null
+    if (!isTrustedSender(e.senderFrame ?? e.sender, mainContents)) {
+      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    }
+    const parsed = z.object({ url: z.string() }).safeParse(params)
+    if (!parsed.success) return failure(formatZodError(parsed.error))
+    let u: URL
+    try {
+      u = new URL(parsed.data.url)
+    } catch {
+      return failure('invalid url')
+    }
+    if (u.protocol !== 'https:' || u.hostname !== 'steamcommunity.com') {
+      return failure('url not allowed')
+    }
+    await shell.openExternal(parsed.data.url)
+    return success(null)
+  })
 }
