@@ -38,8 +38,16 @@ export default function WorkshopUploadButton(props: {
   const { store, dispatch } = useSession()
 
   const openAgreementInBrowser = async (url: string): Promise<boolean> => {
-    const sid = store.activeSessionId
-    if (!sid) return false
+    let sid = store.activeSessionId
+    if (!sid) {
+      const genUuid = (): string => {
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+        return `${Date.now()}-${Math.random()}`
+      }
+      const sid0 = genUuid()
+      dispatch({ type: 'session/create', sessionId: sid0 })
+      sid = sid0
+    }
     const created = await api().browser.create({ url })
     if (!created.ok || !created.value?.tabId) return false
     dispatch({
@@ -109,12 +117,12 @@ export default function WorkshopUploadButton(props: {
       return
     }
     setUploading(true)
-    try {
+    const buildPayload = () => {
       const extras = extraTags
         .split(/[,，]/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const res = (await api().workshopUpload({
+      return {
         kind: props.kind,
         slug,
         title: title.trim() || undefined,
@@ -123,21 +131,62 @@ export default function WorkshopUploadButton(props: {
         visibility,
         previewPath,
         extraTags: extras.length ? extras : undefined,
-      })) as IpcResult
+      } as const
+    }
+    const doUpload = () => api().workshopUpload(buildPayload()) as Promise<IpcResult>
+    try {
+      const res = (await doUpload()) as IpcResult
       if (res?.ok) {
         if (res.value.needsToAcceptAgreement) {
           const url = res.value.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
           props.onNeedAgreement?.(url)
           try {
-            const ok = await openAgreementInBrowser(url)
-            if (ok) {
+            await openAgreementInBrowser(url)
+          } catch {
+            // open failed — fall through to retry messaging below
+          }
+          // one-shot silent retry ~8s after agreement tab opened
+          await new Promise((r) => setTimeout(r, 8000))
+          try {
+            const retry = (await doUpload()) as IpcResult
+            if (retry?.ok && !retry.value.needsToAcceptAgreement) {
+              msg.success(
+                t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+              )
+              props.onUploaded?.()
+              setOpen(false)
+              return
+            }
+            if (
+              (retry?.ok && retry.value.needsToAcceptAgreement) ||
+              (retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT'
+            ) {
+              const rUrl =
+                (retry as { agreementUrl?: string })?.agreementUrl ||
+                (retry as { value?: { agreementUrl?: string } })?.value?.agreementUrl ||
+                url
+              msg.warning(`${t(locale, 'workshop.legalAgreement')} ${rUrl}`)
+              // keep existing agreement messaging
+              if ((retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT') {
+                msg.warning(t(locale, 'workshop.agreementBanner'))
+              }
               msg.info(t(locale, 'workshop.agreementHint'))
-            } else {
-              msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+              setOpen(false)
+              return
+            }
+            if (retry?.ok) {
+              msg.success(
+                t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+              )
+              props.onUploaded?.()
+              setOpen(false)
+              return
             }
           } catch {
-            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+            // retry threw — fall through to original agreement messaging
           }
+          msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+          msg.info(t(locale, 'workshop.agreementHint'))
         } else {
           msg.success(
             t(locale, res.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
@@ -151,16 +200,49 @@ export default function WorkshopUploadButton(props: {
         const url = res.agreementUrl || 'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
         props.onNeedAgreement?.(url)
         try {
-          const ok = await openAgreementInBrowser(url)
-          if (ok) {
+          await openAgreementInBrowser(url)
+        } catch {
+          // open failed — fall through to retry
+        }
+        await new Promise((r) => setTimeout(r, 8000))
+        try {
+          const retry = (await doUpload()) as IpcResult
+          if (retry?.ok && !retry.value.needsToAcceptAgreement) {
+            msg.success(
+              t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+            )
+            props.onUploaded?.()
+            setOpen(false)
+            return
+          }
+          if (
+            (retry?.ok && retry.value.needsToAcceptAgreement) ||
+            (retry as { fatiaoCode?: string })?.fatiaoCode === 'E_WORKSHOP_NEEDS_AGREEMENT'
+          ) {
+            const rUrl =
+              (retry as { agreementUrl?: string })?.agreementUrl ||
+              (retry as { value?: { agreementUrl?: string } })?.value?.agreementUrl ||
+              url
+            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${rUrl}`)
             msg.warning(t(locale, 'workshop.agreementBanner'))
             msg.info(t(locale, 'workshop.agreementHint'))
-          } else {
-            msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+            setOpen(false)
+            return
+          }
+          if (retry?.ok) {
+            msg.success(
+              t(locale, retry.value.created ? 'workshop.uploadSuccess' : 'workshop.uploadUpdated'),
+            )
+            props.onUploaded?.()
+            setOpen(false)
+            return
           }
         } catch {
-          msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+          // retry threw — fall through
         }
+        msg.warning(`${t(locale, 'workshop.legalAgreement')} ${url}`)
+        msg.warning(t(locale, 'workshop.agreementBanner'))
+        msg.info(t(locale, 'workshop.agreementHint'))
         setOpen(false)
         return
       }

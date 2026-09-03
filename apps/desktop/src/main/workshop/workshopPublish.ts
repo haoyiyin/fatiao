@@ -339,6 +339,13 @@ export async function publishWorkshopItem(
         // Persist NOW so a failed update still knows this id next run.
         writePublishedId(dataRoot, kind, slug, publishedFileIdToString(itemId))
         created = true
+        if (createdItem.needsToAcceptAgreement === true) {
+          throw new WorkshopError(
+            WORKSHOP_NEEDS_AGREEMENT_CODE,
+            '请先在 Steam 接受工坊法律协议',
+            WORKSHOP_AGREEMENT_URL,
+          )
+        }
         needsAgree = needsAgree || createdItem.needsToAcceptAgreement
       } catch (e) {
         if (isWorkshopAgreementError(e)) {

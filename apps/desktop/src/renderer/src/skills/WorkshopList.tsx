@@ -73,10 +73,15 @@ export default function WorkshopList(props: {
 
   const openAgreement = useCallback(async (): Promise<boolean> => {
     const url = activeAgreementUrl
-    const sid = store.activeSessionId
+    let sid = store.activeSessionId
     if (!sid) {
-      msg.error(t(locale, 'workshop.agreementOpenFailed'))
-      return false
+      const uuid = (): string => {
+        if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
+        return `${Date.now()}-${Math.random()}`
+      }
+      const sid0 = uuid()
+      dispatch({ type: 'session/create', sessionId: sid0 })
+      sid = sid0
     }
     try {
       const created = await api().browser.create({ url })
