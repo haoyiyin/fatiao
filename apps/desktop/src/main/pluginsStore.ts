@@ -1357,8 +1357,9 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
 
   rmSync(pluginDir, { recursive: true, force: true })
 
-  // Factory disk packs (fatiao-*) are seeded by seedBundledPlugins on every
-  // run; tombstone the slug so a user uninstall persists across re-seeds.
+  // Factory disk packs (fatiao-*) are seeded by seedBundledPlugins only on
+  // first install (existing plugin dir is a user asset, never overwritten);
+  // tombstone the slug so a user uninstall persists across future seeds.
   // Written synchronously (before any purge await) so a non-awaited call
   // still leaves the tombstone before its promise resolves.
   if (/^fatiao-/.test(slug)) {

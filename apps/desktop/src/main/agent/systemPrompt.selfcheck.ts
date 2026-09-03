@@ -349,6 +349,7 @@ try {
   assert(!deleted.includes('CUSTOM-TOKEN-123') && !deleted.includes(DEFAULT_MARKER), 'stitch: pack deleted → kernel-only')
 
   // 3e. disabled via real helper → kernel-only
+  fs.rmSync(pluginDir, { recursive: true, force: true })
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
   setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
   const disabled = buildSystemPrompt(fixture, [], tmpDataRoot)
@@ -381,7 +382,9 @@ try {
     )
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ prompt: token }), 'utf8')
   }
-  seedBundledPlugins(tmpDataRoot) // clean slate (fatiao-prompt + nothing extra)
+  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt'), { recursive: true, force: true })
+  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', false)
+  seedBundledPlugins(tmpDataRoot) // clean slate (fatiao-prompt + nothing extra; re-enable + fresh seed after disabled test)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
   const multi1 = buildSystemPrompt(fixture, [], tmpDataRoot)

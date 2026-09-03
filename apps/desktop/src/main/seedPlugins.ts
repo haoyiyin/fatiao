@@ -118,7 +118,7 @@ function copyTreeFiltered(srcRoot: string, destRoot: string): void {
   }
 }
 
-/** First-run + upgrade: copy all bundled plugins. New slugs are installed, existing slugs get metadata refresh (config.json preserved). */
+/** 方案 A — 首次安装才 seed；已存在的插件目录是用户资产，永不覆盖；墓碑照旧。 */
 export function seedBundledPlugins(dataRoot: string): void {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return
@@ -138,16 +138,9 @@ export function seedBundledPlugins(dataRoot: string): void {
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)
     const dest = join(pluginsRoot(dataRoot), slug)
-    const isFirstInstall = !existsSync(join(dest, 'plugin.json'))
-    if (isFirstInstall) {
-      mkdirSync(dest, { recursive: true })
-    }
-    // For both first install and upgrades, copy filtered tree (plugin.json, PLUGIN.md,
-    // options.json, provider.json, tools.json, ui/** etc.). PLUGIN.md is optional.
-    // Preserve config.json; for first install there is none to preserve.
+    if (existsSync(join(dest, 'plugin.json'))) continue
+    mkdirSync(dest, { recursive: true })
     copyTreeFiltered(src, dest)
-    // Ensure ui/client.js etc were validated above; provider/options are plain JSON so no extra gate.
-    void isFirstInstall
   }
 }
 
