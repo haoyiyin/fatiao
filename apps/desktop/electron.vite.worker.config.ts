@@ -1,5 +1,34 @@
+import { createRequire } from 'node:module'
 import { resolve } from 'path'
 import { defineConfig } from 'vite'
+
+const dominoEntry = createRequire(import.meta.url).resolve('@mixmark-io/domino')
+const dominoPlugin = () => ({
+  name: 'alias-domino-to-bundled',
+  enforce: 'pre' as const,
+  resolveId(id: string) {
+    if (id === '@mixmark-io/domino' || id.startsWith('@mixmark-io/domino/')) return dominoEntry
+    return null
+  },
+  transform(code: string, id: string) {
+    if (!id.includes('turndown')) return null
+    if (!code.includes('@mixmark-io/domino')) return null
+    const absPosix = dominoEntry.replace(/\\/g, '/')
+    // Replace dynamic require('@mixmark-io/domino') with a static ESM import
+    // so rollup bundles domino instead of leaving a runtime require.
+    // Hoist import to top and replace the require call with the imported binding.
+    let out = code
+    if (out.includes("require('@mixmark-io/domino')")) {
+      out = `import * as __domino from "${absPosix}";\n` + out.replace(/require\('@mixmark-io\/domino'\)/g, '__domino')
+    } else if (out.includes('require("@mixmark-io/domino")')) {
+      out = `import * as __domino from "${absPosix}";\n` + out.replace(/require\("@mixmark-io\/domino"\)/g, '__domino')
+    } else if (out.includes('@mixmark-io/domino')) {
+      out = out.replace(/require\('@mixmark-io\/domino'\)/g, '__domino').replace(/require\("@mixmark-io\/domino"\)/g, '__domino')
+      if (!out.startsWith('import')) out = `import * as __domino from "${absPosix}";\n` + out
+    }
+    return out
+  },
+})
 
 const electronStub = resolve('src/main/agent/sandbox/electronStub.ts')
 const electronStubPlugin = () => ({
@@ -73,8 +102,8 @@ function isWorkerExternal(id: string): boolean {
 }
 
 export default defineConfig({
-  resolve: { alias: { electron: electronStub } },
-  plugins: [electronStubPlugin() as any, electronRequireStubPlugin() as any],
+  resolve: { alias: { electron: electronStub, '@mixmark-io/domino': dominoEntry } },
+  plugins: [dominoPlugin() as any, electronStubPlugin() as any, electronRequireStubPlugin() as any],
   ssr: { noExternal: true },
   build: {
     target: 'node20',
