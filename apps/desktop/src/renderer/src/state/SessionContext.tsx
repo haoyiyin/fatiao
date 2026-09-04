@@ -633,6 +633,14 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   const storeRef = useRef(store)
   storeRef.current = store
 
+  // Keep the plugin-UI sessionId global fresh (pluginUiLoader.createFatiao reads
+  // it as the default for fatiao.on(event) subscriptions). Without this the
+  // global stays undefined and every plugin event subscription fails closed.
+  useEffect(() => {
+    ;(window as unknown as { __fatiaoSessionId?: string }).__fatiaoSessionId =
+      store.activeSessionId ?? undefined
+  }, [store.activeSessionId])
+
   const dispatch: Dispatch<SessionAction> = (action) => {
     if (action.type === 'session/delete') {
       const sess = store.sessions.find((s) => s.id === action.sessionId)
