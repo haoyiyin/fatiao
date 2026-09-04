@@ -1,6 +1,11 @@
 /**
- * Plugin registry. Disk SoR stays in pluginsStore; this file tags disk rows
- * with kind ('factory' for fatiao-* packs) for IPC. Dispose stack is LIFO.
+ * Plugin registry. Disk SoR stays in pluginsStore; this file adapts disk rows
+ * for IPC. Dispose stack is LIFO.
+ *
+ * 2026-09-04: the `kind: 'factory' | 'user'` tag is REMOVED (D1) — with all
+ * plugin slugs prefix-free there is no slug-based factory/user distinction;
+ * bundled packs are ordinary assets seeded on first install. The only former
+ * consumer (the plugins panel remove button) now uses one entry for all packs.
  */
 import { emitPluginLifecycle } from './events'
 import { capabilityEnabled } from './capabilityRegistry'
@@ -32,25 +37,19 @@ export function isPluginHostStarted(): boolean {
   return started
 }
 
-function tagKind<T extends PluginRow>(row: T): T {
-  return { ...row, kind: row.kind ?? (row.slug.startsWith('fatiao-') ? 'factory' : 'user') }
-}
-
 export function listAllPlugins(dataRoot: string): PluginRow[] {
-  return listPlugins(dataRoot).map(tagKind)
+  return listPlugins(dataRoot)
 }
 
 export function getAnyPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow | null {
-  const row = getPlugin(dataRoot, pluginIdOrSlug)
-  return row ? tagKind(row) : null
+  return getPlugin(dataRoot, pluginIdOrSlug)
 }
 
 export function getAnyPluginDetail(
   dataRoot: string,
   pluginIdOrSlug: string,
 ): PluginDetail | null {
-  const row = getPluginDetail(dataRoot, pluginIdOrSlug)
-  return row ? tagKind(row) : null
+  return getPluginDetail(dataRoot, pluginIdOrSlug)
 }
 
 export function setAnyPluginEnabled(
@@ -67,7 +66,7 @@ export function setAnyPluginEnabled(
     void import('../agent/modelAuth').then((m) => m.ensureCustomProvidersRegistered())
   }
   void import('../tools/familyTools').then((m) => m.syncFamilyRegistrations(dataRoot))
-  return tagKind(row)
+  return row
 }
 
 export async function removeAnyPlugin(

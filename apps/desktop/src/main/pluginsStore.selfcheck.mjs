@@ -352,20 +352,20 @@ check(authorFails('ok-slug', '', 'bad'), 'reject empty name')
 let seedSlugAuthorOk = false
 try {
   const r = authorPlugin(dataRoot, {
-    slug: 'fatiao-models',
-    name: 'Fatiao Models',
+    slug: 'models',
+    name: 'Models',
     description: 'seed slug is claimable',
     tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
   })
-  seedSlugAuthorOk = r.slug === 'fatiao-models'
+  seedSlugAuthorOk = r.slug === 'models'
 } catch (e) {
   seedSlugAuthorOk = false
 }
-check(seedSlugAuthorOk, 'author succeeds for bundled seed slug fatiao-models (ordinary asset)')
+check(seedSlugAuthorOk, 'author succeeds for bundled seed slug models (ordinary asset)')
 // cleanup so later counts not polluted
-try { await removePlugin(dataRoot, 'fatiao-models') } catch {}
+try { await removePlugin(dataRoot, 'models') } catch {}
 // suppress uninstalled.json tombstone for this synthetic author so later checks stay clean
-try { const p = join(dataRoot, 'agent', 'plugins', 'uninstalled.json'); if (existsSync(p)) { const t = JSON.parse(readFileSync(p,'utf-8')); const f=t.filter(s=>s!=='fatiao-models'); if(f.length===0) rmSync(p); else writeFileSync(p, JSON.stringify(f,null,2)) } } catch {}
+try { const p = join(dataRoot, 'agent', 'plugins', 'uninstalled.json'); if (existsSync(p)) { const t = JSON.parse(readFileSync(p,'utf-8')); const f=t.filter(s=>s!=='models'); if(f.length===0) rmSync(p); else writeFileSync(p, JSON.stringify(f,null,2)) } } catch {}
 
 let missingToolsFailed = false
 try {
@@ -1049,31 +1049,27 @@ setPluginEnabled(dataRoot, 'ui-dock', false)
 check(!listEnabledPluginUi(dataRoot).some((r) => r.slug === 'ui-dock'), 'listEnabledPluginUi omits disabled')
 setPluginEnabled(dataRoot, 'ui-dock', true)
 
-// Factory disk packs: dotted manifest.id ('fatiao.knowledge'/'fatiao.models')
-// mapping onto hyphenated directory slugs ('fatiao-knowledge'/'fatiao-models').
-// Before the fix, listEnabledPluginUi/listEnabledPluginProviders called
-// readUserPluginRow WITHOUT allowFactory, so these factory packs were dropped
-// from the UI/provider lists. Dotted factory ids are valid in the manifest
-// schema (FACTORY_ID); only the list functions forgot to allow them.
-const factoryUiDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
+// Prefix-free slugs: manifest.id must equal the dir slug. (The legacy dotted
+// factory-id form was removed with the 2026-09-04 slug prefix migration.)
+const factoryUiDir = join(dataRoot, 'agent', 'plugins', 'knowledge-ui')
 fs.mkdirSync(join(factoryUiDir, 'ui'), { recursive: true })
 fs.writeFileSync(
   join(factoryUiDir, 'plugin.json'),
-  JSON.stringify({ id: 'fatiao.knowledge', name: 'FactoryUi', version: '0.0.1', api: 2, bricks: ['ui'] }),
+  JSON.stringify({ id: 'knowledge-ui', name: 'FactoryUi', version: '0.0.1', api: 2, bricks: ['ui'] }),
   'utf-8',
 )
 fs.writeFileSync(join(factoryUiDir, 'PLUGIN.md'), '---\nname: FactoryUi\ndescription: d\n---\n', 'utf-8')
-fs.writeFileSync(join(factoryUiDir, 'ui', 'client.js'), 'return (ctx)=>{ctx.slots.register({name:\'shell.nav.item\',id:\'fatiao-knowledge\'},()=>()=>{})}\n', 'utf-8')
+fs.writeFileSync(join(factoryUiDir, 'ui', 'client.js'), 'return (ctx)=>{ctx.slots.register({name:\'shell.nav.item\',id:\'knowledge-ui\'},()=>()=>{})}\n', 'utf-8')
 check(
-  listEnabledPluginUi(dataRoot).some((r) => r.slug === 'fatiao-knowledge' && r.clientJs.includes('shell.nav.item')),
-  'listEnabledPluginUi includes factory dotted-id pack fatiao-knowledge',
+  listEnabledPluginUi(dataRoot).some((r) => r.slug === 'knowledge-ui' && r.clientJs.includes('shell.nav.item')),
+  'listEnabledPluginUi includes prefix-free ui pack knowledge-ui',
 )
 
-const factoryProvDir = join(dataRoot, 'agent', 'plugins', 'fatiao-models')
+const factoryProvDir = join(dataRoot, 'agent', 'plugins', 'models-prov')
 fs.mkdirSync(factoryProvDir, { recursive: true })
 fs.writeFileSync(
   join(factoryProvDir, 'plugin.json'),
-  JSON.stringify({ id: 'fatiao.models', name: 'FactoryProv', version: '0.0.1', api: 2, bricks: ['provider'] }),
+  JSON.stringify({ id: 'models-prov', name: 'FactoryProv', version: '0.0.1', api: 2, bricks: ['provider'] }),
   'utf-8',
 )
 fs.writeFileSync(join(factoryProvDir, 'PLUGIN.md'), '---\nname: FactoryProv\ndescription: d\n---\n', 'utf-8')
@@ -1083,8 +1079,8 @@ fs.writeFileSync(
   'utf-8',
 )
 check(
-  listEnabledPluginProviders(dataRoot).some((r) => r.slug === 'fatiao-models' && r.name === 'FactoryProv'),
-  'listEnabledPluginProviders includes factory dotted-id pack fatiao-models',
+  listEnabledPluginProviders(dataRoot).some((r) => r.slug === 'models-prov' && r.name === 'FactoryProv'),
+  'listEnabledPluginProviders includes prefix-free provider pack models-prov',
 )
 
 {
@@ -1148,7 +1144,7 @@ check(!/from ['\"].*llmConfig/.test(storeSrc), 'pluginsStore has no llmConfig im
 check(!/from ['\"].*modelAuth/.test(storeSrc), 'pluginsStore has no modelAuth import')
 
 // ── clean up P2 plugins so the original P1 remove assert still sees an empty root ──
-for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'fatiao-knowledge', 'fatiao-models']) {
+for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'knowledge-ui', 'models-prov']) {
   removePlugin(dataRoot, slug)
 }
 
@@ -1408,81 +1404,82 @@ rmSync(importRoot, { recursive: true, force: true })
   }
 }
 
-// ── P1b: fatiao-* factory disk packs (listable/getable, delete tombstones, seed skips) ──
+// ── P1b: bundled disk packs (listable/getable, delete tombstones, seed skips) ──
+// 2026-09-04 slug migration: bundled packs now use prefix-free slugs; the pack
+// used here is the real seed pack directory (knowledge), id must equal dir slug.
 {
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactory-'))
-  // Place a factory pack on disk manually: dotted manifest.id → hyphenated slug.
-  const fkDir = join(factoryRoot, 'agent', 'plugins', 'fatiao-knowledge')
+  const fkDir = join(factoryRoot, 'agent', 'plugins', 'knowledge')
   fs.mkdirSync(join(fkDir, 'ui'), { recursive: true })
   fs.writeFileSync(
     join(fkDir, 'plugin.json'),
-    JSON.stringify({ id: 'fatiao.knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }),
+    JSON.stringify({ id: 'knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }),
     'utf-8',
   )
   // Use the real seed client.js (anchor — validator requires ≥1 register).
   const seedClient = fs.readFileSync(
-    joinPath(process.cwd(), 'apps/desktop/resources/plugins/fatiao-knowledge/ui/client.js'),
+    joinPath(process.cwd(), 'apps/desktop/resources/plugins/knowledge/ui/client.js'),
     'utf-8',
   )
   fs.writeFileSync(join(fkDir, 'ui', 'client.js'), seedClient, 'utf-8')
 
-  const fkRow = listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-knowledge')
-  check(!!fkRow && fkRow.name === '知识库', 'P1b listPlugins lists fatiao-knowledge factory pack')
+  const fkRow = listPlugins(factoryRoot).find((r) => r.slug === 'knowledge')
+  check(!!fkRow && fkRow.name === '知识库', 'P1b listPlugins lists the knowledge bundled pack')
   check(
-    getPlugin(factoryRoot, 'fatiao-knowledge')?.slug === 'fatiao-knowledge',
-    'P1b getPlugin fatiao-knowledge works',
+    getPlugin(factoryRoot, 'knowledge')?.slug === 'knowledge',
+    'P1b getPlugin knowledge works',
   )
   check(
-    getPluginDetail(factoryRoot, 'fatiao-knowledge')?.slug === 'fatiao-knowledge',
-    'P1b getPluginDetail fatiao-knowledge works',
+    getPluginDetail(factoryRoot, 'knowledge')?.slug === 'knowledge',
+    'P1b getPluginDetail knowledge works',
   )
 
   // Bundled slugs are ordinary — authoring same slug succeeds (overwrite), not reserved.
   let fkAuthorOk = false
   try {
     const r = authorPlugin(factoryRoot, {
-      slug: 'fatiao-knowledge',
+      slug: 'knowledge',
       name: 'Overwrite',
       description: 'overwrite bundled slug',
       tools: [{ name: 'x', description: 'x', kind: 'text', template: 'x' }],
     })
-    fkAuthorOk = r.slug === 'fatiao-knowledge'
+    fkAuthorOk = r.slug === 'knowledge'
   } catch { fkAuthorOk = false }
-  check(fkAuthorOk, 'P1b authorPlugin succeeds overwriting bundled slug fatiao-knowledge (ordinary asset)')
+  check(fkAuthorOk, 'P1b authorPlugin succeeds overwriting bundled slug knowledge (ordinary asset)')
   // restore factory dir for tombstone/seed checks below
   {
     fs.mkdirSync(join(fkDir, 'ui'), { recursive: true })
-    fs.writeFileSync(join(fkDir, 'plugin.json'), JSON.stringify({ id: 'fatiao.knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }), 'utf-8')
+    fs.writeFileSync(join(fkDir, 'plugin.json'), JSON.stringify({ id: 'knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }), 'utf-8')
     fs.writeFileSync(join(fkDir, 'ui', 'client.js'), seedClient, 'utf-8')
   }
 
   // removePlugin writes a tombstone; seedBundledPlugins then must NOT recreate it.
-  removePlugin(factoryRoot, 'fatiao-knowledge')
-  check(!fs.existsSync(fkDir), 'P1b removePlugin deletes fatiao-knowledge dir')
+  removePlugin(factoryRoot, 'knowledge')
+  check(!fs.existsSync(fkDir), 'P1b removePlugin deletes the knowledge dir')
   const tombPath = join(factoryRoot, 'agent', 'plugins', 'uninstalled.json')
   check(fs.existsSync(tombPath), 'P1b removePlugin writes uninstalled.json')
   check(
-    JSON.parse(fs.readFileSync(tombPath, 'utf-8')).includes('fatiao-knowledge'),
-    'P1b uninstalled.json contains fatiao-knowledge',
+    JSON.parse(fs.readFileSync(tombPath, 'utf-8')).includes('knowledge'),
+    'P1b uninstalled.json contains knowledge',
   )
   // seed root findable from worktree cwd (apps/desktop/resources/plugins).
   const { seedBundledPlugins: seedAgain } = await import('./seedPlugins.ts')
   seedAgain(factoryRoot)
   check(
     !fs.existsSync(fkDir),
-    'P1b seedBundledPlugins does NOT recreate tombstoned fatiao-knowledge',
+    'P1b seedBundledPlugins does NOT recreate tombstoned knowledge',
   )
   // non-tombstoned sibling seed pack still installs.
   check(
-    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'fatiao-models', 'plugin.json')),
-    'P1b seedBundledPlugins still installs non-tombstoned fatiao-models',
+    fs.existsSync(join(factoryRoot, 'agent', 'plugins', 'models', 'plugin.json')),
+    'P1b seedBundledPlugins still installs non-tombstoned models',
   )
 
   rmSync(factoryRoot, { recursive: true, force: true })
 }
 
-// ── P1b-2: fatiao-memory / fatiao-evolution / fatiao-knowledge / fatiao-automation
-// factory packs (tombstone + purge + seed skips) ──
+// ── P1b-2: memory / evolution / knowledge / automation bundled packs
+// (tombstone + purge + seed skips) ──
 {
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactoryMem-'))
   const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
@@ -1506,10 +1503,10 @@ rmSync(importRoot, { recursive: true, force: true })
     fs.writeFileSync(join(dir, 'ui', 'client.js'), seedClient, 'utf-8')
     return dir
   }
-  const memDir = placeFactoryPack('fatiao-memory', 'fatiao-memory', ['memory'])
-  const evoDir = placeFactoryPack('fatiao-evolution', 'fatiao-evolution', ['evolution'])
-  const kbDir = placeFactoryPack('fatiao-knowledge', 'fatiao.knowledge', ['knowledge'])
-  const autoDir = placeFactoryPack('fatiao-automation', 'fatiao-automation', ['jobs'])
+  const memDir = placeFactoryPack('memory', 'memory', ['memory'])
+  const evoDir = placeFactoryPack('evolution', 'evolution', ['evolution'])
+  const kbDir = placeFactoryPack('knowledge', 'knowledge', ['knowledge'])
+  const autoDir = placeFactoryPack('automation', 'automation', ['jobs'])
 
   // Seed purge-target data so removal is observable (not just the pack dir).
   fs.mkdirSync(join(factoryRoot, 'agent', 'memory'), { recursive: true })
@@ -1522,92 +1519,92 @@ rmSync(importRoot, { recursive: true, force: true })
   fs.writeFileSync(join(factoryRoot, 'pluginJobs.json'), '{"version":1,"items":[]}', 'utf-8')
 
   check(
-    !!listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-memory'),
-    'P1b-2 listPlugins lists fatiao-memory factory pack',
+    !!listPlugins(factoryRoot).find((r) => r.slug === 'memory'),
+    'P1b-2 listPlugins lists the memory pack',
   )
   check(
-    !!listPlugins(factoryRoot).find((r) => r.slug === 'fatiao-evolution'),
-    'P1b-2 listPlugins lists fatiao-evolution factory pack',
+    !!listPlugins(factoryRoot).find((r) => r.slug === 'evolution'),
+    'P1b-2 listPlugins lists the evolution pack',
   )
 
   // delete all four → tombstones written + purge targets wiped.
-  await removePlugin(factoryRoot, 'fatiao-memory')
-  await removePlugin(factoryRoot, 'fatiao-evolution')
-  await removePlugin(factoryRoot, 'fatiao-knowledge')
-  await removePlugin(factoryRoot, 'fatiao-automation')
-  check(!fs.existsSync(memDir), 'P1b-2 removePlugin deletes fatiao-memory dir')
-  check(!fs.existsSync(evoDir), 'P1b-2 removePlugin deletes fatiao-evolution dir')
-  check(!fs.existsSync(kbDir), 'P1b-2 removePlugin deletes fatiao-knowledge dir')
-  check(!fs.existsSync(autoDir), 'P1b-2 removePlugin deletes fatiao-automation dir')
+  await removePlugin(factoryRoot, 'memory')
+  await removePlugin(factoryRoot, 'evolution')
+  await removePlugin(factoryRoot, 'knowledge')
+  await removePlugin(factoryRoot, 'automation')
+  check(!fs.existsSync(memDir), 'P1b-2 removePlugin deletes the memory dir')
+  check(!fs.existsSync(evoDir), 'P1b-2 removePlugin deletes the evolution dir')
+  check(!fs.existsSync(kbDir), 'P1b-2 removePlugin deletes the knowledge dir')
+  check(!fs.existsSync(autoDir), 'P1b-2 removePlugin deletes the automation dir')
   // purge: memory / harness+evolution / knowledge+chroma / pluginJobs.
   check(
     !fs.existsSync(join(factoryRoot, 'agent', 'memory')),
-    'P1b-2 fatiao-memory purge wipes agent/memory/',
+    'P1b-2 memory purge wipes agent/memory/',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'agent', 'harness')),
-    'P1b-2 fatiao-evolution purge wipes agent/harness/',
+    'P1b-2 evolution purge wipes agent/harness/',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'agent', 'evolution')),
-    'P1b-2 fatiao-evolution purge wipes agent/evolution/',
+    'P1b-2 evolution purge wipes agent/evolution/',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'knowledge')),
-    'P1b-2 fatiao-knowledge purge wipes knowledge/',
+    'P1b-2 knowledge purge wipes knowledge/',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'chroma')),
-    'P1b-2 fatiao-knowledge purge wipes chroma/',
+    'P1b-2 knowledge purge wipes chroma/',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'pluginJobs.json')),
-    'P1b-2 fatiao-automation purge wipes pluginJobs.json',
+    'P1b-2 automation purge wipes pluginJobs.json',
   )
 
   // idempotent second removePlugin must NOT throw (data already gone).
-  await removePlugin(factoryRoot, 'fatiao-memory')
-  await removePlugin(factoryRoot, 'fatiao-evolution')
-  await removePlugin(factoryRoot, 'fatiao-knowledge')
-  await removePlugin(factoryRoot, 'fatiao-automation')
+  await removePlugin(factoryRoot, 'memory')
+  await removePlugin(factoryRoot, 'evolution')
+  await removePlugin(factoryRoot, 'knowledge')
+  await removePlugin(factoryRoot, 'automation')
   check(true, 'P1b-2 removePlugin is idempotent (second call does not throw)')
 
   const tomb = JSON.parse(
     fs.readFileSync(join(factoryRoot, 'agent', 'plugins', 'uninstalled.json'), 'utf-8'),
   )
   check(
-    tomb.includes('fatiao-memory') &&
-      tomb.includes('fatiao-evolution') &&
-      tomb.includes('fatiao-knowledge') &&
-      tomb.includes('fatiao-automation'),
+    tomb.includes('memory') &&
+      tomb.includes('evolution') &&
+      tomb.includes('knowledge') &&
+      tomb.includes('automation'),
     'P1b-2 uninstalled.json tombstones all four factory packs',
   )
 
   // seed must NOT resurrect any tombstoned pack.
   const { seedBundledPlugins: seedMem } = await import('./seedPlugins.ts')
   seedMem(factoryRoot)
-  check(!fs.existsSync(memDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-memory')
-  check(!fs.existsSync(evoDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-evolution')
-  check(!fs.existsSync(kbDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-knowledge')
-  check(!fs.existsSync(autoDir), 'P1b-2 seed does NOT recreate tombstoned fatiao-automation')
+  check(!fs.existsSync(memDir), 'P1b-2 seed does NOT recreate tombstoned memory')
+  check(!fs.existsSync(evoDir), 'P1b-2 seed does NOT recreate tombstoned evolution')
+  check(!fs.existsSync(kbDir), 'P1b-2 seed does NOT recreate tombstoned knowledge')
+  check(!fs.existsSync(autoDir), 'P1b-2 seed does NOT recreate tombstoned automation')
   rmSync(factoryRoot, { recursive: true, force: true })
 }
 
-// ── P1b-2 subagent: fatiao-subagent uninstall kills subagents + wipes
+// ── P1b-2 subagent: subagent uninstall kills subagents + wipes
 // pi-subagents/ work dirs (active-context drain + on-disk session cleanup) ──
 {
   const factoryRoot = mkdtempSync(join(tmpdir(), 'pluginsFactorySub-'))
   const seedRoot = joinPath(process.cwd(), 'apps/desktop/resources/plugins')
 
-  // Place the real fatiao-subagent factory pack so removePlugin proceeds.
-  const subPackDir = join(factoryRoot, 'agent', 'plugins', 'fatiao-subagent')
+  // Place the real subagent pack so removePlugin proceeds.
+  const subPackDir = join(factoryRoot, 'agent', 'plugins', 'subagent')
   fs.mkdirSync(join(subPackDir, 'ui'), { recursive: true })
   fs.writeFileSync(
     join(subPackDir, 'plugin.json'),
-    JSON.stringify({ id: 'fatiao-subagent', name: 'fatiao-subagent', version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { subagent: true }, purge: ['subagents'] }),
+    JSON.stringify({ id: 'subagent', name: 'subagent', version: '1.0.0', api: 2, bricks: ['ui'], capabilities: { subagent: true }, purge: ['subagents'] }),
     'utf-8',
   )
-  const seedClient = fs.readFileSync(joinPath(seedRoot, 'fatiao-subagent', 'ui', 'client.js'), 'utf-8')
+  const seedClient = fs.readFileSync(joinPath(seedRoot, 'subagent', 'ui', 'client.js'), 'utf-8')
   fs.writeFileSync(join(subPackDir, 'ui', 'client.js'), seedClient, 'utf-8')
 
   // Fake a session dir with a populated pi-subagents work tree.
@@ -1620,20 +1617,20 @@ rmSync(importRoot, { recursive: true, force: true })
 
   check(fs.existsSync(subDir), 'P1b-2-sub pre-seeds pi-subagents/<id>/ working dir')
 
-  await removePlugin(factoryRoot, 'fatiao-subagent')
+  await removePlugin(factoryRoot, 'subagent')
   check(
     !fs.existsSync(join(sessionDir, 'pi-subagents')),
     'P1b-2-sub removePlugin wipes session pi-subagents/ dir',
   )
 
   // Idempotent: second removePlugin must NOT throw even though dirs are gone.
-  await removePlugin(factoryRoot, 'fatiao-subagent')
+  await removePlugin(factoryRoot, 'subagent')
   check(true, 'P1b-2-sub removePlugin is idempotent (second call does not throw)')
 
   const tomb = JSON.parse(
     fs.readFileSync(join(factoryRoot, 'agent', 'plugins', 'uninstalled.json'), 'utf-8'),
   )
-  check(tomb.includes('fatiao-subagent'), 'P1b-2-sub uninstalled.json tombstones fatiao-subagent')
+  check(tomb.includes('subagent'), 'P1b-2-sub uninstalled.json tombstones subagent')
 
   rmSync(factoryRoot, { recursive: true, force: true })
 }
@@ -1704,12 +1701,12 @@ rmSync(importRoot, { recursive: true, force: true })
   const { seedBundledPlugins } = await import('./seedPlugins.ts')
   seedBundledPlugins(seedData)
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'fatiao-memory', 'plugin.json')),
-    'P1b-3 seed enum includes fatiao-memory',
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'memory', 'plugin.json')),
+    'P1b-3 seed enum includes memory',
   )
   check(
-    fs.existsSync(join(seedData, 'agent', 'plugins', 'fatiao-evolution', 'plugin.json')),
-    'P1b-3 seed enum includes fatiao-evolution',
+    fs.existsSync(join(seedData, 'agent', 'plugins', 'evolution', 'plugin.json')),
+    'P1b-3 seed enum includes evolution',
   )
   rmSync(seedData, { recursive: true, force: true })
 }

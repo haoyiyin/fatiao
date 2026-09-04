@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Static assertions for slice W1a — nav occupant contract in the shipped
-// fatiao-knowledge client half. The client reimplements the host factory pack
+// knowledge client half. The client reimplements the host bundled pack
 // with a hand-rolled inline SVG book icon (antd icons are NOT exported into
 // the injected closure), and the collapsed state renders the icon only.
 import { readFileSync } from 'node:fs'
@@ -16,7 +16,7 @@ const clientPath = join(
   '..',
   'resources',
   'plugins',
-  'fatiao-knowledge',
+  'knowledge',
   'ui',
   'client.js',
 )
@@ -28,7 +28,7 @@ const localesPath = join(
   '..',
   'resources',
   'plugins',
-  'fatiao-knowledge',
+  'knowledge',
   'locales.json',
 )
 

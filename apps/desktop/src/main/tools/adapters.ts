@@ -7,10 +7,10 @@ import { registerPluginTools } from './pluginTools'
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from './webTools'
 
 // Fail-closed guard: windowsOps executors are overlaid at registration time by the
-// fatiao-windows pack backend (familyTools.loadFamilyExecutors). If the pack is
+// windows pack backend (familyTools.loadFamilyExecutors). If the pack is
 // absent the family is never registered, so this only fires as a last-resort guard.
 const throwUnavailable = (): never => {
-  throw new Error('[windowsOps] executor unavailable: fatiao-windows pack backend not active')
+  throw new Error('[windowsOps] executor unavailable: windows pack backend not active')
 }
 
 // ── Tool definitions ──

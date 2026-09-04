@@ -34,7 +34,7 @@ const { seedBundledPlugins } = await import('../seedPlugins')
 const { setPluginDisabledKey } = await import('../pluginsStore')
 
 // The full product prompt is now split: KERNEL_PROMPT (tool list + sandbox
-// model) plus the fatiao-prompt pack template (product copy). Reconstitute the
+// model) plus the prompt pack template (product copy). Reconstitute the
 // full prompt the way the next stitch step will, so these content checks stay
 // meaningful.
 import { fileURLToPath } from 'node:url'
@@ -44,7 +44,7 @@ const PACK_PROMPT_DEFAULT: string = (() => {
   try {
     const opts = JSON.parse(
       fs.readFileSync(
-        path.resolve(__dirname, '../../../resources/plugins/fatiao-prompt/options.json'),
+        path.resolve(__dirname, '../../../resources/plugins/prompt/options.json'),
         'utf8',
       ),
     ).options
@@ -311,7 +311,7 @@ try {
     fs.rmSync(disabledRoot, { recursive: true, force: true })
   }
 
-  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt')
+  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'prompt')
 
   // 3a. never-edited → default template present, no stale sentinels
   const neverEdited = buildSystemPrompt(fixture, [], tmpDataRoot)
@@ -351,12 +351,12 @@ try {
   // 3e. disabled via real helper → kernel-only
   fs.rmSync(pluginDir, { recursive: true, force: true })
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
-  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
+  setPluginDisabledKey(tmpDataRoot, 'prompt', true)
   const disabled = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → kernel-only')
 
   // 3f. multi-declarer determinism: slug-sorted first declarer wins. a-prompt
-  // sorts before fatiao-prompt and z-prompt, so it must win both runs.
+  // sorts before z-prompt, so it must win both runs.
   function seedPromptPack(slug: string, token: string): void {
     const dir = path.join(tmpDataRoot, 'agent', 'plugins', slug)
     fs.mkdirSync(dir, { recursive: true })
@@ -382,9 +382,9 @@ try {
     )
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ prompt: token }), 'utf8')
   }
-  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt'), { recursive: true, force: true })
-  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', false)
-  seedBundledPlugins(tmpDataRoot) // clean slate (fatiao-prompt + nothing extra; re-enable + fresh seed after disabled test)
+  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'prompt'), { recursive: true, force: true })
+  setPluginDisabledKey(tmpDataRoot, 'prompt', false)
+  seedBundledPlugins(tmpDataRoot) // clean slate (prompt pack; re-enable + fresh seed after disabled test)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
   const multi1 = buildSystemPrompt(fixture, [], tmpDataRoot)
@@ -399,7 +399,7 @@ try {
   try {
     seedBundledPlugins(emptyCfgRoot)
     fs.writeFileSync(
-      path.join(emptyCfgRoot, 'agent', 'plugins', 'fatiao-prompt', 'config.json'),
+      path.join(emptyCfgRoot, 'agent', 'plugins', 'prompt', 'config.json'),
       JSON.stringify({ prompt: '' }),
       'utf8',
     )

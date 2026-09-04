@@ -16,7 +16,7 @@ import { pluginsRoot } from '../pluginsStore'
 import { validatePluginToolSpec, type PluginToolSpec } from '../pluginToolSpec'
 import type { ToolRisk } from '../agent/types'
 // activePackBackends is cycle-free here (hostBridge → pluginManifest only); used
-// to read the fatiao-web pack backend's registered tool handlers for overlay.
+// to read the windows pack backend's registered tool handlers for overlay.
 import { activePackBackends } from '../plugins/hostBridge'
 
 // The six families this layer owns. FamilyCap ⊂ CapabilityKey; scoped so the
@@ -28,12 +28,12 @@ type FamilyCap = 'windowsOps' | 'file' | 'clipboard' | 'systemNotify' | 'browser
 // registerFamilyToolsForTest) — NOT a runtime owner map. At runtime the owner is
 // derived from pack manifests via resolveFamilyOwners.
 const SEED_FAMILY_DIRS: Record<FamilyCap, string> = {
-  windowsOps: 'fatiao-windows',
-  file: 'fatiao-file',
-  clipboard: 'fatiao-clipboard',
-  systemNotify: 'fatiao-notify',
-  browser: 'fatiao-browser',
-  web: 'fatiao-web',
+  windowsOps: 'windows',
+  file: 'file',
+  clipboard: 'clipboard',
+  systemNotify: 'notify',
+  browser: 'browser',
+  web: 'web',
 }
 
 // A family's owner is the ENABLED plugin whose manifest declares the
@@ -187,7 +187,7 @@ function findBundledPackRoot(): string | null {
   for (const raw of candidates) {
     const p = resolve(raw)
     // A known owner pack present ⇒ this is the bundle root.
-    if (existsSync(join(p, 'fatiao-windows', 'plugin.json')) && existsSync(join(p, 'fatiao-windows', 'tools.json'))) return p
+    if (existsSync(join(p, 'windows', 'plugin.json')) && existsSync(join(p, 'windows', 'tools.json'))) return p
   }
   return null
 }
@@ -229,7 +229,7 @@ async function loadFamilyExecutors(
   if (needs((n) => /^(mouse|key|vision|window)\./.test(n) || n === 'system.beep' || n === 'system.playSound')) {
     const m = await import('./adapters')
     addAll(m.CORE_TOOLS)
-    // S5b prefer-pack: overlay fatiao-windows pack backend handlers over the
+    // S5b prefer-pack: overlay the windows pack backend handlers over the
     // host koffi executors when the pack ships a backend.js. loadPackBackend is
     // pulled via dynamic import (breaks the pluginRuntime → bridgePolicy →
     // familyTools cycle). Fail-closed: an import/register failure throws and
@@ -259,7 +259,7 @@ async function loadFamilyExecutors(
   if (needs((n) => n.startsWith('clipboard.') || n === 'system.notify')) {
     const m = await import('./clipboardNotifyTools')
     addAll(m.CLIPBOARD_NOTIFY_TOOLS)
-    // S4 prefer-pack: overlay fatiao-clipboard + fatiao-notify pack backend
+    // S4 prefer-pack: overlay the clipboard + notify pack backends'
     // handlers over the host executors when the packs ship a backend.js.
     // loadPackBackend is pulled via dynamic import (breaks the pluginRuntime →
     // bridgePolicy → familyTools cycle). Fail-closed: an import/register failure
@@ -297,7 +297,7 @@ async function loadFamilyExecutors(
   if (needs((n) => n.startsWith('file.'))) {
     const m = await import('./fileSearch')
     addAll(m.FILE_SEARCH_TOOLS)
-    // S3 prefer-pack: overlay fatiao-file pack backend handlers over the host
+    // S3 prefer-pack: overlay the file pack backend handlers over the host
     // executors when the pack ships a backend.js. loadPackBackend is pulled via
     // dynamic import (breaks the pluginRuntime → bridgePolicy → familyTools
     // cycle). It is fail-closed: an import/register failure throws and fails the
@@ -322,7 +322,7 @@ async function loadFamilyExecutors(
     // webTools re-exports WEB_SEARCH_TOOL from webSearch, so one import yields both.
     const m = await import('./webTools')
     addAll([m.WEB_FETCH_TOOL, m.WEB_SEARCH_TOOL])
-    // S2 prefer-pack: overlay fatiao-web pack backend handlers over the host
+    // S2 prefer-pack: overlay the web pack backend handlers over the host
     // executors when the pack ships a backend.js. loadPackBackend is pulled via
     // dynamic import (breaks the pluginRuntime → bridgePolicy → familyTools
     // cycle). It is fail-closed: an import/register failure throws and fails the

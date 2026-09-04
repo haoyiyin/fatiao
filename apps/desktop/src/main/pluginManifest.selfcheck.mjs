@@ -39,7 +39,6 @@ const {
   readPluginManifestFile,
   userPackHasBrick,
   declaredBricksPresent,
-  isFactoryPluginId,
   slugCollides,
   readUserPluginRow,
   LOCALE_CODE,
@@ -134,32 +133,21 @@ function makeDir(files) {
   check('api:1 → parse throws', threw)
 }
 
-// 5. factory id `fatiao.models` parses; disk row null if folder slug
-//    is fatiao-models without matching id, and reserved → null.
+// 5. manifest id must equal the dir slug (SAFE_SLUG only — the legacy dotted
+//    factory id form was removed with the 2026-09-04 slug prefix migration).
 {
-  let parsed = false
+  let dottedRejected = false
   try {
     parsePluginManifest({ id: 'fatiao.models', name: 'Models', version: '1.0.0', api: 2 })
-    parsed = true
   } catch {
-    parsed = false
+    dottedRejected = true
   }
-  check('factory id fatiao.models parses', parsed)
+  check('dotted legacy id fatiao.models rejected', dottedRejected)
 
   const dir = makeDir({ 'plugin.json': JSON.stringify({ id: 'fatiao.models', name: 'Models', version: '1.0.0', api: 2, provider: '{}' }) })
-  // folder slug is fatiao-models, manifest id is fatiao.models → mismatch
   const mismatch = readUserPluginRow(dir, 'fatiao-models')
-  check('disk id/slug mismatch (factory id, user slug) → null', mismatch === null)
-  // hyphenated factory folder slug without allowFactory → null (factory dotted
-  // id cannot load as a user pack; collision protection now lives in
-  // slugCollides, asserted below)
-  const noFactory = readUserPluginRow(dir, 'fatiao-models')
-  check('factory hyphenated slug w/o allowFactory → null', noFactory === null)
+  check('legacy dotted id never loads as a user pack → null', mismatch === null)
   rmSync(dir, { recursive: true, force: true })
-
-  check('isFactoryPluginId fatiao.models', isFactoryPluginId('fatiao.models'))
-  check('isFactoryPluginId fatiao.workspace false', !isFactoryPluginId('fatiao.workspace'))
-  check('isFactoryPluginId weather false', !isFactoryPluginId('weather'))
 
   // ── slug collision: only active installed dirs collide. Bundled seed
   //    slugs and tombstoned slugs are CLAIMABLE (ordinary assets). ──
@@ -394,17 +382,15 @@ check('E_PLUGIN_RESERVED_SLUG exists', PLUGIN_ERR.RESERVED_SLUG === 'E_PLUGIN_RE
   rmSync(dataRoot, { recursive: true, force: true })
 }
 
-// 10. allowFactory opt lets a dotted-id factory pack (dir slug fatiao-knowledge,
-//     manifest id fatiao.knowledge) resolve; without opts it is null.
+// 10. legacy dotted factory id form was removed (2026-09-04 slug migration):
+//     a pack dir with id fatiao.knowledge no longer loads as fatiao-knowledge.
 {
   const dir = makeDir({
     'plugin.json': JSON.stringify({ id: 'fatiao.knowledge', name: '知识库', version: '1.0.0', api: 2, bricks: ['ui'] }),
     'ui/client.js': 'return (ctx) => null\n',
   })
-  const withOpt = readUserPluginRow(dir, 'fatiao-knowledge', { allowFactory: true })
-  check('allowFactory: dotted-id factory pack resolves', withOpt !== null && withOpt.id === 'fatiao.knowledge')
-  const noOpt = readUserPluginRow(dir, 'fatiao-knowledge')
-  check('without allowFactory: factory pack → null', noOpt === null)
+  const legacy = readUserPluginRow(dir, 'fatiao-knowledge')
+  check('legacy dotted-id pack (dir fatiao-knowledge) → null', legacy === null)
   rmSync(dir, { recursive: true, force: true })
 }
 

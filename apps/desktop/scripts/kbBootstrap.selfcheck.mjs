@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// kbBootstrap.selfcheck — verifies fatiao-knowledge backend on-demand bootstrap constants stay in sync.
+// kbBootstrap.selfcheck — verifies the knowledge backend on-demand bootstrap constants stay in sync.
 // Run from repo root: node apps/desktop/scripts/kbBootstrap.selfcheck.mjs
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const repoRoot = join(import.meta.dirname, '..', '..', '..')
-const backendPath = join(repoRoot, 'apps/desktop/resources/plugins/fatiao-knowledge/backend.js')
+const backendPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/backend.js')
 
 let passes = 0
 let fails = 0

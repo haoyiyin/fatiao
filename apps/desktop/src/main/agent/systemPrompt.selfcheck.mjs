@@ -48,12 +48,12 @@ function check(cond, label) {
 // tool. Kernel renders `label：tool_underscored；已启用（免批）`. ──
 function seedFamilies(dataRoot) {
   const packs = [
-    { slug: 'fatiao-windows', cap: 'windowsOps', tool: 'mouse.moveTo' },
-    { slug: 'fatiao-file', cap: 'file', tool: 'file.search' },
-    { slug: 'fatiao-clipboard', cap: 'clipboard', tool: 'clipboard.get' },
-    { slug: 'fatiao-notify', cap: 'systemNotify', tool: 'system.notify' },
-    { slug: 'fatiao-browser', cap: 'browser', tool: 'browser.open' },
-    { slug: 'fatiao-web', cap: 'web', tool: 'web.fetch' },
+    { slug: 'windows', cap: 'windowsOps', tool: 'mouse.moveTo' },
+    { slug: 'file', cap: 'file', tool: 'file.search' },
+    { slug: 'clipboard', cap: 'clipboard', tool: 'clipboard.get' },
+    { slug: 'notify', cap: 'systemNotify', tool: 'system.notify' },
+    { slug: 'browser', cap: 'browser', tool: 'browser.open' },
+    { slug: 'web', cap: 'web', tool: 'web.fetch' },
   ]
   for (const p of packs) {
     const dir = join(dataRoot, 'agent', 'plugins', p.slug)

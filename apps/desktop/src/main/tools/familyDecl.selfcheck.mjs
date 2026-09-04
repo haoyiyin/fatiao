@@ -77,7 +77,7 @@ const FAMILY_NS_RE = {
 // Load each pack -> { tools: [...], byName: Map(name -> entry) }.
 const loaded = {}
 for (const pack of PACKS) {
-  const file = join(PACKS_ROOT, `fatiao-${pack.slug}`, 'tools.json')
+  const file = join(PACKS_ROOT, pack.slug, 'tools.json')
   let data = null
   try {
     data = JSON.parse(readFileSync(file, 'utf8'))

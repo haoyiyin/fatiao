@@ -176,8 +176,6 @@
     "plugins.disabled": "Đã tắt",
     "plugins.create": "Tạo plugin",
     "plugins.factoryGroup": "Có sẵn",
-    "plugins.removeFactory": "Gỡ plugin có sẵn",
-    "plugins.removeFactoryConfirm": "Hành động này không thể hoàn tác — plugin và dữ liệu của nó sẽ bị xóa. Xóa?",
     "plugins.manifestInvalid": "Tệp kê khai không hợp lệ",
     "plugins.uiError": "Lỗi giao diện",
     "common.ok": "OK",

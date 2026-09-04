@@ -59,10 +59,10 @@ function toolCallIdField(event: AgentEvent): { toolCallId?: string } | Record<st
   return id ? { toolCallId: id } : {}
 }
 
-/** KB name lookup via the fatiao-knowledge pack (S11). Returns null on pack-missing. */
+/** KB name lookup via the knowledge pack (S11). Returns null on pack-missing. */
 async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | null> {
   try {
-    return (await invokePluginService('fatiao-knowledge', 'kbGetNames', { ids })) as
+    return (await invokePluginService('knowledge', 'kbGetNames', { ids })) as
       | Record<string, string>
       | null
   } catch {
@@ -74,7 +74,7 @@ async function safeKbGetNames(ids: string[]): Promise<Record<string, string> | n
 async function kbAllIngested(ids: string[]): Promise<boolean> {
   for (const id of ids) {
     try {
-      const ok = await invokePluginService('fatiao-knowledge', 'kbIsIngested', { kbId: id })
+      const ok = await invokePluginService('knowledge', 'kbIsIngested', { kbId: id })
       if (!ok) return false
     } catch {
       return false

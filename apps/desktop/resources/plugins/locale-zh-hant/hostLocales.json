@@ -180,8 +180,6 @@
     "plugins.disabled": "已禁用",
     "plugins.create": "製作插件",
     "plugins.factoryGroup": "出廠",
-    "plugins.removeFactory": "刪除出廠插件",
-    "plugins.removeFactoryConfirm": "此操作不可逆，將刪除該出廠插件及其數據，確定刪除？",
     "plugins.manifestInvalid": "清單無效",
     "plugins.uiError": "介面錯誤",
     "common.ok": "確定",

@@ -36,7 +36,7 @@ registerHooks({
 
 const { listPlugins } = await import('../pluginsStore.ts')
 const { resolvePromptTemplate } = await import('../agent/systemPrompt.ts')
-const { isFactoryPluginId, slugCollides } = await import('../pluginManifest.ts')
+const { slugCollides } = await import('../pluginManifest.ts')
 const { capabilityEnabled } = await import('./capabilityRegistry.ts')
 const { pinWanted, defaultPinsFromManifests } = await import('./chromeStore.ts')
 const { getPluginToolDef, getPluginToolStage } = await import('../pluginRuntime.ts')
@@ -128,8 +128,8 @@ try {
   // 1) both load via listPlugins as USER packs (non-factory slug)
   check('clone-knowledge loads via listPlugins', bySlug.has('clone-knowledge'))
   check('clone-models loads via listPlugins', bySlug.has('clone-models'))
-  check('clone-knowledge is NOT a factory id (user pack)', !!bySlug.get('clone-knowledge') && !isFactoryPluginId(bySlug.get('clone-knowledge').slug))
-  check('clone-models is NOT a factory id (user pack)', !!bySlug.get('clone-models') && !isFactoryPluginId(bySlug.get('clone-models').slug))
+  check('clone-knowledge loads as an ordinary pack', !!bySlug.get('clone-knowledge'))
+  check('clone-models loads as an ordinary pack', !!bySlug.get('clone-models'))
 
   // 2) capability gate (union of enabled packs) works for a user slug
   check('capabilityEnabled(retrieval) true via clone-knowledge', capabilityEnabled(dataRoot, 'retrieval') === true)
@@ -182,20 +182,20 @@ try {
 
   // Bundled packs are ordinary: without an active dir, their slug is free.
   // Only an active dir causes a collision.
-  check('collision: bundled seed slug fatiao-knowledge is free (no active dir)', slugCollides(dataRoot, 'fatiao-knowledge') === false)
+  check('collision: bundled seed slug knowledge is free (no active dir)', slugCollides(dataRoot, 'knowledge') === false)
   check('collision: free slug clone-x passes', slugCollides(dataRoot, 'clone-x') === false)
   check('collision: active clone-knowledge rejected', slugCollides(dataRoot, 'clone-knowledge') === true)
   check('collision: active clone-models rejected', slugCollides(dataRoot, 'clone-models') === true)
 
   // A factory-shaped slug on disk IS an active collision (active dir exists).
-  const reservedDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
+  const reservedDir = join(dataRoot, 'agent', 'plugins', 'knowledge')
   mkdirSync(join(reservedDir, 'ui'), { recursive: true })
   writeFileSync(
     join(reservedDir, 'plugin.json'),
-    JSON.stringify({ id: 'fatiao-knowledge', name: 'x', version: '1.0.0', api: 2, bricks: ['ui'] }, null, 2),
+    JSON.stringify({ id: 'knowledge', name: 'x', version: '1.0.0', api: 2, bricks: ['ui'] }, null, 2),
   )
   writeFileSync(join(reservedDir, 'ui', 'client.js'), CLONE_MODELS_CLIENT)
-  check('factory slug on disk is an active collision', slugCollides(dataRoot, 'fatiao-knowledge') === true)
+  check('active slug on disk is an active collision', slugCollides(dataRoot, 'knowledge') === true)
 
   // ── prompt-slot parity: a user pack with capabilities.prompt + the `prompt`
   // option + config.prompt WINS the system-prompt slot via resolvePromptTemplate

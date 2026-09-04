@@ -1,8 +1,171 @@
-import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync } from 'fs'
+import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join, resolve, dirname } from 'path'
 import { fileURLToPath } from 'node:url'
 import { pluginsRoot } from './pluginsStore'
 import { validateClientJs } from './validateClientJs'
+
+/**
+ * Slug prefix migration (2026-09-04): all bundled plugin slugs dropped their
+ * `fatiao-` prefix (fatiao-windows → windows, fatiao-knowledge → knowledge, …).
+ * boot runs `migrateLegacySlugPrefixes` BEFORE `seedBundledPlugins` so existing
+ * installs keep their on-disk packs, configs and pins. Safe on fresh installs
+ * (nothing matches → no-op) and fully idempotent.
+ */
+
+const LEGACY_SLUG_PREFIX = 'fatiao-'
+
+/** New (prefix-free) slug for a legacy `fatiao-<x>` slug, or null when not legacy. */
+function newSlugFor(legacySlug: string): string | null {
+  if (!legacySlug.startsWith(LEGACY_SLUG_PREFIX)) return null
+  const next = legacySlug.slice(LEGACY_SLUG_PREFIX.length)
+  // Guard against a future slug legitimately starting with 'fatiao-' again:
+  // only pure prefix removals map (non-empty remainder).
+  return next.length > 0 ? next : null
+}
+
+/** dotted factory ids (`fatiao.knowledge`) map via hyphen → legacy hyphen form first. */
+function legacyIdToSlug(manifestId: string): string | null {
+  return manifestId.replace(/\./g, '-').startsWith(LEGACY_SLUG_PREFIX)
+    ? manifestId.replace(/\./g, '-')
+    : null
+}
+
+function readJsonFile(path: string): unknown | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf-8'))
+  } catch {
+    return null
+  }
+}
+
+/** Rewrite one JSON-array slug file (disabled.json / uninstalled.json). */
+function migrateSlugArrayFile(path: string): void {
+  const raw = readJsonFile(path)
+  if (!Array.isArray(raw)) return
+  let changed = false
+  const mapped = raw.map((v) => {
+    if (typeof v !== 'string') return v
+    const next = newSlugFor(v)
+    if (next === null) return v
+    changed = true
+    return next
+  })
+  if (changed) writeFileSync(path, JSON.stringify(mapped, null, 2) + '\n', 'utf-8')
+}
+
+/** Rewrite one JSON-object keyed-by-slug file (chrome.json). */
+function migrateSlugKeyedFile(path: string): void {
+  const raw = readJsonFile(path)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
+  const out: Record<string, unknown> = {}
+  let changed = false
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const next = newSlugFor(key)
+    if (next === null) out[key] = value
+    else {
+      out[next] = value
+      changed = true
+    }
+  }
+  if (changed) writeFileSync(path, JSON.stringify(out, null, 2) + '\n', 'utf-8')
+}
+
+/**
+ * One-time disk migration for the slug prefix removal:
+ * 1. rename `agent/plugins/fatiao-<x>/` → `agent/plugins/<x>/` (config.json and
+ *    all user assets move with it); when the target already exists the legacy
+ *    dir is removed and a tombstone written (parity with park→overwrite).
+ * 2. rewrite each migrated pack's `plugin.json` `id` (`fatiao.<x>` / `fatiao-<x>` → `<x>`).
+ * 3. remap slug keys in `disabled.json` / `uninstalled.json` / `chrome.json`.
+ * 4. REFRESH bundle files of the migrated dir from the bundled seed pack when a
+ *    seed root is found (copyTreeFiltered semantics: config.json never touched).
+ *    Rationale: first-install-only seed never overwrites pack code, but a slug
+ *    rename changes the pack's self-references (backend.js channel namespace,
+ *    client.js locale prefixes). Stale code would register `fatiao-knowledge:*`
+ *    channels / `plugin.fatiao-knowledge.*` strings against the renamed host
+ *    gates and fail-closed. User-only config.json survives the refresh.
+ * Never runs for slugs whose new dir already exists (idempotent; the new-pack
+ * form wins). No electron import — safe to call from bare-node selfchecks.
+ */
+export function migrateLegacySlugPrefixes(dataRoot: string): void {
+  const root = pluginsRoot(dataRoot)
+  if (!existsSync(root)) return
+
+  // 3. sidecar slug-keyed JSONs first (before dir renames invalidate lookups)
+  migrateSlugArrayFile(join(root, 'disabled.json'))
+  migrateSlugArrayFile(join(root, 'uninstalled.json'))
+  migrateSlugKeyedFile(join(root, 'chrome.json'))
+
+  let dirs: string[] = []
+  try {
+    dirs = readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith(LEGACY_SLUG_PREFIX))
+      .map((e) => e.name)
+  } catch {
+    return
+  }
+  for (const legacy of dirs) {
+    const next = newSlugFor(legacy)
+    if (next === null) continue
+    const legacyDir = join(root, legacy)
+    const nextDir = join(root, next)
+    if (existsSync(join(nextDir, 'plugin.json'))) {
+      // New-form pack already installed: legacy copy is stale — remove + tombstone
+
+      // so seed does not resurrect it (park→overwrite parity).
+      try {
+        rmSync(legacyDir, { recursive: true, force: true })
+      } catch {
+        continue
+      }
+      try {
+        const tombPath = join(root, 'uninstalled.json')
+        const raw = readJsonFile(tombPath)
+        const arr = Array.isArray(raw) ? raw.filter((v) => typeof v === 'string') : []
+        if (!arr.includes(legacy)) arr.push(legacy)
+        writeFileSync(tombPath, JSON.stringify(arr, null, 2) + '\n', 'utf-8')
+      } catch {
+        // tombstone best-effort; removal itself already happened
+      }
+      continue
+    }
+    // 1. rename the pack dir (all user assets move with it)
+    try {
+      renameSync(legacyDir, nextDir)
+    } catch {
+      continue
+    }
+    // 2. rewrite the manifest id when it still carries a legacy form
+    const manifestPath = join(nextDir, 'plugin.json')
+    const raw = readJsonFile(manifestPath)
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue
+    const manifest = raw as Record<string, unknown>
+    if (typeof manifest.id !== 'string') continue
+    const legacySlugFromId = legacyIdToSlug(manifest.id) ?? (manifest.id.startsWith(LEGACY_SLUG_PREFIX) ? manifest.id : null)
+    if (legacySlugFromId === legacy) {
+      manifest.id = next
+      try {
+        writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf-8')
+      } catch {
+        // dir already renamed; a stale id here is handled by the load gates below
+      }
+    }
+    // 4. refresh bundle files from the seed root so self-references match the
+    // new slug (config.json excluded — user asset). Best-effort: a missing
+    // seed root (packaged app without bundled pack) leaves the dir as-is.
+    const seedRoot = findPluginSeedRoot()
+    if (seedRoot) {
+      const seedPack = join(seedRoot, next)
+      if (existsSync(join(seedPack, 'plugin.json'))) {
+        try {
+          copyTreeFiltered(seedPack, nextDir)
+        } catch {
+          // stale code stays; load gates / self-referencing channels fail-closed
+        }
+      }
+    }
+  }
+}
 
 function isPluginBundleRoot(p: string): boolean {
   try {

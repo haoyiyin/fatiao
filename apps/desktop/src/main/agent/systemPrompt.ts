@@ -5,8 +5,8 @@
  * Shell guidance is runtime-aware via buildSystemPrompt.
  *
  * The product copy (identity, reply-language, skills/plugins, intent split,
- * artifacts, sub-agents, hard rules) now lives in the fatiao-prompt pack
- * template (resources/plugins/fatiao-prompt/options.json default). KERNEL_PROMPT
+ * artifacts, sub-agents, hard rules) now lives in the prompt pack
+ * template (resources/plugins/prompt/options.json default). KERNEL_PROMPT
  * keeps only the registry-generated tool list and the sandbox permission model;
  * the stitch of kernel + pack template arrives in a later step.
  */
@@ -72,7 +72,7 @@ function familyToolsLines(dataRoot?: string): string {
 const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
 export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
 
-/** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the fatiao-prompt pack. */
+/** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the prompt pack. */
 /**
  * Builtin tool list on the always-free Stage-1 line. `read/bash/edit/write`
  * are always present; ask_user_question / todo / subagent are gated by the
@@ -161,7 +161,7 @@ function shellProbeFor(runtime: ShellRuntime): string {
  * Unknown placeholders render as empty string (never throw).
  *
  * When no enabled plugin declares a promptAppendix, the appendix is empty —
- * the KB section now lives in the fatiao-knowledge pack manifest (S1.6c), so
+ * the KB section now lives in the knowledge pack manifest (S1.6c), so
  * knowledgeBaseIds is no longer the primary input.
  */
 export function buildAppendixes(
@@ -177,7 +177,7 @@ export function buildAppendixes(
         )
   if (declared.length === 0) {
     // S1.6c: no declaring plugin → empty appendix; KB text lives in the pack
-    // manifest (fatiao-knowledge promptAppendix template).
+    // manifest (knowledge pack promptAppendix template).
     return ''
   }
   const kbsJson = JSON.stringify(kbs ?? [])
@@ -204,7 +204,7 @@ function renderTemplate(
 }
 
 /**
- * Resolve the editable fatiao-prompt pack template and stitch it after the
+ * Resolve the editable prompt pack template and stitch it after the
  * kernel prompt. Returns '' when the pack is missing/disabled or no template
  * resolves, so callers always get a kernel-only prompt on any failure
  * (fail-open; never throws at spawn).

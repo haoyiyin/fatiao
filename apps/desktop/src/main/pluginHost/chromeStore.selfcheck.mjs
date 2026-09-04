@@ -60,8 +60,8 @@ try {
     mkdirSync(join(dir, 'ui'), { recursive: true })
     writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest), 'utf-8')
   }
-  seedPack('fatiao-knowledge', {
-    id: 'fatiao.knowledge',
+  seedPack('knowledge', {
+    id: 'knowledge',
     name: '知识库',
     version: '1.0.0',
     api: 2,
@@ -78,30 +78,30 @@ try {
   })
 
   // manifest-declared default honored
-  check('manifest default → knowledge nav default true', pinWanted(dataRoot, 'fatiao-knowledge', 'shell.nav.item') === true)
-  check('manifest default → knowledge input.left default true', pinWanted(dataRoot, 'fatiao-knowledge', 'conversation.input.left') === true)
-  check('manifest default → knowledge settings.tab default false', pinWanted(dataRoot, 'fatiao-knowledge', 'settings.tab') === false)
+  check('manifest default → knowledge nav default true', pinWanted(dataRoot, 'knowledge', 'shell.nav.item') === true)
+  check('manifest default → knowledge input.left default true', pinWanted(dataRoot, 'knowledge', 'conversation.input.left') === true)
+  check('manifest default → knowledge settings.tab default false', pinWanted(dataRoot, 'knowledge', 'settings.tab') === false)
 
   // unknown pack (no manifest) → false
-  check('unknown pack → input.left default false', pinWanted(dataRoot, 'fatiao-models', 'conversation.input.left') === false)
+  check('unknown pack → input.left default false', pinWanted(dataRoot, 'models', 'conversation.input.left') === false)
 
   // defaultPinsFromManifests aggregates only `true` seats per pack
-  const defaults = defaultPinsFromManifests(dataRoot, ['fatiao-knowledge', 'weather', 'fatiao-models'])
-  check('defaultPinsFromManifests knowledge nav+input', defaults['fatiao-knowledge']?.['shell.nav.item'] === true && defaults['fatiao-knowledge']?.['conversation.input.left'] === true && !('settings.tab' in (defaults['fatiao-knowledge'] ?? {})))
+  const defaults = defaultPinsFromManifests(dataRoot, ['knowledge', 'weather', 'models'])
+  check('defaultPinsFromManifests knowledge nav+input', defaults['knowledge']?.['shell.nav.item'] === true && defaults['knowledge']?.['conversation.input.left'] === true && !('settings.tab' in (defaults['knowledge'] ?? {})))
   check('defaultPinsFromManifests weather settings.tab', defaults['weather']?.['settings.tab'] === true)
-  check('defaultPinsFromManifests omits unknown pack', !('fatiao-models' in defaults))
+  check('defaultPinsFromManifests omits unknown pack', !('models' in defaults))
 
   // missing file → default
-  check('missing file → knowledge nav default true', pinWanted(dataRoot, 'fatiao-knowledge', 'shell.nav.item') === true)
+  check('missing file → knowledge nav default true', pinWanted(dataRoot, 'knowledge', 'shell.nav.item') === true)
 
   // setPin false → pinWanted false
-  setPin(dataRoot, 'fatiao-knowledge', 'shell.nav.item', false)
-  check('setPin false → pinWanted false', pinWanted(dataRoot, 'fatiao-knowledge', 'shell.nav.item') === false)
+  setPin(dataRoot, 'knowledge', 'shell.nav.item', false)
+  check('setPin false → pinWanted false', pinWanted(dataRoot, 'knowledge', 'shell.nav.item') === false)
 
   // unknown seat setPin throws
   let threw = ''
   try {
-    setPin(dataRoot, 'fatiao-knowledge', 'not.a.seat', true)
+    setPin(dataRoot, 'knowledge', 'not.a.seat', true)
   } catch (e) {
     threw = e instanceof Error ? e.message : String(e)
   }
@@ -113,11 +113,11 @@ try {
   // invalid storageKey rejects dotted factory id
   let dottedThrew = ''
   try {
-    setPin(dataRoot, 'fatiao.knowledge', 'shell.nav.item', true)
+    setPin(dataRoot, 'knowledge.sub', 'shell.nav.item', true)
   } catch (e) {
     dottedThrew = e instanceof Error ? e.message : String(e)
   }
-  check('dotted storageKey setPin throws', dottedThrew.includes('invalid pin storageKey'))
+  check('non-slug storageKey setPin throws', dottedThrew.includes('invalid pin storageKey'))
 
   // models has no default → conversation.input.left false
   check('models conversation.input.left default false', pinWanted(dataRoot, 'fatiao-models', 'conversation.input.left') === false)

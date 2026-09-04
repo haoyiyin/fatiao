@@ -176,8 +176,6 @@
     "plugins.disabled": "Deshabilitado",
     "plugins.create": "Crear complemento",
     "plugins.factoryGroup": "Integrado",
-    "plugins.removeFactory": "Eliminar complemento integrado",
-    "plugins.removeFactoryConfirm": "Esta acción es irreversible y eliminará el complemento integrado y sus datos. ¿Eliminar?",
     "plugins.manifestInvalid": "Manifiesto no válido",
     "plugins.uiError": "Error de interfaz",
     "common.ok": "OK",

@@ -1,0 +1,11 @@
+{
+  "id": "prompt",
+  "name": "系统提示词",
+  "nameEn": "System Prompt",
+  "description": "Fatiao的当前系统提示词：直接编辑，控制Fatiao的行为与回复风格。",
+  "descriptionEn": "Fatiao's active system prompt: edit it directly to shape Fatiao's behavior and reply style.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["i18n", "ui"],
+  "capabilities": { "prompt": true }
+}

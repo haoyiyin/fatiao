@@ -70,3 +70,7 @@ apps/desktop/steam_api64.dll
 
 # x64 steam helper staging (packaged into arm64 installer via electron-builder.arm64.yml)
 apps/desktop/dist-helper-x64/
+
+# 仓库根 resources/ = 历史打包产物落错位置（app.asar/unpacked + skills 镜像），非源码；
+# 真源码在 apps/desktop/resources/。2026-09-04 slug 迁移会话识别并忽略。
+/resources/

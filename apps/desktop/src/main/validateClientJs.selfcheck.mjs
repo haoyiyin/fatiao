@@ -186,8 +186,8 @@ return {
 // plugin.config). Paths are repo-relative to this selfcheck file.
 // ──
 const RESOURCES = fileURLToPath(new URL('../../resources/plugins', import.meta.url))
-const knowledgeClient = readFileSync(join(RESOURCES, 'fatiao-knowledge', 'ui', 'client.js'), 'utf-8')
-const modelsClient = readFileSync(join(RESOURCES, 'fatiao-models', 'ui', 'client.js'), 'utf-8')
+const knowledgeClient = readFileSync(join(RESOURCES, 'knowledge', 'ui', 'client.js'), 'utf-8')
+const modelsClient = readFileSync(join(RESOURCES, 'models', 'ui', 'client.js'), 'utf-8')
 
 let knowledgeRealOk = true
 let modelsRealOk = true
@@ -195,19 +195,19 @@ try {
   validateClientJs(knowledgeClient)
 } catch (e) {
   knowledgeRealOk = false
-  console.log('  fatiao-knowledge client err', e instanceof Error ? e.message : e)
+  console.log('  knowledge client err', e instanceof Error ? e.message : e)
 }
 try {
   validateClientJs(modelsClient)
 } catch (e) {
   modelsRealOk = false
-  console.log('  fatiao-models client err', e instanceof Error ? e.message : e)
+  console.log('  models client err', e instanceof Error ? e.message : e)
 }
-check('rewritten fatiao-knowledge client.js validates', knowledgeRealOk)
-check('rewritten fatiao-models client.js validates', modelsRealOk)
-check('fatiao-knowledge registers shell.nav.item seat', knowledgeClient.includes("name: 'shell.nav.item'"))
-check('fatiao-knowledge registers conversation.input.left seat', knowledgeClient.includes("name: 'conversation.input.left'"))
-check('fatiao-models registers plugin.config seat', modelsClient.includes("name: 'plugin.config'"))
+check('rewritten knowledge client.js validates', knowledgeRealOk)
+check('rewritten models client.js validates', modelsRealOk)
+check('knowledge registers shell.nav.item seat', knowledgeClient.includes("name: 'shell.nav.item'"))
+check('knowledge registers conversation.input.left seat', knowledgeClient.includes("name: 'conversation.input.left'"))
+check('models registers plugin.config seat', modelsClient.includes("name: 'plugin.config'"))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
