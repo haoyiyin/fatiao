@@ -16,7 +16,7 @@ or alerts to the user. Bridged into the agent only while this plugin's
 ## 开关语义 / Enable/disable semantics
 
 - 启用（capability `systemNotify` ON）→ 通知发送可用。
-- 禁用 → 通知发送 fail-closed 拒绝；systemPrompt 工具清单不列出相关工具，agent 不可调。
+- 禁用 → 通知发送 fail-closed 拒绝；相关工具不再桥接进 agent 的 tools 列表（模型不可见、不可调）。
 
 ## 等价包重亮 / Re-enabling
 

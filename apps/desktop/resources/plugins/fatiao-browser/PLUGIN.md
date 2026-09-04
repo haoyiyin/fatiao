@@ -20,8 +20,8 @@ this plugin's `browser` capability is enabled.
   启用即生效、无需逐个确认。**用户安装即接受**，启用即意味着授权 agent 直接操作网页（导航、点击、
   输入、截图、刷新等）。启用同时挂载 `promptAppendix`（站点工具 / WebMCP 策略），指导 agent 何时用
   `listSiteTools` / `callSiteTool` 而非 CDP，以及如何处置 UNTRUSTED 的页面工具。
-- **禁用即全部关闭**：禁用该 capability 后，整个浏览器工具族 fail-closed 拒绝；systemPrompt 工具清单
-  不列出相关工具，agent 不可调，且 `promptAppendix` 一并消失——不再提示任何站点工具策略。不存在部分启用。
+- **禁用即全部关闭**：禁用该 capability 后，整个浏览器工具族 fail-closed 拒绝；相关工具不再桥接进
+  agent 的 tools 列表（模型不可见、不可调），且 `promptAppendix` 一并消失——不再提示任何站点工具策略。不存在部分启用。
 
 ## 开关语义 / Enable/disable semantics
 

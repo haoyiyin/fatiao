@@ -17,7 +17,7 @@ while this plugin's `clipboard` capability is enabled.
 ## 开关语义 / Enable/disable semantics
 
 - 启用（capability `clipboard` ON）→ 剪贴板读写可用。
-- 禁用 → 读写全部 fail-closed 拒绝；systemPrompt 工具清单不列出相关工具，agent 不可调。
+- 禁用 → 读写全部 fail-closed 拒绝；相关工具不再桥接进 agent 的 tools 列表（模型不可见、不可调）。
 
 ## 等价包重亮 / Re-enabling
 

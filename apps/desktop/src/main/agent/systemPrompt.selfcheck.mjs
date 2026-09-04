@@ -11,6 +11,11 @@
  * mapping extensionless relative specifiers to `.ts`. The chain
  * (systemPrompt → capabilityRegistry → pluginsStore) pulls only node fs/path
  * + zod, so no electron is loaded.
+ *
+ * 2026-09 (template-owns-everything): the former windowsOps/five-family
+ * kernel-gate blocks here are retired with the kernel prompt itself — the
+ * registry-generated tool list is gone from the system prompt; tool
+ * enablement/enforcement is asserted in bridgePolicy.selfcheck.mjs instead.
  */
 import { registerHooks } from 'node:module'
 
@@ -26,7 +31,7 @@ registerHooks({
   },
 })
 
-const { buildAppendixes, buildKernelPrompt } = await import('./systemPrompt.ts')
+const { buildAppendixes } = await import('./systemPrompt.ts')
 const { authorPlugin } = await import('../pluginsStore.ts')
 
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
@@ -39,41 +44,6 @@ function check(cond, label) {
   else {
     failed++
     console.error('FAIL:', label)
-  }
-}
-
-// ── Seed six owner packs so familyTools.readFamilyDecls/familyToolNames see
-// declared desktop tools (mirrors systemPrompt.selfcheck.ts): plugin.json
-// declares the capability truthy + tools.json declares the owner's desktop
-// tool. Kernel renders `label：tool_underscored；已启用（免批）`. ──
-function seedFamilies(dataRoot) {
-  const packs = [
-    { slug: 'fatiao-windows', cap: 'windowsOps', tool: 'mouse.moveTo' },
-    { slug: 'fatiao-file', cap: 'file', tool: 'file.search' },
-    { slug: 'fatiao-clipboard', cap: 'clipboard', tool: 'clipboard.get' },
-    { slug: 'fatiao-notify', cap: 'systemNotify', tool: 'system.notify' },
-    { slug: 'fatiao-browser', cap: 'browser', tool: 'browser.open' },
-    { slug: 'fatiao-web', cap: 'web', tool: 'web.fetch' },
-  ]
-  for (const p of packs) {
-    const dir = join(dataRoot, 'agent', 'plugins', p.slug)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(
-      join(dir, 'plugin.json'),
-      JSON.stringify(
-        { id: p.slug, name: p.slug, version: '1.0.0', api: 2, bricks: ['tools'], capabilities: { [p.cap]: true } },
-        null,
-        2,
-      ),
-    )
-    writeFileSync(
-      join(dir, 'tools.json'),
-      JSON.stringify(
-        { tools: [{ name: p.tool, description: 'd', kind: 'desktop', target: p.tool, risk: 'none' }] },
-        null,
-        2,
-      ),
-    )
   }
 }
 
@@ -149,62 +119,6 @@ check(
   buildAppendixes(undefined, {}, KBS) === '',
   'undefined dataRoot → empty appendix',
 )
-
-// ── windowsOps capability gates the kernel tool list ──
-// Closed → koffi names (mouse_moveTo) absent + 停用 copy; open → present.
-const woRoot = mkdtempSync(join(tmpdir(), 'kernel-wo-'))
-try {
-  // Closed uses the default kernel (undefined dataRoot → fail-closed). Never
-  // build closed+open from the same root: familyToolNames' one-slot cache would
-  // serve the pre-seed empty set to the open build.
-  const closedKernel = buildKernelPrompt()
-  check(!closedKernel.includes('mouse_moveTo'), 'windowsOps closed: kernel omits mouse_moveTo')
-  check(closedKernel.includes('已停用'), 'windowsOps closed: kernel shows 停用 copy')
-
-  seedFamilies(woRoot)
-  const openKernel = buildKernelPrompt(woRoot)
-  check(openKernel.includes('mouse_moveTo'), 'windowsOps open: kernel includes mouse_moveTo')
-  check(openKernel.includes('已启用'), 'windowsOps open: kernel shows 启用 copy')
-} finally {
-  rmSync(woRoot, { recursive: true, force: true })
-}
-
-// ── Five-family capability gate in the kernel prompt ──
-// Closed → each family's disabled copy + tool names omitted; open → family
-// tool names + 已启用 copy present. Mirrors the windowsOps kernel block above.
-const famRoot = mkdtempSync(join(tmpdir(), 'kernel-fam-'))
-try {
-  const closedKernel = buildKernelPrompt()
-  check(closedKernel.includes('已停用（插件未启用，相关工具不可调）'), 'families closed: kernel shows 停用 copy')
-  check(!closedKernel.includes('clipboard_get'), 'families closed: kernel omits clipboard_get')
-  check(!closedKernel.includes('web_fetch'), 'families closed: kernel omits web_fetch')
-  check(!closedKernel.includes('browser_open'), 'families closed: kernel omits browser_open')
-  check(!closedKernel.includes('system_notify'), 'families closed: kernel omits system_notify')
-  check(!closedKernel.includes('file_search'), 'families closed: kernel omits file_search')
-  check(closedKernel.includes('文件搜索=已停用（插件未启用，相关工具不可调）'), 'families closed: kernel file status = 停用 copy')
-
-  // Seed all six owner packs (plugin.json cap + tools.json desktop decl) so
-  // readFamilyDecls/familyToolNames see the declared tools (mirrors .ts).
-  seedFamilies(famRoot)
-  const openKernel = buildKernelPrompt(famRoot)
-  // FAMILY_LABELS render enabled: `label：tool_underscored；已启用（免批）`.
-  check(openKernel.includes('Windows操作：') && /Windows操作：.+；已启用（免批）/.test(openKernel), 'families open: windowsOps label + enabled line')
-  check(openKernel.includes('文件搜索：file_search；已启用（免批）'), 'families open: file enabled line')
-  check(openKernel.includes('剪贴板：clipboard_get；已启用（免批）'), 'families open: clipboard enabled line')
-  check(openKernel.includes('桌面通知：system_notify；已启用（免批）'), 'families open: systemNotify enabled line')
-  check(/内置浏览器：.+；已启用（免批）/.test(openKernel), 'families open: browser enabled line')
-  check(openKernel.includes('联网搜索：web_fetch；已启用（免批）'), 'families open: web enabled line')
-  // Tool names land in api-underscore form.
-  check(openKernel.includes('mouse_moveTo'), 'families open: kernel includes mouse_moveTo')
-  check(openKernel.includes('clipboard_get'), 'families open: kernel includes clipboard_get')
-  check(openKernel.includes('web_fetch'), 'families open: kernel includes web_fetch')
-  check(openKernel.includes('browser_open'), 'families open: kernel includes browser_open')
-  check(openKernel.includes('system_notify'), 'families open: kernel includes system_notify')
-  check(openKernel.includes('file_search'), 'families open: kernel includes file_search')
-  check(openKernel.includes('已启用（免批）'), 'families open: kernel shows 启用 copy')
-} finally {
-  rmSync(famRoot, { recursive: true, force: true })
-}
 
 rmSync(root, { recursive: true, force: true })
 rmSync(fallbackRoot, { recursive: true, force: true })

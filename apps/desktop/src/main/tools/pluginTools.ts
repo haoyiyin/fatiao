@@ -229,7 +229,7 @@ export const PLUGIN_TOOLS: ToolDef[] = [
   {
     name: 'plugin.list',
     description:
-      '列出已安装插件。回 seats（已开通 name+where+aliases）、unopened（常见未开通说法 + nearest 已开通洞）、fallback 规则。写 UI 前先调。用户位置对不上 seats 时按 fallback：问一次，禁止默默改洞。',
+      '列出已安装插件（含停用插件及全部 name/description/enabled 状态）。回 seats（已开通 name+where+aliases）、unopened（常见未开通说法 + nearest 已开通洞）、fallback 规则。写 UI 前先调。用户位置对不上 seats 时按 fallback：问一次，禁止默默改洞。自查：发现某能力/工具缺失或不可用时，先调本工具看对应插件是否停用，再决定向用户说明或请求启用，禁止编造工具或谎称无权限。',
     schema: ListSchema,
     fn: async (): Promise<Observation> => {
       const root = dataRoot()

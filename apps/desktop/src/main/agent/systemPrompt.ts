@@ -1,115 +1,34 @@
 /**
- * Fatiao Agent Prompt — version: actions-artifacts-only (workflow removed).
+ * Fatiao Agent Prompt — version: template-owns-everything (kernel retired).
  *
- * Product: task chat → Stage-1 tools do work → ask_user when unclear → artifacts for deliverables.
+ * Product: task chat → tools do work → ask_user when unclear → artifacts for deliverables.
  * Shell guidance is runtime-aware via buildSystemPrompt.
  *
- * The product copy (identity, reply-language, skills/plugins, intent split,
- * artifacts, sub-agents, hard rules) now lives in the fatiao-prompt pack
- * template (resources/plugins/fatiao-prompt/options.json default). KERNEL_PROMPT
- * keeps only the registry-generated tool list and the sandbox permission model;
- * the stitch of kernel + pack template arrives in a later step.
+ * 2026-09 (discuss/tool-stitching-in-prompt): the registry-generated kernel
+ * prompt — the “可调工具” tool list, the Stage ladder, the disabled-family
+ * attribution lines and the sandbox-permission-model section — is RETIRED.
+ * Rationale:
+ * - Tool discovery is owned by the API `tools` array (JSON Schema name +
+ *   description per tool); disabled plugins' tools are unregistered
+ *   (fail-closed bridge gates), so the model cannot see them at all.
+ * - All tools are approval-free; Stage-2/3 were always-empty hooks.
+ * - Sandbox enforcement is 100% code-side (restricted-token worker + fsJail
+ *   + token self-test); the prompt described modes that no code path ever
+ *   routes to (every path hardcodes danger-full-access).
+ *
+ * The composed prompt is now: fatiao-prompt pack template (the ONLY product
+ * copy — identity, reply language, intent split, artifacts, hard rules) +
+ * per-plugin promptAppendix templates + runtime env facts + shell probe.
+ * fail-open: if no pack template resolves, callers get runtime facts +
+ * shell probe only (template-owns-everything per product decision B).
  */
 import type { ShellRuntime } from './shellDetect'
-import {
-  STAGE1_FREE_TOOLS,
-  AGENT_BRIDGE_DENY,
-} from './bridgePolicy'
-import { ASK_MAX_QUESTIONS, ASK_OPTIONS_MAX, ASK_OPTIONS_MIN } from './askUserNormalize'
-import { capabilityEnabled, listPluginCapabilities } from '../pluginHost/capabilityRegistry'
-import type { CapabilityKey } from '../pluginHost/capabilityRegistry'
+import { listPluginCapabilities } from '../pluginHost/capabilityRegistry'
 import { getPluginDetail } from '../pluginsStore'
-import { familyToolNames, readFamilyDecls } from '../tools/familyTools'
 
-// ── Generated tool lists（单源 bridgePolicy；prompt 内勿再手抄工具名）──
-
-/** registry 点号 id → pi API 下划线 id（本地镜像 piTools.toApiToolName；避免 prompt 模块拉 registry/koffi 进沙箱 worker）。 */
-function api(id: string): string {
-  return id.replace('.', '_')
-}
-function apiList(ids: readonly string[]): string {
-  return ids.map(api).join(' / ')
-}
-
-// Static Stage-1 file/artifact/knowledge/plugin tools (capability-independent).
-// The six capability-gated families are NOT staged here — they render on their
-// own lines via familyToolsLines (owner tools.json declarations).
-const FILE_ARTIFACT_FREE = [...STAGE1_FREE_TOOLS].filter((id) =>
-  ['artifact', 'skill', 'knowledge', 'plugin'].some((p) => id.startsWith(`${p}.`)),
-)
-
-const TOOL_FREE_FILE_ARTIFACT = apiList(FILE_ARTIFACT_FREE)
-
-// Six capability-gated desktop tool families, in familyTools.FAMILY_ORDER. The
-// enabled/disabled status + tool list come from the owner packs' tools.json via
-// readFamilyDecls (cap ON + owner pack enabled on disk ⇒ declared); no dataRoot
-// → fail-closed 已停用.
-const FAMILY_LABELS: Array<[CapabilityKey, string]> = [
-  ['windowsOps', 'Windows操作'],
-  ['file', '文件搜索'],
-  ['clipboard', '剪贴板'],
-  ['systemNotify', '桌面通知'],
-  ['browser', '内置浏览器'],
-  ['web', '联网搜索'],
-]
-
-/** One bullet per family: 启用 → `label：tools；已启用（免批）`，停用 → `label=已停用（插件未启用，相关工具不可调）`. */
-function familyToolsLines(dataRoot?: string): string {
-  const enabledNames = dataRoot ? familyToolNames(dataRoot) : new Set<string>()
-  const decls = dataRoot ? readFamilyDecls(dataRoot) : []
-  return FAMILY_LABELS.map(([cap, label]) => {
-    const tools = decls
-      .filter((d) => d.cap === cap && enabledNames.has(d.name))
-      .map((d) => d.name)
-    const body =
-      tools.length > 0
-        ? `${label}：${apiList(tools)}；已启用（免批）`
-        : `${label}=已停用（插件未启用，相关工具不可调）`
-    return `- ${body}`
-  }).join('\n')
-}
-
-const TOOL_DENY = apiList(AGENT_BRIDGE_DENY)
-export const ASK_LIMIT_TEXT = `（1～${ASK_MAX_QUESTIONS} 题，每题 ${ASK_OPTIONS_MIN}～${ASK_OPTIONS_MAX} 选项）`
-
-/** Kernel prompt: registry-generated tool list + sandbox permission model. Product copy lives in the fatiao-prompt pack. */
 /**
- * Builtin tool list on the always-free Stage-1 line. `read/bash/edit/write`
- * are always present; ask_user_question / todo / subagent are gated by the
- * matching plugin capability (open when no dataRoot yet).
+ * Format runtime facts (platform / shell) appended to the composed prompt.
  */
-function kernelBuiltinsLine(dataRoot?: string): string {
-  const builtins = ['read', 'bash', 'edit', 'write']
-  if (capabilityEnabled(dataRoot, 'askUser')) builtins.push('ask_user_question')
-  if (capabilityEnabled(dataRoot, 'todo')) builtins.push('todo')
-  if (capabilityEnabled(dataRoot, 'subagent'))
-    builtins.push('Agent', 'get_subagent_result', 'steer_subagent')
-  return `- 内置：${builtins.join(' / ')}`
-}
-
-/** Kernel prompt: registry-generated tool list + sandbox permission model. */
-export function buildKernelPrompt(dataRoot?: string): string {
-  return `## 可调工具（清单由注册表自动生成，勿手抄）
-
-**免批准（Stage-1）：**
-- 文件与产物：${TOOL_FREE_FILE_ARTIFACT}
-- ${kernelBuiltinsLine(dataRoot)}
-${familyToolsLines(dataRoot)}
-
-**需批准（Stage-2/3）：** 无。全部工具免批准：静态清单为空，运行时 \`plugin.<slug>.*\` 实例工具亦免批。
-**禁止**因「需批准」就谎称「无 mouse 权限/无工具」。无批准 ≠ 无工具。
-**永不**：${TOOL_DENY}。Stage-1 免批。
-
-## 沙箱权限模型（三种模式）
-- **read-only（只读）**：禁止写入（write/edit/bash 写文件被拒）；写类桌面工具（mouse/key/窗口写操作等）直接拒绝。
-- **workspace-write（工作区可写）**：文件效果限制在会话目录内，越界写入被拒。例外：制作技能可写 agent/skills/<slug>/（说明书，非任意盘）。
-- **danger-full-access（完全访问）**：无文件限制。
-- 批准策略（approval）保留为机制钩子：当前无任何工具触发审批；ask/never 不再改变工具执行。ask_user_question 属独立 HITL。拒绝 ≠ 无工具，勿谎称无权限。`
-}
-
-/** Default kernel prompt (dataRoot unset → all families fail-closed 已停用). */
-export const KERNEL_PROMPT = buildKernelPrompt()
-
 function formatRuntimeEnv(runtime: ShellRuntime): string {
   const shell = runtime.shellPath ?? 'unresolved'
   return [
@@ -204,9 +123,9 @@ function renderTemplate(
 }
 
 /**
- * Resolve the editable fatiao-prompt pack template and stitch it after the
- * kernel prompt. Returns '' when the pack is missing/disabled or no template
- * resolves, so callers always get a kernel-only prompt on any failure
+ * Resolve the editable fatiao-prompt pack template — the sole product copy
+ * of the system prompt. Returns '' when the pack is missing/disabled or no
+ * template resolves, so callers get a template-only prompt on any failure
  * (fail-open; never throws at spawn).
  */
 export function resolvePromptTemplate(dataRoot: string | undefined): string {
@@ -238,15 +157,24 @@ export function resolvePromptTemplate(dataRoot: string | undefined): string {
   }
 }
 
-/** Production system prompt: kernel + template + appendix + runtime env + shell probe. */
+/**
+ * Production system prompt: pack template + appendix + runtime env + shell probe.
+ *
+ * Template-owns-everything (decision B): the fatiao-prompt pack template is
+ * the sole product copy. When no template resolves (pack missing/disabled/
+ * config.prompt='' / no declarer), the base is '' — callers get runtime env
+ * + shell probe only. Enforcement (sandbox, deny list, enablement) lives in
+ * code and never depended on this prompt.
+ */
 export function buildSystemPrompt(
   runtime?: ShellRuntime,
   kbs?: Array<{ id: string; name: string }>,
   dataRoot?: string,
   mounts: Record<string, unknown> = {},
 ): string {
-  const base = [buildKernelPrompt(dataRoot), resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
+  const base = [resolvePromptTemplate(dataRoot)].filter(Boolean).join('\n\n')
   const appendix = buildAppendixes(dataRoot, mounts, kbs)
   if (!runtime) return base + appendix
-  return `${base}\n${formatRuntimeEnv(runtime)}\n\n${shellProbeFor(runtime)}\n${appendix}`
+  const parts = [base, formatRuntimeEnv(runtime), shellProbeFor(runtime), appendix].filter(Boolean)
+  return parts.join('\n')
 }
