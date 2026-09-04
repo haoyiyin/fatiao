@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron'
 import { z } from 'zod'
-// S5b: read the active fatiao-windows pack backend so renderer-facing
+// S5b: read the active windows pack backend so renderer-facing
 // automation calls can resolve through its tool handlers (hostBridge is a
 // cycle-free leaf — automationIpc is imported only by index.ts). Preferring
 // the pack keeps the shippable koffi engine as source of truth with host
@@ -84,7 +84,7 @@ function mapError(err: unknown): { message: string; fatiaoCode?: string; zod?: b
 }
 
 // ── Pack-backed resolution (S5b) ──
-// Route renderer-facing automation calls through the fatiao-windows pack backend's
+// Route renderer-facing automation calls through the windows pack backend's
 // tool handlers (the same koffi engine, shippable independently). Fail-closed: if
 // the pack backend is inactive or the tool is absent, throw (the caller maps the
 // error onto a failure response). Pack tool handlers return Observation shapes;
@@ -102,10 +102,10 @@ async function resolveWindowsTool(
   toolId: string,
   args: Record<string, unknown>,
 ): Promise<Result<unknown>> {
-  const be = activePackBackends.get('fatiao-windows')
+  const be = activePackBackends.get('windows')
   const t = be?.tools.get(toolId)
   if (!be || !t) {
-    throw new Error('[automationIpc] fatiao-windows pack backend not active')
+    throw new Error('[automationIpc] windows pack backend not active')
   }
   try {
     const obs = (await t.fn(args)) as PackObs
@@ -116,7 +116,7 @@ async function resolveWindowsTool(
 }
 
 // ── Pack-backed resolution (S6b) ──
-// Backend-function-level services (fatiao-windows pack) for the 5 Win32 ops that
+// Backend-function-level services (windows pack) for the 5 Win32 ops that
 // have no tool-layer equivalent (isBind/getClientRect/findPicOp/findColorOp/
 // cmpColorOp). Service arg/return shapes are byte-identical to host backend.ts,
 // so the same success()/error wrapping applies unchanged around the returned
@@ -126,12 +126,12 @@ async function resolveWindowsService(
   name: string,
   args: Record<string, unknown>,
 ): Promise<Result<unknown>> {
-  const be = activePackBackends.get('fatiao-windows')
+  const be = activePackBackends.get('windows')
   if (!be || !be.services.has(name)) {
-    throw new Error('[automationIpc] fatiao-windows pack backend not active')
+    throw new Error('[automationIpc] windows pack backend not active')
   }
   // Service present: run it. Mid-execution errors propagate (no host fallback).
-  return success(await invokePluginService('fatiao-windows', name, args))
+  return success(await invokePluginService('windows', name, args))
 }
 
 // ── Register handlers ──

@@ -34,7 +34,7 @@ registerHooks({
 const { buildAppendixes } = await import('./systemPrompt.ts')
 const { authorPlugin } = await import('../pluginsStore.ts')
 
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 

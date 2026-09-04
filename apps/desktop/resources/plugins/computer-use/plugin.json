@@ -1,0 +1,16 @@
+{
+  "id": "computer-use",
+  "name": "电脑操作",
+  "nameEn": "Computer Use",
+  "description": "桌面截图、可访问性树与键鼠操作：单一工具完成屏幕捕获、界面结构识别与自动化交互。",
+  "descriptionEn": "Desktop screenshot, accessibility tree and mouse/keyboard automation in a single tool.",
+  "version": "1.0.0",
+  "api": 2,
+  "bricks": ["tools"],
+  "capabilities": {
+    "inputMutex": true,
+    "promptAppendix": {
+      "template": "Computer Use — use plugin.computer-use.use for desktop automation.\n\nWhen you need to operate the desktop, call plugin.computer-use.use. Without a vision model, start with action=ax_tree (pure text path). After action=screenshot returns {path,w,h}, inspect the image via the read tool. Coordinates are physical screen pixels in the same coordinate system as the screenshot. Confirm with the user before destructive operations (delete / close / submit).\n\n电脑操作——用 plugin.computer-use.use 完成桌面操作。无视觉模型时先用 action=ax_tree 走纯文本路径；action=screenshot 返回 {path,w,h} 后用 read 工具查看图片。坐标为屏幕物理像素，与截图同坐标系。执行删除/关闭/提交等危险操作前先向用户确认。"
+    }
+  }
+}

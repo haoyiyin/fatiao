@@ -127,10 +127,10 @@ check('unsubscribe stops firing', fired === 1)
 
 // ── plugin-namespace fallback: locale without plugin zh/en overlay falls back zh overlay ──
 resetLocaleOverlays()
-registerLocaleStrings('zh', { 'plugin.fatiao-knowledge.nav.label': '知识库' })
-registerLocaleStrings('en', { 'plugin.fatiao-knowledge.nav.label': 'Knowledge Base' })
-check("t('ja', plugin key) falls back to zh overlay", t('ja', 'plugin.fatiao-knowledge.nav.label') === '知识库')
-check("t('en', plugin key) uses en overlay", t('en', 'plugin.fatiao-knowledge.nav.label') === 'Knowledge Base')
+registerLocaleStrings('zh', { 'plugin.knowledge.nav.label': '知识库' })
+registerLocaleStrings('en', { 'plugin.knowledge.nav.label': 'Knowledge Base' })
+check("t('ja', plugin key) falls back to zh overlay", t('ja', 'plugin.knowledge.nav.label') === '知识库')
+check("t('en', plugin key) uses en overlay", t('en', 'plugin.knowledge.nav.label') === 'Knowledge Base')
 // host key missing in ja overlay still falls back to en dict (existing behavior)
 check("t('ja', 'nav.settings') falls back en dict (legacy behavior kept)", t('ja', 'nav.settings') === t('en', 'nav.settings'))
 

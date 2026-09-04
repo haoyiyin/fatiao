@@ -16,7 +16,7 @@
  *   + token self-test); the prompt described modes that no code path ever
  *   routes to (every path hardcodes danger-full-access).
  *
- * The composed prompt is now: fatiao-prompt pack template (the ONLY product
+ * The composed prompt is now: prompt pack template (the ONLY product
  * copy — identity, reply language, intent split, artifacts, hard rules) +
  * per-plugin promptAppendix templates + runtime env facts + shell probe.
  * fail-open: if no pack template resolves, callers get runtime facts +
@@ -80,7 +80,7 @@ function shellProbeFor(runtime: ShellRuntime): string {
  * Unknown placeholders render as empty string (never throw).
  *
  * When no enabled plugin declares a promptAppendix, the appendix is empty —
- * the KB section now lives in the fatiao-knowledge pack manifest (S1.6c), so
+ * the KB section now lives in the knowledge pack manifest (S1.6c), so
  * knowledgeBaseIds is no longer the primary input.
  */
 export function buildAppendixes(
@@ -96,7 +96,7 @@ export function buildAppendixes(
         )
   if (declared.length === 0) {
     // S1.6c: no declaring plugin → empty appendix; KB text lives in the pack
-    // manifest (fatiao-knowledge promptAppendix template).
+    // manifest (knowledge pack promptAppendix template).
     return ''
   }
   const kbsJson = JSON.stringify(kbs ?? [])
@@ -123,7 +123,7 @@ function renderTemplate(
 }
 
 /**
- * Resolve the editable fatiao-prompt pack template — the sole product copy
+ * Resolve the editable prompt pack template — the sole product copy
  * of the system prompt. Returns '' when the pack is missing/disabled or no
  * template resolves, so callers get a template-only prompt on any failure
  * (fail-open; never throws at spawn).
@@ -160,7 +160,7 @@ export function resolvePromptTemplate(dataRoot: string | undefined): string {
 /**
  * Production system prompt: pack template + appendix + runtime env + shell probe.
  *
- * Template-owns-everything (decision B): the fatiao-prompt pack template is
+ * Template-owns-everything (decision B): the prompt pack template is
  * the sole product copy. When no template resolves (pack missing/disabled/
  * config.prompt='' / no declarer), the base is '' — callers get runtime env
  * + shell probe only. Enforcement (sandbox, deny list, enablement) lives in

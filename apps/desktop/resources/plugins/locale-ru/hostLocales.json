@@ -176,8 +176,6 @@
     "plugins.disabled": "Выключен",
     "plugins.create": "Создать плагин",
     "plugins.factoryGroup": "Встроенные",
-    "plugins.removeFactory": "Удалить встроенный плагин",
-    "plugins.removeFactoryConfirm": "Действие необратимо — плагин и его данные будут удалены. Удалить?",
     "plugins.manifestInvalid": "Недопустимый манифест",
     "plugins.uiError": "Ошибка интерфейса",
     "common.ok": "ОК",

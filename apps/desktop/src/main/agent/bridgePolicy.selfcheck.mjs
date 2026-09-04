@@ -114,26 +114,26 @@ check(isDeniedTool('process.kill') === true, 'denyList process.kill handled by i
 // evaluateTool gate them Stage-1 free.
 const rootA = mkdtempSync(join(tmpdir(), 'fatiao-family-a-'))
 try {
-  seedFamily(rootA, 'fatiao-windows', 'windowsOps', [
+  seedFamily(rootA, 'windows', 'windowsOps', [
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
     { name: 'system.beep', risk: 'none' },
   ])
-  seedFamily(rootA, 'fatiao-clipboard', 'clipboard', [
+  seedFamily(rootA, 'clipboard', 'clipboard', [
     { name: 'clipboard.get', risk: 'none' },
     { name: 'clipboard.set', risk: 'none' },
   ])
-  seedFamily(rootA, 'fatiao-notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
-  seedFamily(rootA, 'fatiao-web', 'web', [
+  seedFamily(rootA, 'notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
+  seedFamily(rootA, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
     { name: 'web.search', risk: 'network' },
   ])
-  seedFamily(rootA, 'fatiao-browser', 'browser', [
+  seedFamily(rootA, 'browser', 'browser', [
     { name: 'browser.open', risk: 'network' },
     { name: 'browser.click', risk: 'input' },
   ])
-  seedFamily(rootA, 'fatiao-file', 'file', [
+  seedFamily(rootA, 'file', 'file', [
     { name: 'file.search', risk: 'none' },
     { name: 'file.grep', risk: 'none' },
   ])
@@ -179,36 +179,36 @@ try {
   rmSync(rootA, { recursive: true, force: true })
 }
 
-// Root B: same six packs seeded, then fatiao-windows disabled BEFORE the first
+// Root B: same six packs seeded, then windows disabled BEFORE the first
 // familyToolNames call (familyTools caches per dataRoot, so disable on a fresh
 // root to force a cache miss). mouse.* must vanish; the other families remain.
 const rootB = mkdtempSync(join(tmpdir(), 'fatiao-family-b-'))
 try {
-  seedFamily(rootB, 'fatiao-windows', 'windowsOps', [
+  seedFamily(rootB, 'windows', 'windowsOps', [
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
     { name: 'system.beep', risk: 'none' },
   ])
-  seedFamily(rootB, 'fatiao-clipboard', 'clipboard', [
+  seedFamily(rootB, 'clipboard', 'clipboard', [
     { name: 'clipboard.get', risk: 'none' },
     { name: 'clipboard.set', risk: 'none' },
   ])
-  seedFamily(rootB, 'fatiao-notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
-  seedFamily(rootB, 'fatiao-web', 'web', [
+  seedFamily(rootB, 'notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
+  seedFamily(rootB, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
     { name: 'web.search', risk: 'network' },
   ])
-  seedFamily(rootB, 'fatiao-browser', 'browser', [
+  seedFamily(rootB, 'browser', 'browser', [
     { name: 'browser.open', risk: 'network' },
     { name: 'browser.click', risk: 'input' },
   ])
-  seedFamily(rootB, 'fatiao-file', 'file', [
+  seedFamily(rootB, 'file', 'file', [
     { name: 'file.search', risk: 'none' },
     { name: 'file.grep', risk: 'none' },
   ])
 
-  setPluginDisabledKey(rootB, 'fatiao-windows', true)
+  setPluginDisabledKey(rootB, 'windows', true)
 
   check(!familyToolNames(rootB).has('mouse.moveTo'), 'familyToolNames omits mouse.moveTo when windows pack disabled')
   check(familyToolNames(rootB).has('clipboard.get'), 'familyToolNames still includes clipboard.get when windows pack disabled')

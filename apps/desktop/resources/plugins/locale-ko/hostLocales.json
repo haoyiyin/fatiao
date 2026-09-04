@@ -180,8 +180,6 @@
     "plugins.disabled": "사용 안 함",
     "plugins.create": "플러그인 만들기",
     "plugins.factoryGroup": "내장",
-    "plugins.removeFactory": "내장 플러그인 제거",
-    "plugins.removeFactoryConfirm": "이 작업은 되돌릴 수 없으며 내장 플러그인과 해당 데이터가 삭제됩니다. 삭제할까요?",
     "plugins.manifestInvalid": "매니페스트가 유효하지 않습니다",
     "plugins.uiError": "UI 오류",
     "common.ok": "확인",

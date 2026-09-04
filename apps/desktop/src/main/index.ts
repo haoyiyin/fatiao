@@ -31,7 +31,7 @@ import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerTodoIpc } from './pluginHost/todoIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
 import { mediaGateAllows } from './pluginHost/mediaGate'
-import { seedBundledPlugins } from './seedPlugins'
+import { seedBundledPlugins, migrateLegacySlugPrefixes } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
@@ -261,8 +261,11 @@ function bootstrap(): void {
     setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
+    // Slug prefix migration (2026-09-04): fatiao-<x> → <x> BEFORE seeding so
+    // existing installs keep their packs, configs and pins under the new slugs.
+    migrateLegacySlugPrefixes(dataRoot)
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
-    // the fatiao-knowledge pack off disk before the knowledge gate below.
+    // the knowledge pack off disk before the knowledge gate below.
     seedBundledPlugins(dataRoot)
     if (knowledgeWanted(dataRoot)) {
       registerKnowledgeTools()
@@ -279,21 +282,21 @@ function bootstrap(): void {
     // the family registration.
     void syncFamilyRegistrations(dataRoot)
       .then(() => assertBridgedRegistryComplete(dataRoot))
-      .then(() => invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {}))
+      .then(() => invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {}))
       .then(async () => {
-        // S8: load every enabled pack's backend (incl. fatiao-automation), set
+        // S8: load every enabled pack's backend (incl. automation), set
         // its data root, then emit 'app-ready' — this starts the pack-owned 15s
         // tick (automation pack). Idempotent per-slug (family packs already
         // loaded above). Failures are logged, never fatal to the rest of boot.
         try {
           await loadEnabledPackBackends(dataRoot)
-          await invokePluginService('fatiao-automation', 'setDataRoot', { root: dataRoot }).catch(
-            (err) => console.error('[boot] fatiao-automation setDataRoot failed:', err),
+          await invokePluginService('automation', 'setDataRoot', { root: dataRoot }).catch(
+            (err) => console.error('[boot] automation setDataRoot failed:', err),
           )
-          // S11: point the fatiao-knowledge pack at the data root BEFORE app-ready
+          // S11: point the knowledge pack at the data root BEFORE app-ready
           // emits — its app-ready lifecycle inits the store + sidecar and needs it.
-          await invokePluginService('fatiao-knowledge', 'setDataRoot', { root: dataRoot }).catch(
-            (err) => console.error('[boot] fatiao-knowledge setDataRoot failed:', err),
+          await invokePluginService('knowledge', 'setDataRoot', { root: dataRoot }).catch(
+            (err) => console.error('[boot] knowledge setDataRoot failed:', err),
           )
           await emitHostLifecycle({ type: 'app-ready' })
         } catch (err) {
@@ -328,7 +331,7 @@ function bootstrap(): void {
     registerMemoryIpc(dataRoot, () => mainWindow)
     registerHarnessIpc(dataRoot, () => mainWindow)
     registerBrowserIpc(() => mainWindow)
-    // S8: host scheduler removed — the fatiao-automation pack owns its own 15s
+    // S8: host scheduler removed — the automation pack owns its own 15s
     // tick, started by emitHostLifecycle({ type: 'app-ready' }) above.
     // Workshop: opportunistically sync Steam-downloaded subscribed items into
     // SoR on startup (no polling, no timer). Best-effort, fail-closed.

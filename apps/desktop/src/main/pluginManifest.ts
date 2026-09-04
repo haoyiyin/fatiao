@@ -15,13 +15,7 @@ import { pluginsRoot } from './pluginsStore'
 // ── Patterns (mirrored into the Zod schema below) ──
 
 export const SAFE_SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/
-export const FACTORY_ID = /^fatiao\.(models|knowledge)$/
 export const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
-
-export const FACTORY_IDS = [
-  'fatiao.models',
-  'fatiao.knowledge',
-] as const
 
 // Host tool name shape referenced by capabilities.desktopBridge. Registry
 // membership is NOT checked at the schema layer (deferred to S3.1).
@@ -85,7 +79,7 @@ export type PluginCapabilities = z.infer<typeof PluginCapabilitiesSchema>
 
 const PluginManifestSchema = z
   .object({
-    id: z.union([z.string().regex(SAFE_SLUG), z.string().regex(FACTORY_ID)]),
+    id: z.string().regex(SAFE_SLUG),
     name: z.string().min(1).max(80),
     // Bilingual display. `name`/`description` (zh) are required/supported;
     // `nameEn`/`descriptionEn` (en) are optional and fall back to the zh
@@ -129,10 +123,6 @@ const PluginManifestSchema = z
   .strict()
 
 // ── Helpers ──
-
-export function isFactoryPluginId(id: string): boolean {
-  return FACTORY_ID.test(id)
-}
 
 export type SlugCollisionReason = 'active'
 
@@ -258,39 +248,24 @@ export function declaredBricksPresent(pluginDir: string, manifest: PluginManifes
 }
 
 /**
- * Validates a disk plugin dir for load as a USER pack. Returns null when the
- * pack should not load (missing manifest, invalid schema, reserved slug,
- * id/slug mismatch, no brick). The returned manifest is guaranteed valid.
+ * Validates a disk plugin dir for load. Returns null when the
+ * pack should not load (missing manifest, invalid schema, id/slug mismatch, no
+ * brick). The returned manifest is guaranteed valid.
  *
- * Disk rule: directory slug MUST equal manifest.id AND be a SAFE_SLUG (not a
- * factory dotted id). Slug-collision protection (active / tombstone / seed) is
- * enforced at author/import time via slugCollides, not at load.
+ * Disk rule: directory slug MUST equal manifest.id AND be a SAFE_SLUG.
+ * Slug-collision protection (active) is enforced at author/import time via
+ * slugCollides, not at load.
  */
 export function readUserPluginRow(
   pluginDir: string,
   slug: string,
-  opts?: { allowFactory?: boolean },
 ): PluginManifest | null {
   const manifest = readPluginManifestFile(pluginDir)
   if (!manifest) return null
-  const allowFactory = opts?.allowFactory === true
-  // Factory disk packs: dotted manifest.id ('fatiao.knowledge') is allowed to
-  // map onto the hyphenated directory slug ('fatiao-knowledge'); keep the
-  // user-pack gates (SAFE_SLUG, declared bricks present, ≥1 brick on disk).
-  if (allowFactory && /^fatiao-/.test(slug)) {
-    if (manifest.id !== slug && manifest.id.replace(/\./g, '-') !== slug) return null
-    if (!SAFE_SLUG.test(slug)) return null
-    if (!declaredBricksPresent(pluginDir, manifest)) return null
-    const hasBricks = resolveBricks(pluginDir, manifest)
-    if (!hasBricks) return null
-    return manifest
-  }
   if (manifest.id !== slug) return null
   if (!SAFE_SLUG.test(slug)) return null
   if (!declaredBricksPresent(pluginDir, manifest)) return null
-  // A user disk pack must have at least one brick file on disk (factory
-  // bricks are provided in-process, so a bricks-less pack with no brick files
-  // is not a loadable user pack).
+  // A user disk pack must have at least one brick file on disk.
   const hasBricks = resolveBricks(pluginDir, manifest)
   if (!hasBricks) return null
   return manifest

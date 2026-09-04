@@ -3,14 +3,14 @@ import type { Observation } from './types'
 import { invokePluginService, activePackBackends } from '../plugins/hostBridge'
 
 /**
- * S11: KB execution moved to the fatiao-knowledge pack backend. These functions
+ * S11: KB execution moved to the knowledge pack backend. These functions
  * are thin delegators that keep the host-side exported signatures the rest of
  * the host calls, but route the work to the pack:
  *   - runPluginRetrieval → pack retrieval handler (kbScope jail + sidecar search)
  *   - setKnowledgeScope / clearKnowledgeScope → pack services (pack owns the jail Map)
  * The host no longer holds the kbScope Map or any sidecar reference.
  */
-const KNOWLEDGE_PACK = 'fatiao-knowledge'
+const KNOWLEDGE_PACK = 'knowledge'
 
 /**
  * Bridge for instance `retrieval` tools (S1.6a). Drives the pack's retrieval
@@ -45,8 +45,8 @@ export function clearKnowledgeScope(sessionId: string): void {
 }
 
 /**
- * S1.6b: the former static `knowledge.ask` tool moved to the fatiao-knowledge
- * pack (`plugin.fatiao-knowledge.ask`). runPluginRetrieval is the bridge the
+ * S1.6b: the former static `knowledge.ask` tool moved to the knowledge
+ * pack (`plugin.knowledge.ask`). runPluginRetrieval is the bridge the
  * pack drives; there is nothing left to register here.
  */
 export function registerKnowledgeTools(): void {}

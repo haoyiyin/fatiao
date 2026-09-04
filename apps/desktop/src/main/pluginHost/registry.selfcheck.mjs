@@ -56,10 +56,10 @@ function check(name, cond) {
   }
 }
 
-// Real seed content for fatiao-knowledge (dotted manifest id, ui brick).
+// Real seed-style content for the knowledge pack (prefix-free slug, ui brick).
 // capabilities.knowledge is the declarative gating signal for the knowledge backend.
 const KNOWLEDGE_MANIFEST = {
-  id: 'fatiao.knowledge',
+  id: 'knowledge',
   name: '知识库',
   version: '1.0.0',
   api: 2,
@@ -77,7 +77,7 @@ const ANCHOR_CLIENT = `return (ctx) => {
 
 const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-registry-'))
 try {
-  const kDir = join(dataRoot, 'agent', 'plugins', 'fatiao-knowledge')
+  const kDir = join(dataRoot, 'agent', 'plugins', 'knowledge')
   mkdirSync(join(kDir, 'ui'), { recursive: true })
   writeFileSync(join(kDir, 'plugin.json'), JSON.stringify(KNOWLEDGE_MANIFEST, null, 2))
   writeFileSync(join(kDir, 'ui', 'client.js'), ANCHOR_CLIENT)
@@ -91,37 +91,34 @@ try {
   writeFileSync(join(wDir, 'ui', 'client.js'), ANCHOR_CLIENT)
 
   const listed = listAllPlugins(dataRoot)
-  const factoryRow = listed.find((r) => r.slug === 'fatiao-knowledge')
+  const kbRow = listed.find((r) => r.slug === 'knowledge')
   const userRow = listed.find((r) => r.slug === 'weather')
-  check('fatiao-knowledge tagged kind factory', factoryRow && factoryRow.kind === 'factory')
-  check('weather tagged kind user', userRow && userRow.kind === 'user')
+  check('knowledge pack listed', kbRow != null)
+  check('weather pack listed', userRow != null)
   check('listPlugins disk has both', listPlugins(dataRoot).length === 2)
-  check('getAnyPlugin factory name', getAnyPlugin(dataRoot, 'fatiao-knowledge')?.name === '知识库')
-  check(
-    'getAnyPluginDetail kind factory',
-    getAnyPluginDetail(dataRoot, 'fatiao-knowledge')?.kind === 'factory',
-  )
+  check('getAnyPlugin name', getAnyPlugin(dataRoot, 'knowledge')?.name === '知识库')
+  check('getAnyPluginDetail resolves', getAnyPluginDetail(dataRoot, 'knowledge')?.slug === 'knowledge')
 
   check('knowledgeWanted true before removal', knowledgeWanted(dataRoot) === true)
 
-  const off = setAnyPluginEnabled(dataRoot, 'fatiao-knowledge', false)
-  check('setEnabled returns disabled row', off.enabled === false && off.kind === 'factory')
+  const off = setAnyPluginEnabled(dataRoot, 'knowledge', false)
+  check('setEnabled returns disabled row', off.enabled === false)
   const disabledPath = join(dataRoot, 'agent', 'plugins', 'disabled.json')
   check('disabled.json exists', existsSync(disabledPath))
   const keys = JSON.parse(readFileSync(disabledPath, 'utf-8'))
-  check('disabled.json has fatiao-knowledge', Array.isArray(keys) && keys.includes('fatiao-knowledge'))
+  check('disabled.json has knowledge', Array.isArray(keys) && keys.includes('knowledge'))
   check('knowledgeWanted false after disable', knowledgeWanted(dataRoot) === false)
 
-  const on = setAnyPluginEnabled(dataRoot, 'fatiao-knowledge', true)
+  const on = setAnyPluginEnabled(dataRoot, 'knowledge', true)
   check('re-enable', on.enabled === true)
   check(
     'disabled.json drops key',
-    !JSON.parse(readFileSync(disabledPath, 'utf-8')).includes('fatiao-knowledge'),
+    !JSON.parse(readFileSync(disabledPath, 'utf-8')).includes('knowledge'),
   )
 
   let removeThrew = ''
   try {
-    removeAnyPlugin(dataRoot, 'fatiao-knowledge')
+    removeAnyPlugin(dataRoot, 'knowledge')
   } catch (e) {
     removeThrew = e instanceof Error ? e.message : String(e)
   }
@@ -130,7 +127,7 @@ try {
   check(
     'tombstone written',
     existsSync(tombPath) &&
-      JSON.parse(readFileSync(tombPath, 'utf-8')).includes('fatiao-knowledge'),
+      JSON.parse(readFileSync(tombPath, 'utf-8')).includes('knowledge'),
   )
   check('knowledgeWanted false after removal', knowledgeWanted(dataRoot) === false)
   check('listPlugins disk only weather', listPlugins(dataRoot).length === 1)
@@ -146,7 +143,7 @@ try {
   startPluginHost(dataRoot)
   check('startPluginHost sets started', isPluginHostStarted() === true)
   const stopOrder = []
-  pushDisposer('fatiao-knowledge', () => stopOrder.push('k'))
+  pushDisposer('knowledge', () => stopOrder.push('k'))
   stopPluginHost()
   check('stopPluginHost runs leftover disposers', stopOrder.join('') === 'k')
   check('stopPluginHost clears started', isPluginHostStarted() === false)

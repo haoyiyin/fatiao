@@ -180,8 +180,6 @@
     "plugins.disabled": "無効",
     "plugins.create": "プラグインを作成",
     "plugins.factoryGroup": "組み込み",
-    "plugins.removeFactory": "組み込みプラグインを削除",
-    "plugins.removeFactoryConfirm": "この操作は元に戻せません。この組み込みプラグインとそのデータが削除されます。削除しますか？",
     "plugins.manifestInvalid": "マニフェストが無効です",
     "plugins.uiError": "UIエラー",
     "common.ok": "OK",

@@ -26,7 +26,7 @@ const { seedBundledPlugins } = await import('../seedPlugins')
 const { setPluginDisabledKey } = await import('../pluginsStore')
 
 // 2026-09 (template-owns-everything, decision B): the registry-generated kernel
-// prompt is retired. The composed prompt = fatiao-prompt pack template +
+// prompt is retired. The composed prompt = prompt pack template +
 // per-plugin promptAppendix + runtime env facts + shell probe. Tool discovery
 // lives in the API tools array; sandbox/enablement enforcement is code-side.
 import { fileURLToPath } from 'node:url'
@@ -36,7 +36,7 @@ const PACK_PROMPT_DEFAULT: string = (() => {
   try {
     const opts = JSON.parse(
       fs.readFileSync(
-        path.resolve(__dirname, '../../../resources/plugins/fatiao-prompt/options.json'),
+        path.resolve(__dirname, '../../../resources/plugins/prompt/options.json'),
         'utf8',
       ),
     ).options
@@ -54,7 +54,7 @@ function assert(cond: boolean, label: string): void {
   console.log(`PASS: ${label}`)
 }
 
-// 1. Product copy checks — the fatiao-prompt pack default template (the sole
+// 1. Product copy checks — the prompt pack default template (the sole
 // product copy now) carries identity + ask_user path + artifact delivery.
 assert(/fatiao/i.test(PACK_PROMPT_DEFAULT), 'identity fatiao (pack template)')
 assert(/ask_user_question|提问确认/.test(PACK_PROMPT_DEFAULT), 'pack template: contains ask_user guidance')
@@ -143,7 +143,7 @@ try {
   }
 
   // ── Stitch semantics ──
-  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt')
+  const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'prompt')
 
   // 3a. never-edited → default template present, no stale sentinels
   const neverEdited = buildSystemPrompt(fixture, [], tmpDataRoot)
@@ -185,12 +185,12 @@ try {
   // 3e. disabled via real helper → template-free
   fs.rmSync(pluginDir, { recursive: true, force: true })
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
-  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', true)
+  setPluginDisabledKey(tmpDataRoot, 'prompt', true)
   const disabled = buildSystemPrompt(fixture, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → no template')
 
   // 3f. multi-declarer determinism: slug-sorted first declarer wins. a-prompt
-  // sorts before fatiao-prompt and z-prompt, so it must win both runs.
+  // sorts before z-prompt, so it must win both runs.
   function seedPromptPack(slug: string, token: string): void {
     const dir = path.join(tmpDataRoot, 'agent', 'plugins', slug)
     fs.mkdirSync(dir, { recursive: true })
@@ -216,9 +216,9 @@ try {
     )
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ prompt: token }), 'utf8')
   }
-  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'fatiao-prompt'), { recursive: true, force: true })
-  setPluginDisabledKey(tmpDataRoot, 'fatiao-prompt', false)
-  seedBundledPlugins(tmpDataRoot) // clean slate
+  fs.rmSync(path.join(tmpDataRoot, 'agent', 'plugins', 'prompt'), { recursive: true, force: true })
+  setPluginDisabledKey(tmpDataRoot, 'prompt', false)
+  seedBundledPlugins(tmpDataRoot) // clean slate (prompt pack; re-enable + fresh seed after disabled test)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
   const multi1 = buildSystemPrompt(fixture, [], tmpDataRoot)
@@ -233,7 +233,7 @@ try {
   try {
     seedBundledPlugins(emptyCfgRoot)
     fs.writeFileSync(
-      path.join(emptyCfgRoot, 'agent', 'plugins', 'fatiao-prompt', 'config.json'),
+      path.join(emptyCfgRoot, 'agent', 'plugins', 'prompt', 'config.json'),
       JSON.stringify({ prompt: '' }),
       'utf8',
     )

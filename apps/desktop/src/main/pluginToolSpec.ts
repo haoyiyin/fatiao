@@ -13,7 +13,7 @@ export function isSafeSlug(s: string): boolean {
   return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)
 }
 
-export const PLUGIN_TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'memory', 'desktop', 'todo', 'ask'] as const
+export const PLUGIN_TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'memory', 'desktop', 'todo', 'ask', 'native'] as const
 
 export type PluginToolKind = (typeof PLUGIN_TOOL_KINDS)[number]
 
@@ -97,7 +97,7 @@ export function validatePluginToolSpec(tool: unknown): {
     return { ok: false, message: 'tool parameters must be a flat JSON Schema object (string|number|integer|boolean)' }
   }
   if (!(PLUGIN_TOOL_KINDS as readonly string[]).includes(t.kind as string)) {
-    return { ok: false, message: 'tool kind must be http, text, artifact, retrieval, memory, desktop, todo, or ask' }
+    return { ok: false, message: 'tool kind must be http, text, artifact, retrieval, memory, desktop, todo, ask, or native' }
   }
 
   if (t.kind === 'retrieval') {
@@ -311,6 +311,10 @@ export function validatePluginToolSpec(tool: unknown): {
         ...(options !== undefined ? { options } : {}),
       },
     }
+  }
+
+  if (t.kind === 'native') {
+    return { ok: true, tool: { name: t.name, description: t.description, parameters, kind: 'native' } }
   }
 
   const template = typeof t.template === 'string' ? t.template : typeof t.text === 'string' ? t.text : null

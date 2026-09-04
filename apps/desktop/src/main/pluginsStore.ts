@@ -83,7 +83,6 @@ export type PluginRow = {
   toolsCount: number
   toolNames: string[] // plugin.<slug>.<tool>
   capabilities?: Record<string, unknown> // manifest-declared capabilities (e.g. { knowledge: true })
-  kind?: 'user' | 'factory'
   loadError?: string
 }
 
@@ -634,15 +633,14 @@ function readPluginRow(
   pluginDir: string,
   slug: string,
   disabled: Set<string>,
-  allowFactory = false,
 ): PluginRow | null {
   // Load SoR is plugin.json (api:2). PLUGIN.md is NOT consulted for load —
   // but a legacy pack (PLUGIN.md + bricks, no plugin.json) is migrated
   // non-destructively into a plugin.json once, then retried. Migration failure
   // leaves manifest null (same as today).
-  let manifest = readUserPluginRow(pluginDir, slug, { allowFactory })
+  let manifest = readUserPluginRow(pluginDir, slug)
   if (!manifest && migrateLegacyPlugin(pluginDir, slug)) {
-    manifest = readUserPluginRow(pluginDir, slug, { allowFactory })
+    manifest = readUserPluginRow(pluginDir, slug)
   }
   if (!manifest) return null
   const toolNames = readToolNames(pluginDir)
@@ -915,7 +913,7 @@ export function listPlugins(dataRoot: string): PluginRow[] {
     } catch {
       continue
     }
-    const row = readPluginRow(pluginDir, ent.name, disabled, true)
+    const row = readPluginRow(pluginDir, ent.name, disabled)
     if (row) {
       rows.push(row)
     } else {
@@ -938,7 +936,7 @@ export function getPlugin(dataRoot: string, pluginIdOrSlug: string): PluginRow |
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  return readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
+  return readPluginRow(pluginDir, slug, readDisabled(dataRoot))
 }
 
 export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): PluginDetail | null {
@@ -946,7 +944,7 @@ export function getPluginDetail(dataRoot: string, pluginIdOrSlug: string): Plugi
   if (!slug) return null
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) return null
-  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
+  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot))
   if (!row) return null
   const options = readPluginOptions(pluginDir)
   return {
@@ -1118,7 +1116,7 @@ export function setPluginConfig(
   if (!slug) throw new Error('Invalid plugin id')
   const pluginDir = resolvePluginDir(dataRoot, slug)
   if (!pluginDir) throw new Error('Plugin not found')
-  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot), true)
+  const row = readPluginRow(pluginDir, slug, readDisabled(dataRoot))
   if (!row) throw new Error('Plugin not found')
   const options = readPluginOptions(pluginDir)
   const prev = readPluginConfig(pluginDir)
@@ -1416,7 +1414,7 @@ export function listEnabledPluginProviders(dataRoot: string): EnabledPluginProvi
     const provider = readPluginProvider(pluginDir)
     if (!provider) continue
     const options = readPluginOptions(pluginDir)
-    const manifest = readUserPluginRow(pluginDir, ent.name, { allowFactory: true })
+    const manifest = readUserPluginRow(pluginDir, ent.name)
     if (!manifest) continue
     const name = manifest.name
     out.push({ slug: ent.name, name, provider, options, config: readPluginConfig(pluginDir) })
@@ -1455,7 +1453,7 @@ export function listEnabledPluginUi(dataRoot: string): EnabledPluginUi[] {
     if (!existsSync(clientPath)) continue
     const clientJs = readFileSync(clientPath, 'utf-8')
     if (!clientJs.trim()) continue
-    const manifest = readUserPluginRow(pluginDir, ent.name, { allowFactory: true })
+    const manifest = readUserPluginRow(pluginDir, ent.name)
     if (!manifest) continue
     const name = manifest.name
     // readPluginOptions returns [] when options.json is absent (never throws).

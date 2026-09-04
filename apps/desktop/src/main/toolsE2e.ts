@@ -78,7 +78,7 @@ async function main(): Promise<number> {
   process.env['FATIAO_DATA_ROOT'] = dataRoot
   // pack backend reads FATIAO_DATA_ROOT lazily; best-effort propagate via service.
   const { invokePluginService } = await import('./plugins/hostBridge')
-  await invokePluginService('fatiao-windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
+  await invokePluginService('windows', 'setDataRoot', { root: dataRoot }).catch(() => {})
   setSessionsDataRoot(dataRoot)
   setArtifactDataRoot(dataRoot)
   mkdirSync(join(dataRoot, 'Generate'), { recursive: true })

@@ -3,16 +3,16 @@ import { activePackBackends } from '../plugins/hostBridge'
 
 /**
  * S12: thin dispatch shell (relocated from the former knowledge/ dispatch file). The KB execution
- * layer lives in the fatiao-knowledge pack backend
- * (resources/plugins/fatiao-knowledge/backend.js). Each knowledge:* channel is
- * forwarded to the pack's registered IPC channel `fatiao-knowledge:<op>`, which
+ * layer lives in the knowledge pack backend
+ * (resources/plugins/knowledge/backend.js). Each knowledge:* channel is
+ * forwarded to the pack's registered IPC channel `knowledge:<op>`, which
  * returns the same Result envelope the host produced before S11 (byte-identical).
  * The host-side knowledgeWanted gate in index.ts decides whether these handlers
  * are registered at all; the pack also guards each op internally.
  * knowledge:progress is pushed by the pack directly to every renderer
  * (BrowserWindow.getAllWindows), so no host forwarding here.
  */
-const KNOWLEDGE_PACK = 'fatiao-knowledge'
+const KNOWLEDGE_PACK = 'knowledge'
 
 const PACK_MISSING = {
   ok: false as const,
