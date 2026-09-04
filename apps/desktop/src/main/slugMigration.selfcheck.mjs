@@ -60,6 +60,29 @@ function seedLegacyState(root) {
     JSON.stringify({ 'fatiao-knowledge': { 'shell.nav.item': true }, freeai: { 'settings.tab': false } }),
     'utf-8',
   )
+  // job stores at dataRoot level ({version, items:[{pluginSlug,...}]})
+  writeFileSync(
+    join(root, 'pluginJobs.json'),
+    JSON.stringify({ version: 1, items: [{ id: 'pj_1', kind: 'plugin', pluginSlug: 'fatiao-automation', toolName: 'upsert', enabled: true }] }),
+    'utf-8',
+  )
+  writeFileSync(
+    join(root, 'automations.json'),
+    JSON.stringify({ version: 1, items: [{ id: 'pj_2', kind: 'agent', pluginSlug: 'fatiao-ask', goal: 'x', enabled: false }] }),
+    'utf-8',
+  )
+  // host settings provider pointers (plugin_<slug>)
+  writeFileSync(
+    join(root, 'settings.json'),
+    JSON.stringify({ version: 2, llmProvider: 'plugin_fatiao-models', lastModel: { providerId: 'plugin_fatiao-models', modelId: 'm1' }, customModels: [] }),
+    'utf-8',
+  )
+  // workshop published map (plugin:<slug> keys; skill:* untouched)
+  writeFileSync(
+    join(root, 'agent', 'workshop-published.json'),
+    JSON.stringify({ 'skill:agent-browser': '111', 'plugin:fatiao-ask': '222', 'plugin:freeai': '333' }),
+    'utf-8',
+  )
 }
 
 // ── 1. core migration ──
@@ -87,6 +110,16 @@ check(Array.isArray(tomb) && tomb.includes('bogus') && !tomb.includes('fatiao-bo
 const chrome = JSON.parse(readFileSync(join(plugins, 'chrome.json'), 'utf-8'))
 check(chrome.knowledge?.['shell.nav.item'] === true && !chrome['fatiao-knowledge'], 'chrome.json slug key remapped, pins kept')
 check(chrome.freeai?.['settings.tab'] === false, 'chrome.json non-legacy key untouched')
+const jobs = JSON.parse(readFileSync(join(root, 'pluginJobs.json'), 'utf-8'))
+check(jobs.items?.[0]?.pluginSlug === 'automation', 'pluginJobs.json items[].pluginSlug remapped')
+const autos = JSON.parse(readFileSync(join(root, 'automations.json'), 'utf-8'))
+check(autos.items?.[0]?.pluginSlug === 'ask', 'automations.json items[].pluginSlug remapped')
+const settings = JSON.parse(readFileSync(join(root, 'settings.json'), 'utf-8'))
+check(settings.llmProvider === 'plugin_models' && settings.lastModel?.providerId === 'plugin_models', 'settings.json plugin_<slug> provider pointers remapped')
+check(settings.customModels?.length === 0, 'settings.json other keys untouched')
+const pubMap = JSON.parse(readFileSync(join(root, 'agent', 'workshop-published.json'), 'utf-8'))
+check(pubMap['plugin:ask'] === '222' && pubMap['plugin:fatiao-ask'] === undefined, 'workshop published map plugin:<slug> key remapped')
+check(pubMap['skill:agent-browser'] === '111' && pubMap['plugin:freeai'] === '333', 'workshop map non-legacy keys untouched')
 
 // ── 2. idempotent second run ──
 migrateLegacySlugPrefixes(root)
@@ -118,7 +151,7 @@ check(Object.keys(chrome2).sort().join(',') === 'freeai,knowledge', 'second run:
   rmSync(rootR, { recursive: true, force: true })
 }
 
-// ── 3. target-exists path: legacy removed + tombstone, new pack wins ──
+// ── 3. target-exists path: config salvaged, legacy removed, NEW slug tombstoned ──
 const root2 = makeDataRoot()
 const plugins2 = join(root2, 'agent', 'plugins')
 seedLegacyState(root2)
@@ -132,8 +165,10 @@ migrateLegacySlugPrefixes(root2)
 check(!existsSync(join(plugins2, 'fatiao-knowledge')), 'target-exists: legacy dir removed')
 const newManifest = JSON.parse(readFileSync(join(plugins2, 'knowledge', 'plugin.json'), 'utf-8'))
 check(newManifest.name === 'New', 'target-exists: new-form pack not overwritten')
+const salvaged = JSON.parse(readFileSync(join(plugins2, 'knowledge', 'config.json'), 'utf-8'))
+check(salvaged.prompt === 'keep-me', 'target-exists: user config.json salvaged from legacy dir')
 const tomb2 = JSON.parse(readFileSync(join(plugins2, 'uninstalled.json'), 'utf-8'))
-check(Array.isArray(tomb2) && tomb2.includes('fatiao-knowledge'), 'target-exists: legacy slug tombstoned (seed will not resurrect)')
+check(Array.isArray(tomb2) && tomb2.includes('knowledge') && !tomb2.includes('fatiao-knowledge'), 'target-exists: NEW slug tombstoned (seed probes bare slugs)')
 
 // ── 4. fresh install no-op ──
 const root3 = makeDataRoot()

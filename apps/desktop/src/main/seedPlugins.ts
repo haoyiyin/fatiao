@@ -50,7 +50,13 @@ function migrateSlugArrayFile(path: string): void {
     changed = true
     return next
   })
-  if (changed) writeFileSync(path, JSON.stringify(mapped, null, 2) + '\n', 'utf-8')
+  if (changed) {
+    try {
+      writeFileSync(path, JSON.stringify(mapped, null, 2) + '\n', 'utf-8')
+    } catch {
+      // best-effort: a locked/readonly sidecar must not abort the dir renames
+    }
+  }
 }
 
 /** Rewrite one JSON-object keyed-by-slug file (chrome.json). */
@@ -67,7 +73,116 @@ function migrateSlugKeyedFile(path: string): void {
       changed = true
     }
   }
-  if (changed) writeFileSync(path, JSON.stringify(out, null, 2) + '\n', 'utf-8')
+  if (changed) {
+    try {
+      writeFileSync(path, JSON.stringify(out, null, 2) + '\n', 'utf-8')
+    } catch {
+      // best-effort: see migrateSlugArrayFile
+    }
+  }
+}
+
+/**
+ * Rewrite `items[].pluginSlug` inside a job-store JSON ({version, items} shape:
+ * pluginJobs.json / automations.json). Legacy `fatiao-<x>` slugs in stored job
+ * rows would fail-closed after migration (no dir with the old slug ⇒ backend
+ * treats the pack as missing and silently skips firing) — remap them to the
+ * bare slug in place. Corrupt/missing/foreign shapes are left untouched.
+ */
+function migrateJobStoreFile(path: string): void {
+  const raw = readJsonFile(path)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
+  const obj = raw as Record<string, unknown>
+  if (!Array.isArray(obj.items)) return
+  let changed = false
+  for (const item of obj.items) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const row = item as Record<string, unknown>
+    if (typeof row.pluginSlug !== 'string') continue
+    const next = newSlugFor(row.pluginSlug)
+    if (next !== null) {
+      row.pluginSlug = next
+      changed = true
+    }
+  }
+  if (changed) {
+    try {
+      writeFileSync(path, JSON.stringify(obj, null, 2) + '\n', 'utf-8')
+    } catch {
+      // best-effort: see migrateSlugArrayFile
+    }
+  }
+}
+
+/**
+ * Remap `plugin_<legacy-slug>` provider pointers inside settings.json
+ * ({llmProvider, lastModel:{providerId}}) to the bare-slug form. llmConfig.ts
+ * slices the id after `plugin_` and looks up the pack by slug — a stale
+ * `plugin_fatiao-<x>` would resolve to no provider and silently fall back.
+ * settings.json is the host settings store (dataRoot root, NOT agent/plugins);
+ * a corrupt/missing file is left alone (the settings layer owns repair).
+ */
+function migrateSettingsProviderPointers(settingsPath: string): void {
+  const raw = readJsonFile(settingsPath)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
+  const obj = raw as Record<string, unknown>
+  let changed = false
+  const remapProviderId = (v: unknown): string | unknown => {
+    if (typeof v !== 'string' || !v.startsWith('plugin_')) return v
+    const next = newSlugFor(v.slice('plugin_'.length))
+    if (next === null) return v
+    return `plugin_${next}`
+  }
+  const before = obj.llmProvider
+  obj.llmProvider = remapProviderId(obj.llmProvider)
+  if (obj.llmProvider !== before) changed = true
+  if (typeof obj.lastModel === 'object' && obj.lastModel !== null && !Array.isArray(obj.lastModel)) {
+    const lm = obj.lastModel as Record<string, unknown>
+    const beforePid = lm.providerId
+    lm.providerId = remapProviderId(lm.providerId)
+    if (lm.providerId !== beforePid) changed = true
+  }
+  if (changed) {
+    try {
+      writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + '\n', 'utf-8')
+    } catch {
+      // best-effort: see migrateSlugArrayFile
+    }
+  }
+}
+
+/**
+ * Remap `plugin:<legacy-slug>` keys in the workshop published-map
+ * (agent/workshop-published.json, SoR workshopPublish.publishedMapKey) so a
+ * later publish UPDATES the same Steam item instead of creating a duplicate
+ * under the bare slug. workshop-subscriptions.json keys are Steam itemIds and
+ * its slug values are already remapped via migrateSlugKeyedFile-like logic —
+ * here we only remap the object KEYS of the published map by prefix rule.
+ */
+function migrateWorkshopPublishedMap(mapPath: string): void {
+  const raw = readJsonFile(mapPath)
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return
+  const out: Record<string, unknown> = {}
+  let changed = false
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const m = /^(plugin):(.+)$/.exec(key)
+    if (m) {
+      const next = newSlugFor(m[2])
+      if (next !== null) {
+        out[`${m[1]}:${next}`] = value
+        changed = true
+        continue
+      }
+    }
+    out[key] = value
+  }
+  if (changed) {
+    try {
+      writeFileSync(mapPath, JSON.stringify(out, null, 2) + '\n', 'utf-8')
+    } catch {
+      // best-effort: see migrateSlugArrayFile
+    }
+  }
 }
 
 /**
@@ -76,7 +191,10 @@ function migrateSlugKeyedFile(path: string): void {
  *    all user assets move with it); when the target already exists the legacy
  *    dir is removed and a tombstone written (parity with park→overwrite).
  * 2. rewrite each migrated pack's `plugin.json` `id` (`fatiao.<x>` / `fatiao-<x>` → `<x>`).
- * 3. remap slug keys in `disabled.json` / `uninstalled.json` / `chrome.json`.
+ * 3. remap slug keys in `disabled.json` / `uninstalled.json` / `chrome.json`,
+ *    job-store `items[].pluginSlug` (pluginJobs.json / automations.json),
+ *    settings.json `plugin_<slug>` provider pointers, and the workshop
+ *    published-map `plugin:<slug>` keys.
  * 4. REFRESH bundle files of the migrated dir from the bundled seed pack when a
  *    seed root is found (copyTreeFiltered semantics: config.json never touched).
  *    Rationale: first-install-only seed never overwrites pack code, but a slug
@@ -84,6 +202,10 @@ function migrateSlugKeyedFile(path: string): void {
  *    client.js locale prefixes). Stale code would register `fatiao-knowledge:*`
  *    channels / `plugin.fatiao-knowledge.*` strings against the renamed host
  *    gates and fail-closed. User-only config.json survives the refresh.
+ * 5. when the target dir ALREADY exists (user installed a same-named pack),
+ *    the legacy copy is removed after salvaging its config.json into the
+ *    survivor, and the NEW slug is tombstoned (seed probes bare slugs —
+ *    tombstoning the legacy form would not prevent resurrection).
  * Never runs for slugs whose new dir already exists (idempotent; the new-pack
  * form wins). No electron import — safe to call from bare-node selfchecks.
  */
@@ -95,6 +217,16 @@ export function migrateLegacySlugPrefixes(dataRoot: string): void {
   migrateSlugArrayFile(join(root, 'disabled.json'))
   migrateSlugArrayFile(join(root, 'uninstalled.json'))
   migrateSlugKeyedFile(join(root, 'chrome.json'))
+  // Job stores live at the dataRoot level (pack backend owns them; see
+  // automation/backend.js pluginJobsFilePath) — legacy pluginSlug rows would
+  // fail-closed after rename (pack treated as missing ⇒ jobs silently skip).
+  migrateJobStoreFile(join(dataRoot, 'pluginJobs.json'))
+  migrateJobStoreFile(join(dataRoot, 'automations.json'))
+  // Host settings provider pointers (plugin_<slug>) + workshop publish map
+  // (plugin:<slug> keys) so an existing default model / publish mapping
+  // survives the rename instead of resolving to a nonexistent provider.
+  migrateSettingsProviderPointers(join(dataRoot, 'settings.json'))
+  migrateWorkshopPublishedMap(join(dataRoot, 'agent', 'workshop-published.json'))
 
   let dirs: string[] = []
   try {
@@ -110,9 +242,19 @@ export function migrateLegacySlugPrefixes(dataRoot: string): void {
     const legacyDir = join(root, legacy)
     const nextDir = join(root, next)
     if (existsSync(join(nextDir, 'plugin.json'))) {
-      // New-form pack already installed: legacy copy is stale — remove + tombstone
-
-      // so seed does not resurrect it (park→overwrite parity).
+      // New-form pack already installed: salvage the user's config.json from
+      // the legacy dir (packed seed never carries one), remove the stale copy
+      // and tombstone the NEW slug — the tombstone must match what seed
+      // probes (listBundledSlugsAt returns bare slugs), otherwise seed would
+      // resurrect the pack the user removed.
+      const legacyConfig = join(legacyDir, 'config.json')
+      if (existsSync(legacyConfig) && !existsSync(join(nextDir, 'config.json'))) {
+        try {
+          copyFileSync(legacyConfig, join(nextDir, 'config.json'))
+        } catch {
+          // salvage best-effort; removal below still proceeds
+        }
+      }
       try {
         rmSync(legacyDir, { recursive: true, force: true })
       } catch {
@@ -122,7 +264,7 @@ export function migrateLegacySlugPrefixes(dataRoot: string): void {
         const tombPath = join(root, 'uninstalled.json')
         const raw = readJsonFile(tombPath)
         const arr = Array.isArray(raw) ? raw.filter((v) => typeof v === 'string') : []
-        if (!arr.includes(legacy)) arr.push(legacy)
+        if (!arr.includes(next)) arr.push(next)
         writeFileSync(tombPath, JSON.stringify(arr, null, 2) + '\n', 'utf-8')
       } catch {
         // tombstone best-effort; removal itself already happened
