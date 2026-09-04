@@ -17,8 +17,6 @@ const {
   resolvePromptTemplate,
   buildAppendixes,
 } = await import('./systemPrompt')
-const { detectShellRuntime } = await import('./shellDetect')
-import type { ShellRuntime } from './shellDetect'
 import * as fs from 'fs'
 import * as path from 'path'
 import { tmpdir } from 'os'
@@ -77,51 +75,23 @@ assert(!/沙箱权限模型/.test(PACK_PROMPT_DEFAULT), 'pack template: no retir
 assert(!/需批准/.test(PACK_PROMPT_DEFAULT), 'pack template: no retired Stage ladder')
 
 // 2. Prompt pack template = system prompt base (no kernel stitching left).
-const fixture: ShellRuntime = {
-  platform: 'win32',
-  arch: 'x64',
-  shellPath: 'C:\\\\Program Files\\\\Git\\\\bin\\\\bash.exe',
-  shellSource: 'git-bash',
-  note: 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe inside bash',
-}
+// 2026-09 second cut: runtime env + shell probe retired — no ShellRuntime fixture needed.
 
-// ── Step 3: runtime env + shell probe still stitch after the template ──
+// ── Step 3: template + appendixes compose (no runtime env / shell probe) ──
 const tmpDataRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-'))
 try {
   seedBundledPlugins(tmpDataRoot)
 
-  // Template present → composed prompt starts with the pack template and
-  // carries runtime env + shell probe after it.
-  const built = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const built = buildSystemPrompt(undefined, [], tmpDataRoot)
   console.log(`  template=${PACK_PROMPT_DEFAULT.length} chars, built=${built.length} chars`)
   assert(built.startsWith(PACK_PROMPT_DEFAULT), 'built starts with pack template (no kernel prefix)')
-  assert(/platform: win32/.test(built), 'built has platform: win32')
-  assert(/Runtime env/.test(built), 'built has Runtime env')
-  assert(/powershell\.exe/i.test(built), 'built mentions powershell.exe')
-  assert(/外层是 bash/.test(built), 'git-bash fixture keeps Git Bash outer-shell rule')
+  assert(!/Runtime env/.test(built), 'built: no retired Runtime env section')
+  assert(!/Shell \/ command probe/.test(built), 'built: no retired shell probe section')
+  assert(!/外层是 bash/.test(built), 'built: no retired Git Bash outer-shell rule')
   assert(!/可调工具/.test(built), 'built: no retired kernel tool list')
   assert(!/沙箱权限模型/.test(built), 'built: no retired sandbox model section')
 
-  const cmdFixture: ShellRuntime = {
-    platform: 'win32',
-    arch: 'x64',
-    shellPath: 'C:\\Windows\\System32\\cmd.exe',
-    shellSource: 'cmd',
-    note: 'bash tool host=cmd.exe /d /s /c (restricted-token sandbox)',
-  }
-  const builtCmd = buildSystemPrompt(cmdFixture, [], tmpDataRoot)
-  assert(/cmd\.exe \/d \/s \/c/.test(builtCmd), 'cmd fixture names cmd.exe /d /s /c')
-  assert(!/外层是 bash/.test(builtCmd), 'cmd fixture does not claim Git Bash outer shell')
-  assert(/powershell\.exe/i.test(builtCmd), 'cmd fixture still mentions powershell.exe')
-
-  // 4. detectShellRuntime smoke
-  const live = detectShellRuntime()
-  assert(live.platform === process.platform, 'detect platform matches process.platform')
-  assert(typeof live.note === 'string' && live.note.length > 0, 'detect note non-empty')
-  assert(live.shellSource === 'none' || typeof live.shellPath === 'string', 'detect shellPath or none')
-  console.log(`  live shell=${live.shellPath ?? 'null'} source=${live.shellSource}`)
-
-  // ── Isolated appendix gate assert: fatiao-evolution promptAppendix ──
+  // ── Isolated appendix gate assert: evolution promptAppendix ──
   // Must run in its own tmp root so later steps stay clean.
   {
     const appendixRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-appendix-'))
@@ -133,7 +103,7 @@ try {
       assert(enabledPrompt.includes('skill_author'), 'appendix gate: enabled → contains skill_author')
       assert(enabledPrompt.includes('When to Use'), 'appendix gate: enabled → contains When to Use')
       // Disabled → marker absent.
-      setPluginDisabledKey(appendixRoot, 'fatiao-evolution', true)
+      setPluginDisabledKey(appendixRoot, 'evolution', true)
       const disabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
       assert(!disabledPrompt.includes('落盘即正式技能'), 'appendix gate: disabled → no 落盘即正式技能')
       assert(!disabledPrompt.includes('When to Use / Procedure'), 'appendix gate: disabled → no appendix skill guidance')
@@ -146,47 +116,47 @@ try {
   const pluginDir = path.join(tmpDataRoot, 'agent', 'plugins', 'prompt')
 
   // 3a. never-edited → default template present, no stale sentinels
-  const neverEdited = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const neverEdited = buildSystemPrompt(undefined, [], tmpDataRoot)
   const DEFAULT_MARKER = '你是 Fatiao'
   assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
   assert(!neverEdited.includes('{{INTENT_D_'), "stitch: never-edited no '{{INTENT_D_' leak")
 
   // 3b. config {"prompt":""} → template-free (runtime env + shell probe only)
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: '' }), 'utf8')
-  const emptyCfg = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const emptyCfg = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(!emptyCfg.includes(DEFAULT_MARKER), 'stitch: empty config → no template')
-  assert(/Runtime env/.test(emptyCfg) && /Shell \/ command probe/.test(emptyCfg), 'stitch: empty config → runtime env + shell probe still present')
+  assert(!/Runtime env/.test(emptyCfg) && !/Shell \/ command probe/.test(emptyCfg), 'stitch: empty config → no runtime env / shell probe (retired)')
 
   // 3c. config custom token → present, default marker gone
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'CUSTOM-TOKEN-123' }), 'utf8')
-  const customCfg = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const customCfg = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(customCfg.includes('CUSTOM-TOKEN-123'), 'stitch: custom config token present')
   assert(!customCfg.includes(DEFAULT_MARKER), 'stitch: custom config → no default marker')
 
   // 4. sentinels: plain token (no sentinel) renders as-is, no leaked sentinels
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
-  const plain = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const plain = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(plain.includes('PLAIN-TOKEN-XYZ'), 'stitch: plain token (no sentinel) renders as-is')
   assert(!plain.includes('{{INTENT_D_HEADING}}') && !plain.includes('{{INTENT_D_BODY}}'), 'stitch: no sentinel leaked into output')
 
   // stale {{TOKEN}} strip: old saved config with INTENT_D sentinel must not leak {{
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'STALE {{INTENT_D_HEADING}} TOKEN' }), 'utf8')
-  const stale = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const stale = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(!stale.includes('{{'), 'stitch: stale {{TOKEN}} stripped (no {{ leak)')
   // restore for subsequent asserts (pack deleted test expects no custom token)
   fs.writeFileSync(path.join(pluginDir, 'config.json'), JSON.stringify({ prompt: 'PLAIN-TOKEN-XYZ' }), 'utf8')
 
   // 3d. pack dir deleted → template-free (runtime env + shell probe only)
   fs.rmSync(pluginDir, { recursive: true, force: true })
-  const deleted = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const deleted = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(!deleted.includes('CUSTOM-TOKEN-123') && !deleted.includes(DEFAULT_MARKER), 'stitch: pack deleted → no template')
-  assert(/Runtime env/.test(deleted), 'stitch: pack deleted → runtime env still present')
+  assert(!/Runtime env/.test(deleted), 'stitch: pack deleted → no runtime env (retired)')
 
   // 3e. disabled via real helper → template-free
   fs.rmSync(pluginDir, { recursive: true, force: true })
   seedBundledPlugins(tmpDataRoot) // re-create pack (no config.json → default)
   setPluginDisabledKey(tmpDataRoot, 'prompt', true)
-  const disabled = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const disabled = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(!disabled.includes(DEFAULT_MARKER), 'stitch: disabled → no template')
 
   // 3f. multi-declarer determinism: slug-sorted first declarer wins. a-prompt
@@ -221,8 +191,8 @@ try {
   seedBundledPlugins(tmpDataRoot) // clean slate (prompt pack; re-enable + fresh seed after disabled test)
   seedPromptPack('a-prompt', 'A-PROMPT-WINNER')
   seedPromptPack('z-prompt', 'Z-PROMPT-LOSER')
-  const multi1 = buildSystemPrompt(fixture, [], tmpDataRoot)
-  const multi2 = buildSystemPrompt(fixture, [], tmpDataRoot)
+  const multi1 = buildSystemPrompt(undefined, [], tmpDataRoot)
+  const multi2 = buildSystemPrompt(undefined, [], tmpDataRoot)
   assert(multi1.includes('A-PROMPT-WINNER'), 'stitch: multi-declarer → a-prompt (slug-sorted) wins')
   assert(!multi1.includes('Z-PROMPT-LOSER'), 'stitch: multi-declarer → z-prompt does not win')
   assert(multi1 === multi2, 'stitch: multi-declarer result deterministic across two runs')
