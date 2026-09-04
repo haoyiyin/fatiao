@@ -1110,22 +1110,11 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // the subscribe is the main-side session switch signal — sessionIpc has no
     // switch hook. Reload re-subscribes the same id → no spurious emit.
     if (lastPluginSessionId !== null && lastPluginSessionId !== sessionId) {
-      // Emit to BOTH keys: the destination session (subscribers already there —
-      // e.g. composer widgets) AND the abandoned session (plugins still bound to
-      // it learn they must resubscribe; without the second push a plugin that
-      // subscribed under the old id can never hear the switch, because the
-      // bus routes strictly by payload.sessionId — a permanent strand).
       pluginEvents.emit('session:switched', {
         from: lastPluginSessionId,
         to: sessionId,
         ts: Date.now(),
         sessionId,
-      })
-      pluginEvents.emit('session:switched', {
-        from: lastPluginSessionId,
-        to: sessionId,
-        ts: Date.now(),
-        sessionId: lastPluginSessionId,
       })
     }
     lastPluginSessionId = sessionId
