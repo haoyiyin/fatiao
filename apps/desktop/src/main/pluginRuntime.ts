@@ -196,6 +196,13 @@ export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
   for (const row of listEnabledPluginMetas(dataRoot)) {
     if (activePackBackends.has(row.slug)) continue
     await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug)
+    // fail-closed: every kind:'native' spec must have a backend handler
+    const specs = readPluginToolSpecs(dataRoot, row.slug).filter((s) => s.kind === 'native')
+    for (const spec of specs) {
+      if (!activePackBackends.get(row.slug)?.tools.has(spec.name)) {
+        throw new Error(`[pluginRuntime] native tool '${spec.name}' declared in ${row.slug}/tools.json but not registered by backend.js`)
+      }
+    }
   }
 }
 
@@ -481,7 +488,21 @@ async function invokePluginToolInner(
   if (spec.kind === 'retrieval') {
     if (!hasCapability(pluginDir, 'retrieval')) return { ok: false, message: 'retrieval capability required' }
     if (!session) return { ok: false, message: 'session required' }
-    // lazy electron-chain import (see artifact branch comment)
+    const own = activePackBackends.get(parsed.slug)
+    if (own?.retrieval) {
+      try {
+        const value = await own.retrieval(session.id, argObj)
+        // Pack retrieval may return Observation or raw value; normalize.
+        if (value && typeof value === 'object' && 'ok' in (value as Record<string, unknown>)) {
+          const obs = value as { ok: boolean; value?: unknown; message?: string; fatiaoCode?: string }
+          return obs.ok ? { ok: true, value: obs.value ?? value } : { ok: false, message: obs.message ?? 'retrieval failed', fatiaoCode: obs.fatiaoCode }
+        }
+        return { ok: true, value }
+      } catch (e) {
+        return { ok: false, message: e instanceof Error ? e.message : String(e) }
+      }
+    }
+    // fallback original hard-wired path
     const { runPluginRetrieval } = await import('./tools/knowledgeTools')
     const obs = await runPluginRetrieval(session.id, argObj)
     return obs.ok
@@ -580,6 +601,19 @@ async function invokePluginToolInner(
     const todoArgs = normalizeTodoArgs(argObj)
     const { executeTodo } = await import('./agent/todo/todoTool')
     return { ok: true, value: executeTodo(todoArgs, sid) }
+  }
+
+  if (spec.kind === 'native') {
+    const be = activePackBackends.get(parsed.slug)
+    if (!be) return { ok: false, message: `native backend not active: ${parsed.slug}` }
+    const h = be.tools.get(spec.name)
+    if (!h) return { ok: false, message: `native tool not registered: ${parsed.slug}/${spec.name}` }
+    try {
+      const value = await h.fn(argObj)
+      return { ok: true, value }
+    } catch (e) {
+      return { ok: false, message: e instanceof Error ? e.message : String(e) }
+    }
   }
 
   if (spec.kind === 'ask') {

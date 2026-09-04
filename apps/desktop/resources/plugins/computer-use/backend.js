@@ -1,0 +1,1207 @@
+// computer-use/backend.js — hermes-style MCP stdio bridge to cua-driver
+// Slice A kept (§1-4): locating / koffi lazy / GDI capture / PNG encoder
+// Slice B deleted (§5 UIA/SOM via PowerShell/COM replaced by cua-driver MCP)
+// Loaded by pluginRuntime.loadPackBackend via pathToFileURL import.
+// Lazy koffi: first GDI call triggers ensureLib() (fallback, mostly unused now).
+
+import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { join, dirname, resolve } from 'node:path'
+import { deflateSync } from 'node:zlib'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+import * as os from 'node:os'
+import { createRequire } from 'node:module'
+import { spawn, spawnSync } from 'node:child_process'
+
+// ── 1. Self-locating data dir ─────────────────────────────────────────────
+
+const here = (() => {
+  try { return dirname(fileURLToPath(import.meta.url)) } catch {}
+  return dirname(pathToFileURL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
+})()
+const shotsDir = resolve(here, 'screenshots')
+
+function ensureShotsDir() {
+  if (!existsSync(shotsDir)) mkdirSync(shotsDir, { recursive: true })
+}
+
+// ── 2. Platform guard + koffi lazy load (kept for GDI fallback) ──────────
+
+const isWin = process.platform === 'win32'
+
+let hostRequire = null
+let lib = null
+let dpiDone = false
+
+let _lastFrame = null
+export function lastFrame() { return _lastFrame }
+
+// kept for potential offline fallback; MCP screenshot is primary
+async function ensureLib() {
+  if (lib) return lib
+  if (!isWin) throw new Error('Windows-only')
+  let koffiMod
+  if (hostRequire) koffiMod = await hostRequire('koffi')
+  else {
+    const req = createRequire(import.meta.url)
+    koffiMod = req('koffi')
+  }
+  const k = koffiMod.default ?? koffiMod
+  const BITMAPINFOHEADER = k.struct('BITMAPINFOHEADER', {
+    biSize: 'uint32', biWidth: 'int32', biHeight: 'int32', biPlanes: 'uint16',
+    biBitCount: 'uint16', biCompression: 'uint32', biSizeImage: 'uint32',
+    biXPelsPerMeter: 'int32', biYPelsPerMeter: 'int32', biClrUsed: 'uint32', biClrImportant: 'uint32',
+  })
+  const POINT = k.struct('POINT', { x: 'int32', y: 'int32' })
+  const MOUSEINPUT = k.struct('MOUSEINPUT', { dx: 'int32', dy: 'int32', mouseData: 'uint32', dwFlags: 'uint32', time: 'uint32', dwExtraInfo: 'intptr_t' })
+  const KEYBDINPUT = k.struct('KEYBDINPUT', { wVk: 'uint16', wScan: 'uint16', dwFlags: 'uint32', time: 'uint32', dwExtraInfo: 'intptr_t' })
+  const HARDWAREINPUT = k.struct('HARDWAREINPUT', { uMsg: 'uint32', wParamL: 'uint16', wParamH: 'uint16' })
+  const INPUTUNION = k.union('INPUTUNION', { mi: MOUSEINPUT, ki: KEYBDINPUT, hi: HARDWAREINPUT })
+  const INPUT = k.struct('INPUT', { type: 'uint32', U: INPUTUNION })
+  const user32 = k.load('user32.dll')
+  const gdi32 = k.load('gdi32.dll')
+  if (!dpiDone) {
+    dpiDone = true
+    try {
+      const fn = user32.stdcall('SetProcessDpiAwarenessContext', 'bool', ['intptr_t'])
+      const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+      try { fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } catch {}
+    } catch {}
+    try { const fn2 = user32.stdcall('SetProcessDPIAware', 'bool', []); try { fn2() } catch {} } catch {}
+  }
+  const api = {
+    getSystemMetrics: user32.stdcall('GetSystemMetrics', 'int32', ['int32']),
+    getDC: user32.stdcall('GetDC', 'intptr_t', ['intptr_t']),
+    releaseDC: user32.stdcall('ReleaseDC', 'int32', ['intptr_t', 'intptr_t']),
+    createCompatibleDC: gdi32.stdcall('CreateCompatibleDC', 'intptr_t', ['intptr_t']),
+    createCompatibleBitmap: gdi32.stdcall('CreateCompatibleBitmap', 'intptr_t', ['intptr_t', 'int32', 'int32']),
+    selectObject: gdi32.stdcall('SelectObject', 'intptr_t', ['intptr_t', 'intptr_t']),
+    deleteDC: gdi32.stdcall('DeleteDC', 'bool', ['intptr_t']),
+    deleteObject: gdi32.stdcall('DeleteObject', 'bool', ['intptr_t']),
+    bitBlt: gdi32.stdcall('BitBlt', 'bool', ['intptr_t', 'int32', 'int32', 'int32', 'int32', 'intptr_t', 'int32', 'int32', 'uint32']),
+    getDIBits: gdi32.stdcall('GetDIBits', 'int32', ['intptr_t', 'intptr_t', 'uint32', 'uint32', 'uint8 *', k.inout(k.pointer(BITMAPINFOHEADER)), 'uint32']),
+    sendInput: user32.stdcall('SendInput', 'uint32', ['uint32', k.pointer(INPUT), 'int32']),
+    setCursorPos: user32.stdcall('SetCursorPos', 'bool', ['int32', 'int32']),
+    getCursorPos: user32.stdcall('GetCursorPos', 'bool', [k.inout(k.pointer(POINT))]),
+  }
+  lib = { koffi: k, BITMAPINFOHEADER, POINT, MOUSEINPUT, KEYBDINPUT, HARDWAREINPUT, INPUTUNION, INPUT, ...api }
+  return lib
+}
+
+// ── 3. Screen capture (GDI BitBlt, 24bpp BGR top-down) ───────────────────
+
+const SRCCOPY = 0x00cc0020
+const DIB_RGB_COLORS = 0
+const BI_RGB = 0
+function getScreenSize() {
+  const w = lib.getSystemMetrics(0)
+  const h = lib.getSystemMetrics(1)
+  return { w, h }
+}
+export function captureScreen() {
+  if (!lib) throw new Error('Windows-only')
+  const { w, h } = getScreenSize()
+  if (w <= 0 || h <= 0) throw new Error('GetSystemMetrics returned zero size')
+  const hdcScreen = lib.getDC(0)
+  if (!hdcScreen) throw new Error('GetDC(0) failed')
+  let hdcMem = 0, hbm = 0, hOld = 0
+  try {
+    hdcMem = lib.createCompatibleDC(hdcScreen)
+    if (!hdcMem) throw new Error('CreateCompatibleDC failed')
+    hbm = lib.createCompatibleBitmap(hdcScreen, w, h)
+    if (!hbm) throw new Error('CreateCompatibleBitmap failed')
+    hOld = lib.selectObject(hdcMem, hbm)
+    const ok = lib.bitBlt(hdcMem, 0, 0, w, h, hdcScreen, 0, 0, SRCCOPY)
+    if (!ok) throw new Error('BitBlt failed')
+    const hdr = { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 24, biCompression: BI_RGB, biSizeImage: 0, biXPelsPerMeter: 0, biYPelsPerMeter: 0, biClrUsed: 0, biClrImportant: 0 }
+    const stride = Math.floor((w * 3 + 3) / 4) * 4
+    const buf = Buffer.alloc(stride * h)
+    const lines = lib.getDIBits(hdcMem, hbm, 0, h, buf, hdr, DIB_RGB_COLORS)
+    if (lines === 0) throw new Error('GetDIBits failed')
+    let packed
+    if (stride === w * 3) packed = buf
+    else {
+      packed = Buffer.alloc(w * h * 3)
+      for (let y = 0; y < h; y++) buf.copy(packed, y * w * 3, y * stride, y * stride + w * 3)
+    }
+    const frame = { buf: packed, w, h }
+    _lastFrame = frame
+    return frame
+  } finally {
+    if (hOld) { try { lib.selectObject(hdcMem, hOld) } catch {} }
+    if (hbm) { try { lib.deleteObject(hbm) } catch {} }
+    if (hdcMem) { try { lib.deleteDC(hdcMem) } catch {} }
+    try { lib.releaseDC(0, hdcScreen) } catch {}
+  }
+}
+
+// ── 4. PNG encoder (no deps) ──────────────────────────────────────────────
+
+function makeCrcTable() {
+  const t = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1); t[n] = c >>> 0 }
+  return t
+}
+const CRC_TABLE = makeCrcTable()
+function crc32(buf) { let c = 0xffffffff; for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+function chunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0)
+  const tp = Buffer.from(type, 'ascii'); const crcBuf = Buffer.alloc(4); const tmp = Buffer.concat([tp, data]); crcBuf.writeUInt32BE(crc32(tmp) >>> 0, 0)
+  return Buffer.concat([len, tp, data, crcBuf])
+}
+export function encodePng(buf, w, h) {
+  const rowLen = w * 3; const raw = Buffer.alloc(h * (1 + rowLen))
+  for (let y = 0; y < h; y++) {
+    const srcOff = y * rowLen; const dstOff = y * (1 + rowLen); raw[dstOff] = 0
+    for (let x = 0; x < w; x++) { const s = srcOff + x * 3; const d = dstOff + 1 + x * 3; raw[d] = buf[s + 2]; raw[d + 1] = buf[s + 1]; raw[d + 2] = buf[s] }
+  }
+  const compressed = deflateSync(raw)
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', compressed), chunk('IEND', Buffer.alloc(0))])
+}
+
+// ── 5. Bootstrapper — cua-driver probe + on-demand download ────────────────
+
+// State machine (module singleton): idle → probing → downloading(pct) → extracting → ready | error(msg)
+// Concurrent callers share the same promise, never double-download.
+
+const CUA_DRIVER_VERSION = '0.23.2'
+const CUA_DRIVER_DEFAULT_URL = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64-binary.zip'
+const CUA_DRIVER_EXPECTED_SHA256 = '27a41831d5dda71082b58154ff87966a9ad8131ce66e8060da2d860558655c13'
+
+function driverNotFoundMessage(extra) {
+  const base = [
+    'cua-driver not found.',
+    'Install manually: powershell -ExecutionPolicy Bypass -c "irm https://cua.ai/driver/install.ps1 | iex"',
+    'Or download https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64-binary.zip',
+    '  and place cua-driver.exe to %APPDATA%\\fatiao\\bin\\cua-driver.exe (or %LOCALAPPDATA%\\Programs\\trycua\\cua-driver-rs\\bin\\cua-driver.exe)',
+    'Then restart Fatiao. Env override: FATIAO_CUA_DRIVER_CMD=<path-to-exe>',
+  ].join(' ')
+  if (extra) return extra + ' ' + base
+  return base
+}
+
+function resolveDriverPath() {
+  const env = process.env.FATIAO_CUA_DRIVER_CMD
+  if (env && env.trim()) {
+    const raw = env.trim().replace(/^"|"$/g, '')
+    const first = raw.split(/\s+/)[0]
+    if (existsSync(first)) return first
+    return first
+  }
+  const cands = []
+  if (process.env.LOCALAPPDATA) cands.push(join(process.env.LOCALAPPDATA, 'Programs', 'trycua', 'cua-driver-rs', 'bin', 'cua-driver.exe'))
+  if (process.env.APPDATA) cands.push(join(process.env.APPDATA, 'fatiao', 'bin', 'cua-driver.exe'))
+  cands.push(join(here, 'bin', 'cua-driver.exe'))
+  try { cands.push(join(dirname(here), 'bin', 'cua-driver.exe')) } catch {}
+  for (const p of cands) { try { if (p && existsSync(p)) return p } catch {} }
+  return null
+}
+
+let _invCache = null
+function getMcpInvocation(exe) {
+  if (_invCache) return _invCache
+  try {
+    const r = spawnSync(exe, ['manifest'], { encoding: 'utf8', timeout: 6000, windowsHide: true })
+    if (r.error) throw r.error
+    const out = (r.stdout || '').trim()
+    if (out) {
+      const j = JSON.parse(out)
+      const inv = j.mcp_invocation || j.mcp || j.invocation
+      if (inv && inv.command) {
+        _invCache = { command: inv.command, args: Array.isArray(inv.args) ? inv.args : [] }
+        return _invCache
+      }
+      if (j.command) {
+        _invCache = { command: j.command, args: Array.isArray(j.args) ? j.args : [] }
+        return _invCache
+      }
+    }
+  } catch {}
+  _invCache = { command: exe, args: ['mcp'] }
+  return _invCache
+}
+
+// ── Download state machine ───────────────────────────────────────────────
+
+import { createHash } from 'node:crypto'
+import { createWriteStream, unlinkSync, readFileSync as _rf, statSync as _st } from 'node:fs'
+import * as https from 'node:https'
+import * as http from 'node:http'
+
+let driverState = 'idle' // idle | probing | downloading | extracting | ready | error
+let driverStateMsg = ''
+let driverPct = 0
+let driverDownloadPromise = null
+
+export function getDriverStatus() {
+  return { state: driverState, pct: driverPct, message: driverStateMsg }
+}
+
+function _setState(s, msg, pct) {
+  driverState = s
+  if (msg !== undefined) driverStateMsg = msg || ''
+  if (pct !== undefined) driverPct = pct
+}
+
+function getDriverUrl() {
+  const env = process.env.FATIAO_CUA_DRIVER_URL
+  if (env && env.trim()) return env.trim()
+  return CUA_DRIVER_DEFAULT_URL
+}
+
+function getExpectedSha256() {
+  const env = process.env.FATIAO_CUA_DRIVER_SHA256
+  if (env && env.trim()) return env.trim().toLowerCase()
+  return CUA_DRIVER_EXPECTED_SHA256
+}
+
+function isDownloadDisabled() {
+  return process.env.FATIAO_CUA_DRIVER_SKIP_DOWNLOAD === '1'
+}
+
+function getBinDir() {
+  if (process.env.APPDATA) return join(process.env.APPDATA, 'fatiao', 'bin')
+  return join(os.homedir(), 'AppData', 'Roaming', 'fatiao', 'bin')
+}
+
+function downloadFile(url, dest, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    let u
+    try { u = new URL(url) } catch (e) { return reject(new Error('invalid URL: ' + url + ' — ' + (e && e.message ? e.message : String(e)))) }
+    const lib = u.protocol === 'http:' ? http : https
+    const req = lib.get(url, { headers: { 'User-Agent': 'fatiao-computer-use/1.0' } }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        if (redirectsLeft <= 0) { res.resume(); return reject(new Error('too many redirects downloading cua-driver')) }
+        // consume body
+        res.resume()
+        let nextUrl
+        try { nextUrl = new URL(res.headers.location, url).toString() } catch { nextUrl = res.headers.location }
+        downloadFile(nextUrl, dest, redirectsLeft - 1).then(resolve, reject)
+        return
+      }
+      if (res.statusCode !== 200) {
+        res.resume()
+        return reject(new Error('download failed: HTTP ' + res.statusCode + ' ' + (res.statusMessage || '') + ' for ' + url))
+      }
+      const total = parseInt(res.headers['content-length'] || '0', 10) || 0
+      let received = 0
+      _setState('downloading', '', 0)
+      const ws = createWriteStream(dest)
+      res.on('data', (chunk) => {
+        received += chunk.length
+        if (total) {
+          const pct = Math.min(99, Math.floor((received / total) * 100))
+          driverPct = pct
+        }
+      })
+      res.pipe(ws)
+      ws.on('finish', () => resolve({ bytes: received, total }))
+      ws.on('error', reject)
+      res.on('error', reject)
+    })
+    req.on('error', reject)
+    // 30s connect timeout
+    req.setTimeout(30000, () => {
+      try { req.destroy(new Error('download connect timeout (30s)')) } catch {}
+    })
+    // total timeout 600s
+    const totalTimer = setTimeout(() => {
+      try { req.destroy(new Error('download timeout (600s)')) } catch {}
+    }, 600000)
+    req.on('close', () => clearTimeout(totalTimer))
+  })
+}
+
+async function downloadAndInstallDriver() {
+  if (driverDownloadPromise) return driverDownloadPromise
+  if (isDownloadDisabled()) {
+    _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
+    return Promise.reject(new Error(driverStateMsg))
+  }
+  driverDownloadPromise = (async () => {
+    const url = getDriverUrl()
+    const urlOverridden = !!process.env.FATIAO_CUA_DRIVER_URL && process.env.FATIAO_CUA_DRIVER_URL.trim() !== ''
+    const binDir = getBinDir()
+    const tmpZip = join(binDir, 'cua-driver.zip.tmp')
+    try { mkdirSync(binDir, { recursive: true }) } catch {}
+    _setState('downloading', '', 0)
+    try {
+      await downloadFile(url, tmpZip)
+    } catch (e) {
+      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+      try { unlinkSync(tmpZip) } catch {}
+      throw new Error(driverStateMsg)
+    }
+    // sha256 verify
+    const expected = getExpectedSha256()
+    const shaOverridden = !!process.env.FATIAO_CUA_DRIVER_SHA256 && process.env.FATIAO_CUA_DRIVER_SHA256.trim() !== ''
+    const shouldVerify = !(urlOverridden && !shaOverridden)
+    if (shouldVerify && expected) {
+      _setState('extracting', '', driverPct)
+      try {
+        const hash = createHash('sha256')
+        const data = _rf(tmpZip)
+        hash.update(data)
+        const actual = hash.digest('hex').toLowerCase()
+        if (actual !== expected.toLowerCase()) {
+          try { unlinkSync(tmpZip) } catch {}
+          const msg = 'sha256 mismatch for cua-driver.zip: expected ' + expected + ' got ' + actual
+          _setState('error', msg + ' ' + driverNotFoundMessage())
+          throw new Error(driverStateMsg)
+        }
+      } catch (e) {
+        if (driverState === 'error') throw e
+        try { unlinkSync(tmpZip) } catch {}
+        _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+        throw new Error(driverStateMsg)
+      }
+    } else if (urlOverridden && !shaOverridden) {
+      try { console.warn('[computer-use] FATIAO_CUA_DRIVER_URL overridden without FATIAO_CUA_DRIVER_SHA256 — skipping sha256 check') } catch {}
+    }
+    // extract
+    _setState('extracting', '', 100)
+    try {
+      // powershell Expand-Archive -Force <tmp> <dir>
+      const r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + tmpZip.replace(/'/g, "''") + '\' \'' + binDir.replace(/'/g, "''") + '\''], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+      if (r.error) throw r.error
+      if (r.status !== 0) {
+        const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
+        throw new Error('Expand-Archive failed (code ' + r.status + '): ' + detail)
+      }
+    } catch (e) {
+      try { unlinkSync(tmpZip) } catch {}
+      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+      throw new Error(driverStateMsg)
+    }
+    try { unlinkSync(tmpZip) } catch {}
+    // verify executable
+    const exePath = join(binDir, 'cua-driver.exe')
+    try {
+      const vr = spawnSync(exePath, ['--version'], { encoding: 'utf8', timeout: 8000, windowsHide: true })
+      if (vr.error) throw vr.error
+      if (vr.status !== 0) {
+        const detail = (vr.stderr || vr.stdout || '').trim().slice(0, 500)
+        if (!String(vr.stdout || '') && !String(vr.stderr || '')) throw new Error('cua-driver --version failed with code ' + vr.status)
+        // still accept if status non-zero but output exists? treat as error
+        if (vr.status !== 0 && !String(vr.stdout || '').includes('cua-driver')) throw new Error('cua-driver --version failed: ' + detail)
+      }
+    } catch (e) {
+      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+      throw new Error(driverStateMsg)
+    }
+    _setState('ready', '', 100)
+    _invCache = null
+    return exePath
+  })()
+  // on failure, allow retry: clear promise so next call can retry
+  driverDownloadPromise.then(() => {}, () => { driverDownloadPromise = null })
+  return driverDownloadPromise
+}
+
+export async function ensureDriverReady() {
+  const existing = resolveDriverPath()
+  if (existing) {
+    _setState('ready', '', 100)
+    return existing
+  }
+  if (driverState === 'ready') {
+    const p2 = resolveDriverPath()
+    if (p2) return p2
+  }
+  if (driverState === 'error') throw new Error(driverStateMsg)
+  if (driverState === 'downloading' || driverState === 'extracting') {
+    if (driverDownloadPromise) await driverDownloadPromise
+    const p3 = resolveDriverPath()
+    if (p3) return p3
+    if (driverState === 'error') throw new Error(driverStateMsg)
+    throw new Error(driverStateMsg || driverNotFoundMessage())
+  }
+  // idle/probing → trigger download
+  if (isDownloadDisabled()) {
+    _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
+    throw new Error(driverStateMsg)
+  }
+  _setState('probing', '', 0)
+  const hasDriver = !!resolveDriverPath()
+  if (hasDriver) { _setState('ready', '', 100); return resolveDriverPath() }
+  await downloadAndInstallDriver()
+  const finalPath = resolveDriverPath()
+  if (!finalPath) {
+    _setState('error', driverNotFoundMessage('download finished but cua-driver.exe not found'))
+    throw new Error(driverStateMsg)
+  }
+  return finalPath
+}
+
+// exported for selfcheck / legacy
+export function probeDriver() {
+  const p = resolveDriverPath()
+  if (!p) {
+    if (driverState === 'downloading' || driverState === 'extracting') return { ok: false, message: 'cua-driver preparing (' + driverPct + '%): retry shortly', preparing: true, state: driverState, pct: driverPct }
+    if (driverState === 'error') return { ok: false, message: driverStateMsg }
+    return { ok: false, message: driverNotFoundMessage() }
+  }
+  try {
+    const r = spawnSync(p, ['--version'], { encoding: 'utf8', timeout: 4000, windowsHide: true })
+    if (r.error) throw r.error
+    const v = (r.stdout || r.stderr || '').trim().slice(0, 200)
+    _setState('ready', '', 100)
+    return { ok: true, path: p, version: v || 'unknown' }
+  } catch (e) {
+    _setState('ready', '', 100)
+    return { ok: true, path: p, version: 'unknown' }
+  }
+}
+
+// ── 6. MCP stdio client (line-delimited JSON-RPC, no Content-Length framing) ─
+
+let mcpProc = null
+let mcpBuf = ''
+let mcpPending = new Map()
+let mcpNextId = 1
+let mcpToolsCache = null
+let mcpReady = false
+let mcpStarting = null
+let mcpStderrTail = []
+const MCP_STDERR_TAIL_MAX = 20
+
+function handleMcpMessage(msg) {
+  if (msg.id !== undefined && mcpPending.has(msg.id)) {
+    const ent = mcpPending.get(msg.id)
+    clearTimeout(ent.timer)
+    mcpPending.delete(msg.id)
+    if (msg.error) ent.reject(new Error(msg.error.message || JSON.stringify(msg.error)))
+    else ent.resolve(msg.result)
+  }
+}
+
+function onMcpData(chunk) {
+  mcpBuf += chunk.toString('utf8')
+  while (true) {
+    const nl = mcpBuf.indexOf('\n')
+    if (nl === -1) break
+    const line = mcpBuf.slice(0, nl).trim()
+    mcpBuf = mcpBuf.slice(nl + 1)
+    if (!line) continue
+    let msg; try { msg = JSON.parse(line) } catch { continue }
+    handleMcpMessage(msg)
+  }
+}
+
+function onMcpStderr(chunk) {
+  const s = chunk.toString('utf8')
+  const lines = s.split(/\r?\n/)
+  for (const l of lines) {
+    const t = l.trim()
+    if (!t) continue
+    mcpStderrTail.push(t)
+    if (mcpStderrTail.length > MCP_STDERR_TAIL_MAX) mcpStderrTail.shift()
+  }
+}
+
+export function getMcpStderrTail() { return mcpStderrTail.slice() }
+
+function mcpRequest(method, params, timeoutMs = 5000) {
+  return new Promise((resolve, reject) => {
+    if (!mcpProc || mcpProc.exitCode !== null) return reject(new Error('driver not running'))
+    const id = mcpNextId++
+    const body = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
+    const timer = setTimeout(() => {
+      if (mcpPending.has(id)) { mcpPending.delete(id); reject(new Error('mcp timeout: ' + method)) }
+    }, timeoutMs)
+    mcpPending.set(id, { resolve, reject, timer })
+    try { mcpProc.stdin.write(body) } catch (e) {
+      clearTimeout(timer); mcpPending.delete(id); reject(e)
+    }
+  })
+}
+
+function mcpNotify(method, params) {
+  const body = JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'
+  try { mcpProc.stdin.write(body) } catch {}
+}
+
+async function ensureMcp() {
+  if (mcpReady && mcpProc && mcpProc.exitCode === null) return mcpProc
+  if (mcpStarting) return mcpStarting
+  mcpStarting = (async () => {
+    let exe
+    try { exe = await ensureDriverReady() } catch (e) { throw e }
+    if (!exe) exe = resolveDriverPath()
+    if (!exe) throw new Error(driverNotFoundMessage())
+    const inv = getMcpInvocation(exe)
+    const cmd = inv.command
+    const cmdArgs = inv.args
+    mcpProc = spawn(cmd, cmdArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    mcpBuf = ''
+    mcpPending = new Map()
+    mcpToolsCache = null
+    mcpStderrTail = []
+    mcpProc.stdout.on('data', onMcpData)
+    mcpProc.stderr.on('data', onMcpStderr)
+    const onExit = () => {
+      mcpReady = false
+      const was = mcpStarting
+      mcpStarting = null
+      for (const [, ent] of mcpPending) { clearTimeout(ent.timer); try { ent.reject(new Error('driver exited')) } catch {} }
+      mcpPending.clear()
+      mcpProc = null
+      void was
+    }
+    mcpProc.on('close', onExit)
+    mcpProc.on('error', onExit)
+    // handshake with retry (driver cold start needs time)
+    const doInit = () => mcpRequest('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fatiao-computer-use', version: '1.0.0' } }, 20000)
+    try {
+      await doInit()
+    } catch (e) {
+      // retry once after restarting process
+      try { try { mcpProc.kill() } catch {} } catch {}
+      // wait a bit for process to exit
+      await new Promise(r => setTimeout(r, 400))
+      // clear stale pending from first attempt
+      for (const [, ent] of mcpPending) { clearTimeout(ent.timer) }
+      mcpPending.clear()
+      mcpBuf = ''
+      mcpReady = false
+      // respawn
+      mcpProc = spawn(cmd, cmdArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+      mcpPending = new Map()
+      mcpStderrTail = []
+      mcpProc.stdout.on('data', onMcpData)
+      mcpProc.stderr.on('data', onMcpStderr)
+      mcpProc.on('close', onExit)
+      mcpProc.on('error', onExit)
+      await doInit()
+    }
+    mcpNotify('notifications/initialized', {})
+    const listRes = await mcpRequest('tools/list', {}, 10000)
+    const tools = listRes?.tools || listRes?.result?.tools || []
+    mcpToolsCache = Array.isArray(tools) ? tools : []
+    mcpReady = true
+    return mcpProc
+  })()
+  try { const p = await mcpStarting; return p } catch (e) { mcpStarting = null; mcpReady = false; throw e }
+}
+
+function mcpToolsHas(name) {
+  if (!mcpToolsCache) return true
+  return mcpToolsCache.some(t => t.name === name)
+}
+
+async function mcpCallTool(name, args, timeoutMs) {
+  await ensureMcp()
+  const res = await mcpRequest('tools/call', { name, arguments: args || {} }, timeoutMs)
+  return res
+}
+
+// ── 7. Helpers — content extraction + rendering ───────────────────────────
+
+function extractContent(result) {
+  if (!result) return { images: [], texts: [], content: [], structured: null, meta: null }
+  const content = result.content || result.contents || []
+  const images = []
+  const texts = []
+  for (const cc of content) {
+    if (!cc) continue
+    if (cc.type === 'image' && cc.data) images.push(cc)
+    else if (cc.type === 'text' && typeof cc.text === 'string') texts.push(cc.text)
+    else if (cc.mimeType && String(cc.mimeType).startsWith('image/') && cc.data) images.push(cc)
+  }
+  return { images, texts, content, structured: result.structuredContent || null, meta: result.metadata || result.meta || null, raw: result }
+}
+
+function parseWindows(result) {
+  const { texts, structured, raw } = extractContent(result)
+  if (structured && Array.isArray(structured.windows)) return structured.windows
+  if (raw && Array.isArray(raw.windows)) return raw.windows
+  for (const t of texts) {
+    try {
+      const j = JSON.parse(t)
+      if (Array.isArray(j)) return j
+      if (j && Array.isArray(j.windows)) return j.windows
+    } catch {}
+  }
+  return []
+}
+
+function writeBase64Image(b64, ext, prefix) {
+  ensureShotsDir()
+  const buf = Buffer.from(b64, 'base64')
+  const filePath = join(shotsDir, `${prefix}-${Date.now()}.${ext}`)
+  writeFileSync(filePath, buf)
+  return filePath.replace(/\\/g, '/')
+}
+
+// Cache for element_index resolution: last get_window_state per (pid,window_id)
+let _snapCache = null // { pid, window_id, snapshot_id, elements, elementsByIndex, text }
+let _lastElements = [] // compat alias
+function _updateSnapCache(pid, window_id, snapshot_id, elements) {
+  const byIdx = new Map()
+  for (const el of elements) byIdx.set(el.element_index, el)
+  _snapCache = { pid, window_id, snapshot_id, elements, elementsByIndex: byIdx }
+  _lastElements = elements
+}
+function _getCachedElement(n) {
+  if (_snapCache && _snapCache.elementsByIndex.has(n)) return { el: _snapCache.elementsByIndex.get(n), cache: _snapCache }
+  // fallback scan _lastElements
+  for (const el of _lastElements) if (el.element_index === n) return { el, cache: _snapCache }
+  return null
+}
+function resolveElementNum(nid) {
+  if (nid == null) return null
+  const s = String(nid).trim()
+  const m = s.match(/\d+/)
+  if (m) return parseInt(m[0], 10)
+  return null
+}
+
+// Build text tree from elements + optional tree_markdown fallback
+function buildTreeText(elements, treeMarkdown) {
+  if (elements && elements.length) {
+    // elements already have depth/parent_index in raw; use depth for indent
+    return elements.map(el => {
+      const indent = '  '.repeat(Math.max(0, el.depth || 0))
+      const b = el.frame || el.bounds || {}
+      const x = b.x ?? b.left ?? 0, y = b.y ?? b.top ?? 0
+      const w = b.w ?? b.width ?? 0, h = b.h ?? b.height ?? 0
+      const label = (el.label ?? el.name ?? '').toString().slice(0, 80).replace(/\s+/g, ' ').trim()
+      return `${indent}#${el.element_index} [${(el.role||'pane')}] ${label || '(no name)'} (${x},${y} ${w}x${h})`
+    }).join('\n')
+  }
+  if (treeMarkdown && typeof treeMarkdown === 'string') return treeMarkdown
+  return '(empty)'
+}
+
+// Parse elements from get_window_state structuredContent
+function parseAndNormalizeElements(sc) {
+  if (!sc || !Array.isArray(sc.elements)) return []
+  // raw elements already in cua format: {element_index, role, label, frame:{x,y,w,h}, depth, parent_index, ...}
+  return sc.elements
+}
+
+function buildTextFromElements(elements) { return buildTreeText(elements, null) }
+
+// Resolve target window: returns {pid, window_id}
+async function resolveTarget(args) {
+  // 1) explicit window_id
+  const widArg = args.window_id ?? args.windowId ?? args.window_id_arg
+  if (widArg != null && String(widArg).trim() !== '') {
+    const n = parseInt(String(widArg), 10)
+    if (!Number.isNaN(n)) {
+      // need pid: try from cache if pid matches cached window, else lookup
+      if (_snapCache && _snapCache.window_id === n) return { pid: _snapCache.pid, window_id: n, snapshot_id: _snapCache.snapshot_id }
+      // lookup pid via list_windows
+      try {
+        const lw = await mcpCallTool('list_windows', {}, 10000)
+        const wins = parseWindows(lw)
+        const hit = wins.find(w => (w.window_id ?? w.id) === n)
+        if (hit && hit.pid) return { pid: hit.pid, window_id: n }
+      } catch {}
+      // wid without pid not usable for most tools; return wid only
+      return { pid: null, window_id: n }
+    }
+  }
+  // 2) node-id -> cache
+  const nid = args['node-id'] ?? args.nodeId ?? args.id
+  if (nid != null && String(nid).trim() !== '') {
+    const num = resolveElementNum(nid)
+    if (num != null && _snapCache) {
+      return { pid: _snapCache.pid, window_id: _snapCache.window_id, snapshot_id: _snapCache.snapshot_id, element_index: num }
+    }
+  }
+  // 3) title filter
+  const title = args.title
+  if (title != null && String(title).trim() !== '') {
+    try {
+      const lw = await mcpCallTool('list_windows', {}, 10000)
+      const wins = parseWindows(lw)
+      const filtered = wins.filter(w => {
+        const t = (w.title ?? w.name ?? '').toString()
+        const partial = args.partial !== false
+        if (partial) return t.toLowerCase().includes(String(title).toLowerCase())
+        return t === String(title)
+      })
+      if (filtered.length) {
+        const w0 = filtered[0]
+        return { pid: w0.pid, window_id: w0.window_id ?? w0.id ?? w0.handle }
+      }
+    } catch {}
+  }
+  // 4) first visible window
+  try {
+    const lw = await mcpCallTool('list_windows', {}, 10000)
+    const wins = parseWindows(lw)
+    const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
+    const pick = (visible.length ? visible : wins)[0]
+    if (pick) return { pid: pick.pid, window_id: pick.window_id ?? pick.id ?? pick.handle }
+  } catch {}
+  return { pid: null, window_id: null }
+}
+
+// Helpers for parsing result message
+function pickResultMessage(res) {
+  if (!res) return ''
+  if (res.structuredContent && typeof res.structuredContent.message === 'string') return res.structuredContent.message
+  const { texts } = extractContent(res)
+  return texts.join('\n')
+}
+
+// ── 8. Dispatcher (17 actions → cua tools) ────────────────────────────────
+
+const KNOWN_ACTIONS = new Set([
+  'screenshot', 'tree', 'som', 'click', 'double_click', 'right_click', 'move',
+  'type', 'keys', 'scroll', 'drag', 'wait', 'find_window', 'list_windows', 'ax_tree', 'ax_click', 'ax_type',
+])
+
+async function dispatcher(args) {
+  const action = args?.action
+  if (!action || typeof action !== 'string') return { ok: false, message: 'action is required' }
+
+  if (action === 'wait') {
+    const ms = typeof args.ms === 'number' ? args.ms : (typeof args.amount === 'number' ? args.amount : 1000)
+    await new Promise(r => setTimeout(r, Math.max(0, ms | 0)))
+    return { ok: true, value: { waited: ms } }
+  }
+
+  if (!isWin) return { ok: false, message: 'Windows-only' }
+
+  {
+    const st = driverState
+    if (st === 'error') return { ok: false, message: driverStateMsg || driverNotFoundMessage() }
+    if (st === 'downloading' || st === 'extracting') return { ok: false, message: 'cua-driver preparing (' + driverPct + '%): retry shortly' }
+    const drv0 = resolveDriverPath()
+    if (!drv0) {
+      if (isDownloadDisabled()) {
+        _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
+        return { ok: false, message: driverStateMsg }
+      }
+      if (!driverDownloadPromise) {
+        ensureDriverReady().catch(() => {})
+        if (driverState === 'idle') _setState('probing', '', 0)
+      }
+      return { ok: false, message: 'cua-driver preparing (' + driverPct + '%): retry shortly' }
+    }
+  }
+
+  try {
+    // ── screenshot → get_desktop_state ──
+    if (action === 'screenshot') {
+      const res = await mcpCallTool('get_desktop_state', {}, 60000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'get_desktop_state failed' }
+      }
+      const { images } = extractContent(res)
+      if (!images.length) return { ok: false, message: 'screenshot: no image from driver' }
+      const sc = res.structuredContent || {}
+      const p = writeBase64Image(images[0].data, 'png', 'screen')
+      const w = sc.screenshot_width ?? sc.screen_width ?? null
+      const h = sc.screenshot_height ?? sc.screen_height ?? null
+      return { ok: true, value: { path: p, width: w, height: h, source: 'desktop' } }
+    }
+
+    // ── tree / ax_tree → list_windows -> get_window_state ──
+    if (action === 'tree' || action === 'ax_tree') {
+      const isAx = action === 'ax_tree'
+      // resolve target window
+      let pid, window_id
+      const titleArg = args.title
+      if (titleArg != null && String(titleArg).trim() !== '') {
+        try {
+          const lw = await mcpCallTool('list_windows', {}, 10000)
+          let wins = parseWindows(lw)
+          const partial = args.partial !== false
+          wins = wins.filter(w => {
+            const t = (w.title ?? w.name ?? '').toString()
+            if (partial) return t.toLowerCase().includes(String(titleArg).toLowerCase())
+            return t === String(titleArg)
+          })
+          if (wins.length) { pid = wins[0].pid; window_id = wins[0].window_id ?? wins[0].id }
+          else { return { ok: false, message: 'no window matching title: ' + titleArg } }
+        } catch (e) { return { ok: false, message: e && e.message ? e.message : String(e) } }
+      } else {
+        try {
+          const lw = await mcpCallTool('list_windows', {}, 10000)
+          let wins = parseWindows(lw)
+          wins = wins.filter(w => !String(w.title||'').includes('Cua.AgentCursorOverlay'))
+          const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
+          const pick = (visible.length ? visible : wins)[0]
+          if (!pick) return { ok: false, message: 'no windows found' }
+          pid = pick.pid; window_id = pick.window_id ?? pick.id
+        } catch (e) { return { ok: false, message: e && e.message ? e.message : String(e) } }
+      }
+      if (!pid || !window_id) return { ok: false, message: 'cannot resolve target window (pid/window_id missing)' }
+      const gArgs = { pid, window_id }
+      if (isAx) gArgs.include_screenshot = false
+      const res = await mcpCallTool('get_window_state', gArgs, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'get_window_state failed' }
+      }
+      const sc = res.structuredContent || {}
+      const els = Array.isArray(sc.elements) ? sc.elements : []
+      _updateSnapCache(pid, window_id, sc.snapshot_id || null, els)
+      const text = buildTreeText(els, sc.tree_markdown)
+      const count = els.length
+      // optional image save for tree (non-ax)
+      let savedPath = null, w = sc.screenshot_width ?? null, h = sc.screenshot_height ?? null
+      if (!isAx) {
+        const { images } = extractContent(res)
+        if (images.length) {
+          savedPath = writeBase64Image(images[0].data, 'png', 'tree')
+          w = sc.screenshot_width ?? w; h = sc.screenshot_height ?? h
+        }
+      }
+      const val = { text, count, window_id, pid, elements: els }
+      if (savedPath) { val.path = savedPath; val.width = w; val.height = h }
+      return { ok: true, value: val }
+    }
+
+    // ── som → same as tree but must include screenshot ──
+    if (action === 'som') {
+      let pid, window_id
+      const titleArg = args.title
+      if (titleArg != null && String(titleArg).trim() !== '') {
+        const lw = await mcpCallTool('list_windows', {}, 10000)
+        let wins = parseWindows(lw)
+        const partial = args.partial !== false
+        wins = wins.filter(w => {
+          const t = (w.title ?? w.name ?? '').toString()
+          if (partial) return t.toLowerCase().includes(String(titleArg).toLowerCase())
+          return t === String(titleArg)
+        })
+        if (!wins.length) return { ok: false, message: 'no window matching title: ' + titleArg }
+        pid = wins[0].pid; window_id = wins[0].window_id ?? wins[0].id
+      } else {
+        const lw = await mcpCallTool('list_windows', {}, 10000)
+        let wins = parseWindows(lw)
+        wins = wins.filter(w => !String(w.title||'').includes('Cua.AgentCursorOverlay'))
+        const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
+        const pick = (visible.length ? visible : wins)[0]
+        if (!pick) return { ok: false, message: 'no windows found' }
+        pid = pick.pid; window_id = pick.window_id ?? pick.id
+      }
+      if (!pid || !window_id) return { ok: false, message: 'cannot resolve target window' }
+      const res = await mcpCallTool('get_window_state', { pid, window_id }, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'get_window_state failed' }
+      }
+      const sc = res.structuredContent || {}
+      const els = Array.isArray(sc.elements) ? sc.elements : []
+      _updateSnapCache(pid, window_id, sc.snapshot_id || null, els)
+      const { images } = extractContent(res)
+      if (!images.length) return { ok: false, message: 'som: no image from driver' }
+      const p = writeBase64Image(images[0].data, 'png', 'som')
+      return { ok: true, value: { path: p, width: sc.screenshot_width ?? null, height: sc.screenshot_height ?? null, count: els.length, elements: els } }
+    }
+
+    // ── click / double_click / right_click ──
+    if (action === 'click' || action === 'double_click' || action === 'right_click') {
+      const nid = args['node-id'] ?? args.nodeId ?? args.id
+      const hasNid = nid != null && String(nid).trim() !== ''
+      const x = args.x, y = args.y
+      const hasCoord = typeof x === 'number' && typeof y === 'number'
+      if (!hasNid && !hasCoord) return { ok: false, message: 'click requires node-id or x/y' }
+      let pid, window_id, snapshot_id
+      let element_index = null
+      let element_token = null
+      if (hasNid) {
+        const n = resolveElementNum(nid)
+        if (n == null) return { ok: false, message: 'invalid node-id' }
+        const hit = _getCachedElement(n)
+        if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+        pid = hit.cache.pid; window_id = hit.cache.window_id; snapshot_id = hit.cache.snapshot_id
+        element_index = n
+        if (hit.el && hit.el.element_token) element_token = hit.el.element_token
+      } else {
+        // coord path: resolve pid/window_id via resolveTarget
+        const t = await resolveTarget(args)
+        pid = t.pid; window_id = t.window_id; snapshot_id = t.snapshot_id || null
+        if (!pid || !window_id) {
+          // try snapCache
+          if (_snapCache) { pid = _snapCache.pid; window_id = _snapCache.window_id; snapshot_id = _snapCache.snapshot_id }
+        }
+        if (!pid || !window_id) return { ok: false, message: 'cannot resolve target window for click' }
+      }
+      const cuaArgs = { pid, window_id }
+      if (snapshot_id) cuaArgs.snapshot_id = snapshot_id
+      if (element_token) cuaArgs.element_token = element_token
+      else if (element_index != null) cuaArgs.element_index = element_index
+      if (hasCoord && !hasNid) { cuaArgs.x = x; cuaArgs.y = y }
+      else if (hasCoord && hasNid) { /* element_index takes precedence, ignore x/y */ }
+      if (action === 'right_click') cuaArgs.button = 'right'
+      if (action === 'double_click') cuaArgs.count = 2
+      // choose single click tool; double via count
+      const res = await mcpCallTool('click', cuaArgs, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'click failed' }
+      }
+      const msg = pickResultMessage(res)
+      const sc = res.structuredContent || {}
+      return { ok: true, value: { ok: true, message: msg || 'click ok', effect: action, path: sc.screenshot_file_path ?? null } }
+    }
+
+    // ── ax_click (must have node-id) ──
+    if (action === 'ax_click') {
+      const nid = args['node-id'] ?? args.nodeId ?? args.id
+      if (nid == null || String(nid).trim() === '') return { ok: false, message: 'node-id is required (call ax_tree first)' }
+      const n = resolveElementNum(nid)
+      if (n == null) return { ok: false, message: 'invalid node-id' }
+      const hit = _getCachedElement(n)
+      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+      const pid = hit.cache.pid, window_id = hit.cache.window_id, snapshot_id = hit.cache.snapshot_id
+      const cuaArgs = { pid, window_id }
+      if (snapshot_id) cuaArgs.snapshot_id = snapshot_id
+      if (hit.el && hit.el.element_token) cuaArgs.element_token = hit.el.element_token
+      else cuaArgs.element_index = n
+      const res = await mcpCallTool('click', cuaArgs, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'click failed' }
+      }
+      const msg = pickResultMessage(res)
+      return { ok: true, value: { ok: true, message: msg || 'ax_click ok' } }
+    }
+
+    // ── ax_type ── node-id + text → set_value, fallback click+type_text ──
+    if (action === 'ax_type') {
+      const nid = args['node-id'] ?? args.nodeId ?? args.id
+      const text = args.text
+      if (nid == null || String(nid).trim() === '') return { ok: false, message: 'node-id is required' }
+      if (typeof text !== 'string') return { ok: false, message: 'text is required' }
+      const n = resolveElementNum(nid)
+      if (n == null) return { ok: false, message: 'invalid node-id' }
+      const hit = _getCachedElement(n)
+      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+      const pid = hit.cache.pid, window_id = hit.cache.window_id, snapshot_id = hit.cache.snapshot_id
+      const svArgs = { pid, window_id, value: text }
+      if (snapshot_id) svArgs.snapshot_id = snapshot_id
+      if (hit.el && hit.el.element_token) svArgs.element_token = hit.el.element_token
+      else svArgs.element_index = n
+      try {
+        const res = await mcpCallTool('set_value', svArgs, 30000)
+        if (res?.isError) {
+          const { texts } = extractContent(res)
+          const msg = texts.join('\n') || ''
+          if (/background_unavailable/i.test(msg)) throw new Error(msg)
+          // still throw to trigger fallback
+          throw new Error(msg || 'set_value failed')
+        }
+        const msg = pickResultMessage(res)
+        return { ok: true, value: { ok: true, message: msg || 'set_value ok' } }
+      } catch (e) {
+        const emsg = e && e.message ? e.message : String(e)
+        // fallback: click + type_text (try even without background_unavailable)
+        try {
+          const cArgs = { pid, window_id }
+          if (snapshot_id) cArgs.snapshot_id = snapshot_id
+          if (hit.el && hit.el.element_token) cArgs.element_token = hit.el.element_token
+          else cArgs.element_index = n
+          const cr = await mcpCallTool('click', cArgs, 30000)
+          if (cr?.isError) throw new Error(extractContent(cr).texts.join('\n') || 'click failed')
+          await new Promise(r => setTimeout(r, 120))
+          const tr = await mcpCallTool('type_text', { pid, window_id, text }, 30000)
+          if (tr?.isError) throw new Error(extractContent(tr).texts.join('\n') || 'type_text failed')
+          const msg = pickResultMessage(tr)
+          return { ok: true, value: { ok: true, message: msg || 'fallback type_text ok', fallback: true } }
+        } catch (e2) {
+          const m2 = e2 && e2.message ? e2.message : String(e2)
+          return { ok: false, message: m2 || emsg } 
+        }
+      }
+    }
+
+    // ── type → type_text {pid, window_id?, text} ──
+    if (action === 'type') {
+      const text = args.text
+      if (typeof text !== 'string') return { ok: false, message: 'text is required' }
+      const t = await resolveTarget(args)
+      const cuaArgs = { text }
+      if (t.pid) cuaArgs.pid = t.pid
+      if (t.window_id) cuaArgs.window_id = t.window_id
+      const res0 = await mcpCallTool('type_text', cuaArgs, 30000)
+      if (res0?.isError) {
+        const { texts: t0 } = extractContent(res0)
+        const m0 = t0.join('\n') || ''
+        // structured downgrade: background delivery refused → foreground retry (driver activates + restores)
+        if (/background_unavailable|Background delivery/i.test(m0)) {
+          const res1 = await mcpCallTool('type_text', { ...cuaArgs, delivery_mode: 'foreground' }, 30000)
+          if (res1?.isError) {
+            const { texts: t1 } = extractContent(res1)
+            return { ok: false, message: t1.join('\n') || 'type_text failed (foreground)' }
+          }
+          const m1 = pickResultMessage(res1)
+          return { ok: true, value: { ok: true, message: m1 || 'type ok (foreground)', delivery_mode: 'foreground' } }
+        }
+        return { ok: false, message: m0 || 'type_text failed' }
+      }
+      const msg = pickResultMessage(res0)
+      return { ok: true, value: { ok: true, message: msg || 'type ok' } }
+    }
+
+    // ── keys → hotkey (with +) or press_key (single) ──
+    if (action === 'keys') {
+      const keysStr = args.keys ?? args.text
+      if (typeof keysStr !== 'string' || !keysStr) return { ok: false, message: 'keys is required' }
+      const t = await resolveTarget(args)
+      if (keysStr.includes('+')) {
+        const parts = keysStr.split('+').map(s => s.trim()).filter(Boolean)
+        const norm = parts.map(s => {
+          const low = s.toLowerCase()
+          if (low === 'control' || low === 'ctrl') return 'ctrl'
+          if (low === 'command' || low === 'cmd' || low === 'meta') return 'cmd'
+          if (low === 'option' || low === 'alt') return 'alt'
+          return low
+        })
+        const cuaArgs = { keys: norm }
+        if (t.pid) cuaArgs.pid = t.pid
+        if (t.window_id) cuaArgs.window_id = t.window_id
+        const res = await mcpCallTool('hotkey', cuaArgs, 30000)
+        if (res?.isError) {
+          const { texts } = extractContent(res)
+          return { ok: false, message: texts.join('\n') || 'hotkey failed' }
+        }
+        const msg = pickResultMessage(res)
+        return { ok: true, value: { ok: true, message: msg || 'hotkey ok' } }
+      } else {
+        // single key -> press_key {key, modifiers?}
+        // handle case like "enter" with no modifiers
+        const key = keysStr.toLowerCase()
+        const cuaArgs = { key }
+        if (t.pid) cuaArgs.pid = t.pid
+        if (t.window_id) cuaArgs.window_id = t.window_id
+        const res = await mcpCallTool('press_key', cuaArgs, 30000)
+        if (res?.isError) {
+          const { texts } = extractContent(res)
+          return { ok: false, message: texts.join('\n') || 'press_key failed' }
+        }
+        const msg = pickResultMessage(res)
+        return { ok: true, value: { ok: true, message: msg || 'press_key ok' } }
+      }
+    }
+
+    // ── scroll ──
+    if (action === 'scroll') {
+      const dx = typeof args.dx === 'number' ? args.dx : 0
+      const dy = typeof args.dy === 'number' ? args.dy : 0
+      const amountArg = typeof args.amount === 'number' ? args.amount : null
+      let direction = 'down'
+      if (dy !== 0 || dx !== 0) {
+        if (Math.abs(dy) > Math.abs(dx)) direction = dy > 0 ? 'down' : 'up'
+        else if (dx !== 0) direction = dx > 0 ? 'right' : 'left'
+        else direction = dy > 0 ? 'down' : 'up'
+      }
+      const amount = amountArg != null ? Math.abs(amountArg) : (Math.abs(dx) + Math.abs(dy) || 3)
+      const t = await resolveTarget(args)
+      const cuaArgs = { direction, amount: Math.max(1, Math.min(50, amount|0)), by: 'line' }
+      if (t.pid) cuaArgs.pid = t.pid
+      if (t.window_id) cuaArgs.window_id = t.window_id
+      const res = await mcpCallTool('scroll', cuaArgs, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'scroll failed' }
+      }
+      const msg = pickResultMessage(res)
+      return { ok: true, value: { ok: true, message: msg || 'scroll ok' } }
+    }
+
+    // ── drag ──
+    if (action === 'drag') {
+      const x = args.x, y = args.y
+      if (typeof x !== 'number' || typeof y !== 'number') return { ok: false, message: 'drag requires x/y' }
+      const dx = typeof args.dx === 'number' ? args.dx : 0
+      const dy = typeof args.dy === 'number' ? args.dy : 0
+      const t = await resolveTarget(args)
+      const cuaArgs = { from_x: x, from_y: y, to_x: x + dx, to_y: y + dy }
+      if (t.pid) cuaArgs.pid = t.pid
+      if (t.window_id) cuaArgs.window_id = t.window_id
+      const res = await mcpCallTool('drag', cuaArgs, 30000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'drag failed' }
+      }
+      const msg = pickResultMessage(res)
+      return { ok: true, value: { ok: true, message: msg || 'drag ok' } }
+    }
+
+    // ── move → move_cursor ──
+    if (action === 'move') {
+      const x = args.x, y = args.y
+      if (typeof x !== 'number' || typeof y !== 'number') return { ok: false, message: 'move requires x/y' }
+      const res = await mcpCallTool('move_cursor', { x, y }, 15000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'move_cursor failed' }
+      }
+      const msg = pickResultMessage(res)
+      return { ok: true, value: { ok: true, message: msg || 'move ok' } }
+    }
+
+    // ── list_windows ──
+    if (action === 'list_windows') {
+      const res = await mcpCallTool('list_windows', {}, 15000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'list_windows failed' }
+      }
+      const wins = parseWindows(res)
+      return { ok: true, value: { windows: wins } }
+    }
+
+    // ── find_window ──
+    if (action === 'find_window') {
+      const title = args.title
+      if (!title || typeof title !== 'string') return { ok: false, message: 'title is required' }
+      const partial = args.partial !== false
+      const res = await mcpCallTool('list_windows', {}, 15000)
+      if (res?.isError) {
+        const { texts } = extractContent(res)
+        return { ok: false, message: texts.join('\n') || 'list_windows failed' }
+      }
+      const wins = parseWindows(res)
+      const filtered = wins.filter(w => {
+        const t = (w.title ?? w.name ?? '').toString()
+        if (partial) return t.toLowerCase().includes(title.toLowerCase())
+        return t === title
+      })
+      return { ok: true, value: { windows: filtered } }
+    }
+
+    if (KNOWN_ACTIONS.has(action)) return { ok: false, message: 'action not implemented (slice C)' }
+    return { ok: false, message: 'unknown action: ' + action }
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e)
+    return { ok: false, message: msg }
+  }
+}
+
+// ── 9. Registration ───────────────────────────────────────────────────────
+
+export function register(bridge) {
+  hostRequire = bridge.require
+  bridge.registerTool('use', dispatcher, { description: 'MCP bridge to cua-driver (https://github.com/trycua/cua)' })
+}
+
+// ── 10. Selfcheck (GDI png sanity, no driver needed) ─────────────────────
+
+export async function runSelfcheck() {
+  if (!isWin) throw new Error('Windows-only')
+  await ensureLib()
+  const { buf, w, h } = captureScreen()
+  const png = encodePng(buf, w, h)
+  if (png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) throw new Error('PNG signature mismatch')
+  ensureShotsDir()
+  const out = join(shotsDir, 'selfcheck.png')
+  writeFileSync(out, png)
+  const result = { ok: true, w, h, bytes: png.length }
+  console.log(JSON.stringify(result))
+  return result
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  runSelfcheck().catch((e) => { console.error(e && e.stack ? e.stack : String(e)); process.exit(1) })
+}

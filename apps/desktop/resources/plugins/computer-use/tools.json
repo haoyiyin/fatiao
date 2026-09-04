@@ -1,0 +1,27 @@
+{
+  "tools": [
+    {
+      "name": "use",
+      "description": "Desktop automation — MCP bridge to cua-driver (https://github.com/trycua/cua). Actions: screenshot|tree|som|click|double_click|right_click|move|type|keys|scroll|drag|wait|find_window|list_windows|ax_tree|ax_click|ax_type. Requires cua-driver binary (driver manages overlay, element index, and coordinate system).",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "description": "Action to perform" },
+          "x": { "type": "integer", "description": "X coordinate (physical pixels)" },
+          "y": { "type": "integer", "description": "Y coordinate (physical pixels)" },
+          "dx": { "type": "integer", "description": "Delta X" },
+          "dy": { "type": "integer", "description": "Delta Y" },
+          "amount": { "type": "integer", "description": "Scroll amount" },
+          "ms": { "type": "integer", "description": "Wait duration in milliseconds" },
+          "text": { "type": "string", "description": "Text to type" },
+          "keys": { "type": "string", "description": "Keys to press" },
+          "title": { "type": "string", "description": "Window title" },
+          "node-id": { "type": "string", "description": "Accessibility node id" },
+          "partial": { "type": "boolean", "description": "Partial/fuzzy match" }
+        },
+        "required": ["action"]
+      }
+    }
+  ]
+}
