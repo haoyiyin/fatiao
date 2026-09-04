@@ -407,7 +407,8 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
               />
             )}
             <div className="ft-assistant-col">
-              <div className="ft-bubble-name">{name}</div>
+              {/* Grouped rows (same run / consecutive assistants) show neither avatar nor name. */}
+              {showAvatar && <div className="ft-bubble-name">{name}</div>}
               {thinkingBlock}
               {nestedTools && nestedTools.length > 0 && (
                 <div className="ft-nested-tools">
