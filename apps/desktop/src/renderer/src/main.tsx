@@ -4,6 +4,7 @@ import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
 import App from './App'
+import GlobalErrorBoundary from './layout/GlobalErrorBoundary'
 import { SettingsProvider, useSettings } from './state/SettingsContext'
 import './App.css'
 
@@ -133,10 +134,15 @@ function ThemedApp() {
     }
   }
 
+  // GlobalErrorBoundary 放在 ConfigProvider 之内、App 之外：
+  // - 需要 antd token/主题渲染 Result/Button（放在 ConfigProvider 之外会用默认主题也能渲染，但有主题更好）
+  // - 同时仍兜住 App 内所有 provider（SessionProvider/SlotHost/AppShell）的渲染崩溃
   return (
     <ConfigProvider locale={antdLocale} theme={{ algorithm, token, components }}>
       <AntdApp>
-        <App />
+        <GlobalErrorBoundary>
+          <App />
+        </GlobalErrorBoundary>
       </AntdApp>
     </ConfigProvider>
   )

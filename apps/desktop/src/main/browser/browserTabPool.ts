@@ -1,6 +1,6 @@
+import { randomUUID } from 'crypto'
 import { pathToFileURL } from 'url'
 import { isAbsolute } from 'path'
-import { randomUUID } from 'crypto'
 import { WebContentsView, session, type WebContents, type BrowserWindow } from 'electron'
 import { completeNavigateUrl } from './completeNavigateUrl'
 import { setLastUrl, upsert } from './browserHistory'
@@ -117,6 +117,11 @@ function wireEvents(entry: TabEntry): void {
   const wc = entry.view.webContents
 
   // No popup windows. target=_blank / window.open → same tab (Bing search results).
+  // Renderer nav policy (user decision): the embedded browser is a USER-driven
+  // surface — full open access (http/https/private-IP/localhost/file://), no SSRF
+  // guard here. The SSRF/DNS-rebind guard stays on AGENT tool paths only
+  // (webTools/browserFetch/urlGuard) where an AI must not be lured into probing
+  // the local network. sanitizeNavigateUrl keeps scheme/URL completion only.
   wc.setWindowOpenHandler(({ url }) => {
     const s = sanitizeNavigateUrl(url)
     if (s.ok) void navigateTab(entry.tabId, s.url)
@@ -164,6 +169,10 @@ function wireEvents(entry: TabEntry): void {
 
 // ── Navigation sanitizer ──
 
+// Renderer nav policy (user decision): the embedded browser is a USER-driven
+// surface — full open access (http/https/private-IP/localhost/file://). This is
+// URL COMPLETION only (scheme whitelist + path→file://), NOT an SSRF guard. The
+// SSRF/DNS-rebind guard stays on AGENT tool paths only (webTools/browserFetch).
 function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: false; message: string } {
   const c = completeNavigateUrl(raw)
   if (!c.ok) return c
@@ -179,9 +188,10 @@ function sanitizeNavigateUrl(raw: string): { ok: true; url: string } | { ok: fal
 
 // ── Tab lifecycle ──
 
-export function createTab(url?: string): { ok: true; tabId: string; state: BrowserState } | { ok: false; message: string } {
+// 两级 cap 语义：per-session 8（renderer OutputPanel UI 入口）/ global 32 安全阀（此处，防直接 IPC 绕过）
+export function createTab(url?: string): { ok: true; tabId: string; state: BrowserState } | { ok: false; message: string; fatiaoCode?: string } {
   if (!canCreateTab(tabs.size)) {
-    return { ok: false, message: 'Too many browser tabs' }
+    return { ok: false, message: 'Too many browser tabs', fatiaoCode: 'E_BROWSER_TAB_CAP' }
   }
   wireSessionHandlers()
 
