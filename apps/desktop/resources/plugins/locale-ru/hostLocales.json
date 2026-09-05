@@ -341,6 +341,21 @@
     "titlebar.minimize": "Свернуть",
     "titlebar.maximize": "Развернуть",
     "titlebar.restore": "Восстановить",
-    "titlebar.close": "Закрыть"
+    "titlebar.close": "Закрыть",
+    "chat.err.E_COMPOSER_DISABLED": "Поле ввода сейчас недоступно. Дождитесь завершения текущей задачи.",
+    "chat.err.E_BAD_ARG": "Недопустимые аргументы. Исправьте их и повторите попытку.",
+    "chat.err.E_ACCESS_DENIED": "У вас нет прав для выполнения этого действия.",
+    "chat.err.E_DENIED": "Это действие было отклонено.",
+    "chat.err.SESSION_BUSY": "Сессия занята. Повторите попытку позже.",
+    "chat.err.E_SESSION_IDLE": "Сессия простаивает; это действие сейчас невозможно.",
+    "toolRow.command": "Команда",
+    "toolRow.preview": "Предпросмотр",
+    "toolRow.promptType": "Тип запроса",
+    "toolRow.status": "Статус",
+    "toolRow.completed": "Завершено",
+    "toolRow.truncated": "Предпросмотр усечён — показано только начало",
+    "toolRow.withheld": "Нет содержимого для предпросмотра",
+    "global.errorTitle": "Что-то пошло не так",
+    "global.errorReload": "Перезагрузить"
   }
 }

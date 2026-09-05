@@ -2499,9 +2499,8 @@ console.log('PASS pending-after-showPending adjacency')
   const CATEGORY_ICON = new Function(
     'return ' + /const CATEGORY_ICON[^=]*= (\{[\s\S]*?\n\})/.exec(rows)[1],
   )()
-  const TEMP_LABEL = new Function(
-    'return ' + /const TEMP_LABEL[^=]*= (\{[\s\S]*?\n\}) as const/.exec(rows)[1],
-  )()
+  // TEMP_LABEL was migrated to i18n keys (toolRow.*) — the legacy literal block is gone.
+  // (Legacy extraction removed with the L1 i18n slice; assertions below now target the new keys.)
   const pick = new Function(sliceFnFrom(rows, 'pick') + '\nreturn pick')()
   const asRecord = new Function(sliceFnFrom(rows, 'asRecord') + '\nreturn asRecord')()
   const traceCategoryOf = new Function(sliceFnFrom(rows, 'traceCategoryOf') + '\nreturn traceCategoryOf')()
@@ -2655,7 +2654,7 @@ console.log('PASS pending-after-showPending adjacency')
   assert.ok(statusIdx > detailIdx, 'the status block is inside the expanded detail area')
   const statusBlock = rowSrc.slice(statusIdx, rowSrc.length)
   assert.ok(
-    statusBlock.includes("{ok ? pick(locale, TEMP_LABEL.completed) : t(locale, 'chat.toolFail')}"),
+    statusBlock.includes("{ok ? t(locale, 'toolRow.completed') : t(locale, 'chat.toolFail')}"),
     'completed => completed label, failed => chat.toolFail (both survive)',
   )
   // A completed row keeps its old summary lines (ask question / failure text).
@@ -2677,7 +2676,7 @@ console.log('PASS pending-after-showPending adjacency')
   )
   const collapsedHead = rowSrc.slice(rowSrc.indexOf('{running ? ('), rowSrc.indexOf('<span className="ft-tool-row-chevron">'))
   assert.ok(
-    collapsedHead.includes('{ok ? pick(locale, TEMP_LABEL.completed) : t(locale, \'chat.toolFail\')}'),
+    collapsedHead.includes('{ok ? t(locale, \'toolRow.completed\') : t(locale, \'chat.toolFail\')}'),
     'completed ordinary tool rows keep a collapsed status summary (not null)',
   )
   assert.equal(
@@ -2714,11 +2713,11 @@ console.log('PASS pending-after-showPending adjacency')
     'prompt rows show a truncation notice when the preview was clipped',
   )
   assert.ok(
-    rowSrc.includes('pick(locale, TEMP_LABEL.truncated)'),
+    rowSrc.includes("t(locale, 'toolRow.truncated')"),
     'the truncation notice states the preview is a clip',
   )
   assert.ok(
-    rowSrc.includes('pick(locale, TEMP_LABEL.withheld)'),
+    rowSrc.includes("t(locale, 'toolRow.withheld')"),
     'a withheld preview still renders an explicit note (never a blank detail)',
   )
   // ask_user keeps its question/answer treatment ahead of the category branch
@@ -2754,8 +2753,8 @@ console.log('PASS pending-after-showPending adjacency')
     false,
     'no additional hooks abstraction introduced',
   )
-  // TEMPORARY labels only — no i18n dictionary edit in this slice.
-  assert.ok(rows.includes('TEMPORARY labels (no i18n edit in this slice)'), 'temp labels are marked temporary')
+  // TEMP labels migrated to i18n keys (toolRow.*) — assert the migration marker instead.
+  assert.ok(rows.includes("t(locale, 'toolRow.completed')"), 'temp labels migrated to toolRow.* i18n keys')
   const i18n = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'i18n', 'i18n.ts'), 'utf8')
   assert.equal(
     /'chat\.trace\.(tool|skill|plugin|terminal|prompt)'/.test(i18n),

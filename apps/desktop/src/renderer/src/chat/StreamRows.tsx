@@ -40,19 +40,6 @@ const CATEGORY_ICON: Record<TraceCategory, string> = {
   prompt: '¶',
 }
 
-// TEMPORARY labels (no i18n edit in this slice): neutral zh/en pairs resolved
-// from the live locale. Replace with `t()` keys when the i18n slice lands —
-// the call sites are one-liners through `pick`.
-const TEMP_LABEL = {
-  command: { zh: '命令', en: 'Command' },
-  preview: { zh: '预览', en: 'Preview' },
-  promptType: { zh: '提示词类型', en: 'Prompt type' },
-  status: { zh: '状态', en: 'Status' },
-  completed: { zh: '已完成', en: 'Completed' },
-  truncated: { zh: '预览已截断，仅显示开头部分', en: 'Preview truncated — showing the beginning only' },
-  withheld: { zh: '无预览内容', en: 'No preview content' },
-} as const
-
 function pick(locale: string, pair: { zh: string; en: string }): string {
   return locale === 'zh' ? pair.zh : pair.en
 }
@@ -202,7 +189,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           </span>
         ) : (
           <span className="ft-tool-row-summary">
-            {ok ? pick(locale, TEMP_LABEL.completed) : t(locale, 'chat.toolFail')}
+            {ok ? t(locale, 'toolRow.completed') : t(locale, 'chat.toolFail')}
           </span>
         )}
         <span className="ft-tool-row-chevron">{open ? '▾' : '▸'}</span>
@@ -219,18 +206,18 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
             <>
               {promptType && (
                 <>
-                  <div className="ft-tool-row-detail-label">{pick(locale, TEMP_LABEL.promptType)}</div>
+                  <div className="ft-tool-row-detail-label">{t(locale, 'toolRow.promptType')}</div>
                   <pre className="ft-tool-row-pre">{promptType}</pre>
                 </>
               )}
-              <div className="ft-tool-row-detail-label">{pick(locale, TEMP_LABEL.preview)}</div>
+              <div className="ft-tool-row-detail-label">{t(locale, 'toolRow.preview')}</div>
               {promptText ? (
                 <pre className="ft-tool-row-pre">{promptText}</pre>
               ) : (
-                <div className="ft-tool-row-note">{pick(locale, TEMP_LABEL.withheld)}</div>
+                <div className="ft-tool-row-note">{t(locale, 'toolRow.withheld')}</div>
               )}
               {message.traceTruncated === true && (
-                <div className="ft-tool-row-note">{pick(locale, TEMP_LABEL.truncated)}</div>
+                <div className="ft-tool-row-note">{t(locale, 'toolRow.truncated')}</div>
               )}
             </>
           ) : (
@@ -238,7 +225,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
               {cat === 'terminal'
                 ? commandText && (
                   <>
-                    <div className="ft-tool-row-detail-label">{pick(locale, TEMP_LABEL.command)}</div>
+                    <div className="ft-tool-row-detail-label">{t(locale, 'toolRow.command')}</div>
                     <pre className="ft-tool-row-pre">{commandText}</pre>
                   </>
                 )
@@ -258,9 +245,9 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           )}
           {!running && (
             <>
-              <div className="ft-tool-row-detail-label">{pick(locale, TEMP_LABEL.status)}</div>
+              <div className="ft-tool-row-detail-label">{t(locale, 'toolRow.status')}</div>
               <div className="ft-tool-row-status">
-                {ok ? pick(locale, TEMP_LABEL.completed) : t(locale, 'chat.toolFail')}
+                {ok ? t(locale, 'toolRow.completed') : t(locale, 'chat.toolFail')}
               </div>
             </>
           )}

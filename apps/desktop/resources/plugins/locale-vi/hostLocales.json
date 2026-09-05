@@ -341,6 +341,21 @@
     "titlebar.minimize": "Thu nhỏ",
     "titlebar.maximize": "Phóng to",
     "titlebar.restore": "Khôi phục",
-    "titlebar.close": "Đóng"
+    "titlebar.close": "Đóng",
+    "chat.err.E_COMPOSER_DISABLED": "Ô nhập hiện không khả dụng. Vui lòng đợi tác vụ đang chạy hoàn tất.",
+    "chat.err.E_BAD_ARG": "Tham số không hợp lệ. Vui lòng điều chỉnh rồi thử lại.",
+    "chat.err.E_ACCESS_DENIED": "Bạn không có quyền thực hiện hành động này.",
+    "chat.err.E_DENIED": "Hành động này đã bị từ chối.",
+    "chat.err.SESSION_BUSY": "Phiên đang bận. Vui lòng thử lại sau.",
+    "chat.err.E_SESSION_IDLE": "Phiên hiện đang nhàn rỗi, không thể thực hiện hành động này.",
+    "toolRow.command": "Lệnh",
+    "toolRow.preview": "Xem trước",
+    "toolRow.promptType": "Loại prompt",
+    "toolRow.status": "Trạng thái",
+    "toolRow.completed": "Đã hoàn thành",
+    "toolRow.truncated": "Bản xem trước bị cắt ngắn — chỉ hiển thị phần đầu",
+    "toolRow.withheld": "Không có nội dung xem trước",
+    "global.errorTitle": "Đã xảy ra lỗi",
+    "global.errorReload": "Tải lại"
   }
 }

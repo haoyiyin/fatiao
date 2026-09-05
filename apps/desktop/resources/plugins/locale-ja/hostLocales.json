@@ -341,6 +341,21 @@
     "artifact.format.sheet": "シート",
     "artifact.format.app": "アプリ",
     "artifact.draft": "下書き",
-    "artifact.err.notFound": "アーティファクトが見つかりません"
+    "artifact.err.notFound": "アーティファクトが見つかりません",
+    "chat.err.E_COMPOSER_DISABLED": "入力欄は現在利用できません。実行中のタスクが完了するまでお待ちください。",
+    "chat.err.E_BAD_ARG": "引数が無効です。修正して再試行してください。",
+    "chat.err.E_ACCESS_DENIED": "この操作を実行する権限がありません。",
+    "chat.err.E_DENIED": "この操作は拒否されました。",
+    "chat.err.SESSION_BUSY": "セッションがビジー状態です。しばらくしてから再試行してください。",
+    "chat.err.E_SESSION_IDLE": "セッションはアイドル状態のため、この操作は実行できません。",
+    "toolRow.command": "コマンド",
+    "toolRow.preview": "プレビュー",
+    "toolRow.promptType": "プロンプト種別",
+    "toolRow.status": "ステータス",
+    "toolRow.completed": "完了",
+    "toolRow.truncated": "プレビューは切り詰められています。先頭部分のみ表示しています",
+    "toolRow.withheld": "表示できるプレビューはありません",
+    "global.errorTitle": "エラーが発生しました",
+    "global.errorReload": "再読み込み"
   }
 }

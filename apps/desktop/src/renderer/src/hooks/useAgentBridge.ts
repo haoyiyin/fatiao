@@ -61,6 +61,12 @@ const ERR_KEYS = new Set([
   'E_SESSION_RUNNING',
   'E_SANDBOX_DENIED_RO',
   'E_SANDBOX_DENIED',
+  'E_COMPOSER_DISABLED',
+  'E_BAD_ARG',
+  'E_ACCESS_DENIED',
+  'E_DENIED',
+  'SESSION_BUSY',
+  'E_SESSION_IDLE',
 ])
 
 function friendlyAgentError(locale: AppLocale, event: { message?: string; fatiaoCode?: string }): string {
@@ -1295,7 +1301,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           const defaultTitles = new Set([
             t('zh', 'task.defaultTitle'),
             t('en', 'task.defaultTitle'),
-            '新会话',
+            '新会话', // legacy persisted title matching, not UI copy
           ])
           if (defaultTitles.has(cur.title)) {
             dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })
@@ -2574,7 +2580,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const defaultTitles = new Set([
           t('zh', 'task.defaultTitle'),
           t('en', 'task.defaultTitle'),
-          '新会话',
+          '新会话', // legacy persisted title matching, not UI copy
         ])
         if (session && defaultTitles.has(session.title)) {
           dispatch({ type: 'session/rename', sessionId: sid, title: trimmed.slice(0, 24) })

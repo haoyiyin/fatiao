@@ -341,6 +341,21 @@
     "titlebar.minimize": "Minimizar",
     "titlebar.maximize": "Maximizar",
     "titlebar.restore": "Restaurar",
-    "titlebar.close": "Cerrar"
+    "titlebar.close": "Cerrar",
+    "chat.err.E_COMPOSER_DISABLED": "El cuadro de entrada no está disponible ahora. Espera a que termine la tarea en curso.",
+    "chat.err.E_BAD_ARG": "Argumentos no válidos. Ajústalos e inténtalo de nuevo.",
+    "chat.err.E_ACCESS_DENIED": "No tienes permiso para realizar esta acción.",
+    "chat.err.E_DENIED": "Esta acción fue denegada.",
+    "chat.err.SESSION_BUSY": "La sesión está ocupada. Inténtalo de nuevo en un momento.",
+    "chat.err.E_SESSION_IDLE": "La sesión está inactiva; no se puede ejecutar esta acción.",
+    "toolRow.command": "Comando",
+    "toolRow.preview": "Vista previa",
+    "toolRow.promptType": "Tipo de prompt",
+    "toolRow.status": "Estado",
+    "toolRow.completed": "Completado",
+    "toolRow.truncated": "Vista previa truncada: solo se muestra el principio",
+    "toolRow.withheld": "Sin contenido de vista previa",
+    "global.errorTitle": "Algo salió mal",
+    "global.errorReload": "Recargar"
   }
 }

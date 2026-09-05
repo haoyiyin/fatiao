@@ -132,6 +132,19 @@ export type MessageKey =
   | 'chat.err.E_SESSION_RUNNING'
   | 'chat.err.E_SANDBOX_DENIED_RO'
   | 'chat.err.E_SANDBOX_DENIED'
+  | 'chat.err.E_COMPOSER_DISABLED'
+  | 'chat.err.E_BAD_ARG'
+  | 'chat.err.E_ACCESS_DENIED'
+  | 'chat.err.E_DENIED'
+  | 'chat.err.SESSION_BUSY'
+  | 'chat.err.E_SESSION_IDLE'
+  | 'toolRow.command'
+  | 'toolRow.preview'
+  | 'toolRow.promptType'
+  | 'toolRow.status'
+  | 'toolRow.completed'
+  | 'toolRow.truncated'
+  | 'toolRow.withheld'
   | 'chat.toolFail'
   | 'chat.name.assistant'
   | 'chat.name.user'
@@ -357,6 +370,8 @@ export type MessageKey =
   | 'artifact.format.app'
   | 'artifact.draft'
   | 'artifact.err.notFound'
+  | 'global.errorTitle'
+  | 'global.errorReload'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -479,6 +494,19 @@ const zh: Record<MessageKey, string> = {
   'chat.err.E_SESSION_RUNNING': '会话仍在运行。请先停止当前任务，再编辑上一条消息。',
   'chat.err.E_SANDBOX_DENIED_RO': '只读沙箱禁止写入操作。',
   'chat.err.E_SANDBOX_DENIED': '此操作超出当前沙箱权限，已拒绝。',
+  'chat.err.E_COMPOSER_DISABLED': '输入框当前不可用，请等待当前任务完成。',
+  'chat.err.E_BAD_ARG': '参数无效，请调整后重试。',
+  'chat.err.E_ACCESS_DENIED': '没有执行该操作的权限。',
+  'chat.err.E_DENIED': '该操作已被拒绝。',
+  'chat.err.SESSION_BUSY': '会话忙碌，请稍后再试。',
+  'chat.err.E_SESSION_IDLE': '会话当前空闲，无法执行该操作。',
+  'toolRow.command': '命令',
+  'toolRow.preview': '预览',
+  'toolRow.promptType': '提示词类型',
+  'toolRow.status': '状态',
+  'toolRow.completed': '已完成',
+  'toolRow.truncated': '预览已截断，仅显示开头部分',
+  'toolRow.withheld': '无预览内容',
   'chat.toolFail': '失败',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': '你',
@@ -706,6 +734,8 @@ const zh: Record<MessageKey, string> = {
   'artifact.format.app': '应用',
   'artifact.draft': '草稿',
   'artifact.err.notFound': '产物不存在',
+  'global.errorTitle': '出错了',
+  'global.errorReload': '重新加载',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -832,6 +862,19 @@ const en: Record<MessageKey, string> = {
   'chat.err.E_SESSION_RUNNING': 'The session is still running. Stop the current task before editing the last message.',
   'chat.err.E_SANDBOX_DENIED_RO': 'Read-only sandbox: write operations are not allowed.',
   'chat.err.E_SANDBOX_DENIED': 'This operation exceeds the current sandbox permissions and was rejected.',
+  'chat.err.E_COMPOSER_DISABLED': 'The composer is currently unavailable. Wait for the running task to finish.',
+  'chat.err.E_BAD_ARG': 'Invalid arguments. Adjust them and try again.',
+  'chat.err.E_ACCESS_DENIED': 'You do not have permission to perform this action.',
+  'chat.err.E_DENIED': 'This action was denied.',
+  'chat.err.SESSION_BUSY': 'The session is busy. Try again shortly.',
+  'chat.err.E_SESSION_IDLE': 'The session is idle; this action cannot run right now.',
+  'toolRow.command': 'Command',
+  'toolRow.preview': 'Preview',
+  'toolRow.promptType': 'Prompt type',
+  'toolRow.status': 'Status',
+  'toolRow.completed': 'Completed',
+  'toolRow.truncated': 'Preview truncated — showing the beginning only',
+  'toolRow.withheld': 'No preview content',
   'chat.toolFail': 'Failed',
   'chat.name.assistant': 'Fatiao',
   'chat.name.user': 'You',
@@ -1061,6 +1104,8 @@ const en: Record<MessageKey, string> = {
   'artifact.format.app': 'App',
   'artifact.draft': 'Draft',
   'artifact.err.notFound': 'Artifact not found',
+  'global.errorTitle': 'Something went wrong',
+  'global.errorReload': 'Reload',
 }
 
 const overlay = new Map<string, Map<string, string>>()
