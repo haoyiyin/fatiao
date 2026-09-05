@@ -51,6 +51,7 @@ export default defineConfig(({ mode }) => ({
         input: {
           index: resolve('src/main/index.ts'),
           toolsE2e: resolve('src/main/toolsE2e.ts'),
+          pluginStressE2e: resolve('src/main/pluginStressE2e.ts'),
           agentFaceE2e: resolve('src/main/agentFaceE2e.ts'),
           runAgentE2e: resolve('src/main/runAgentE2e.ts'),
           bashEscapeE2e: resolve('src/main/agent/sandbox/bashEscapeE2e.ts'),

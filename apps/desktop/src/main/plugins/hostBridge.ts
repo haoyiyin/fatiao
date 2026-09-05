@@ -122,7 +122,18 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
       )
     }
     console.log(`[hostBridge ${slug}] require ${id}`)
-    const resolved = req.resolve(id)
+    let resolved: string
+    try {
+      resolved = req.resolve(id)
+    } catch {
+      // Pure ESM package (e.g. @ff-labs/fff-node: "type":"module" with only "import" export)
+      // throws ERR_PACKAGE_PATH_NOT_EXPORTED from CJS req.resolve. Fall back to
+      // bare-specifier ESM import which walks node_modules from out/main upward
+      // (verified: importing '@ff-labs/fff-node' from out/main succeeds).
+      // ponytail: no cache; upgrade when require hot-path needs memoization.
+      const mod: any = await import(id)
+      return (mod.default ?? mod) as any
+    }
     // require.resolve('electron') in the Electron main process returns the
     // builtin marker 'electron' (not a path); importing the bare specifier
     // resolves Electron's builtin. Any other non-absolute/bare resolution is
