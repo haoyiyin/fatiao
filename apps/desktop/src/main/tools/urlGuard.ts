@@ -78,7 +78,7 @@ function isPrivateIPv6(ip: string): boolean {
   return false
 }
 
-function isPrivateIp(ip: string): boolean {
+export function isPrivateIp(ip: string): boolean {
   // Normalize IPv6-mapped IPv4: ::ffff:1.2.3.4 → 1.2.3.4
   const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)
   if (mapped) return isPrivateIPv4(mapped[1])

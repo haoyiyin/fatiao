@@ -1,6 +1,6 @@
 import { BrowserWindow, session, type Session } from 'electron'
 import { FatiaoErrorCode } from '@fatiao/shared'
-import { assertSafeUrl } from './urlGuard'
+import { assertSafeUrl, assertResolvedIp } from './urlGuard'
 
 /**
  * Anti-bot fallback for web.fetch: load the page in a hidden Electron
@@ -9,8 +9,10 @@ import { assertSafeUrl } from './urlGuard'
  *
  * Security: SSRF enforced synchronously on every main/sub frame request via
  * session.webRequest + will-redirect (https-only, no private IP literals).
- * ponytail: DNS-rebind via domain name is NOT re-checked per redirect here
- * (webRequest can't await DNS); the plain fetch path keeps full guard.
+ * will-redirect additionally performs async DNS re-check via assertResolvedIp
+ * (wc.stop() + fail(SSRF) on private IP); ponytail: redirect already started
+ * in sync phase — best-effort stop() semantics (same pattern the tab pool uses
+ * for post-load aborts), tiny race window remains.
  */
 
 const MAX_CONCURRENT = 2
@@ -76,21 +78,39 @@ export async function fetchWithBrowser(rawUrl: string, timeoutMs: number): Promi
     })
     const wc = win.webContents
     wc.setWindowOpenHandler(() => ({ action: 'deny' }))
-    // Reject any navigation away from a safe https URL (redirects too)
-    wc.on('will-redirect', (event) => {
-      const s = assertSafeUrl(event.url)
-      if (!s.ok) event.preventDefault()
-    })
-
     const html = await new Promise<string>((resolve, reject) => {
       let settled = false
+      let timer: ReturnType<typeof setTimeout>
       const fail = (e: unknown): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         reject(e)
       }
-      const timer = setTimeout(
+      // Reject any navigation away from a safe https URL (redirects too);
+      // async DNS re-check on pass (IP literals skipped inside assertResolvedIp)
+      wc.on('will-redirect', (event) => {
+        const s = assertSafeUrl(event.url)
+        if (!s.ok) {
+          event.preventDefault()
+          return
+        }
+        let hostname: string
+        try {
+          hostname = new URL(event.url).hostname
+        } catch {
+          return
+        }
+        void assertResolvedIp(hostname).then((r) => {
+          if (!r.ok) {
+            try {
+              wc.stop()
+            } catch {}
+            fail({ message: r.message, fatiaoCode: FatiaoErrorCode.FETCH_SSRF })
+          }
+        })
+      })
+      timer = setTimeout(
         () => fail({ message: `Browser fetch timed out after ${timeoutMs}ms`, fatiaoCode: FatiaoErrorCode.FETCH_TIMEOUT }),
         timeoutMs,
       )
