@@ -1,5 +1,5 @@
 import { join, resolve, relative, isAbsolute } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync } from 'fs'
 import {
   folderNameFromTime,
   dateStampLocal,
@@ -95,10 +95,17 @@ function loadIndex(): SessionIndex {
   }
 }
 
+/** crash-atomic: write tmp then renameSync (same dir, pid suffix avoids cross-process clash) */
+function atomicWriteFileSync(target: string, data: string): void {
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, data, 'utf-8')
+  renameSync(tmp, target)
+}
+
 function saveIndex(idx: SessionIndex): void {
   const dir = sessionsDir()
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  writeFileSync(indexPath(), JSON.stringify(idx, null, 2), 'utf-8')
+  atomicWriteFileSync(indexPath(), JSON.stringify(idx, null, 2))
 }
 
 function appendIndexEntry(entry: SessionIndexEntry): void {

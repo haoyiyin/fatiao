@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync } from 'fs'
 import { z } from 'zod'
 import { PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -108,11 +108,17 @@ function loadFromDisk(): MainSettings {
   }
 }
 
+/** crash-atomic: tmp + renameSync (same dir, pid suffix) */
+function atomicWriteFileSync(target: string, data: string): void {
+  const tmp = `${target}.tmp-${process.pid}`
+  writeFileSync(tmp, data, 'utf-8')
+  renameSync(tmp, target)
+}
+
 function saveToDisk(settings: MainSettings): void {
   const root = ensureDataRoot()
   if (!existsSync(root)) mkdirSync(root, { recursive: true })
-  // tiny JSON payload — direct write OK
-  writeFileSync(filePath(), JSON.stringify(settings, null, 2), 'utf-8')
+  atomicWriteFileSync(filePath(), JSON.stringify(settings, null, 2))
 }
 
 // ── Public API ──
