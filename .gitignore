@@ -67,6 +67,7 @@ ab_*.md
 
 # runtime native asset (not committed)
 apps/desktop/steam_api64.dll
+/steam_api64.dll
 
 # x64 steam helper staging (packaged into arm64 installer via electron-builder.arm64.yml)
 apps/desktop/dist-helper-x64/
@@ -74,3 +75,37 @@ apps/desktop/dist-helper-x64/
 # 仓库根 resources/ = 历史打包产物落错位置（app.asar/unpacked + skills 镜像），非源码；
 # 真源码在 apps/desktop/resources/。2026-09-04 slug 迁移会话识别并忽略。
 /resources/
+
+# 发布测试遗留（2026-09-05 QA 会话）：Electron 运行时散落根目录、QA 报告、压测产物。
+# tmp_stubs/ 含全部 QA 报告与自检脚本，属测试产物不入库；正式报告在 apps/desktop 下如需归档另行拷贝。
+/Fatiao.exe
+/LICENSE.electron.txt
+/LICENSES.chromium.html
+/STDOUT
+/QA-REPORT.md
+/QA-REPORT-2.md
+/QA-REPORT-FINAL.md
+/TEST-PLAN.md
+/ui_pages.json
+/pages_tmp.json
+/pages2_tmp.json
+/network-resilience-test/
+/test-file.txt
+/tmp_stubs/
+/chrome_100_percent.pak
+/chrome_200_percent.pak
+/d3dcompiler_47.dll
+/dxcompiler.dll
+/dxil.dll
+/ffmpeg.dll
+/icudtl.dat
+/locales/
+/libEGL.dll
+/libGLESv2.dll
+/resources.pak
+/snapshot_blob.bin
+/v8_context_snapshot.bin
+/vk_swiftshader.dll
+/vk_swiftshader_icd.json
+/vulkan-1.dll
+
