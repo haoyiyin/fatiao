@@ -114,6 +114,37 @@ function readUninstalled(dataRoot: string): Set<string> {
   }
 }
 
+/**
+ * Remove a slug's skill tombstone (agent/skills/uninstalled.json) so a
+ * deliberate workshop re-subscribe resumes updates. Idempotent; no-op for
+ * unsafe slugs or absent entries.
+ */
+export function clearSkillTombstone(dataRoot: string, slug: string): void {
+  if (!isSafeSlug(slug)) return
+  const p = uninstalledPath(dataRoot)
+  let slugs: string[] = []
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (Array.isArray(raw)) slugs = raw.filter((x): x is string => typeof x === 'string')
+  } catch {
+    return
+  }
+  if (!slugs.includes(slug)) return
+  const next = slugs.filter((s) => s !== slug)
+  mkdirSync(skillsRoot(dataRoot), { recursive: true })
+  writeFileSync(p, JSON.stringify(next, null, 2), 'utf-8')
+}
+
+/**
+ * Tombstone slugs the user explicitly uninstalled (agent/skills/uninstalled.json).
+ * Exposed for workshop auto-subscribe / sync gating: a tombstoned slug must
+ * never be re-subscribed, re-seeded, or re-imported from a lingering Steam
+ * subscription. Empty/corrupt file → empty set (fail-open read, callers gate).
+ */
+export function readUninstalledSkillSlugs(dataRoot: string): Set<string> {
+  return readUninstalled(dataRoot)
+}
+
 function writeUninstalled(dataRoot: string, set: Set<string>): void {
   const root = skillsRoot(dataRoot)
   mkdirSync(root, { recursive: true })

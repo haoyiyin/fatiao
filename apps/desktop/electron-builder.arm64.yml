@@ -23,6 +23,9 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
+  # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
+  - from: resources/workshop
+    to: workshop
   # x64 Electron dist for the Steam helper child (win32-arm64 can't load it in-process).
   - from: dist-helper-x64
     to: steam-helper-x64

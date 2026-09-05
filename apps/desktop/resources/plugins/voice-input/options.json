@@ -1,0 +1,41 @@
+{
+  "options": [
+    {
+      "key": "shortcut",
+      "label": "录音快捷键",
+      "labelEn": "Record shortcut",
+      "type": "select",
+      "required": false,
+      "default": "alt",
+      "choices": [
+        "alt",
+        "alt+v",
+        "off"
+      ]
+    },
+    {
+      "key": "cloudBaseUrl",
+      "label": "API 地址",
+      "labelEn": "API base URL",
+      "type": "string",
+      "required": false,
+      "default": "https://api.openai.com"
+    },
+    {
+      "key": "cloudApiKey",
+      "label": "API 密钥",
+      "labelEn": "API key",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "cloudModel",
+      "label": "模型名称",
+      "labelEn": "Model name",
+      "type": "string",
+      "required": false,
+      "default": "whisper-1"
+    }
+  ]
+}

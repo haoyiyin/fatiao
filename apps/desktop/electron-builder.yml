@@ -19,6 +19,9 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
+  # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
+  - from: resources/workshop
+    to: workshop
 asarUnpack:
   - "**/*.node"
   - "**/*.dylib"

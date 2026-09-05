@@ -28,18 +28,22 @@ import {
   type AsyncWorkshopClient,
 } from './steamClient'
 import {
+  clearSkillTombstone,
   findSkillDirBySlug,
   importSkillDir,
   isSafeSlug as isSafeSkillSlug,
   parseFrontmatter,
+  readUninstalledSkillSlugs,
   removeSkill,
 } from '../skillsStore'
 import {
+  clearPluginTombstone,
   getPlugin,
   importPluginDir,
   pluginsRoot,
   isSafeSlug as isSafePluginSlug,
   parsePluginFrontmatter,
+  readUninstalledPluginSlugs,
   removePlugin,
 } from '../pluginsStore'
 
@@ -335,6 +339,14 @@ async function installWorkshopItemInner(
     )
   }
 
+  // Deliberate install from the workshop panel clears the user's uninstall
+  // tombstone: from here on the slug is wanted again — future seeds may
+  // replant it and syncWorkshopSubscriptions resumes delivering updates.
+  // (Auto paths never reach here for tombstoned slugs: autoSubscribe skips
+  // them up front and the sync loop gates before import.)
+  if (isSkill) clearSkillTombstone(dataRoot, slug)
+  else clearPluginTombstone(dataRoot, slug)
+
   const existing = isSkill
     ? findSkillDirBySlug(dataRoot, slug)
     : getPlugin(dataRoot, slug)
@@ -510,6 +522,10 @@ export async function unsubscribeWorkshopItem(
  * this copies ready items into SoR when the on-disk content differs (hash).
  * No polling download() and no timer — called on app start and when the
  * workshop tab mounts. Fail-closed, never throws.
+ *
+ * Tombstone guarantee: slugs the user uninstalled (agent/{skills,plugins}/
+ * uninstalled.json) are never re-imported here, even when a lingering Steam
+ * subscription keeps delivering updated content — uninstall must not resurrect.
  */
 export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
   const steam = await getWorkshopClientAsync()
@@ -521,6 +537,11 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
     return { synced: 0 }
   }
   let synced = 0
+  // Read once per sync: tombstoned slugs are skipped for BOTH import and the
+  // map-write (a tombstoned slug must not silently re-enter the subscriptions
+  // map either — that would make uninstall look subscribed again in the UI).
+  const tombstonedSkills = readUninstalledSkillSlugs(dataRoot)
+  const tombstonedPlugins = readUninstalledPluginSlugs(dataRoot)
   const subMap = readSubscriptions(dataRoot)
   for (const id of ids) {
     let idStr: string
@@ -556,6 +577,9 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
       if (!packageRoot) continue
       const slug = derivePackageSlug(packageRoot, info.folder, marker, isSkill)
       if (!slug) continue
+      // Tombstone guarantee (see function doc): never import or re-record a
+      // slug the user uninstalled.
+      if (isSkill ? tombstonedSkills.has(slug) : tombstonedPlugins.has(slug)) continue
       // Only sync if this item's slug matches the remembered one (or if no memory, first match wins).
       if (remembered && remembered.slug !== slug) continue
       const existingRoot = isSkill

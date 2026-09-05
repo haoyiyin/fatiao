@@ -34,6 +34,7 @@ import { mediaGateAllows } from './pluginHost/mediaGate'
 import { seedBundledPlugins, migrateLegacySlugPrefixes } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
+import { isFreshInstall } from './workshop/autoSubscribe'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
 import { loadEnabledPackBackends } from './pluginRuntime'
@@ -264,6 +265,9 @@ function bootstrap(): void {
     // Slug prefix migration (2026-09-04): fatiao-<x> → <x> BEFORE seeding so
     // existing installs keep their packs, configs and pins under the new slugs.
     migrateLegacySlugPrefixes(dataRoot)
+    // Fresh-install snapshot BEFORE any seed runs (seed creates agent/plugins
+    // + agent/skills, which would defeat the fresh-install detector).
+    const isFreshFatiaoInstall = isFreshInstall(dataRoot, existsSync)
     // Seed bundled factory plugins to disk FIRST so knowledgeWanted() can read
     // the knowledge pack off disk before the knowledge gate below.
     seedBundledPlugins(dataRoot)
@@ -333,12 +337,22 @@ function bootstrap(): void {
     registerBrowserIpc(() => mainWindow)
     // S8: host scheduler removed — the automation pack owns its own 15s
     // tick, started by emitHostLifecycle({ type: 'app-ready' }) above.
-    // Workshop: opportunistically sync Steam-downloaded subscribed items into
-    // SoR on startup (no polling, no timer). Best-effort, fail-closed.
+    // Workshop: fresh installs auto-subscribe the bundled catalog (strictly
+    // once, marker-gated; failures are never retried) BEFORE the opportunistic
+    // sync — subscribe→Steam background download→sync lands content in SoR.
+    // Both steps are best-effort, fail-closed, never throw.
     setTimeout(() => {
-      void import('./workshop/workshopInstall').then((m) =>
-        m.syncWorkshopSubscriptions(dataRoot).catch(() => {}),
-      )
+      const run = async () => {
+        const auto = await import('./workshop/autoSubscribe')
+        if (isFreshFatiaoInstall) {
+          await auto
+            .autoSubscribeWorkshopCatalog(dataRoot, { freshInstall: true })
+            .catch(() => {})
+        }
+        const inst = await import('./workshop/workshopInstall')
+        await inst.syncWorkshopSubscriptions(dataRoot)
+      }
+      void run().catch(() => {})
     }, 4000)
 
     createWindow()

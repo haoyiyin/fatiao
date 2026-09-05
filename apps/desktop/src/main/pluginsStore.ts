@@ -146,6 +146,47 @@ function writeDisabled(dataRoot: string, set: Set<string>): void {
   writeFileSync(disabledPath(dataRoot), JSON.stringify([...set].sort(), null, 2), 'utf-8')
 }
 
+/**
+ * Tombstone slugs the user explicitly uninstalled (agent/plugins/uninstalled.json).
+ * Exposed for workshop auto-subscribe / sync gating: a tombstoned slug must
+ * never be re-subscribed, re-seeded, or re-imported from a lingering Steam
+ * subscription. Corrupt file → empty set (fail-open read, callers gate).
+ */
+export function readUninstalledPluginSlugs(dataRoot: string): Set<string> {
+  const p = join(pluginsRoot(dataRoot), 'uninstalled.json')
+  if (!existsSync(p)) return new Set()
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (!Array.isArray(raw)) return new Set()
+    return new Set(
+      raw.filter((x): x is string => typeof x === 'string' && isSafeSlug(x)),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+/**
+ * Remove a slug's plugin tombstone so a deliberate workshop re-subscribe
+ * resumes receiving updates (syncWorkshopSubscriptions) and future seeds can
+ * replant. Idempotent; no-op for unsafe slugs or absent entries.
+ */
+export function clearPluginTombstone(dataRoot: string, slug: string): void {
+  if (!isSafeSlug(slug)) return
+  const p = join(pluginsRoot(dataRoot), 'uninstalled.json')
+  let slugs: string[] = []
+  try {
+    const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
+    if (Array.isArray(raw)) slugs = raw.filter((x): x is string => typeof x === 'string')
+  } catch {
+    return
+  }
+  if (!slugs.includes(slug)) return
+  const next = slugs.filter((s) => s !== slug)
+  mkdirSync(pluginsRoot(dataRoot), { recursive: true })
+  writeFileSync(p, JSON.stringify(next, null, 2), 'utf-8')
+}
+
 export function isPluginDisabled(dataRoot: string, slug: string): boolean {
   if (!isSafeSlug(slug)) return false
   return readDisabled(dataRoot).has(slug)
@@ -1249,7 +1290,10 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
     case 'evolution':
       try {
         const { clearEvolutionMaterialization } = await import('./agent/harness/evolutionStore')
-        clearEvolutionMaterialization(dataRoot)
+        // await is REQUIRED: async rm must complete before removePlugin resolves
+        // (selfcheck P1b-2 asserts the dir is gone right after; a floating
+        // promise here made this purge racy — dir could outlive the await).
+        await clearEvolutionMaterialization(dataRoot)
       } catch (e) {
         console.warn('[plugins] clearEvolutionMaterialization failed on uninstall', e)
       }
