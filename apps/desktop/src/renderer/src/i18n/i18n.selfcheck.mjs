@@ -38,6 +38,8 @@ const {
   t,
   MESSAGE_KEYS,
   localeDisplayName,
+  isRtlLocale,
+  applyDocumentDir,
 } = await import('./i18n.ts')
 
 let failed = 0
@@ -158,6 +160,13 @@ check(
   baseGuardIdx !== -1 && enOverlayIdx !== -1 && baseGuardIdx < enOverlayIdx,
 )
 resetLocaleOverlays()
+
+check("isRtlLocale('ar') true", isRtlLocale('ar') === true)
+check("isRtlLocale('ar-SA') true", isRtlLocale('ar-SA') === true)
+check("isRtlLocale('zh') false", isRtlLocale('zh') === false)
+check("isRtlLocale('en') false", isRtlLocale('en') === false)
+check("isRtlLocale('ja') false", isRtlLocale('ja') === false)
+try { applyDocumentDir('ar') } catch {}
 
 console.log(failed === 0 ? '\nPASSED' : `\n${failed} failed`)
 if (failed) process.exit(1)

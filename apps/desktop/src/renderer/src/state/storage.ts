@@ -166,6 +166,15 @@ export function saveLayout(layout: LayoutState): void {
   }
 }
 
+function isSavedLocale(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 2 &&
+    value.length <= 16 &&
+    /^[a-z]{2,3}(-[A-Za-z0-9]+)*$/.test(value)
+  )
+}
+
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS)
@@ -193,7 +202,7 @@ export function loadSettings(): AppSettings {
     return {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : defaultSettings.theme,
-      locale: parsed.locale === 'zh' || parsed.locale === 'en' ? parsed.locale : defaultSettings.locale,
+      locale: isSavedLocale(parsed.locale) ? parsed.locale : defaultSettings.locale,
       agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false,
       lastChatModel,
       lastPermissionMode,

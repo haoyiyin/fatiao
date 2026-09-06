@@ -89,7 +89,7 @@ const en = extractObj('const en: Record<MessageKey, string> = {')
 // every host key that must be present in each pack (MESSAGE_KEYS ∩ zh dict)
 const requiredKeys = [...MESSAGE_KEYS].filter((k) => typeof zh[k] === 'string')
 
-const PACKS = ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant']
+const PACKS = ['es', 'ja', 'ko', 'ru', 'vi', 'zh-hant', 'ar']
 
 // ── (d) no-cheat: host has no hardcoded per-locale dict in i18n.ts ──
 let hardcoded = 0

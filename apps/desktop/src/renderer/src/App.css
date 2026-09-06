@@ -3356,3 +3356,36 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   overflow: auto;
   font-family: inherit;
 }
+[dir='rtl'] .ft-titlebar {
+  direction: ltr;
+}
+[dir='rtl'] .ft-shell.ant-layout {
+  direction: ltr;
+  flex-direction: row;
+}
+[dir='rtl'] .ft-main,
+[dir='rtl'] .ft-sider {
+  direction: rtl;
+}
+[dir='rtl'] .ft-output-overlay {
+  left: 0;
+  right: auto;
+  border-left: none;
+  border-right: var(--ft-border);
+  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.08);
+}
+[dir='rtl'] .ft-output-overlay-handle {
+  left: auto;
+  right: 0;
+}
+[dir='rtl'] .ft-sidebar-footer .ft-sidebar-settings-btn {
+  margin-left: 0;
+  margin-inline-start: auto;
+}
+[dir='rtl'] .ft-sidebar--collapsed .ft-sidebar-footer .ft-sidebar-settings-btn {
+  margin-inline-start: 0;
+}
+[dir='rtl'] .ft-composer-bottom-right {
+  margin-left: 0;
+  margin-inline-start: auto;
+}

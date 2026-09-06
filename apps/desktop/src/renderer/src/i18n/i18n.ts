@@ -13,6 +13,18 @@ export function getCurrentLocale(): string {
   return currentLocale
 }
 
+const RTL_PREFIX = new Set(['ar', 'he', 'fa', 'ur'])
+
+export function isRtlLocale(code: string): boolean {
+  const sub = String(code || '').split('-')[0].toLowerCase()
+  return RTL_PREFIX.has(sub)
+}
+
+export function applyDocumentDir(code: string): void {
+  if (typeof document === 'undefined') return
+  document.documentElement.dir = isRtlLocale(code) ? 'rtl' : 'ltr'
+}
+
 export type MessageKey =
   | 'nav.newTask'
   | 'nav.emptyTasks'

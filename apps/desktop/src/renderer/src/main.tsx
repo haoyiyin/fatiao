@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { App as AntdApp, ConfigProvider, theme as antdTheme } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
 import enUS from 'antd/locale/en_US'
+import arEG from 'antd/locale/ar_EG'
+import { isRtlLocale } from './i18n/i18n'
 import App from './App'
 import GlobalErrorBoundary from './layout/GlobalErrorBoundary'
 import { SettingsProvider, useSettings } from './state/SettingsContext'
@@ -70,7 +72,10 @@ function ThemedApp() {
   const { settings, theme } = useSettings()
 
   const algorithm = theme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm
-  const antdLocale = settings.locale === 'zh' ? zhCN : enUS
+  const antdLocale =
+    settings.locale === 'zh' ? zhCN
+    : settings.locale.split('-')[0].toLowerCase() === 'ar' ? arEG
+    : enUS
   const token = theme === 'dark' ? darkTokens : lightTokens
 
   const components = {
@@ -138,7 +143,7 @@ function ThemedApp() {
   // - 需要 antd token/主题渲染 Result/Button（放在 ConfigProvider 之外会用默认主题也能渲染，但有主题更好）
   // - 同时仍兜住 App 内所有 provider（SessionProvider/SlotHost/AppShell）的渲染崩溃
   return (
-    <ConfigProvider locale={antdLocale} theme={{ algorithm, token, components }}>
+    <ConfigProvider direction={isRtlLocale(settings.locale) ? 'rtl' : 'ltr'} locale={antdLocale} theme={{ algorithm, token, components }}>
       <AntdApp>
         <GlobalErrorBoundary>
           <App />

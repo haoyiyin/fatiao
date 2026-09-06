@@ -104,7 +104,8 @@ export default function AppShell(): JSX.Element {
     const onMove = (ev: PointerEvent) => {
       const rect = host.getBoundingClientRect()
       if (rect.width <= 0) return
-      const pct = clampOverlayPct(((rect.right - ev.clientX) / rect.width) * 100)
+      const rtl = document.documentElement.dir === 'rtl'
+      const pct = clampOverlayPct(((rtl ? (ev.clientX - rect.left) : (rect.right - ev.clientX)) / rect.width) * 100)
       handleResize([100 - pct, pct])
     }
     const onUp = (ev: PointerEvent) => {
