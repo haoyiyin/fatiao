@@ -39,10 +39,26 @@ import {
 import {
   getWorkshopClientAsync,
   STEAM_APP_ID,
+  WORKSHOP_TAG_PLUGIN,
+  WORKSHOP_TAG_SKILL,
   publishedFileIdToString,
   parsePublishedFileId,
   type AsyncWorkshopClient,
 } from './steamClient'
+
+export function buildWorkshopTags(kind: 'skill' | 'plugin', extraTags?: string[]): string[] {
+  const extras = (extraTags ?? [])
+    .map((s) => s.trim().toLowerCase())
+    .filter(
+      (s) =>
+        s.length > 0 &&
+        s.length <= 255 &&
+        !s.includes(',') &&
+        s !== WORKSHOP_TAG_SKILL &&
+        s !== WORKSHOP_TAG_PLUGIN,
+    )
+  return [kind, ...extras]
+}
 
 export const WORKSHOP_AGREEMENT_URL =
   'https://steamcommunity.com/sharedfiles/workshoplegalagreement'
@@ -277,10 +293,7 @@ export async function publishWorkshopItem(
       })()
   const title = (args.title?.trim() || fm.name || slug).slice(0, 128)
   const description = (args.description ?? fm.description ?? '').slice(0, 8000)
-  const extraTags = (args.extraTags ?? [])
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0 && s.length <= 255 && !s.includes(',') && s !== args.kind)
-  const tags = [args.kind, ...extraTags]
+  const tags = buildWorkshopTags(args.kind, args.extraTags)
   let previewPath: string | undefined
   if (args.previewPath) {
     const ok = validatePreviewPath(args.previewPath)

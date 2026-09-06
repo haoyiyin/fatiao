@@ -68,6 +68,7 @@ const {
   UGC_VISIBILITY_PRIVATE,
   stageWorkshopPackage,
   validatePreviewPath,
+  buildWorkshopTags,
 } = await import('./workshopPublish.ts')
 
 const { derivePackageSlug, restoreParkedPluginConfig } = await import('./workshopInstall.ts')
@@ -259,6 +260,19 @@ try {
 } finally {
   rmSync(previewRoot, { recursive: true, force: true })
 }
+
+check(JSON.stringify(buildWorkshopTags('plugin')) === JSON.stringify(['plugin']), 'buildWorkshopTags plugin no extras → [plugin]')
+check(JSON.stringify(buildWorkshopTags('skill')) === JSON.stringify(['skill']), 'buildWorkshopTags skill no extras → [skill]')
+check(
+  JSON.stringify(buildWorkshopTags('plugin', ['skill', 'Skill', ' plugin ', 'foo', 'Bar'])) ===
+    JSON.stringify(['plugin', 'foo', 'bar']),
+  'buildWorkshopTags plugin strips skill/plugin variants, keeps others lowercased',
+)
+check(
+  JSON.stringify(buildWorkshopTags('skill', ['plugin', ' PLUGIN ', 'hello'])) ===
+    JSON.stringify(['skill', 'hello']),
+  'buildWorkshopTags skill strips plugin variants',
+)
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)
