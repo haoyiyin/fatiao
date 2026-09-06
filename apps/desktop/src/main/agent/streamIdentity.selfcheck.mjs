@@ -341,10 +341,9 @@ assert.ok(
   /function takeMarker\(/.test(cardsSrc),
   'sessionCards must take the marker once per originating call',
 )
-assert.ok(
-  /const marker = takeMarker\(id\)[\s\S]*?for \(const n of after\) if \(!before\.has\(n\)\) queueCard\(n, marker\)/.test(cardsSrc),
-  'bash loop must reuse ONE captured marker for every new file',
-)
+// bash auto-scan removed: write-only single-path binder (no bash loop)
+assert.ok(!/bashSnapByCallId/.test(cardsSrc), 'sessionCards must not have bashSnapByCallId (write-only)')
+assert.ok(!/snapshotSessionCwd/.test(cardsSrc), 'sessionCards must not have snapshotSessionCwd')
 assert.ok(
   /function queueCard\(n: string, marker: CapturedMarker\)/.test(cardsSrc),
   'queueCard must receive the marker, not the call id',
@@ -353,7 +352,7 @@ assert.ok(
   /queueCard\(basename\(path\), takeMarker\(id\)\)/.test(cardsSrc),
   'write path must still take its marker once per call',
 )
-console.log('PASS source wiring: bash takes one marker for all generated files')
+console.log('PASS source wiring: write takes one marker (write-only binder)')
 assert.ok(
   /createSessionCards\([\s\S]*?getCurrentMarker: \(\) => currentTurnId\(sessionId, runId\)/.test(piSrc),
   'piSession must wire currentTurnId as the marker resolver for cards',
@@ -369,7 +368,7 @@ function basenameOf(p) {
   const j = p.lastIndexOf('\\\\')
   return p.slice(Math.max(i, j) + 1)
 }
-function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true, bashNewFiles = () => [] }) {
+function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true }) {
   const writeArgsByCallId = new Map()
   const markerByCallId = new Map()
   const emitted = []
@@ -412,20 +411,15 @@ function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true, 
     const name = typeof f.toolName === 'string' ? f.toolName : ''
     if (f.type === 'tool_execution_start' && id) {
       if (name === 'write') writeArgsByCallId.set(id, f.args)
-      captureMarker(id)
+      if (name === 'write') captureMarker(id)
       return
     }
     if (f.type !== 'tool_execution_end' || !id || f.isError) return
-    captureMarker(id)
+    if (name === 'write') captureMarker(id)
     if (name === 'write') {
       const path = writeArgsByCallId.get(id)?.path
       writeArgsByCallId.delete(id)
       if (typeof path === 'string' && path) queueCard(basenameOf(path), takeMarker(id))
-    } else if (name === 'bash') {
-      // ONE marker for the whole call, taken BEFORE the per-file loop and reused
-      // for every new file — mirrors the real snapshotSessionCwd before/after diff.
-      const marker = takeMarker(id)
-      for (const n of bashNewFiles(id)) queueCard(n, marker)
     }
   }
   const flush = async () => { if (pending.length === 0) return; await Promise.all(pending.splice(0)) }
@@ -499,27 +493,6 @@ function defer() {
   console.log('PASS resolver-omitted path stays markerless (fail-open)')
 }
 
-// Scenario: bash new-file import also carries the originating turn marker.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-4', format: 'text', title: 'b.txt' })),
-    bashNewFiles: (id) => (id === 'call-4' ? ['b.txt'] : []),
-  })
-  liveSeq = 1
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'call-4' })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'bash', toolCallId: 'call-4', isError: false })
-  // snapshot diff yields one new file → queueCard(name, callId) with turn #1 marker
-  liveSeq = 2 // turn #2 begins before import resolves
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'bash new-file import emits one card')
-  assert.equal(cards.emitted[0].turnId, 'turn#1', 'bash card keeps originating turn #1')
-  assert.equal(cards.emitted[0].turnSeq, 1)
-  console.log('PASS bash new-file card keeps originating turn #1')
-}
-
 // ── Slice 1A fix: synthetic card never claims a real toolCallId ────────────
 // The originating write/bash toolCallId is a marker-map key, NOT an event field.
 // Copying it into the fake artifact.create would collide with the real tool:result
@@ -546,39 +519,6 @@ function defer() {
   assert.equal(ev.turnId, 'turn#1', 'synthetic card keeps turn association without an id')
   assert.equal(ev.turnSeq, 1)
   console.log('PASS synthetic card has no toolCallId (turn marker preserved)')
-}
-
-// ── Slice 1A fix: two files from ONE bash call share the same turn marker ──
-// Previously the marker was deleted on the first generated file, so the second
-// card resolved markerless. Both must now get the exact captured source marker.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: ({ name }) => d.promise.then(() => ({ id: `art-${name}`, format: 'text', title: name })),
-    bashNewFiles: (id) => (id === 'call-6' ? ['one.txt', 'two.txt'] : []),
-  })
-  liveSeq = 1 // turn #1 active at capture time
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'bash', toolCallId: 'call-6' })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'bash', toolCallId: 'call-6', isError: false })
-  assert.equal(cards.pending.length, 2, 'both new files queued')
-  liveSeq = 2 // turn #2 begins BEFORE the imports resolve
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 2, 'two synthetic creates emitted')
-  for (const [i, ev] of cards.emitted.entries()) {
-    assert.equal(ev.turnId, 'turn#1', `bash file #${i + 1} keeps originating turn #1`)
-    assert.equal(ev.turnSeq, 1, `bash file #${i + 1} keeps originating turnSeq #1`)
-    assert.notEqual(ev.turnId, 'turn#2', `bash file #${i + 1} must not leak turn #2`)
-    assert.ok(!('toolCallId' in ev.call), `bash file #${i + 1} synthetic card has no toolCallId`)
-  }
-  assert.equal(
-    cards.emitted[0].turnId,
-    cards.emitted[1].turnId,
-    'two files from the same bash call share the exact same turn marker',
-  )
-  assert.equal(cards.emitted[0].turnSeq, cards.emitted[1].turnSeq, 'both share the same turnSeq')
-  console.log('PASS two files from one bash share the same source turn marker')
 }
 
 // ── Slice 1A fix: late resolution after the NEXT turn keeps the original marker ──

@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
+import ArtifactChatCard from './ArtifactChatCard'
 import type { Message, Session, KBTextSegment, RefSegment } from '../types/session'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
@@ -474,48 +475,47 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 {t(locale, 'chat.editAndRerun')}
               </Button>
             </div>
-            {message.attachments?.length ? (
-              <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                {message.attachments.map((a) => {
-                  const canPreview = !!a.artifactId
-                  return (
-                    <div
-                      key={a.id}
-                      className={`ft-attachment-card${canPreview ? ' ft-attachment-card-clickable' : ''}`}
-                      role={canPreview ? 'button' : undefined}
-                      tabIndex={canPreview ? 0 : undefined}
-                      title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                      aria-label={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                      onClick={
-                        canPreview
-                          ? () => {
+            {(() => {
+              const atts = message.attachments ?? []
+              const linked = atts.filter((a) => !!a.artifactId)
+              const plain = atts.filter((a) => !a.artifactId)
+              const sess = store.sessions.find((s) => s.id === store.activeSessionId)
+              return (
+                <>
+                  {linked.length > 0 && (
+                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                      {linked.map((a) => {
+                        const art = sess?.artifacts.find((x) => x.id === a.artifactId)
+                        if (!art) return null
+                        return (
+                          <ArtifactChatCard
+                            key={a.id}
+                            artifact={art}
+                            onOpen={() => {
                               const sid = store.activeSessionId
-                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                            }
-                          : undefined
-                      }
-                      onKeyDown={
-                        canPreview
-                          ? (e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                const sid = store.activeSessionId
-                                if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                              }
-                            }
-                          : undefined
-                      }
-                    >
-                      <PaperClipOutlined />
-                      <span className="ft-attachment-name" title={a.name}>
-                        {a.name}
-                      </span>
-                      <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: art.id })
+                            }}
+                          />
+                        )
+                      })}
                     </div>
-                  )
-                })}
-              </div>
-            ) : null}
+                  )}
+                  {plain.length > 0 && (
+                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                      {plain.map((a) => (
+                        <div key={a.id} className="ft-attachment-card">
+                          <PaperClipOutlined />
+                          <span className="ft-attachment-name" title={a.name}>
+                            {a.name}
+                          </span>
+                          <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )
+            })()}
           </div>
         ) : (
           <>
@@ -529,48 +529,47 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 ))}
               </div>
             ) : null}
-            {message.attachments?.length ? (
-              <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
-                {message.attachments.map((a) => {
-                  const canPreview = !!a.artifactId
-                  return (
-                    <div
-                      key={a.id}
-                      className={`ft-attachment-card${canPreview ? ' ft-attachment-card-clickable' : ''}`}
-                      role={canPreview ? 'button' : undefined}
-                      tabIndex={canPreview ? 0 : undefined}
-                      title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                      aria-label={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                      onClick={
-                        canPreview
-                          ? () => {
+            {(() => {
+              const atts = message.attachments ?? []
+              const linked = atts.filter((a) => !!a.artifactId)
+              const plain = atts.filter((a) => !a.artifactId)
+              const sess = store.sessions.find((s) => s.id === store.activeSessionId)
+              return (
+                <>
+                  {linked.length > 0 && (
+                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                      {linked.map((a) => {
+                        const art = sess?.artifacts.find((x) => x.id === a.artifactId)
+                        if (!art) return null
+                        return (
+                          <ArtifactChatCard
+                            key={a.id}
+                            artifact={art}
+                            onOpen={() => {
                               const sid = store.activeSessionId
-                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                            }
-                          : undefined
-                      }
-                      onKeyDown={
-                        canPreview
-                          ? (e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                const sid = store.activeSessionId
-                                if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                              }
-                            }
-                          : undefined
-                      }
-                    >
-                      <PaperClipOutlined />
-                      <span className="ft-attachment-name" title={a.name}>
-                        {a.name}
-                      </span>
-                      <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                              if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: art.id })
+                            }}
+                          />
+                        )
+                      })}
                     </div>
-                  )
-                })}
-              </div>
-            ) : null}
+                  )}
+                  {plain.length > 0 && (
+                    <div className="ft-attachment-card-group" aria-label={t(locale, 'attachment.label')}>
+                      {plain.map((a) => (
+                        <div key={a.id} className="ft-attachment-card">
+                          <PaperClipOutlined />
+                          <span className="ft-attachment-name" title={a.name}>
+                            {a.name}
+                          </span>
+                          <span className="ft-attachment-size">{formatBytes(a.size)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )
+            })()}
             <div
               ref={actionsRef}
               className="ft-bubble-actions"

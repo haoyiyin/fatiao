@@ -15,15 +15,16 @@
  *    no absolute path, no `..` segments; content required non-empty.
  *  - gate: capabilities.artifacts required; capabilities.sessionFiles required
  *    when fileName/content contains {{session.*}}; session required (fail-closed).
- *  - write + card emit: jailed file written to session cwd; importSessionCwdFile
- *    spy invoked with {absPath, sessionCwd, sessionId}; returns 已写入 <relpath>.
+ *  - write: jailed file written to session cwd; NO importSessionCwdFile card
+ *    emit (write-only binder covers cards); returns 已写入 <relpath>.
  *  - interpolate: {{config.*}}/{{input.*}}/{{session.*}} resolve in fileName/content.
  */
 import {
   mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync,
 } from 'fs'
-import { join, resolve, isAbsolute, relative, sep, basename } from 'path'
+import { join, resolve, isAbsolute, relative, sep, dirname } from 'path'
 import { tmpdir } from 'os'
+import { fileURLToPath } from 'url'
 
 let failed = 0
 const check = (cond, label) => {
@@ -75,8 +76,8 @@ function validatePluginToolSpec(tool) {
   return { ok: false, message: 'selfcheck covers artifact kind only' }
 }
 
-// disk-backed replica of invokePluginTool (artifact branch)
-async function invokePluginTool(dataRoot, name, args, session, cardSpy) {
+// disk-backed replica of invokePluginTool (artifact branch) — write-only: no card import
+async function invokePluginTool(dataRoot, name, args, session) {
   const m = /^plugin\.([a-z0-9]+(?:-[a-z0-9]+)*)\.([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(name)
   if (!m) return { ok: false, message: `Invalid plugin tool name: ${name}` }
   const slug = m[1]
@@ -109,8 +110,6 @@ async function invokePluginTool(dataRoot, name, args, session, cardSpy) {
     if (!content) return { ok: false, message: 'artifact content is empty' }
     mkdirSync(join(absPath, '..'), { recursive: true })
     writeFileSync(absPath, content, 'utf8')
-    let meta = null
-    try { meta = await cardSpy({ absPath, sessionCwd: cwd, sessionId: session.id }) } catch (e) { return { ok: false, message: String(e) } }
     return { ok: true, value: { text: `已写入 ${relative(cwd, absPath).replace(/\\/g, '/')}` } }
   }
   return { ok: false, message: 'selfcheck covers artifact only' }
@@ -122,12 +121,7 @@ const sessionCwd = join(dataRoot, 'session-cwd')
 mkdirSync(sessionCwd, { recursive: true })
 function sessionCwdFor() { return sessionCwd }
 
-const cardCalls = []
-async function cardSpy(opts) {
-  if (!existsSync(opts.absPath)) throw new Error('card spy: file missing at ' + opts.absPath)
-  cardCalls.push(opts)
-  return { id: 'art-1', format: 'document', title: basename(opts.absPath).replace(/\.[^.]+$/, '') }
-}
+
 
 const root = pluginsRoot(dataRoot)
 function mkPack(slug, capabilities, tools, config) {
@@ -168,37 +162,42 @@ mkPack('artfull', { artifacts: true, sessionFiles: true }, [
 ])
 
 // ── capability gate ──
-const rNoArt = await invokePluginTool(dataRoot, 'plugin.noart.note', {}, { id: 'S1' }, cardSpy)
+const rNoArt = await invokePluginTool(dataRoot, 'plugin.noart.note', {}, { id: 'S1' })
 check(!rNoArt.ok && rNoArt.message.includes('artifact capability required'), 'gate: missing artifacts cap → fail')
 
-const rNoSession = await invokePluginTool(dataRoot, 'plugin.artok.note', { name: 'Bob' }, undefined, cardSpy)
+const rNoSession = await invokePluginTool(dataRoot, 'plugin.artok.note', { name: 'Bob' }, undefined)
 check(!rNoSession.ok && rNoSession.message.includes('session required'), 'gate: missing session → fail (fail-closed)')
 
-const rNoSessFile = await invokePluginTool(dataRoot, 'plugin.artnosess.note', {}, { id: 'S1' }, cardSpy)
+const rNoSessFile = await invokePluginTool(dataRoot, 'plugin.artnosess.note', {}, { id: 'S1' })
 check(!rNoSessFile.ok && rNoSessFile.message.includes('sessionFiles capability required'), 'gate: session token without sessionFiles → fail')
 
 // ── runtime jail (interpolated fileName escapes) ──
 mkPack('artesc', { artifacts: true }, [
   { name: 'note', description: 'd', kind: 'artifact', fileName: '{{input.f}}', content: 'c' },
 ])
-const rEsc = await invokePluginTool(dataRoot, 'plugin.artesc.note', { f: '../evil.md' }, { id: 'S1' }, cardSpy)
+const rEsc = await invokePluginTool(dataRoot, 'plugin.artesc.note', { f: '../evil.md' }, { id: 'S1' })
 check(!rEsc.ok && rEsc.message.includes('must stay within session cwd'), 'jail: interpolated ../ fileName rejected at execute')
 
-// ── write + card emit + interpolate ──
-const rWrite = await invokePluginTool(dataRoot, 'plugin.artok.note', { name: 'Bob' }, { id: 'S1' }, cardSpy)
+// ── write (no card emit) + interpolate ──
+const rWrite = await invokePluginTool(dataRoot, 'plugin.artok.note', { name: 'Bob' }, { id: 'S1' })
 const writePath = join(sessionCwd, 'out.md')
 check(rWrite.ok === true, 'write: artifact invoke ok')
 check(rWrite.ok && rWrite.value.text === '已写入 out.md', 'write: returns 已写入 <relpath>')
 check(existsSync(writePath) && readFileSync(writePath, 'utf8') === '# hi Bob', 'write: file content interpolated ({{input.name}})')
-check(cardCalls.some((c) => c.absPath === writePath && c.sessionCwd === sessionCwd && c.sessionId === 'S1'), 'write: card import spy called with absPath/sessionCwd/sessionId')
+// write-only: artifact kind writes file and returns 已写入, does NOT call importSessionCwdFile
+{
+  const selfDir = dirname(fileURLToPath(import.meta.url))
+  const src = readFileSync(join(selfDir, 'pluginRuntime.ts'), 'utf8')
+  check(!src.includes('importSessionCwdFile'), 'source: pluginRuntime.ts has NO importSessionCwdFile (write-only)')
+}
 
 // fileName interpolation via {{config.title}}
-const rNamed = await invokePluginTool(dataRoot, 'plugin.artok.named', {}, { id: 'S1' }, cardSpy)
+const rNamed = await invokePluginTool(dataRoot, 'plugin.artok.named', {}, { id: 'S1' })
 const namedPath = join(sessionCwd, 'notes', 'X.md')
 check(rNamed.ok && existsSync(namedPath) && readFileSync(namedPath, 'utf8') === 'body', 'write: fileName {{config.title}} interpolated → notes/X.md')
 
 // session interpolation (sessionFiles on)
-const rSess = await invokePluginTool(dataRoot, 'plugin.artfull.note', {}, { id: 'S7' }, cardSpy)
+const rSess = await invokePluginTool(dataRoot, 'plugin.artfull.note', {}, { id: 'S7' })
 const sessPath = join(sessionCwd, 'ses.md')
 check(rSess.ok && existsSync(sessPath) && readFileSync(sessPath, 'utf8') === 'id=S7', 'write: {{session.id}} interpolated when sessionFiles cap on')
 

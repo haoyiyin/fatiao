@@ -479,9 +479,6 @@ async function invokePluginToolInner(
     if (!content) return { ok: false, message: 'artifact content is empty' }
     mkdirSync(join(absPath, '..'), { recursive: true })
     writeFileSync(absPath, content, 'utf8')
-    // lazy electron-chain import: keep pluginRuntime node-selfcheckable (pluginsStore.selfcheck imports it)
-    const { importSessionCwdFile } = await import('./artifact/tools')
-    await importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: session.id })
     return { ok: true, value: { text: `已写入 ${relative(cwd, absPath).replace(/\\/g, '/')}` } }
   }
 

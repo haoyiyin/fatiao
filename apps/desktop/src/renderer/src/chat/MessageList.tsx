@@ -8,7 +8,6 @@ import { shuffleSuggestionKeys } from './suggestionChips'
 import MessageBubble from './MessageBubble'
 import { ToolCallRow } from './StreamRows'
 import ArtifactChatCard from './ArtifactChatCard'
-import FormatGlyph from '../output/FormatGlyph'
 import logo from '../assets/logo.png'
 import type { Session, KBTextSegment } from '../types/session'
 
@@ -332,25 +331,7 @@ export default function MessageList({
           sessionId={active?.id}
         />
       ))}
-      {/* Unlinked artifact tray: artifacts with format but no messageId */}
-      {active.artifacts.filter((a) => a.format && !a.messageId).length > 0 && (
-        <div className="ft-artifact-tray">
-          {active.artifacts
-            .filter((a) => a.format && !a.messageId)
-            .map((a) => (
-              <button
-                key={a.id}
-                className="ft-artifact-tray-row"
-                onClick={() =>
-                  dispatch({ type: 'ui/selectArtifact', sessionId: active.id, artifactId: a.id })
-                }
-              >
-                <FormatGlyph format={a.format} size="sm" />
-                <span className="ft-artifact-tray-title">{a.title}</span>
-              </button>
-            ))}
-        </div>
-      )}
+
     </div>
   )
 }

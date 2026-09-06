@@ -386,33 +386,13 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     process.exit(1)
   }
 
-  // Auto-compact when context near window; silent — no AgentEvent kind for UI.
-  // Sandbox worker runs under a low-integrity token: MSYS2/Git Bash dies at
-  // startup (NtCreateDirectoryObject \BaseNamedObjects\msys-2.0… → 0xC0000022,
-  // no runtime workaround — see msys2-runtime winsup/cygwin/shared.cc). Native
-  // Windows PowerShell 5.1 (System32) has no named-object dependency and works
-  // under low IL — use it as the bash-tool host in the worker.
-  const shellRuntime = detectShellRuntime(
-    process.platform === 'win32'
-      ? {
-          shellPathOverride: join(
-            process.env['SystemRoot'] ?? 'C:\\Windows',
-            'System32',
-            'WindowsPowerShell',
-            'v1.0',
-            'powershell.exe',
-          ),
-        }
-      : undefined,
-  )
-  if (process.platform === 'win32') {
-    shellRuntime.note =
-      'bash tool host=Windows PowerShell（沙箱低完整性环境不可用 Git Bash）; use PowerShell syntax: separate commands with ; or newlines, no &&, variables via $env:NAME'
-  }
+  const shellRuntime = detectShellRuntime()
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true },
     retry: { enabled: true, maxRetries: 2 },
-    ...(shellRuntime.shellPath ? { shellPath: shellRuntime.shellPath } : {}),
+    ...(shellRuntime.shellPath && !/(?:^|[\\/])cmd\.exe$/i.test(shellRuntime.shellPath)
+      ? { shellPath: shellRuntime.shellPath }
+      : {}),
   })
 
   bridge = new PendingToolBridge()

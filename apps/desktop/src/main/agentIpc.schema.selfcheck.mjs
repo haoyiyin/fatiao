@@ -108,8 +108,8 @@ async function run_() {
     'RunSchema default is ask',
   )
 
-  // ── resolveRunPath: elevated/sandbox → sandboxed worker; else inproc ──
-  check(resolveRunPath(false, true) === 'sandboxed-worker', 'elevated → sandboxed-worker')
+  // ── resolveRunPath: sandbox on → worker; sandbox off → inproc (elevated ignored) ──
+  check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')
   check(resolveRunPath(true, false) === 'sandboxed-worker', 'sandbox enabled → sandboxed-worker')
   check(resolveRunPath(false, false) === 'inproc', 'sandbox disabled → inproc')
   check(resolveRunPath(true, null) === 'sandboxed-worker', 'elevated unknown + sandbox → sandboxed-worker')

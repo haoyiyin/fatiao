@@ -533,8 +533,8 @@ function resolveUserMessageAction(
     ) {
       return { action: 'ignore' }
     }
-    if (last && last.role === 'user' && last.turnId === undefined && last.content === event.text) {
-      return { action: 'backfill', messageId: last.id, turnId: event.turnId }
+    if (last && last.role === 'user' && last.content === event.text) {
+      return { action: 'backfill', messageId: last.id, turnId: event.turnId, runId: event.runId }
     }
     // A reserved promote owns this exact text even if the row has not yet
     // become visible. Never append a second bubble — wait for the reservation.

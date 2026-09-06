@@ -148,6 +148,8 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
   )
 }
 
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows'])
+
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
  * existing subscriptions map. Deterministic order: skills then plugins,
@@ -166,6 +168,7 @@ export function computeAutoSubPlan(
     for (const [slug, itemId] of Object.entries(catalog[kind])) {
       if (seenItemIds.has(itemId)) continue
       seenItemIds.add(itemId)
+      if (kind === 'plugins' && AUTO_SUBSCRIBE_SKIP_PLUGINS.has(slug)) continue
       if (kind === 'skills' ? tombstonedSkills.has(slug) : tombstonedPlugins.has(slug)) continue
       if (existingSubscriptions[itemId] !== undefined) continue // already mapped
       plan.push({ kind: kind === 'skills' ? 'skill' : 'plugin', slug, itemId })

@@ -65,7 +65,8 @@ assert.ok(
   umBlock.includes("userMessages.some((m) => m.role === 'user' && m.turnId === event.turnId)"),
   'helper must scan ALL user rows for same turnId, not just reverse-most last row',
 )
-assert.ok(umBlock.includes('last.turnId === undefined && last.content === event.text'), 'legacy local bubble (no turnId, matching content) must backfill turnId')
+assert.ok(umBlock.includes("last.role === 'user' && last.content === event.text"), 'edited resend (same content, new turnId) must backfill turnId (reuse bubble)')
+assert.ok(!umBlock.includes('last.turnId === undefined && last.content === event.text'), 'backfill must not require last.turnId===undefined (edited resend)')
 // backfill must assign turnId via message/update (keep bubble) — now forwarded
 // EXACTLY (spread) so an undefined marker stays undefined instead of becoming ''. For both the live and replay caller.
 assert.ok(bridge.includes("type: 'message/update',\n            sessionId: sid,\n            messageId: decision.messageId,"), 'backfill must update the exact row via message/update (keep bubble)')
@@ -77,6 +78,22 @@ assert.ok(
   umBlock.includes('reserved?.some((r) => r.text === event.text)'),
   'a reserved promote must ignore a same-text user_message instead of appending a second bubble',
 )
+// Edited resend pure replica: same text with different turnId must backfill not append
+{
+  const last = { id: 'u1', role: 'user', turnId: 'old', content: 'hello' }
+  const event = { kind: 'user_message', turnId: 'new', text: 'hello' }
+  // Mirror the turnId branch of resolveUserMessageAction
+  function decide(l, ev, msgs) {
+    if (ev.turnId) {
+      if ((msgs && msgs.some((m) => m.role === 'user' && m.turnId === ev.turnId)) || (l && l.role === 'user' && l.turnId === ev.turnId)) return { action: 'ignore' }
+      if (l && l.role === 'user' && l.content === ev.text) return { action: 'backfill', messageId: l.id, turnId: ev.turnId }
+    }
+    return { action: 'append' }
+  }
+  const d = decide(last, event, [])
+  assert.equal(d.action, 'backfill', 'edited resend hello old->new must backfill not append')
+  assert.equal(d.turnId, 'new', 'backfill uses new turnId')
+}
 console.log('PASS identity-based same-text dedupe')
 
 // 5e. Order contract: live path must decide dedupe BEFORE deleting the active
@@ -2429,6 +2446,11 @@ const placement = (hasAssistant, transcript, pending, show) => {
 assert.deepEqual(placement(false, ['user'], ['promote'], true), ['user', 'spinner', 'promote'], 'spinner precedes pending when assistant is ephemeral')
 assert.deepEqual(placement(true, ['user', 'assistant'], ['promote'], true), ['user', 'assistant', 'promote'], 'pending follows persisted assistant')
 console.log('PASS pending-after-showPending adjacency')
+
+// Step 4 remaining-only: no unlinked artifact tray; no duplicate user-attachment cards.
+assert.equal(messageList.includes('ft-artifact-tray'), false, 'unlinked ft-artifact-tray must be removed')
+assert.equal(messageList.includes('!a.messageId'), false, 'tray filter !a.messageId must be removed (no unlinked tray)')
+console.log('PASS no unlinked tray (artifact rendering only via MessageBubble cards)')
 
 // 15. Slice 4 (renderer): ONE ToolCallRow renders EVERY trace segment —
 //     tool / skill / plugin / terminal / prompt — each with its own distinct

@@ -164,14 +164,13 @@ export type ResolvedRunPath = 'inproc' | 'sandboxed-worker'
 
 /**
  * Run-path policy. Pure + exported for the plain-node selfcheck.
- * - elevated or sandbox → sandboxed worker spawn (restricted token + egress + hook).
- * - otherwise → in-process pi session.
+ * - sandbox on → sandboxed worker; sandbox off → inproc (elevated never drives path).
  */
 export function resolveRunPath(
   agentSandbox: boolean,
-  elevated: boolean | null,
+  _elevated: boolean | null,
 ): ResolvedRunPath {
-  return agentSandbox || elevated === true ? 'sandboxed-worker' : 'inproc'
+  return agentSandbox ? 'sandboxed-worker' : 'inproc'
 }
 
 /**
@@ -366,15 +365,37 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     {
       const sandboxWanted = mode === 'pi' && getMainSettings().agentSandbox && process.platform === 'win32'
       const diagDataRoot = resolveLlmDataRoot()
+      const _agentSandboxDiag = getMainSettings().agentSandbox && process.platform === 'win32'
+      let _elevatedDiag: boolean | null = null
+      if (process.platform === 'win32') {
+        try {
+          const { queryProcessElevation } = await import('./agent/sandbox/winToken')
+          _elevatedDiag = queryProcessElevation()
+        } catch {}
+      }
+      const _pathDiag = resolveRunPath(_agentSandboxDiag, _elevatedDiag)
       appendDiag(diagDataRoot, {
         phase: 'beginRun',
         sessionId,
         runId: handle.runId,
         mode,
         sandboxWanted,
+        path: _pathDiag,
+        elevated: _elevatedDiag,
         platform: process.platform,
         ts: Date.now(),
       })
+      if (_elevatedDiag === true && !_agentSandboxDiag) {
+        appendDiag(diagDataRoot, {
+          phase: 'sandbox.elevatedIgnored',
+          sessionId,
+          runId: handle.runId,
+          elevated: true,
+          path: _pathDiag,
+          warn: 'elevated but sandbox off — running inproc',
+          ts: Date.now(),
+        })
+      }
     }
     if (onRunBegun) onRunBegun()
 
@@ -992,6 +1013,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   ipcMain.handle('agent:warmup', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
       return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    if (!(getMainSettings().agentSandbox && process.platform === 'win32')) {
+      return { ok: true, ready: true, skipped: true }
     }
     const Schema = z.object({
       sessionId: z.string().min(1),

@@ -1,13 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import { useSplitPane } from './useSplitPane'
-import {
-  isHtmlDeck,
-  persistHtmlFromLiveDoc,
-  prepareOfficeHtmlSrcDoc,
-  stripUnsafeOfficeHtml,
-} from './deckHtml'
-import PresentationEditor from './PresentationEditor'
+import { persistHtmlFromLiveDoc, prepareOfficeHtmlSrcDoc, stripUnsafeOfficeHtml } from './deckHtml'
 
 interface HtmlEditorProps {
   draft: ArtifactContent | null
@@ -31,10 +25,6 @@ export default function HtmlEditor({ draft, setDraft, locale, showCode, applyEpo
     },
     [draft, setDraft],
   )
-
-  if (isHtmlContent(draft) && isHtmlDeck(draft.html)) {
-    return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
-  }
 
   if (!isHtmlContent(draft)) {
     return (

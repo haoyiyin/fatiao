@@ -7,13 +7,13 @@ import { formatOf, displayArtifactTitle } from '../formats'
 import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
 import { useArtifactDraft } from './useArtifactDraft'
-import { isHtmlDeck } from './deckHtml'
 import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
+import PresentationEditor from './PresentationEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
 import type { ArtifactFormat } from '../../types/session'
-import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
+import type { ArtifactContent } from './useArtifactDraft'
 
 const { Text } = Typography
 
@@ -68,11 +68,10 @@ function EditableEditor({
 
   const fromDocx =
     typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
+  const htmlFromPptx = format === 'html' && typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)
   const showCodeToggle =
     (format === 'document' && !isPlainTextSource(sourcePath)) ||
-    (format === 'html' &&
-      !fromDocx &&
-      !(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)))
+    (format === 'html' && !fromDocx && !htmlFromPptx)
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
     if (exportState === 'exporting') return
@@ -188,7 +187,7 @@ function EditableEditor({
                       label: t(locale, 'output.exportPdf'),
                       onClick: () => handleExport('pdf'),
                     },
-                    ...(draft?.type === 'html' && isHtmlDeck((draft as HtmlContent).html)
+                    ...((typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath))
                       ? [
                           {
                             key: 'pptx',
@@ -282,6 +281,9 @@ function EditorBody({
         <WordEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
       )
     case 'html':
+      if (typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)) {
+        return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
+      }
       return (
         <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
       )

@@ -60,7 +60,7 @@ registerHooks({
   },
 })
 
-const { parseCatalog, isFreshInstall, computeAutoSubPlan, countTombstoned, resolveBundledCatalog, autoSubscribeWorkshopCatalog, AUTO_SUBSCRIBE_MARKER } = await import('./autoSubscribe.ts')
+const { parseCatalog, isFreshInstall, computeAutoSubPlan, countTombstoned, resolveBundledCatalog, autoSubscribeWorkshopCatalog, AUTO_SUBSCRIBE_MARKER, AUTO_SUBSCRIBE_SKIP_PLUGINS } = await import('./autoSubscribe.ts')
 
 let failed = 0
 function check(name, cond) {
@@ -122,6 +122,25 @@ try {
   check('plan: duplicate itemId deduped (d not planned)', plan.filter((p) => p.itemId === '201').length === 1)
   const plan2 = computeAutoSubPlan(catalog, new Set(), new Set(), { '102': { kind: 'skill', slug: 'b' } })
   check('plan: existing map entry skipped', plan2.every((p) => p.itemId !== '102'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
+  const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
+  const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
+  check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
+  // Real catalog still ships windows — plan must not auto-subscribe it
+  try {
+    const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')
+    const realCat = parseCatalog(realRaw)
+    check('catalog still has plugins.windows 3790848624', realCat !== null && realCat.plugins.windows === '3790848624')
+    if (realCat) {
+      const realPlan = computeAutoSubPlan(realCat, new Set(), new Set(), {})
+      check('plan from real catalog must NOT include windows', realPlan.every((p) => p.slug !== 'windows'))
+    }
+  } catch {}
+  check('plan: locale-ar not skipped', (() => {
+    const c = { version: 1, skills: {}, plugins: { 'locale-ar': '999', windows: '3790848624' } }
+    const p = computeAutoSubPlan(c, new Set(), new Set(), {})
+    return p.some((x) => x.slug === 'locale-ar')
+  })())
 
   // ── resolveBundledCatalog ──
   const catJson = JSON.stringify({ version: 1, skills: { x: '9' }, plugins: {} })

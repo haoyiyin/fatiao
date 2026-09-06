@@ -162,8 +162,8 @@ const noAdmin = verifyTokenHardening({
 })
 check(noAdmin.ok, 'full-access token without Admins group passes')
 
-// ── run-path policy ──────────────────────────────────────────────────────
-check(resolveRunPath(false, true) === 'sandboxed-worker', 'elevated → sandboxed-worker')
+// ── run-path policy (sandbox off → inproc even if elevated) ─────────────
+check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')
 check(resolveRunPath(true, false) === 'sandboxed-worker', 'sandbox enabled → sandboxed-worker')
 check(resolveRunPath(false, false) === 'inproc', 'sandbox disabled → inproc')
 check(resolveRunPath(true, null) === 'sandboxed-worker', 'elevated unknown + sandbox → sandboxed-worker')

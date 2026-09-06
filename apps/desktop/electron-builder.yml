@@ -19,6 +19,7 @@ extraResources:
     to: skills
   - from: resources/plugins
     to: plugins
+    filter: ['**/*', '!windows{,/**}']
   # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
   - from: resources/workshop
     to: workshop
