@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { resolve } from 'path'
+import { resolve, relative } from 'path'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { getCurrentAgentSessionId } from '../agent/runContext'
@@ -34,6 +34,9 @@ const artifactImportTool: ToolDef = {
     if (!meta) {
       return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
     }
+    // ArtifactMetaType carries no sourcePath; derive it the same way artifact/tools.ts
+    // stores it on the document (relKey = relative(cwd, abs) with forward slashes).
+    const sourcePath = relative(cwd, absPath).replace(/\\/g, '/')
     return {
       ok: true,
       value: {
@@ -41,7 +44,7 @@ const artifactImportTool: ToolDef = {
         format: meta.format,
         title: meta.title,
         status: meta.status,
-        sourcePath: meta.sourcePath,
+        sourcePath,
       },
     }
   },

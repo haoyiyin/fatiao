@@ -10,5 +10,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "0.84.2"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.13"
   }
 }

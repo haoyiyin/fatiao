@@ -384,6 +384,22 @@ export type MessageKey =
   | 'artifact.err.notFound'
   | 'global.errorTitle'
   | 'global.errorReload'
+  | 'toolRow.command'
+  | 'toolRow.preview'
+  | 'toolRow.promptType'
+  | 'toolRow.status'
+  | 'toolRow.completed'
+  | 'toolRow.truncated'
+  | 'toolRow.withheld'
+  | 'chat.err.E_COMPOSER_DISABLED'
+  | 'chat.err.E_BAD_ARG'
+  | 'chat.err.E_ACCESS_DENIED'
+  | 'chat.err.E_DENIED'
+  | 'chat.err.SESSION_BUSY'
+  | 'chat.err.E_SESSION_IDLE'
+  | 'browser.history'
+  | 'browser.history.empty'
+  | 'browser.history.clear'
 
 export const DEFAULT_LOCALE: AppLocale = 'zh'
 
@@ -748,6 +764,9 @@ const zh: Record<MessageKey, string> = {
   'artifact.err.notFound': '产物不存在',
   'global.errorTitle': '出错了',
   'global.errorReload': '重新加载',
+  'browser.history': '历史',
+  'browser.history.empty': '暂无历史',
+  'browser.history.clear': '清空',
 }
 
 // Complete union of chrome message keys, built from the zh dict (the source of
@@ -1118,6 +1137,9 @@ const en: Record<MessageKey, string> = {
   'artifact.err.notFound': 'Artifact not found',
   'global.errorTitle': 'Something went wrong',
   'global.errorReload': 'Reload',
+  'browser.history': 'History',
+  'browser.history.empty': 'No history',
+  'browser.history.clear': 'Clear',
 }
 
 const overlay = new Map<string, Map<string, string>>()
