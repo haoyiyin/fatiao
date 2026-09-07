@@ -97,7 +97,7 @@ const stage1 = STAGE1_FREE_TOOLS[0]
 
 // ── Stage matrix ──
 check(evaluateTool(stage1, 'ask') === 'allow', 'ask × stage1 → allow')
-check(STAGE1_FREE_TOOLS.length === 6, 'STAGE1_FREE_TOOLS has 6 free tools (families moved to capability gates)')
+check(STAGE1_FREE_TOOLS.length === 7, 'STAGE1_FREE_TOOLS has 7 free tools (families moved to capability gates)')
 check(STAGE2_GATED_TOOLS.length === 0, 'STAGE2_GATED_TOOLS is empty (families moved to capability gates)')
 check(STAGE3_GATED_TOOLS.length === 0, 'STAGE3_GATED_TOOLS is empty (families moved to capability gates)')
 

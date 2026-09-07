@@ -8,6 +8,7 @@ import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
+import { registerArtifactImportTools } from './tools/artifactImportTools'
 import { syncFamilyRegistrations } from './tools/familyTools'
 import { setBridgeDataRoot, assertBridgedRegistryComplete } from './agent/bridgePolicy'
 import { registerToolsIpc } from './toolsIpc'
@@ -281,6 +282,7 @@ function bootstrap(): void {
     // here (was lost when registerCoreTools left the boot path in f91c405).
     registerSkillTools()
     registerPluginTools()
+    registerArtifactImportTools()
     // Desktop family tools register from the enabled owner packs (idempotent
     // diff, async). Fail-fast AFTER the sync resolves so the assert never races
     // the family registration.

@@ -817,7 +817,7 @@ function applyAgentEvent(
     // tool_end.result may be object (details) or JSON string (content text).
     const toolName = event.call.name.replace(/_/g, '.')
     // Detect artifact tools BEFORE legacy path — emit new-format index entry, no chat bubble.
-    if (event.ok && (toolName === 'artifact.create' || toolName === 'artifact.update')) {
+    if (event.ok && (toolName === 'artifact.create' || toolName === 'artifact.update' || toolName === 'artifact.import')) {
       let result: { id?: string; format?: string; title?: string; status?: string } | null = null
       if (event.result && typeof event.result === 'object') {
         result = event.result as unknown as typeof result

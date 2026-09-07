@@ -2,6 +2,7 @@ import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-
 import type { AgentEvent } from './types'
 import { runRegistry, MAX_SESSION_QUEUE } from './runRegistry'
 import { promoteQueue, removeFromQueue } from './queueOps'
+import { stripDisplayAttachmentSuffix } from './attachmentContext'
 
 // ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
 // One long-lived AgentSession per sessionId, kept open across runs.
@@ -59,14 +60,18 @@ type AnyMessage = { role?: string; content?: unknown }
 
 // UserMessage.content is {type:'text',text} | image parts (or a raw string).
 // Join only text parts; skip if empty so image-only injections emit nothing.
+// Must strip trailing attachment suffix — UI shows typed text only; model still
+// sees the note via steer/followUp concatenation (do not stop concatenating).
 function extractUserText(message: AnyMessage): string {
   const content = message.content
-  if (typeof content === 'string') return content
+  if (typeof content === 'string') return stripDisplayAttachmentSuffix(content)
   if (!Array.isArray(content)) return ''
-  return content
-    .filter((p: any) => p && p.type === 'text')
-    .map((p: any) => (typeof p.text === 'string' ? p.text : ''))
-    .join('')
+  return stripDisplayAttachmentSuffix(
+    content
+      .filter((p: any) => p && p.type === 'text')
+      .map((p: any) => (typeof p.text === 'string' ? p.text : ''))
+      .join(''),
+  )
 }
 
 // ── Slice 1: in-process turn identity ─────────────────────────────

@@ -16,7 +16,7 @@ import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
 import { promoteQueue, removeFromQueue, QUEUE_MAX } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
-import { buildAttachmentContext } from '../attachmentContext'
+import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
 import {
   memoryExtension,
@@ -117,14 +117,18 @@ function send(msg: WorkerToHost): void {
 type AnyMessage = { role?: string; content?: unknown }
 
 // Join only text parts of a user message; skip empty so image-only injections emit nothing.
+// Must strip trailing attachment suffix — UI shows typed text only; model still
+// sees the note via steer/followUp concatenation (do not stop concatenating).
 function extractUserText(message: AnyMessage): string {
   const content = message.content
-  if (typeof content === 'string') return content
+  if (typeof content === 'string') return stripDisplayAttachmentSuffix(content)
   if (!Array.isArray(content)) return ''
-  return content
-    .filter((p: any) => p && p.type === 'text')
-    .map((p: any) => (typeof p.text === 'string' ? p.text : ''))
-    .join('')
+  return stripDisplayAttachmentSuffix(
+    content
+      .filter((p: any) => p && p.type === 'text')
+      .map((p: any) => (typeof p.text === 'string' ? p.text : ''))
+      .join(''),
+  )
 }
 
 // ── Slice 2: per-(sessionId,runId) ordered turn counter ───────────────

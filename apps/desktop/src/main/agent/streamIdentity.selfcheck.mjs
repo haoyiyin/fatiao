@@ -26,7 +26,9 @@ const typesSrc = read('types.ts')
 const residentSrc = read('residentSessions.ts')
 const piSrc = read('piSession.ts')
 const ipcSrc = read('../agentIpc.ts')
-const cardsSrc = read('sessionCards.ts')
+// Slice D: sessionCards.ts deleted — binder gone; artifact.import is the only card path
+import { existsSync } from 'node:fs'
+const cardsDeleted = !existsSync(join(dir, 'sessionCards.ts'))
 
 // ── 1. Source-level wiring ──────────────────────────────────────
 assert.ok(/turnId\?:\s*string/.test(typesSrc), 'AgentEvent.turnId must be optional string')
@@ -41,7 +43,6 @@ for (const name of ['initialTurnId', 'bumpTurn', 'currentTurnId']) {
 assert.ok(/export interface TurnMarker/.test(residentSrc), 'TurnMarker must be exported')
 
 assert.ok(/const emitRaw = /.test(piSrc), 'piSession must define emitRaw')
-assert.ok(/onEvent: emitRaw/.test(piSrc), 'piSession cards must use emitRaw (no turn stamp)')
 assert.ok(
   /const emit = \(e: AgentEvent\) => \{[\s\S]*?currentTurnId\(sessionId, runId\)/.test(piSrc),
   'piSession emit must stamp the current turn marker',
@@ -284,288 +285,14 @@ console.log('PASS source wiring: forwarder owns turn advancement')
   console.log('PASS event-order: forwarder-first turn advancement, no stale follow-up marker')
 }
 
-// ── Slice: async artifact card keeps originating turn marker ──────────────
-// Source wiring: createSessionCards must accept a source-time marker resolver,
-// capture it per originating call id at tool_execution_start, and attach it to
-// the synthetic artifact.create tool_end (so a late import keeps turn #1 even
-// after turn #2 begins). Fail-open when no resolver / no active turn.
-assert.ok(/export function createSessionCards\(/.test(cardsSrc), 'sessionCards must export createSessionCards')
-assert.ok(/getCurrentMarker\??:/.test(cardsSrc), 'createSessionCards opts must accept getCurrentMarker')
-assert.ok(/markerByCallId/.test(cardsSrc), 'sessionCards must capture marker per call id')
-assert.ok(
-  /tool_execution_start' && id\)[\s\S]*?captureMarker\(id\)/.test(cardsSrc),
-  'sessionCards must capture marker at tool_execution_start',
-)
-assert.ok(/emitFakeCreateCard\([\s\S]*?(marker|CapturedMarker)/.test(cardsSrc), 'emitFakeCreateCard must receive the captured marker')
-assert.ok(/turnId: marker\.turnId/.test(cardsSrc), 'fake create must attach turnId from captured marker')
-assert.ok(/turnSeq: marker\.turnSeq/.test(cardsSrc), 'fake create must attach turnSeq from captured marker')
-assert.ok(/onEvent: emitRaw/.test(piSrc), 'piSession cards must still use emitRaw (marker carried verbatim)')
+// ── Slice D: binder deleted — assert NO card infra ──────────────────────
+assert.ok(cardsDeleted, 'sessionCards.ts must NOT exist (Slice D: binder deleted)')
+assert.ok(!/createSessionCards/.test(piSrc), 'piSession.ts must NOT import/use createSessionCards (Slice D)')
+assert.ok(!/snapshotSessionCwd/.test(piSrc), 'piSession.ts: NO snapshotSessionCwd (no scan)')
+assert.ok(!/bashSnapByCallId/.test(piSrc), 'piSession.ts: NO bashSnapByCallId (write-only removed)')
+console.log('PASS Slice D: binder deleted, no card infra')
 
-// ── Slice 1A fix: synthetic card must NOT claim a real toolCallId ──────────
-// The synthetic artifact.create is a card-import side effect, not a real pi tool
-// call. Stamping the originating write/bash toolCallId onto it collides with the
-// REAL tool:result identity on the plugin bus, so the fake event must emit an
-// id-less { name } call. The originating id stays a marker-map KEY only.
-assert.ok(
-  /call: \{ name: 'artifact\.create' \}/.test(cardsSrc),
-  'synthetic artifact.create must emit an id-less { name } call',
-)
-assert.ok(
-  !/toolCallId/.test(cardsSrc.match(/call: \{[^}]*\}/)[0]),
-  'synthetic artifact.create call must not carry toolCallId',
-)
-assert.ok(
-  !/toolCallId/.test(cardsSrc.match(/type CapturedMarker = [^\n]*/)[0]),
-  'CapturedMarker must be turn-only (no toolCallId member)',
-)
-assert.ok(
-  !/\{\s*\.\.\.m,\s*toolCallId:/.test(cardsSrc),
-  'captureMarker must not fold the originating toolCallId into the marker',
-)
-// The originating id is still the MAP KEY that ties a call to its marker.
-assert.ok(
-  /markerByCallId\.set\(id,[^)]*\)/.test(cardsSrc),
-  'marker map must remain keyed on the originating call id',
-)
-console.log('PASS source wiring: synthetic card carries no toolCallId')
-
-// ── Slice 1A fix: one bash call → marker captured ONCE, shared by all files ──
-// Deleting the marker per generated file left every file after the first
-// markerless. The marker must be taken once per CALL and reused across the whole
-// synchronous card-scheduling loop for that call.
-assert.ok(
-  !/if \(callId\) markerByCallId\.delete\(callId\)/.test(cardsSrc),
-  'queueCard must not delete the marker (per-file consumption drops the 2nd+ file marker)',
-)
-assert.ok(
-  /function takeMarker\(/.test(cardsSrc),
-  'sessionCards must take the marker once per originating call',
-)
-// bash auto-scan removed: write-only single-path binder (no bash loop)
-assert.ok(!/bashSnapByCallId/.test(cardsSrc), 'sessionCards must not have bashSnapByCallId (write-only)')
-assert.ok(!/snapshotSessionCwd/.test(cardsSrc), 'sessionCards must not have snapshotSessionCwd')
-assert.ok(
-  /function queueCard\(n: string, marker: CapturedMarker\)/.test(cardsSrc),
-  'queueCard must receive the marker, not the call id',
-)
-assert.ok(
-  /queueCard\(basename\(path\), takeMarker\(id\)\)/.test(cardsSrc),
-  'write path must still take its marker once per call',
-)
-console.log('PASS source wiring: write takes one marker (write-only binder)')
-assert.ok(
-  /createSessionCards\([\s\S]*?getCurrentMarker: \(\) => currentTurnId\(sessionId, runId\)/.test(piSrc),
-  'piSession must wire currentTurnId as the marker resolver for cards',
-)
-console.log('PASS source wiring: async card carries originating turn marker')
-
-// ── Faithful replica: late import keeps turn #1 ────────────────────────────
-// Mirrors createSessionCards capture-and-carry (marker captured source-time,
-// attached at async completion). A deferred import lets us advance to turn #2
-// BEFORE the import resolves, then assert the emitted card still shows turn #1.
-function basenameOf(p) {
-  const i = p.lastIndexOf('/')
-  const j = p.lastIndexOf('\\\\')
-  return p.slice(Math.max(i, j) + 1)
-}
-function makeCards({ getCurrentMarker, importFile, shouldAutoCard = () => true }) {
-  const writeArgsByCallId = new Map()
-  const markerByCallId = new Map()
-  const emitted = []
-  let pending = []
-  const captureMarker = (id) => {
-    if (!id || markerByCallId.has(id)) return
-    // Turn marker ONLY — the synthetic card is not a real tool call, so the
-    // originating id is a map key and is never copied into the emitted event.
-    markerByCallId.set(id, getCurrentMarker ? getCurrentMarker() : null)
-  }
-  // Consumed ONCE per originating call, never per generated file.
-  const takeMarker = (id) => {
-    const m = markerByCallId.get(id) ?? null
-    markerByCallId.delete(id)
-    return m
-  }
-  const emitFakeCreateCard = (meta, marker) => {
-    emitted.push({
-      kind: 'tool_end',
-      // No toolCallId: a synthetic card must never claim a real tool-call identity.
-      call: { name: 'artifact.create' },
-      ok: true,
-      result: meta,
-      ...(marker && marker.turnId !== undefined ? { turnId: marker.turnId } : {}),
-      ...(marker && marker.turnSeq !== undefined ? { turnSeq: marker.turnSeq } : {}),
-    })
-  }
-  const queueCard = (n, marker) => {
-    if (!shouldAutoCard(n)) return
-    pending.push(
-      importFile({ name: n }).then((meta) => {
-        if (!meta) return
-        emitFakeCreateCard(meta, marker)
-      }).catch(() => {}),
-    )
-  }
-  const onFrame = (f) => {
-    if (!f || typeof f !== 'object') return
-    const id = typeof f.toolCallId === 'string' ? f.toolCallId : ''
-    const name = typeof f.toolName === 'string' ? f.toolName : ''
-    if (f.type === 'tool_execution_start' && id) {
-      if (name === 'write') writeArgsByCallId.set(id, f.args)
-      if (name === 'write') captureMarker(id)
-      return
-    }
-    if (f.type !== 'tool_execution_end' || !id || f.isError) return
-    if (name === 'write') captureMarker(id)
-    if (name === 'write') {
-      const path = writeArgsByCallId.get(id)?.path
-      writeArgsByCallId.delete(id)
-      if (typeof path === 'string' && path) queueCard(basenameOf(path), takeMarker(id))
-    }
-  }
-  const flush = async () => { if (pending.length === 0) return; await Promise.all(pending.splice(0)) }
-  return { onFrame, flush, emitted, pending }
-}
-
-// turn marker source mirrors residentSessions.currentTurnId
-let liveSeq = 0
-const currentTurnId = () => (liveSeq === 0 ? null : { turnId: `turn#${liveSeq}`, turnSeq: liveSeq })
-
-// deferred import: resolve it manually to simulate a slow session-cwd import
-function defer() {
-  let resolve, reject
-  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
-  return { promise, resolve, reject }
-}
-
-// Scenario: turn #1 write → queued import; turn #2 begins BEFORE import resolves.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-1', format: 'text', title: 'f.txt' })),
-  })
-  liveSeq = 1 // turn #1 active
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-1', args: { path: '/cwd/f.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-1', isError: false })
-  assert.equal(cards.pending.length, 1, 'card import queued during turn #1')
-  // turn #2 begins before the import resolves
-  liveSeq = 2
-  d.resolve() // import now resolves
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'exactly one synthetic create emitted')
-  assert.equal(cards.emitted[0].turnId, 'turn#1', 'delayed card keeps originating turn #1')
-  assert.equal(cards.emitted[0].turnSeq, 1, 'delayed card keeps turnSeq #1')
-  // and crucially NOT the now-current turn #2
-  assert.notEqual(cards.emitted[0].turnId, 'turn#2', 'delayed card must not leak turn #2 marker')
-  console.log('PASS late import keeps originating turn #1 after turn #2 starts')
-}
-
-// Scenario: markerless legacy — no active turn at capture time → no turnId.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-2', format: 'text', title: 'g.txt' })),
-  })
-  liveSeq = 0 // no active turn
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-2', args: { path: '/cwd/g.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-2', isError: false })
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted[0].turnId, undefined, 'markerless legacy: no turnId when idle')
-  assert.equal(cards.emitted[0].turnSeq, undefined, 'markerless legacy: no turnSeq when idle')
-  console.log('PASS markerless legacy stays valid (no active turn)')
-}
-
-// Scenario: resolver omitted (sandboxed worker) → markerless, still emits.
-{
-  const d = defer()
-  const cards = makeCards({
-    importFile: () => d.promise.then(() => ({ id: 'art-3', format: 'text', title: 'h.txt' })),
-  })
-  liveSeq = 1 // active, but no resolver supplied
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-3', args: { path: '/cwd/h.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-3', isError: false })
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'resolver omitted still emits a card')
-  assert.equal(cards.emitted[0].turnId, undefined, 'resolver omitted → markerless (fail-open)')
-  console.log('PASS resolver-omitted path stays markerless (fail-open)')
-}
-
-// ── Slice 1A fix: synthetic card never claims a real toolCallId ────────────
-// The originating write/bash toolCallId is a marker-map key, NOT an event field.
-// Copying it into the fake artifact.create would collide with the real tool:result
-// identity on the plugin bus.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-5', format: 'text', title: 'no-id.txt' })),
-  })
-  liveSeq = 1
-  const ORIGIN_ID = 'call-real-5'
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: ORIGIN_ID, args: { path: '/cwd/no-id.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: ORIGIN_ID, isError: false })
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'one synthetic create emitted')
-  const ev = cards.emitted[0]
-  assert.ok(!('toolCallId' in ev.call), 'synthetic artifact.create must have NO toolCallId field')
-  assert.equal(ev.call.toolCallId, undefined, 'synthetic artifact.create toolCallId is undefined')
-  assert.notEqual(ev.call.toolCallId, ORIGIN_ID, 'synthetic card must not claim the originating call id')
-  assert.equal(ev.call.name, 'artifact.create', 'call name is preserved')
-  // turn association is STILL carried, so the fix does not regress slice-1 behavior
-  assert.equal(ev.turnId, 'turn#1', 'synthetic card keeps turn association without an id')
-  assert.equal(ev.turnSeq, 1)
-  console.log('PASS synthetic card has no toolCallId (turn marker preserved)')
-}
-
-// ── Slice 1A fix: late resolution after the NEXT turn keeps the original marker ──
-// Extends the existing late-import case with the no-toolCallId invariant: the
-// marker is captured source-time, so advancing to turn #2 (and even resolving
-// after a further bump) cannot re-derive or drop it.
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-7', format: 'text', title: 'late.txt' })),
-  })
-  liveSeq = 1
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-7', args: { path: '/cwd/late.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-7', isError: false })
-  liveSeq = 2 // next turn begins
-  liveSeq = 3 // and AGAIN — resolution is now two turns late
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'one delayed synthetic create emitted')
-  const ev = cards.emitted[0]
-  assert.equal(ev.turnId, 'turn#1', 'card resolved two turns late still carries turn #1')
-  assert.equal(ev.turnSeq, 1)
-  assert.notEqual(ev.turnId, 'turn#3', 'card must not derive the now-current turn #3')
-  assert.ok(!('toolCallId' in ev.call), 'late card still carries no toolCallId')
-  console.log('PASS late resolution after the next turn keeps the original marker')
-}
-
-// ── Slice 1A fix: legacy markerless (no active turn) still emits, no id ────
-{
-  const d = defer()
-  const cards = makeCards({
-    getCurrentMarker: currentTurnId,
-    importFile: () => d.promise.then(() => ({ id: 'art-8', format: 'text', title: 'legacy.txt' })),
-  })
-  liveSeq = 0 // no active turn at capture time
-  cards.onFrame({ type: 'tool_execution_start', toolName: 'write', toolCallId: 'call-8', args: { path: '/cwd/legacy.txt' } })
-  cards.onFrame({ type: 'tool_execution_end', toolName: 'write', toolCallId: 'call-8', isError: false })
-  d.resolve()
-  await cards.flush()
-  assert.equal(cards.emitted.length, 1, 'markerless legacy still emits a card')
-  const ev = cards.emitted[0]
-  assert.equal(ev.turnId, undefined, 'legacy markerless: no turnId')
-  assert.equal(ev.turnSeq, undefined, 'legacy markerless: no turnSeq')
-  assert.ok(!('toolCallId' in ev.call), 'legacy markerless card still has no toolCallId')
-  console.log('PASS legacy markerless remains valid and id-less')
-}
+// Slice D: write->artifact.create auto-card scenarios deleted. artifact.import is the only card path.
 
 // ── Native queue promotion ordering ───────────────────────────────
 // queueOps.ts is TypeScript, so this selfcheck guards shipped source wiring and

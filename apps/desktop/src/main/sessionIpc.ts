@@ -20,6 +20,7 @@ import {
   MAX_UPLOAD_BYTES,
   type UploadValue,
 } from './session/ingest'
+import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -56,7 +57,8 @@ function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
         ? m.id
         : `hist-${i}-${ts}`
 
-    // Flatten content: if string use it; if array join text blocks
+    // Flatten content: if string use it; if array join text blocks.
+    // Strip trailing attachment suffix — transcript shows typed text only.
     let content = ''
     if (typeof m.content === 'string') {
       content = m.content
@@ -66,6 +68,7 @@ function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
         .map((b: Record<string, unknown>) => (typeof b.text === 'string' ? b.text : ''))
         .join('')
     }
+    if (role === 'user') content = stripDisplayAttachmentSuffix(content)
 
     // Assistant thinking — join thinking blocks
     let thinking: string | undefined

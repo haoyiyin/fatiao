@@ -1,6 +1,6 @@
 // streamIdentity.selfcheck.mjs
 //
-// Sandbox write-only binder contract (Goal: write-only, no cwd scan/poller).
+// Slice D: no cwd scan/poller + no write auto-card binder (Slice D).
 //
 // Proves workerHost.ts has NO snapshotTopLevel / setInterval poller /
 // importSessionCwdFile — it uses createSessionCards write-only binder fed by
@@ -146,16 +146,19 @@ async function run() {
     check(!/importSessionCwdFile\(/.test(src), 'workerHost.ts: NO importSessionCwdFile (write-only binder)')
     check(!/setInterval/.test(src), 'workerHost.ts: NO setInterval cwd poller')
     check(!/srcTurn/.test(src), 'workerHost.ts: NO srcTurn poller state')
-    check(/createSessionCards/.test(src), 'workerHost.ts: HAS createSessionCards')
-    check(/cards\.onFrame/.test(src), 'workerHost.ts: HAS cards.onFrame binder')
-    check(/tool_execution_start/.test(src) && /tool_execution_end/.test(src), 'workerHost.ts: feeds tool_execution_start/end write frames')
-    check(/name === 'write'/.test(src) || /'write'/.test(src), 'workerHost.ts: write-only binder (write frames)')
-    // finalize race: settled sync before flush, idleTimer gated by entry identity
+    check(!/createSessionCards/.test(src), 'workerHost.ts: NO createSessionCards (Slice D)')
+    check(!/cards.onFrame/.test(src), 'workerHost.ts: NO cards.onFrame (Slice D)')
+    check(!/write-only binder/.test(src), 'workerHost.ts: NO write-only binder comment')
+    // finalize: settled guard sync before origFinalize, no cards.flush (binder deleted)
     {
       const finIdx = src.indexOf('const finalize =')
       const finBlock = finIdx > -1 ? src.slice(finIdx, finIdx + 800) : ''
-      const settledBeforeFlush = /if\s*\(\s*ctx\.settled\s*\)\s*return/.test(finBlock) && finBlock.indexOf('ctx.settled = true') !== -1 && finBlock.indexOf('ctx.settled = true') < finBlock.indexOf('cards.flush')
-      check(settledBeforeFlush, 'workerHost.ts: finalize sets settled synchronously before cards.flush (no double-finalize race)')
+      const finalizeOk =
+        /if\s*\(\s*ctx\.settled\s*\)\s*return/.test(finBlock) &&
+        finBlock.indexOf('ctx.settled = true') !== -1 &&
+        /origFinalize\s*\(/.test(finBlock) &&
+        !/cards\.flush/.test(finBlock)
+      check(finalizeOk, 'workerHost.ts: finalize guards settled, sets settled synchronously, calls origFinalize, no cards.flush')
       check(/workerPool\.get\(sessionId\)\s*===\s*entry/.test(src), 'workerHost.ts: idleTimer gated by workerPool.get(sessionId) === entry (no stale-entry kill)')
     }
   }

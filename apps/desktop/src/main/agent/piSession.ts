@@ -48,7 +48,6 @@ import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
-import { createSessionCards } from './sessionCards'
 import { assistantMessageText } from './followUps'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
@@ -437,19 +436,6 @@ export async function runPiGoal(
     handle.steer = steer
   }
 
-  // Slice: feed the live turn marker to the card importer so a synthetic
-  // artifact.create emitted by an async session cwd import keeps the EXACT
-  // turnId/turnSeq of its originating tool call (even if turn #2 begins before
-  // the import resolves). onFrame captures it source-time; emitRaw stays
-  // unstamped so the marker is carried verbatim, not re-derived late.
-  const cards = createSessionCards({
-    sessionId,
-    runId,
-    cwd: sessionCwd,
-    onEvent: emitRaw,
-    getCurrentMarker: () => currentTurnId(sessionId, runId),
-  })
-
   // Log session file for debugging
   const sessionFile = sessionManager.getSessionFile()
   if (sessionFile) {
@@ -524,7 +510,6 @@ export async function runPiGoal(
 
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
     eventTypeCounts[event.type] = (eventTypeCounts[event.type] || 0) + 1
-    cards.onFrame(event)
 
     // Slice 1.1: turn advancement moved to the resident forwarder, which bumps the
     // shared (sessionId,runId) counter on each user message_end(role=user) — that
@@ -643,7 +628,6 @@ export async function runPiGoal(
       const c = getResident(sessionId)
       if (c) c.lastUsedAt = Date.now()
     }
-    await cards.flush()
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
@@ -668,8 +652,7 @@ export async function runPiGoal(
     // Must emit cancelled — never E_MODEL_ERROR ("模型调用失败").
     if (signal.aborted || lastStopReason === 'aborted') {
       await finishLearn()
-      await cards.flush()
-      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+        emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -690,8 +673,7 @@ export async function runPiGoal(
     if (lastStopReason === 'error') {
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
       await finishLearn()
-      await cards.flush()
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+        emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -712,8 +694,7 @@ export async function runPiGoal(
     if (toolStartCount === 0 && assistantTextChars === 0) {
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
       await finishLearn()
-      await cards.flush()
-      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+        emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -732,7 +713,6 @@ export async function runPiGoal(
     }
 
     await finishLearn()
-    await cards.flush()
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
     // Follow-ups scheduled by agentIpc (host) after return — keeps done instant + one code path.
     appendDiag(dataRoot, {
@@ -754,8 +734,7 @@ export async function runPiGoal(
     if (signal.aborted) {
       const durationMs = Date.now() - startTs
       await finishLearn()
-      await cards.flush()
-      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+        emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -775,7 +754,6 @@ export async function runPiGoal(
     const c = classifyAgentError(raw)
     const durationMs = Date.now() - startTs
     await finishLearn()
-    await cards.flush()
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     appendDiag(dataRoot, {
       phase: 'end',

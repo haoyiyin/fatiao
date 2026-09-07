@@ -51,6 +51,7 @@ registerHooks({
 
 const { registerSkillTools, SKILL_TOOL_NAMES } = await import('./skillTools.ts')
 const { registerPluginTools, PLUGIN_TOOL_NAMES } = await import('./pluginTools.ts')
+const { registerArtifactImportTools, ARTIFACT_IMPORT_TOOL_NAMES } = await import('./artifactImportTools.ts')
 const { getTool, unregister } = await import('./registry.ts')
 const { STAGE1_FREE_TOOLS, assertBridgedRegistryComplete } = await import('../agent/bridgePolicy.ts')
 
@@ -68,12 +69,12 @@ function check(name, cond) {
   }
 }
 
-// a. STAGE1_FREE_TOOLS ≡ union(SKILL_TOOL_NAMES, PLUGIN_TOOL_NAMES), both ways.
+// a. STAGE1_FREE_TOOLS ≡ union(SKILL_TOOL_NAMES, PLUGIN_TOOL_NAMES, ARTIFACT_IMPORT_TOOL_NAMES), both ways.
 const staticSet = new Set(STAGE1_FREE_TOOLS)
-const regSet = new Set([...SKILL_TOOL_NAMES, ...PLUGIN_TOOL_NAMES])
+const regSet = new Set([...SKILL_TOOL_NAMES, ...PLUGIN_TOOL_NAMES, ...ARTIFACT_IMPORT_TOOL_NAMES])
 const onlyStatic = STAGE1_FREE_TOOLS.filter((n) => !regSet.has(n))
 const onlyReg = [...regSet].filter((n) => !staticSet.has(n))
-check('STAGE1_FREE_TOOLS has 6 static host tools', STAGE1_FREE_TOOLS.length === 6)
+check('STAGE1_FREE_TOOLS has 7 static host tools', STAGE1_FREE_TOOLS.length === 7)
 check(
   'every STAGE1_FREE_TOOLS name is a registered skill/plugin tool (missing: ' + onlyStatic.join(', ') + ')',
   onlyStatic.length === 0,
@@ -92,16 +93,24 @@ try {
 }
 check('assert throws pre-registration with skill.list in message', /skill\.list/.test(preErr))
 
-// c. After registering the static six, the assert passes.
+// c. After registering skill+plugin, complete assert FAILS until artifact.import registered; then passes.
 registerSkillTools()
 registerPluginTools()
+let midErr = ''
+try {
+  assertBridgedRegistryComplete(tmp)
+} catch (e) {
+  midErr = e instanceof Error ? e.message : String(e)
+}
+check('assert FAILS after registerSkillTools + registerPluginTools (artifact.import missing)', /artifact\.import/.test(midErr))
+registerArtifactImportTools()
 let postErr = ''
 try {
   assertBridgedRegistryComplete(tmp)
 } catch (e) {
   postErr = e instanceof Error ? e.message : String(e)
 }
-check('assert passes after registerSkillTools + registerPluginTools', postErr === '')
+check('assert passes after registerSkillTools + registerPluginTools + registerArtifactImportTools', postErr === '')
 
 // d. Every STAGE1_FREE_TOOLS name resolves via getTool.
 const missingDefs = STAGE1_FREE_TOOLS.filter((n) => !getTool(n))

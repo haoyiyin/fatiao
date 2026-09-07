@@ -39,3 +39,38 @@ export function buildAttachmentContext(
   }
   return '\n\n' + blocks.join('\n\n')
 }
+
+const NOTE_SUFFIX_RE =
+  /\n\n\[附件\] [^\n]* \([^,]+, (?:\d+|\?) bytes\) — 可用 read 工具按相对路径读取$/
+const INLINE_SUFFIX_RE = /\n\n## 附件: [^\n]+\n\n```txt\n[\s\S]*\n```$/
+
+const NOTE_PREFIX_RE =
+  /^(?:\n\n)?\[附件\] [^\n]* \([^,]+, (?:\d+|\?) bytes\) — 可用 read 工具按相对路径读取(?:\n\n)?/
+const INLINE_PREFIX_RE = /^(?:\n\n)?## 附件: [^\n]+\n\n```txt\n[\s\S]*?\n```(?:\n\n)?/
+
+export function stripDisplayAttachmentSuffix(text: string): string {
+  if (!text) return text
+  let prev: string
+  let cur = text
+  do {
+    prev = cur
+    let nxt = cur.replace(NOTE_PREFIX_RE, '')
+    if (nxt !== cur) {
+      cur = nxt
+      continue
+    }
+    nxt = cur.replace(INLINE_PREFIX_RE, '')
+    if (nxt !== cur) {
+      cur = nxt
+      continue
+    }
+    nxt = cur.replace(NOTE_SUFFIX_RE, '')
+    if (nxt !== cur) {
+      cur = nxt
+      continue
+    }
+    nxt = cur.replace(INLINE_SUFFIX_RE, '')
+    if (nxt !== cur) cur = nxt
+  } while (cur !== prev)
+  return cur
+}

@@ -51,6 +51,7 @@ export const STAGE1_FREE_TOOLS = [
   'plugin.author',
   'plugin.setEnabled',
   'plugin.remove',
+  'artifact.import',
 ] as const
 
 /** Stage-2: empty — hook point, no tool currently gated. */

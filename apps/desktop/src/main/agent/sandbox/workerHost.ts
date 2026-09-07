@@ -31,7 +31,6 @@ import { listEnabledPluginProviders } from '../../pluginsStore'
 import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
 import { getTodoState, setTodoState } from '../todo/todoStore'
-import { createSessionCards } from '../sessionCards'
 import { getPluginToolDef, getPluginToolSchema } from '../../pluginRuntime'
 
 function resolveDataRoot(dataRoot?: string): string {
@@ -73,13 +72,6 @@ interface RunContext {
   finalize: (ok: boolean, message: string, fatiaoCode?: string) => void
   abortTimer: ReturnType<typeof setTimeout> | null
   resolve: (r: { ok: boolean; message: string; fatiaoCode?: string }) => void
-  /**
-   * Latest worker-emitted turn marker seen this run (from event/tool_call
-   * frames). Updated from worker frames in wrappedOnEvent so the write-only
-   * binder can bind artifact.create cards to the turn active at source. Null until a marked frame
-   * arrives → stays markerless (fail-open) rather than misbind.
-   */
-  currentTurn: { turnId: string; turnSeq: number } | null
 }
 
 interface PoolEntry {
@@ -546,11 +538,6 @@ function makeEntry(
 
     if (msg.type === 'event') {
       const e = { ...msg.event, sessionId: c.sessionId, runId: c.runId } as AgentEvent
-      // Track the latest turn marker this run so the cwd poller can snapshot it
-      // at artifact source time (decoupled from the async import completion).
-      if (e.turnId !== undefined && e.turnSeq !== undefined) {
-        c.currentTurn = { turnId: e.turnId, turnSeq: e.turnSeq }
-      }
       // Mirror worker todo state so next run can rehydrate.
       if (e.kind === 'todo' && Array.isArray(e.tasks) && typeof e.nextId === 'number') {
         setTodoState(c.sessionId, {
@@ -584,11 +571,6 @@ function makeEntry(
     }
 
     if (msg.type === 'tool_call') {
-      // Stamp the run's current-turn marker from the worker-generated frame so
-      // the poller can attribute artifact cards written during tool execution.
-      if (msg.turnId !== undefined && msg.turnSeq !== undefined) {
-        c.currentTurn = { turnId: msg.turnId, turnSeq: msg.turnSeq }
-      }
       // JSONL 'line' callbacks lose ALS — handleHostToolCall re-enters
       // withAgentSessionId/withAgentRunId itself; call it directly.
       // Slice 2: stamp the worker's turn marker onto EVERY event the host
@@ -744,7 +726,6 @@ function runOnEntry(
       sendStart: () => {},
       finalize: () => {},
       abortTimer: null,
-      currentTurn: null,
       resolve,
     }
 
@@ -765,37 +746,6 @@ function runOnEntry(
       }, 2000)
     }
 
-    // write-only binder: successful write tool_end -> synthetic artifact.create card
-    const cards = createSessionCards({
-      sessionId,
-      runId,
-      cwd: sessionCwd,
-      onEvent,
-      getCurrentMarker: () => ctx.currentTurn,
-    })
-    const origOnEvent = onEvent
-    const wrappedOnEvent = (e: AgentEvent): void => {
-      // feed write frames to binder: write tool_start/tool_end -> synthetic end
-      if (e.kind === 'tool_start' || (e.kind === 'tool_end' && (e as { ok?: boolean }).ok !== false)) {
-        const name = (e as { call?: { name?: string } }).call?.name
-        if (name === 'write') {
-          const toolCallId = (e as { call?: { toolCallId?: string } }).call?.toolCallId ?? ''
-          const args = (e as { call?: { args?: unknown } }).call?.args
-          cards.onFrame({
-            type: e.kind === 'tool_start' ? 'tool_execution_start' : 'tool_execution_end',
-            toolName: 'write',
-            toolCallId,
-            args,
-            isError: e.kind === 'tool_end' ? (e as { ok?: boolean }).ok === false : false,
-          })
-        }
-      }
-      // also keep currentTurn up to date for getCurrentMarker
-      if ((e as { turnId?: string }).turnId !== undefined && (e as { turnSeq?: number }).turnSeq !== undefined) {
-        ctx.currentTurn = { turnId: (e as { turnId: string }).turnId, turnSeq: (e as { turnSeq: number }).turnSeq }
-      }
-      origOnEvent(e)
-    }
     const origFinalize = (ok: boolean, message: string, fatiaoCode?: string): void => {
       signal.removeEventListener('abort', onAbort)
       if (ctx.abortTimer) {
@@ -823,11 +773,9 @@ function runOnEntry(
     const finalize = (ok: boolean, message: string, fatiaoCode?: string): void => {
       if (ctx.settled) return
       ctx.settled = true
-      cards.flush().then(() => origFinalize(ok, message, fatiaoCode)).catch(() => origFinalize(ok, message, fatiaoCode))
+      origFinalize(ok, message, fatiaoCode)
     }
     ctx.finalize = finalize
-    // Override ctx.onEvent to wrapped so pooled entry's run dispatch goes through binder
-    ;(ctx as unknown as { onEvent: typeof wrappedOnEvent }).onEvent = wrappedOnEvent
 
     // Slice 3.1: session is resident — steer acks the moment it is enqueued, so no
     // 30s "wait for consume" timeout. A dead worker is resolved by disposeEntry's
@@ -854,7 +802,7 @@ function runOnEntry(
         const raw = err instanceof Error ? err.message : String(err)
         appendDiag(dr, { phase: 'sandbox.startPayload', failRank: 7, message: raw, settled: ctx.settled })
         const zh = mapSandboxError(`agentWorker start payload failed: ${raw}`)
-        wrappedOnEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh } as AgentEvent)
+        onEvent({ sessionId, runId, kind: 'error', ts: Date.now(), message: zh } as AgentEvent)
         finalize(false, zh)
       }
     }
@@ -871,7 +819,7 @@ function runOnEntry(
 
     if (signal.aborted) {
       onAbort()
-      wrappedOnEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() } as AgentEvent)
+      onEvent({ sessionId, runId, kind: 'cancelled', ts: Date.now() } as AgentEvent)
       finalize(false, 'cancelled')
       return
     }

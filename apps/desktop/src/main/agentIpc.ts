@@ -10,7 +10,7 @@ import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
 import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
-import { buildAttachmentContext } from './agent/attachmentContext'
+import { buildAttachmentContext, stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { getMainSettings, setMainSettings } from './settings/store'
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
@@ -328,6 +328,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       kbs = knowledgeBaseIds.map((id) => ({ id, name: names[id] ?? id }))
     }
 
+    const displayGoal = goalStr
     if (attachments && attachments.length > 0) {
       goalStr = goalStr + buildAttachmentContext(resolveSessionStateDir(sessionId), attachments)
     }
@@ -480,7 +481,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           ts: event.ts,
         })
         // Fake artifact.create tool_end (piSession emitFakeCreateCard / hostRunner) = artifact created.
-        if (event.ok === true && event.call.name === 'artifact.create') {
+        if (event.ok === true && (event.call.name === 'artifact.create' || event.call.name === 'artifact.import')) {
           const meta = event.result as { id?: unknown; format?: unknown; title?: unknown } | undefined
           pluginEvents.emit('artifact:created', {
             sessionId,
@@ -499,7 +500,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // (counter already at seq 1 after the first pi turn_start), so they collapse
     // into one logical turn — preserves the renderer's text-dedupe until Slice 3.
     const initTurn = initialTurnId(sessionId, handle.runId)
-    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: goalStr, ts: Date.now(), turnId: initTurn.turnId, turnSeq: initTurn.turnSeq })
+    emit({ sessionId, runId: handle.runId, kind: 'user_message', text: stripDisplayAttachmentSuffix(displayGoal), ts: Date.now(), turnId: initTurn.turnId, turnSeq: initTurn.turnSeq })
 
     try {
       return await withAgentSessionId(sessionId, () =>
