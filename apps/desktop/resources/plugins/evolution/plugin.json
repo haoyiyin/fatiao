@@ -10,7 +10,7 @@
   "capabilities": {
     "selfImprove": true,
     "promptAppendix": {
-      "template": "复杂多步桌面操作成功完成且套路可复用后（非纯问答/单步/琐碎），直接调 skill_author 写入 agent/skills/<slug>/SKILL.md：slug kebab-case ≤3 词；description 一行何时用；body 分节 When to Use / Procedure / Pitfalls / Verification；落盘即正式技能；琐碎任务禁止写。"
+      "template": "After a reusable multi-step desktop workflow succeeds (not trivial Q&A/single-step), immediately call skill_author to write agent/skills/<slug>/SKILL.md: slug kebab-case ≤3 words; description one line when to use; body sections When to Use / Procedure / Pitfalls / Verification; writing to disk publishes the skill; skip trivial tasks."
     }
   },
   "purge": ["evolution"]

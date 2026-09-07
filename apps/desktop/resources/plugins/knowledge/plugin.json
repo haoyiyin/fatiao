@@ -12,7 +12,7 @@
     "knowledge": true,
     "retrieval": true,
     "promptAppendix": {
-      "template": "\n## 知识库 (Knowledge bases)\n当前会话挂载了以下知识库：\n{{kbs}}\n用户问题的答案可能存在于这些知识库中。涉及文档内容、数据查询时，请先调用 plugin.knowledge.ask 工具检索，kbIds 必须使用上面列出的确切 id。引用检索到的 chunk 时注明来源文件名；仅当 score < 1.2 时才引用，否则说明没有相关笔记。不要编造知识库内容。"
+      "template": "\n## Knowledge bases\nThe following knowledge bases are mounted:\n{{kbs}}\nAnswers may be in these KBs. For document or data queries, call plugin.knowledge.ask first; kbIds must be the exact ids listed above. When quoting a retrieved chunk, cite the source filename; only cite when score < 1.2, otherwise say there are no relevant notes. Do not invent knowledge-base content."
     }
   },
   "purge": ["knowledge"]

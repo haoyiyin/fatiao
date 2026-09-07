@@ -55,12 +55,13 @@ function assert(cond: boolean, label: string): void {
 // 1. Product copy checks — the prompt pack default template (the sole
 // product copy now) carries identity + ask_user path + artifact delivery.
 assert(/fatiao/i.test(PACK_PROMPT_DEFAULT), 'identity fatiao (pack template)')
-assert(/ask_user_question|提问确认/.test(PACK_PROMPT_DEFAULT), 'pack template: contains ask_user guidance')
+assert(/ask_user_question|提问确认|ask the user/i.test(PACK_PROMPT_DEFAULT), 'pack template: contains ask_user guidance')
 assert(/artifact/i.test(PACK_PROMPT_DEFAULT), 'pack template: contains artifact delivery')
 assert(!/artifact\.create/.test(PACK_PROMPT_DEFAULT), 'pack template: does not teach artifact.create')
-assert(/会话目录顶层/.test(PACK_PROMPT_DEFAULT), 'pack template: top-level = deliverable rule')
-assert(/子目录/.test(PACK_PROMPT_DEFAULT), 'pack template: subdir = scratch rule')
-assert(/已生成卡片/.test(PACK_PROMPT_DEFAULT), 'pack template: user-facing success line present')
+assert(/artifact\.import/.test(PACK_PROMPT_DEFAULT), 'pack template: teaches artifact.import')
+assert(/work\/|tmp\//.test(PACK_PROMPT_DEFAULT), 'pack template: scratch dirs work/tmp')
+assert(!/系统自动出卡/.test(PACK_PROMPT_DEFAULT), 'pack template: no retired auto-card')
+assert(!/已生成卡片/.test(PACK_PROMPT_DEFAULT), 'pack template: no retired 已生成卡片 line')
 assert(!/用户说\s*PPT/.test(PACK_PROMPT_DEFAULT), 'pack template: no PPT routing one-liner')
 assert(!/section class="slide"/.test(PACK_PROMPT_DEFAULT), 'pack template: no slide html recipe')
 assert(!/powerpoint/i.test(PACK_PROMPT_DEFAULT), 'pack template: does not name powerpoint skill/format')
@@ -99,13 +100,13 @@ try {
       seedBundledPlugins(appendixRoot)
       // Enabled → marker present.
       const enabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
-      assert(enabledPrompt.includes('落盘即正式技能'), 'appendix gate: enabled → contains 落盘即正式技能')
+      assert(enabledPrompt.includes('writing to disk publishes'), 'appendix gate: enabled → contains writing to disk publishes')
       assert(enabledPrompt.includes('skill_author'), 'appendix gate: enabled → contains skill_author')
       assert(enabledPrompt.includes('When to Use'), 'appendix gate: enabled → contains When to Use')
       // Disabled → marker absent.
       setPluginDisabledKey(appendixRoot, 'evolution', true)
       const disabledPrompt = buildSystemPrompt(undefined, [], appendixRoot)
-      assert(!disabledPrompt.includes('落盘即正式技能'), 'appendix gate: disabled → no 落盘即正式技能')
+      assert(!disabledPrompt.includes('writing to disk publishes'), 'appendix gate: disabled → no writing to disk publishes')
       assert(!disabledPrompt.includes('When to Use / Procedure'), 'appendix gate: disabled → no appendix skill guidance')
     } finally {
       fs.rmSync(appendixRoot, { recursive: true, force: true })
@@ -117,7 +118,7 @@ try {
 
   // 3a. never-edited → default template present, no stale sentinels
   const neverEdited = buildSystemPrompt(undefined, [], tmpDataRoot)
-  const DEFAULT_MARKER = '你是 Fatiao'
+  const DEFAULT_MARKER = 'You are Fatiao'
   assert(neverEdited.includes(DEFAULT_MARKER), 'stitch: never-edited uses default template')
   assert(!neverEdited.includes('{{INTENT_D_'), "stitch: never-edited no '{{INTENT_D_' leak")
 

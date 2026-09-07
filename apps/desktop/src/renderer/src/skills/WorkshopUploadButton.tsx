@@ -9,7 +9,7 @@ const { TextArea } = Input
 
 type Kind = 'skill' | 'plugin'
 
-type Item = { slug: string; name: string; description?: string }
+type Item = { slug: string; name: string; nameEn?: string; description?: string; descriptionEn?: string }
 
 type IpcResult =
   | {
@@ -52,10 +52,13 @@ export default function WorkshopUploadButton(props: {
     [props.items, slug],
   )
 
+  const displayName = (it: Item) => (locale === 'en' ? it.nameEn ?? it.name : it.name)
+  const displayDesc = (it: Item) => (locale === 'en' ? it.descriptionEn ?? it.description : it.description)
+
   const resetFromItem = (item: Item | undefined) => {
     setSlug(item?.slug)
-    setTitle(item?.name ?? '')
-    setDescription(item?.description ?? '')
+    setTitle(item ? displayName(item) ?? '' : '')
+    setDescription((item ? displayDesc(item) : undefined) ?? '')
     setChangeNote('')
     setVisibility(0)
     setExtraTags('')
@@ -188,7 +191,7 @@ export default function WorkshopUploadButton(props: {
               onChange={onPickItem}
               options={props.items.map((it) => ({
                 value: it.slug,
-                label: it.name || it.slug,
+                label: displayName(it) || it.slug,
               }))}
               placeholder={t(locale, 'workshop.pickItem')}
               notFoundContent={t(locale, 'workshop.noItems')}
@@ -199,7 +202,7 @@ export default function WorkshopUploadButton(props: {
               maxLength={128}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder={selected?.name || selected?.slug}
+              placeholder={(selected ? displayName(selected) : undefined) || selected?.slug}
             />
           </Form.Item>
           <Form.Item label={t(locale, 'workshop.descField')}>
