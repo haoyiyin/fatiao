@@ -358,6 +358,23 @@ function bootstrap(): void {
     }, 4000)
 
     createWindow()
+    // B1 preheat: warm artifact/tools chunk off the hot path (idle, after window load).
+    // Failure only emits artifact_tools_preheat diag; never blocks boot.
+    try {
+      const doPreheat = () => {
+        import('./tools/artifactImportTools')
+          .then((m) => m.preheatArtifactTools().catch(() => {}))
+          .catch(() => {})
+      }
+      if (typeof (globalThis as unknown as { setImmediate?: (fn: () => void) => unknown }).setImmediate === 'function') {
+        ;(globalThis as unknown as { setImmediate: (fn: () => void) => unknown }).setImmediate(doPreheat)
+      } else {
+        setTimeout(doPreheat, 1500)
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.once('ready-to-show', () => setTimeout(doPreheat, 800))
+      }
+    } catch {}
     // Fake title bar window controls (minimize/maximize/close + maximize-state sync).
     registerWindowIpc(() => mainWindow)
 

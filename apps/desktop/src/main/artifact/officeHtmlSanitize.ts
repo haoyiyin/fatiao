@@ -1,7 +1,7 @@
 import { readFileSync } from 'fs'
-import ExcelJS from 'exceljs'
-import JSZip from 'jszip'
-import { parseHTML } from 'linkedom'
+// ponytail: heavy deps (exceljs/jszip/linkedom) are lazy-loaded per function so
+// artifact/tools dynamic import (non-office path) does not pull the ~2MB adapters chunk.
+// Upgrade when bundling changes or when static import is needed for tree-shaking.
 
 /** Schema caps (artifact/schema.ts spreadsheet + html). */
 export const SHEET_MAX_COLS = 64
@@ -65,7 +65,8 @@ function walkDrop(root: ParentNode): void {
 }
 
 /** Strip scripts / handlers / nested frames. Keep `<style>` and tables. */
-export function sanitizeOfficeHtml(html: string): string {
+export async function sanitizeOfficeHtml(html: string): Promise<string> {
+  const { parseHTML } = await import('linkedom')
   const { document } = parseHTML(html)
   walkDrop(document)
   return serializeDocument(document)
@@ -76,7 +77,8 @@ export function sanitizeOfficeHtml(html: string): string {
  * If the parsed HTML already has them, leave structure.
  * Else wrap body as one slide so the deck editor still mounts.
  */
-export function ensurePptxDeck(html: string): string {
+export async function ensurePptxDeck(html: string): Promise<string> {
+  const { parseHTML } = await import('linkedom')
   const { document } = parseHTML(html)
   if (document.querySelector('section.slide')) {
     return serializeDocument(document)
@@ -151,13 +153,18 @@ function excelCellText(value: unknown): string {
 /** First worksheet only. Empty book → one blank cell. Null = unreadable. */
 export async function parseXlsxFirstSheet(
   abs: string,
+  signal?: AbortSignal,
 ): Promise<{ columns: string[]; rows: string[][] } | null> {
+  signal?.throwIfAborted?.()
+  const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   try {
     await wb.xlsx.readFile(abs)
-  } catch {
+  } catch (e) {
+    if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
     return null
   }
+  signal?.throwIfAborted?.()
   const ws = wb.worksheets[0]
   if (!ws) return { columns: ['A'], rows: [['']] }
   const maxCol = Math.min(Math.max(ws.columnCount || 0, 1), SHEET_MAX_COLS)
@@ -184,6 +191,7 @@ export async function parseXlsxFirstSheet(
 export async function parseCsvSheet(
   abs: string,
 ): Promise<{ columns: string[]; rows: string[][]; colCount: number; rowCount: number } | null> {
+  const { default: ExcelJS } = await import('exceljs')
   const wb = new ExcelJS.Workbook()
   try {
     await wb.csv.readFile(abs)
@@ -297,15 +305,36 @@ function bodyToHtml(bodyXml: string): string {
   return blocks.map((b) => (b.startsWith('<w:tbl') ? tblToHtml(b) : paraToHtml(b))).join('')
 }
 
-async function loadZip(abs: string): Promise<JSZip> {
+async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
+  signal?.throwIfAborted?.()
   const buf = readFileSync(abs)
-  return JSZip.loadAsync(buf)
+  signal?.throwIfAborted?.()
+  const { default: JSZipCtor } = await import('jszip')
+  // JSZip.loadAsync has no native signal; wrap so abort during zip parse surfaces
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+  const p = (JSZipCtor as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
+  if (!signal) return p as unknown as Promise<import('jszip')>
+  return new Promise<import('jszip')>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(v)
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(e)
+      },
+    )
+  })
 }
 
 /** Lossy: paragraphs/headings/tables/bold/italic. No images. */
-export async function parseDocxToHtml(abs: string): Promise<string | null> {
+export async function parseDocxToHtml(abs: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const zip = await loadZip(abs)
+    signal?.throwIfAborted?.()
+    const zip = await loadZip(abs, signal)
     const file = zip.file('word/document.xml')
     if (!file) return null
     const xml = await file.async('string')
@@ -331,9 +360,10 @@ function slideToSection(xml: string, index: number): string {
 }
 
 /** Lossy: per-slide text boxes + solid fill. No shapes/images. */
-export async function parsePptxToHtml(abs: string): Promise<string | null> {
+export async function parsePptxToHtml(abs: string, signal?: AbortSignal): Promise<string | null> {
   try {
-    const zip = await loadZip(abs)
+    signal?.throwIfAborted?.()
+    const zip = await loadZip(abs, signal) as import('jszip')
     const names = Object.keys(zip.files)
       .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
       .sort((a, b) => {
@@ -350,7 +380,7 @@ export async function parsePptxToHtml(abs: string): Promise<string | null> {
       sections.push(slideToSection(xml, i))
     }
     if (sections.length === 0) return null
-    const html = ensurePptxDeck(wrapHtml(sections.join(''), 'slides'))
+    const html = await ensurePptxDeck(wrapHtml(sections.join(''), 'slides'))
     if (html.length > HTML_MAX_CHARS) return null
     return html
   } catch {

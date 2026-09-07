@@ -28,11 +28,11 @@ async function ingestOffice({ abs, ext, relPath }) {
     }
     if (ext === '.docx') {
       const html = await parseDocxToHtml(abs)
-      if (html) return { format: 'html', content: { format: 'html', html: sanitizeOfficeHtml(html) } }
+      if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
       return fail()
     }
     const html = await parsePptxToHtml(abs)
-    if (html) return { format: 'html', content: { format: 'html', html: sanitizeOfficeHtml(html) } }
+    if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
     return fail()
   } catch {
     return fail()

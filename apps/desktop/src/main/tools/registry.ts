@@ -6,6 +6,8 @@ const registry = new Map<string, ToolDef>()
 /** Per-invocation context threaded down to executors (e.g. nested plugin steps). */
 export interface InvokeContext {
   runId?: string
+  callId?: string
+  signal?: AbortSignal
 }
 
 type ToolFnWithCtx = (args: unknown, ctx?: InvokeContext) => unknown

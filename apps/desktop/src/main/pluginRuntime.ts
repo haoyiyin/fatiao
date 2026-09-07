@@ -426,7 +426,7 @@ export async function invokePluginTool(
   dataRoot: string,
   name: string,
   args: unknown,
-  session?: { id: string; runId?: string },
+  session?: { id: string; runId?: string; signal?: AbortSignal },
 ): Promise<PluginToolResult> {
   const parsed = slugAndToolFromName(name)
   if (!parsed) return { ok: false, message: `Invalid plugin tool name: ${name}` }
@@ -441,7 +441,7 @@ async function invokePluginToolInner(
   dataRoot: string,
   name: string,
   args: unknown,
-  session?: { id: string; runId?: string },
+  session?: { id: string; runId?: string; signal?: AbortSignal },
 ): Promise<PluginToolResult> {
   const parsed = slugAndToolFromName(name)
   if (!parsed) return { ok: false, message: `Invalid plugin tool name: ${name}` }
@@ -560,7 +560,7 @@ async function invokePluginToolInner(
       return { ok: false, message: `desktop bridge target capability disabled: ${bridgeCap}` }
     }
     // Gate 4 — host executes the referenced registry tool (no koffi bridge).
-    const ctx = session?.runId ? { runId: session.runId } : undefined
+    const ctx = session?.runId || session?.signal ? { runId: session.runId, signal: session.signal } : undefined
     return (await invokeTool(target, argObj, ctx)) as PluginToolResult
   }
 

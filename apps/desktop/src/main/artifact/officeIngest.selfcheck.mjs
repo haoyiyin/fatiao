@@ -32,7 +32,7 @@ const dirty = `<!DOCTYPE html><html><head>
 <iframe src="https://evil"></iframe>
 </body></html>`
 
-const clean = sanitizeOfficeHtml(dirty)
+const clean = await sanitizeOfficeHtml(dirty)
 assert(!/<script/i.test(clean), 'strips script')
 assert(!/importmap/i.test(clean), 'strips importmap')
 assert(!/onerror=/i.test(clean), 'strips onerror')
@@ -43,10 +43,10 @@ assert(!/http-equiv="refresh"/i.test(clean), 'strips meta refresh')
 assert(/<style/i.test(clean), 'keeps style')
 assert(/<table/i.test(clean), 'keeps table')
 
-const noSlide = sanitizeOfficeHtml('<html><body><div class="page">Hello</div></body></html>')
-const deck = ensurePptxDeck(noSlide)
+const noSlide = await sanitizeOfficeHtml('<html><body><div class="page">Hello</div></body></html>')
+const deck = await ensurePptxDeck(noSlide)
 assert(/section class="slide"/i.test(deck) || /section class='slide'/i.test(deck), 'ensurePptxDeck wraps body')
-assert(ensurePptxDeck('<html><body><section class="slide">x</section></body></html>').includes('section'), 'keeps existing slide')
+assert((await ensurePptxDeck('<html><body><section class="slide">x</section></body></html>')).includes('section'), 'keeps existing slide')
 
 const dir = mkdtempSync(join(tmpdir(), 'fatiao-ingest-'))
 const xlsxPath = join(dir, 't.xlsx')

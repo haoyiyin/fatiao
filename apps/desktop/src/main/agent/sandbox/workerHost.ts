@@ -23,7 +23,7 @@ import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
 import { startEgressProxy } from './egressProxy'
-import { applyLowIntegrityLabel, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
+import { applyLowIntegrityLabel, cancelHostToolCall, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
@@ -570,6 +570,16 @@ function makeEntry(
       return
     }
 
+    if (msg.type === 'tool_cancel') {
+      const enabled = process.env['FATIAO_TOOL_CANCEL'] !== '0'
+      if (enabled) {
+        cancelHostToolCall(msg.callId)
+      } else {
+        appendDiag(c.dr, { phase: 'sandbox.tool_cancel_ignored', callId: msg.callId.slice(0, 8), reason: msg.reason })
+      }
+      return
+    }
+
     if (msg.type === 'tool_call') {
       // JSONL 'line' callbacks lose ALS — handleHostToolCall re-enters
       // withAgentSessionId/withAgentRunId itself; call it directly.
@@ -599,6 +609,28 @@ function makeEntry(
           if (!c.settled) entry.child.stdin.write(encode(replyMsg))
         },
       })
+      return
+    }
+
+    // Unknown frame types: warn-only for forward compat (must be after all known handlers)
+    if (
+      (msg as { type: string }).type !== 'event' &&
+      (msg as { type: string }).type !== 'tool_call' &&
+      (msg as { type: string }).type !== 'tool_cancel' &&
+      (msg as { type: string }).type !== 'fatal' &&
+      (msg as { type: string }).type !== 'ready' &&
+      (msg as { type: string }).type !== 'steer_result' &&
+      (msg as { type: string }).type !== 'followUp_ack' &&
+      (msg as { type: string }).type !== 'promote_ack' &&
+      (msg as { type: string }).type !== 'clearQueue_ack' &&
+      (msg as { type: string }).type !== 'remove_ack' &&
+      (msg as { type: string }).type !== 'queueUpdate' &&
+      (msg as { type: string }).type !== 'userMessage' &&
+      (msg as { type: string }).type !== 'subagents_cancelled'
+    ) {
+      const unknownType = (msg as { type: string }).type
+      appendDiag(c.dr, { phase: 'sandbox.unknownFrame', type: unknownType })
+      console.warn('[sandbox] unknown worker frame type:', unknownType)
       return
     }
 
@@ -656,6 +688,7 @@ function runOnEntry(
     const toolNames = listBridgedToolNames()
     const toolParameters: Record<string, unknown> = {}
     const toolDescriptions: Record<string, string> = {}
+    const toolTimeouts: Record<string, number> = {}
     for (const apiName of toolNames) {
       const reg = fromApiToolName(apiName)
       if (isPluginInstanceTool(reg)) {
@@ -668,6 +701,7 @@ function runOnEntry(
       toolParameters[apiName] = parametersForRegistry(reg)
       const def = getTool(reg)
       if (def?.description) toolDescriptions[apiName] = def.description
+      if (def?.timeoutMs != null) toolTimeouts[apiName] = def.timeoutMs
     }
 
     const snap = getTodoState(sessionId)
@@ -707,6 +741,7 @@ function runOnEntry(
       ],
       sandboxHardening: getMainSettings().sandboxHardening !== false,
       editLastUser: opts.editLastUser,
+      ...(Object.keys(toolTimeouts).length ? { toolTimeouts } : {}),
       ...(opts.kbs ? { kbs: opts.kbs } : {}),
       ...(networkAllowlist ? { networkAllowlist } : {}),
       ...(proxyPort ? { proxyPort } : {}),

@@ -3,13 +3,16 @@ import {
   saveArtifact,
   resolveArtifactPath,
   pdfPath,
+  tryUnlinkPreviewFile,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
+import { ingestOffice, ingestOfficeHtml, officeFileContent, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
-import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync } from 'fs'
-import { extname, basename, dirname, resolve, relative, isAbsolute, sep } from 'path'
+import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync } from 'fs'
+import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
+
 import { resolveSessionCwd } from '../session/store'
+import { appendDiag } from '../agent/agentDiag'
 
 // ── Image content validation ──
 
@@ -91,6 +94,7 @@ export const FILE_IMPORT_MAX = 24 * 1024 * 1024
 const MD_MAX = 524288
 const HTML_MAX = 1048576
 const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
+const PREVIEW_INLINE_LIMIT = 512 * 1024
 
 // `${sessionId}|${relFromCwd}` → artifactId. 同 session 同路径重复写入 = 更新原卡，不新建。
 // ponytail: 进程内去重；跨重启同路径再写会出新卡。需持久时把 sourcePath 索引落盘。
@@ -129,6 +133,36 @@ function fileFallback(
   return { content: { format: 'file', ...stamped }, format: 'file' }
 }
 
+function buildFileCardWithPreview(
+  stamped: { path: string; name?: string; mime?: string; size?: number },
+  artifactId: string,
+  html: string | null,
+): { content: ArtifactContent; format: 'file' } {
+  const base: Record<string, unknown> = { format: 'file', ...stamped }
+  if (html && html.length > 0) {
+    if (html.length <= PREVIEW_INLINE_LIMIT) {
+      base['previewHtml'] = html
+    } else {
+      // ponytail: large preview spilled to artifacts/<id>.preview.html to avoid json bloat; inline path kept for <512KB. Upgrade to chunked streaming if previews exceed 1MB regularly.
+      try {
+        const dr = process.env['FATIAO_DATA_ROOT']
+        if (dr) {
+          const fp = join(dr, 'artifacts', `${artifactId}.preview.html`)
+          mkdirSync(dirname(fp), { recursive: true })
+          writeFileSync(fp, html, 'utf8')
+          base['previewRef'] = `artifacts/${artifactId}.preview.html`
+        } else {
+          base['previewHtml'] = html.slice(0, PREVIEW_INLINE_LIMIT)
+        }
+      } catch {
+        // spill failed → downgrade to inline truncated or no preview
+        if (html.length <= 1048576) base['previewHtml'] = html
+      }
+    }
+  }
+  return { content: base as ArtifactContent, format: 'file' }
+}
+
 /** Build artifact content for an imported session-cwd file. Null = skip. */
 async function buildImportedContent(
   abs: string,
@@ -136,6 +170,8 @@ async function buildImportedContent(
   relFromCwd: string,
   sessionId: string,
   artifactId: string,
+  signal?: AbortSignal,
+  preferFile?: boolean,
 ): Promise<{ content: ArtifactContent; format: ArtifactFormatType } | null> {
   if (ext === '.md' || ext === '.mdx') {
     let markdown: string
@@ -209,6 +245,20 @@ async function buildImportedContent(
       return null
     }
     if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+    if (preferFile) {
+      // preferFile: always file card; office preview as optional html source, fail-open no preview
+      signal?.throwIfAborted?.()
+      let preview: string | null = null
+      try {
+        preview = await ingestOfficeHtml({ abs, ext: ext as OfficeExt, signal })
+      } catch (e) {
+        if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
+        preview = null
+      }
+      signal?.throwIfAborted?.()
+      return buildFileCardWithPreview(stamped, artifactId, preview)
+    }
+    signal?.throwIfAborted?.()
     try {
       const dataRoot = process.env['FATIAO_DATA_ROOT']
       const cwd = dataRoot ? resolveSessionCwd(sessionId, dataRoot) : dirname(abs)
@@ -220,9 +270,12 @@ async function buildImportedContent(
         name: stamped.name,
         size: stamped.size,
         mime: stamped.mime,
+        signal,
       })
+      signal?.throwIfAborted?.()
       return ingested
-    } catch {
+    } catch (e) {
+      if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
       return officeFileContent({
         path: stamped.path,
         ext: ext as OfficeExt,
@@ -232,6 +285,10 @@ async function buildImportedContent(
       })
     }
   }
+  if (preferFile) {
+    // Non-office preferFile: file card (preview only for office types above)
+    return fileFallback(relFromCwd, sessionId)
+  }
   return fileFallback(relFromCwd, sessionId)
 }
 
@@ -240,32 +297,94 @@ export async function importSessionCwdFile(opts: {
   absPath: string
   sessionCwd: string
   sessionId: string
+  signal?: AbortSignal
+  /** ponytail: outer chunk-load delta ms from artifactImportTools dynamic import; 0 when called directly. */
+  chunkLoadMs?: number
+  callId?: string
+  preferFile?: boolean
 }): Promise<ArtifactMetaType | null> {
+  const t0 = performance.now()
+  let t1Delta = opts.chunkLoadMs ?? 0
+  let tOfficeStart = 0
+  let tParseDone = 0
+  let tSaveDone = 0
+  let tCardBuilt = 0
+  let fileSize: number | undefined
+  let extLocal = ''
+  let outcome: 'ok' | 'skip' | 'error' = 'skip'
+  let format: string | undefined
+  let artifactIdForDiag = ''
+  const emit = (extra: Record<string, unknown> = {}) => {
+    try {
+      const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+      if (!dr) return
+      const end = performance.now()
+      const officeIngestDelta = tOfficeStart && tParseDone ? Math.round(tParseDone - tOfficeStart) : 0
+      const parseDelta = tParseDone ? Math.round(tParseDone - (tOfficeStart || t0)) : 0
+      const saveDelta = tParseDone && tSaveDone ? Math.round(tSaveDone - tParseDone) : 0
+      const cardDelta = tSaveDone && tCardBuilt ? Math.round(tCardBuilt - tSaveDone) : 0
+      const totalMs = Math.round(end - t0)
+      appendDiag(dr, {
+        phase: 'artifact.import',
+        event: 'artifact_import_timing',
+        sessionId: opts.sessionId,
+        ...(opts.callId ? { callId: opts.callId.slice(0, 8) } : {}),
+        ext: extLocal || undefined,
+        fileSize,
+        preferFile: opts.preferFile,
+        format,
+        outcome,
+        t0_import_start: 0,
+        t1_tools_chunk_loaded_ms: Math.round(t1Delta),
+        t2_office_ingest_start_ms: tOfficeStart ? Math.round(tOfficeStart - t0) : 0,
+        t3_parse_done_ms: tParseDone ? Math.round(tParseDone - t0) : 0,
+        t4_save_done_ms: tSaveDone ? Math.round(tSaveDone - t0) : 0,
+        t5_card_built_ms: tCardBuilt ? Math.round(tCardBuilt - t0) : totalMs,
+        delta_tools_chunk: Math.round(t1Delta),
+        delta_office_ingest: officeIngestDelta,
+        delta_parse: parseDelta,
+        delta_save: saveDelta,
+        delta_card: cardDelta,
+        totalMs,
+        ...extra,
+      })
+    } catch {
+      /* fail-open */
+    }
+  }
   try {
     const abs = resolve(opts.absPath)
     const cwd = resolve(opts.sessionCwd)
-    if (abs !== cwd && !abs.startsWith(cwd + sep)) return null
-    if (relToDataRoot(abs) == null) return null
+    extLocal = extname(abs).toLowerCase()
+    if (abs !== cwd && !abs.startsWith(cwd + sep)) { emit({ reason: 'jail' }); return null }
+    if (relToDataRoot(abs) == null) { emit({ reason: 'dataRoot' }); return null }
     const base = basename(abs)
-    if (!base || base.startsWith('.') || base.startsWith('~$')) return null
+    if (!base || base.startsWith('.') || base.startsWith('~$')) { emit({ reason: 'basename' }); return null }
     const relFromCwd = relative(cwd, abs)
-    if (pathHasIgnoredSegment(relFromCwd)) return null
-    const ext = extname(abs).toLowerCase()
-    if (!shouldAutoCard(base)) return null
+    if (pathHasIgnoredSegment(relFromCwd)) { emit({ reason: 'ignored_segment' }); return null }
+    if (!shouldAutoCard(base)) { emit({ reason: 'skip_name' }); return null }
     let st
     try {
       st = statSync(abs)
     } catch {
-      return null
+      emit({ reason: 'stat_fail' }); return null
     }
-    if (!st.isFile() || st.size === 0) return null
+    if (!st.isFile() || st.size === 0) { emit({ reason: 'not_file_or_empty' }); return null }
+    fileSize = st.size
 
     const relKey = relFromCwd.replace(/\\/g, '/')
     const key = `${opts.sessionId}|${relKey}`
     const existingId = importIndex.get(key)
     const artifactId = existingId ?? genArtifactId()
-    const built = await buildImportedContent(abs, ext, relKey, opts.sessionId, artifactId)
-    if (!built) return null
+    artifactIdForDiag = artifactId
+    opts.signal?.throwIfAborted?.()
+    const isOffice = extLocal === '.docx' || extLocal === '.xlsx' || extLocal === '.pptx'
+    if (isOffice) tOfficeStart = performance.now()
+    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, artifactId, opts.signal, !!opts.preferFile)
+    tParseDone = performance.now()
+    if (!built) { emit({ reason: 'build_null' }); return null }
+    format = built.format
+    opts.signal?.throwIfAborted?.()
 
     const now = Date.now()
     const doc: ArtifactDocumentType = {
@@ -279,7 +398,13 @@ export async function importSessionCwdFile(opts: {
       content: built.content,
       sourcePath: relKey,
     }
+    // P2-b: orphan preview: old file card had spill, new build may not — unlink before overwrite
+    if (existingId) {
+      const hasNewPreviewRef = typeof (built.content as { previewRef?: unknown }).previewRef === 'string'
+      if (!hasNewPreviewRef) tryUnlinkPreviewFile(artifactId)
+    }
     const meta = await saveArtifact(doc)
+    tSaveDone = performance.now()
     importIndex.set(key, artifactId)
     void import('./ipc')
       .then((m) => {
@@ -289,8 +414,18 @@ export async function importSessionCwdFile(opts: {
       .catch(() => {
         /* fail-open: node selfcheck has no electron ipc */
       })
+    tCardBuilt = performance.now()
+    outcome = 'ok'
+    emit({ artifactId: meta.id })
     return meta
-  } catch {
+  } catch (e) {
+    if ((e as DOMException)?.name === 'AbortError' || (e as Error)?.message === 'Aborted' || opts.signal?.aborted) {
+      outcome = 'error'
+      emit({ reason: 'aborted', aborted: true })
+      throw e
+    }
+    outcome = 'error'
+    emit({ reason: e instanceof Error ? e.message.slice(0, 200) : String(e).slice(0, 200), artifactId: artifactIdForDiag || undefined })
     return null
   }
 }

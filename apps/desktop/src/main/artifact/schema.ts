@@ -53,6 +53,10 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     name: z.string().max(255).optional(),
     mime: z.string().max(200).optional(),
     size: z.number().int().nonnegative().optional(),
+    /** Office preview html inline (<1MB). ponytail: large preview moved to previewRef file. */
+    previewHtml: z.string().max(1048576).optional(),
+    /** Ref to on-disk preview html (artifacts/<id>.preview.html). Lazy fetch by renderer. */
+    previewRef: z.string().max(2048).optional(),
   }),
   z.object({
     // legacy on-disk JSON until lazy convert; do not emit

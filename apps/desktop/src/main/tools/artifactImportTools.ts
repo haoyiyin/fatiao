@@ -1,22 +1,59 @@
+import { randomUUID } from 'crypto'
 import { z } from 'zod'
 import { resolve, relative } from 'path'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { getCurrentAgentSessionId } from '../agent/runContext'
 import { resolveSessionCwd } from '../session/store'
+import { appendDiag } from '../agent/agentDiag'
 // ponytail: lazy import ../artifact/tools to avoid pulling exceljs at module load; upgrade if selfcheck hook needs node_modules guard
 
-const ImportSchema = z.object({
+/** B1 preheat: warm ../artifact/tools chunk off the hot path. Idempotent, never throws. */
+let _preheatDone = false
+let _preheatInFlight: Promise<void> | null = null
+export function preheatArtifactTools(): Promise<void> {
+  if (_preheatDone) return Promise.resolve()
+  if (_preheatInFlight) return _preheatInFlight
+  const t0 = performance.now()
+  _preheatInFlight = import('../artifact/tools')
+    .then(() => {
+      _preheatDone = true
+      const ms = Math.round(performance.now() - t0)
+      try {
+        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        if (dr) appendDiag(dr, { phase: 'artifact.import', event: 'artifact_tools_preheat', ok: true, ms })
+      } catch {}
+    })
+    .catch((e) => {
+      const ms = Math.round(performance.now() - t0)
+      try {
+        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        if (dr) appendDiag(dr, { phase: 'artifact.import', event: 'artifact_tools_preheat', ok: false, ms, error: e instanceof Error ? e.message.slice(0, 200) : String(e).slice(0, 200) })
+      } catch {}
+    })
+    .finally(() => { _preheatInFlight = null })
+  return _preheatInFlight
+}
+
+export function __resetPreheatForTest(): void { _preheatDone = false; _preheatInFlight = null }
+
+export const IMPORT_ASYNC_AUTO_THRESHOLD = 10 * 1024 * 1024
+
+export const ImportSchema = z.object({
   path: z.string().min(1).max(1024),
+  preferFile: z.boolean().optional().describe('true when user explicitly asked to send file to chat (发文件给我/发送到聊天); agent sets this when intent is file delivery'),
+  async: z.boolean().optional().describe('true to import in background: host returns {accepted:true,jobId} immediately and pushes card when done. Auto-enabled for files >10MB.'),
 })
 
 const artifactImportTool: ToolDef = {
   name: 'artifact.import',
+  timeoutMs: 300_000,
   description:
-    '把会话目录里已有文件发卡 / Use when a file already exists in the session cwd and the user asked for that file in chat',
+    '把会话目录里已有文件发卡 / Use when a file already exists in the session cwd and the user asked for that file in chat. When user explicitly asks to "send file to chat" / "发文件给我" / "发送到聊天", set preferFile:true so the card is a file card (with preview when possible) instead of an html preview card. Set async:true for large/slow files: host returns {accepted:true,jobId} immediately and the card appears later; files >10MB auto-use async when FATIAO_IMPORT_ASYNC!=0.',
   schema: ImportSchema,
-  fn: async (args): Promise<Observation> => {
-    const { path } = args as z.infer<typeof ImportSchema>
+  fn: async (args, ctx?: { signal?: AbortSignal }): Promise<Observation> => {
+    const { path, preferFile } = args as z.infer<typeof ImportSchema> & { async?: boolean }
+    const asyncFlag = (args as { async?: boolean }).async ?? false
     const sid = getCurrentAgentSessionId()
     const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
     if (!sid || !dataRoot) {
@@ -29,8 +66,31 @@ const artifactImportTool: ToolDef = {
       return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
     }
     const absPath = resolve(cwd, path)
+    const relPath = relative(cwd, absPath).replace(/\\/g, '/')
+    const asyncEnabled = process.env['FATIAO_IMPORT_ASYNC'] !== '0'
+    let useAsync = asyncEnabled && !!asyncFlag
+    if (asyncEnabled && !useAsync) {
+      try {
+        const { statSync } = await import('fs')
+        const st = statSync(absPath)
+        if (st.size > IMPORT_ASYNC_AUTO_THRESHOLD) useAsync = true
+      } catch { /* file missing -> sync path will return skip */ }
+    }
+    if (useAsync) {
+      // async-job: enqueue and return immediately; dedup via registry relPath
+      const rawCallId = (ctx as { callId?: string; runId?: string } | undefined)?.callId
+      const callIdForJob = (typeof rawCallId === 'string' && rawCallId.length > 0) ? rawCallId : randomUUID()
+      const { createAndRunImportJob } = await import('../agent/sandbox/importJobRegistry')
+      const jobId = createAndRunImportJob({ callId: callIdForJob, sessionId: sid, absPath, sessionCwd: cwd, preferFile: !!preferFile, dataRoot, relPath })
+      return { ok: true, value: { accepted: true, jobId, message: '文件处理中，稍后出现在聊天区' } }
+    }
+    ctx?.signal?.throwIfAborted?.()
+    const tChunk0 = performance.now()
     const { importSessionCwdFile } = await import('../artifact/tools')
-    const meta = await importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: sid })
+    const chunkLoadMs = Math.round(performance.now() - tChunk0)
+    // invoke context carries runId as AbortSignal dance; registry threads ctx.signal. Use it as callId-ish via runId if present.
+    const callIdForDiag = (ctx as unknown as { runId?: string })?.runId ?? undefined
+    const meta = await importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: sid, signal: ctx?.signal, chunkLoadMs, callId: callIdForDiag, preferFile: preferFile ?? false })
     if (!meta) {
       return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
     }

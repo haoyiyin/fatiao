@@ -204,6 +204,14 @@ export function tryUnlinkOfficeThumbs(id: string): void {
   }
 }
 
+/** Unlink preferFile preview spill file (artifacts/<id>.preview.html) if present. */
+export function tryUnlinkPreviewFile(id: string): void {
+  try {
+    const safe = assertSafeArtifactId(id)
+    tryUnlinkSync(join(artifactsDir(), `${safe}.preview.html`))
+  } catch { /* swallow */ }
+}
+
 /** Unlink an office artifact's preview cache files together (html, hashes, slide thumbs). */
 export function tryUnlinkOfficeFiles(id: string): void {
   const { html, srchash } = officePreviewPaths(id)
@@ -377,6 +385,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
     if (existsSync(fp)) unlinkSync(fp)
     tryUnlinkPdfFiles(id)
     tryUnlinkOfficeFiles(id)
+    tryUnlinkPreviewFile(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
   } catch {

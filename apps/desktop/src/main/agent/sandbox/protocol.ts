@@ -12,6 +12,8 @@ export type HostToWorker =
       toolParameters: Record<string, unknown>
       /** optional apiName → description */
       toolDescriptions?: Record<string, string>
+      /** per-tool bridge timeout override in ms; worker uses this via toolTimeouts[name] else 120s default. */
+      toolTimeouts?: Record<string, number>
       provider: string
       model: string
       agentMemory: boolean
@@ -54,6 +56,8 @@ export type HostToWorker =
   | { type: 'promote'; requestId: string; text: string }
   | { type: 'remove'; requestId: string; text: string }
   | { type: 'clearQueue'; requestId: string }
+  // C2 slice-1: import async-job done notification (host→worker informational; slice-2 may push card)
+  | { type: 'import_job_done'; jobId: string; status: 'done' | 'error' | 'cancelled'; artifactId?: string; error?: string }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
@@ -61,6 +65,7 @@ export type WorkerToHost =
   // stay distinct across same-runId multi-turn follow-ups. Backward-compatible:
   // old frames omit the marker (host emits markerless rows, as before).
   | { type: 'tool_call'; callId: string; name: string; args: unknown; turnId?: string; turnSeq?: number }
+  | { type: 'tool_cancel'; callId: string; reason: 'timeout' | 'abort' }
   | { type: 'fatal'; message: string; fatiaoCode?: string }
   | { type: 'ready' }
   | { type: 'subagents_cancelled'; runId?: string }

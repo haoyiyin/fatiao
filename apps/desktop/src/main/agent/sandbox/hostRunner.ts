@@ -21,6 +21,7 @@ import type { AgentEvent } from '../types'
 import { traceCategoryField } from '../traceEvents'
 import { invokePluginTool } from '../../pluginRuntime'
 import { withAgentSessionId, withAgentRunId } from '../runContext'
+import { cancelImportJob as cancelImportJobById } from './importJobRegistry'
 
 /**
  * P1: pay-once Low-IL labeling.
@@ -137,6 +138,36 @@ export async function ensureLowIlLabels(dirs: string[], dataRoot: string): Promi
 function toolCallIdField(callId: unknown): { toolCallId?: string } | Record<string, never> {
   const id = typeof callId === 'string' ? callId : ''
   return id ? { toolCallId: id } : {}
+}
+
+function isToolCancelEnabled(): boolean {
+  return process.env['FATIAO_TOOL_CANCEL'] !== '0'
+}
+
+// AbortController registry for in-flight bridged tool calls (cancel semantics)
+const hostToolControllers = new Map<string, AbortController>()
+
+export function cancelHostToolCall(callId: string): boolean {
+  try {
+    if (cancelImportJobById(callId)) return true
+  } catch { /* fail-open */ }
+  const drForDiag = (() => { try { return (process.env['FATIAO_DATA_ROOT'] ?? '') || '' } catch { return '' } })()
+  if (!isToolCancelEnabled()) {
+    try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: false, reason: 'disabled' }) } catch { /* fail-open */ }
+    return false
+  }
+  const c = hostToolControllers.get(callId)
+  if (!c) {
+    try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: false, reason: 'not_found' }) } catch { /* fail-open */ }
+    return false
+  }
+  try {
+    c.abort()
+  } catch {
+    /* ignore */
+  }
+  try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: true }) } catch { /* fail-open */ }
+  return true
 }
 
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
@@ -357,8 +388,30 @@ export function handleHostToolCall(opts: {
     return
   }
 
+  // Register AbortController for cancel semantics (tool execution will check signal)
+  const abortController = new AbortController()
+  if (isToolCancelEnabled()) {
+    hostToolControllers.set(callId, abortController)
+  }
+  const toolSignal = abortController.signal
+
   void runBound(async () => {
     try {
+      if (toolSignal.aborted) {
+        if (opts.settled()) return
+        const abortMsg = 'tool cancelled'
+        onEvent({
+          sessionId,
+          runId,
+          kind: 'tool_end',
+          ts: Date.now(),
+          call: { name: registryName, ...idField, ...catField },
+          ok: false,
+          message: abortMsg,
+        })
+        reply({ type: 'tool_result', callId, ok: false, message: abortMsg })
+        return
+      }
       // Phase 2: mode-aware gate — denyList already excluded from allowlist.
       const gate = evaluateTool(registryName, getRunApproval(runId) ?? 'ask')
       if (gate === 'deny') {
@@ -413,9 +466,10 @@ export function handleHostToolCall(opts: {
         const args2 = args as { file: string }
         args2.file = resolveSessionCaptureFile(args2.file, sessionId, dataRoot)
       }
+      toolSignal.throwIfAborted?.()
       const result = isPluginInstanceTool(registryName)
-        ? await invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId })
-        : await invokeTool(registryName, args, { runId })
+        ? await invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId, signal: toolSignal })
+        : await invokeTool(registryName, args, { runId, callId, signal: toolSignal })
       const failMsg = result.ok ? undefined : result.message
       recordResult(sessionId, runId, registryName, result.ok, failMsg)
 
@@ -437,6 +491,37 @@ export function handleHostToolCall(opts: {
           : { type: 'tool_result', callId, ok: false, message: result.message },
       )
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (opts.settled()) return
+        const abortMsg = 'tool cancelled'
+        onEvent({
+          sessionId,
+          runId,
+          kind: 'tool_end',
+          ts: Date.now(),
+          call: { name: registryName, ...idField, ...catField },
+          ok: false,
+          message: abortMsg,
+        })
+        reply({ type: 'tool_result', callId, ok: false, message: abortMsg })
+        return
+      }
+      if ((err as Error)?.message === 'tool cancelled' || toolSignal.aborted) {
+        if (opts.settled()) return
+        const abortMsg = 'tool cancelled'
+        // Avoid double tool_end if already emitted via aborted check above — but safe to emit once
+        onEvent({
+          sessionId,
+          runId,
+          kind: 'tool_end',
+          ts: Date.now(),
+          call: { name: registryName, ...idField, ...catField },
+          ok: false,
+          message: abortMsg,
+        })
+        reply({ type: 'tool_result', callId, ok: false, message: abortMsg })
+        return
+      }
       if (opts.settled()) return
       const errMsg = err instanceof Error ? err.message : String(err)
       recordResult(sessionId, runId, registryName, false, errMsg)
@@ -451,6 +536,8 @@ export function handleHostToolCall(opts: {
       })
 
       reply({ type: 'tool_result', callId, ok: false, message: errMsg })
+    } finally {
+      if (isToolCancelEnabled()) hostToolControllers.delete(callId)
     }
   })
 }

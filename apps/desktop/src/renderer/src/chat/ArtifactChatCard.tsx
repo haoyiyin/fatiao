@@ -63,7 +63,14 @@ function previewSnippet(content: unknown): string | null {
       const name = c.name || c.path.split(/[/\\]/).pop() || ''
       const bits = [name]
       if (c.mime) bits.push(c.mime)
-      if (typeof c.size === 'number') bits.push(`${c.size} B`)
+      if (typeof c.size === 'number') {
+        const n = c.size
+        const pretty = n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`
+        bits.push(pretty)
+      }
+      // previewable hint: inline or spill preview present
+      const hasPreview = typeof (c as { previewHtml?: string }).previewHtml === 'string' || typeof (c as { previewRef?: string }).previewRef === 'string'
+      if (hasPreview) bits.push('可预览')
       return bits.filter(Boolean).join(' · ') || null
     }
   }

@@ -21,6 +21,7 @@ import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
 import { extname, basename, sep } from 'path'
+import { onImportJobDone } from '../agent/sandbox/importJobRegistry'
 import { resolveSessionCwd } from '../session/store'
 
 
@@ -63,6 +64,7 @@ function broadcastArtifactChanged(payload: {
 // (static import of ipc.ts is fine — ipc.ts never imports tools.ts); wiring happens inside
 // registerArtifactIpc so the broadcast re-derives meta from the saved doc.
 let artifactChangeNotifier: ((change: { artifactId: string; sessionId: string }) => void) | null = null
+let importJobDoneUnsub: (() => void) | null = null
 
 export function setArtifactChangeNotifier(
   fn: ((change: { artifactId: string; sessionId: string }) => void) | null,
@@ -78,6 +80,15 @@ export function getArtifactChangeNotifier(): ((change: { artifactId: string; ses
 
 export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   getMainWindow = getWin
+
+  // C2 slice-2: async job done → reuse existing artifact push channel.
+  // status==='done' && artifactId → re-derive meta via notifier; error/cancelled: no card.
+  if (importJobDoneUnsub) { try { importJobDoneUnsub() } catch {} importJobDoneUnsub = null }
+  importJobDoneUnsub = onImportJobDone((e) => {
+    if (e.status !== 'done' || !e.artifactId) return
+    const n = getArtifactChangeNotifier()
+    if (n) n({ artifactId: e.artifactId, sessionId: e.sessionId })
+  })
 
   // Wire the agent-tool notifier (tools.ts create/update) to a real broadcast.
   // Meta is re-derived from the saved doc so the renderer gets a consistent payload.
@@ -619,6 +630,36 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       if (canceled || !filePath) return success({ canceled: true })
       copyFileSync(abs, filePath)
       return success({ saved: true })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Lazy spill fetch for large file previews (artifacts/<id>.preview.html).
+  ipcMain.handle('artifact:getFilePreview', async (_e, params: unknown): Promise<Result<{ html: string }>> => {
+    try {
+      const parsed = FileIdParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const id = assertSafeArtifactId(parsed.data.id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      if (doc.content.format !== 'file') return failure('Not a file artifact', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const c = doc.content as { previewHtml?: string; previewRef?: string }
+      if (typeof c.previewHtml === 'string' && c.previewHtml.length > 0) {
+        return success({ html: c.previewHtml })
+      }
+      if (typeof c.previewRef !== 'string' || !c.previewRef) {
+        return failure('No preview available', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+      if (c.previewRef !== `artifacts/${id}.preview.html`) {
+        return failure('Invalid preview reference', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+      const abs = resolveArtifactPath(c.previewRef)
+      if (!existsSync(abs)) return failure('Preview file not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      const st = statSync(abs)
+      if (st.size > 1048576) return failure('Preview too large', FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      const html = readFileSync(abs, 'utf8')
+      return success({ html })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

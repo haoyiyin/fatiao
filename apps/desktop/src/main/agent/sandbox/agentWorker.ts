@@ -447,7 +447,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   }
 
   const childFactories: Array<(pi: any) => void> = [
-    createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions),
+    createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions, (start as { toolTimeouts?: Record<string, number> }).toolTimeouts),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...toolNames]

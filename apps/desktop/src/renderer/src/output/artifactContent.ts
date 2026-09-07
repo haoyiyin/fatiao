@@ -16,7 +16,7 @@ export type EditorContent =
   | { type: 'image'; path?: string; dataUrl?: string; alt?: string }
   | { type: 'html'; html: string }
   | { type: 'pdf'; markdown: string; pdfFile?: string; text?: string; pageCount?: number }
-  | { type: 'file'; path: string; name?: string; mime?: string; size?: number }
+  | FileContent
   | { type: 'office'; path: string; name?: string; mime?: string; size?: number; sub: 'docx' | 'xlsx' | 'pptx' }
 
 // ── Named sub-types (re-exported via useArtifactDraft for editor compatibility) ──
@@ -67,6 +67,8 @@ export interface FileContent {
   name?: string
   mime?: string
   size?: number
+  previewHtml?: string
+  previewRef?: string
 }
 
 export interface OfficeContent {
@@ -140,6 +142,8 @@ export function toEditorContent(content: unknown): EditorContent {
       name: typeof content['name'] === 'string' ? (content['name'] as string) : undefined,
       mime: typeof content['mime'] === 'string' ? (content['mime'] as string) : undefined,
       size: typeof content['size'] === 'number' ? (content['size'] as number) : undefined,
+      previewHtml: typeof content['previewHtml'] === 'string' ? (content['previewHtml'] as string) : undefined,
+      previewRef: typeof content['previewRef'] === 'string' ? (content['previewRef'] as string) : undefined,
     }
   }
 
@@ -197,6 +201,8 @@ export function toDiskContent(editor: EditorContent): unknown {
         ...(editor.name ? { name: editor.name } : {}),
         ...(editor.mime ? { mime: editor.mime } : {}),
         ...(editor.size != null ? { size: editor.size } : {}),
+        ...(editor.previewHtml ? { previewHtml: editor.previewHtml } : {}),
+        ...(editor.previewRef ? { previewRef: editor.previewRef } : {}),
       }
     case 'office':
       return {

@@ -17,12 +17,16 @@ interface ArtifactData {
   status?: 'draft' | 'final'
 }
 
+interface FilePreviewState {
+  html: string | null
+  loading: boolean
+  hasPreview: boolean
+}
+
 interface ArtifactViewProps {
   artifactId: string
   sessionId: string
 }
-
-
 
 export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProps): JSX.Element {
   const { settings } = useSettings()
@@ -32,6 +36,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<'notFound' | null>(null)
   const [imageSrc, setImageSrc] = useState<string | null>(null)
+  const [filePreview, setFilePreview] = useState<FilePreviewState>({ html: null, loading: false, hasPreview: false })
 
   const load = useCallback(async () => {
     try {
@@ -77,6 +82,43 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
       cancelled = true
     }
   }, [artifactId])
+
+  // Resolve file preview (inline previewHtml or lazy previewRef via IPC)
+  useEffect(() => {
+    let cancelled = false
+    setFilePreview({ html: null, loading: false, hasPreview: false })
+    if (!data) return
+    const c = toEditorContent(data.content) as unknown as { type: string; previewHtml?: string; previewRef?: string }
+    if (c.type !== 'file') return
+    const inline = typeof c.previewHtml === 'string' ? c.previewHtml : ''
+    const ref = typeof c.previewRef === 'string' ? c.previewRef : ''
+    if (inline) {
+      setFilePreview({ html: inline, loading: false, hasPreview: true })
+      return
+    }
+    if (!ref) {
+      setFilePreview({ html: null, loading: false, hasPreview: false })
+      return
+    }
+    setFilePreview({ html: null, loading: true, hasPreview: true })
+    void (async () => {
+      try {
+        const res = (await window.api.artifactGetFilePreview({ id: artifactId })) as {
+          ok?: boolean
+          value?: { html?: string }
+        }
+        if (cancelled) return
+        if (res?.ok && typeof res.value?.html === 'string') {
+          setFilePreview({ html: res.value.html, loading: false, hasPreview: true })
+        } else {
+          setFilePreview({ html: null, loading: false, hasPreview: false })
+        }
+      } catch {
+        if (!cancelled) setFilePreview({ html: null, loading: false, hasPreview: false })
+      }
+    })()
+    return () => { cancelled = true }
+  }, [artifactId, data])
 
   // Subscribe artifact changes
   useEffect(() => {
@@ -182,8 +224,7 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
       case 'pdf': {
         return <PdfViewer artifactId={artifactId} />
       }
-      case 'office':
-      case 'file': {
+      case 'office': {
         const name = c.name || c.path.split(/[/\\]/).pop() || data.title
         const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
           .filter(Boolean)
@@ -218,6 +259,62 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
                 {locale === 'zh' ? '另存为' : 'Save as'}
               </Button>
             </div>
+          </div>
+        )
+      }
+      case 'file': {
+        const name = c.name || c.path.split(/[/\\]/).pop() || data.title
+        const meta = [name, c.mime, typeof c.size === 'number' ? `${c.size} B` : '']
+          .filter(Boolean)
+          .join(' · ')
+        const DANGEROUS_EXTS = ['.exe', '.bat', '.cmd', '.msi', '.ps1', '.com', '.scr', '.vbs', '.js', '.jse', '.wsf', '.reg', '.lnk', '.jar']
+        const isDangerous = DANGEROUS_EXTS.some((ext) =>
+          (c.name || c.path).toLowerCase().endsWith(ext)
+        )
+        const handleOpen = (): void => {
+          if (isDangerous) {
+            const ok = window.confirm(
+              locale === 'zh'
+                ? `即将打开可执行文件“${name}”，该文件可能会在您的电脑上运行程序。确定要继续吗？`
+                : `You are about to open the executable file "${name}", which may run a program on your computer. Continue?`
+            )
+            if (!ok) return
+          }
+          void window.api.artifactOpenFile({ id: artifactId })
+        }
+        const toolbar = (
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '8px 0', borderBottom: filePreview.hasPreview ? '1px solid var(--ant-color-border-secondary, #f0f0f0)' : undefined }}>
+            <Text type="secondary" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{meta}</Text>
+            <Button size="small" type="primary" onClick={handleOpen}>
+              {locale === 'zh' ? '打开' : 'Open'}
+            </Button>
+            <Button size="small" onClick={() => { void window.api.artifactSaveFile({ id: artifactId }) }}>
+              {locale === 'zh' ? '另存为' : 'Save as'}
+            </Button>
+          </div>
+        )
+        if (filePreview.loading) {
+          return (
+            <div className="ft-artifact-file">
+              {toolbar}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 16 }}><Spin size="small" /><Text type="secondary">{t(locale, 'output.artifactLoading')}</Text></div>
+            </div>
+          )
+        }
+        if (filePreview.html) {
+          return (
+            <div className="ft-artifact-file" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+              {toolbar}
+              <div className="ft-artifact-html" style={{ flex: 1, minHeight: 0 }}>
+                <iframe className="ft-html-preview" sandbox="" srcDoc={filePreview.html} title={name} style={{ width: '100%', height: '100%', border: 0 }} />
+              </div>
+            </div>
+          )
+        }
+        return (
+          <div className="ft-artifact-file">
+            {toolbar}
+            <Text type="secondary" style={{ display: 'block', marginTop: 12 }}>{locale === 'zh' ? '此文件不支持预览，请用“打开/另存为”查看。' : 'No preview available. Use Open / Save as.'}</Text>
           </div>
         )
       }

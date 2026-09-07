@@ -18,4 +18,6 @@ export interface ToolDef {
   description: string
   schema: z.ZodType<unknown>
   fn: (args: unknown) => unknown
+  /** Per-tool bridge timeout override in ms; worker uses this when present, else 120s default. */
+  timeoutMs?: number
 }
