@@ -109,8 +109,20 @@ export function migrateAgentLayoutIfNeeded(dataRoot: string): void {
   if (pi.exists && pi.entries.length === 0) {
     tryRmdir(piDir, 'pi/ (empty)')
   } else if (pi.exists && pi.entries.length > 0) {
-    console.warn(
-      `[agentPaths] migrate: pi/ still has ${pi.entries.length} entries (${pi.entries.join(', ')}), leaving in place`
-    )
+    // ponytail: allowlist guards historical pi/ leftovers that are no longer written;
+    // add to set only when a new pi/ writer is confirmed via grep.
+    const LEGACY_ALLOW = new Set([
+      '.pi-hermes-locks.sqlite',
+      'hermes-memory-config.json',
+      'models-store.json',
+    ])
+    const unknown = pi.entries.filter((e) => !LEGACY_ALLOW.has(e))
+    if (unknown.length === 0) {
+      // all residual entries are known legacy leftovers → silent (debug only)
+    } else {
+      console.warn(
+        `[agentPaths] migrate: pi/ still has ${pi.entries.length} entries (${pi.entries.join(', ')}), leaving in place`
+      )
+    }
   }
 }

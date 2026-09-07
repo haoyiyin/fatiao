@@ -26,9 +26,9 @@ function noteFor(platform: NodeJS.Platform, shellPath: string | null, source: Sh
       return 'bash tool host=cmd.exe /d /s /c (restricted-token sandbox; Git Bash/MSYS blocked). Use cmd syntax (echo, dir, type). PowerShell: powershell.exe -NoProfile -Command "..."'
     }
     if (shellPath) {
-      return 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe -NoProfile -Command ... inside bash'
+      return 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe -NoProfile -Command ... inside bash。若 Git bash 在沙箱启动崩溃 (0xC0000022)，工具会自动降级 cmd.exe 并在输出中标注，届时请按标注使用 cmd 语法。'
     }
-    return 'bash path unresolved at start; still probe bash once; on hard fail report install Git Bash — do not invent no-shell'
+    return 'bash path unresolved at start; still probe bash once; on hard fail report install Git Bash — do not invent no-shell。若 Git bash 在沙箱启动崩溃 (0xC0000022)，工具会自动降级 cmd.exe 并在输出中标注，届时请按标注使用 cmd 语法。'
   }
   if (shellPath) {
     return `POSIX shell via ${source}; prefer POSIX; retry from stderr`

@@ -4,14 +4,19 @@ import { createRequire } from 'node:module'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
 
-/** Restricted-token Git Bash/MSYS cannot create \\BaseNamedObjects (0xC0000022). */
-function resolveSandboxCmdPath(): string | undefined {
+/** Resolve cmd.exe path without FATIAO_FS_ROOTS gate (ComSpec → fallback). */
+export function resolveCmdExePath(): string | undefined {
   if (process.platform !== 'win32') return undefined
-  if (!process.env.FATIAO_FS_ROOTS) return undefined
   const comspec = process.env.ComSpec || process.env.COMSPEC
   if (comspec && existsSync(comspec)) return comspec
   const fallback = 'C:\\Windows\\System32\\cmd.exe'
   return existsSync(fallback) ? fallback : undefined
+}
+
+/** @deprecated — kept for reference; use resolveCmdExePath (no FATIAO_FS_ROOTS gate) */
+function resolveSandboxCmdPath(): string | undefined {
+  if (!process.env.FATIAO_FS_ROOTS) return undefined
+  return resolveCmdExePath()
 }
 
 /** argv after cmd.exe — pi getShellConfig always uses `-c`, which cmd treats as interactive. */
@@ -131,6 +136,34 @@ export function detectSandboxDenial(output: string): boolean {
   )
 }
 
+// ── MSYS sandbox crash detection + fallback ──
+
+const MSYS_CRASH_SIGNS = ['NtCreateDirectoryObject', 'msys-2.0', 'BaseNamedObjects']
+const CRASH_EXIT_22 = 3221225477 // 0xC0000022 STATUS_ACCESS_DENIED
+const CRASH_EXIT_142 = 3221225794 // 0xC0000142 DLL_INIT_FAILED
+
+export function detectMsysSandboxCrash(output: string, exitCode: number | null | undefined): boolean {
+  if (exitCode !== CRASH_EXIT_22 && exitCode !== CRASH_EXIT_142) return false
+  return MSYS_CRASH_SIGNS.some((s) => output.includes(s))
+}
+
+export function buildMsysFallbackText(): string {
+  return '⚠ Git bash 在当前沙箱不可用 (0xC0000022)，已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
+}
+
+function fallbackEnabled(): boolean {
+  return process.env.FATIAO_BASH_CMD_FALLBACK !== '0'
+}
+
+// Module-level memo: once Git bash crashes, subsequent calls go straight to cmd.
+let gitBashCrashed = false
+export function __resetGitBashCrashedForTest(): void {
+  gitBashCrashed = false
+}
+export function __isGitBashCrashedForTest(): boolean {
+  return gitBashCrashed
+}
+
 export type PiBashFns = {
   createBashTool: (cwd: string, opts: { operations: BashOperations }) => unknown
   createLocalBashOperations: (opts?: { shellPath?: string }) => BashOperations
@@ -142,18 +175,24 @@ export function createBashWithHardTimeout(
   piFns?: PiBashFns,
 ) {
   const { createBashTool, createLocalBashOperations } = piFns ?? getPiBashTools()
-  // Restricted-token Git Bash dies 0xC0000022; FATIAO_FS_ROOTS ⇒ cmd.exe /d /s /c.
-  const cmdPath = resolveSandboxCmdPath()
-  const base = cmdPath
-    ? createCmdOperations(cmdPath)
-    : createLocalBashOperations(shellPath ? { shellPath } : undefined)
   const gate = createBashFailGate()
+
+  // Helper to build base ops (for fallback path, memo path, or normal path)
+  const getBaseOps = (): BashOperations =>
+    createLocalBashOperations(shellPath ? { shellPath } : undefined)
+
+  const getCmdOps = (): BashOperations | null => {
+    const cmdPath = resolveCmdExePath()
+    return cmdPath ? createCmdOperations(cmdPath) : null
+  }
+
   const operations: BashOperations = {
     async exec(command, c, opts) {
       const t =
         opts.timeout === undefined
           ? BASH_HARD_TIMEOUT_SECONDS
           : Math.min(opts.timeout, BASH_HARD_TIMEOUT_SECONDS)
+
       if (!gate.allow(command)) {
         opts.onData(
           Buffer.from(
@@ -163,20 +202,75 @@ export function createBashWithHardTimeout(
         )
         return { exitCode: 1 }
       }
+
+      // Memo: if we already know bash is broken, go straight to cmd
+      if (gitBashCrashed && fallbackEnabled()) {
+        const cmdOps = getCmdOps()
+        if (cmdOps) {
+          const chunks: string[] = []
+          const wrapOnData = (data: Buffer) => {
+            chunks.push(data.toString('utf-8'))
+            opts.onData(data)
+          }
+          // Prepend fallback notice (same style as buildSandboxDenialText)
+          opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))
+          const r = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: wrapOnData })
+          gate.record(command, r.exitCode)
+          if (detectSandboxDenial(chunks.join(''))) {
+            opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
+          }
+          return r
+        }
+      }
+
+      const base = getBaseOps()
       const chunks: string[] = []
       const wrapOnData = (data: Buffer) => {
         chunks.push(data.toString('utf-8'))
         opts.onData(data)
       }
-      return base.exec(command, c, { ...opts, timeout: t, onData: wrapOnData }).then((r) => {
-        gate.record(command, r.exitCode)
-        if (detectSandboxDenial(chunks.join(''))) {
-          // Append after base output so the denial line lands in the text
-          // the model sees (pi merges stdout/stderr into a single stream).
-          opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
+      const r = await base.exec(command, c, { ...opts, timeout: t, onData: wrapOnData })
+      gate.record(command, r.exitCode)
+
+      const output = chunks.join('')
+      if (detectSandboxDenial(output)) {
+        opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
+      }
+
+      // Check for MSYS sandbox crash — fallback to cmd
+      if (fallbackEnabled() && detectMsysSandboxCrash(output, r.exitCode)) {
+        const cmdOps = getCmdOps()
+        if (cmdOps) {
+          // Buffer fallback output; only stream + annotate if not double-crash
+          const fbChunks: string[] = []
+          const fbBuffers: Buffer[] = []
+          const fbWrapOnData = (data: Buffer) => {
+            fbChunks.push(data.toString('utf-8'))
+            fbBuffers.push(data)
+          }
+          let fbResult: { exitCode: number | null }
+          try {
+            fbResult = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: fbWrapOnData })
+          } catch {
+            return r as { exitCode: number | null }
+          }
+          const fbOutput = fbChunks.join('')
+          if (detectMsysSandboxCrash(fbOutput, fbResult.exitCode)) {
+            return r
+          }
+          gitBashCrashed = true
+          // Annotate before replaying buffered fallback output so toolResult is前置
+          opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))
+          for (const b of fbBuffers) opts.onData(b)
+          if (detectSandboxDenial(fbOutput)) {
+            opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
+          }
+          gate.record(command, fbResult.exitCode)
+          return fbResult
         }
-        return r
-      })
+      }
+
+      return r
     },
   }
 
