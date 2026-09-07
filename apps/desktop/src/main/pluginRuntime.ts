@@ -669,6 +669,49 @@ export async function provideHostServices(): Promise<void> {
     const a = args as { sessionId: string }
     return ensureSessionDir(a.sessionId)
   })
+  provideHostService('setPluginConfig', async (args, callerSlug) => {
+    if (!callerSlug) throw new Error('[hostBridge] setPluginConfig requires caller context')
+    const a = args as { slug?: string; patch: Record<string, unknown>; config?: Record<string, unknown> }
+    const patch = (a.patch ?? a.config) as Record<string, unknown> | undefined
+    if (!patch || typeof patch !== 'object') throw new Error('patch/config required')
+    const { setPluginConfig } = await import('./pluginsStore')
+    const { syncPluginProviders } = await import('./agent/modelAuth')
+    // dataRoot fallback: module state may be unset if a pack calls before init.
+    let dataRoot: string
+    try {
+      dataRoot = getAutomationsDataRoot()
+    } catch {
+      const { app } = await import('electron')
+      dataRoot = (await import('node:path')).join(app.getPath('appData'), 'Fatiao')
+      console.warn(`[hostBridge] setPluginConfig: dataRoot uninitialized, fell back to ${dataRoot}`)
+    }
+    const { join } = await import('node:path')
+    const { pluginsRoot, readPluginConfig } = await import('./pluginsStore')
+    // slug-bound: force to callerSlug regardless of args
+    const merged = { ...readPluginConfig(join(pluginsRoot(dataRoot), callerSlug)), ...patch }
+    console.log(`[hostBridge] setPluginConfig slug=${callerSlug} keys=${Object.keys(patch).join(',')} dataRoot=${dataRoot}`)
+    let detail
+    try {
+      detail = setPluginConfig(dataRoot, callerSlug, merged as any)
+    } catch (err) {
+      console.error(`[hostBridge] setPluginConfig WRITE FAILED slug=${callerSlug}: ${err instanceof Error ? err.message : String(err)}`)
+      throw err
+    }
+    console.log(`[hostBridge] setPluginConfig wrote config for ${callerSlug}: ${Object.keys(detail.config).join(',')}`)
+    await syncPluginProviders(dataRoot).catch((e) => {
+      console.error(`[hostBridge] syncPluginProviders failed: ${e instanceof Error ? e.message : String(e)}`)
+    })
+    try { const { notifyProvidersChanged } = await import('./agent/modelAuthIpc'); notifyProvidersChanged() } catch {}
+    return detail.config
+  })
+  provideHostService('getPluginConfig', async (args, callerSlug) => {
+    if (!callerSlug) throw new Error('[hostBridge] getPluginConfig requires caller context')
+    const { readPluginConfig, pluginsRoot } = await import('./pluginsStore')
+    const { join } = await import('node:path')
+    const dataRoot = getAutomationsDataRoot()
+    // slug-bound: ignore any slug in args, return caller's config unmasked
+    return readPluginConfig(join(pluginsRoot(dataRoot), callerSlug))
+  })
 }
 
 // Provide once at module init (host owns these services; the pack merely calls

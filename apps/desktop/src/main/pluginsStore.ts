@@ -63,7 +63,7 @@ export type PluginProviderModel = {
 }
 
 export type PluginProvider = {
-  baseUrl: string // https only (shape check: must start with https://)
+  baseUrl: string // http:// or https:// (shape check: must start with http:// or https://)
   models: PluginProviderModel[] // 1–16
   headers?: Record<string, string> // static; may contain {{config.key}} — do not interpolate here
   auth?: PluginProviderAuth // default 'public'
@@ -389,8 +389,9 @@ function checkProviderBaseUrl(baseUrl: string): string | null {
     }
     return null
   }
-  if (!baseUrl.startsWith('https://')) {
-    return 'provider.baseUrl must be an https:// URL'
+  // http and https both allowed (private loopback included)
+  if (!baseUrl.startsWith('https://') && !baseUrl.startsWith('http://')) {
+    return 'provider.baseUrl must be an http:// or https:// URL'
   }
   return null
 }

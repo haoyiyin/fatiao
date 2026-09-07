@@ -440,6 +440,7 @@ export function seedBundledPlugins(dataRoot: string): void {
   }
   const tombstoneSet = new Set(tombstoned)
   for (const slug of slugs) {
+    // deepseek-web / doubao-web now ship WITH the app (see AGENTS.md rule 24).
     if (slug === 'windows') continue // 随包不带，工坊可装
     if (tombstoneSet.has(slug)) continue
     const src = join(seedRoot, slug)

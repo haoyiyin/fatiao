@@ -105,10 +105,13 @@ check('pluginProviderId prefix', pluginProviderId('free-ai') === 'plugin_free-ai
   check('interpolate rejects CRLF in value', !r.ok)
 }
 
-// assertPluginProviderUrl
-check('url rejects http', !assertPluginProviderUrl('http://api.example.com/v1').ok)
-check('url rejects loopback', !assertPluginProviderUrl('https://127.0.0.1/v1').ok)
+// assertPluginProviderUrl — http + private loopback globally allowed
+check('url accepts http public host', assertPluginProviderUrl('http://api.example.com/v1').ok)
+check('url accepts http loopback', assertPluginProviderUrl('http://127.0.0.1:17890/v1').ok)
+check('url accepts https loopback', assertPluginProviderUrl('https://127.0.0.1/v1').ok)
 check('url accepts https public host', assertPluginProviderUrl('https://api.example.com/v1').ok)
+check('url rejects file', !assertPluginProviderUrl('file:///C:/Windows').ok)
+check('url rejects javascript', !assertPluginProviderUrl('javascript:alert(1)').ok)
 
 {
   const r = interpolateProviderBaseUrl('https://{{config.host}}/v1', { host: 'api.example.com' })
@@ -127,8 +130,8 @@ check('url accepts https public host', assertPluginProviderUrl('https://api.exam
   check('interpolateProviderBaseUrl missing key becomes empty', r.ok && r.baseUrl === 'https:///v1')
 }
 check(
-  'assertPluginProviderUrl rejects interpolated http',
-  !assertPluginProviderUrl('http://evil.example/v1').ok,
+  'assertPluginProviderUrl allows http',
+  assertPluginProviderUrl('http://evil.example/v1').ok,
 )
 
 // toPluginProviderConfig

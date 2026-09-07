@@ -263,7 +263,12 @@ for (const [i, url] of ['http://127.0.0.1/', 'file:///C:/Windows', 'https://169.
     ],
   })
   const res = await invokePluginTool(dataRoot, `plugin.${r.slug}.go`, {})
-  check(res.ok === false, `P2 http reject at assertSafeUrl (${url})`)
+  if (url.startsWith('file:') || url.startsWith('javascript:')) {
+    check(res.ok === false, `P2 file/javascript reject at assertSafeUrl (${url})`)
+  } else {
+    // http + private globally allowed — must not be SSRF-blocked
+    check(res.fatiaoCode !== 'E_FETCH_SSRF', `P2 http/private not SSRF (${url})`)
+  }
 }
 
 setPluginEnabled(dataRoot, rt.slug, false)
@@ -324,10 +329,20 @@ const flatHttp = authorPlugin(dataRoot, {
     },
   ],
 })
-check(
-  (await invokePluginTool(dataRoot, `plugin.${flatHttp.slug}.go`, {})).ok === false,
-  'P4 flat http url invokes (rejected at assertSafeUrl)',
-)
+{
+  const r2 = await invokePluginTool(dataRoot, `plugin.${flatHttp.slug}.go`, {})
+  check(r2.fatiaoCode !== 'E_FETCH_SSRF', 'P4 flat http url gate allows (not SSRF)')
+}
+// gate not no-op: file: still rejected
+{
+  const fileFlat = authorPlugin(dataRoot, {
+    slug: 'flat-file',
+    name: 'Flat File',
+    description: 'flat file url',
+    tools: [{ name: 'go', description: 'go', kind: 'http', parameters: { type: 'object', properties: {} }, url: 'file:///C:/Windows' }],
+  })
+  check((await invokePluginTool(dataRoot, `plugin.${fileFlat.slug}.go`, {})).ok === false, 'P4 flat file url still rejected')
+}
 
 // ── rejects ──
 function authorFails(slug, name, desc) {
@@ -731,8 +746,8 @@ function providerFails(slug, provider, options) {
   }
 }
 check(
-  providerFails('prov-http', { baseUrl: 'http://api.example.com/v1', models: [{ id: 'm' }] }),
-  'reject http baseUrl',
+  !providerFails('prov-http', { baseUrl: 'http://api.example.com/v1', models: [{ id: 'm' }] }),
+  'accept http baseUrl',
 )
 check(
   providerFails('prov-no-models', { baseUrl: 'https://api.example.com/v1', models: [] }),
@@ -1144,7 +1159,7 @@ check(!/from ['\"].*llmConfig/.test(storeSrc), 'pluginsStore has no llmConfig im
 check(!/from ['\"].*modelAuth/.test(storeSrc), 'pluginsStore has no modelAuth import')
 
 // ── clean up P2 plugins so the original P1 remove assert still sees an empty root ──
-for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'knowledge-ui', 'models-prov']) {
+for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'flat-file', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'knowledge-ui', 'models-prov']) {
   removePlugin(dataRoot, slug)
 }
 
@@ -1371,7 +1386,14 @@ rmSync(importRoot, { recursive: true, force: true })
     const seedData = join(tmpdir(), 'fatiao-slot-demo-seed-' + process.pid)
     rmSync(seedData, { recursive: true, force: true })
     seedBundledPlugins(seedData)
+    // deepseek-web / doubao-web ship with the app now — only windows is
+    // still workshop-only.
+    const SEED_SKIP = new Set(['windows'])
     for (const slug of seedPacks) {
+      if (SEED_SKIP.has(slug)) {
+        check(!fs.existsSync(join(seedData, 'agent', 'plugins', slug, 'plugin.json')), `seed skips ${slug}/ (workshop-only)`)
+        continue
+      }
       check(
         fs.existsSync(join(seedData, 'agent', 'plugins', slug, 'plugin.json')),
         `seed copies ${slug}/plugin.json (manifest SoR)`,

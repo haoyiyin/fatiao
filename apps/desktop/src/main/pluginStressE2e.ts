@@ -194,9 +194,12 @@ async function main(): Promise<number> {
     const s = familyStart()
     await runCase('web.fetch', {}, okFalse, 'missing url → ok:false')
     await runCase('web.fetch', { url: '' }, okFalse, 'empty url → ok:false')
-    await runCase('web.fetch', { url: 'http://example.com' }, o => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF', 'http:// → E_FETCH_SSRF')
-    await runCase('web.fetch', { url: 'https://127.0.0.1/' }, o => !o.ok, '127.0.0.1 → SSRF reject')
-    await runCase('web.fetch', { url: 'https://10.0.0.1/' }, o => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF', '10.0.0.1 → E_FETCH_SSRF')
+    // http + private loopback are no longer SSRF (Slice 2 policy); only file:/javascript: are hard-denied
+    const notSsrf = (o: Observation) => !(o.ok === false && o.fatiaoCode === 'E_FETCH_SSRF')
+    await runCase('web.fetch', { url: 'file:///etc/passwd' }, o => !o.ok, 'file:// → deny')
+    await runCase('web.fetch', { url: 'http://example.com' }, notSsrf, 'http:// not SSRF (ok or E_FETCH_NETWORK/TIMEOUT)')
+    await runCase('web.fetch', { url: 'https://127.0.0.1/' }, notSsrf, '127.0.0.1 not SSRF')
+    await runCase('web.fetch', { url: 'https://10.0.0.1/' }, notSsrf, '10.0.0.1 not SSRF')
     // valid fetch (network may be slow/flaky — accept ok OR classified fetch failure, not hang)
     {
       const obs = await withTimeout(invokeTool('web.fetch', { url: 'https://example.com/', timeoutMs: 15000 }), 20000, 'web.fetch example.com')

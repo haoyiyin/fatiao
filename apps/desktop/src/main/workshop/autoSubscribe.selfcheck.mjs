@@ -123,9 +123,15 @@ try {
   const plan2 = computeAutoSubPlan(catalog, new Set(), new Set(), { '102': { kind: 'skill', slug: 'b' } })
   check('plan: existing map entry skipped', plan2.every((p) => p.itemId !== '102'))
   check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has windows', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('windows'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has deepseek-web', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('deepseek-web'))
+  check('plan: AUTO_SUBSCRIBE_SKIP_PLUGINS has doubao-web', AUTO_SUBSCRIBE_SKIP_PLUGINS.has('doubao-web'))
   const winCatalog = { version: 1, skills: {}, plugins: { windows: '3790848624', freeai: '3794954617' } }
   const winPlan = computeAutoSubPlan(winCatalog, new Set(), new Set(), {})
   check('plan: windows skipped (随包不带，工坊可装)', winPlan.every((p) => p.slug !== 'windows') && winPlan.some((p) => p.slug === 'freeai'))
+  const webCatalog = { version: 1, skills: {}, plugins: { 'deepseek-web': '3797420598', 'doubao-web': '3797420928', freeai: '3794954617' } }
+  const webPlan = computeAutoSubPlan(webCatalog, new Set(), new Set(), {})
+  check('plan: deepseek-web skipped (随包不带，工坊可装)', webPlan.every((p) => p.slug !== 'deepseek-web') && webPlan.some((p) => p.slug === 'freeai'))
+  check('plan: doubao-web skipped (随包不带，工坊可装)', webPlan.every((p) => p.slug !== 'doubao-web'))
   // Real catalog still ships windows — plan must not auto-subscribe it
   try {
     const realRaw = readFileSync(joinPath(process.cwd(), 'apps/desktop/resources/workshop/catalog.json'), 'utf-8')

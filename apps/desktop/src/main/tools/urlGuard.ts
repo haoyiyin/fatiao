@@ -97,9 +97,10 @@ export function assertSafeUrl(raw: string): { ok: true; url: URL } | { ok: false
     return { ok: false, message: `Invalid URL: ${raw}`, fatiaoCode: FatiaoErrorCode.FETCH_BAD_URL }
   }
 
-  // Only HTTPS
-  if (url.protocol !== 'https:') {
-    return { ok: false, message: `Only HTTPS URLs are allowed, got: ${url.protocol}`, fatiaoCode: FatiaoErrorCode.FETCH_SSRF }
+  // Product decision: global http+private open; blast radius includes web.fetch.
+  // Only http: and https: are allowed — reject file:, javascript:, data:, etc.
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return { ok: false, message: `Only HTTP and HTTPS URLs are allowed, got: ${url.protocol}`, fatiaoCode: FatiaoErrorCode.FETCH_SSRF }
   }
 
   const hostname = url.hostname
@@ -107,22 +108,6 @@ export function assertSafeUrl(raw: string): { ok: true; url: URL } | { ok: false
   // Reject empty hostname
   if (!hostname) {
     return { ok: false, message: 'URL has no hostname', fatiaoCode: FatiaoErrorCode.FETCH_BAD_URL }
-  }
-
-  // Reject raw IPv4 or IPv6 literal that is private
-  if (hostname.includes('.')) {
-    // Could be IPv4 literal or hostname
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
-      if (isPrivateIPv4(hostname)) {
-        return { ok: false, message: `URL resolves to private address: ${hostname}`, fatiaoCode: FatiaoErrorCode.FETCH_SSRF }
-      }
-    }
-  } else if (hostname.startsWith('[') && hostname.endsWith(']')) {
-    // IPv6 literal
-    const ip = hostname.slice(1, -1)
-    if (isPrivateIPv6(ip)) {
-      return { ok: false, message: `URL resolves to private address: ${hostname}`, fatiaoCode: FatiaoErrorCode.FETCH_SSRF }
-    }
   }
 
   return { ok: true, url }
@@ -157,15 +142,6 @@ export async function assertResolvedIp(
     return { ok: false, message: `DNS resolution failed for: ${hostname}`, fatiaoCode: FatiaoErrorCode.FETCH_NETWORK }
   }
 
-  for (const ip of ips) {
-    if (isPrivateIp(ip)) {
-      return {
-        ok: false,
-        message: `Hostname ${hostname} resolved to private IP: ${ip}`,
-        fatiaoCode: FatiaoErrorCode.FETCH_SSRF,
-      }
-    }
-  }
-
+  // Product decision: global http+private open — resolved private IPs are allowed.
   return { ok: true }
 }

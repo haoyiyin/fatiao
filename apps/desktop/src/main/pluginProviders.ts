@@ -129,8 +129,5 @@ export function assertPluginProviderUrl(
 ): { ok: true; url: URL } | { ok: false; message: string } {
   const safe = assertSafeUrl(baseUrl)
   if (!safe.ok) return { ok: false, message: safe.message }
-  if (safe.url.protocol !== 'https:') {
-    return { ok: false, message: `Only HTTPS URLs are allowed, got: ${safe.url.protocol}` }
-  }
   return { ok: true, url: safe.url }
 }

@@ -34,9 +34,10 @@ app.whenReady().then(async () => {
     check('looksBlocked.cloudflare', looksBlocked('<html><title>Just a moment...</title><div class="cf-chl"></div></html>', 200) === true, 'cf challenge → true')
     check('looksBlocked.captcha', looksBlocked('Please verify you are human captcha', 200) === true, 'captcha text → true')
 
-    // 4. SSRF: private IP literal must be rejected before any browser work
-    const bad = await fetchWithBrowser('https://127.0.0.1/secret', 5_000).then(() => null, (e: unknown) => e)
-    check('browserFetch.ssrf', bad !== null && (bad as { fatiaoCode?: string })?.fatiaoCode === 'E_FETCH_SSRF', `rejected=${bad !== null}`)
+    // 4. file:// (and javascript: if present) remain denied; http/private no longer SSRF (Slice 2)
+    // former https://127.0.0.1/secret SSRF case removed — private loopback now allowed through (Slice 1)
+    const bad = await fetchWithBrowser('file:///etc/passwd', 5_000).then(() => null, (e: unknown) => e)
+    check('browserFetch.deny', bad !== null, `file:// rejected=${bad !== null}`)
   } catch (e) {
     console.error('CRASH', e instanceof Error ? e.message : String(e))
     fail++

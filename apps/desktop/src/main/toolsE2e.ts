@@ -147,9 +147,10 @@ async function main(): Promise<number> {
   await runCase('process.kill', { pid: process.pid }, (o) => !o.ok && o.fatiaoCode === 'E_ACCESS_DENIED', 'deny self')
   await runCase('process.kill', { pid: 999_999_991 }, (o) => !o.ok && (o.fatiaoCode === 'ESRCH' || /not found/i.test(o.message ?? '')), 'ESRCH fake pid')
 
-  // web (network) — tolerate flaky network: classified failures are OK
-  await runCase('web.fetch', { url: 'http://example.com/' }, okFalse, 'http reject (HTTPS only)')
-  await runCase('web.fetch', { url: 'https://127.0.0.1/' }, okFalse, 'loopback SSRF reject')
+  // web (network) — http/private no longer SSRF (Slice 2); file: still denied elsewhere
+  const notSsrfEarly = (o: Observation) => !(o.ok === false && o.fatiaoCode === 'E_FETCH_SSRF')
+  await runCase('web.fetch', { url: 'http://example.com/' }, notSsrfEarly, 'http not SSRF')
+  await runCase('web.fetch', { url: 'https://127.0.0.1/' }, notSsrfEarly, 'loopback not SSRF')
   await runCase(
     'web.search',
     { query: 'fatiao' },
@@ -379,20 +380,11 @@ async function main(): Promise<number> {
   // Schema reject
   await runCase('web.fetch', {}, okFalse, 'missing url → ok:false')
   await runCase('web.fetch', { url: '' }, okFalse, 'empty url → ok:false')
-  // SSRF: http scheme denied
-  await runCase(
-    'web.fetch',
-    { url: 'http://example.com' },
-    (o) => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF',
-    'http:// → E_FETCH_SSRF',
-  )
-  // SSRF: private IP (10.x.x.x) denied
-  await runCase(
-    'web.fetch',
-    { url: 'https://10.0.0.1/' },
-    (o) => !o.ok && o.fatiaoCode === 'E_FETCH_SSRF',
-    '10.0.0.1 → E_FETCH_SSRF',
-  )
+  // http + private 10.x no longer SSRF (Slice 2); file: remains denied
+  const notSsrf = (o: Observation) => !(o.ok === false && o.fatiaoCode === 'E_FETCH_SSRF')
+  await runCase('web.fetch', { url: 'file:///etc/passwd' }, o => !o.ok, 'file:// → deny')
+  await runCase('web.fetch', { url: 'http://example.com' }, notSsrf, 'http:// not SSRF')
+  await runCase('web.fetch', { url: 'https://10.0.0.1/' }, notSsrf, '10.0.0.1 not SSRF')
   // Valid HTTPS page (example.com — stable, public)
   await runCase(
     'web.fetch',

@@ -152,8 +152,8 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
 // allowlisted host services via bridge.host.call — anything else (runAgentGoal,
 // invokePluginTool, etc. by arbitrary name) is unreachable. Widening the list
 // without review breaks the sandbox model.
-type HostServiceFn = (args: unknown) => unknown | Promise<unknown>
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir'] as const
+type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 /**
@@ -180,7 +180,7 @@ export function provideHostService(name: string, fn: HostServiceFn): void {
  * is not allowlisted or not currently provided (no silent no-op). Returns the
  * host function's result.
  */
-export async function callHostService(name: string, args: unknown): Promise<any> {
+export async function callHostService(name: string, args: unknown, callerSlug?: string): Promise<any> {
   if (!(HOST_SERVICE_ALLOWLIST as readonly string[]).includes(name)) {
     throw new Error(
       `[hostBridge] callHostService denied: '${name}' not in HOST_SERVICE_ALLOWLIST [${HOST_SERVICE_ALLOWLIST.join(', ')}]`,
@@ -190,7 +190,7 @@ export async function callHostService(name: string, args: unknown): Promise<any>
   if (!fn) {
     throw new Error(`[hostBridge] host service not provided: ${name}`)
   }
-  return fn(args)
+  return fn(args, callerSlug)
 }
 
 // ── Bridge factory ──
@@ -226,7 +226,7 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
 
     require: makeHostRequire(slug),
 
-    host: { call: (name: string, args: unknown) => callHostService(name, args) },
+    host: { call: (name: string, args: unknown) => callHostService(name, args, slug) },
 
     registerTool(name, fn, meta) {
       if (e.tools.has(name)) {

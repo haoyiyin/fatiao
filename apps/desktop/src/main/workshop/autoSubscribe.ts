@@ -148,7 +148,9 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
   )
 }
 
-export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows'])
+// deepseek-web / doubao-web ship with the app now, so they are seeded to disk
+// directly and must NOT be auto-subscribed from the workshop catalog.
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'deepseek-web', 'doubao-web'])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
