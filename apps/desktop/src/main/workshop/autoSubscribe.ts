@@ -148,9 +148,11 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
   )
 }
 
-// deepseek-web / doubao-web ship with the app now, so they are seeded to disk
-// directly and must NOT be auto-subscribed from the workshop catalog.
-export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'deepseek-web', 'doubao-web'])
+// Only windows is excluded: it is workshop-only (ships without the app).
+// deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
+// the offline baseline, the workshop subscription keeps the Steam copy in
+// sync for updates/reinstall.
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows'])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
