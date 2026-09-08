@@ -23,6 +23,7 @@ import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 
 import { extname, basename, sep } from 'path'
 import { onImportJobDone } from '../agent/sandbox/importJobRegistry'
 import { resolveSessionCwd } from '../session/store'
+import { appendDiag } from '../agent/agentDiag'
 
 
 // ── Result types ──
@@ -48,16 +49,47 @@ function formatZodError(err: z.ZodError): string {
 
 let getMainWindow: (() => BrowserWindow | null) | null = null
 
-function broadcastArtifactChanged(payload: {
-  id: string
-  artifactId: string
-  sessionId: string
-  meta: ArtifactMetaType
-}): void {
+function broadcastArtifactChanged(
+  payload: {
+    id: string
+    artifactId: string
+    sessionId: string
+    meta: ArtifactMetaType
+  },
+  attempt = 1,
+): void {
   const wnd = getMainWindow?.()
   if (wnd && !wnd.isDestroyed()) {
     wnd.webContents.send('artifact:changed', payload)
+    return
   }
+  const reason = !wnd ? 'wnd_null' : 'wnd_destroyed'
+  const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+  if (dr) {
+    try {
+      appendDiag(dr, {
+        phase: 'artifact.broadcast_failed',
+        artifactId: payload.artifactId,
+        sessionId: payload.sessionId,
+        attempt,
+        reason,
+      })
+    } catch {}
+  }
+  if (attempt < 4) {
+    const delay = attempt === 1 ? 200 : attempt === 2 ? 500 : 1000
+    setTimeout(() => broadcastArtifactChanged(payload, attempt + 1), delay)
+  }
+}
+// test-only: allow selfcheck to drive broadcast without electron window
+export function __testBroadcastArtifactChanged(
+  payload: { id: string; artifactId: string; sessionId: string; meta: ArtifactMetaType },
+  attempt = 1,
+): void {
+  broadcastArtifactChanged(payload, attempt)
+}
+export function __testSetGetMainWindow(fn: (() => BrowserWindow | null) | null): void {
+  getMainWindow = fn as unknown as typeof getMainWindow
 }
 
 // Module-level notifier for agent-tool writes. tools.ts reads it via getArtifactChangeNotifier()
@@ -94,8 +126,38 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   // Meta is re-derived from the saved doc so the renderer gets a consistent payload.
   setArtifactChangeNotifier(async (change) => {
     try {
-      const doc = await loadArtifact(change.artifactId)
-      if (!doc) return
+      let doc = await loadArtifact(change.artifactId)
+      if (!doc) {
+        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        if (dr) {
+          try {
+            appendDiag(dr, {
+              phase: 'artifact.broadcast_failed',
+              artifactId: change.artifactId,
+              sessionId: change.sessionId,
+              attempt: 1,
+              reason: 'load_null',
+            })
+          } catch {}
+        }
+        // file just written may not yet be visible — one short retry (fail-open)
+        await new Promise<void>((r) => setTimeout(r, 120))
+        doc = await loadArtifact(change.artifactId)
+        if (!doc) {
+          if (dr) {
+            try {
+              appendDiag(dr, {
+                phase: 'artifact.broadcast_failed',
+                artifactId: change.artifactId,
+                sessionId: change.sessionId,
+                attempt: 2,
+                reason: 'load_null',
+              })
+            } catch {}
+          }
+          return
+        }
+      }
       broadcastArtifactChanged({
         id: doc.id,
         artifactId: doc.id,
