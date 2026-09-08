@@ -13,12 +13,6 @@ export function resolveCmdExePath(): string | undefined {
   return existsSync(fallback) ? fallback : undefined
 }
 
-/** @deprecated — kept for reference; use resolveCmdExePath (no FATIAO_FS_ROOTS gate) */
-function resolveSandboxCmdPath(): string | undefined {
-  if (!process.env.FATIAO_FS_ROOTS) return undefined
-  return resolveCmdExePath()
-}
-
 /** argv after cmd.exe — pi getShellConfig always uses `-c`, which cmd treats as interactive. */
 export function cmdExecArgv(command: string): string[] {
   return ['/d', '/s', '/c', command]
@@ -139,16 +133,19 @@ export function detectSandboxDenial(output: string): boolean {
 // ── MSYS sandbox crash detection + fallback ──
 
 const MSYS_CRASH_SIGNS = ['NtCreateDirectoryObject', 'msys-2.0', 'BaseNamedObjects']
-const CRASH_EXIT_22 = 3221225477 // 0xC0000022 STATUS_ACCESS_DENIED
+// 3221225477 = 0xC0000005 STATUS_ACCESS_VIOLATION — Windows 报告 bash.exe 进程崩溃的 exit code；
+// stderr 内文本的 0xC0000022 (STATUS_ACCESS_DENIED) 是 NtCreateDirectoryObject 被拒的内因，不是 exit code。
+const CRASH_EXIT_05 = 3221225477 // 0xC0000005 STATUS_ACCESS_VIOLATION
+const CRASH_EXIT_22 = 3221225506 // 0xC0000022 STATUS_ACCESS_DENIED (defensive: token-restricted exit)
 const CRASH_EXIT_142 = 3221225794 // 0xC0000142 DLL_INIT_FAILED
 
 export function detectMsysSandboxCrash(output: string, exitCode: number | null | undefined): boolean {
-  if (exitCode !== CRASH_EXIT_22 && exitCode !== CRASH_EXIT_142) return false
+  if (exitCode !== CRASH_EXIT_05 && exitCode !== CRASH_EXIT_22 && exitCode !== CRASH_EXIT_142) return false
   return MSYS_CRASH_SIGNS.some((s) => output.includes(s))
 }
 
 export function buildMsysFallbackText(): string {
-  return '⚠ Git bash 在当前沙箱不可用 (0xC0000022)，已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
+  return '⚠ Git bash 在当前沙箱不可用（进程崩溃/访问受限），已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
 }
 
 function fallbackEnabled(): boolean {
@@ -204,19 +201,30 @@ export function createBashWithHardTimeout(
       }
 
       // Memo: if we already know bash is broken, go straight to cmd
+      // ponytail: unified with non-memo path — buffer first, annotate only after confirming cmd didn't double-crash
       if (gitBashCrashed && fallbackEnabled()) {
         const cmdOps = getCmdOps()
         if (cmdOps) {
-          const chunks: string[] = []
-          const wrapOnData = (data: Buffer) => {
-            chunks.push(data.toString('utf-8'))
-            opts.onData(data)
+          const fbChunks: string[] = []
+          const fbBuffers: Buffer[] = []
+          const fbWrapOnData = (data: Buffer) => {
+            fbChunks.push(data.toString('utf-8'))
+            fbBuffers.push(data)
           }
-          // Prepend fallback notice (same style as buildSandboxDenialText)
+          let r: { exitCode: number | null }
+          try {
+            r = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: fbWrapOnData })
+          } catch {
+            return { exitCode: 1 }
+          }
+          const fbOutput = fbChunks.join('')
+          if (detectMsysSandboxCrash(fbOutput, r.exitCode)) {
+            return r
+          }
           opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))
-          const r = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: wrapOnData })
+          for (const b of fbBuffers) opts.onData(b)
           gate.record(command, r.exitCode)
-          if (detectSandboxDenial(chunks.join(''))) {
+          if (detectSandboxDenial(fbOutput)) {
             opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
           }
           return r

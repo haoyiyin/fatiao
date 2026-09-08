@@ -64,8 +64,13 @@ check(detectMsysSandboxCrash('plain error no sign', 3221225477) === false, 'not 
 check(detectMsysSandboxCrash(crashOut, 3221225794) === true, 'detect: 0xC0000142 + signature')
 check(detectMsysSandboxCrash('no sign here', 3221225794) === false, 'not hit: 0xC0000142 without signature')
 check(detectMsysSandboxCrash(crashOut, 3221225794) === true, 'detect: 0xC0000142 + NtCreateDirectoryObject')
+check(detectMsysSandboxCrash(crashOut, 3221225506) === true, 'detect: 0xC0000022 (3221225506) + signature')
+check(detectMsysSandboxCrash('plain error no sign', 3221225506) === false, 'not hit: 0xC0000022 without signature')
+check(detectMsysSandboxCrash(crashOut, 3221225506) === true, 'detect: 0xC0000022 defensive')
 check(buildMsysFallbackText().includes('cmd.exe'), 'fallback text has cmd.exe')
 check(buildMsysFallbackText().includes('cmd 语法'), 'fallback text has cmd 语法')
+check(!buildMsysFallbackText().includes('0xC0000022'), 'fallback text no hardcoded 0xC0000022')
+check(buildMsysFallbackText().includes('自动改用 cmd.exe'), 'fallback text has 自动改用 cmd.exe')
 
 // ── helpers for exec tests ──
 function makeMockPi(baseExec, cmdExec) {
@@ -97,7 +102,8 @@ async function testFallbackLogic() {
   check(hit === true, 'fallback logic: crash detected')
 
   const annotation = buildMsysFallbackText()
-  check(annotation.includes('0xC0000022'), 'annotation has 0xC0000022')
+  check(!annotation.includes('0xC0000022'), 'annotation no hardcoded 0xC0000022')
+  check(annotation.includes('自动改用 cmd.exe'), 'annotation has 自动改用')
 
   // Double-crash: fallback also crashes → return original
   const fbCrashOut = crashOut
@@ -289,6 +295,29 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   __resetGitBashCrashedForTest()
 } else {
   console.log('SKIP: memo second-call test (non-win32 or no cmd)')
+}
+
+// Memo double-crash: when memo is set and cmd itself returns crash signature, no premature annotation
+// Pure-logic contract (platform-independent): detect would suppress annotation
+{
+  const memoCrashOut = crashOut
+  const wouldBeDoubleCrash = detectMsysSandboxCrash(memoCrashOut, 3221225477)
+  check(wouldBeDoubleCrash === true, 'memo double-crash: crash signature detected for suppression')
+  // On win32, verify second call after memo with a cmd that would double-crash returns without extra annotation
+  // We simulate by checking the buffered logic: annotation only after confirming not double-crash
+  const annotation = buildMsysFallbackText()
+  // The memo path now buffers before annotating, so a double-crash returns r without onData annotation
+  // Structural check: bashGuard.ts memo branch must not call opts.onData(buildMsys...) before fb double-crash check
+  const { readFileSync: _rf } = await import('node:fs')
+  const guardSrc = _rf(new URL('./bashGuard.ts', import.meta.url), 'utf-8')
+  const memoIdx = guardSrc.indexOf('gitBashCrashed && fallbackEnabled')
+  const memoSlice = guardSrc.slice(memoIdx, memoIdx + 1200)
+  const annotateIdx = memoSlice.indexOf('buildMsysFallbackText')
+  const doubleCrashIdx = memoSlice.indexOf('detectMsysSandboxCrash(fbOutput')
+  check(doubleCrashIdx !== -1 && annotateIdx !== -1 && doubleCrashIdx < annotateIdx, 'memo path: double-crash check before annotation (buffer-then-annotate)')
+  // Also verify old buggy pattern is gone: direct opts.onData(data) before annotate in memo branch
+  // The memo branch should buffer via fbBuffers, not stream via opts.onData(data) wrapper
+  check(!memoSlice.includes('wrapOnData') || memoSlice.includes('fbBuffers'), 'memo path: buffers via fbBuffers not direct wrapOnData')
 }
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
