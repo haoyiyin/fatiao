@@ -406,14 +406,29 @@ export async function importSessionCwdFile(opts: {
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
     importIndex.set(key, artifactId)
-    void import('./ipc')
-      .then((m) => {
-        const notifier = m.getArtifactChangeNotifier()
-        if (notifier) notifier({ artifactId, sessionId: opts.sessionId })
-      })
-      .catch(() => {
-        /* fail-open: node selfcheck has no electron ipc */
-      })
+    const broadcastWithRetry = (attempt: number): void => {
+      void import('./ipc')
+        .then((m) => {
+          const notifier = m.getArtifactChangeNotifier()
+          if (!notifier) {
+            appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: 'notifier_null' })
+            if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
+            return
+          }
+          try {
+            notifier({ artifactId, sessionId: opts.sessionId })
+          } catch (err) {
+            appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) })
+            if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
+          }
+        })
+        .catch((err) => {
+          // fail-open: node selfcheck has no electron ipc (first attempt)
+          appendDiag(process.env['FATIAO_DATA_ROOT'] ?? '', { phase: 'artifact.broadcast_failed', artifactId, sessionId: opts.sessionId, attempt, reason: err instanceof Error ? err.message.slice(0, 200) : String(err).slice(0, 200) })
+          if (attempt === 1) setTimeout(() => broadcastWithRetry(2), 150)
+        })
+    }
+    broadcastWithRetry(1)
     tCardBuilt = performance.now()
     outcome = 'ok'
     emit({ artifactId: meta.id })

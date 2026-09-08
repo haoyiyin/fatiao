@@ -394,6 +394,15 @@ export function handleHostToolCall(opts: {
     hostToolControllers.set(callId, abortController)
   }
   const toolSignal = abortController.signal
+  let replied = false
+  let pendingResult: { ok: boolean; value?: unknown; message?: string } | null = null
+  const safeReply = (r: { ok: boolean; value?: unknown; message?: string }): void => {
+    if (replied || opts.settled()) return
+    replied = true
+    pendingResult = r
+    if (r.ok) reply({ type: 'tool_result', callId, ok: true, value: r.value })
+    else reply({ type: 'tool_result', callId, ok: false, message: r.message })
+  }
 
   void runBound(async () => {
     try {
@@ -409,7 +418,7 @@ export function handleHostToolCall(opts: {
           ok: false,
           message: abortMsg,
         })
-        reply({ type: 'tool_result', callId, ok: false, message: abortMsg })
+        safeReply({ ok: false, message: abortMsg })
         return
       }
       // Phase 2: mode-aware gate — denyList already excluded from allowlist.
@@ -426,7 +435,7 @@ export function handleHostToolCall(opts: {
           ok: false,
           message: denyMsg,
         })
-        reply({ type: 'tool_result', callId, ok: false, message: denyMsg })
+        safeReply({ ok: false, message: denyMsg })
         return
       }
       if (gate === 'ask') {
@@ -446,12 +455,7 @@ export function handleHostToolCall(opts: {
             ok: false,
             message: `tool approval rejected: ${registryName}`,
           })
-          reply({
-            type: 'tool_result',
-            callId,
-            ok: false,
-            message: `tool approval rejected: ${registryName}`,
-          })
+          safeReply({ ok: false, message: `tool approval rejected: ${registryName}` })
           return
         }
       }
@@ -485,11 +489,7 @@ export function handleHostToolCall(opts: {
         message: result.ok ? undefined : result.message,
       })
 
-      reply(
-        result.ok
-          ? { type: 'tool_result', callId, ok: true, value: result.value }
-          : { type: 'tool_result', callId, ok: false, message: result.message },
-      )
+      safeReply(result.ok ? { ok: true, value: result.value } : { ok: false, message: result.message })
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         if (opts.settled()) return
@@ -519,7 +519,7 @@ export function handleHostToolCall(opts: {
           ok: false,
           message: abortMsg,
         })
-        reply({ type: 'tool_result', callId, ok: false, message: abortMsg })
+        safeReply({ ok: false, message: abortMsg })
         return
       }
       if (opts.settled()) return
@@ -535,8 +535,9 @@ export function handleHostToolCall(opts: {
         message: errMsg,
       })
 
-      reply({ type: 'tool_result', callId, ok: false, message: errMsg })
+      safeReply({ ok: false, message: errMsg })
     } finally {
+      if (!replied && pendingResult && !opts.settled()) safeReply(pendingResult)
       if (isToolCancelEnabled()) hostToolControllers.delete(callId)
     }
   })

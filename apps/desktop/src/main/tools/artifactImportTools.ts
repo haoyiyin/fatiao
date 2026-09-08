@@ -42,18 +42,20 @@ export const IMPORT_ASYNC_AUTO_THRESHOLD = 10 * 1024 * 1024
 export const ImportSchema = z.object({
   path: z.string().min(1).max(1024),
   preferFile: z.boolean().optional().describe('true when user explicitly asked to send file to chat (发文件给我/发送到聊天); agent sets this when intent is file delivery'),
-  async: z.boolean().optional().describe('true to import in background: host returns {accepted:true,jobId} immediately and pushes card when done. Auto-enabled for files >10MB.'),
+  asyncMode: z.boolean().optional().describe('true to import in background: host returns {accepted:true,jobId} immediately and pushes card when done. Auto-enabled for files >10MB.'),
+  // deprecated alias: keep for compat so old LLM prompts / cached toolCalls using `async` still parse
+  async: z.boolean().optional().describe('deprecated alias for asyncMode; prefer asyncMode'),
 })
 
 const artifactImportTool: ToolDef = {
   name: 'artifact.import',
   timeoutMs: 300_000,
   description:
-    '把会话目录里已有文件发卡 / Use when a file already exists in the session cwd and the user asked for that file in chat. When user explicitly asks to "send file to chat" / "发文件给我" / "发送到聊天", set preferFile:true so the card is a file card (with preview when possible) instead of an html preview card. Set async:true for large/slow files: host returns {accepted:true,jobId} immediately and the card appears later; files >10MB auto-use async when FATIAO_IMPORT_ASYNC!=0.',
+    '把会话目录里已有文件发卡 / Use when a file already exists in the session cwd and the user asked for that file in chat. When user explicitly asks to "send file to chat" / "发文件给我" / "发送到聊天", set preferFile:true so the card is a file card (with preview when possible) instead of an html preview card. Set asyncMode:true (alias async for compat) for large/slow files: host returns {accepted:true,jobId} immediately and the card appears later; files >10MB auto-use async when FATIAO_IMPORT_ASYNC!=0.',
   schema: ImportSchema,
   fn: async (args, ctx?: { signal?: AbortSignal }): Promise<Observation> => {
-    const { path, preferFile } = args as z.infer<typeof ImportSchema> & { async?: boolean }
-    const asyncFlag = (args as { async?: boolean }).async ?? false
+    const { path, preferFile, asyncMode, async: asyncLegacy } = args as z.infer<typeof ImportSchema>
+    const asyncFlag = asyncMode ?? asyncLegacy ?? false
     const sid = getCurrentAgentSessionId()
     const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
     if (!sid || !dataRoot) {

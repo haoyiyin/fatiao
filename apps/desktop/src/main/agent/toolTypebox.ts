@@ -22,7 +22,6 @@ function zodToPiParameters(schema: z.ZodType<unknown>): TSchema {
 export function parametersForRegistry(name: string): TSchema {
   const hit = cache.get(name)
   if (hit) return hit
-
   const def = getTool(name)
   if (!def) {
     throw new Error(`No tool registered for schema: ${name}`)

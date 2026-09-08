@@ -31,6 +31,8 @@ export type HostToWorker =
       editLastUser?: boolean
       /** Attached knowledge base id+name pairs for the system prompt. */
       kbs?: Array<{ id: string; name: string }>
+      /** Fingerprint of toolParameters for session reuse freshness (slice-2). */
+      toolParametersHash?: string
       /** Mirror of last known TaskState so worker rehydrates after restart. */
       initialTodoState?: {
         tasks: Array<{

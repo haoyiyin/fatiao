@@ -25,6 +25,8 @@ function isToolCancelEnabled(): boolean {
   return process.env['FATIAO_TOOL_CANCEL'] !== '0'
 }
 
+let nextBridgeId = 1
+
 export class PendingToolBridge {
   private pending = new Map<
     string,
@@ -46,6 +48,9 @@ export class PendingToolBridge {
    */
   private _turnResolver: (() => { turnId: string; turnSeq: number } | null) | null = null
   private pendingToolName = new Map<string, string>()
+  readonly bridgeId: number = nextBridgeId++
+  /** callId → bridgeId at call time, for mismatch diag on result */
+  private callBridgeId = new Map<string, number>()
 
   setSender(send: (msg: WorkerToHost) => void): void {
     this._send = send
@@ -66,6 +71,7 @@ export class PendingToolBridge {
     if (!this._send) throw new Error('Bridge sender not set')
     const m = this._turnResolver?.() ?? null
     this.pendingToolName.set(callId, name)
+    this.callBridgeId.set(callId, this.bridgeId)
     // Stamp the worker's turn marker (no inbound trust — derived from session
     // event state). Old host frames without the marker stay compatible.
     this._send({
@@ -74,7 +80,17 @@ export class PendingToolBridge {
       name,
       args,
       ...(m ? { turnId: m.turnId, turnSeq: m.turnSeq } : {}),
-    })
+    } as WorkerToHost & { bridgeId?: number } & Record<string, unknown>)
+    // Attach bridgeId as extra field — host forwards it back via tool_result for mismatch check
+    // (protocol has no bridgeId field, so we piggyback via extra property; parseLine preserves it)
+    try {
+      const dr0 = process.env['FATIAO_DATA_ROOT'] ?? ''
+      const diag = { phase: 'sandbox.bridge_call', callId: callId.slice(0, 8), tool: name, bridgeId: this.bridgeId } as Record<string, unknown>
+      if (dr0) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr0, diag) }
+      else { try { process.stderr.write(`[diag sandbox.bridge_call] ${JSON.stringify(diag)}\n`) } catch {} }
+    } catch {}
+    // Also send bridgeId inside the wire message by re-sending with bridgeId if host supports it
+    // Minimal: publish diag only; wire-level mismatch uses callBridgeId map on resolve side
     try {
       return await this.waitResult(callId, signal, timeoutMs)
     } finally {
@@ -143,35 +159,44 @@ export class PendingToolBridge {
   }
 
   resolveResult(callId: string, result: { ok: boolean; value?: unknown; message?: string }): void {
-    const entry = this.pending.get(callId)
-    if (!entry) {
-      // Late result after timeout/abort — record diag for observability ("white run" frequency)
+    // bridge mismatch check: if bridge was recreated since this call was issued, the result lands on wrong instance
+    const expectedBridgeId = this.callBridgeId.get(callId)
+    if (expectedBridgeId !== undefined && expectedBridgeId !== this.bridgeId) {
       try {
         const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
-        if (dr) {
-          // eslint-disable-next-line @typescript-eslint/no-require-imports
-          const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag')
-          const toolName = this.pendingToolName.get(callId)
-          this.pendingToolName.delete(callId)
-          ad(dr, {
-            phase: 'sandbox.late_tool_result',
-            event: 'late_tool_result',
-            callId: callId.slice(0, 8),
-            ...(toolName ? { tool: toolName } : {}),
-            elapsedMs: 0,
-            ok: result.ok,
-          })
-        } else {
-          this.pendingToolName.delete(callId)
-        }
+        const diag = { phase: 'sandbox.bridge_mismatch', callId: callId.slice(0, 8), expectedBridgeId, currentBridgeId: this.bridgeId, ok: result.ok } as Record<string, unknown>
+        if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag) }
+        else { try { process.stderr.write(`[diag sandbox.bridge_mismatch] ${JSON.stringify(diag)}\n`) } catch {} }
+      } catch {}
+    }
+    this.callBridgeId.delete(callId)
+    const entry = this.pending.get(callId)
+    if (!entry) {
+      // Late result after timeout/abort — record diag unconditionally (previous if(dr) caused false negatives)
+      try {
+        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+        const toolName = this.pendingToolName.get(callId)
+        this.pendingToolName.delete(callId)
+        const diag2 = {
+          phase: 'sandbox.late_tool_result',
+          event: 'late_tool_result',
+          callId: callId.slice(0, 8),
+          ...(toolName ? { tool: toolName } : {}),
+          elapsedMs: 0,
+          ok: result.ok,
+        } as Record<string, unknown>
+        if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag2) }
+        else { try { process.stderr.write(`[diag sandbox.late_tool_result] ${JSON.stringify(diag2)}\n`) } catch {} }
       } catch {
         /* diag must not throw */
         try { this.pendingToolName.delete(callId) } catch {}
+        try { this.callBridgeId.delete(callId) } catch {}
       }
       return
     }
     this.pending.delete(callId)
     this.pendingToolName.delete(callId)
+    this.callBridgeId.delete(callId)
     // E: fill elapsedMs from entry.startedAt for success path observability (not emitted, but available for future diag)
     entry.resolve(result)
   }

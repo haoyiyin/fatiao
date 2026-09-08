@@ -1,5 +1,6 @@
 import { join } from 'path'
 import { cpus, homedir, tmpdir } from 'os'
+import { createHash } from 'crypto'
 import { mkdirSync } from 'fs'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
@@ -606,7 +607,89 @@ function makeEntry(
         settled: () => c.settled,
         onEvent,
         reply: (replyMsg) => {
-          if (!c.settled) entry.child.stdin.write(encode(replyMsg))
+          if (c.settled) {
+            try {
+              const dr2 = c.dr || process.env['FATIAO_DATA_ROOT'] || ''
+              if (dr2) appendDiag(dr2, { phase: 'sandbox.tool_result_dropped_settled', callId: (replyMsg as { callId?: string }).callId?.slice(0, 8), ok: (replyMsg as { ok?: boolean }).ok })
+              else process.stderr.write(`[diag sandbox.tool_result_dropped_settled] callId=${(replyMsg as { callId?: string }).callId?.slice(0, 8)} ok=${(replyMsg as { ok?: boolean }).ok}\n`)
+            } catch {}
+            return
+          }
+          const encoded = encode(replyMsg)
+          const callIdShort = (replyMsg as { callId?: string }).callId?.slice(0, 8)
+          const okVal = (replyMsg as { ok?: boolean }).ok
+          const toolName = (replyMsg as { value?: unknown }).value && typeof (replyMsg as { value: { tool?: string } }).value === 'object' ? undefined : undefined
+          // ponytail: 3 retries max + drain backpressure + error diag; upgrade to queue if loss persists
+          const diagWrite = (phase: string, extra: Record<string, unknown>): void => {
+            try {
+              const dr2 = c.dr || process.env['FATIAO_DATA_ROOT'] || ''
+              if (dr2) appendDiag(dr2, { phase, callId: callIdShort, ok: okVal, ...extra })
+              else process.stderr.write(`[diag ${phase}] callId=${callIdShort} ${JSON.stringify(extra)}\n`)
+            } catch {}
+          }
+          let written = false
+          let writeOk: boolean | undefined
+          let writeBytes = encoded.length
+          const tryWrite = (attempt: number): void => {
+            if (c.settled) {
+              diagWrite('sandbox.tool_result_dropped_settled', { attempt })
+              return
+            }
+            const stdin = entry.child.stdin as unknown as NodeJS.WritableStream & { write(d: string): boolean; writable?: boolean; destroyed?: boolean; once(e: string, cb: (...a: unknown[])=>void): void; removeListener(e: string, cb: (...a: unknown[])=>void): void }
+            if (!stdin || (stdin as { destroyed?: boolean }).destroyed || (stdin as { writable?: boolean }).writable === false) {
+              diagWrite('sandbox.tool_result_write_failed', { error: 'stdin not writable', attempt })
+              try {
+                if ((replyMsg as { ok?: boolean }).ok && (replyMsg as { value?: unknown }).value && typeof (replyMsg as { value: { id?: string } }).value === 'object') {
+                  const v = (replyMsg as { value: { id?: string; artifactId?: string } }).value
+                  const artifactId = v.id ?? v.artifactId
+                  if (artifactId) {
+                    void import('../../artifact/ipc').then((m) => {
+                      const n = m.getArtifactChangeNotifier()
+                      if (n) n({ artifactId, sessionId: c.sessionId })
+                    }).catch(() => {})
+                  }
+                }
+              } catch {}
+              return
+            }
+            let ok: boolean
+            try {
+              ok = stdin.write(encoded)
+              if (attempt === 1) { written = true; writeOk = ok; writeBytes = encoded.length }
+              if (attempt === 1) diagWrite('sandbox.tool_result_written', { bytes: writeBytes, writeOk: ok, attempt })
+            } catch (err) {
+              diagWrite('sandbox.tool_result_write_failed', { error: err instanceof Error ? err.message : String(err), attempt })
+              if (attempt < 3) setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
+              return
+            }
+            if (!ok) {
+              if (attempt >= 3) {
+                diagWrite('sandbox.tool_result_write_failed', { error: 'backpressure retries exhausted', attempt })
+                return
+              }
+              const drainTimer = setTimeout(() => {
+                stdin.removeListener('drain', onDrain)
+                stdin.removeListener('error', onError)
+                diagWrite('sandbox.tool_result_write_failed', { error: 'drain timeout', attempt })
+                if (attempt < 3) setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
+              }, 2000)
+              if (typeof (drainTimer as unknown as { unref?: () => void }).unref === 'function') (drainTimer as unknown as { unref: () => void }).unref()
+              const onDrain = (): void => {
+                clearTimeout(drainTimer)
+                stdin.removeListener('error', onError)
+                tryWrite(attempt + 1)
+              }
+              const onError = (err: Error): void => {
+                clearTimeout(drainTimer)
+                stdin.removeListener('drain', onDrain)
+                diagWrite('sandbox.tool_result_write_failed', { error: err.message, attempt })
+                if (attempt < 3) setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
+              }
+              stdin.once('drain', onDrain)
+              stdin.once('error', onError)
+            }
+          }
+          tryWrite(1)
         },
       })
       return
@@ -689,6 +772,15 @@ function runOnEntry(
     const toolParameters: Record<string, unknown> = {}
     const toolDescriptions: Record<string, string> = {}
     const toolTimeouts: Record<string, number> = {}
+    // Slice-2: stable fingerprint of bridged tool schemas — worker compares
+    // against activeSessionToolsHash to decide whether to dispose+rebuild.
+    const hashToolParameters = (m: Record<string, unknown>): string => {
+      const h = createHash('sha256')
+      const keys = Object.keys(m).sort()
+      h.update(JSON.stringify(keys))
+      for (const k of keys) h.update(JSON.stringify(m[k]))
+      return h.digest('hex').slice(0, 16)
+    }
     for (const apiName of toolNames) {
       const reg = fromApiToolName(apiName)
       if (isPluginInstanceTool(reg)) {
@@ -710,6 +802,7 @@ function runOnEntry(
         ? { tasks: snap.tasks.map((t) => ({ ...t })), nextId: snap.nextId }
         : undefined
 
+    const toolParametersHash = hashToolParameters(toolParameters)
     return {
       type: 'start',
       goal,
@@ -718,6 +811,7 @@ function runOnEntry(
       sessionCwd,
       toolNames,
       toolParameters,
+      toolParametersHash,
       toolDescriptions,
       provider: llm.provider,
       model: llm.model,

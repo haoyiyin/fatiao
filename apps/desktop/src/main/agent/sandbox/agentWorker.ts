@@ -55,7 +55,8 @@ import {
   cancelAndDrainSubagents,
 } from '../subagent/subagentTool'
 import { openPiSessionManager, findLastUserEntryParentId } from '../piSessionStore'
-import { mkdirSync, appendFileSync } from 'fs'
+import { createHash } from 'crypto'
+import { mkdirSync, appendFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths'
@@ -79,6 +80,19 @@ if (sandboxDebugPath) {
   process.stdout.on('error', () => {})
   process.stderr.on('error', () => {})
 }
+function workerAppendDiag(entry: Record<string, unknown>): void {
+  const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+  if (!dr) {
+    try { process.stderr.write(`[diag ${entry.phase}] ${JSON.stringify(entry)}\n`) } catch {}
+    return
+  }
+  try {
+    const dir = join(dr, 'logs')
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    appendFileSync(join(dir, 'agent-diag.jsonl'), JSON.stringify(entry) + '\n', 'utf8')
+  } catch {}
+}
+
 function sandboxDebug(step: string): void {
   if (!sandboxDebugPath) return
   const line = `${Date.now()} ${step}\n`
@@ -233,6 +247,7 @@ type PiSessionHandle = Awaited<
 // Slice 1b: live session instance (id lives separately in activeSessionId below).
 let activeSession: PiSessionHandle | null = null
 let activeSessionCwd = ''
+let activeSessionToolsHash: string | null = null
 let aborted = false
 let activeSessionId: string | null = null
 let activeRunId: string | null = null
@@ -401,6 +416,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
 
   bridge = new PendingToolBridge()
   bridge.setSender(send)
+  // bridge mismatch diag: each run gets a new bridge instance with monotonic id; stale instance landing a result triggers sandbox.bridge_mismatch
+  try {
+    workerAppendDiag({ phase: 'sandbox.bridge_created', bridgeId: bridge.bridgeId, sessionId, runId })
+  } catch {}
   // Slice 2: attach the worker's live turn resolver so every bridged tool_call
   // frame carries the current turn marker (worker-generated from turn_start
   // state — never trusted from inbound). Host synthesizes tool_start/tool_end
@@ -515,6 +534,53 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
   }
 
+  // Slice-2: toolParameters fingerprint — detect stale bridged-tool schemas
+  // (e.g. preferFile added to artifact.import). Stable hash so cross-run
+  // value changes are comparable.
+  const incomingToolsHash = (() => {
+    const h = createHash('sha256')
+    const keys = Object.keys(toolParameters).sort()
+    h.update(JSON.stringify(keys))
+    for (const k of keys) h.update(JSON.stringify(toolParameters[k]))
+    return h.digest('hex').slice(0, 16)
+  })()
+  const mode = (process.env['FATIAO_SESSION_TOOLS_REFRESH'] ?? 'observe').toLowerCase()
+  const toolsRefreshDisabled = mode === '0' || mode === 'off' || mode === 'disable'
+  const toolsRefreshObserve = !toolsRefreshDisabled && (mode === 'observe' || mode === '')
+  const incomingHashForCompare = (start as { toolParametersHash?: string }).toolParametersHash ?? incomingToolsHash
+  const toolsStale =
+    !!activeSession &&
+    !!activeSessionToolsHash &&
+    activeSessionToolsHash !== incomingHashForCompare
+  // Observe mode: only diag, no dispose — lets us measure hash stability before enabling rebuild
+  if (toolsStale) {
+    workerAppendDiag({
+      phase: 'sandbox.tools_hash_mismatch',
+      sessionId,
+      runId,
+      incomingHash: incomingHashForCompare,
+      activeHash: activeSessionToolsHash,
+      mode: toolsRefreshDisabled ? 'disabled' : toolsRefreshObserve ? 'observe' : 'dispose',
+      willDispose: !toolsRefreshDisabled && !toolsRefreshObserve,
+    })
+    if (!toolsRefreshDisabled && !toolsRefreshObserve) {
+      try {
+        activeSession!.dispose()
+      } catch {}
+      activeSession = null
+      activeSessionToolsHash = null
+      // keep resident forwarder attachment per-new-session below
+    }
+  } else if (activeSession && activeSessionToolsHash) {
+    workerAppendDiag({
+      phase: 'sandbox.tools_hash_match',
+      sessionId,
+      runId,
+      hash: incomingHashForCompare,
+      mode: toolsRefreshDisabled ? 'disabled' : toolsRefreshObserve ? 'observe' : 'dispose',
+    })
+  }
+
   let session: PiSessionHandle
   if (activeSession) {
     // Slice 3.1: reuse the resident session across runs (no dispose between runs).
@@ -544,6 +610,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     attachResidentForwarder(session)
     activeSession = session
   }
+  // Track the hash that built the current session's extensionFactories/defineTool
+  // bindings so the next run can detect schema drift. Stored even when reuse is
+  // disabled so the kill-switch (FATIAO_SESSION_TOOLS_REFRESH=0) can be toggled
+  // without losing the baseline.
+  activeSessionToolsHash = incomingHashForCompare
 
   // Agent-first: pi coding tools + Fatiao desktop extensions + harness
   session.setActiveToolsByName([
@@ -563,6 +634,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   activeSession = session
 
   // Rehydrate TaskState from host snapshot so todo tool sees prior run state
+  // (also covers the toolsStale rebuild path — piSession disk replay restores
+  // transcript, initialTodoState restores todo memory lost with the disposed session).
   if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
     setTodoState(sessionId, {
       tasks: start.initialTodoState.tasks.map((t) => ({ ...t })),
@@ -898,6 +971,16 @@ function main(): void {
     }
 
     if (msg.type === 'tool_result') {
+      // unconditional diag — must not be gated by dataRoot presence (previous if(dr) caused false-negative evidence)
+      try {
+        workerAppendDiag({
+          phase: 'sandbox.tool_result_received',
+          callId: msg.callId?.slice(0, 8),
+          ok: msg.ok,
+          hasValue: msg.value !== undefined,
+          hasBridge: !!bridge,
+        })
+      } catch {}
       bridge?.resolveResult(msg.callId, {
         ok: msg.ok,
         value: msg.value,
