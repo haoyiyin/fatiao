@@ -157,6 +157,9 @@ let gitBashCrashed = false
 export function __resetGitBashCrashedForTest(): void {
   gitBashCrashed = false
 }
+export function __setGitBashCrashedForTest(v: boolean): void {
+  gitBashCrashed = v
+}
 export function __isGitBashCrashedForTest(): boolean {
   return gitBashCrashed
 }
@@ -214,11 +217,18 @@ export function createBashWithHardTimeout(
           let r: { exitCode: number | null }
           try {
             r = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: fbWrapOnData })
-          } catch {
+          } catch (e) {
+            if (e instanceof Error && /^(timeout:|aborted$|Working directory)/.test(e.message)) {
+              for (const b of fbBuffers) opts.onData(b)
+              throw e
+            }
             return { exitCode: 1 }
           }
           const fbOutput = fbChunks.join('')
           if (detectMsysSandboxCrash(fbOutput, r.exitCode)) {
+            gitBashCrashed = false
+            opts.onData(Buffer.from(`\n⚠ cmd.exe 备用通道也返回崩溃特征，请改用其他方案或向用户报告。\n`, 'utf-8'))
+            for (const b of fbBuffers) opts.onData(b)
             return r
           }
           opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))

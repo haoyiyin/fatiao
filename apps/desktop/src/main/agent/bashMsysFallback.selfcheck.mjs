@@ -41,6 +41,7 @@ const {
   cmdExecArgv,
   resolveCmdExePath,
   __resetGitBashCrashedForTest,
+  __setGitBashCrashedForTest,
   __isGitBashCrashedForTest,
 } = await import('./bashGuard.ts')
 
@@ -297,27 +298,115 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   console.log('SKIP: memo second-call test (non-win32 or no cmd)')
 }
 
-// Memo double-crash: when memo is set and cmd itself returns crash signature, no premature annotation
-// Pure-logic contract (platform-independent): detect would suppress annotation
+// Memo double-crash: pure-logic contract (platform-independent)
 {
   const memoCrashOut = crashOut
   const wouldBeDoubleCrash = detectMsysSandboxCrash(memoCrashOut, 3221225477)
   check(wouldBeDoubleCrash === true, 'memo double-crash: crash signature detected for suppression')
-  // On win32, verify second call after memo with a cmd that would double-crash returns without extra annotation
-  // We simulate by checking the buffered logic: annotation only after confirming not double-crash
-  const annotation = buildMsysFallbackText()
-  // The memo path now buffers before annotating, so a double-crash returns r without onData annotation
-  // Structural check: bashGuard.ts memo branch must not call opts.onData(buildMsys...) before fb double-crash check
+  // Old buggy pattern must be gone: direct streaming wrapper, not buffered
   const { readFileSync: _rf } = await import('node:fs')
   const guardSrc = _rf(new URL('./bashGuard.ts', import.meta.url), 'utf-8')
   const memoIdx = guardSrc.indexOf('gitBashCrashed && fallbackEnabled')
-  const memoSlice = guardSrc.slice(memoIdx, memoIdx + 1200)
-  const annotateIdx = memoSlice.indexOf('buildMsysFallbackText')
-  const doubleCrashIdx = memoSlice.indexOf('detectMsysSandboxCrash(fbOutput')
-  check(doubleCrashIdx !== -1 && annotateIdx !== -1 && doubleCrashIdx < annotateIdx, 'memo path: double-crash check before annotation (buffer-then-annotate)')
-  // Also verify old buggy pattern is gone: direct opts.onData(data) before annotate in memo branch
-  // The memo branch should buffer via fbBuffers, not stream via opts.onData(data) wrapper
-  check(!memoSlice.includes('wrapOnData') || memoSlice.includes('fbBuffers'), 'memo path: buffers via fbBuffers not direct wrapOnData')
+  const memoEnd = guardSrc.indexOf('const base = getBaseOps()', memoIdx)
+  const memoSlice = guardSrc.slice(memoIdx, memoEnd !== -1 ? memoEnd : memoIdx + 1500)
+  // ponytail fix: old check was `!includes('wrapOnData')||includes('fbBuffers')` tautology via fbWrapOnData
+  check(!memoSlice.includes('opts.onData(data)'), 'memo path: no direct opts.onData(data) streaming (buffer-then-annotate)')
+}
+
+// ── P2-C/D behavioral asserts (win32 real cmd, memo path) ──
+if (process.platform === 'win32' && resolveCmdExePath()) {
+  const dummyPi = {
+    createBashTool: (_cwd, { operations }) => ({ operations }),
+    createLocalBashOperations: () => ({
+      async exec(_cmd, _cwd, { onData }) { onData(Buffer.from('dummy', 'utf-8')); return { exitCode: 0 } },
+    }),
+  }
+  // P2-C/B + P2-D: memo double-crash emits hint + replays + clears memo
+  {
+    __resetGitBashCrashedForTest()
+    __setGitBashCrashedForTest(true)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const out = []
+    const r = await tool.operations.exec('echo NtCreateDirectoryObject msys-2.0 & exit 3221225477', 'C:\\Windows\\Temp', {
+      onData: (d) => out.push(d.toString()),
+      timeout: 5,
+    })
+    const joined = out.join('')
+    check(r.exitCode === 3221225477, 'memo double-crash behavioral: exit 3221225477 passthrough')
+    check(joined.includes('cmd.exe 备用通道也返回崩溃特征'), 'memo double-crash behavioral: hint emitted')
+    check(joined.includes('NtCreateDirectoryObject'), 'memo double-crash behavioral: cmd output replayed')
+    check(!joined.includes(buildMsysFallbackText()), 'memo double-crash behavioral: no normal fallback annotation')
+    check(__isGitBashCrashedForTest() === false, 'memo double-crash behavioral: gitBashCrashed cleared (P2-D)')
+    __resetGitBashCrashedForTest()
+  }
+  // P2-A: memo timeout rethrows (not swallowed to exit 1) + replays buffered output before throw
+  {
+    __resetGitBashCrashedForTest()
+    __setGitBashCrashedForTest(true)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const out = []
+    let threw = null
+    try {
+      // Emits partial output before sleep so timeout fires after buffering; real cmd path triggers buffering fix.
+      await tool.operations.exec('echo __memo_partial_before_timeout__ & ping -n 6 127.0.0.1 >nul', 'C:\\Windows\\Temp', {
+        onData: (d) => out.push(d.toString()),
+        timeout: 1,
+      })
+    } catch (e) { threw = e }
+    check(threw instanceof Error && /^timeout:/.test(threw.message), 'memo timeout behavioral: rethrows timeout: (P2-A)')
+    check(out.join('').includes('__memo_partial_before_timeout__'), 'memo timeout behavioral: buffered output replayed before rethrow (P2)')
+    check(out.join('').length > 0, 'memo timeout behavioral: onData received non-empty output before timeout')
+    __resetGitBashCrashedForTest()
+  }
+  // P2-A: memo abort rethrows
+  {
+    __resetGitBashCrashedForTest()
+    __setGitBashCrashedForTest(true)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const ac = new AbortController()
+    ac.abort()
+    let threw = null
+    try {
+      await tool.operations.exec('echo hi', 'C:\\Windows\\Temp', {
+        onData: () => {},
+        timeout: 5,
+        signal: ac.signal,
+      })
+    } catch (e) { threw = e }
+    check(threw instanceof Error && threw.message === 'aborted', 'memo abort behavioral: rethrows aborted (P2-A)')
+    __resetGitBashCrashedForTest()
+  }
+  // P2-A: memo cwd-missing rethrows
+  {
+    __resetGitBashCrashedForTest()
+    __setGitBashCrashedForTest(true)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    let threw = null
+    try {
+      await tool.operations.exec('echo hi', 'C:\\no_such_dir_fatiao_p2a_probe_29384', {
+        onData: () => {},
+        timeout: 5,
+      })
+    } catch (e) { threw = e }
+    check(threw instanceof Error && /^Working directory/.test(threw.message), 'memo cwd-missing behavioral: rethrows Working directory (P2-A)')
+    __resetGitBashCrashedForTest()
+  }
+  // P2-A: memo generic spawn failure still returns exit 1 (not rethrown)
+  {
+    // generic Error('spawn ENOENT') should be swallowed to {exitCode:1}
+    __resetGitBashCrashedForTest()
+    __setGitBashCrashedForTest(true)
+    // Use a cwd that exists but force a generic failure via monkey not possible with real cmd;
+    // Instead verify the catch regex does NOT match 'spawn ENOENT' — unit check the regex itself
+    const re = /^(timeout:|aborted$|Working directory)/
+    check(!re.test('spawn ENOENT'), 'memo catch regex: generic spawn error not matched (stay exit 1)')
+    check(re.test('timeout:1'), 'memo catch regex: timeout: matched')
+    check(re.test('aborted'), 'memo catch regex: aborted matched')
+    check(re.test('Working directory does not exist: foo'), 'memo catch regex: Working directory matched')
+    __resetGitBashCrashedForTest()
+  }
+} else {
+  console.log('SKIP: P2 behavioral asserts (non-win32 or no cmd)')
 }
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
