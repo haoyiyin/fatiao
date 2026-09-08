@@ -1,8 +1,8 @@
 import { join, resolve, relative, isAbsolute } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync } from 'fs'
 import {
-  folderNameFromTime,
   dateStampLocal,
+  sessionFolderName,
   allocateFolder,
   assertSafeSessionId,
 } from './paths'
@@ -143,8 +143,8 @@ export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
 /**
  * Idempotent: create or retrieve a per-session folder on disk.
  * - sessionId already in index → return existing (mkdir in case dir was lost)
- * - Otherwise → shared Date → dateStampLocal + folderNameFromTime (HHmmss) →
- *   allocateFolder → mkdir session dir → append index → return
+ * - Otherwise → sessionFolderName (YYYYMMDDHHmmss) → allocateFolder at
+ *   sessionsDir() → mkdir → append index → return
  * firstMessage kept for IPC back-compat; ignored for naming.
  */
 export function ensureSessionDir(
@@ -175,16 +175,13 @@ export function ensureSessionDir(
 
   const now = new Date()
   const createdDate = dateStampLocal(now)
-  const folderName = folderNameFromTime(now)
+  const folderName = sessionFolderName(now)
 
-  const dateDirAbs = join(sessionsDir(), createdDate)
-  if (!existsSync(dateDirAbs)) mkdirSync(dateDirAbs, { recursive: true })
-
-  const allocated = allocateFolder(dateDirAbs, folderName)
-  const sessionDirAbs = join(dateDirAbs, allocated)
+  const allocated = allocateFolder(sessionsDir(), folderName)
+  const sessionDirAbs = join(sessionsDir(), allocated)
   mkdirSync(sessionDirAbs, { recursive: true })
 
-  const relativeDir = relative(sessionsDir(), sessionDirAbs)
+  const relativeDir = allocated
 
   const entry: SessionIndexEntry = {
     sessionId: safe,

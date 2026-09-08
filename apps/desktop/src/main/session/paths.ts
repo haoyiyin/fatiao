@@ -12,6 +12,11 @@ export function folderNameFromTime(now: Date = new Date()): string {
   return `${hh}${mm}${ss}`
 }
 
+/** 14-digit session folder name YYYYMMDDHHmmss (local time). */
+export function sessionFolderName(d: Date = new Date()): string {
+  return dateStampLocal(d) + folderNameFromTime(d)
+}
+
 /** Local calendar date stamp YYYYMMDD */
 export function dateStampLocal(d: Date = new Date()): string {
   const y = d.getFullYear()

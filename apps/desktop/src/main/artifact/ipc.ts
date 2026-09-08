@@ -61,6 +61,17 @@ function broadcastArtifactChanged(
   const wnd = getMainWindow?.()
   if (wnd && !wnd.isDestroyed()) {
     wnd.webContents.send('artifact:changed', payload)
+    const drOk = process.env['FATIAO_DATA_ROOT'] ?? ''
+    if (drOk) {
+      try {
+        appendDiag(drOk, {
+          phase: 'artifact.broadcast_ok',
+          artifactId: payload.artifactId,
+          sessionId: payload.sessionId,
+          attempt,
+        })
+      } catch {}
+    }
     return
   }
   const reason = !wnd ? 'wnd_null' : 'wnd_destroyed'

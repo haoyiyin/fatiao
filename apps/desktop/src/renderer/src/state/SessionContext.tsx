@@ -330,44 +330,54 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
     case 'artifact/append': {
       const a = action.artifact
       const { messageId: msgId, runId } = action
-      return {
-        ...state,
-        sessions: state.sessions.map((s) => {
-          if (s.id !== a.sessionId) return s
-          // Dedupe: skip if artifact id already exists (prevents duplicate cards after replay)
-          if (s.artifacts.some((x) => x.id === a.id)) return s
-          const now = Date.now()
-          // link artifact to message
-          // Resolution: explicit messageId wins; if the action carries a turnId
-          // we reverse-find the assistant row with that EXACT turnId — if none
-          // exists yet (artifact-only turn #2 with no assistant text), leave the
-          // artifact unlinked and NEVER fall back to another same-run turn's row.
-          // Legacy (markerless) events keep the runId reverse-fallback.
-          const targetMsgId =
-            msgId ||
-            (action.turnId
-              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
-              : runId
-                ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
-                : undefined)
-          let nextMessages = s.messages
-          if (targetMsgId) {
-            nextMessages = s.messages.map((m) => {
-              if (m.id !== targetMsgId) return m
-              const ids = m.artifactIds ?? []
-              return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
-            })
-          }
-          // Artifacts are never auto-opened: cards appear in chat only; the
-          // user opens them explicitly via ui/selectArtifact (card click).
-          return {
-            ...s,
-            updatedAt: action.silent ? s.updatedAt : now,
-            artifacts: [...s.artifacts, a],
-            messages: nextMessages,
-          }
-        })
+      // A: missing-container self-heal — renderer localStorage is the single
+      // source of truth for the session list (main index is filesystem truth
+      // but never pushed as full sync). An append whose sessionId has no
+      // renderer container would otherwise silently vanish (sessions.map hits
+      // no s.id === sid → state unchanged → not persisted → card black hole).
+      // Auto-create a stub container here so the card is durably stored.
+      // ponytail: safe only because renderer owns session list authority;
+      // upgrade to main↔renderer unified source if session lifecycle is unified.
+      const hasSession = state.sessions.some((s) => s.id === a.sessionId)
+      if (!hasSession) {
+        console.warn('[artifact/append] missing session container, creating stub', a.sessionId, a.id)
+        const stub = makeSession(a.sessionId)
+        // Dedupe already handled — new container has no artifacts yet, so just append.
+        const now = Date.now()
+        return {
+          ...state,
+          activeSessionId: state.activeSessionId ?? stub.id,
+          sessions: [
+            { ...stub, updatedAt: action.silent ? stub.updatedAt : now, artifacts: [a] },
+            ...state.sessions,
+          ],
+        }
       }
+      let appended = false
+      const nextSessions = state.sessions.map((s) => {
+        if (s.id !== a.sessionId) return s
+        if (s.artifacts.some((x) => x.id === a.id)) return s
+        appended = true
+        const now = Date.now()
+        const targetMsgId =
+          msgId ||
+          (action.turnId
+            ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
+            : runId
+              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+              : undefined)
+        let nextMessages = s.messages
+        if (targetMsgId) {
+          nextMessages = s.messages.map((m) => {
+            if (m.id !== targetMsgId) return m
+            const ids = m.artifactIds ?? []
+            return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
+          })
+        }
+        return { ...s, updatedAt: action.silent ? s.updatedAt : now, artifacts: [...s.artifacts, a], messages: nextMessages }
+      })
+      if (!appended) console.warn('[artifact/append] deduped duplicate artifact', a.sessionId, a.id)
+      return { ...state, sessions: nextSessions }
     }
     case 'artifact/update': {
       const now = Date.now()
@@ -657,8 +667,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         meta?: { format?: Artifact['format']; title?: string }
       }
       if (!p.sessionId || !p.artifactId || !p.meta?.format) return
+      console.debug('[artifact] renderer_received', p.sessionId, p.artifactId)
       const session = storeRef.current.sessions.find((s) => s.id === p.sessionId)
-      const exists = session?.artifacts.some((a) => a.id === p.artifactId)
+      // A: if no container, ensure stub before append (reducer also heals, but
+      // dispatch ordering here guarantees session exists before artifact/append).
+      if (!session) {
+        console.warn('[artifact:changed] missing session container, creating stub', p.sessionId)
+        rawDispatch({ type: 'session/create', sessionId: p.sessionId })
+      }
+      const fresh = storeRef.current.sessions.find((s) => s.id === p.sessionId)
+      const exists = fresh?.artifacts.some((a) => a.id === p.artifactId)
       if (exists) {
         rawDispatch({
           type: 'artifact/update',
@@ -700,6 +718,53 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     })
     return unsub
   }, [])
+
+  // B: pull-based self-heal — even if webContents.send was lost (renderer
+  // not yet mounted), rehydrate missed artifacts on mount + session switch.
+  const healInFlightRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const sid = store.activeSessionId
+    if (!sid) return
+    if (healInFlightRef.current.has(sid)) return
+    healInFlightRef.current.add(sid)
+    void (async () => {
+      try {
+        const res = (await window.api.artifactList({ sessionId: sid })) as unknown as
+          | { ok: true; value: { id: string; sessionId: string; format: Artifact['format']; title: string; status?: string; updatedAt: number }[] }
+          | { ok: false; message?: string }
+          | { id: string; sessionId: string; format: Artifact['format']; title: string }[]
+        const items: { id: string; sessionId: string; format: Artifact['format']; title: string }[] =
+          Array.isArray(res) ? (res as unknown as typeof items) : ((res as { ok: boolean; value?: typeof items }).ok ? (((res as { ok: true; value: typeof items }).value ?? []) as typeof items) : [])
+        if (!items.length) return
+        if (!storeRef.current.sessions.some((s) => s.id === sid)) {
+          rawDispatch({ type: 'session/create', sessionId: sid })
+        }
+        const have = new Set((storeRef.current.sessions.find((s) => s.id === sid)?.artifacts ?? []).map((a) => a.id))
+        for (const m of items) {
+          if (have.has(m.id)) continue
+          have.add(m.id)
+          rawDispatch({
+            type: 'artifact/append',
+            silent: true,
+            artifact: {
+              id: m.id,
+              sessionId: m.sessionId,
+              createdAt: (m as { updatedAt?: number }).updatedAt ?? Date.now(),
+              kind: 'tool-result',
+              title: m.title ?? '',
+              summary: '',
+              format: m.format,
+              status: (m as { status?: Artifact['status'] }).status,
+            },
+          })
+        }
+      } catch {
+        // heal is best-effort — never break mount
+      } finally {
+        healInFlightRef.current.delete(sid)
+      }
+    })()
+  }, [store.activeSessionId])
 
   return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
 }
