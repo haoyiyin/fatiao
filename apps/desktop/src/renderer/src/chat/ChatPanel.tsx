@@ -25,7 +25,7 @@ interface ChatPanelProps {
   onShowResults?: () => void
   /** Active-session queue (renderer-side). Phase C QueueStrip consumes these. */
   messageQueue?: QueuedMessage[]
-  updateQueuedMessage?: (id: string, text: string) => boolean
+  updateQueuedMessage?: (id: string, text: string) => boolean | Promise<boolean>
   cancelQueuedMessage?: (id: string) => void
   /** Promote a queued message and steer now (busy session only). */
   onQueueSendNow?: (id: string) => Promise<boolean>

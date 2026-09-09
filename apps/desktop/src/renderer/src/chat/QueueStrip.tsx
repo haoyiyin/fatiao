@@ -1,4 +1,4 @@
-import { useState, useCallback, type KeyboardEvent } from 'react'
+import { useState, useCallback, useRef, type KeyboardEvent } from 'react'
 import { Button, Input, App } from 'antd'
 import { EditOutlined, DeleteOutlined, CheckOutlined, CloseOutlined, ArrowUpOutlined } from '@ant-design/icons'
 import type { AppLocale } from '../i18n/i18n'
@@ -8,8 +8,8 @@ import type { QueuedMessage } from '../types/session'
 interface QueueStripProps {
   items: QueuedMessage[]
   locale: AppLocale
-  /** Mirror mode: edits the entry by promoting the original + sending the new text (edit = resend). */
-  onUpdate: (id: string, text: string) => boolean
+  /** In-place via agent:queueEdit; ↑ is promote. */
+  onUpdate: (id: string, text: string) => boolean | Promise<boolean>
   onCancel: (id: string) => void
   /** Promote a queued message and steer now (busy session only). */
   onSendNow?: (id: string) => Promise<boolean>
@@ -24,26 +24,42 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
   const [pendingId, setPendingId] = useState<string | null>(null)
+  const committingRef = useRef(false)
+  const skipBlurRef = useRef(false)
 
   const startEdit = useCallback((item: QueuedMessage) => {
+    skipBlurRef.current = false
+    committingRef.current = false
     setEditingId(item.id)
     setEditDraft(item.text)
   }, [])
 
-  const commitEdit = useCallback(() => {
+  const commitEdit = useCallback(async () => {
     if (editingId === null) return
+    if (committingRef.current) return
     const trimmed = editDraft.trim()
     if (!trimmed) {
-      // empty reject — stay in edit, keep draft
+      skipBlurRef.current = true
       msg.warning(t(locale, 'queue.emptyReject'))
       return
     }
-    if (onUpdate(editingId, trimmed)) {
-      setEditingId(null)
+    committingRef.current = true
+    try {
+      const ok = await onUpdate(editingId, trimmed)
+      if (ok) {
+        setEditingId(null)
+        // leave committingRef true so unmount onBlur cannot re-enter
+      } else {
+        committingRef.current = false
+      }
+    } catch {
+      committingRef.current = false
     }
   }, [editingId, editDraft, onUpdate, locale])
 
   const discardEdit = useCallback(() => {
+    skipBlurRef.current = false
+    committingRef.current = false
     setEditingId(null)
   }, [])
 
@@ -75,7 +91,7 @@ export default function QueueStrip({ items, locale, onUpdate, onCancel, onSendNo
                   value={editDraft}
                   onChange={(e) => setEditDraft(e.target.value)}
                   onKeyDown={onInputKeyDown}
-                  onBlur={commitEdit}
+                  onBlur={() => { if (skipBlurRef.current) { skipBlurRef.current = false; return } commitEdit() }}
                   autoFocus
                   size="small"
                   variant="borderless"

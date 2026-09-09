@@ -1487,6 +1487,26 @@ assert.ok(bridge.includes('window.api.agentQueuePromote({ sessionId, text })'), 
   assert.equal(prBlock.split('window.api.agentQueuePromote').length - 1, 1, 'each promote makes one native call')
   assert.ok(prBlock.includes("state: 'pending'"), 'record starts pending')
   assert.equal(prBlock.includes('agentQueueRemove'), false, 'promote must not alter native queue')
+{
+  const uStart = bridge.indexOf('const updateQueuedMessage = useCallback(')
+  const uEnd = bridge.indexOf('const cancelQueuedMessage = useCallback(', uStart)
+  const uBlock = bridge.slice(uStart, uEnd > uStart ? uEnd : bridge.length)
+  assert.equal(uBlock.includes('agentQueuePromote'), false, 'edit must not promote')
+  assert.equal(uBlock.includes('onSend('), false, 'edit must not onSend')
+  assert.ok(uBlock.includes('agentQueueEdit'), 'edit calls agentQueueEdit')
+  assert.ok(uBlock.includes('layer: entry.layer'), 'edit locator layer')
+  assert.ok(uBlock.includes('index: entry.index'), 'edit locator index')
+  assert.ok(uBlock.includes('expectedText: entry.text'), 'edit locator expectedText')
+}
+{
+  const cStart = bridge.indexOf('const cancelQueuedMessage = useCallback(')
+  const cEnd = bridge.indexOf('const promoteQueuedMessage = useCallback(', cStart)
+  const cBlock = bridge.slice(cStart, cEnd > cStart ? cEnd : bridge.length)
+  assert.ok(cBlock.includes('agentQueueRemove'), 'cancel calls agentQueueRemove')
+  assert.ok(cBlock.includes('layer: entry.layer'), 'cancel locator layer')
+  assert.ok(cBlock.includes('index: entry.index'), 'cancel locator index')
+  assert.ok(cBlock.includes('expectedText: entry.text'), 'cancel locator expectedText')
+}
 }
 // Pure FIFO replica. Keeps records and rows independent, including identical text.
 function pendingUpgradePatch(m, event) {

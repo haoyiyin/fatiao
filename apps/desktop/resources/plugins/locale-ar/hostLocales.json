@@ -133,7 +133,7 @@
     "chat.askQuestion": "سؤال",
     "queue.label": "قائمة انتظار الرسائل",
     "queue.edit": "تعديل",
-    "queue.editHint": "عدّل وأرسل فوراً",
+    "queue.editHint": "عدّل هذه الرسالة في قائمة الانتظار",
     "queue.save": "حفظ",
     "queue.cancel": "إلغاء التعديل",
     "queue.delete": "إزالة من القائمة",

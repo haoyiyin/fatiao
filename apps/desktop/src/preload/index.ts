@@ -109,7 +109,9 @@ const api = {
     ipcRenderer.invoke('agent:queuePromote', params),
   agentQueueClear: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:queueClear', params),
-  agentQueueRemove: (params: { sessionId: string; text: string }): Promise<unknown> =>
+  agentQueueEdit: (params: { sessionId: string; layer: 'steering' | 'followUp'; index: number; expectedText: string; newText: string }): Promise<unknown> =>
+    ipcRenderer.invoke('agent:queueEdit', params),
+  agentQueueRemove: (params: { sessionId: string; layer: 'steering' | 'followUp'; index: number; expectedText: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:queueRemove', params),
   agentCancel: (params: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('agent:cancel', params),

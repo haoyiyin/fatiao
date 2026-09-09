@@ -3,12 +3,19 @@
 // Pure functions with NO electron / runRegistry dependency — the sandbox
 // agentWorker is a separate build and cannot import main's runRegistry. Both the
 // inproc resident session (residentSessions.ts) and the sandbox worker
-// (agentWorker.ts) route through these so the promote / remove logic cannot drift.
+// (agentWorker.ts) route through these so the promote / remove / editInQueue / removeAt
+// logic (incl. QueueLocator overload) cannot drift.
 
 // Align with runRegistry.MAX_SESSION_QUEUE (8).
 export const QUEUE_MAX = 8
 
 export type QueueSnapshot = { steering: string[]; followUp: string[] }
+
+export type QueueLocator = {
+  layer: 'steering' | 'followUp'
+  index: number
+  expectedText?: string
+}
 
 // Minimal pi AgentSession surface needed to manipulate the native queue.
 export interface QueueHost {
@@ -28,12 +35,17 @@ async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Prom
   }
 }
 
+function isQueueLocator(v: unknown): v is QueueLocator {
+  return typeof v === 'object' && v !== null && 'layer' in (v as Record<string, unknown>) && 'index' in (v as Record<string, unknown>)
+}
+
 /**
- * Shared primitive: clear the native queue, locate the first exact-text match
- * across steering then followUp, and return the rest arrays (the matched entry
- * removed) plus which layer it was found in. No replay — the caller decides what
- * to do with the matched entry (steer it to the front, or drop it). Used by both
- * promoteQueue and removeFromQueue so the clear→find→split mechanics live in one
+ * Shared primitive: clear the native queue and return the rest arrays (matched
+ * entry removed) plus which layer it was found in. string target = first
+ * exact-text match (promoteQueue/removeFromQueue); QueueLocator target =
+ * layer+index (+optional expectedText). No replay — the caller decides what
+ * to do with the matched entry (steer it to the front, or drop it). Used by
+ * promoteQueue/removeFromQueue (string) and removeAt/editInQueue (locator) so the clear→find→split mechanics live in one
  * place (no dual-impl drift).
  */
 function clearAndSplit(
@@ -44,8 +56,43 @@ function clearAndSplit(
   inSteering: boolean
   restSteering: string[]
   restFollowUp: string[]
+}
+function clearAndSplit(
+  host: QueueHost,
+  loc: QueueLocator,
+): {
+  found: boolean
+  inSteering: boolean
+  restSteering: string[]
+  restFollowUp: string[]
+  cleared: QueueSnapshot
+}
+function clearAndSplit(
+  host: QueueHost,
+  target: string | QueueLocator,
+): {
+  found: boolean
+  inSteering: boolean
+  restSteering: string[]
+  restFollowUp: string[]
+  cleared?: QueueSnapshot
 } {
   const cleared = host.clearQueue()
+  if (isQueueLocator(target)) {
+    const arr = target.layer === 'steering' ? cleared.steering : cleared.followUp
+    const outOfRange = target.index < 0 || target.index >= arr.length
+    const mismatch = !outOfRange && target.expectedText !== undefined && arr[target.index] !== target.expectedText
+    const found = !outOfRange && !mismatch
+    const inSteering = target.layer === 'steering'
+    if (!found) {
+      return { found: false, inSteering, restSteering: [...cleared.steering], restFollowUp: [...cleared.followUp], cleared }
+    }
+    if (target.layer === 'steering') {
+      return { found: true, inSteering: true, restSteering: cleared.steering.filter((_, i) => i !== target.index), restFollowUp: [...cleared.followUp], cleared }
+    }
+    return { found: true, inSteering: false, restSteering: [...cleared.steering], restFollowUp: cleared.followUp.filter((_, i) => i !== target.index), cleared }
+  }
+  const text = target
   const sIdx = cleared.steering.indexOf(text)
   const inSteering = sIdx >= 0
   // Select one occurrence from steering first. Do not remove same-text entry
@@ -58,6 +105,50 @@ function clearAndSplit(
     restSteering: cleared.steering.filter((_, i) => !(inSteering && i === sIdx)),
     restFollowUp: cleared.followUp.filter((_, i) => !(!inSteering && i === fIdx)),
   }
+}
+
+export async function removeAt(
+  host: QueueHost,
+  loc: QueueLocator,
+): Promise<{ ok: true } | { ok: false; reason: 'not-found' }> {
+  const { found, restSteering, restFollowUp, cleared } = clearAndSplit(host, loc)
+  if (!found) {
+    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+    void cleared
+    return { ok: false, reason: 'not-found' }
+  }
+  await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+  return { ok: true }
+}
+
+export async function editInQueue(
+  host: QueueHost,
+  loc: QueueLocator,
+  newText: string,
+): Promise<{ ok: true } | { ok: false; reason: 'empty' | 'not-found' }> {
+  if (newText.trim() === '') {
+    return { ok: false, reason: 'empty' }
+  }
+  const { found, restSteering, restFollowUp, cleared } = clearAndSplit(host, loc)
+  if (!found) {
+    await restoreNativeQueue({ steering: restSteering, followUp: restFollowUp }, host)
+    void cleared
+    return { ok: false, reason: 'not-found' }
+  }
+  // Insert newText at SAME layer SAME index via splice on the restored arrays.
+  let steering: string[]
+  let followUp: string[]
+  if (loc.layer === 'steering') {
+    steering = [...restSteering]
+    steering.splice(loc.index, 0, newText)
+    followUp = [...restFollowUp]
+  } else {
+    steering = [...restSteering]
+    followUp = [...restFollowUp]
+    followUp.splice(loc.index, 0, newText)
+  }
+  await restoreNativeQueue({ steering, followUp }, host)
+  return { ok: true }
 }
 
 /**

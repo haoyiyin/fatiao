@@ -133,7 +133,7 @@
     "chat.askQuestion": "Pregunta",
     "queue.label": "Cola de mensajes",
     "queue.edit": "Editar",
-    "queue.editHint": "Editar y enviar ahora",
+    "queue.editHint": "Editar este mensaje en cola",
     "queue.save": "Guardar",
     "queue.cancel": "Cancelar edición",
     "queue.delete": "Quitar de la cola",

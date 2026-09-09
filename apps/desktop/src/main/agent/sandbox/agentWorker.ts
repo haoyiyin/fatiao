@@ -14,7 +14,7 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
-import { promoteQueue, removeFromQueue, QUEUE_MAX } from '../queueOps'
+import { promoteQueue, removeAt, editInQueue, QUEUE_MAX } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -1192,7 +1192,7 @@ function main(): void {
             send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
             return
           }
-          const r = await removeFromQueue(activeSession, msg.text)
+          const r = await removeAt(activeSession, { layer: msg.layer, index: msg.index, expectedText: msg.expectedText })
           if (r.ok) {
             send({ type: 'remove_ack', requestId: msg.requestId, ok: true })
           } else {
@@ -1204,6 +1204,32 @@ function main(): void {
         // must not widen it — carry the detail in the host log instead.
         console.error('[sandbox.worker] remove failed:', e instanceof Error ? e.message : String(e))
         send({ type: 'remove_ack', requestId: msg.requestId, ok: false, reason: 'not-found' })
+      }
+      return
+    }
+
+    if (msg.type === 'edit') {
+      const sessionId = residentSessionId
+      if (!sessionId) {
+        send({ type: 'edit_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+        return
+      }
+      try {
+        await withWorkerQueueLock(sessionId, async () => {
+          if (!activeSession) {
+            send({ type: 'edit_ack', requestId: msg.requestId, ok: false, reason: 'no-session' })
+            return
+          }
+          const r = await editInQueue(activeSession, { layer: msg.layer, index: msg.index, expectedText: msg.expectedText }, msg.newText)
+          if (r.ok) {
+            send({ type: 'edit_ack', requestId: msg.requestId, ok: true })
+          } else {
+            send({ type: 'edit_ack', requestId: msg.requestId, ok: false, reason: r.reason })
+          }
+        })
+      } catch (e) {
+        console.error('[sandbox.worker] edit failed:', e instanceof Error ? e.message : String(e))
+        send({ type: 'edit_ack', requestId: msg.requestId, ok: false, reason: 'not-found' })
       }
       return
     }

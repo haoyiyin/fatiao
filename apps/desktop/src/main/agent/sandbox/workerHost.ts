@@ -491,8 +491,8 @@ function makeEntry(
       return
     }
 
-    // Slice 3.1: responses to sandbox queue ops (followUp/promote/clearQueue/remove).
-    if (msg.type === 'followUp_ack' || msg.type === 'promote_ack' || msg.type === 'clearQueue_ack' || msg.type === 'remove_ack') {
+    // Slice 3.1: responses to sandbox queue ops (followUp/promote/clearQueue/remove/edit).
+    if (msg.type === 'followUp_ack' || msg.type === 'promote_ack' || msg.type === 'clearQueue_ack' || msg.type === 'remove_ack' || msg.type === 'edit_ack') {
       const resolver = entry.pending.get(msg.requestId)
       if (resolver) {
         entry.pending.delete(msg.requestId)
@@ -707,6 +707,7 @@ function makeEntry(
       (msg as { type: string }).type !== 'promote_ack' &&
       (msg as { type: string }).type !== 'clearQueue_ack' &&
       (msg as { type: string }).type !== 'remove_ack' &&
+      (msg as { type: string }).type !== 'edit_ack' &&
       (msg as { type: string }).type !== 'queueUpdate' &&
       (msg as { type: string }).type !== 'userMessage' &&
       (msg as { type: string }).type !== 'subagents_cancelled'
@@ -1197,11 +1198,21 @@ export async function sandboxClearQueue(
 /** Remove a single queued item from the live sandboxed worker session. */
 export async function sandboxRemoveQueued(
   sessionId: string,
-  text: string,
+  loc: { layer: 'steering' | 'followUp'; index: number; expectedText: string },
 ): Promise<{ ok: boolean; reason?: string; message?: string }> {
   const entry = workerPool.get(sessionId)
   if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
-  return sendSandboxOp(entry, 'remove', { text })
+  return sendSandboxOp(entry, 'remove', { layer: loc.layer, index: loc.index, expectedText: loc.expectedText })
+}
+
+export async function sandboxEditQueued(
+  sessionId: string,
+  loc: { layer: 'steering' | 'followUp'; index: number; expectedText: string },
+  newText: string,
+): Promise<{ ok: boolean; reason?: string; message?: string }> {
+  const entry = workerPool.get(sessionId)
+  if (!entry || entry.child.exited()) return { ok: false, reason: 'no-worker' }
+  return sendSandboxOp(entry, 'edit', { layer: loc.layer, index: loc.index, expectedText: loc.expectedText, newText })
 }
 
 /**

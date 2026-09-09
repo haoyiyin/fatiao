@@ -1,7 +1,8 @@
 import type { AgentSession, AgentSessionEvent, SessionManager } from '@earendil-works/pi-coding-agent'
 import type { AgentEvent } from './types'
 import { runRegistry, MAX_SESSION_QUEUE } from './runRegistry'
-import { promoteQueue, removeFromQueue } from './queueOps'
+import { promoteQueue, editInQueue, removeAt } from './queueOps'
+import type { QueueLocator } from './queueOps'
 import { stripDisplayAttachmentSuffix } from './attachmentContext'
 
 // ── resident pi session cache (Phase 1 / Slice 1.1) ──────────────
@@ -338,23 +339,31 @@ export async function clearResidentQueue(
   })
 }
 
-// Remove a single queued item (first exact-text match) from the resident inproc
-// session's native queue. Idempotent w/o resident. Returns { ok:false, message:
-// 'no-resident' } when the resident is absent (caller falls through to the sandbox
-// worker); { ok:false, message: '队列中无此条' } on a miss (caller may also try the
-// sandbox). The matched entry is dropped; the rest are re-queued (steering→steer,
-// followUp→followUp). Shared op lives in queueOps.removeFromQueue.
+export async function editResidentQueued(
+  sessionId: string,
+  loc: QueueLocator,
+  newText: string,
+): Promise<{ ok: boolean; reason?: string; message?: string }> {
+  const resident = getResident(sessionId)
+  if (!resident) return { ok: false, message: 'no-resident' }
+  return withResidentLock(sessionId, async () => {
+    const r = await editInQueue(resident.session, loc, newText)
+    if (r.ok) return { ok: true }
+    if (r.reason === 'empty') return { ok: false, reason: 'empty', message: 'empty' }
+    return { ok: false, reason: 'not-found', message: '队列中无此条' }
+  })
+}
+
 export async function removeResidentQueued(
   sessionId: string,
-  text: string,
+  loc: QueueLocator,
 ): Promise<{ ok: boolean; fatiaoCode?: string; message?: string }> {
   const resident = getResident(sessionId)
   if (!resident) return { ok: false, message: 'no-resident' }
 
   return withResidentLock(sessionId, async () => {
-    const r = await removeFromQueue(resident.session, text)
+    const r = await removeAt(resident.session, loc)
     if (r.ok) return { ok: true }
-    // removeFromQueue only fails with reason 'not-found'.
     return { ok: false, message: '队列中无此条' }
   })
 }

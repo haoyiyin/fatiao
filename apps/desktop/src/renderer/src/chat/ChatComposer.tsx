@@ -97,7 +97,7 @@ interface ChatComposerProps {
   /** Agent busy — show Stop only. Never locks the TextArea. */
   running?: boolean
   messageQueue?: QueuedMessage[]
-  onQueueUpdate?: (id: string, text: string) => boolean
+  onQueueUpdate?: (id: string, text: string) => boolean | Promise<boolean>
   onQueueCancel?: (id: string) => void
   /** Promote a queued message and steer now (busy session only). */
   onQueueSendNow?: (id: string) => Promise<boolean>

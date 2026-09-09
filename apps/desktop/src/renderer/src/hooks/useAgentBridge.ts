@@ -1068,17 +1068,21 @@ export function useAgentBridge() {
     queueMirrorRef.current.set(sid, { steering, followUp })
     bumpQueue()
   }
-  const mirrorTextById = (sid: string, id: string): string | undefined => {
+  const mirrorEntryById = (
+    sid: string,
+    id: string,
+  ): { layer: 'steering' | 'followUp'; index: number; text: string } | undefined => {
     const m = queueMirrorRef.current.get(sid)
     if (!m) return undefined
     for (const [index, text] of m.steering.entries()) {
-      if (queueHash(sid, text, 'steering', index) === id) return text
+      if (queueHash(sid, text, 'steering', index) === id) return { layer: 'steering', index, text }
     }
     for (const [index, text] of m.followUp.entries()) {
-      if (queueHash(sid, text, 'followUp', index) === id) return text
+      if (queueHash(sid, text, 'followUp', index) === id) return { layer: 'followUp', index, text }
     }
     return undefined
   }
+  const mirrorTextById = (sid: string, id: string): string | undefined => mirrorEntryById(sid, id)?.text
   /** Optimistic promote reservation: `sessionId` -> the ONE promote awaiting its
    * real `user_message` event. The native queue carries no pending id, so this
    * reservation is the renderer's ONLY association, and the real event is matched
@@ -2669,35 +2673,39 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     [],
   )
 
-  // Mirror-mode edit: main has no single-entry edit API. Promote (send) the original
-  // entry now, then send the edited text. Semantic = edit & resend. TODO(P3): replace
-  // with a main single-entry edit once the pi-native queue supports it.
   const updateQueuedMessage = useCallback(
-    (id: string, text: string): boolean => {
+    async (id: string, text: string): Promise<boolean> => {
       const sid = storeRef.current.activeSessionId
       if (!sid) return false
-      const oldText = mirrorTextById(sid, id)
-      if (!oldText) return false
+      const entry = mirrorEntryById(sid, id)
+      if (!entry) return false
       const trimmed = text.trim()
       if (!trimmed) return false
-      void window.api.agentQueuePromote({ sessionId: sid, text: oldText })
-      void onSend(trimmed)
-      return true
+      if (trimmed === entry.text) return true
+      const res = (await window.api.agentQueueEdit({
+        sessionId: sid,
+        layer: entry.layer,
+        index: entry.index,
+        expectedText: entry.text,
+        newText: trimmed,
+      })) as { ok?: boolean } | undefined
+      return res?.ok === true
     },
-    [onSend],
+    [],
   )
 
-  // Mirror mode: single-entry remove now backed by main's agent:queueRemove. The
-  // QueueStrip cancel button is restored (canCancel=true). Do NOT splice the
-  // mirror locally — main emits a queue_update snapshot after removal and the
-  // mirror refreshes from that event.
   const cancelQueuedMessage = useCallback((id: string): void => {
     const sid = storeRef.current.activeSessionId
     if (!sid) return
-    const text = mirrorTextById(sid, id)
-    if (!text) return
-    void window.api.agentQueueRemove({ sessionId: sid, text })
-  }, [dispatch])
+    const entry = mirrorEntryById(sid, id)
+    if (!entry) return
+    void window.api.agentQueueRemove({
+      sessionId: sid,
+      layer: entry.layer,
+      index: entry.index,
+      expectedText: entry.text,
+    })
+  }, [])
 
   // ---- promoteQueuedMessage: pi-native queue promote (↑ button) + optimistic row. ----
   // Native call is UNCHANGED: same single `agentQueuePromote({sessionId, text})`,

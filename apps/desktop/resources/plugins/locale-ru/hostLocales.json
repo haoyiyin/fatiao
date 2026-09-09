@@ -133,7 +133,7 @@
     "chat.askQuestion": "Вопрос",
     "queue.label": "Очередь сообщений",
     "queue.edit": "Редактировать",
-    "queue.editHint": "Редактировать и отправить сейчас",
+    "queue.editHint": "Изменить это сообщение в очереди",
     "queue.save": "Сохранить",
     "queue.cancel": "Отменить правку",
     "queue.delete": "Удалить из очереди",

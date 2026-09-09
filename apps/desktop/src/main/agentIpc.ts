@@ -32,7 +32,7 @@ import {
 } from './agent/approvalQueue'
 import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
-import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, initialTurnId } from './agent/residentSessions'
+import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
@@ -989,25 +989,58 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const parsed = z
       .object({
         sessionId: z.string().min(1),
-        text: z.string().min(1).max(200000),
+        layer: z.enum(['steering', 'followUp']),
+        index: z.number().int().min(0).max(8), // QUEUE_MAX
+        expectedText: z.string().min(1).max(200000),
       })
       .safeParse(params)
     if (!parsed.success) {
       return { ok: false, reason: 'invalid-params' }
     }
-    const { sessionId, text } = parsed.data
-    const r = await removeResidentQueued(sessionId, text)
+    const { sessionId, layer, index, expectedText } = parsed.data
+    const loc = { layer, index, expectedText } as const
+    const r = await removeResidentQueued(sessionId, loc)
     if (r.ok) return r
-    // Resident miss (no-resident) or a miss in main's queue → try the sandboxed
-    // worker (which owns its own native queue when agentSandbox is on).
-    if (r.message === 'no-resident' || r.message === '队列中无此条') {
+    // Resident miss → sandbox; locator miss is fail-closed (inproc already restored).
+    if (r.message === 'no-resident') {
       if (getMainSettings().agentSandbox && process.platform === 'win32') {
         const { sandboxRemoveQueued } = await import('./agent/sandbox/workerHost')
-        const sb = await sandboxRemoveQueued(sessionId, text)
+        const sb = await sandboxRemoveQueued(sessionId, loc)
         if (sb.ok) return { ok: true }
       }
     }
     return { ok: false }
+  })
+
+  ipcMain.handle('agent:queueEdit', async (e, params: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const parsed = z
+      .object({
+        sessionId: z.string().min(1),
+        layer: z.enum(['steering', 'followUp']),
+        index: z.number().int().min(0).max(8), // QUEUE_MAX
+        expectedText: z.string().min(1).max(200000),
+        newText: z.string().min(1).max(200000),
+      })
+      .safeParse(params)
+    if (!parsed.success) {
+      return { ok: false, reason: 'invalid-params' }
+    }
+    const { sessionId, layer, index, expectedText, newText } = parsed.data
+    const r = await editResidentQueued(sessionId, { layer, index, expectedText }, newText)
+    if (r.ok) return r
+    // Resident miss → sandbox; locator miss is fail-closed (inproc already restored).
+    if (r.message === 'no-resident') {
+      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+        const { sandboxEditQueued } = await import('./agent/sandbox/workerHost')
+        const sb = await sandboxEditQueued(sessionId, { layer, index, expectedText }, newText)
+        if (sb.ok) return { ok: true }
+        if (sb.reason) return { ok: false, reason: sb.reason, message: sb.message }
+      }
+    }
+    return r
   })
 
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──

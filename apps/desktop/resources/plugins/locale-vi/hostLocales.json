@@ -133,7 +133,7 @@
     "chat.askQuestion": "Câu hỏi",
     "queue.label": "Hàng đợi tin nhắn",
     "queue.edit": "Sửa",
-    "queue.editHint": "Sửa và gửi ngay",
+    "queue.editHint": "Sửa tin nhắn đang xếp hàng",
     "queue.save": "Lưu",
     "queue.cancel": "Hủy sửa",
     "queue.delete": "Xóa khỏi hàng đợi",

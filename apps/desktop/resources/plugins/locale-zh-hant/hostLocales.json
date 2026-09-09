@@ -137,7 +137,7 @@
     "chat.askQuestion": "問題",
     "queue.label": "消息隊列",
     "queue.edit": "編輯",
-    "queue.editHint": "編輯並立即發送",
+    "queue.editHint": "編輯佇列中的這則",
     "queue.save": "保存",
     "queue.cancel": "取消編輯",
     "queue.delete": "移出隊列",

@@ -137,7 +137,7 @@
     "chat.askQuestion": "質問",
     "queue.label": "メッセージキュー",
     "queue.edit": "編集",
-    "queue.editHint": "編集して今すぐ送信",
+    "queue.editHint": "このキュー項目を編集",
     "queue.save": "保存",
     "queue.cancel": "編集をキャンセル",
     "queue.delete": "キューから削除",

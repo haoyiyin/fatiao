@@ -59,6 +59,26 @@ const submitGoalBody = src.slice(submitGoalIdx, src.indexOf('\n  setAgentGoalRun
 const drainsInSubmit = (submitGoalBody.match(/await tryDrainQueue/g) || []).length
 assert(drainsInSubmit === 1, `submitGoal has exactly 1 await tryDrainQueue in finally (found ${drainsInSubmit})`)
 
+// ── queueEdit/queueRemove fall-through + promote submitGate ──
+const editStart = src.indexOf("ipcMain.handle('agent:queueEdit'")
+const warmupStart = src.indexOf("ipcMain.handle('agent:warmup'")
+assert(editStart >= 0 && warmupStart > editStart, 'queueEdit handler exists')
+const editBlock = src.slice(editStart, warmupStart)
+assert(!editBlock.includes('submitGoal'), 'queueEdit must never submitGoal')
+assert(editBlock.includes('sandboxEditQueued'), 'queueEdit fall-through sandboxEditQueued')
+assert(editBlock.includes("r.message === 'no-resident'"), 'queueEdit sandbox only on no-resident')
+assert(!editBlock.includes('队列中无此条'), 'queueEdit must not sandbox on locator miss')
+
+const rmStart = src.indexOf("ipcMain.handle('agent:queueRemove'")
+const rmBlock = src.slice(rmStart, editStart)
+assert(rmBlock.includes("r.message === 'no-resident'"), 'queueRemove sandbox only on no-resident')
+assert(!rmBlock.includes('队列中无此条'), 'queueRemove must not sandbox on locator miss')
+
+const promoStart = src.indexOf("ipcMain.handle('agent:queuePromote'")
+const clearStart = src.indexOf("ipcMain.handle('agent:queueClear'")
+const promoBlock = src.slice(promoStart, clearStart)
+assert(promoBlock.includes('submitGoal'), 'queuePromote idle still submitGoal')
+
 // ── behavioral pure replica ──
 console.log('\n--- behavioral replica ---')
 

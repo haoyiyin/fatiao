@@ -351,9 +351,9 @@ async function run() {
     check(!!lockBody && /workerQueueLocks\.get\(sessionId\)/.test(lockBody),
       'agentWorker.ts: queue lock is keyed per session')
 
-    // All four native queue mutations share the lock; steer (single atomic
+    // All five native queue mutations share the lock; steer (single atomic
     // append) intentionally does not.
-    for (const op of ['followUp', 'promote', 'clearQueue', 'remove']) {
+    for (const op of ['followUp', 'promote', 'clearQueue', 'remove', 'edit']) {
       const branch = src.indexOf(`msg.type === '${op}'`)
       const nextBranch = src.indexOf("msg.type === '", branch + 1)
       const body = src.slice(branch, nextBranch > branch ? nextBranch : src.length)
