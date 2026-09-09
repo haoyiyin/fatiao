@@ -42,6 +42,7 @@ export type MessageKey =
   | 'attachment.openPreview'
   | 'composer.running'
   | 'composer.send'
+  | 'composer.sendBusy'
   | 'composer.model'
   | 'composer.model.default'
   | 'composer.model.custom'
@@ -420,6 +421,7 @@ const zh: Record<MessageKey, string> = {
   'attachment.openPreview': '在右侧预览',
   'composer.running': '执行中…',
   'composer.send': '发送',
+  'composer.sendBusy': '上一条仍在发送中，请稍候',
   'composer.model': '模型',
   'composer.model.default': '默认',
   'composer.model.custom': '{name}',
@@ -791,6 +793,7 @@ const en: Record<MessageKey, string> = {
   'attachment.openPreview': 'Open in preview',
   'composer.running': 'Running…',
   'composer.send': 'Send',
+  'composer.sendBusy': 'Previous message is still sending',
   'composer.model': 'Model',
   'composer.model.default': 'Default',
   'composer.model.custom': '{name}',

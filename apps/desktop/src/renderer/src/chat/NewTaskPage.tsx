@@ -260,6 +260,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     if (submittingRef.current) return
     const currentTrimmed = textRef.current.trim()
     if (!currentTrimmed && pendingAttachments.length === 0) return
+    // Optimistic clear: onSubmit only resolves after the whole agent run (keep in sync with ChatComposer)
+    // 乐观清空：onSubmit 直到整轮 run 结束才 resolve，不能等 await 完再清，否则附件 chip 长时间挂着
+    const atts = pendingAttachments
+    if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -276,7 +280,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
         permissionMode,
-        attachments: pendingAttachments,
+        attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
           : [],
@@ -285,6 +289,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       })
       chipInputRef.current?.clear()
       if (ok) setKbIds([])
+      else if (atts.length > 0)
+        setPendingAttachments((prev) => {
+          const ids = new Set(prev.map((p) => p.id))
+          return [...prev, ...atts.filter((a) => !ids.has(a.id))]
+        })
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
@@ -297,6 +306,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     if (submittingRef.current) return
     const trimmed = chipText.trim()
     if (!trimmed && pendingAttachments.length === 0) return
+    // Optimistic clear: onSubmit only resolves after the whole agent run (keep in sync with ChatComposer)
+    // 乐观清空：onSubmit 直到整轮 run 结束才 resolve，不能等 await 完再清，否则附件 chip 长时间挂着
+    const atts = pendingAttachments
+    if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
     try {
@@ -313,7 +326,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       const ok = await onSubmit(trimmed, {
         modelOverride: mo,
         permissionMode,
-        attachments: pendingAttachments,
+        attachments: atts,
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
           : [],
@@ -322,6 +335,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       })
       chipInputRef.current?.clear()
       if (ok) setKbIds([])
+      else if (atts.length > 0)
+        setPendingAttachments((prev) => {
+          const ids = new Set(prev.map((p) => p.id))
+          return [...prev, ...atts.filter((a) => !ids.has(a.id))]
+        })
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false

@@ -424,6 +424,17 @@ export default function ChatComposer({
       : []
     const segs = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
     chipInputRef.current?.clear()
+    // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
+    // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
+    if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
+    const restore = () => {
+      chipInputRef.current?.setText(trimmed)
+      for (const kb of sentKbs) chipInputRef.current?.insertChip(kb)
+      setPendingAttachments((prev) => {
+        const ids = new Set(prev.map((p) => p.id))
+        return [...prev, ...atts.filter((a) => !ids.has(a.id))]
+      })
+    }
     void Promise.resolve(
       onSend(
         trimmed,
@@ -432,9 +443,9 @@ export default function ChatComposer({
       ),
     ).then((ok) => {
       if (ok === false) {
-        chipInputRef.current?.setText(trimmed)
-        for (const kb of sentKbs) chipInputRef.current?.insertChip(kb)
-        msg.warning(t(locale, 'queue.full'))
+        restore()
+        // Not queue-full: real queue-full is returned by main process as system message; this branch is sendLock (previous send still in-flight) / 并非队列已满——真正的队列满由主进程以系统消息呈现，此分支为 sendLock（上一条仍在发送中）
+        msg.warning(t(locale, 'composer.sendBusy'))
       } else {
         if (kbIds.length > 0) {
           dispatch({
@@ -443,8 +454,10 @@ export default function ChatComposer({
             mounts: { kb: [] },
           })
         }
-        setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
       }
+    }).catch(() => {
+      // onSend reject 时同样恢复，避免乐观清空导致附件丢失
+      restore()
     })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
