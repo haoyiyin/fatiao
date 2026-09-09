@@ -37,6 +37,38 @@ function neighborAfterRemove(
   return next[idx - 1] ?? next[0] ?? null
 }
 
+function drainPendingToExistingAssistants(s: Session): Session {
+  const pending = s.pendingArtifactBinds
+  if (!pending?.length) return s
+  let messages = [...s.messages]
+  let changed = false
+  const remaining: NonNullable<Session['pendingArtifactBinds']> = []
+  for (const p of pending) {
+    if (!p.turnId && !p.runId) { remaining.push(p); continue }
+    let targetIdx = -1
+    if (p.turnId) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'assistant' && messages[i].turnId === p.turnId) { targetIdx = i; break }
+      }
+    }
+    if (targetIdx < 0 && p.runId) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'assistant' && messages[i].runId === p.runId) { targetIdx = i; break }
+      }
+    }
+    if (targetIdx >= 0) {
+      const target = messages[targetIdx]
+      const merged = Array.from(new Set([...(target.artifactIds ?? []), ...p.ids]))
+      messages[targetIdx] = { ...target, artifactIds: merged }
+      changed = true
+    } else {
+      remaining.push(p)
+    }
+  }
+  if (!changed && remaining.length === pending.length) return s
+  return { ...s, messages, pendingArtifactBinds: remaining.length ? remaining : undefined }
+}
+
 // Reconstruct artifacts-then-browsers from membership/metadata SoR (legacy mid-run state).
 function ensureOrder(s: Session): TabEntry[] {
   if (s.workspaceTabOrder && s.workspaceTabOrder.length > 0) return s.workspaceTabOrder
@@ -72,9 +104,11 @@ function createInitialState(): SessionsStore {
   if (!loaded) return defaultState
   return {
     ...loaded,
-    sessions: loaded.sessions.map((s) =>
-      s.permissionMode == null ? s : { ...s, permissionMode: migratePermissionMode(s.permissionMode) }
-    ),
+    sessions: loaded.sessions.map((s) => {
+      let out = s.permissionMode == null ? s : { ...s, permissionMode: migratePermissionMode(s.permissionMode) }
+      out = drainPendingToExistingAssistants(out)
+      return out
+    }),
   }
 }
 
@@ -93,17 +127,18 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         return {
           ...state,
           activeSessionId: action.sessionId,
-          sessions: state.sessions.map((s) =>
-            s.id === action.sessionId
-              ? {
-                  ...s,
-                  updatedAt: now,
-                  ...(action.title !== undefined ? { title: action.title } : {}),
-                  ...(action.messages !== undefined ? { messages: action.messages } : {}),
-                  ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
-                }
-              : s,
-          ),
+          sessions: state.sessions.map((s) => {
+            if (s.id !== action.sessionId) return s
+            let out: Session = {
+              ...s,
+              updatedAt: now,
+              ...(action.title !== undefined ? { title: action.title } : {}),
+              ...(action.messages !== undefined ? { messages: action.messages } : {}),
+              ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
+            }
+            out = drainPendingToExistingAssistants(out)
+            return out
+          }),
         }
       }
       const created = makeSession(action.sessionId)
@@ -163,6 +198,43 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           }
         }
       }
+      // Pending artifact drain: only for assistant role. Exact turnId when pending has it else runId.
+      if (m.role === 'assistant') {
+        return {
+          ...state,
+          sessions: state.sessions.map((s) => {
+            if (s.id !== action.sessionId) return s
+            const pending = s.pendingArtifactBinds
+            if (!pending?.length) {
+              return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages: [...s.messages, action.message] }
+            }
+            let msg = { ...action.message }
+            const remaining: NonNullable<Session['pendingArtifactBinds']> = []
+            for (const p of pending) {
+              let isMatch = false
+              if (p.turnId && p.turnId === msg.turnId) isMatch = true
+              else if (p.runId && p.runId === msg.runId) isMatch = true
+              if (isMatch) {
+                const ids = msg.artifactIds ?? []
+                const merged = Array.from(new Set([...ids, ...p.ids]))
+                msg = { ...msg, artifactIds: merged }
+              } else {
+                remaining.push(p)
+              }
+            }
+            const nextMsgs = [...s.messages, msg]
+            if (remaining.length === pending.length) {
+              return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages: nextMsgs }
+            }
+            return {
+              ...s,
+              updatedAt: action.silent ? s.updatedAt : now,
+              messages: nextMsgs,
+              pendingArtifactBinds: remaining.length ? remaining : undefined,
+            }
+          }),
+        }
+      }
       return {
         ...state,
         sessions: state.sessions.map((s) =>
@@ -209,27 +281,32 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             if (idx < 0) return s
             const row = { ...s.messages[idx], ...patch }
             const rest = [...s.messages.slice(0, idx), ...s.messages.slice(idx + 1)]
-            return {
+            let updated = {
               ...s,
               updatedAt: action.silent ? s.updatedAt : now,
               messages: [...rest, row],
             }
+            if (updated.pendingArtifactBinds?.length) {
+              updated = drainPendingToExistingAssistants(updated)
+            }
+            return updated
           }),
         }
       }
       return {
         ...state,
-        sessions: state.sessions.map((s) =>
-          s.id === action.sessionId
-            ? {
-                ...s,
-                updatedAt: action.silent ? s.updatedAt : now,
-                messages: s.messages.map((m) =>
-                  m.id === action.messageId ? { ...m, ...patch } : m
-                )
-              }
-            : s
-        )
+        sessions: state.sessions.map((s) => {
+          if (s.id !== action.sessionId) return s
+          let updated = {
+            ...s,
+            updatedAt: action.silent ? s.updatedAt : now,
+            messages: s.messages.map((m) => (m.id === action.messageId ? { ...m, ...patch } : m)),
+          }
+          if (updated.pendingArtifactBinds?.length) {
+            updated = drainPendingToExistingAssistants(updated)
+          }
+          return updated
+        }),
       }
     }
     case 'message/toolFinalize': {
@@ -344,39 +421,74 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         const stub = makeSession(a.sessionId)
         // Dedupe already handled — new container has no artifacts yet, so just append.
         const now = Date.now()
+        const stubPending =
+          action.turnId || runId
+            ? [{ ids: [a.id], ...(action.turnId ? { turnId: action.turnId } : {}), ...(runId ? { runId } : {}) }]
+            : undefined
         return {
           ...state,
           activeSessionId: state.activeSessionId ?? stub.id,
           sessions: [
-            { ...stub, updatedAt: action.silent ? stub.updatedAt : now, artifacts: [a] },
+            { ...stub, updatedAt: action.silent ? stub.updatedAt : now, artifacts: [a], ...(stubPending ? { pendingArtifactBinds: stubPending } : {}) },
             ...state.sessions,
           ],
         }
       }
-      let appended = false
       const nextSessions = state.sessions.map((s) => {
         if (s.id !== a.sessionId) return s
-        if (s.artifacts.some((x) => x.id === a.id)) return s
-        appended = true
+        const isDuplicate = s.artifacts.some((x) => x.id === a.id)
         const now = Date.now()
-        const targetMsgId =
-          msgId ||
-          (action.turnId
-            ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
-            : runId
-              ? [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
-              : undefined)
+        let targetMsgId: string | undefined
+        if (msgId) {
+          const hasTarget = s.messages.some((m) => m.role === 'assistant' && m.id === msgId)
+          if (hasTarget) targetMsgId = msgId
+          else if (action.turnId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
+          if (!targetMsgId && runId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+        } else {
+          if (action.turnId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.turnId === action.turnId)?.id
+          if (!targetMsgId && runId) targetMsgId = [...s.messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+        }
         let nextMessages = s.messages
+        let didBind = false
         if (targetMsgId) {
+          didBind = true
           nextMessages = s.messages.map((m) => {
             if (m.id !== targetMsgId) return m
-            const ids = m.artifactIds ?? []
-            return ids.includes(a.id) ? m : { ...m, artifactIds: [...ids, a.id] }
+            const mids = m.artifactIds ?? []
+            return mids.includes(a.id) ? m : { ...m, artifactIds: [...mids, a.id] }
           })
         }
-        return { ...s, updatedAt: action.silent ? s.updatedAt : now, artifacts: [...s.artifacts, a], messages: nextMessages }
+        let nextPending = s.pendingArtifactBinds
+        let didStash = false
+        if (!targetMsgId && (action.turnId || runId)) {
+          const key = action.turnId ? { turnId: action.turnId, runId } : { runId }
+          const binds = [...(s.pendingArtifactBinds ?? [])]
+          const idx = binds.findIndex((b) => {
+            if (key.turnId) return b.turnId === key.turnId
+            return !b.turnId && b.runId === key.runId
+          })
+          if (idx !== -1) {
+            const entry = binds[idx]
+            if (!entry.ids.includes(a.id)) { binds[idx] = { ...entry, ids: [...entry.ids, a.id] }; nextPending = binds }
+            didStash = true
+          } else {
+            binds.push({ ids: [a.id], ...(key.turnId ? { turnId: key.turnId } : {}), ...(key.runId ? { runId: key.runId } : {}) }); nextPending = binds
+            didStash = true
+          }
+        }
+        if (isDuplicate && !didBind && !didStash) {
+          console.warn('[artifact/append] deduped duplicate artifact', a.sessionId, a.id)
+          return s
+        }
+        const nextArtifacts = isDuplicate ? s.artifacts : [...s.artifacts, a]
+        const updatedAt = isDuplicate && !didBind && !didStash ? s.updatedAt : action.silent ? s.updatedAt : now
+        // no-op guard: duplicate with no bind/stash already returned; otherwise if nothing changed, keep ref
+        if (isDuplicate && nextMessages === s.messages && nextPending === s.pendingArtifactBinds) {
+          // artifacts unchanged as well, but updatedAt may have changed; if silent, keep ref
+          if (updatedAt === s.updatedAt) return s
+        }
+        return { ...s, updatedAt, artifacts: nextArtifacts, messages: nextMessages, ...(nextPending !== s.pendingArtifactBinds ? { pendingArtifactBinds: nextPending?.length ? nextPending : undefined } : {}) }
       })
-      if (!appended) console.warn('[artifact/append] deduped duplicate artifact', a.sessionId, a.id)
       return { ...state, sessions: nextSessions }
     }
     case 'artifact/update': {
@@ -625,7 +737,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
         )
       }
     case 'hydrate':
-      return { ...action.store }
+      return {
+        ...action.store,
+        sessions: action.store.sessions.map((s) => drainPendingToExistingAssistants(s)),
+      }
     default:
       return state
   }

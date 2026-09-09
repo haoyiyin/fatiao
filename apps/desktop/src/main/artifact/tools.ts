@@ -6,9 +6,10 @@ import {
   tryUnlinkPreviewFile,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { ingestOffice, ingestOfficeHtml, officeFileContent, type OfficeExt } from './officeIngest'
+import { ingestOfficeHtml, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
-import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync } from 'fs'
+import { createHash } from 'crypto'
+import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync, unlinkSync } from 'fs'
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
 
 import { resolveSessionCwd } from '../session/store'
@@ -96,9 +97,17 @@ const HTML_MAX = 1048576
 const AUTO_CARD_IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp'])
 const PREVIEW_INLINE_LIMIT = 512 * 1024
 
-// `${sessionId}|${relFromCwd}` → artifactId. 同 session 同路径重复写入 = 更新原卡，不新建。
-// ponytail: 进程内去重；跨重启同路径再写会出新卡。需持久时把 sourcePath 索引落盘。
-const importIndex = new Map<string, string>()
+// `${sessionId}|${relFromCwd}` → { id, hash }，路径 + 内容指纹去重：内容相同复用旧卡，内容变则新建卡保留历史。
+// ponytail: 进程内去重；跨重启同路径再写看指纹。新卡不删旧卡资源；复用时才清理孤儿 preview。需持久时把 sourcePath 索引落盘。
+const importIndex = new Map<string, { id: string; hash: string }>()
+
+function stableStringify(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+  if (Array.isArray(v)) return '[' + v.map((e) => stableStringify(e)).join(',') + ']'
+  const o = v as Record<string, unknown>
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort()
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableStringify(o[k])).join(',') + '}'
+}
 
 function titleFromAbs(absPath: string): string {
   // Keep the full basename (including extension) so imported file titles carry
@@ -144,6 +153,9 @@ function buildFileCardWithPreview(
       base['previewHtml'] = html
     } else {
       // ponytail: large preview spilled to artifacts/<id>.preview.html to avoid json bloat; inline path kept for <512KB. Upgrade to chunked streaming if previews exceed 1MB regularly.
+      // previewHash is pointer-free identity so hash stays stable across probeId→realId rebind
+      // while still distinguishing different spilled contents.
+      base['previewHash'] = createHash('sha1').update(html).digest('hex')
       try {
         const dr = process.env['FATIAO_DATA_ROOT']
         if (dr) {
@@ -155,7 +167,7 @@ function buildFileCardWithPreview(
           base['previewHtml'] = html.slice(0, PREVIEW_INLINE_LIMIT)
         }
       } catch {
-        // spill failed → downgrade to inline truncated or no preview
+        delete base['previewHash']
         if (html.length <= 1048576) base['previewHtml'] = html
       }
     }
@@ -245,45 +257,17 @@ async function buildImportedContent(
       return null
     }
     if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
-    if (preferFile) {
-      // preferFile: always file card; office preview as optional html source, fail-open no preview
-      signal?.throwIfAborted?.()
-      let preview: string | null = null
-      try {
-        preview = await ingestOfficeHtml({ abs, ext: ext as OfficeExt, signal })
-      } catch (e) {
-        if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
-        preview = null
-      }
-      signal?.throwIfAborted?.()
-      return buildFileCardWithPreview(stamped, artifactId, preview)
-    }
+    // default is file card for .docx/.xlsx/.pptx; .doc/.ppt left to fileFallback (no ingestOffice)
     signal?.throwIfAborted?.()
+    let preview: string | null = null
     try {
-      const dataRoot = process.env['FATIAO_DATA_ROOT']
-      const cwd = dataRoot ? resolveSessionCwd(sessionId, dataRoot) : dirname(abs)
-      const ingested = await ingestOffice({
-        abs,
-        ext: ext as OfficeExt,
-        cwd,
-        relPath: stamped.path,
-        name: stamped.name,
-        size: stamped.size,
-        mime: stamped.mime,
-        signal,
-      })
-      signal?.throwIfAborted?.()
-      return ingested
+      preview = await ingestOfficeHtml({ abs, ext: ext as OfficeExt, signal })
     } catch (e) {
       if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
-      return officeFileContent({
-        path: stamped.path,
-        ext: ext as OfficeExt,
-        name: stamped.name,
-        size: stamped.size,
-        mime: stamped.mime,
-      })
+      preview = null
     }
+    signal?.throwIfAborted?.()
+    return buildFileCardWithPreview(stamped, artifactId, preview)
   }
   if (preferFile) {
     // Non-office preferFile: file card (preview only for office types above)
@@ -374,17 +358,59 @@ export async function importSessionCwdFile(opts: {
 
     const relKey = relFromCwd.replace(/\\/g, '/')
     const key = `${opts.sessionId}|${relKey}`
-    const existingId = importIndex.get(key)
-    const artifactId = existingId ?? genArtifactId()
-    artifactIdForDiag = artifactId
+    const existing = importIndex.get(key)
+    // probeId 恒新：spill 永远写新路径，绝不覆盖旧卡预览（fix 覆盖旧 preview 丢历史）。existing 仅用于指纹复用判定。
+    const probeId = genArtifactId()
     opts.signal?.throwIfAborted?.()
     const isOffice = extLocal === '.docx' || extLocal === '.xlsx' || extLocal === '.pptx'
     if (isOffice) tOfficeStart = performance.now()
-    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, artifactId, opts.signal, !!opts.preferFile)
+    const built = await buildImportedContent(abs, extLocal, relKey, opts.sessionId, probeId, opts.signal, !!opts.preferFile)
     tParseDone = performance.now()
     if (!built) { emit({ reason: 'build_null' }); return null }
     format = built.format
     opts.signal?.throwIfAborted?.()
+    // previewRef 含 artifactId（指针），剔除以避免 probeId→新id 漂移导致爆卡；
+    // previewHash 为纯内容摘要，保留以在 spill 场景下区分不同内容。
+    const hashOf = (c: ArtifactContent): string => {
+      const o = c as Record<string, unknown>
+      if (typeof o['previewRef'] === 'string') {
+        const { previewRef: _drop, ...rest } = o
+        return createHash('sha1').update(stableStringify(rest)).digest('hex')
+      }
+      return createHash('sha1').update(stableStringify(c)).digest('hex')
+    }
+    const newHash = hashOf(built.content)
+    const reuse = !!existing && existing.hash === newHash
+    let artifactId: string
+    let contentForSave: ArtifactContent = built.content
+    if (reuse) {
+      const rPrev = (built.content as { previewRef?: unknown }).previewRef
+      if (typeof rPrev === 'string' && rPrev === `artifacts/${probeId}.preview.html`) {
+        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const src = join(dr, 'artifacts', `${probeId}.preview.html`); const dst = join(dr, 'artifacts', `${existing!.id}.preview.html`); if (existsSync(src)) { if (!existsSync(dst)) copyFileSync(src, dst); unlinkSync(src) } } } catch {}
+        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `artifacts/${existing!.id}.preview.html` } as ArtifactContent
+      } else {
+        try { const dr = process.env['FATIAO_DATA_ROOT']; if (dr) { const orphan = join(dr, 'artifacts', `${probeId}.preview.html`); if (existsSync(orphan)) unlinkSync(orphan) } } catch {}
+      }
+      artifactId = existing!.id
+    } else if (existing) {
+      // 内容变化 → 新建卡；旧卡资源不删。若 built.content 含 previewRef 指向 probeId，需重绑定到新 id
+      artifactId = genArtifactId()
+      const previewRef = (built.content as { previewRef?: unknown }).previewRef
+      if (typeof previewRef === 'string' && previewRef === `artifacts/${probeId}.preview.html`) {
+        try {
+          const dr2 = process.env['FATIAO_DATA_ROOT']
+          if (dr2) {
+            const src = join(dr2, 'artifacts', `${probeId}.preview.html`)
+            const dst = join(dr2, 'artifacts', `${artifactId}.preview.html`)
+            if (existsSync(src)) { copyFileSync(src, dst); try { unlinkSync(src) } catch {} }
+          }
+        } catch {}
+        contentForSave = { ...(built.content as Record<string, unknown>), previewRef: `artifacts/${artifactId}.preview.html` } as ArtifactContent
+      }
+    } else {
+      artifactId = probeId
+    }
+    artifactIdForDiag = artifactId
 
     const now = Date.now()
     const doc: ArtifactDocumentType = {
@@ -395,17 +421,17 @@ export async function importSessionCwdFile(opts: {
       status: 'draft',
       createdAt: now,
       updatedAt: now,
-      content: built.content,
+      content: contentForSave,
       sourcePath: relKey,
     }
-    // P2-b: orphan preview: old file card had spill, new build may not — unlink before overwrite
-    if (existingId) {
-      const hasNewPreviewRef = typeof (built.content as { previewRef?: unknown }).previewRef === 'string'
+    // 仅复用时清理孤儿 preview（覆盖旧 json 且新内容无 spill）；新建卡旧卡资源保留
+    if (reuse) {
+      const hasNewPreviewRef = typeof (contentForSave as { previewRef?: unknown }).previewRef === 'string'
       if (!hasNewPreviewRef) tryUnlinkPreviewFile(artifactId)
     }
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
-    importIndex.set(key, artifactId)
+    importIndex.set(key, { id: artifactId, hash: newHash })
     const broadcastWithRetry = (attempt: number): void => {
       void import('./ipc')
         .then((m) => {

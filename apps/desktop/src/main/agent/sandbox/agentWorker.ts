@@ -239,7 +239,10 @@ function attachResidentForwarder(session: PiSessionHandle): void {
 
 // ─── globals for the running session ──────────────────────────────────────────
 
-let bridge: PendingToolBridge | null = null
+// Singleton PendingToolBridge — survives resident session reuse so pi-resident
+// extension closures never close over a stale instance (artifact.import #2-N
+// must hit the same pending Map that requestTool populated).
+const bridge: PendingToolBridge = new PendingToolBridge()
 // Phase 1 peel: pi is ESM-only — type-only reference to the dynamically imported module.
 type PiSessionHandle = Awaited<
   ReturnType<typeof import('@earendil-works/pi-coding-agent')['createAgentSession']>
@@ -414,9 +417,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       : {}),
   })
 
-  bridge = new PendingToolBridge()
+  // Reuse singleton bridge — only refresh sender / turn resolver each run.
+  // Clear any leftover pending from a prior run that ended via rejectAll race
+  // (rejectAll already did, but clear maps to be explicit) then re-arm sender.
+  bridge.rejectAll('run superseded')
   bridge.setSender(send)
-  // bridge mismatch diag: each run gets a new bridge instance with monotonic id; stale instance landing a result triggers sandbox.bridge_mismatch
   try {
     workerAppendDiag({ phase: 'sandbox.bridge_created', bridgeId: bridge.bridgeId, sessionId, runId })
   } catch {}
@@ -882,8 +887,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
     parentAbort.abort()
     // Slice 3.1: session residency — do NOT dispose; process exit / pool eviction recycles it.
-    bridge?.rejectAll('session ended')
-    bridge = null
+    bridge.rejectAll('session ended')
+    // Do NOT null the singleton — keep instance for next run's closure validity.
+    // Clear sender so stray late tool_result before next setSender is dropped.
+    bridge.clearSender()
     activeParentAbort = null
     // Slice 2: drop active run ownership TOGETHER so the resident forwarder
     // (attached once, alive across runs) cannot stamp a later idle/queued

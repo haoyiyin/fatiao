@@ -98,16 +98,20 @@ async function run() {
   assert.ok(!doc2.content.previewHtml && !doc2.content.previewRef, 'zip should have no preview')
   console.log('  PASS 2')
 
-  // 3) preferFile default + pptx -> format:html (no regression)
-  console.log('[3] preferFile=false/default + pptx -> html card')
+  // 3) preferFile omitted / false + pptx -> format:file (new default) with preview + original bytes
+  console.log('[3] preferFile=false/default + pptx -> file card (new default)')
   const pptxPath2 = join(cwd, 'deck2.pptx')
   await makeMinimalPptx(pptxPath2)
   const meta3 = await importSessionCwdFile({ absPath: pptxPath2, sessionCwd: cwd, sessionId: sid })
   assert.ok(meta3)
-  assert.equal(meta3.format, 'html', 'default pptx should still be html')
+  assert.equal(meta3.format, 'file', 'default pptx should now be file')
   const doc3 = await loadArtifact(meta3.id)
   assert.ok(doc3)
-  assert.equal(doc3.content.format, 'html')
+  assert.equal(doc3.content.format, 'file')
+  assert.ok(typeof doc3.content.path === 'string' && doc3.content.path.length > 0, 'original path kept')
+  assert.ok(typeof doc3.content.name === 'string' && doc3.content.name.endsWith('.pptx'), 'original name kept')
+  assert.ok(typeof doc3.content.size === 'number' && doc3.content.size > 0, 'original size kept')
+  assert.ok(doc3.content.previewHtml || doc3.content.previewRef, 'previewHtml or previewRef present when parse works')
   console.log('  PASS 3')
 
   // 4) preferFile + ingestOffice failure -> still file card, no preview, no crash

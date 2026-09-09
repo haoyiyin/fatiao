@@ -102,7 +102,7 @@ export interface Message {
   promptType?: string
 }
 
-export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office'
+export type ArtifactFormat = 'document' | 'word' | 'spreadsheet' | 'app' | 'image' | 'html' | 'pdf' | 'file' | 'office' | 'doc' | 'sheet' | 'deck'
 
 export interface Artifact {
   id: string
@@ -141,6 +141,7 @@ export interface Session {
   draftAttachments?: Attachment[]
   messages: Message[]
   artifacts: Artifact[]
+  pendingArtifactBinds?: { runId?: string; turnId?: string; ids: string[] }[]
   // ephemeral — never persisted (stripped before storage)
   activeArtifactId?: string | null
   openedArtifactIds?: string[]

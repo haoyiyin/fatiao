@@ -51,9 +51,14 @@ export class PendingToolBridge {
   readonly bridgeId: number = nextBridgeId++
   /** callId → bridgeId at call time, for mismatch diag on result */
   private callBridgeId = new Map<string, number>()
+  private earlyResults = new Map<string, { ok: boolean; value?: unknown; message?: string }>()
 
   setSender(send: (msg: WorkerToHost) => void): void {
     this._send = send
+  }
+
+  clearSender(): void {
+    this._send = null
   }
 
   /** Attach the worker's live turn-identity resolver (see _turnResolver). */
@@ -72,6 +77,8 @@ export class PendingToolBridge {
     const m = this._turnResolver?.() ?? null
     this.pendingToolName.set(callId, name)
     this.callBridgeId.set(callId, this.bridgeId)
+    // Register waiter BEFORE _send so a host result arriving synchronously is not dropped.
+    const waiter = this.waitResult(callId, signal, timeoutMs)
     // Stamp the worker's turn marker (no inbound trust — derived from session
     // event state). Old host frames without the marker stay compatible.
     this._send({
@@ -92,7 +99,7 @@ export class PendingToolBridge {
     // Also send bridgeId inside the wire message by re-sending with bridgeId if host supports it
     // Minimal: publish diag only; wire-level mismatch uses callBridgeId map on resolve side
     try {
-      return await this.waitResult(callId, signal, timeoutMs)
+      return await waiter
     } finally {
       this.pendingToolName.delete(callId)
     }
@@ -103,6 +110,11 @@ export class PendingToolBridge {
     signal?: AbortSignal,
     timeoutMs = 120_000,
   ): Promise<{ ok: boolean; value?: unknown; message?: string }> {
+    if (this.earlyResults.has(callId)) {
+      const buffered = this.earlyResults.get(callId)!
+      this.earlyResults.delete(callId)
+      return Promise.resolve(buffered)
+    }
     return new Promise((resolve, reject) => {
       const startedAt = Date.now()
       const timer = setTimeout(() => {
@@ -171,34 +183,38 @@ export class PendingToolBridge {
     }
     this.callBridgeId.delete(callId)
     const entry = this.pending.get(callId)
-    if (!entry) {
-      // Late result after timeout/abort — record diag unconditionally (previous if(dr) caused false negatives)
-      try {
-        const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
-        const toolName = this.pendingToolName.get(callId)
-        this.pendingToolName.delete(callId)
-        const diag2 = {
-          phase: 'sandbox.late_tool_result',
-          event: 'late_tool_result',
-          callId: callId.slice(0, 8),
-          ...(toolName ? { tool: toolName } : {}),
-          elapsedMs: 0,
-          ok: result.ok,
-        } as Record<string, unknown>
-        if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag2) }
-        else { try { process.stderr.write(`[diag sandbox.late_tool_result] ${JSON.stringify(diag2)}\n`) } catch {} }
-      } catch {
-        /* diag must not throw */
-        try { this.pendingToolName.delete(callId) } catch {}
-        try { this.callBridgeId.delete(callId) } catch {}
-      }
+    if (entry) {
+      this.pending.delete(callId)
+      this.pendingToolName.delete(callId)
+      this.callBridgeId.delete(callId)
+      // E: fill elapsedMs from entry.startedAt for success path observability (not emitted, but available for future diag)
+      entry.resolve(result)
       return
     }
-    this.pending.delete(callId)
-    this.pendingToolName.delete(callId)
-    this.callBridgeId.delete(callId)
-    // E: fill elapsedMs from entry.startedAt for success path observability (not emitted, but available for future diag)
-    entry.resolve(result)
+    // No waiter — buffer for later waitResult and record late_tool_result diag (fail-open, must not throw).
+    // Duplicate resolve for already-buffered id: overwrite, no throw.
+    try {
+      const dr = process.env['FATIAO_DATA_ROOT'] ?? ''
+      const toolName = this.pendingToolName.get(callId)
+      this.pendingToolName.delete(callId)
+      const diag2 = {
+        phase: 'sandbox.late_tool_result',
+        event: 'late_tool_result',
+        callId: callId.slice(0, 8),
+        ...(toolName ? { tool: toolName } : {}),
+        elapsedMs: 0,
+        ok: result.ok,
+      } as Record<string, unknown>
+      if (dr) { const { appendDiag: ad } = require('../agentDiag') as typeof import('../agentDiag'); ad(dr, diag2) }
+      else { try { process.stderr.write(`[diag sandbox.late_tool_result] ${JSON.stringify(diag2)}\n`) } catch {} }
+    } catch {
+      /* diag must not throw */
+      try { this.pendingToolName.delete(callId) } catch {}
+      try { this.callBridgeId.delete(callId) } catch {}
+    }
+    try {
+      this.earlyResults.set(callId, result)
+    } catch {}
   }
 
   rejectAll(reason: string): void {
@@ -207,6 +223,9 @@ export class PendingToolBridge {
       entry.reject(new Error(reason))
     }
     this.pending.clear()
+    this.earlyResults.clear()
+    this.pendingToolName.clear()
+    this.callBridgeId.clear()
   }
 }
 

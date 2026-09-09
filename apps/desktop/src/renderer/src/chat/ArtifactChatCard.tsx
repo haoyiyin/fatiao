@@ -58,6 +58,18 @@ function previewSnippet(content: unknown): string | null {
         .trim()
       return text.length > 110 ? text.slice(0, 110) + '…' : text
     }
+    case 'doc': {
+      const text = c.doc.blocks.flatMap((b) => (b.kind === 'table' ? b.rows.flat(2).map((r) => r.text) : b.runs.map((r) => r.text))).join(' ')
+        .replace(/\s+/g, ' ').trim()
+      return text.length > 110 ? text.slice(0, 110) + '…' : text || null
+    }
+    case 'sheet': {
+      const count = `${c.sheet.sheets.length} sheet(s)`
+      return count
+    }
+    case 'deck': {
+      return `${c.deck.slides.length} slide(s)`
+    }
     case 'file':
     case 'office': {
       const name = c.name || c.path.split(/[/\\]/).pop() || ''

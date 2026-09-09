@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { DeckModelSchema, DocModelSchema, SheetModelSchema } from './officeModel'
 
 // ── Artifact format enum ──
 
-export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf', 'file', 'office'])
+export const ArtifactFormat = z.enum(['document', 'word', 'spreadsheet', 'app', 'image', 'html', 'pdf', 'file', 'office', 'doc', 'sheet', 'deck'])
 
 export type ArtifactFormatType = z.infer<typeof ArtifactFormat>
 
@@ -57,6 +58,8 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     previewHtml: z.string().max(1048576).optional(),
     /** Ref to on-disk preview html (artifacts/<id>.preview.html). Lazy fetch by renderer. */
     previewRef: z.string().max(2048).optional(),
+    /** sha1 of spilled previewHtml (pointer-free content identity); participates in dedup hash. */
+    previewHash: z.string().length(40).optional(),
   }),
   z.object({
     // legacy on-disk JSON until lazy convert; do not emit
@@ -68,6 +71,9 @@ export const ArtifactContentSchema = z.discriminatedUnion('format', [
     size: z.number().int().nonnegative().optional(),
     sub: z.enum(['docx', 'xlsx', 'pptx']),
   }),
+  z.object({ format: z.literal('doc'), doc: DocModelSchema }),
+  z.object({ format: z.literal('sheet'), sheet: SheetModelSchema }),
+  z.object({ format: z.literal('deck'), deck: DeckModelSchema }),
 ])
 
 export type ArtifactContent = z.infer<typeof ArtifactContentSchema>

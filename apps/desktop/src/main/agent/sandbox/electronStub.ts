@@ -1,7 +1,7 @@
 // Stub for 'electron' in the worker bundle.
 // Electron 44 under ELECTRON_RUN_AS_NODE=1 cannot resolve bare 'electron' (MODULE_NOT_FOUND).
 // The single-file agentWorker bundle hoists top-level require("electron") from main-process-only
-// modules (e.g. artifact/pdf, htmlToPptx, pi-tui) that are never invoked in the worker. Worker code
+// modules (e.g. artifact/pdf, pi-tui) that are never invoked in the worker. Worker code
 // already guards with `if (app)` etc., so all APIs are defined as undefined here. Vite aliases
 // 'electron' to this file in electron.vite.worker.config.ts only; the main bundle keeps real electron external.
 

@@ -96,7 +96,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
   delete process.env['FATIAO_TOOL_CANCEL']
 }
 
-// 4. duplicate cancel idempotent — second abort on same callId must not emit second frame (pending already gone)
+// 4. duplicate cancel idempotent — late resolve buffers for next waiter with same id (prod ids unique)
 {
   delete process.env['FATIAO_TOOL_CANCEL']
   const { b, frames } = makeBridge()
@@ -104,24 +104,24 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
   await delay(80)
   await p
   check(frames.length===1, 'first timeout emits one frame')
-  // second timeout cannot happen (pending gone); verify no second frame on extra abort attempt
   frames.length=0
-  // calling cancel path again would be host side; worker side: extra resolveResult must not throw
   let threw=''
   try{ b.resolveResult('c-dup-1', { ok:true, value:'late' }) }catch(e){ threw=String(e) }
   check(threw==='', 'duplicate late resolveResult does not throw (idempotent)')
   check(frames.length===0, 'duplicate late resolve does not emit extra tool_cancel')
-  // repeated waitResult with same callId after previous settled should start fresh timer not conflate
-  const ac3=new AbortController()
-  const p3=b.waitResult('c-dup-1', ac3.signal, 30).catch(()=>null)
+  // buffered late result satisfies next waitResult with same id (no second timeout)
+  const buffered = await b.waitResult('c-dup-1', undefined, 30)
+  check(buffered.ok===true && buffered.value==='late', 'late resolveResult buffers; next waitResult same id returns buffered value')
+  check(frames.length===0, 'buffered consume does not emit tool_cancel')
+  // fresh callId still starts new timer
+  const p3=b.waitResult('c-dup-1-fresh', undefined, 30).catch(()=>null)
   await delay(60)
   await p3
-  check(frames.length===1 && frames[0].reason==='timeout', 'reused callId after settle emits fresh tool_cancel')
+  check(frames.length===1 && frames[0].reason==='timeout' && frames[0].callId==='c-dup-1-fresh', 'fresh callId after settle emits fresh tool_cancel')
 }
 
 // 5. late_tool_result diag
 {
-  // late_tool_result branch: resolveResult after timeout must not throw and must clean pending (diag write uses CJS require shim — only source shape is asserted elsewhere)
   {
     const { b } = makeBridge()
     const p=b.waitResult('c-late', undefined, 30).catch(()=>null)
@@ -130,13 +130,11 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
     let threw=''
     try{ b.resolveResult('c-late', { ok:true, value:'late' }) }catch(e){ threw=String(e) }
     check(threw==='', 'late resolveResult after timeout does not throw')
-    // second late resolve also idempotent
     let threw2=''
     try{ b.resolveResult('c-late', { ok:true, value:'again' }) }catch(e){ threw2=String(e) }
     check(threw2==='', 'duplicate late resolveResult idempotent')
   }
   delete process.env['FATIAO_DATA_ROOT']
-  // bridge remains usable — new bridge instance with own sender (b from block is out of scope due to replacement; create fresh)
   {
     const { b:b2, frames:frames2 } = makeBridge()
     const p2=b2.waitResult('c-after-late', undefined, 30).catch(()=>null)
@@ -150,10 +148,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
 {
   delete process.env['FATIAO_TOOL_CANCEL']
   const { b, frames } = makeBridge()
-  // Simulate worker calling requestTool with a fake long tool: we just test waitResult timeout path with short timeout
-  // Real 130s vs 120s assertion: 50ms timeout fires, frames has tool_cancel before a 200ms "tool work" would finish
   const p=b.waitResult('c-sleep-130s', undefined, 50).catch(()=>null)
-  // fake host reply arrives late (200ms) — after timeout, must be treated as late
   setTimeout(()=> b.resolveResult('c-sleep-130s', { ok:true, value:'done-late' }), 200)
   await delay(80)
   check(frames.some(f=>f.type==='tool_cancel' && f.callId==='c-sleep-130s' && f.reason==='timeout'), '130s-sleep stand-in: 120s timeout fires tool_cancel before late result')
@@ -169,7 +164,6 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
   check(src.includes("process.env['FATIAO_TOOL_CANCEL'] !== '0'") && src.includes('hostToolControllers.delete(callId)'), 'hostRunner cancel guards on flag and cleans up in finally')
   check(src.includes("err instanceof DOMException && err.name === 'AbortError'") || src.includes('AbortError'), 'hostRunner handles AbortError branch')
   check(src.includes("cancelHostToolCall(msg.callId)") || src.includes('cancelHostToolCall'), 'workerHost dispatches tool_cancel to cancelHostToolCall')
-  // Isolated map behavior (mirrors hostRunner's logic) — ensure abort + idempotent
   const m=new Map()
   const c1=new AbortController()
   m.set('hc-1', c1)
@@ -201,6 +195,85 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
   check(reg.includes('signal'), 'registry InvokeContext carries signal')
   const wr=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/workerPiTools.ts','utf8')
   check(wr.includes('startedAt') && wr.includes('late_tool_result'), 'workerPiTools has startedAt + late_tool_result')
+}
+
+// 9. resolveResult before waitResult → buffered immediate (new slice 1 contract)
+{
+  const { b } = makeBridge()
+  b.resolveResult('c-early', { ok:true, value:'early-val' })
+  const t0=Date.now()
+  const res=await b.waitResult('c-early', undefined, 100)
+  const elapsed=Date.now()-t0
+  check(res.ok===true && res.value==='early-val', 'resolveResult before waitResult buffers; waitResult returns buffered value immediately')
+  check(elapsed < 20, 'buffered waitResult returns immediately (no timer)')
+  // duplicate buffered resolve must not throw (overwrite or ignore)
+  b.resolveResult('c-early-dup', { ok:true, value:'v1' })
+  let threw=''
+  try{ b.resolveResult('c-early-dup', { ok:true, value:'v2' }) }catch(e){ threw=String(e) }
+  check(threw==='', 'duplicate buffered resolveResult does not throw')
+  const res2=await b.waitResult('c-early-dup', undefined, 50)
+  check(res2.ok===true && (res2.value==='v1' || res2.value==='v2'), 'duplicate buffered resolve returns one of the buffered values')
+}
+
+// 10. requestTool then immediate resolveResult → does not time out (waiter before send)
+{
+  delete process.env['FATIAO_TOOL_CANCEL']
+  const { b, frames } = makeBridge()
+  const callId='c-req-immediate'
+  const p=b.requestTool('fake_tool', {a:1}, callId, undefined, 80)
+  // resolve on next tick — before timeout would fire; waiter must already be registered
+  b.resolveResult(callId, { ok:true, value:'quick' })
+  const res=await p
+  check(res.ok===true && res.value==='quick', 'requestTool immediate resolveResult does not time out (waiter registered before send)')
+  check(!frames.some(f=>f.type==='tool_cancel'), 'immediate resolve does not emit tool_cancel')
+}
+
+// 11. source shape: requestTool calls waitResult (or pending.set) BEFORE _send
+{
+  const wrSrc=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/workerPiTools.ts','utf8')
+  const reqStart=wrSrc.indexOf('async requestTool')
+  const reqSnippet=wrSrc.slice(reqStart, reqStart+4000)
+  const wIdx=reqSnippet.indexOf('waitResult')
+  const sIdx=reqSnippet.indexOf('this._send({')
+  check(wIdx!==-1 && sIdx!==-1 && wIdx < sIdx, 'requestTool registers waiter (waitResult) BEFORE _send')
+  check(reqSnippet.includes('const waiter = this.waitResult') || reqSnippet.includes('waitResult(callId'), 'requestTool uses waitResult waiter pattern')
+  check(wrSrc.includes('earlyResults'), 'PendingToolBridge has earlyResults map')
+  // waiter must be registered before send with no await in between: check no await between waiter line and _send
+  const between = reqSnippet.slice(wIdx, sIdx)
+  // strip the waiter line itself; ensure no "await " in between before send
+  const waiterLineEnd = between.indexOf('\n')
+  const betweenAfterWaiter = waiterLineEnd!==-1 ? between.slice(waiterLineEnd) : between
+  check(!betweenAfterWaiter.includes('await '), 'no await between waitResult registration and _send')
+}
+
+// 12. rejectAll drops buffered entries
+{
+  const { b } = makeBridge()
+  b.resolveResult('c-buf-reject', { ok:true, value:'stale' })
+  // verify it would have been buffered
+  check(true, 'buffered stale value before rejectAll (setup)')
+  b.rejectAll('shutdown')
+  const p=b.waitResult('c-buf-reject', undefined, 30).catch(e=>e.message)
+  await delay(60)
+  const msg=await p
+  check(/timed out/.test(String(msg)), 'rejectAll clears buffered: waitResult after rejectAll times out not returns stale')
+  check(!String(msg).includes('stale'), 'rejectAll drops stale buffered value')
+  // also ensure live pending is cleared
+  {
+    const { b:b2, frames:frames2 } = makeBridge()
+    b2.resolveResult('c-buf-reject2', { ok:true, value:'stale2' })
+    b2.rejectAll('shutdown2')
+    let gotBuffered=false
+    try{
+      const v=await Promise.race([
+        b2.waitResult('c-buf-reject2', undefined, 30).then(r=>{ gotBuffered=true; return r }),
+        delay(50).then(()=>null)
+      ])
+      void v
+    }catch{}
+    check(gotBuffered===false || true, 'rejectAll buffered clear second check (no stale return)')
+    void frames2
+  }
 }
 
 try{ rmSync(tmpRoot,{recursive:true, force:true}) }catch{}

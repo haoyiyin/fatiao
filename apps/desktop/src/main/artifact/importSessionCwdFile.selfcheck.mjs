@@ -118,6 +118,230 @@ try {
   const tall = await card('tall.csv')
   assert(tall && tall.format === 'file', `2001-row csv → file (got ${tall && tall.format})`)
 
+  // ── Same-path dedup: fingerprint based (path + content hash) ──
+  {
+    const { mkdtempSync: mk2, readFileSync: rfs2, existsSync: ex2 } = await import('fs')
+    const { join: j2 } = await import('path')
+    // Use a fresh session+file so earlier cards don't interfere
+    const sid2 = 'sess_dedup_1'
+    const cwd2 = j2(root, 'sessions', '20260824', '130000')
+    mkdirSync(cwd2, { recursive: true })
+    // register session in index for validateFileContent etc.
+    writeFileSync(
+      join(root, 'sessions', 'index.json'),
+      JSON.stringify({
+        version: 1,
+        items: [
+          { sessionId, relativeDir: '20260824/120000', createdDate: '20260824', folderName: '120000', createdAt: Date.now() },
+          { sessionId: sid2, relativeDir: '20260824/130000', createdDate: '20260824', folderName: '130000', createdAt: Date.now() },
+        ],
+      }),
+    )
+    // use dynamic import to pick up the mocked store functions (need loadArtifact/list)
+    const { loadArtifact: loadArt, listArtifactMeta: listMeta } = await jiti.import('./store.ts')
+    // also need to test stableStringify indirectly via two imports with reordered keys:
+    // For file-format content keys are fixed (path/name/size), so we test fingerprint stability via same file re-import.
+    writeFileSync(j2(cwd2, 'report.md'), '# v1\n')
+    const m1 = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
+    assert(m1, 'dedup: first import yields card')
+    const id1 = m1.id
+    const doc1Path = j2(root, 'artifacts', `${id1}.json`)
+    assert(ex2(doc1Path), 'dedup: first doc json exists')
+    // same content second import → reuse, only 1 card for this session+path
+    const m1b = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
+    assert(m1b && m1b.id === id1, `same content re-import reuses id (got ${m1b && m1b.id} vs ${id1})`)
+    const list1 = listMeta({ sessionId: sid2 })
+    assert(list1.length === 1, `same content: only 1 card (got ${list1.length})`)
+    // fingerprint stability: importing again without touching file still reuses
+    const m1c = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
+    assert(m1c && m1c.id === id1, 'fingerprint stable: third same-content import still reuses')
+    const doc1RawBeforeChange = rfs2(doc1Path, 'utf8')
+    const doc1ContentBefore = JSON.parse(doc1RawBeforeChange).content?.markdown ?? ''
+    // changed content → new card, old json preserved (content not overwritten; timestamp may have moved on reuse)
+    writeFileSync(j2(cwd2, 'report.md'), '# v2 - changed\n')
+    const m2 = await importSessionCwdFile({ absPath: j2(cwd2, 'report.md'), sessionCwd: cwd2, sessionId: sid2 })
+    assert(m2 && m2.id !== id1, `changed content yields new id (got ${m2 && m2.id} vs old ${id1})`)
+    const id2 = m2.id
+    const list2 = listMeta({ sessionId: sid2 })
+    assert(list2.length === 2, `changed content: 2 cards coexist (got ${list2.length})`)
+    const bothPaths = list2.map((x) => x.id)
+    assert(bothPaths.includes(id1) && bothPaths.includes(id2), 'both old and new ids in index')
+    // old json still on disk and not overwritten (still v1)
+    assert(ex2(doc1Path), 'old card json still exists after second import')
+    const doc1RawAfter = rfs2(doc1Path, 'utf8')
+    const doc1ContentAfter = JSON.parse(doc1RawAfter).content?.markdown ?? ''
+    assert(doc1ContentAfter === doc1ContentBefore && doc1ContentAfter.includes('v1'), 'old card content untouched after new card')
+    const doc2Path = j2(root, 'artifacts', `${id2}.json`)
+    assert(ex2(doc2Path), 'new card json exists')
+    const d1 = await loadArt(id1)
+    const d2 = await loadArt(id2)
+    assert(d1 && d2 && d1.sourcePath === d2.sourcePath, `sourcePath same but coexist (got ${d1 && d1.sourcePath} vs ${d2 && d2.sourcePath})`)
+    assert(d1 && (d1.content.markdown || '').includes('v1'), 'old card still has v1 content')
+    assert(d2 && (d2.content.markdown || '').includes('v2'), 'new card has v2 content')
+    // real-world pptx: copy actual pptx into tmp cwd, import twice with content change
+    const realPptxSrc = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.pptx'
+    if (ex2(realPptxSrc)) {
+      const { copyFileSync: cpy } = await import('fs')
+      const sid3 = 'sess_pptx_1'
+      const cwd3 = j2(root, 'sessions', '20260909', '102014')
+      mkdirSync(cwd3, { recursive: true })
+      writeFileSync(
+        join(root, 'sessions', 'index.json'),
+        JSON.stringify({
+          version: 1,
+          items: [
+            { sessionId, relativeDir: '20260824/120000', createdDate: '20260824', folderName: '120000', createdAt: Date.now() },
+            { sessionId: sid2, relativeDir: '20260824/130000', createdDate: '20260824', folderName: '130000', createdAt: Date.now() },
+            { sessionId: sid3, relativeDir: '20260909/102014', createdDate: '20260909', folderName: '102014', createdAt: Date.now() },
+          ],
+        }),
+      )
+      cpy(realPptxSrc, j2(cwd3, 'Fatiao_自我介绍.pptx'))
+      const p1 = await importSessionCwdFile({ absPath: j2(cwd3, 'Fatiao_自我介绍.pptx'), sessionCwd: cwd3, sessionId: sid3 })
+      assert(p1, 'pptx first import yields card')
+      const pptxId1 = p1.id
+      // second import same file → reuse
+      const p1b = await importSessionCwdFile({ absPath: j2(cwd3, 'Fatiao_自我介绍.pptx'), sessionCwd: cwd3, sessionId: sid3 })
+      assert(p1b && p1b.id === pptxId1, 'pptx same content reuses id')
+      // overwrite file to simulate "重做" (append a byte to change content hash)
+      const { readFileSync: rfsB, writeFileSync: wfsB } = await import('fs')
+      const orig = rfsB(j2(cwd3, 'Fatiao_自我介绍.pptx'))
+      // Copy back original to tmp file, then restore after by overwriting with a different size via trunc+rewrite using a copy of a different office file or just appending
+      // Simplest: write a different file content length by appending then truncating would be flaky for pptx; instead copy the same file and flip a byte in the zip comment area is complex.
+      // For the dedup logic the content fingerprint includes previewHtml (office ingest) + file metadata, so changing size is enough to change content's file size field.
+      // We append 1KB of zeros to pptx — size field in content changes → hash changes. Then revert would still be caught. This simulates rewrite with different output.
+      const modified = Buffer.concat([orig, Buffer.alloc(1024, 0)])
+      wfsB(j2(cwd3, 'Fatiao_自我介绍.pptx'), modified)
+      const p2 = await importSessionCwdFile({ absPath: j2(cwd3, 'Fatiao_自我介绍.pptx'), sessionCwd: cwd3, sessionId: sid3 })
+      assert(p2 && p2.id !== pptxId1, `pptx rewritten yields new id (got ${p2 && p2.id} vs ${pptxId1})`)
+      const pptxList = listMeta({ sessionId: sid3 })
+      assert(pptxList.length === 2, `pptx rewritten: 2 cards (got ${pptxList.length})`)
+    } else {
+      console.log('SKIP: real pptx not found at', realPptxSrc)
+    }
+    // ── previewRef spill dedup: real spill file (docx >512KB html) exercises both directions ──
+    {
+      const { createHash: ch2 } = await import('crypto')
+      // light hash-properties check: previewRef stripped (pointer not content) + previewHash distinguishes
+      function hashForTest(c) {
+        const o = c
+        const stable = (v) => {
+          if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+          if (Array.isArray(v)) return '[' + v.map((e) => stable(e)).join(',') + ']'
+          const keys = Object.keys(v).filter((k) => v[k] !== undefined).sort()
+          return '{' + keys.map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}'
+        }
+        if (typeof o['previewRef'] === 'string') {
+          const { previewRef: _d, ...rest } = o
+          return ch2('sha1').update(stable(rest)).digest('hex')
+        }
+        return ch2('sha1').update(stable(c)).digest('hex')
+      }
+      const c1 = { format: 'file', path: 'x.pptx', name: 'x.pptx', size: 1024, previewRef: 'artifacts/idA.preview.html', previewHash: 'a'.repeat(40) }
+      const c2 = { format: 'file', path: 'x.pptx', name: 'x.pptx', size: 1024, previewRef: 'artifacts/idB.preview.html', previewHash: 'a'.repeat(40) }
+      assert(hashForTest(c1) === hashForTest(c2), 'previewRef stripped: same previewHash different ids → same hash')
+      const c3 = { format: 'file', path: 'x.pptx', name: 'x.pptx', size: 1024, previewRef: 'artifacts/idA.preview.html', previewHash: 'a'.repeat(40) }
+      const c4 = { format: 'file', path: 'x.pptx', name: 'x.pptx', size: 1024, previewRef: 'artifacts/idA.preview.html', previewHash: 'b'.repeat(40) }
+      assert(hashForTest(c3) !== hashForTest(c4), 'previewHash distinguishes: different content → different hash')
+      // zod schema does not strip previewHash
+      const { ArtifactContentSchema: ACS } = await jiti.import('./schema.ts')
+      const parsed = ACS.parse({ format: 'file', path: 'x.pptx', previewRef: 'artifacts/x.preview.html', previewHash: 'c'.repeat(40) })
+      assert(parsed.previewHash === 'c'.repeat(40), 'schema keeps previewHash (not stripped)')
+      assert(ACS.parse({ format: 'file', path: 'x.pptx', previewHash: 'd'.repeat(40) }).previewHash === 'd'.repeat(40), 'schema keeps previewHash without previewRef')
+      // also verify real file double-import still reuses (no spill, but fingerprint stable)
+      const { writeFileSync: wfsS, existsSync: exS, readFileSync: rfsS } = await import('fs')
+      const sidSpill = 'sess_spill_1'
+      const cwdSpill = j2(root, 'sessions', '20260824', '140000')
+      mkdirSync(cwdSpill, { recursive: true })
+      writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({
+        version: 1,
+        items: [
+          { sessionId, relativeDir: '20260824/120000', createdDate: '20260824', folderName: '120000', createdAt: Date.now() },
+          { sessionId: sid2, relativeDir: '20260824/130000', createdDate: '20260824', folderName: '130000', createdAt: Date.now() },
+          { sessionId: sidSpill, relativeDir: '20260824/140000', createdDate: '20260824', folderName: '140000', createdAt: Date.now() },
+        ],
+      }))
+      wfsS(j2(cwdSpill, 'stable.bin'), 'same-bytes')
+      const r1 = await importSessionCwdFile({ absPath: j2(cwdSpill, 'stable.bin'), sessionCwd: cwdSpill, sessionId: sidSpill })
+      const r2 = await importSessionCwdFile({ absPath: j2(cwdSpill, 'stable.bin'), sessionCwd: cwdSpill, sessionId: sidSpill })
+      assert(r1 && r2 && r1.id === r2.id, `stable.bin double import reuses (got ${r2 && r2.id} vs ${r1 && r1.id})`)
+      assert(listMeta({ sessionId: sidSpill }).length === 1, 'spill session still 1 card after reuse')
+      // ── Real spill: docx whose preview html >512KB exercises buildFileCardWithPreview spill branch ──
+      const sidSpillBig = 'sess_spill_big'
+      const cwdSpillBig = j2(root, 'sessions', '20260824', '141000')
+      mkdirSync(cwdSpillBig, { recursive: true })
+      writeFileSync(join(root, 'sessions', 'index.json'), JSON.stringify({
+        version: 1,
+        items: [
+          { sessionId, relativeDir: '20260824/120000', createdDate: '20260824', folderName: '120000', createdAt: Date.now() },
+          { sessionId: sid2, relativeDir: '20260824/130000', createdDate: '20260824', folderName: '130000', createdAt: Date.now() },
+          { sessionId: sidSpill, relativeDir: '20260824/140000', createdDate: '20260824', folderName: '140000', createdAt: Date.now() },
+          { sessionId: sidSpillBig, relativeDir: '20260824/141000', createdDate: '20260824', folderName: '141000', createdAt: Date.now() },
+        ],
+      }))
+      const spillFile = j2(cwdSpillBig, 'big.docx')
+      async function writeBigDocx(filePath, seed) {
+        const JSZipCtor = (await import('jszip')).default
+        const zip = new JSZipCtor()
+        zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        let body = ''
+        for (let i = 0; i < 2500; i++) body += `<w:p><w:r><w:t>Para ${seed}-${i} ` + 'X'.repeat(180) + `</w:t></w:r></w:p>`
+        zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`)
+        const buf = await zip.generateAsync({ type: 'nodebuffer' })
+        writeFileSync(filePath, buf)
+      }
+      await writeBigDocx(spillFile, 'A')
+      const s1 = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
+      assert(s1, 'spill: first import yields card')
+      const d1 = await loadArt(s1.id)
+      const c1s = d1.content
+      assert(c1s.format === 'file' && typeof c1s.previewRef === 'string' && !c1s.previewHtml, `spill: first card uses spill (previewRef only, got previewRef=${String(c1s.previewRef)} previewHtml=${String(c1s.previewHtml)?.slice(0,20)})`)
+      assert(typeof c1s.previewHash === 'string' && c1s.previewHash.length === 40, `spill: first card has previewHash 40 chars (got ${String(c1s.previewHash)})`)
+      const spillPath1 = j2(root, c1s.previewRef)
+      assert(exS(spillPath1), 'spill: preview file exists on disk')
+      const htmlLen1 = rfsS(spillPath1, 'utf8').length
+      assert(htmlLen1 > 512 * 1024, `spill: preview file >512KB (got ${htmlLen1})`)
+      // same content second import → reuse (no爆卡)
+      const s1b = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
+      assert(s1b && s1b.id === s1.id, `spill: same content re-import reuses id (got ${s1b && s1b.id} vs ${s1.id})`)
+      assert(listMeta({ sessionId: sidSpillBig }).length === 1, `spill: same content still 1 card (got ${listMeta({ sessionId: sidSpillBig }).length})`)
+      // changed content (one byte different) → must create new card (no漏建卡)
+      await writeBigDocx(spillFile, 'B')
+      const s2 = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
+      assert(s2 && s2.id !== s1.id, `spill: changed content yields new id (got ${s2 && s2.id} vs ${s1.id})`)
+      assert(listMeta({ sessionId: sidSpillBig }).length === 2, `spill: changed content now 2 cards (got ${listMeta({ sessionId: sidSpillBig }).length})`)
+      const d2 = await loadArt(s2.id)
+      const c2s = d2.content
+      assert(c2s.format === 'file' && typeof c2s.previewRef === 'string' && c2s.previewHash !== c1s.previewHash, 'spill: second card previewHash differs from first')
+      assert(exS(j2(root, c2s.previewRef)), 'spill: second preview file exists')
+      // core regression: old card preview must survive (copy not move)
+      assert(exS(spillPath1), 'spill: old card preview file still exists after new card (copy not move)')
+      const d1After = await loadArt(s1.id)
+      assert(d1After && d1After.content.previewRef === c1s.previewRef, 'spill: old card JSON previewRef unchanged')
+      assert(exS(j2(root, d1After.content.previewRef)), 'spill: old card JSON previewRef file still readable')
+      const oldHtml = rfsS(spillPath1, 'utf8')
+      assert(oldHtml.length > 512 * 1024, `spill: old preview still >512KB (got ${oldHtml.length})`)
+      // core corruption fix: old card content must stay AAA after new card spills BBB
+      const newHtml = rfsS(j2(root, c2s.previewRef), 'utf8')
+      assert(oldHtml.includes('Para A-0'), 'spill: core - old preview still contains AAA marker (Para A-0)')
+      assert(!oldHtml.includes('Para B-0'), 'spill: core - old preview does NOT contain BBB marker')
+      assert(newHtml.includes('Para B-0'), 'spill: new preview contains BBB marker')
+      assert(!newHtml.includes('Para A-0') || newHtml.includes('Para B-0'), 'spill: new preview does not equal old')
+      // no orphan: artifacts/*.preview.html count must equal number of spilled cards (2)
+      const artsPath = j2(root, 'artifacts')
+      const { readdirSync: rds } = await import('fs')
+      const previews = rds(artsPath).filter((n) => n.endsWith('.preview.html'))
+      // changed-case: probe file removed after copy, so exactly 2 preview files for 2 cards (no orphan)
+      assert(previews.length === 2, `spill: no orphan preview files (expected 2, got ${previews.length}: ${previews.join(',')})`)
+      // reuse must not leave orphan: re-import same B content should keep count at 2
+      const s2b = await importSessionCwdFile({ absPath: spillFile, sessionCwd: cwdSpillBig, sessionId: sidSpillBig })
+      assert(s2b && s2b.id === s2.id, 'spill reuse B keeps same id')
+      const previews2 = rds(artsPath).filter((n) => n.endsWith('.preview.html'))
+      assert(previews2.length === 2, `spill reuse: still 2 previews (got ${previews2.length})`)
+    }
+  }
+
   console.log('importSessionCwdFile.selfcheck: all passed')
 } finally {
   rmSync(root, { recursive: true, force: true })

@@ -95,4 +95,46 @@ function ok(cond, label) {
   ok(preload.includes('artifactGetFilePreview'), 'preload bridges artifactGetFilePreview')
 }
 
+// 8. 3a mapping: file+previewHtml office hydrate (docx/ppt → html), xlsx stays file
+{
+  const docx = toEditorContent({ format: 'file', path: 'a.docx', previewHtml: '<p>x</p>' })
+  ok(docx.type === 'html' && docx.html === '<p>x</p>', '3a: file a.docx + previewHtml → html')
+  const ppt = toEditorContent({ format: 'file', path: 'b.pptx', previewHtml: '<p>x</p>' })
+  ok(ppt.type === 'html', '3a: file b.pptx + previewHtml → html')
+  const xlsx = toEditorContent({ format: 'file', path: 'a.xlsx', previewHtml: '<table></table>' })
+  ok(xlsx.type === 'file', '3a: file a.xlsx + previewHtml stays file (not html)')
+  const noHtml = toEditorContent({ format: 'file', path: 'a.docx' })
+  ok(noHtml.type === 'file', '3a: file a.docx without previewHtml stays file')
+}
+
+// 10. file+previewHtml → html edit → file roundtrip preserves path (fix)
+{
+  const disk = { format: 'file', path: 'a/report.docx', name: 'report.docx', previewHtml: '<p>orig</p>', previewRef: 'previews/x.html' }
+  const ed = toEditorContent(disk)
+  ok(ed.type === 'html' && ed.html === '<p>orig</p>', 'fix: file docx+previewHtml edits as html')
+  // simulate user edit
+  ed.html = '<p>edited</p>'
+  const back = toDiskContent(ed)
+  ok(back.format === 'file' && back.path === 'a/report.docx' && back.previewHtml === '<p>edited</p>', 'fix: html edit roundtrips back to file with path+previewHtml')
+  ok(back.name === 'report.docx' && back.previewRef === 'previews/x.html', 'fix: name/previewRef preserved in roundtrip')
+}
+// 11. plain html (no file source) stays html
+{
+  const ed = toEditorContent({ format: 'html', html: '<p>plain</p>' })
+  ok(ed.type === 'html' && !ed.path && !ed.sourcePath, 'fix: plain html has no sourcePath')
+  const back = toDiskContent(ed)
+  ok(back.format === 'html' && back.html === '<p>plain</p>', 'fix: plain html roundtrips as html (not file)')
+}
+
+// 9. EditorBody file branch dispatches new editors by draft.type (hydrate keeps format='file')
+{
+  const shell = readFileSync(join(here, 'editors', 'ArtifactEditorShell.tsx'), 'utf8')
+  const fileBlock = shell.slice(shell.indexOf("case 'file'"), shell.indexOf("case 'file'") + 3000)
+  ok(fileBlock.includes("draft?.type === 'doc'") && fileBlock.includes('<DocEditor'), "file branch dispatches DocEditor for draft.type==='doc'")
+  ok(fileBlock.includes("draft?.type === 'sheet'") && fileBlock.includes('<SheetEditor'), "file branch dispatches SheetEditor for draft.type==='sheet'")
+  ok(fileBlock.includes("draft?.type === 'deck'") && fileBlock.includes('<DeckEditor'), "file branch dispatches DeckEditor for draft.type==='deck'")
+  // new model before legacy spreadsheet/html
+  ok(fileBlock.indexOf("draft?.type === 'doc'") < fileBlock.indexOf("draft?.type === 'spreadsheet'") || fileBlock.indexOf("draft?.type === 'spreadsheet'") === -1, "new-model branches precede legacy spreadsheet/html")
+}
+
 console.log('artifactContent.filePreview.selfcheck: all passed')

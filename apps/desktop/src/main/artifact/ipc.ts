@@ -4,6 +4,8 @@ import { FatiaoErrorCode } from '@fatiao/shared'
 import {
   ArtifactContentSchema,
   ArtifactDocument,
+  type ArtifactContent,
+  type ArtifactFormatType,
   type ArtifactDocumentType,
   type ArtifactMetaType,
 } from './schema'
@@ -21,6 +23,24 @@ import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
 import { extname, basename, sep } from 'path'
+
+// ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
+// ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
+const hydrateCache = new Map<string, { mtimeMs: number; size: number; result: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } }>()
+export function __testClearHydrateCache(): void { hydrateCache.clear() }
+async function cachedIngestOffice(opts: { abs: string; ext: OfficeExt; relPath: string; name?: string; size?: number; mime?: string }): Promise<{ content: ArtifactContent; format: ArtifactFormatType }> {
+  try {
+    const st = statSync(opts.abs)
+    const key = opts.abs
+    const hit = hydrateCache.get(key)
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.result as unknown as { content: ArtifactContent; format: ArtifactFormatType }
+    const r = await ingestOffice(opts)
+    if (r.content.format === 'doc' || r.content.format === 'deck' || r.content.format === 'sheet' || r.content.format === 'spreadsheet' || r.content.format === 'html') {
+      hydrateCache.set(key, { mtimeMs: st.mtimeMs, size: st.size, result: r as unknown as { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } })
+    }
+    return r
+  } catch { return ingestOffice(opts) }
+}
 import { onImportJobDone } from '../agent/sandbox/importJobRegistry'
 import { resolveSessionCwd } from '../session/store'
 import { appendDiag } from '../agent/agentDiag'
@@ -263,6 +283,60 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           return success(await persist(fallback))
         }
       }
+      // Lazy hydrate file-card office → converted content, KEEP document.format 'file'
+      if (doc.format === 'file' && doc.content.format === 'file') {
+        const c = doc.content
+        const p = c.path
+        const ext = extname(p).toLowerCase()
+        const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx' }
+        const oe = officeExts[ext]
+        if (oe) {
+          try {
+            const abs = resolveFileArtifactAbs(doc)
+            let nextContent: ArtifactDocumentType['content'] | undefined
+            if (oe === '.xlsx') {
+              const ingested = await cachedIngestOffice({ abs, ext: oe, relPath: p, name: c.name, size: c.size, mime: c.mime })
+              if (ingested.content.format === 'sheet' || ingested.content.format === 'spreadsheet') nextContent = ingested.content
+            } else {
+              const ingested = await cachedIngestOffice({ abs, ext: oe, relPath: p, name: c.name, size: c.size, mime: c.mime })
+              if (ingested.content.format === 'doc' || ingested.content.format === 'deck') nextContent = ingested.content
+              else {
+                let html: string | null = null
+                if (ingested.content.format === 'html') html = (ingested.content as { html: string }).html
+                if (!html) {
+                  const cc = c as { previewHtml?: string; previewRef?: string }
+                  if (typeof cc.previewHtml === 'string' && cc.previewHtml.trim()) html = cc.previewHtml
+                  if (!html && typeof cc.previewRef === 'string' && cc.previewRef === `artifacts/${doc.id}.preview.html`) {
+                    try {
+                      const pref = resolveArtifactPath(cc.previewRef)
+                      if (existsSync(pref)) html = readFileSync(pref, 'utf8')
+                    } catch { /* leave html null */ }
+                  }
+                }
+                if (html) nextContent = { format: 'html', html }
+              }
+            }
+            if (nextContent) {
+              const next = {
+                ...doc,
+                format: 'file' as const,
+                content: nextContent,
+                updatedAt: Date.now(),
+                sourcePath: doc.sourcePath ?? p,
+              }
+              const parsed3 = ArtifactDocument.safeParse(next)
+              if (parsed3.success) {
+                await saveArtifact(parsed3.data)
+                const notifier = getArtifactChangeNotifier()
+                if (notifier) notifier({ artifactId: parsed3.data.id, sessionId: parsed3.data.sessionId })
+                return success(parsed3.data)
+              }
+            }
+          } catch {
+            // fail-open: return original file card
+          }
+        }
+      }
       return success(doc)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -337,6 +411,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         status: status ?? existing.status,
         content: resolvedContent,
         updatedAt: Date.now(),
+        sourcePath: existing.sourcePath,
       } as ArtifactDocumentType
 
       // Full re-validate against schema
@@ -655,6 +730,19 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     return jailed
   }
 
+  function resolveOriginalBytesAbs(doc: ArtifactDocumentType): string {
+    const raw = doc.sourcePath
+    if (typeof raw !== 'string' || !raw) throw new Error('Not a file artifact')
+    if (raw.includes('\0') || raw.startsWith('\\\\') || raw.startsWith('//')) throw new Error('Invalid file path')
+    const dataRoot = process.env['FATIAO_DATA_ROOT']
+    if (!dataRoot) throw new Error('data root not initialized')
+    const jailed = resolveArtifactPath(raw)
+    const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+    if (jailed !== sessionCwd && !jailed.startsWith(sessionCwd + sep)) throw new Error('Path escapes session directory')
+    if (!existsSync(jailed) || !statSync(jailed).isFile()) throw new Error('File not found')
+    return jailed
+  }
+
   ipcMain.handle('artifact:openFile', async (_e, params: unknown): Promise<Result<{ opened: true }>> => {
     try {
       const parsed = FileIdParams.safeParse(params)
@@ -665,8 +753,12 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       let abs: string
       if (doc.content.format === 'office') {
         abs = resolveArtifactPath(doc.content.path)
-      } else {
+      } else if (doc.content.format === 'file') {
         abs = resolveFileArtifactAbs(doc)
+      } else if (typeof doc.sourcePath === 'string' && doc.sourcePath) {
+        abs = resolveOriginalBytesAbs(doc)
+      } else {
+        throw new Error('Not a file artifact')
       }
       const errStr = await shell.openPath(abs)
       if (errStr) return failure(errStr)
@@ -676,13 +768,32 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
-  ipcMain.handle('artifact:saveFile', async (_e, params: unknown): Promise<Result<{ canceled: true } | { saved: true }>> => {
+  ipcMain.handle('artifact:saveFile', async (_e, params: unknown): Promise<Result<{ canceled: true } | { saved: true } | { path: string; ext: string }>> => {
     try {
       const parsed = FileIdParams.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const id = assertSafeArtifactId(parsed.data.id)
       const doc = await loadArtifact(id)
       if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+
+      // Hydrated office: content is html/spreadsheet while format stays 'file'.
+      // Export native bytes from CURRENT edits; do NOT copy original bytes.
+      if (doc.content.format === 'html' || doc.content.format === 'spreadsheet') {
+        const binary = process.env.FATIAO_OFFICE_EXPORT_BINARY === '0' ? false : true
+        const fmt = resolveExportFormat(doc, binary)
+        const win = getMainWindow?.()
+        if (!win) return failure('No main window available for save dialog')
+        const defaultName = `${doc.title || 'artifact'}.${fmt.ext}`
+        const { canceled, filePath } = await dialog.showSaveDialog(win, {
+          title: '另存文件',
+          defaultPath: defaultName,
+          filters: [{ name: fmt.ext.toUpperCase(), extensions: [fmt.ext] }],
+        })
+        if (canceled || !filePath) return success({ canceled: true })
+        const result = await exportArtifactFile(doc, { binary })
+        writeFileSync(filePath, result.buffer)
+        return success({ saved: true })
+      }
 
       let abs: string
       let defaultName: string

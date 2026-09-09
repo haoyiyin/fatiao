@@ -11,7 +11,10 @@ import MarkdownEditor from './MarkdownEditor'
 import WordEditor from './WordEditor'
 import HtmlEditor from './HtmlEditor'
 import PresentationEditor from './PresentationEditor'
+import SheetEditor from './SheetEditor'
 import SpreadsheetEditor from './SpreadsheetEditor'
+import DeckEditor from './DeckEditor'
+import DocEditor from './DocEditor'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent } from './useArtifactDraft'
 
@@ -69,9 +72,13 @@ function EditableEditor({
   const fromDocx =
     typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
   const htmlFromPptx = format === 'html' && typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)
+  const isNativeHtml = format === 'html' && /\.html?$/i.test(sourcePath ?? '')
+  // format stays 'file' after hydrate, but content is html/spreadsheet; sourcePath
+  // still points at original office file — treat as office for export UX.
+  const officeFile = format === 'file' && /\.(docx|xlsx|pptx)$/i.test(sourcePath ?? '')
   const showCodeToggle =
     (format === 'document' && !isPlainTextSource(sourcePath)) ||
-    (format === 'html' && !fromDocx && !htmlFromPptx)
+    (format === 'html' && !fromDocx && !htmlFromPptx && !isNativeHtml)
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
     if (exportState === 'exporting') return
@@ -173,36 +180,79 @@ function EditableEditor({
                 {exportState.error}
               </Text>
             )}
-            {format === 'html' ? (
+            {officeFile && /\.xlsx$/i.test(sourcePath ?? '') ? (
+              <Button
+                size="small"
+                type="text"
+                icon={<DownloadOutlined />}
+                loading={exportState === 'exporting'}
+                onClick={() => handleExport(undefined)}
+                title={t(locale, 'output.download')}
+                aria-label={t(locale, 'output.download')}
+              />
+            ) : format === 'html' || officeFile ? (
               <Dropdown
                 menu={{
-                  items: [
-                    {
-                      key: 'html',
-                      label: t(locale, 'output.exportHtml'),
-                      onClick: () => handleExport(undefined),
-                    },
-                    {
-                      key: 'pdf',
-                      label: t(locale, 'output.exportPdf'),
-                      onClick: () => handleExport('pdf'),
-                    },
-                    ...((typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath))
-                      ? [
+                  items: (() => {
+                    const sp = sourcePath ?? ''
+                    const isPptx = /\.pptx?$/i.test(sp)
+                    const isDocx = /\.(docx|doc)$/i.test(sp)
+                    if (officeFile) {
+                      if (isPptx)
+                        return [
                           {
                             key: 'pptx',
                             label: t(locale, 'output.exportPptx'),
                             onClick: () => handleExport('pptx' as const),
                           },
+                          {
+                            key: 'pdf',
+                            label: t(locale, 'output.exportPdf'),
+                            onClick: () => handleExport('pdf'),
+                          },
                         ]
-                      : [
+                      if (isDocx)
+                        return [
                           {
                             key: 'docx',
                             label: locale === 'zh' ? '导出 Word' : 'Export Word',
                             onClick: () => handleExport('docx' as const),
                           },
-                        ]),
-                  ],
+                          {
+                            key: 'pdf',
+                            label: t(locale, 'output.exportPdf'),
+                            onClick: () => handleExport('pdf'),
+                          },
+                        ]
+                    }
+                    return [
+                      {
+                        key: 'html',
+                        label: t(locale, 'output.exportHtml'),
+                        onClick: () => handleExport(undefined),
+                      },
+                      {
+                        key: 'pdf',
+                        label: t(locale, 'output.exportPdf'),
+                        onClick: () => handleExport('pdf'),
+                      },
+                      ...(isPptx
+                        ? [
+                            {
+                              key: 'pptx',
+                              label: t(locale, 'output.exportPptx'),
+                              onClick: () => handleExport('pptx' as const),
+                            },
+                          ]
+                        : [
+                            {
+                              key: 'docx',
+                              label: locale === 'zh' ? '导出 Word' : 'Export Word',
+                              onClick: () => handleExport('docx' as const),
+                            },
+                          ]),
+                    ]
+                  })(),
                 }}
                 trigger={['click']}
               >
@@ -237,7 +287,7 @@ function EditableEditor({
           locale={locale}
           draft={draft}
           setDraft={setDraft}
-          showCode={showCode}
+          showCode={isNativeHtml || showCode}
           sourcePath={sourcePath}
           applyEpoch={applyEpoch}
         />
@@ -287,6 +337,12 @@ function EditorBody({
       return (
         <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
       )
+    case 'doc':
+      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
+    case 'deck':
+      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+    case 'sheet':
+      return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
     case 'spreadsheet':
       return (
         <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
@@ -316,13 +372,27 @@ function EditorBody({
           sessionId=""
         />
       )
-    case 'file':
-      return (
-        <ArtifactView
-          artifactId={artifactId}
-          sessionId=""
-        />
-      )
+    case 'file': {
+      // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
+      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (draft?.type === 'sheet') return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+      const extPath =
+        sourcePath || (draft && draft.type === 'file' ? draft.path : '') || ''
+      if (/\.xlsx$/i.test(extPath) && draft?.type === 'spreadsheet')
+        return <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (/\.csv$/i.test(extPath) && draft?.type === 'spreadsheet')
+        return <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (/\.pptx?$/i.test(extPath) && draft?.type === 'html')
+        return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (/\.(docx|doc)$/i.test(extPath) && draft?.type === 'html')
+        return (
+          <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={false} applyEpoch={applyEpoch} />
+        )
+      // file+office doc with previewHtml already mapped to type html above; if
+      // draft is still file (3b not yet done), keep read-only until hydrated.
+      return <ArtifactView artifactId={artifactId} sessionId="" />
+    }
     default:
       return <></>
   }
