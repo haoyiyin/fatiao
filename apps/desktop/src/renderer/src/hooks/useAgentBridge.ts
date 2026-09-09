@@ -2033,6 +2033,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   }
 
   // ---- runOne = current onSend body, extracted for drain reuse ----
+  // Returns false when the send did NOT happen (queue full / ensureDir failure /
+  // agentRun rejected). True = main accepted the goal (executed or queued).
+  // Callers MUST NOT optimistically clear composer state unless this is true —
+  // a false value with no rollback silently drops attachments (see ChatComposer
+  // send() restore).
   const runOne = async (
     sid: string,
     text: string,
@@ -2043,7 +2048,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     attachments?: Attachment[],
     knowledgeBases?: { id: string; name: string }[],
     kbSegments?: KBTextSegment[],
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     // Busy split: if the session is already running on main (renderer-side
     // running flag, synced from main's busy via agent:subscribe) OR this renderer
     // still has an in-flight kickoff for this sid, do NOT append a local user
@@ -2145,7 +2150,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           })
           kickoffRef.current.delete(sid)
           dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-          return
+          return false
         }
       }
     } catch {
@@ -2164,10 +2169,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         })
         kickoffRef.current.delete(sid)
         dispatch({ type: 'agent/setRunning', running: false, sessionId: sid })
-        return
+        return false
       }
     }
 
+    let runFailed = false
     try {
       const cur3 = storeRef.current
       const session = cur3.sessions.find((s) => s.id === sid)
@@ -2220,8 +2226,13 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       // Next send may fire now — send order preserved by the chain.
       releaseFire()
       const res = await runPromise
-      if (runGenRef.current.get(sid) !== runGen) return
+      const stale = runGenRef.current.get(sid) !== runGen
+      if (res && res.ok === false) runFailed = true
+      if (stale) return !runFailed
       if (res && res.ok === false) {
+        // Queue full / rejected: the goal never entered the run and never entered
+        // the native queue. Signal failure so the composer can roll back its
+        // optimistic clear instead of dropping the user's attachments.
         if (cancelIntentRef.current.has(sid)) {
           if (!terminalLiveRef.current.has(sid)) {
             terminalSyncRef.current.add(sid)
@@ -2253,7 +2264,8 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         }
       }
     } catch (err) {
-      if (runGenRef.current.get(sid) !== runGen) return
+      runFailed = true
+      if (runGenRef.current.get(sid) !== runGen) return !runFailed
       if (cancelIntentRef.current.has(sid)) {
         if (!terminalLiveRef.current.has(sid)) {
           terminalSyncRef.current.add(sid)
@@ -2289,6 +2301,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         void syncSessionBusy(sid, dispatch, localBusy(sid))
       }
     }
+    return !runFailed
     } finally {
       releaseFire()
       if (runFireChainRef.current.get(sid) === chained) runFireChainRef.current.delete(sid)
@@ -2595,8 +2608,11 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
       // Always run — main owns the queue (submitGoal routes streaming→followUp,
       // idle→prompt). The renderer never holds or drains a local queue.
-      await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
-      return true
+      // Propagate runOne's verdict: false = the goal was rejected (queue full,
+      // ensureDir failure, IPC throw) and the composer must roll back its
+      // optimistic clear, otherwise attachments vanish with no trace.
+      const ok = await runOne(sid, trimmed, opts, atts, opts?.knowledgeBases, opts?.kbSegments)
+      return ok
     },
     [dispatch],
   )

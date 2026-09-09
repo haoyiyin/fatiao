@@ -43,6 +43,9 @@ export type MessageKey =
   | 'composer.running'
   | 'composer.send'
   | 'composer.sendBusy'
+  | 'composer.attachLimit'
+  | 'composer.attachTruncated'
+  | 'composer.sendRejected'
   | 'composer.model'
   | 'composer.model.default'
   | 'composer.model.custom'
@@ -422,6 +425,9 @@ const zh: Record<MessageKey, string> = {
   'composer.running': '执行中…',
   'composer.send': '发送',
   'composer.sendBusy': '上一条仍在发送中，请稍候',
+  'composer.attachLimit': '附件最多 10 个',
+  'composer.attachTruncated': '已达 10 个上限，本次只添加了 {n} 个',
+  'composer.sendRejected': '发送失败，内容已保留（详见会话提示）',
   'composer.model': '模型',
   'composer.model.default': '默认',
   'composer.model.custom': '{name}',
@@ -794,6 +800,9 @@ const en: Record<MessageKey, string> = {
   'composer.running': 'Running…',
   'composer.send': 'Send',
   'composer.sendBusy': 'Previous message is still sending',
+  'composer.attachLimit': 'Attachments are limited to 10',
+  'composer.attachTruncated': 'Limit of 10 reached — only {n} added this time',
+  'composer.sendRejected': 'Send failed — your message was kept (see the session notice)',
   'composer.model': 'Model',
   'composer.model.default': 'Default',
   'composer.model.custom': '{name}',

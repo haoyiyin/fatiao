@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Button, Select, App } from 'antd'
-import { SendOutlined, PaperClipOutlined, CloseOutlined } from '@ant-design/icons'
+import { SendOutlined, PaperClipOutlined } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
@@ -13,7 +13,7 @@ import {
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { PermissionControls } from './ChatComposer'
+import { PermissionControls, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -71,7 +71,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         handleTextChange(text)
       },
       pushAttachment: (a: Attachment) => {
-        setPendingAttachments((prev) => [...prev, { ...a, id: a.id ?? crypto.randomUUID() }])
+        const withId = { ...a, id: a.id ?? crypto.randomUUID() } as Attachment
+        setPendingAttachments((prev) => [...prev, withId])
+        try { chipInputRef.current?.insertAttachment(withId) } catch {}
       },
     })
     const offSet = window.api.onPluginComposerSetDraft((text) => composerApplySetDraft(text))
@@ -91,19 +93,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
 
   const applyKbKeys = useCallback(
     (next: string[]) => {
-      const prev = new Set(kbIds)
-      const nextSet = new Set(next)
-      for (const id of next) {
-        if (!prev.has(id)) {
-          const kb = kbOptions.find((k) => k.id === id)
-          if (kb) chipInputRef.current?.insertChip(kb)
-        }
-      }
-      for (const id of kbIds) {
-        if (!nextSet.has(id)) chipInputRef.current?.removeChip(id)
-      }
+      setKbIds(next)
     },
-    [kbIds, kbOptions],
+    [],
   )
 
   const loadKbs = useCallback(async () => {
@@ -115,10 +107,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
     if (res?.fatiaoCode === 'E_PLUGIN_DISABLED') {
       setKbFactoryOn(false)
       setKbOptions([])
-      setKbIds((prev) => {
-        for (const id of prev) chipInputRef.current?.removeChip(id)
-        return []
-      })
+      setKbIds([])
       return
     }
     if (res?.ok === false) return
@@ -231,6 +220,12 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         return
       }
     }
+    const currentCount = chipInputRef.current?.getAttachments()?.length ?? pendingAttachments.length
+    const remaining = ATTACHMENT_MAX - currentCount
+    if (remaining <= 0) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
     const r = (await window.api.uploadFiles({ sessionId: sid })) as {
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
@@ -241,9 +236,15 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       return
     }
     if (!r.value?.length) return
-    const files = r.value.map((f) => ({ id: crypto.randomUUID(), ...f }))
+    let rawFiles = r.value
+    if (rawFiles.length > remaining) {
+      rawFiles = rawFiles.slice(0, remaining)
+      msg.warning(t(locale, 'composer.attachTruncated', { n: rawFiles.length }))
+    }
+    const files = rawFiles.map((f) => ({ id: crypto.randomUUID(), ...f }))
     if (store.activeSessionId !== sid) {
       // session created fresh above → hand off to ChatComposer
+      // 新建分支的剩余额度同样以当前 NewTaskPage 的 DOM/镜像为准，避免交接超限
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files })
       dispatch({
         type: 'session/setMounts',
@@ -253,16 +254,30 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       requestComposerFill(textRef.current)
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
+      for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
     }
-  }, [store.activeSessionId, dispatch, permissionMode, kbIds, kbFactoryOn, locale, msg])
+  }, [store.activeSessionId, dispatch, permissionMode, kbIds, kbFactoryOn, locale, msg, pendingAttachments])
 
   const send = useCallback(async () => {
     if (submittingRef.current) return
     const currentTrimmed = textRef.current.trim()
-    if (!currentTrimmed && pendingAttachments.length === 0) return
-    // Optimistic clear: onSubmit only resolves after the whole agent run (keep in sync with ChatComposer)
-    // 乐观清空：onSubmit 直到整轮 run 结束才 resolve，不能等 await 完再清，否则附件 chip 长时间挂着
-    const atts = pendingAttachments
+    const domAtts0 = chipInputRef.current?.getAttachments()
+    const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
+    if (!currentTrimmed && atts0.length === 0) return
+    if (atts0.length > ATTACHMENT_MAX) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
+    const atts = atts0
+    const rawSegs0 = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
+    const kbSegments0 = rawSegs0?.filter((seg) => {
+      if (seg.t === 'text') return true
+      const k = (seg as { kind?: string }).kind
+      return k === 'kb' || k === undefined
+    })
+    const sentIds = kbFactoryOn
+      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+      : []
     if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
@@ -274,9 +289,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
-      const sentIds = kbFactoryOn
-        ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-        : []
       const ok = await onSubmit(currentTrimmed, {
         modelOverride: mo,
         permissionMode,
@@ -284,31 +296,52 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
           : [],
-        kbSegments: kbFactoryOn ? chipInputRef.current?.getSegments() : undefined,
+        kbSegments: kbSegments0,
         mounts: { kb: sentIds },
       })
       chipInputRef.current?.clear()
-      if (ok) setKbIds([])
-      else if (atts.length > 0)
-        setPendingAttachments((prev) => {
-          const ids = new Set(prev.map((p) => p.id))
-          return [...prev, ...atts.filter((a) => !ids.has(a.id))]
-        })
+      if (ok) { setKbIds([]); setPendingAttachments([]) }
+      else {
+        chipInputRef.current?.setText(currentTrimmed)
+        setKbIds(sentIds)
+        setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
+        for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        msg.warning(t(locale, 'composer.sendRejected'))
+      }
+    } catch {
+      chipInputRef.current?.setText(currentTrimmed)
+      setKbIds(sentIds)
+      setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      msg.warning(t(locale, 'composer.sendRejected'))
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   const handleChipSend = useCallback(async (chipText: string) => {
     if (submittingRef.current) return
     const trimmed = chipText.trim()
-    if (!trimmed && pendingAttachments.length === 0) return
-    // Optimistic clear: onSubmit only resolves after the whole agent run (keep in sync with ChatComposer)
-    // 乐观清空：onSubmit 直到整轮 run 结束才 resolve，不能等 await 完再清，否则附件 chip 长时间挂着
-    const atts = pendingAttachments
+    const domAtts0 = chipInputRef.current?.getAttachments()
+    const atts0: Attachment[] = domAtts0 !== undefined ? domAtts0 : pendingAttachments
+    if (!trimmed && atts0.length === 0) return
+    if (atts0.length > ATTACHMENT_MAX) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
+    const atts = atts0
+    const rawSegs1 = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
+    const kbSegments1 = rawSegs1?.filter((seg) => {
+      if (seg.t === 'text') return true
+      const k = (seg as { kind?: string }).kind
+      return k === 'kb' || k === undefined
+    })
+    const sentIds = kbFactoryOn
+      ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
+      : []
     if (atts.length > 0) setPendingAttachments([])
     submittingRef.current = true
     setSubmitting(true)
@@ -320,9 +353,6 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             ? options[0].value
             : undefined
       const mo = resolved ? parseModelValue(resolved) : null
-      const sentIds = kbFactoryOn
-        ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
-        : []
       const ok = await onSubmit(trimmed, {
         modelOverride: mo,
         permissionMode,
@@ -330,23 +360,31 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         knowledgeBases: kbFactoryOn
           ? kbOptions.filter((k) => kbIds.includes(k.id) && k.ingested)
           : [],
-        kbSegments: kbFactoryOn ? chipInputRef.current?.getSegments() : undefined,
+        kbSegments: kbSegments1,
         mounts: { kb: sentIds },
       })
       chipInputRef.current?.clear()
-      if (ok) setKbIds([])
-      else if (atts.length > 0)
-        setPendingAttachments((prev) => {
-          const ids = new Set(prev.map((p) => p.id))
-          return [...prev, ...atts.filter((a) => !ids.has(a.id))]
-        })
+      if (ok) { setKbIds([]); setPendingAttachments([]) }
+      else {
+        chipInputRef.current?.setText(trimmed)
+        setKbIds(sentIds)
+        setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
+        for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        msg.warning(t(locale, 'composer.sendRejected'))
+      }
+    } catch {
+      chipInputRef.current?.setText(trimmed)
+      setKbIds(sentIds)
+      setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      msg.warning(t(locale, 'composer.sendRejected'))
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
+  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
@@ -377,9 +415,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               ref={chipInputRef}
               kbIds={kbIds}
               kbOptions={kbOptions}
+              showKbChips={false}
               placeholder={t(locale, 'composer.placeholder')}
               onTextChange={handleTextChange}
               onKbIdsChange={handleKbIdsChange}
+              onAttachmentsChange={setPendingAttachments}
               onSubmitKey={send}
             />
           </div>
@@ -450,73 +490,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         </div>
       </div>
       <div className="ft-composer">
-        {pendingAttachments.length > 0 && (
-          <div
-            className="ft-composer-attachments"
-            style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}
-          >
-            {pendingAttachments.map((a) => {
-              const canPreview = !!a.artifactId
-              return (
-                <span
-                  key={a.id}
-                  title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                  role={canPreview ? 'button' : undefined}
-                  tabIndex={canPreview ? 0 : undefined}
-                  onClick={
-                    canPreview
-                      ? () => {
-                          const cur = store.activeSessionId
-                          if (cur) dispatch({ type: 'ui/selectArtifact', sessionId: cur, artifactId: a.artifactId as string })
-                        }
-                      : undefined
-                  }
-                  onKeyDown={
-                    canPreview
-                      ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            const cur = store.activeSessionId
-                            if (cur) dispatch({ type: 'ui/selectArtifact', sessionId: cur, artifactId: a.artifactId as string })
-                          }
-                        }
-                      : undefined
-                  }
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '2px 8px',
-                    borderRadius: 4,
-                    background: 'rgba(0,0,0,0.04)',
-                    fontSize: 12,
-                    cursor: canPreview ? 'pointer' : undefined,
-                  }}
-                  className={canPreview ? 'ft-composer-attachment-clickable' : undefined}
-                >
-                  {a.name}
-                  <button
-                    type="button"
-                    aria-label={t(locale, 'composer.removeAttachment')}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))
-                    }}
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      padding: 0,
-                      display: 'inline-flex',
-                    }}
-                  >
-                    <CloseOutlined style={{ fontSize: 10 }} />
-                  </button>
-                </span>
-              )
-            })}
-          </div>
-        )}
+
         <HostSlotOutlet name="conversation.input.dock" owner={{ sessionId: store.activeSessionId }} />
         <HostSlotOutlet name="conversation.input.plan" />
         <div style={{ position: 'relative' }}>
@@ -543,7 +517,17 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
             opts={{ fallback: card, overlay: true }}
           />
         </div>
-        <HostSlotOutlet name="conversation.composer.dock" />
+        <HostSlotOutlet
+          name="conversation.composer.dock"
+          owner={{
+            sessionId: store.activeSessionId,
+            kbIds,
+            kbOptions,
+            onKbIdsChange: handleKbIdsChange,
+            disabled: !kbFactoryOn,
+            locale,
+          }}
+        />
       </div>
     </div>
   )
