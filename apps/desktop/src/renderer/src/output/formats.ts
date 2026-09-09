@@ -24,6 +24,9 @@ export const FORMAT_META: Record<ArtifactFormat, FormatMeta> = {
   pdf: { icon: 'pdf', wireframe: 'page', nounZh: 'PDF 文档', nounEn: 'PDF' },
   file: { icon: 'fileText', wireframe: 'page', nounZh: '文件', nounEn: 'File' },
   office: { icon: 'fileText', wireframe: 'page', nounZh: 'Office 文档', nounEn: 'Office' },
+  doc: { icon: 'fileText', wireframe: 'page', nounZh: '文档', nounEn: 'Doc' },
+  sheet: { icon: 'table', wireframe: 'grid', nounZh: '表格', nounEn: 'Sheet' },
+  deck: { icon: 'presentation', wireframe: 'slide', nounZh: '演示', nounEn: 'Deck' },
 }
 
 /** Resolve to FORMAT_META entry, falling back to `app` when missing or unknown. */

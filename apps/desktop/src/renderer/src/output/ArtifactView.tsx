@@ -332,8 +332,14 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
     }
   }
 
+  const isPreview =
+    data != null &&
+    (() => {
+      const t = toEditorContent(data.content).type
+      return t === 'html' || t === 'pdf' || t === 'image' || t === 'file'
+    })()
   return (
-    <div className="ft-artifact-view">
+    <div className={isPreview ? 'ft-artifact-view ft-artifact-view--preview' : 'ft-artifact-view'}>
       {renderContent()}
     </div>
   )

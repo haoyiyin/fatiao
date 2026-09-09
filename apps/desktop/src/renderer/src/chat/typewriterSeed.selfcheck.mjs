@@ -437,25 +437,28 @@ console.log('PASS artifact/append carries turnId + reducer turnId branch')
 function resolveArtifactTarget(messages, opts) {
   const { messageId, runId, turnId } = opts
   const rev = [...messages].reverse()
-  const targetMsgId =
-    messageId ||
-    (turnId
-      ? rev.find((m) => m.role === 'assistant' && m.turnId === turnId)?.id
-      : runId
-        ? rev.find((m) => m.role === 'assistant' && m.runId === runId)?.id
-        : undefined)
+  let targetMsgId
+  if (messageId) {
+    const hasTarget = messages.some((m) => m.role === 'assistant' && m.id === messageId)
+    if (hasTarget) targetMsgId = messageId
+    else if (turnId) targetMsgId = rev.find((m) => m.role === 'assistant' && m.turnId === turnId)?.id
+    if (!targetMsgId && runId) targetMsgId = rev.find((m) => m.role === 'assistant' && m.runId === runId)?.id
+  } else {
+    if (turnId) targetMsgId = rev.find((m) => m.role === 'assistant' && m.turnId === turnId)?.id
+    if (!targetMsgId && runId) targetMsgId = rev.find((m) => m.role === 'assistant' && m.runId === runId)?.id
+  }
   return targetMsgId ?? undefined
 }
 const sameRunTurns = [
   { id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' },
   { id: 'm2', role: 'assistant', runId: 'R', turnId: 't2' },
 ]
-// Turn #2 artifact with no assistant row for turn #2 yet → unlinked (never m1).
+// Turn #2 artifact with no t2 assistant → falls back to same-run assistant (visibility).
 const turn1Only = [{ id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' }]
 assert.equal(
   resolveArtifactTarget(turn1Only, { messageId: undefined, runId: 'R', turnId: 't2' }),
-  undefined,
-  'turn #2 artifact with no assistant row must stay unlinked (no fallback to turn #1)',
+  'm1',
+  'turn #2 artifact with no t2 row falls back to same-run assistant (visibility)',
 )
 // Once turn #2 has an assistant row, it links to its own row.
 const withT2Row = [...sameRunTurns, { id: 'm2b', role: 'assistant', runId: 'R', turnId: 't2' }]
@@ -481,6 +484,247 @@ assert.equal(
   'markerless event must keep legacy reverse-fallback by runId',
 )
 console.log('PASS artifact target resolution pure replica')
+// 9c. Pending stash + drain: artifact that arrives before assistant is stashed and later drained.
+assert.ok(sessionCtxSrc.includes('pendingArtifactBinds'), 'Session must carry pendingArtifactBinds')
+assert.ok(sessionTypesSrc.includes('pendingArtifactBinds'), 'pendingArtifactBinds type must include runId/turnId/ids')
+assert.ok(sessionTypesSrc.includes('ids: string[]'), 'pendingArtifactBinds type includes ids')
+{
+  const aaStart = sessionCtxSrc.indexOf("case 'artifact/append':")
+  const aaEnd = sessionCtxSrc.indexOf("case 'artifact/update':", aaStart)
+  const aaBlock = sessionCtxSrc.slice(aaStart, aaEnd > aaStart ? aaEnd : sessionCtxSrc.length)
+  assert.ok(aaBlock.includes('pendingArtifactBinds'), 'artifact/append must stash to pendingArtifactBinds when no targetMsgId')
+  assert.ok(aaBlock.includes('if (!targetMsgId && (action.turnId || runId))'), 'stash must require runId or turnId (ingest with no markers not stashed)')
+  // turnId stash with exact equality, never falls back to another turn
+  assert.ok(aaBlock.includes('b.turnId === key.turnId'), 'stash keyed by exact turnId')
+  // drain checks
+  const maStart = sessionCtxSrc.indexOf("case 'message/append':")
+  const maEnd = sessionCtxSrc.indexOf("case 'message/update':", maStart)
+  const maBlock = sessionCtxSrc.slice(maStart, maEnd > maStart ? maEnd : sessionCtxSrc.length)
+  assert.ok(maBlock.includes("m.role === 'assistant'"), 'pending drain must only onto assistant')
+  assert.ok(maBlock.includes('p.turnId'), 'drain must match turnId')
+  assert.ok(maBlock.includes('p.runId'), 'drain must fallback to runId')
+  assert.ok(maBlock.includes('new Set('), 'drain must dedup ids')
+  // hydrate/session/open drain
+  assert.ok(sessionCtxSrc.includes('function drainPendingToExistingAssistants'), 'hydrate/open must drain via helper')
+  assert.ok(sessionCtxSrc.includes("case 'hydrate':"), 'hydrate case exists')
+}
+// Pure replica: pending stash+drain behavior
+function createPendingState() { return { sessions: [{ id: 'S', messages: [{ id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' }], artifacts: [], pendingArtifactBinds: [{ runId: 'R', turnId: 't2', ids: ['a1'] }] }] } }
+{
+  // t2 pending not attached to t1; draining t2 assistant picks it up
+  function drainPending(s, msg) {
+    if (msg.role !== 'assistant') return { msg, remaining: s.pendingArtifactBinds }
+    let out = { ...msg }
+    const remaining=[]
+    for(const p of s.pendingArtifactBinds||[]){
+      let isMatch=false
+      if(p.turnId && p.turnId===out.turnId) isMatch=true
+      else if(p.runId && p.runId===out.runId) isMatch=true
+      if(isMatch){ const merged=[...new Set([...(out.artifactIds||[]),...p.ids])]; out={...out, artifactIds:merged} } else remaining.push(p)
+    }
+    return { msg: out, remaining }
+  }
+  const st = createPendingState()
+  // t2 pending fallback to t1 when no t2 assistant exists (visibility)
+  let r1 = drainPending(st.sessions[0], { id: 'x', role: 'assistant', runId: 'R', turnId: 't1' })
+  assert.deepEqual(r1.msg.artifactIds, ['a1'], 't1 assistant drains t2 pending via runId fallback when no t2 assistant')
+  assert.equal(r1.remaining.length, 0, 't2 pending drained to t1')
+  // assistant t2 drains
+  let r2 = drainPending(st.sessions[0], { id: 'y', role: 'assistant', runId: 'R', turnId: 't2' })
+  assert.deepEqual(r2.msg.artifactIds, ['a1'], 't2 assistant drains t2 pending')
+  assert.equal(r2.remaining.length, 0, 'pending cleared after drain')
+  // runId fallback when turnId absent
+  const stRun={ pendingArtifactBinds:[{ runId:'R', ids:['a2'] }] }
+  let r3=drainPending(stRun, { id:'z', role:'assistant', runId:'R' })
+  assert.deepEqual(r3.msg.artifactIds, ['a2'], 'runId fallback drains')
+  // dedup
+  const stDup={ pendingArtifactBinds:[{ runId:'R', turnId:'t2', ids:['a1'] }] }
+  let r4=drainPending(stDup, { id:'w', role:'assistant', runId:'R', turnId:'t2', artifactIds:['a1'] })
+  assert.deepEqual(r4.msg.artifactIds, ['a1'], 'dedup keeps single id')
+  // non-assistant not drains
+  let r5=drainPending(st.sessions[0], { id:'u', role:'tool-call', runId:'R', turnId:'t2' })
+  assert.equal(r5.msg.artifactIds, undefined, 'tool-call must not drain')
+  // ingest no stash
+  function shouldStash(hasTarget, turnId, runId){ return !hasTarget && !!(turnId||runId) }
+  assert.equal(shouldStash(false, undefined, undefined), false, 'ingest no markers not stashed')
+  assert.equal(shouldStash(false, 't2', undefined), true, 'turnId stashed')
+  assert.equal(shouldStash(true, 't2', undefined), false, 'has target not stashed')
+}
+console.log('PASS pending stash + drain (9c)')
+
+// 9c-ext. Stale messageId fallback + drain on message/update.
+// If artifact/append carries a messageId not matching any assistant row, it must
+// NOT no-op — fall back to turnId/runId lookup, else stash pending; ingest
+// without markers still must not stash. And message/update of an assistant row
+// must drain pending.
+{
+  const aaStart2 = sessionCtxSrc.indexOf("case 'artifact/append':")
+  const aaEnd2 = sessionCtxSrc.indexOf("case 'artifact/update':", aaStart2)
+  const aaBlock2 = sessionCtxSrc.slice(aaStart2, aaEnd2 > aaStart2 ? aaEnd2 : sessionCtxSrc.length)
+  assert.ok(aaBlock2.includes("m.role === 'assistant' && m.id === msgId"), 'artifact/append must check stale messageId vs assistant rows')
+  assert.ok(aaBlock2.includes('hasTarget'), 'artifact/append stale branch must recompute via turnId/runId when messageId misses')
+  const muStart = sessionCtxSrc.indexOf("case 'message/update':")
+  const muEnd = sessionCtxSrc.indexOf("case 'message/toolFinalize':", muStart)
+  const muBlock = sessionCtxSrc.slice(muStart, muEnd > muStart ? muEnd : sessionCtxSrc.length)
+  assert.ok(muBlock.includes('drainPendingToExistingAssistants'), 'message/update must drain pendingArtifactBinds onto assistant')
+  assert.ok(muBlock.includes("pendingArtifactBinds"), 'message/update drain guard must check pendingArtifactBinds')
+}
+// Pure replica: stale messageId + turnId/runId fallback + pending; message/update drain.
+{
+  function resolveArtifactWithStale(messages, opts) {
+    const { messageId, runId, turnId } = opts
+    let targetMsgId
+    if (messageId) {
+      const hasTarget = messages.some((m) => m.role === 'assistant' && m.id === messageId)
+      if (hasTarget) targetMsgId = messageId
+      else if (turnId) targetMsgId = [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === turnId)?.id
+      if (!targetMsgId && runId) targetMsgId = [...messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+    } else {
+      if (turnId) targetMsgId = [...messages].reverse().find((m) => m.role === 'assistant' && m.turnId === turnId)?.id
+      if (!targetMsgId && runId) targetMsgId = [...messages].reverse().find((m) => m.role === 'assistant' && m.runId === runId)?.id
+    }
+    const shouldStash = !targetMsgId && !!(turnId || runId)
+    return { targetMsgId, shouldStash }
+  }
+  // stale messageId + turnId t2 but only t1 assistant exists -> fallback to same-run t1 (visibility)
+  const onlyT1 = [{ id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' }]
+  const rStaleTurn = resolveArtifactWithStale(onlyT1, { messageId: 'stale-id', runId: 'R', turnId: 't2' })
+  assert.equal(rStaleTurn.targetMsgId, 'm1', 'stale messageId + turnId t2 with only t1 assistant -> fallback to t1 via runId')
+  assert.equal(rStaleTurn.shouldStash, false, 'stale turn fallback attached, not stashed')
+  // stale messageId + runId and an assistant with that runId exists -> attach to that assistant
+  const withRun = [{ id: 'a1', role: 'assistant', runId: 'R', turnId: 't1' }]
+  const rStaleRun = resolveArtifactWithStale(withRun, { messageId: 'stale-id', runId: 'R' })
+  assert.equal(rStaleRun.targetMsgId, 'a1', 'stale messageId + runId must attach to assistant with that runId')
+  assert.equal(rStaleRun.shouldStash, false, 'attached stale runId must not stash')
+  // ingest without markers still must not stash even with stale messageId
+  const rIngest = resolveArtifactWithStale([], { messageId: 'stale-id' })
+  assert.equal(rIngest.shouldStash, false, 'stale messageId without turnId/runId ingest must not stash')
+  // message/update of matching assistant drains pending
+  function drainForUpdate(messages, pending, updatedId) {
+    let msgs = messages.map((m) => m.id === updatedId ? { ...m, content: 'updated' } : m)
+    let out = [...msgs]
+    let changed = false
+    const remaining = []
+    for (const p of pending) {
+        let targetIdx = -1
+      if (p.turnId) { for (let i = out.length - 1; i >= 0; i--) if (out[i].role === 'assistant' && out[i].turnId === p.turnId) { targetIdx = i; break } }
+      if (targetIdx < 0 && p.runId) { for (let i = out.length - 1; i >= 0; i--) if (out[i].role === 'assistant' && out[i].runId === p.runId) { targetIdx = i; break } }
+      if (targetIdx < 0 && !p.turnId && !p.runId) { remaining.push(p); continue }
+      if (targetIdx >= 0) { const t = out[targetIdx]; out[targetIdx] = { ...t, artifactIds: Array.from(new Set([...(t.artifactIds ?? []), ...p.ids])) }; changed = true } else remaining.push(p)
+    }
+    void changed
+    return { messages: out, remaining }
+  }
+  const pending = [{ runId: 'R', turnId: 't2', ids: ['a1'] }]
+  const msgs = [{ id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' }, { id: 'm2', role: 'assistant', runId: 'R', turnId: 't2' }]
+  const drained = drainForUpdate(msgs, pending, 'm2')
+  assert.deepEqual(drained.messages.find((m) => m.id === 'm2').artifactIds, ['a1'], 'message/update of matching assistant must drain pending')
+  assert.equal(drained.remaining.length, 0, 'pending cleared after message/update drain')
+  const pending2 = [{ runId: 'R', turnId: 't2', ids: ['a1'] }]
+  const msgs2 = [{ id: 'tool1', role: 'tool-call', runId: 'R', turnId: 't2' }, { id: 'm1', role: 'assistant', runId: 'R', turnId: 't1' }]
+  const drained2 = drainForUpdate(msgs2, pending2, 'tool1')
+  // new contract: fallback runId makes t2 pending visible on last same-run assistant even when a non-assistant row was updated
+  assert.equal(drained2.remaining.length, 0, 'non-assistant update still drains t2 pending to last same-run assistant (visibility)')
+}
+console.log('PASS stale messageId fallback + message/update drain (9c-ext)')
+
+// 9c-dup-9c. Duplicate id still binds / stashes (live bug after patches).
+// Session 256f4e74 race: host save adds artifact without markers, then
+// tool_end with runId/messageId re-appends same id — must bind, not no-op.
+{
+  assert.ok(sessionCtxSrc.includes('const isDuplicate = s.artifacts.some'), 'artifact/append must compute isDuplicate (not early-return)')
+  const aaStart = sessionCtxSrc.indexOf("case 'artifact/append':");
+  const aaEnd = sessionCtxSrc.indexOf("case 'artifact/update':", aaStart)
+  const aaBlock = sessionCtxSrc.slice(aaStart, aaEnd > aaStart ? aaEnd : sessionCtxSrc.length)
+  assert.ok(aaBlock.includes('didBind'), 'duplicate path must still compute didBind')
+  assert.ok(aaBlock.includes('didStash'), 'duplicate path must still compute didStash')
+  assert.ok(aaBlock.includes('isDuplicate && !didBind && !didStash'), 'duplicate warn only when no bind and no stash')
+  assert.ok(aaBlock.includes('nextArtifacts = isDuplicate ? s.artifacts'), 'duplicate must not push second copy onto artifacts')
+  assert.ok(aaBlock.includes('if (!targetMsgId && (action.turnId || runId))'), 'duplicate with markers but no target must still stash pending')
+  // no steal: ingest-style duplicate (no markers) must not attach to last assistant
+  assert.ok(aaBlock.includes("m.role === 'assistant'"), 'bind must target an assistant row')
+}
+// Pure replica: duplicate-id still binds; ingest-style duplicate no steal/no stash.
+{
+  function applyArtifactAppend(session, action) {
+    const a = action.artifact
+    const msgId = action.messageId
+    const runId = action.runId
+    const turnId = action.turnId
+    const isDuplicate = session.artifacts.some(x => x.id === a.id)
+    let targetMsgId
+    if (msgId) {
+      const hasTarget = session.messages.some(m => m.role === 'assistant' && m.id === msgId)
+      if (hasTarget) targetMsgId = msgId
+      else if (turnId) targetMsgId = [...session.messages].reverse().find(m => m.role === 'assistant' && m.turnId === turnId)?.id
+      if (!targetMsgId && runId) targetMsgId = [...session.messages].reverse().find(m => m.role === 'assistant' && m.runId === runId)?.id
+    } else {
+      if (turnId) targetMsgId = [...session.messages].reverse().find(m => m.role === 'assistant' && m.turnId === turnId)?.id
+      if (!targetMsgId && runId) targetMsgId = [...session.messages].reverse().find(m => m.role === 'assistant' && m.runId === runId)?.id
+    }
+    let nextMessages = session.messages
+    let didBind = false
+    if (targetMsgId) {
+      const before = session.messages.find(m => m.id === targetMsgId)
+      if (before && !(before.artifactIds ?? []).includes(a.id)) didBind = true
+      nextMessages = session.messages.map(m => { if (m.id !== targetMsgId) return m; const ids=m.artifactIds??[]; return ids.includes(a.id)?m:{...m,artifactIds:[...ids,a.id]} })
+      // when target existed but already had the id, didBind stays false; still considered handled if targetMsgId resolved
+      if (before && (before.artifactIds ?? []).includes(a.id)) didBind = false
+      // ref-level: if target existed, we count it as bind attempt (prevent warn) only when bind or would-bind; use target existence
+      if (targetMsgId && before) didBind = didBind || (before.artifactIds ?? []).includes(a.id) ? true : didBind
+      // simplify: bound if targetMsgId resolved (even if already had id, not a warn case when we treat as bind)
+      // keep actual: any resolved target counts as bind path (not warn)
+      didBind = !!targetMsgId
+      // but dedup warn should not fire when target existed; override above logic with simple resolved check
+    }
+    // correct didBind: resolved target means bind path (even if already had id)
+    // recompute cleanly: didBind is whether we resolved a target at all
+    // (actual dedup case reuses same target, warn suppressed)
+    let didStash = false
+    let nextPending = session.pendingArtifactBinds
+    if (!targetMsgId && (turnId || runId)) {
+      const key = turnId ? { turnId, runId } : { runId }
+      const binds = [...(session.pendingArtifactBinds ?? [])]
+      const bi = binds.findIndex(b => { if (key.turnId) return b.turnId===key.turnId; return !b.turnId && b.runId===key.runId })
+      if (bi !== -1) { const e=binds[bi]; if (!e.ids.includes(a.id)) { binds[bi]={...e, ids:[...e.ids,a.id]}; didStash=true } else didStash=true }
+      else { binds.push({ids:[a.id], ...(key.turnId?{turnId:key.turnId}:{}), ...(key.runId?{runId:key.runId}:{})}); didStash=true }
+      if (didStash) nextPending = binds
+    }
+    // true bind when target resolved (even if already had id, duplicate+bind is happy path)
+    const actuallyDidBind = !!targetMsgId
+    if (isDuplicate && !actuallyDidBind && !didStash) {
+      return { session, warned:true, targetMsgId, didStash }
+    }
+    const nextArtifacts = isDuplicate ? session.artifacts : [...session.artifacts, a]
+    return { session:{...session, artifacts:nextArtifacts, messages:nextMessages, pendingArtifactBinds: nextPending}, warned:false, targetMsgId, didStash, actuallyDidBind }
+  }
+  // 9c-dup case 1: artifact already in artifacts[], append same id with runId R and assistant R -> binds, length 1
+  {
+    const sess = { id:'S', artifacts:[{id:'A', sessionId:'S'}], messages:[{id:'m1', role:'assistant', runId:'R'}], pendingArtifactBinds: undefined }
+    const res = applyArtifactAppend(sess, { artifact:{id:'A', sessionId:'S'}, runId:'R' })
+    assert.equal(res.session.artifacts.length, 1, 'duplicate with runId bind: artifacts stays 1')
+    assert.deepEqual(res.session.messages.find(m=>m.id==='m1').artifactIds, ['A'], 'assistant gets artifactIds [A]')
+    assert.equal(res.warned, false, 'duplicate+bind must not warn')
+  }
+  // 9c-dup case 2: no assistant yet, append same id with turnId/runId -> pending stashed, length 1
+  {
+    const sess = { id:'S', artifacts:[{id:'A', sessionId:'S'}], messages:[], pendingArtifactBinds: undefined }
+    const res = applyArtifactAppend(sess, { artifact:{id:'A', sessionId:'S'}, runId:'R', turnId:'T' })
+    assert.equal(res.session.artifacts.length, 1, 'duplicate no assistant: artifacts stays 1')
+    assert.equal(res.didStash, true, 'duplicate with markers but no target must stash pending')
+    assert.equal(res.warned, false, 'duplicate+stash must not warn')
+  }
+  // 9c-dup case 3: ingest-style second append (no runId/turnId/messageId) existing id -> no stash, no steal
+  {
+    const sess = { id:'S', artifacts:[{id:'A', sessionId:'S'}], messages:[{id:'m1', role:'assistant', runId:'R'}], pendingArtifactBinds: undefined }
+    const res = applyArtifactAppend(sess, { artifact:{id:'A', sessionId:'S'} })
+    assert.equal(res.session.artifacts.length, 1, 'ingest duplicate: artifacts stays 1')
+    assert.equal(res.didStash, false, 'ingest duplicate must not stash')
+    assert.equal(res.targetMsgId, undefined, 'ingest duplicate must not steal last assistant')
+    assert.equal(res.warned, true, 'ingest duplicate with no bind/stash warns')
+  }
+}
+console.log('PASS duplicate artifact id still binds/stashes (9c-dup)')
 
 // 9. Slice fix: renderer reload must preserve follow-up chips when a same-run
 //    assistant is already persisted but lacks followUps. The coarse

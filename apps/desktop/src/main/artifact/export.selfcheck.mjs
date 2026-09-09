@@ -68,4 +68,38 @@ assert(exported.ext === 'txt', `export ext txt (got ${exported.ext})`)
 assert(exported.filename.endsWith('.txt'), `filename ${exported.filename}`)
 assert(exported.buffer.toString('utf8') === 'hello', 'buffer is markdown bytes')
 
+// html content + sourcePath defaults (resolveExportFormat sourcePath hydrate)
+const docxFromHtml = resolveExportFormat(
+  doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'foo.docx' }),
+  true,
+)
+assert(docxFromHtml.ext === 'docx', `html+sourcePath foo.docx+binary → docx (got ${docxFromHtml.ext})`)
+assert(docxFromHtml.binary === true, 'docx binary true')
+
+const pptxFromHtml = resolveExportFormat(
+  doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'deck.pptx' }),
+  true,
+)
+assert(pptxFromHtml.ext === 'pptx', `html+sourcePath deck.pptx+binary → pptx (got ${pptxFromHtml.ext})`)
+assert(pptxFromHtml.binary === true, 'pptx binary true')
+
+const nativeHtml = resolveExportFormat(
+  doc({ content: { format: 'html', html: '<p>x</p>' } }),
+  true,
+)
+assert(nativeHtml.ext === 'html', `html no sourcePath+binary → html (got ${nativeHtml.ext})`)
+
+const pageHtml = resolveExportFormat(
+  doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'page.html' }),
+  false,
+)
+assert(pageHtml.ext === 'html', `html+sourcePath page.html → html (got ${pageHtml.ext})`)
+
+const xlsxBin = resolveExportFormat(
+  doc({ format: 'spreadsheet', content: { format: 'spreadsheet', columns: ['A'], rows: [['1']] } }),
+  true,
+)
+assert(xlsxBin.ext === 'xlsx', `spreadsheet binary → xlsx (got ${xlsxBin.ext})`)
+assert(xlsxBin.binary === true, 'xlsx binary true')
+
 console.log('export.selfcheck: all passed')

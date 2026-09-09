@@ -1,5 +1,27 @@
 // ── Renderer-local artifact content normalizer ──
 //
+// Mirrored office JSON models — keep in sync with apps/desktop/src/main/artifact/officeModel.ts
+// (renderer does not import from main; see useAgentBridge comment: renderer owns its own copy).
+// Keep this block identical to officeModel.ts; only the EditorContent union / mappers add the
+// type:'doc'|'sheet'|'deck' wrappers.
+
+export type DocRun = { text: string; bold?: boolean; italic?: boolean }
+export type DocBlock =
+  | { kind: 'paragraph'; runs: DocRun[] }
+  | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
+  | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
+  | { kind: 'table'; rows: DocRun[][][] }
+export type DocModel = { version: 1; blocks: DocBlock[] }
+
+export type CellValue = { t: 's'; v: string } | { t: 'n'; v: number } | { t: 'b'; v: boolean } | { t: 'e' }
+export type SheetCell = { ref: string; row: number; col: number; value: CellValue }
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number }
+export type SheetModel = { version: 1; sheets: SheetTab[] }
+
+export type DeckBlock = { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number }
+export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[] }
+export type DeckModel = { version: 1; width: 1280; height: 720; slides: DeckSlide[] }
+//
 // Disk (main) schema uses `format` as the discriminatedUnion key:
 //   { format: 'document', markdown } | { format: 'spreadsheet', columns, rows } | ...
 //
@@ -18,6 +40,9 @@ export type EditorContent =
   | { type: 'pdf'; markdown: string; pdfFile?: string; text?: string; pageCount?: number }
   | FileContent
   | { type: 'office'; path: string; name?: string; mime?: string; size?: number; sub: 'docx' | 'xlsx' | 'pptx' }
+  | { type: 'doc'; doc: DocModel }
+  | { type: 'sheet'; sheet: SheetModel }
+  | { type: 'deck'; deck: DeckModel }
 
 // ── Named sub-types (re-exported via useArtifactDraft for editor compatibility) ──
 export interface DocContent {
@@ -51,6 +76,13 @@ export interface ImageContent {
 export interface HtmlContent {
   type: 'html'
   html: string
+  // file-origin carry-through: when html comes from format:'file' docx/ppt preview
+  path?: string
+  name?: string
+  previewRef?: string
+  sourcePath?: string
+  sourceName?: string
+  sourcePreviewRef?: string
 }
 
 export interface PdfContent {
@@ -78,6 +110,21 @@ export interface OfficeContent {
   mime?: string
   size?: number
   sub: 'docx' | 'xlsx' | 'pptx'
+}
+
+export interface DocEditorContent {
+  type: 'doc'
+  doc: DocModel
+}
+
+export interface SheetEditorContent {
+  type: 'sheet'
+  sheet: SheetModel
+}
+
+export interface DeckEditorContent {
+  type: 'deck'
+  deck: DeckModel
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -135,14 +182,56 @@ export function toEditorContent(content: unknown): EditorContent {
     }
   }
 
+  // 3a: html/spreadsheet shape takes precedence over file fallback — so a
+  // `format:'file'` document that already carries converted content mounts the
+  // matching editor (docx/pptx → html, xlsx → spreadsheet). Checked before
+  // the file card branch so file path does not shadow converted content.
+  if (typeof content['html'] === 'string' && (content['html'] as string).trim() !== '') {
+    // ponytail: ceiling is "any record with html string → html editor"; upgrade
+    // to require format==='html' if non-office file cards start carrying html.
+    if (format === 'html' || format === 'file' || !format) {
+      return { type: 'html', html: content['html'] as string }
+    }
+  }
+  if (Array.isArray(content['columns']) && Array.isArray(content['rows'])) {
+    if (format === 'spreadsheet' || format === 'file' || !format) {
+      return {
+        type: 'spreadsheet',
+        columns: content['columns'] as string[],
+        rows: content['rows'] as string[][],
+      }
+    }
+  }
+
   if (format === 'file' && typeof content['path'] === 'string') {
+    const previewHtml =
+      typeof content['previewHtml'] === 'string' ? (content['previewHtml'] as string) : undefined
+    const p = content['path'] as string
+    // 3a demoable without 3b: file+office doc with previewHtml → treat as html
+    // so docx/pptx can edit before hydrate. XLSX MUST NOT use previewHtml
+    // (its preview is table HTML, not a spreadsheet grid). Keep ≤5 lines.
+    if (previewHtml && /\.(docx|doc|pptx?)$/i.test(p)) {
+      const name = typeof content['name'] === 'string' ? (content['name'] as string) : undefined
+      const previewRef =
+        typeof content['previewRef'] === 'string' ? (content['previewRef'] as string) : undefined
+      return {
+        type: 'html',
+        html: previewHtml,
+        path: p,
+        name,
+        previewRef,
+        sourcePath: p,
+        sourceName: name,
+        sourcePreviewRef: previewRef,
+      } as unknown as Extract<EditorContent, { type: 'html' }>
+    }
     return {
       type: 'file',
-      path: content['path'] as string,
+      path: p,
       name: typeof content['name'] === 'string' ? (content['name'] as string) : undefined,
       mime: typeof content['mime'] === 'string' ? (content['mime'] as string) : undefined,
       size: typeof content['size'] === 'number' ? (content['size'] as number) : undefined,
-      previewHtml: typeof content['previewHtml'] === 'string' ? (content['previewHtml'] as string) : undefined,
+      previewHtml,
       previewRef: typeof content['previewRef'] === 'string' ? (content['previewRef'] as string) : undefined,
     }
   }
@@ -160,6 +249,16 @@ export function toEditorContent(content: unknown): EditorContent {
       size: typeof content['size'] === 'number' ? (content['size'] as number) : undefined,
       sub: content['sub'],
     }
+  }
+
+  if (format === 'doc' && isRecord(content['doc'])) {
+    return { type: 'doc', doc: content['doc'] as DocModel }
+  }
+  if (format === 'sheet' && isRecord(content['sheet'])) {
+    return { type: 'sheet', sheet: content['sheet'] as SheetModel }
+  }
+  if (format === 'deck' && isRecord(content['deck'])) {
+    return { type: 'deck', deck: content['deck'] as DeckModel }
   }
 
   // Fallback: unknown shape → treat entire value as app payload
@@ -184,8 +283,22 @@ export function toDiskContent(editor: EditorContent): unknown {
         ...(editor.dataUrl ? { dataUrl: editor.dataUrl } : {}),
         ...(editor.alt ? { alt: editor.alt } : {}),
       }
-    case 'html':
+    case 'html': {
+      const h = editor as HtmlContent
+      const fp = h.sourcePath ?? h.path
+      if (fp) {
+        const n = (h as { sourceName?: string }).sourceName ?? h.name
+        const pr = (h as { sourcePreviewRef?: string }).sourcePreviewRef ?? h.previewRef
+        return {
+          format: 'file',
+          path: fp,
+          ...(n ? { name: n } : {}),
+          previewHtml: editor.html,
+          ...(pr ? { previewRef: pr } : {}),
+        }
+      }
       return { format: 'html', html: editor.html }
+    }
     case 'pdf':
       return {
         format: 'pdf',
@@ -213,5 +326,11 @@ export function toDiskContent(editor: EditorContent): unknown {
         ...(editor.mime ? { mime: editor.mime } : {}),
         ...(editor.size != null ? { size: editor.size } : {}),
       }
+    case 'doc':
+      return { format: 'doc', doc: editor.doc }
+    case 'sheet':
+      return { format: 'sheet', sheet: editor.sheet }
+    case 'deck':
+      return { format: 'deck', deck: editor.deck }
   }
 }

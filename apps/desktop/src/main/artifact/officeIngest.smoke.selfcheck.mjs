@@ -1,43 +1,15 @@
 /**
- * Run: node apps/desktop/src/main/artifact/officeIngest.smoke.selfcheck.mjs
- * Synthesized 发条-自我介绍 DOCX/XLSX/PPTX fixtures via JS ingest. NO officecli.exe.
+ * Run: cd /c/Users/example/fatiao-preview-fix/apps/desktop && node --import tsx src/main/artifact/officeIngest.smoke.selfcheck.mjs
+ *       or: node --loader tsx src/main/artifact/officeIngest.smoke.selfcheck.mjs
+ * Synthesized 发条-自我介绍 DOCX/XLSX/PPTX fixtures via JS ingest (doc/deck/sheet). NO officecli.exe.
  * Fixtures built into os.tmpdir() so it runs on any machine (incl. CI). No electron.
  */
 import { writeFileSync, mkdirSync, mkdtempSync } from 'fs'
-import { join, basename } from 'path'
+import { join } from 'path'
 import { tmpdir } from 'os'
 import JSZip from 'jszip'
 import ExcelJS from 'exceljs'
-import {
-  parseXlsxFirstSheet,
-  sanitizeOfficeHtml,
-  parseDocxToHtml,
-  parsePptxToHtml,
-} from './officeHtmlSanitize.ts'
-
-async function ingestOffice({ abs, ext, relPath }) {
-  const fail = () => ({
-    format: 'file',
-    content: { format: 'file', path: relPath, name: basename(relPath) },
-  })
-  try {
-    if (ext === '.xlsx') {
-      const parsed = await parseXlsxFirstSheet(abs)
-      if (parsed) return { format: 'spreadsheet', content: { format: 'spreadsheet', ...parsed } }
-      return fail()
-    }
-    if (ext === '.docx') {
-      const html = await parseDocxToHtml(abs)
-      if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
-      return fail()
-    }
-    const html = await parsePptxToHtml(abs)
-    if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
-    return fail()
-  } catch {
-    return fail()
-  }
-}
+import { ingestOffice } from './officeIngest.ts'
 
 function skip(why) {
   console.log('SKIP:', why)
@@ -69,17 +41,9 @@ async function makeOfficeFixtures(dir) {
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>
 </w:body></w:document>`,
   )
+  dz.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`)
+  dz.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)
   writeFileSync(docx, await dz.generateAsync({ type: 'nodebuffer' }))
-
-  const pz = new JSZip()
-  pz.file(
-    'ppt/slides/slide1.xml',
-    `<?xml version="1.0" encoding="UTF-8"?>
-<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Hello slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
-</p:sld>`,
-  )
-  writeFileSync(pptx, await pz.generateAsync({ type: 'nodebuffer' }))
 
   const wb = new ExcelJS.Workbook()
   const ws = wb.addWorksheet('发条')
@@ -87,6 +51,20 @@ async function makeOfficeFixtures(dir) {
   ws.addRow(['alice', 30])
   ws.addRow(['bob', 25])
   await wb.xlsx.writeFile(xlsx)
+
+  {
+    const pz = new JSZip()
+    pz.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+    pz.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
+    pz.file('ppt/presentation.xml', `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`)
+    pz.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`)
+    pz.file('ppt/slides/slide1.xml', `<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="548640" y="320040"/><a:ext cx="5000000" cy="1500000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>Hello slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`)
+    pz.file('ppt/slides/_rels/slide1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+    pz.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0"?><p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sldLayout>`)
+    pz.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`)
+    pz.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0"?><p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree/></p:cSld></p:sldMaster>`)
+    writeFileSync(pptx, await pz.generateAsync({ type: 'nodebuffer' }))
+  }
 
   return { docx, xlsx, pptx }
 }
@@ -99,24 +77,21 @@ try {
   skip('fixture synthesis failed: ' + (err?.message ?? err))
 }
 
-// xlsx → spreadsheet, columns/rows nonempty (sample sheet is 发条, not Sheet1)
+// xlsx → sheet
 const xl = await ingestOffice({ abs: xlsx, ext: '.xlsx', relPath: '发条-自我介绍.xlsx' })
-assert(xl.format === 'spreadsheet', `xlsx format===spreadsheet (got ${xl.format})`)
-assert(xl.content.columns?.length > 0, 'xlsx columns nonempty')
-assert(xl.content.rows?.length > 0, 'xlsx rows nonempty')
+assert(xl.format === 'sheet', `xlsx format===sheet (got ${xl.format})`)
+assert(xl.content.sheet?.sheets?.length > 0, 'xlsx sheets nonempty')
+assert(xl.content.sheet?.sheets?.[0]?.cells?.length > 0, 'xlsx cells nonempty')
 
-// docx → html, has <p/<table/<h, no <script
+// docx → doc
 const dc = await ingestOffice({ abs: docx, ext: '.docx', relPath: '发条-自我介绍.docx' })
-assert(dc.format === 'html', `docx format===html (got ${dc.format})`)
-assert(/<p|<table|<h/i.test(dc.content.html ?? ''), 'docx html has <p/<table/<h')
-assert(!/<script/i.test(dc.content.html ?? ''), 'docx no <script')
+assert(dc.format === 'doc', `docx format===doc (got ${dc.format})`)
+assert(Array.isArray(dc.content.doc?.blocks) && dc.content.doc.blocks.length > 0, 'docx doc.blocks nonempty')
 
-// pptx → html, section.slide, no <script, no importmap
+// pptx → deck
 const px = await ingestOffice({ abs: pptx, ext: '.pptx', relPath: '发条-自我介绍.pptx' })
-assert(px.format === 'html', `pptx format===html (got ${px.format})`)
-assert(/section[^>]*slide/i.test(px.content.html ?? ''), 'pptx has section.slide')
-assert(!/<script/i.test(px.content.html ?? ''), 'pptx no <script')
-assert(!/importmap/i.test(px.content.html ?? ''), 'pptx no importmap')
+assert(px.format === 'deck', `pptx format===deck (got ${px.format})`)
+assert(Array.isArray(px.content.deck?.slides) && px.content.deck.slides.length > 0, 'pptx deck.slides nonempty')
 
 // corrupt / missing zip → fail-open format==='file'
 const dir = join(tmpdir(), 'fatiao-ingest-smoke-' + Date.now())

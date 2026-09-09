@@ -1,11 +1,6 @@
 import { basename } from 'path'
 import type { ArtifactContent, ArtifactFormatType } from './schema'
-import {
-  parseXlsxFirstSheet,
-  sanitizeOfficeHtml,
-  parseDocxToHtml,
-  parsePptxToHtml,
-} from './officeHtmlSanitize'
+import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 
 export type OfficeExt = '.docx' | '.xlsx' | '.pptx'
 
@@ -51,15 +46,25 @@ export async function ingestOfficeHtml(opts: {
       return await sanitizeOfficeHtml(raw)
     }
     if (opts.ext === '.docx') {
-      const html = await parseDocxToHtml(opts.abs, opts.signal)
+      const { parseDoc } = await import('./parseDoc')
       opts.signal?.throwIfAborted?.()
-      if (!html) return null
-      return await sanitizeOfficeHtml(html)
+      const model = await parseDoc(opts.abs, opts.signal)
+      opts.signal?.throwIfAborted?.()
+      if (!model) return null
+      const { renderDoc } = await import('./renderDoc')
+      const raw = renderDoc(model)
+      if (!raw) return null
+      return await sanitizeOfficeHtml(raw)
     }
-    const html = await parsePptxToHtml(opts.abs, opts.signal)
+    const { parseDeck } = await import('./parseDeck')
     opts.signal?.throwIfAborted?.()
-    if (!html) return null
-    return await sanitizeOfficeHtml(html)
+    const model = await parseDeck(opts.abs, opts.signal)
+    opts.signal?.throwIfAborted?.()
+    if (!model) return null
+    const { renderDeck } = await import('./renderDeck')
+    const raw = renderDeck(model)
+    if (!raw) return null
+    return await sanitizeOfficeHtml(raw)
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError' || opts.signal?.aborted) throw e
     return null
@@ -71,7 +76,7 @@ function escapeHtml(s: string): string {
 }
 
 /**
- * Convert a real Office file into a native artifact (html / spreadsheet).
+ * Convert a real Office file into a native artifact (doc / deck / sheet).
  * JS-only — no officecli. Fail-open = format file. Never delete abs.
  */
 export async function ingestOffice(opts: {
@@ -95,23 +100,28 @@ export async function ingestOffice(opts: {
 
   try {
     opts.signal?.throwIfAborted?.()
-    if (opts.ext === '.xlsx') {
-      const parsed = await parseXlsxFirstSheet(opts.abs, opts.signal)
-      opts.signal?.throwIfAborted?.()
-      if (parsed) {
-        return { format: 'spreadsheet', content: { format: 'spreadsheet', ...parsed } }
-      }
-      return fail()
-    }
     if (opts.ext === '.docx') {
-      const html = await parseDocxToHtml(opts.abs, opts.signal)
+      const { parseDoc } = await import('./parseDoc')
       opts.signal?.throwIfAborted?.()
-      if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
+      const model = await parseDoc(opts.abs, opts.signal)
+      opts.signal?.throwIfAborted?.()
+      if (model) return { format: 'doc', content: { format: 'doc', doc: model } }
       return fail()
     }
-    const html = await parsePptxToHtml(opts.abs, opts.signal)
+    if (opts.ext === '.pptx') {
+      const { parseDeck } = await import('./parseDeck')
+      opts.signal?.throwIfAborted?.()
+      const model = await parseDeck(opts.abs, opts.signal)
+      opts.signal?.throwIfAborted?.()
+      if (model) return { format: 'deck', content: { format: 'deck', deck: model } }
+      return fail()
+    }
+    // .xlsx
+    const { parseSheet } = await import('./parseSheet')
     opts.signal?.throwIfAborted?.()
-    if (html) return { format: 'html', content: { format: 'html', html: await sanitizeOfficeHtml(html) } }
+    const model = await parseSheet(opts.abs, opts.signal)
+    opts.signal?.throwIfAborted?.()
+    if (model) return { format: 'sheet', content: { format: 'sheet', sheet: model } }
     return fail()
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError' || opts.signal?.aborted) throw e

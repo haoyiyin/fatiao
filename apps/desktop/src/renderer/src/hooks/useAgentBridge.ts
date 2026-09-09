@@ -102,6 +102,21 @@ type StreamEntry = {
 }
 type StreamMap = Map<string, StreamEntry>
 
+const finalizedByStream = new WeakMap<StreamMap, Map<string, { messageId: string }>>()
+function finalizedOf(m: StreamMap): Map<string, { messageId: string }> {
+  let x = finalizedByStream.get(m)
+  if (!x) { x = new Map(); finalizedByStream.set(m, x) }
+  return x
+}
+function finalizedSet(m: StreamMap, key: string, messageId: string): void {
+  const mp = finalizedOf(m)
+  mp.set(key, { messageId })
+  if (mp.size > 32) {
+    const oldest = mp.keys().next().value as string | undefined
+    if (oldest !== undefined) mp.delete(oldest)
+  }
+}
+
 /** Turn-aware stream key: producer turnId wins so same runId splits into separate rows per turn. Legacy (no turnId) falls back to runId. */
 function streamKeyFor(event: AgentEvent): string {
   const sid = event.sessionId
@@ -647,6 +662,7 @@ function applyAssistantDelta(
     }
     if (seq != null) markDelta(entry, seq)
     streamMsg.set(key, entry)
+    finalizedSet(streamMsg, key, messageId)
     dispatch({
       type: 'message/append',
       sessionId: sid,
@@ -673,6 +689,7 @@ function applyAssistantDelta(
   const entry = { ...prev, [kind === 'thinking' ? 'thinking' : 'text']: next }
   if (seq != null) markDelta(entry, seq)
   streamMsg.set(key, entry)
+  finalizedSet(streamMsg, key, entry.messageId)
   dispatch({
     type: 'message/update',
     sessionId: sid,
@@ -819,10 +836,28 @@ function applyAgentEvent(
     // Detect artifact tools BEFORE legacy path — emit new-format index entry, no chat bubble.
     if (event.ok && (toolName === 'artifact.create' || toolName === 'artifact.update' || toolName === 'artifact.import')) {
       let result: { id?: string; format?: string; title?: string; status?: string } | null = null
+      const tryUnwrap = (v: unknown): { id?: string; format?: string; title?: string; status?: string } | null => {
+        if (!v || typeof v !== 'object') return null
+        const o = v as Record<string, unknown>
+        if (typeof o.id === 'string' && o.id.length > 0 && o.format) return o as typeof result
+        const d = o.details
+        if (d && typeof d === 'object') {
+          const inner = d as Record<string, unknown>
+          if (typeof inner.id === 'string' && inner.id.length > 0 && inner.format) return inner as typeof result
+        }
+        // inproc: { content:[{text:JSON}], details:{id,format} } at top-level object
+        const c = o.content
+        if (Array.isArray(c) && c.length > 0) {
+          const first = c[0] as Record<string, unknown> | undefined
+          const t = first && typeof first.text === 'string' ? first.text : undefined
+          if (t) { try { const p = JSON.parse(t); if (p && typeof p === 'object') { const r = tryUnwrap(p); if (r) return r } } catch { /* not json */ } }
+        }
+        return null
+      }
       if (event.result && typeof event.result === 'object') {
-        result = event.result as unknown as typeof result
+        result = tryUnwrap(event.result)
       } else if (typeof event.result === 'string') {
-        try { const parsed = JSON.parse(event.result); if (parsed && typeof parsed === 'object') result = parsed } catch { /* not json */ }
+        try { const parsed = JSON.parse(event.result); if (parsed && typeof parsed === 'object') result = tryUnwrap(parsed) ?? (parsed as typeof result) } catch { /* not json */ }
       }
       if (result && typeof result.id === 'string' && result.id.length > 0 && result.format) {
         const fmt = result.format as import('../types/session').ArtifactFormat
@@ -830,9 +865,11 @@ function applyAgentEvent(
         // Turn-aware: when the event carries a turnId, only resolve the stream
         // entry by that exact turn key — never fall back to the runId row of
         // another turn (turn #2 artifact must not link to turn #1's bubble).
-        const streamEntry = event.turnId
-          ? streamMsg.get(streamKeyFor(event))
-          : streamMsg.get(streamKeyFor(event)) ?? streamMsg.get(`${sid}:${runId}`)
+        const key = streamKeyFor(event)
+        const streamEntry = streamMsg.get(key)
+          ?? (!event.turnId ? streamMsg.get(`${sid}:${runId}`) : undefined)
+          ?? finalizedOf(streamMsg).get(key)
+          ?? (!event.turnId ? finalizedOf(streamMsg).get(`${sid}:${runId}`) : undefined)
         const messageId = streamEntry?.messageId
         const now = event.ts || Date.now()
         dispatch({
@@ -929,13 +966,15 @@ function applyAgentEvent(
         silent,
         ...patch
       } as SessionAction)
+      finalizedSet(streamMsg, key, entry.messageId)
     } else if (!opts?.skipIfReplay && !opts?.suppressEmptyBubble) {
       const messageId = uuid()
       // Synthetic empty bubble only guards the re-typewriter path (durationMs 0).
       // Both dispatches stay silent so it never bumps updatedAt / pollutes
       // persistence or the knowledge index.
-      dispatch({ type: 'message/append', sessionId: sid, silent: true, message: { id: messageId, role: 'assistant', content: '', createdAt: event.ts || Date.now(), runId: event.runId } })
+      dispatch({ type: 'message/append', sessionId: sid, silent: true, message: { id: messageId, role: 'assistant', content: '', createdAt: event.ts || Date.now(), runId: event.runId, ...(event.turnId ? { turnId: event.turnId } : {}) } })
       dispatch({ type: 'message/update', sessionId: sid, messageId, silent: true, durationMs: 0 } as SessionAction)
+      finalizedSet(streamMsg, key, messageId)
     }
     streamMsg.delete(key)
     // no status bubble — agent text/tools already in chat
@@ -1439,7 +1478,20 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         event.kind === 'assistant_text'
       ) {
         // Sealed = already terminalized; never open a second assistant unit for late deltas.
-        if (sealedRunRef.current.has(runKey)) return
+        // Exception: artifact tool_end must still dispatch artifact/append (d402240e sandbox+file
+        // already sealed, and inproc wrap would otherwise be a second silent miss).
+        if (sealedRunRef.current.has(runKey)) {
+          if (event.kind === 'tool_end' && event.call) {
+            const n = String((event.call as { name?: unknown }).name ?? '').replace(/_/g, '.')
+            if ((n === 'artifact.import' || n === 'artifact.create' || n === 'artifact.update') && event.ok) {
+              applyAgentEvent(event, dispatch, streamMsgRef.current, localeRef.current, {
+                promptSeen: promptSeenRef.current,
+                existingMessages: livePromptScanRef.current,
+              })
+              return
+            } else return
+          } else return
+        }
         if (live && live !== event.runId) {
           return // superseded run progress
         }
