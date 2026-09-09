@@ -9,6 +9,15 @@ export type ComposerOwner = {
   children?: ReactNode
 }
 
+export type ComposerDockOwner = {
+  sessionId?: string
+  kbIds: string[]
+  kbOptions: { id: string; name: string }[]
+  onKbIdsChange: (ids: string[]) => void
+  disabled?: boolean
+  locale?: string
+}
+
 declare module './vendor/index.ts' {
   interface SlotMap {
     root: { kind: 'single'; scope: 'root'; owner: { children?: ReactNode } }
@@ -24,7 +33,7 @@ declare module './vendor/index.ts' {
     'conversation.input.model': { kind: 'single'; scope: 'session' }
     'conversation.input.right': { kind: 'list'; scope: 'session' }
     'conversation.composer': { kind: 'chain'; scope: 'session'; owner: ComposerOwner }
-    'conversation.composer.dock': { kind: 'list'; scope: 'session' }
+    'conversation.composer.dock': { kind: 'list'; scope: 'session'; owner: ComposerDockOwner }
 
     'shell.nav.item': { kind: 'list'; scope: 'root' }
     'shell.main.knowledge': { kind: 'single'; scope: 'root' }

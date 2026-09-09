@@ -108,6 +108,33 @@ return (ctx) => {
     )
   }
 
+  // conversation.composer.dock occupant: shows the currently invoked KBs below the
+  // input with an × to un-invoke each one. KB chips no longer live in the input.
+  const KnowledgeMountedDock = (props) => {
+    const { kbIds, kbOptions, onKbIdsChange, disabled } = props
+    if (!kbIds || !kbOptions || typeof onKbIdsChange !== 'function') return null
+    if (disabled) return null
+    if (kbIds.length === 0) return null
+    const label = t('plugin.knowledge.composer.mountedLabel') || '已调用'
+    const rows = kbIds.map((id) => {
+      const kb = kbOptions.find((k) => k.id === id)
+      const name = (kb && kb.name) || id
+      return React.createElement('span', { key: id, className: 'ft-composer-ref-chip' },
+        name,
+        React.createElement('span', {
+          className: 'ft-composer-ref-chip-x',
+          role: 'button',
+          'aria-label': (t('plugin.knowledge.composer.removeKb') || '取消调用') + ' ' + name,
+          onClick: () => onKbIdsChange(kbIds.filter((x) => x !== id)),
+        }, '×'),
+      )
+    })
+    return React.createElement('div', { className: 'ft-kb-mounted', style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', marginTop: 4 } },
+      React.createElement('span', { style: { fontSize: 12, color: 'var(--ft-text-muted, #888)' } }, label),
+      rows,
+    )
+  }
+
   // plugin.config occupant (config-page seat). UNGATED — always available
   // when the plugin is enabled, regardless of chrome pin state. Self-contained
   // KB management: list + create + delete. File upload lives in the host
@@ -653,6 +680,20 @@ return (ctx) => {
           priority: 50,
         },
         KnowledgeAtButton,
+      ),
+    )
+  }
+  if (chromeGate('conversation.composer.dock')) {
+    disposers.push(
+      slots.register(
+        {
+          name: 'conversation.composer.dock',
+          id: 'knowledge-mounted',
+          order: 10,
+          registrant: 'knowledge',
+          priority: 50,
+        },
+        KnowledgeMountedDock,
       ),
     )
   }

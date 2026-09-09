@@ -7,7 +7,7 @@ import {
 } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
 
-import type { RefSegment } from '../types/session'
+import type { Attachment, RefSegment } from '../types/session'
 
 export interface RefChip {
   id: string
@@ -21,11 +21,14 @@ export interface RefChipInputHandle {
   focus: () => boolean
   insertChip: (chip: RefChip) => void
   removeChip: (id: string) => void
+  insertAttachment: (attachment: Attachment) => void
+  removeAttachment: (id: string) => void
   setText: (text: string) => void
   /** Wipe chips + text. Prefer this after send — setText keeps chips. */
   clear: () => void
   getText: () => string
   getKbIds: () => string[]
+  getAttachments: () => Attachment[]
   getSegments: () => RefSegment[]
 }
 
@@ -41,21 +44,76 @@ interface RefChipInputProps {
   placeholder?: string
   onTextChange?: (text: string) => void
   onKbIdsChange?: (ids: string[]) => void
+  onAttachmentsChange?: (atts: Attachment[]) => void
   onSubmitKey?: () => void
   onEscapeKey?: () => void
+  showKbChips?: boolean
 }
 
 function arraysEqual(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
-function getDomIds(root: HTMLElement): string[] {
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id]')).map(
-    (el) => el.dataset.kbId ?? '',
-  )
+function isChipElement(el: HTMLElement): boolean {
+  return el.dataset.refId !== undefined || el.dataset.kbId !== undefined || el.dataset.kind !== undefined
 }
 
-/** Read plain text, skipping KB chips and their single trailing separator space. */
+function getChipKind(el: HTMLElement): string | undefined {
+  if (el.dataset.kind !== undefined) return el.dataset.kind
+  if (el.dataset.kbId !== undefined) return 'kb'
+  if (el.dataset.refId !== undefined) return undefined
+  return undefined
+}
+
+function getChipId(el: HTMLElement): string {
+  return el.dataset.refId ?? el.dataset.kbId ?? ''
+}
+
+function getKbIds(root: HTMLElement): string[] {
+  const nodes = root.querySelectorAll<HTMLElement>('[data-kb-id], [data-kind="kb"], [data-ref-id]')
+  const out: string[] = []
+  for (const el of Array.from(nodes)) {
+    const kind = getChipKind(el)
+    // legacy [data-kb-id] without data-kind → kb; [data-ref-id] without kind may be kb or attachment — treat as kb only if it has kbId fallback
+    // New kb chips have data-kind="kb"; old kb chips have only data-kb-id
+    const isKb = kind === 'kb' || (kind === undefined && el.dataset.kbId !== undefined)
+    if (!isKb) continue
+    const id = getChipId(el)
+    if (id) out.push(id)
+  }
+  return out
+}
+
+function getAttachments(root: HTMLElement): Attachment[] {
+  const nodes = root.querySelectorAll<HTMLElement>('[data-kind="attachment"]')
+  return Array.from(nodes)
+    .map((el) => {
+      const id = el.dataset.refId ?? ''
+      if (!id) return null
+      const first = el.childNodes[0]
+      const label =
+        (first && first.nodeType === Node.TEXT_NODE ? (first.textContent ?? '') : '') ||
+        (el.dataset.name ?? '') ||
+        id
+      const relPath = el.dataset.relPath ?? ''
+      const size = Number(el.dataset.size ?? 0)
+      const artifactId = el.dataset.artifactId
+      return {
+        id,
+        name: label,
+        relPath,
+        size,
+        ...(artifactId ? { artifactId } : {}),
+      } as Attachment
+    })
+    .filter((a): a is Attachment => a !== null && a.id !== '' && a.relPath !== '')
+}
+
+function getAttachmentIds(root: HTMLElement): string[] {
+  return getAttachments(root).map((a) => a.id)
+}
+
+/** Read plain text, skipping ref chips (kb or attachment) and their single trailing separator space. */
 function readText(root: HTMLElement): string {
   let out = ''
   const walk = (node: Node): void => {
@@ -66,7 +124,7 @@ function readText(root: HTMLElement): string {
         out += n.textContent ?? ''
       } else if (n.nodeType === Node.ELEMENT_NODE) {
         const el = n as HTMLElement
-        if (el.dataset.kbId !== undefined) {
+        if (isChipElement(el)) {
           const next = children[i + 1]
           if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
             i++
@@ -100,7 +158,7 @@ function appendText(parent: Node, text: string): void {
 
 export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
   function RefChipInput(
-    { initialText = '', initialSegments, kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onSubmitKey, onEscapeKey },
+    { initialText = '', initialSegments, kbIds, kbOptions, placeholder, onTextChange, onKbIdsChange, onAttachmentsChange, onSubmitKey, onEscapeKey, showKbChips = true },
     ref,
   ) {
     const rootRef = useRef<HTMLDivElement>(null)
@@ -112,6 +170,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const composingRef = useRef(false)
     const onTextChangeRef = useRef(onTextChange)
     const onKbIdsChangeRef = useRef(onKbIdsChange)
+    const onAttachmentsChangeRef = useRef(onAttachmentsChange)
     const onSubmitKeyRef = useRef(onSubmitKey)
   const onEscapeRef = useRef(onEscapeKey)
 
@@ -124,6 +183,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     useEffect(() => {
       onKbIdsChangeRef.current = onKbIdsChange
     }, [onKbIdsChange])
+    useEffect(() => {
+      onAttachmentsChangeRef.current = onAttachmentsChange
+    }, [onAttachmentsChange])
     useEffect(() => {
       onSubmitKeyRef.current = onSubmitKey
     }, [onSubmitKey])
@@ -146,12 +208,24 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     }, [])
 
     const makeChip = useCallback(
-      (id: string, name: string, onRemove: (id: string) => void) => {
+      (id: string, name: string, onRemove: (id: string) => void, kind: 'kb' | 'attachment' = 'kb', attachment?: Attachment) => {
         const span = document.createElement('span')
         span.className = 'ft-composer-ref-chip'
         span.setAttribute('contenteditable', 'false')
         // Generic ref id attribute (DOM contract; persisted fields unaffected).
-        span.dataset.kbId = id
+        span.dataset.refId = id
+        span.dataset.kind = kind
+        if (kind === 'kb') {
+          span.dataset.kbId = id
+          span.dataset.name = name
+        } else {
+          span.dataset.name = name
+          if (attachment?.relPath) {
+            span.dataset.relPath = attachment.relPath
+            span.dataset.size = String(attachment.size ?? 0)
+            if (attachment.artifactId) span.dataset.artifactId = attachment.artifactId
+          }
+        }
         span.appendChild(document.createTextNode(name))
         const x = document.createElement('span')
         x.className = 'ft-composer-ref-chip-x'
@@ -170,7 +244,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const removeChip = useCallback((id: string) => {
       const root = rootRef.current
       if (!root) return
-      const el = root.querySelector<HTMLElement>(`[data-kb-id="${CSS.escape(id)}"]`)
+      // Prefer kind-aware selector; fallback to legacy [data-kb-id] for old DOM.
+      let el = root.querySelector<HTMLElement>(`[data-kind="kb"][data-ref-id="${CSS.escape(id)}"]`)
+      if (!el) el = root.querySelector<HTMLElement>(`[data-kb-id="${CSS.escape(id)}"]`)
       if (!el) return
       // Caret: park it after the chip so typing continues where the chip was.
       const range = document.createRange()
@@ -186,51 +262,87 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       sel?.removeAllRanges()
       sel?.addRange(range)
       savedRangeRef.current = range
-      const domIds = getDomIds(root)
+      const domIds = getKbIds(root)
       knownIdsRef.current = domIds
       onKbIdsChangeRef.current?.(domIds)
     }, [])
 
+    const removeAttachment = useCallback((id: string) => {
+      const root = rootRef.current
+      if (!root) return
+      const el = root.querySelector<HTMLElement>(`[data-kind="attachment"][data-ref-id="${CSS.escape(id)}"]`)
+      if (!el) return
+      const range = document.createRange()
+      range.setStartAfter(el)
+      range.collapse(true)
+      el.remove()
+      const next = el.nextSibling
+      if (next && next.nodeType === Node.TEXT_NODE && next.textContent === ' ') {
+        next.remove()
+      }
+      root.focus({ preventScroll: true })
+      const sel = window.getSelection()
+      sel?.removeAllRanges()
+      sel?.addRange(range)
+      savedRangeRef.current = range
+      onAttachmentsChangeRef.current?.(getAttachments(root))
+    }, [])
+
     const rebuildDom = useCallback(
-      (root: HTMLElement, ids: string[], text: string) => {
+      (root: HTMLElement, ids: string[], text: string, attachments: Attachment[] = []) => {
         root.textContent = ''
         for (const id of ids) {
-          root.appendChild(makeChip(id, nameOf(id), removeChip))
+          root.appendChild(makeChip(id, nameOf(id), removeChip, 'kb'))
+          root.appendChild(document.createTextNode(' '))
+        }
+        for (const a of attachments) {
+          root.appendChild(makeChip(a.id, a.name, removeAttachment, 'attachment', a))
           root.appendChild(document.createTextNode(' '))
         }
         appendText(root, text)
         placeCaretEnd(root)
       },
-      [nameOf, makeChip, removeChip, placeCaretEnd],
+      [nameOf, makeChip, removeChip, removeAttachment, placeCaretEnd],
     )
 
     // Interleave chips at their original positions (edit mode).
     const rebuildFromSegments = useCallback(
-      (root: HTMLElement, segments: RefSegment[]) => {
+      (root: HTMLElement, segments: RefSegment[], attachments: Attachment[] = []) => {
         root.textContent = ''
+        const attMap = new Map(attachments.map((a) => [a.id, a]))
         for (const seg of segments) {
-          const s = seg as { t: string; id?: string; v?: string }
+          const s = seg as { t: string; id?: string; v?: string; kind?: string }
           // Handle both new `ref` segments and legacy persisted `kb` segments.
           if (s.t === 'ref' || s.t === 'kb') {
-            root.appendChild(makeChip(s.id ?? '', nameOf(s.id ?? ''), removeChip))
-            root.appendChild(document.createTextNode(' '))
+            const kind = s.kind ?? (s.t === 'kb' ? 'kb' : 'kb')
+            if (kind === 'attachment') {
+              const a = attMap.get(s.id ?? '')
+              const name = a?.name ?? s.id ?? ''
+              root.appendChild(makeChip(s.id ?? '', name, removeAttachment, 'attachment', a))
+              root.appendChild(document.createTextNode(' '))
+            } else {
+              root.appendChild(makeChip(s.id ?? '', nameOf(s.id ?? ''), removeChip, 'kb'))
+              root.appendChild(document.createTextNode(' '))
+            }
           } else {
             appendText(root, s.v ?? '')
           }
         }
         placeCaretEnd(root)
       },
-      [makeChip, nameOf, removeChip, placeCaretEnd],
+      [makeChip, nameOf, removeChip, removeAttachment, placeCaretEnd],
     )
 
     // Build once on mount, then reconcile when parent pushes a different kbIds set
     // (session restore / session switch). User chip edits go through the DOM only.
     useEffect(() => {
+      const effKbIds = showKbChips ? kbIds : []
       const root = rootRef.current
       if (!root) return
-      const domIds = getDomIds(root)
-      if (root.childNodes.length > 0 && arraysEqual(domIds, kbIds)) {
-        knownIdsRef.current = kbIds
+      const domIds = getKbIds(root)
+      const domAttachments = getAttachments(root)
+      if (root.childNodes.length > 0 && arraysEqual(domIds, effKbIds)) {
+        knownIdsRef.current = effKbIds
         return
       }
       const text = root.childNodes.length > 0 ? readText(root) : initialTextRef.current
@@ -239,27 +351,37 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       // always skip after the first build (post-send clear must not resurrect
       // the draft or steal focus). Prevents the every-render rebuild+addRange
       // focus-steal storm (kbIds is a fresh [] identity per parent render).
-      const emptyKb = kbIds.length === 0 && (!initialSegments || initialSegments.length === 0)
+      const emptyKb = effKbIds.length === 0 && (!initialSegments || initialSegments.length === 0)
       if (root.childNodes.length === 0 && emptyKb && (builtRef.current || initialTextRef.current === '')) {
-        knownIdsRef.current = kbIds
+        // Preserve existing attachments if any were imperatively inserted before props settled
+        if (domAttachments.length > 0) {
+          rebuildDom(root, effKbIds, text, domAttachments)
+          knownIdsRef.current = effKbIds
+          return
+        }
+        knownIdsRef.current = effKbIds
         return
       }
       if (root.childNodes.length === 0 && initialSegments && initialSegments.length > 0) {
-        rebuildFromSegments(root, initialSegments)
+        // Try to enrich attachment segments with existing DOM attachments (Map approach fallback)
+        rebuildFromSegments(root, initialSegments, domAttachments)
       } else {
-        rebuildDom(root, kbIds, text)
+        rebuildDom(root, effKbIds, text, domAttachments)
       }
-      knownIdsRef.current = kbIds
+      knownIdsRef.current = effKbIds
       onTextChangeRef.current?.(text)
       builtRef.current = true
-    }, [kbIds, rebuildDom, rebuildFromSegments, initialSegments])
+    }, [kbIds, showKbChips, rebuildDom, rebuildFromSegments, initialSegments])
 
     // Sync chip labels once kbOptions finish loading.
     useEffect(() => {
       const root = rootRef.current
       if (!root) return
-      for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id]'))) {
-        const id = el.dataset.kbId ?? ''
+      for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-kb-id], [data-kind="kb"]'))) {
+        const kind = getChipKind(el)
+        const isKb = kind === 'kb' || (kind === undefined && el.dataset.kbId !== undefined)
+        if (!isKb) continue
+        const id = getChipId(el)
         const name = kbOptions.find((k) => k.id === id)?.name ?? id
         const label = el.childNodes[0]
         if (label && label.nodeType === Node.TEXT_NODE && label.textContent !== name) {
@@ -273,7 +395,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const root = rootRef.current
       if (!root) return
       const observer = new MutationObserver(() => {
-        const domIds = getDomIds(root)
+        const domIds = getKbIds(root)
         if (arraysEqual(domIds, knownIdsRef.current)) return
         knownIdsRef.current = domIds
         onKbIdsChangeRef.current?.(domIds)
@@ -303,9 +425,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const insertChip = useCallback((chip: RefChip) => {
       const root = rootRef.current
       if (!root) return
-      if (getDomIds(root).includes(chip.id)) return
+      if (getKbIds(root).includes(chip.id)) return
 
-      const span = makeChip(chip.id, chip.name, removeChip)
+      const span = makeChip(chip.id, chip.name, removeChip, 'kb')
       const space = document.createTextNode(' ')
 
       const sel = window.getSelection()
@@ -328,17 +450,46 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       sel?.addRange(after)
       savedRangeRef.current = after
 
-      const domIds = getDomIds(root)
+      const domIds = getKbIds(root)
       knownIdsRef.current = domIds
       onKbIdsChangeRef.current?.(domIds)
-    }, [])
+    }, [makeChip, removeChip])
+
+    const insertAttachment = useCallback((attachment: Attachment) => {
+      const root = rootRef.current
+      if (!root) return
+      if (getAttachmentIds(root).includes(attachment.id)) return
+
+      const span = makeChip(attachment.id, attachment.name, removeAttachment, 'attachment', attachment)
+      const space = document.createTextNode(' ')
+
+      const sel = window.getSelection()
+      let range = savedRangeRef.current
+      if (!range || !root.contains(range.commonAncestorContainer)) {
+        range = document.createRange()
+        range.selectNodeContents(root)
+        range.collapse(false)
+      }
+      range.deleteContents()
+      const frag = document.createDocumentFragment()
+      frag.appendChild(span)
+      frag.appendChild(space)
+      range.insertNode(frag)
+
+      const after = document.createRange()
+      after.setStartAfter(space)
+      after.collapse(true)
+      sel?.removeAllRanges()
+      sel?.addRange(after)
+      savedRangeRef.current = after
+    }, [makeChip, removeAttachment])
 
     const setText = useCallback(
       (text: string) => {
         const root = rootRef.current
         if (!root) return
-        rebuildDom(root, getDomIds(root), text)
-        knownIdsRef.current = getDomIds(root)
+        rebuildDom(root, getKbIds(root), text, getAttachments(root))
+        knownIdsRef.current = getKbIds(root)
         onTextChangeRef.current?.(text)
       },
       [rebuildDom],
@@ -347,10 +498,11 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const clear = useCallback(() => {
       const root = rootRef.current
       if (!root) return
-      rebuildDom(root, [], '')
+      rebuildDom(root, [], '', [])
       knownIdsRef.current = []
       onTextChangeRef.current?.('')
       onKbIdsChangeRef.current?.([])
+      onAttachmentsChangeRef.current?.([])
     }, [rebuildDom])
 
     useImperativeHandle(
@@ -359,10 +511,13 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         focus: focusRoot,
         insertChip,
         removeChip,
+        insertAttachment,
+        removeAttachment,
         setText,
         clear,
         getText: () => readText(rootRef.current as HTMLElement),
-        getKbIds: () => getDomIds(rootRef.current as HTMLElement),
+        getKbIds: () => getKbIds(rootRef.current as HTMLElement),
+        getAttachments: () => getAttachments(rootRef.current as HTMLElement),
         getSegments: (): RefSegment[] => {
           const root = rootRef.current
           if (!root) return []
@@ -381,14 +536,20 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
               const v = n.textContent ?? ''
               // Skip the single separator space right after a chip.
               const prev = children[i - 1] as HTMLElement | undefined
-              if (v === ' ' && prev?.dataset?.kbId !== undefined) continue
+              if (v === ' ' && prev !== undefined && isChipElement(prev)) continue
               text += v
               continue
             }
             const el = n as HTMLElement
-            if (el.dataset.kbId !== undefined) {
+            if (isChipElement(el)) {
               flush()
-              out.push({ t: 'ref', id: el.dataset.kbId, kind: 'kb' })
+              const kind = getChipKind(el) ?? 'kb'
+              const id = getChipId(el)
+              if (kind === 'attachment') {
+                out.push({ t: 'ref', id, kind: 'attachment' })
+              } else {
+                out.push({ t: 'ref', id, kind: 'kb' })
+              }
               continue
             }
             if (el.tagName === 'BR') {
@@ -402,7 +563,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
           return out
         },
       }),
-      [focusRoot, insertChip, removeChip, setText, clear],
+      [focusRoot, insertChip, removeChip, insertAttachment, removeAttachment, setText, clear],
     )
 
     const handleInput = useCallback(() => {

@@ -4,7 +4,6 @@ import {
   SendOutlined,
   BorderOutlined,
   PaperClipOutlined,
-  CloseOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
@@ -31,6 +30,8 @@ import QueueStrip from './QueueStrip'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
+
+export const ATTACHMENT_MAX = 10
 
 const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
@@ -154,7 +155,6 @@ export default function ChatComposer({
       setKbOptions([])
       const sid = activeSessionId
       const leftover = getKbIds(sessions.find((s) => s.id === sid))
-      for (const id of leftover) chipInputRef.current?.removeChip(id)
       if (sid && leftover.length > 0) {
         dispatch({
           type: 'session/setMounts',
@@ -208,7 +208,17 @@ export default function ChatComposer({
         handleTextChange(text)
       },
       pushAttachment: (a: Attachment) => {
-        setPendingAttachments((prev) => [...prev, { ...a, id: a.id ?? crypto.randomUUID() }])
+        if (!a?.relPath) return
+        const currentCount = chipInputRef.current?.getAttachments()?.length ?? pendingAttachments.length
+        const remaining = ATTACHMENT_MAX - currentCount
+        if (remaining <= 0) {
+          msg.warning(t(locale, 'composer.attachLimit'))
+          return
+        }
+        const withId = { ...a, id: a.id ?? crypto.randomUUID() } as Attachment
+        setPendingAttachments((prev) => [...prev, withId])
+        // chipInput may not be mounted yet (first frame); best-effort insert
+        try { chipInputRef.current?.insertAttachment(withId) } catch {}
       },
     })
     const offSet = window.api.onPluginComposerSetDraft((text) => composerApplySetDraft(text))
@@ -220,7 +230,7 @@ export default function ChatComposer({
       offSet()
       offPush()
     }
-  }, [handleTextChange])
+  }, [handleTextChange, locale])
 
   useEffect(() => {
     const off =
@@ -259,19 +269,14 @@ export default function ChatComposer({
 
   const applyKbKeys = useCallback(
     (next: string[]) => {
-      const prev = new Set(kbIds)
-      const nextSet = new Set(next)
-      for (const id of next) {
-        if (!prev.has(id)) {
-          const kb = kbOptions.find((k) => k.id === id)
-          if (kb) chipInputRef.current?.insertChip(kb)
-        }
-      }
-      for (const id of kbIds) {
-        if (!nextSet.has(id)) chipInputRef.current?.removeChip(id)
-      }
+      if (!store.activeSessionId) return
+      dispatch({
+        type: 'session/setMounts',
+        sessionId: store.activeSessionId,
+        mounts: { kb: next },
+      })
     },
-    [kbIds, kbOptions],
+    [store.activeSessionId, dispatch],
   )
 
   const modelOverride = activeSession?.modelOverride ?? null
@@ -329,6 +334,7 @@ export default function ChatComposer({
     const draft = s?.draftAttachments
     if (draft && draft.length > 0 && store.activeSessionId) {
       setPendingAttachments((prev) => [...prev, ...draft])
+      for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
       dispatch({ type: 'session/setDraftAttachments', sessionId: store.activeSessionId, draftAttachments: [] })
     }
   }, [store.activeSessionId, store.sessions, dispatch])
@@ -370,6 +376,12 @@ export default function ChatComposer({
       msg.warning(t(locale, 'composer.needTask'))
       return
     }
+    const currentCount = chipInputRef.current?.getAttachments()?.length ?? pendingAttachments.length
+    const remaining = ATTACHMENT_MAX - currentCount
+    if (remaining <= 0) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
     type UploadResult = {
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
@@ -381,16 +393,27 @@ export default function ChatComposer({
       return
     }
     if (!r.value?.length) return
-    setPendingAttachments((prev) => [
-      ...prev,
-      ...r.value!.map((f) => ({ id: crypto.randomUUID(), ...f })),
-    ])
-  }, [store.activeSessionId, locale, msg])
+    let files = r.value!
+    if (files.length > remaining) {
+      files = files.slice(0, remaining)
+      msg.warning(t(locale, 'composer.attachTruncated', { n: files.length }))
+    }
+    const atts = files.map((f) => ({ id: crypto.randomUUID(), ...f }) as Attachment)
+    setPendingAttachments((prev) => [...prev, ...atts])
+    for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+  }, [store.activeSessionId, locale, msg, pendingAttachments])
 
   const send = useCallback(() => {
     const trimmed = textRef.current.trim()
-    const atts = pendingAttachments
+    // single source of truth: DOM chips — user × on chip must exclude it even if state still holds it
+    // undefined = input not mounted yet → fallback to state; [] = mounted but empty/deleted → respect it
+    const domAtts = chipInputRef.current?.getAttachments()
+    const atts: Attachment[] = domAtts !== undefined ? domAtts : pendingAttachments
     if ((!trimmed && atts.length === 0) || !store.activeSessionId) return
+    if (atts.length > ATTACHMENT_MAX) {
+      msg.warning(t(locale, 'composer.attachLimit'))
+      return
+    }
     // Prefer session override; else single option. Pass opts so agentRun does not race dispatch.
     let mo: ModelOverride | null = modelOverride
     const moVal = modelValueFromOverride(mo)
@@ -422,18 +445,31 @@ export default function ChatComposer({
     const sentIds = kbFactoryOn
       ? kbIds.filter((id) => kbOptions.find((k) => k.id === id)?.ingested)
       : []
-    const segs = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
+    const rawSegs = kbFactoryOn ? chipInputRef.current?.getSegments() : undefined
+    // filter out attachment segs — only kb segs go to kbSegments, else MessageBubble shows bare ids
+    const segs = rawSegs?.filter((seg) => {
+      if (seg.t === 'text') return true
+      const k = (seg as { kind?: string }).kind
+      return k === 'kb' || k === undefined
+    })
     chipInputRef.current?.clear()
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
     const restore = () => {
       chipInputRef.current?.setText(trimmed)
-      for (const kb of sentKbs) chipInputRef.current?.insertChip(kb)
+      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
       setPendingAttachments((prev) => {
         const ids = new Set(prev.map((p) => p.id))
         return [...prev, ...atts.filter((a) => !ids.has(a.id))]
       })
+      if (sentIds.length > 0 && store.activeSessionId) {
+        dispatch({
+          type: 'session/setMounts',
+          sessionId: store.activeSessionId,
+          mounts: { kb: sentIds },
+        })
+      }
     }
     void Promise.resolve(
       onSend(
@@ -444,8 +480,13 @@ export default function ChatComposer({
     ).then((ok) => {
       if (ok === false) {
         restore()
-        // Not queue-full: real queue-full is returned by main process as system message; this branch is sendLock (previous send still in-flight) / 并非队列已满——真正的队列满由主进程以系统消息呈现，此分支为 sendLock（上一条仍在发送中）
-        msg.warning(t(locale, 'composer.sendBusy'))
+        // Run rejected (queue full / ensureDir failure / IPC throw). Main already
+        // appended a system message with the precise reason; this toast only tells
+        // the user the send did not go through and the draft + attachments were
+        // put back (no new host key — 'chat.failed' is already translated).
+        // 发送被拒（队列满 / ensureDir 失败 / IPC 抛错）。主进程已给出系统消息原因，
+        // 此处仅提示本次未发送且草稿与附件已回滚。
+        msg.warning(t(locale, 'composer.sendRejected'))
       } else {
         if (kbIds.length > 0) {
           dispatch({
@@ -458,6 +499,7 @@ export default function ChatComposer({
     }).catch(() => {
       // onSend reject 时同样恢复，避免乐观清空导致附件丢失
       restore()
+      msg.warning(t(locale, 'composer.sendRejected'))
     })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
@@ -524,9 +566,11 @@ export default function ChatComposer({
             ref={chipInputRef}
             kbIds={kbIds}
             kbOptions={kbOptions}
+            showKbChips={false}
             placeholder={t(locale, 'composer.placeholder')}
             onTextChange={handleTextChange}
             onKbIdsChange={handleKbIdsChange}
+            onAttachmentsChange={setPendingAttachments}
             onSubmitKey={send}
           />
         </div>
@@ -595,73 +639,6 @@ export default function ChatComposer({
           canSendNow={queueBusy}
         />
       )}
-      {pendingAttachments.length > 0 && (
-        <div
-          className="ft-composer-attachments"
-          style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}
-        >
-          {pendingAttachments.map((a) => {
-            const canPreview = !!a.artifactId
-            return (
-              <span
-                key={a.id}
-                title={canPreview ? `${a.name} — ${t(locale, 'attachment.openPreview')}` : a.name}
-                role={canPreview ? 'button' : undefined}
-                tabIndex={canPreview ? 0 : undefined}
-                onClick={
-                  canPreview
-                    ? () => {
-                        const sid = store.activeSessionId
-                        if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                      }
-                    : undefined
-                }
-                onKeyDown={
-                  canPreview
-                    ? (e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          const sid = store.activeSessionId
-                          if (sid) dispatch({ type: 'ui/selectArtifact', sessionId: sid, artifactId: a.artifactId as string })
-                        }
-                      }
-                    : undefined
-                }
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '2px 8px',
-                  borderRadius: 4,
-                  background: 'rgba(0,0,0,0.04)',
-                  fontSize: 12,
-                  cursor: canPreview ? 'pointer' : undefined,
-                }}
-                className={canPreview ? 'ft-composer-attachment-clickable' : undefined}
-              >
-                {a.name}
-                <button
-                  type="button"
-                  aria-label={t(locale, 'composer.removeAttachment')}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setPendingAttachments((prev) => prev.filter((x) => x.id !== a.id))
-                  }}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    cursor: 'pointer',
-                    padding: 0,
-                    display: 'inline-flex',
-                  }}
-                >
-                  <CloseOutlined style={{ fontSize: 10 }} />
-                </button>
-              </span>
-            )
-          })}
-        </div>
-      )}
       <HostSlotOutlet name="conversation.input.dock" owner={{ sessionId: store.activeSessionId }} />
       <HostSlotOutlet name="conversation.input.plan" />
       <div style={{ position: 'relative' }}>
@@ -688,7 +665,17 @@ export default function ChatComposer({
           opts={{ fallback: card, overlay: true }}
         />
       </div>
-      <HostSlotOutlet name="conversation.composer.dock" />
+      <HostSlotOutlet
+        name="conversation.composer.dock"
+        owner={{
+          sessionId: store.activeSessionId,
+          kbIds,
+          kbOptions,
+          onKbIdsChange: handleKbIdsChange,
+          disabled: !kbFactoryOn,
+          locale,
+        }}
+      />
     </div>
   )
 }

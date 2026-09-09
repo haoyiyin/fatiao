@@ -7,7 +7,7 @@
   "version": "1.0.0",
   "api": 2,
   "bricks": ["ui", "tools", "i18n"],
-  "pins": { "shell.nav.item": true, "conversation.input.left": true },
+  "pins": { "shell.nav.item": true, "conversation.input.left": true, "conversation.composer.dock": true },
   "capabilities": {
     "knowledge": true,
     "retrieval": true,
