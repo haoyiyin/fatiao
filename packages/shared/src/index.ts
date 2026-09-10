@@ -5,6 +5,6 @@ export { ApprovalPolicySchema, PermissionConfigSchema } from './permissionSchema
 export type { ApprovalPolicy, PermissionConfig } from './permissionSchemas'
 export type { CellValue, SheetCell, SheetTab, SheetModel, DocRun, DocBlock, DocModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckSlide, DeckModel } from './office/model'
 export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from './office/model'
-export { renderDoc, renderDocBlock } from './office/renderDoc'
+export { renderDoc, renderDocBlock, CJK_FALLBACK } from './office/renderDoc'
 export { renderDeck, renderSlide, renderPara, renderRun, renderBlockInner, buildSlideHtml, clampPct, esc, normHex } from './office/renderDeck'
 export type { RenderOpts } from './office/renderDeck'

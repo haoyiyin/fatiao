@@ -9,7 +9,7 @@ function esc(s: string): string {
 function cssQuote(s: string): string {
   return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
 }
-const CJK_FALLBACK = ', "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif'
+export const CJK_FALLBACK = ', "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif'
 
 function renderRuns(runs: DocRun[]): string {
   if (!Array.isArray(runs) || runs.length === 0) return ''
