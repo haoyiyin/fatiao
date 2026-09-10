@@ -10,8 +10,18 @@ import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { ListPlugin } from '@lexical/react/LexicalListPlugin'
 import { TablePlugin } from '@lexical/react/LexicalTablePlugin'
 import { DOC_LEXICAL_NODES, docModelToLexicalState, lexicalStateToDocModel } from './docLexical'
-import { FORMAT_TEXT_COMMAND, $getSelection, $isRangeSelection } from 'lexical'
-import { $getSelectionStyleValueForProperty, $patchStyleText } from '@lexical/selection'
+import { FORMAT_TEXT_COMMAND, $createParagraphNode, $getSelection, $isRangeSelection } from 'lexical'
+import { $createHeadingNode, $isHeadingNode } from '@lexical/rich-text'
+import { $createListItemNode, $createListNode, $isListItemNode, $isListNode } from '@lexical/list'
+import {
+  $deleteTableColumnAtSelection,
+  $deleteTableRowAtSelection,
+  $findTableNode,
+  $insertTableColumnAtSelection,
+  $insertTableRowAtSelection,
+  $isTableSelection,
+} from '@lexical/table'
+import { $getSelectionStyleValueForProperty, $patchStyleText, $setBlocksType } from '@lexical/selection'
 
 type ArtifactContent = EditorContent
 
@@ -34,9 +44,52 @@ type ToolbarState = {
   size: number | null
   fontFamily: string | null
   canApply: boolean
+  inTable: boolean
+  blockType: BlockType
 }
 
-const EMPTY_TB: ToolbarState = { boldActive: false, italicActive: false, underlineActive: false, color: null, size: null, fontFamily: null, canApply: false }
+// Block-type select values. Kept to what DocModel can round-trip: heading levels are 1-3 only
+// (docLexical's clampHeadingLevel maps anything else to h3), so h4-h6 are not offered.
+type BlockType = 'paragraph' | 'h1' | 'h2' | 'h3' | 'bullet' | 'number'
+
+const BLOCK_OPTIONS: ReadonlyArray<{ value: BlockType; label: string }> = [
+  { value: 'paragraph', label: 'Normal' },
+  { value: 'h1', label: 'Heading 1' },
+  { value: 'h2', label: 'Heading 2' },
+  { value: 'h3', label: 'Heading 3' },
+  { value: 'bullet', label: 'Bullet list' },
+  { value: 'number', label: 'Numbered list' },
+]
+
+// The six table operations, in toolbar order. @lexical/table@0.50.0 has no row/column COMMAND
+// (only INSERT_TABLE_COMMAND), so each op is a $-helper invoked inside editor.update() — see tableOp.
+type TableOp = 'rowAbove' | 'rowBelow' | 'rowDelete' | 'colLeft' | 'colRight' | 'colDelete'
+
+const TABLE_BUTTONS: ReadonlyArray<{ op: TableOp; label: string; glyph: string }> = [
+  { op: 'rowAbove', label: 'Insert row above', glyph: '↑R' },
+  { op: 'rowBelow', label: 'Insert row below', glyph: '↓R' },
+  { op: 'rowDelete', label: 'Delete row', glyph: '−R' },
+  { op: 'colLeft', label: 'Insert column left', glyph: '←C' },
+  { op: 'colRight', label: 'Insert column right', glyph: 'C→' },
+  { op: 'colDelete', label: 'Delete column', glyph: '−C' },
+]
+
+const EMPTY_TB: ToolbarState = { boldActive: false, italicActive: false, underlineActive: false, color: null, size: null, fontFamily: null, canApply: false, inTable: false, blockType: 'paragraph' }
+
+// "Is the caret in a table?" — @lexical/table@0.50.0 exports NO $isSelectionInTable helper
+// (verified against dist/index.d.ts: the only *COMMAND is INSERT_TABLE_COMMAND; row/column ops are
+// $-functions, not commands). So we walk up from the selection's anchor node with $findTableNode,
+// which returns null as soon as no TableNode ancestor exists. Works for both RangeSelection and
+// TableSelection, both of which expose anchor/focus points.
+function $isCaretInTable(): boolean {
+  const sel = $getSelection()
+  // $getSelection() is BaseSelection | null; only RangeSelection/TableSelection carry anchor/focus,
+  // so narrow first — every other selection (NodeSelection, null) reports "not in a table".
+  if ($isRangeSelection(sel) || $isTableSelection(sel)) {
+    return [sel.anchor, sel.focus].some((p) => $findTableNode(p.getNode()) != null)
+  }
+  return false
+}
 
 // Undo routing: (a) Lexical HistoryPlugin owns Ctrl+Z inside the editor (fast, in-place, per-keystroke granularity); app-level undo/redo increments applyEpoch and re-seeds the editor. Both histories coexist without fighting.
 const BURST_MS = 900
@@ -222,9 +275,31 @@ function LexicalInner({
     return editor.registerUpdateListener(({ editorState }) => {
       editorState.read(() => {
         const sel = $getSelection()
-        if (!$isRangeSelection(sel)) { setTb(EMPTY_TB); return }
+        // Table controls: enable only when the caret sits inside a table. Computed before the
+        // RangeSelection narrow because a drag across cells yields a TableSelection, which has
+        // anchor/focus points but is not a RangeSelection — the table ops still apply to it.
+        const inTable = $isCaretInTable()
+        if (!$isRangeSelection(sel)) { setTb({ ...EMPTY_TB, inTable }); return }
         // canApply when selection exists (collapsed caret inside doc counts)
         const canApply = true
+        // Block type: reflect the anchor's top-level block. A list item resolves to the owning
+        // ListNode's tag so the select shows Bullet/Numbered rather than "Normal".
+        const anchorNode = sel.anchor.getNode()
+        const top = anchorNode.getTopLevelElement()
+        let blockType: BlockType = 'paragraph'
+        if ($isHeadingNode(top)) {
+          const tag = top.getTag()
+          if (tag === 'h1' || tag === 'h2' || tag === 'h3') blockType = tag
+        } else if ($isListNode(top)) {
+          const lt = top.getListType()
+          if (lt === 'bullet' || lt === 'number') blockType = lt
+        } else if ($isListItemNode(top)) {
+          const owner = top.getParent()
+          if ($isListNode(owner)) {
+            const lt = owner.getListType()
+            if (lt === 'bullet' || lt === 'number') blockType = lt
+          }
+        }
         const boldActive = sel.hasFormat('bold')
         const italicActive = sel.hasFormat('italic')
         const underlineActive = sel.hasFormat('underline')
@@ -246,7 +321,7 @@ function LexicalInner({
           if (q) fontFamily = q[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\')
           else fontFamily = familyRaw.split(',')[0]?.trim().replace(/^"|"$/g, '') ?? null
         }
-        setTb({ boldActive, italicActive, underlineActive, color, size, fontFamily, canApply })
+        setTb({ boldActive, italicActive, underlineActive, color, size, fontFamily, canApply, inTable, blockType })
       })
     })
   }, [editor])
@@ -280,6 +355,56 @@ function LexicalInner({
       applyStyle('font-family', quoted)
     }
   }, [applyStyle])
+
+  // Table controls: @lexical/table@0.50.0 exposes row/column ops as $-functions taking no payload
+  // (verified: dist/LexicalTableUtils.d.ts), so there is nothing to dispatchCommand — they must run
+  // inside editor.update(). insertAfter=false → above/left, true → below/right.
+  const tableOp = useCallback((op: TableOp) => {
+    editor.update(() => {
+      if (!$isCaretInTable()) return
+      switch (op) {
+        case 'rowAbove':
+          $insertTableRowAtSelection(false)
+          break
+        case 'rowBelow':
+          $insertTableRowAtSelection(true)
+          break
+        case 'rowDelete':
+          $deleteTableRowAtSelection()
+          break
+        case 'colLeft':
+          $insertTableColumnAtSelection(false)
+          break
+        case 'colRight':
+          $insertTableColumnAtSelection(true)
+          break
+        case 'colDelete':
+          $deleteTableColumnAtSelection()
+          break
+      }
+    })
+  }, [editor])
+
+  const applyBlockType = useCallback((value: string) => {
+    if (value !== 'paragraph' && value !== 'h1' && value !== 'h2' && value !== 'h3' && value !== 'bullet' && value !== 'number') return
+    editor.update(() => {
+      const sel = $getSelection()
+      if (!$isRangeSelection(sel)) return
+      if (value === 'bullet' || value === 'number') {
+        // $setBlocksType wraps each selected block in a ListNode, then appends it as a ListItemNode
+        // child — the canonical Lexical pattern.
+        const listType = value
+        $setBlocksType(sel, () => $createListNode(listType), (prev, next) => {
+          const item = $createListItemNode()
+          item.setFormat(prev.getFormatType())
+          item.setIndent(prev.getIndent())
+          next.append(item)
+        })
+        return
+      }
+      $setBlocksType(sel, () => (value === 'paragraph' ? $createParagraphNode() : $createHeadingNode(value)))
+    })
+  }, [editor])
 
   const hasSel = tb.canApply
 
@@ -353,6 +478,31 @@ function LexicalInner({
           <option value="">默认</option>
           {[9, 10, 11, 12, 14, 16, 18, 24, 32].map((n) => (<option key={n} value={String(n)}>{n} pt</option>))}
         </select>
+        <span style={{ width: 1, height: 20, background: '#e5e7eb', margin: '0 2px' }} />
+        <select
+          aria-label="Block type"
+          disabled={!hasSel}
+          value={hasSel ? tb.blockType : 'paragraph'}
+          onChange={(e) => applyBlockType(e.target.value)}
+          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12, maxWidth: 120 }}
+        >
+          {BLOCK_OPTIONS.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
+        </select>
+        <span style={{ width: 1, height: 20, background: '#e5e7eb', margin: '0 2px' }} />
+        {TABLE_BUTTONS.map((b) => (
+          <button
+            key={b.op}
+            type="button"
+            aria-label={b.label}
+            disabled={!hasSel || !tb.inTable}
+            title={b.label}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => tableOp(b.op)}
+            style={{ height: 28, minWidth: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', color: '#111827', opacity: hasSel && tb.inTable ? 1 : 0.5, cursor: hasSel && tb.inTable ? 'pointer' : 'default', fontSize: 12 }}
+          >
+            {b.glyph}
+          </button>
+        ))}
         <select
           aria-label="Font family"
           disabled={!hasSel}

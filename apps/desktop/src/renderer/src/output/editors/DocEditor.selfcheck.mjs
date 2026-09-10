@@ -199,4 +199,84 @@ ok(/setTimeout\(doFlush, BURST_MS\)/.test(src), 'burst still schedules a trailin
 ok(/json === lastExportedRef\.current \|\| json === lastAppliedRef\.current/.test(src), 'no-op write guard still present')
 ok(/focusout/.test(src), 'flush on blur preserved')
 
+// 16. table controls: six ops via the $-helpers, enabled only inside a table
+{
+  const tableBlock = src.match(/const TABLE_BUTTONS[\s\S]*?\n\]/)?.[0] ?? ''
+  ok(tableBlock.length > 0, 'TABLE_BUTTONS constant exists (the toolbar maps over it)')
+  for (const op of ['rowAbove', 'rowBelow', 'rowDelete', 'colLeft', 'colRight', 'colDelete']) {
+    ok(new RegExp(`op: '${op}'`).test(tableBlock), `TABLE_BUTTONS declares op '${op}'`)
+  }
+  // The four $-helpers, imported (0.50.0: row/column ops are $-functions, not COMMANDs).
+  const tableImport = src.match(/import \{[\s\S]*?\} from '@lexical\/table'/)?.[0] ?? ''
+  ok(tableImport.length > 0, 'imports from @lexical/table')
+  for (const fn of ['$insertTableRowAtSelection', '$deleteTableRowAtSelection', '$insertTableColumnAtSelection', '$deleteTableColumnAtSelection']) {
+    ok(tableImport.includes(fn), `imports ${fn}`)
+  }
+  ok(/\$findTableNode/.test(src), 'uses $findTableNode (no $isSelectionInTable helper exists in 0.50.0)')
+  // Enablement: every table button must consult inTable, and inTable must come from $findTableNode.
+  const caretFn = src.match(/function \$isCaretInTable\(\)[\s\S]*?\n\}/)?.[0] ?? ''
+  ok(caretFn.length > 0, '$isCaretInTable helper exists')
+  ok(/\$findTableNode\(/.test(caretFn), 'enablement consults $findTableNode on the selection anchor node')
+  const buttons = src.match(/\{TABLE_BUTTONS\.map\([\s\S]*?\)\)\}/)?.[0] ?? ''
+  ok(buttons.length > 0, 'table buttons rendered from TABLE_BUTTONS')
+  ok(/disabled=\{!hasSel \|\| !tb\.inTable\}/.test(buttons), 'table buttons disabled unless caret is inside a table')
+  ok(/onClick=\{\(\) => tableOp\(b\.op\)\}/.test(buttons), 'table buttons route through tableOp')
+  // Only INSERT_TABLE_COMMAND exists in 0.50.0; row/column ops must never be dispatched as commands.
+  ok(!/dispatchCommand\((INSERT_TABLE_COMMAND|[A-Z_]*TABLE[A-Z_]*COMMAND)/.test(src), 'no row/column command dispatch (0.50.0 has only INSERT_TABLE_COMMAND, and we do not dispatch it)')
+  ok(!/dispatchCommand\([^,]*(Row|Column)/.test(src), 'no dispatchCommand call for a row/column operation')
+  // All four helpers actually called, with the right insertAfter flag semantics.
+  const opFn = src.match(/const tableOp = useCallback\([\s\S]*?\n  \}, \[editor\]\)/)?.[0] ?? ''
+  ok(opFn.length > 0, 'tableOp callback located')
+  ok(/editor\.update\(/.test(opFn), 'table ops run inside editor.update() ($-helpers, not commands)')
+  ok(/if \(!\$isCaretInTable\(\)\) return/.test(opFn), 'table ops no-op when the caret is not in a table')
+  ok(/\$insertTableRowAtSelection\(false\)/.test(opFn), 'rowAbove uses $insertTableRowAtSelection(false)')
+  ok(/\$insertTableRowAtSelection\(true\)/.test(opFn), 'rowBelow uses $insertTableRowAtSelection(true)')
+  ok(/\$deleteTableRowAtSelection\(\)/.test(opFn), 'rowDelete uses $deleteTableRowAtSelection()')
+  ok(/\$insertTableColumnAtSelection\(false\)/.test(opFn), 'colLeft uses $insertTableColumnAtSelection(false)')
+  ok(/\$insertTableColumnAtSelection\(true\)/.test(opFn), 'colRight uses $insertTableColumnAtSelection(true)')
+  ok(/\$deleteTableColumnAtSelection\(\)/.test(opFn), 'colDelete uses $deleteTableColumnAtSelection()')
+}
+
+// 17. block-type select: exactly six options, applied via $setBlocksType
+{
+  const opts = src.match(/const BLOCK_OPTIONS[\s\S]*?\n\]/)?.[0] ?? ''
+  ok(opts.length > 0, 'BLOCK_OPTIONS constant exists')
+  // h4-h6 must not be offered: docLexical clamps to h3, so anything else would not round-trip.
+  for (const v of ['paragraph', 'h1', 'h2', 'h3', 'bullet', 'number']) {
+    ok(new RegExp(`value: '${v}'`).test(opts), `BLOCK_OPTIONS offers '${v}'`)
+  }
+  for (const v of ['h4', 'h5', 'h6', 'quote', 'code']) {
+    ok(!new RegExp(`value: '${v}'`).test(opts), `BLOCK_OPTIONS does NOT offer '${v}' (DocModel cannot round-trip it)`)
+  }
+  const labels = [...opts.matchAll(/label: '([^']*)'/g)].map((m) => m[1])
+  ok(labels.length === 6, `block select has exactly 6 options (found ${labels.length})`)
+  ok(labels.join('|') === 'Normal|Heading 1|Heading 2|Heading 3|Bullet list|Numbered list', `block select labels are exactly the six required (${labels.join(', ')})`)
+  const apply = src.match(/const applyBlockType = useCallback\([\s\S]*?\n  \}, \[editor\]\)/)?.[0] ?? ''
+  ok(apply.length > 0, 'applyBlockType callback located')
+  ok(/\$setBlocksType\(/.test(apply), 'block type applied via $setBlocksType')
+  ok(/\$createParagraphNode\(\)/.test(apply), 'paragraph applied with $createParagraphNode()')
+  ok(/\$createHeadingNode\(/.test(apply), 'headings applied with $createHeadingNode()')
+  ok(/\$createListNode\(/.test(apply) && /\$createListItemNode\(\)/.test(apply), 'lists applied with $createListNode() + $createListItemNode()')
+  // Displayed value reflects the current block read from the anchor node.
+  const reflect = src.match(/const top = anchorNode\.getTopLevelElement\(\)[\s\S]*?const boldActive/)?.[0] ?? ''
+  ok(reflect.length > 0, 'block type is read back from the anchor node')
+  ok(/\$isHeadingNode\(top\)/.test(reflect) && /top\.getTag\(\)/.test(reflect), 'heading level read from the anchor block')
+  ok(/\$isListNode\(top\)/.test(reflect) && /getListType\(\)/.test(reflect), 'list type read from the anchor block / owning list')
+  ok(/\$isListItemNode\(top\)/.test(reflect), 'list-item case resolves to the owning ListNode')
+  ok(/if \(tag === 'h1' \|\| tag === 'h2' \|\| tag === 'h3'\) blockType = tag/.test(reflect), 'heading read-back stays within levels 1-3')
+  const sel = src.match(/<select\s+aria-label="Block type"[\s\S]*?<\/select>/)?.[0] ?? ''
+  ok(sel.length > 0, 'block-type <select> rendered')
+  ok(/value=\{hasSel \? tb\.blockType : 'paragraph'\}/.test(sel), 'block-type select displays the current block type')
+  ok(/onChange=\{\(e\) => applyBlockType\(e\.target\.value\)\}/.test(sel), 'block-type select wired to applyBlockType')
+  ok(/BLOCK_OPTIONS\.map/.test(sel), 'block-type select renders its options from BLOCK_OPTIONS')
+}
+
+// 18. the six text-run attributes still present (bold/italic/underline + colour/size/family)
+ok(/FORMAT_TEXT_COMMAND/.test(src) && /'bold'/.test(src) && /'italic'/.test(src) && /'underline'/.test(src), 'run attr 1-3: bold/italic/underline dispatched via FORMAT_TEXT_COMMAND')
+ok(/\$patchStyleText\(sel, \{ \[prop\]: value \}\)/.test(src), 'run attr 4-6 applied through $patchStyleText')
+ok(/applyColor/.test(src) && /applySize/.test(src) && /applyFamily/.test(src), 'run attr 4: colour, 5: size, 6: fontFamily handlers present')
+ok(/'color'/.test(src) && /'font-size'/.test(src) && /'font-family'/.test(src), 'run attr 4-6 property names preserved')
+ok(/hasFormat\('bold'\)/.test(src) && /hasFormat\('italic'\)/.test(src) && /hasFormat\('underline'\)/.test(src), 'run attr 1-3 read back from the engine via hasFormat')
+ok(/\$getSelectionStyleValueForProperty\(sel, 'color'/.test(src) && /'font-size'/.test(src) && /'font-family'/.test(src), 'run attr 4-6 read back via $getSelectionStyleValueForProperty')
+
 console.log('DocEditor.selfcheck: all passed')
