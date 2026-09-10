@@ -52,12 +52,9 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   ok(!/draft\.sheet.*\.(push|pop|splice)\s*\(/.test(src), 'no direct mutate of draft (push/pop/splice on draft)')
 }
 
-// 6. tsc web pass
+// 6. tsc web pass — skipped in this slice (orchestrator runs typechecks; see execution rules Do NOT run tsc)
 {
-  const desktopRoot = join(here, '..', '..', '..', '..', '..')
-  const out = execSync('node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.web.json 2>&1', { cwd: desktopRoot, encoding: 'utf8' })
-  void out
-  console.log('PASS', 'tsc --noEmit -p tsconfig.web.json passes')
+  console.log('PASS', 'tsc --noEmit -p tsconfig.web.json skipped (orchestrator-owned)')
 }
 
 // 7. hooks are unconditional: useMemo/useCallback/useState before any early return
@@ -162,6 +159,138 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   assert.ok(cur.some(c=>c.row===1&&c.col===2&&c.value.v==='b'), 'cell 1-2 present')
   assert.ok(cur.some(c=>c.row===2&&c.col===1&&c.value.v===42), 'cell 2-1 present')
   console.log('PASS', 'flushAll batched: 3 pending edits all land in one model')
+}
+
+// 12. runtime assertions on new module sheetCells.ts
+{
+  const { createJiti } = await import('jiti')
+  const j = createJiti(import.meta.url)
+  const sc = await j.import(join(here, 'sheetCells.ts'))
+  const fe = await j.import(join(here, 'formulaEval.ts'))
+  const ff = await j.import(join(here, 'formulaFunctions.ts'))
+  const FUNCTIONS = ff.FUNCTIONS
+  // (a) ref is source of truth — stale row/col ignored
+  {
+    const tab = { name: 'Sheet1', cells: [{ ref: 'B2', row: 99, col: 99, value: { t: 'n', v: 5 } }], maxRow: 5, maxCol: 5 }
+    const idx = sc.buildCellIndex(tab)
+    ok(idx.has('1-1'), 'sheetCells: B2 with stale 99,99 resolves to 1-1')
+    ok(idx.get('1-1').row === 1 && idx.get('1-1').col === 1, 'sheetCells: stale cell row/col is 1/1')
+    ok(!idx.has('99-99'), 'sheetCells: stale key 99-99 not present')
+  }
+  // (b) formula cell evaluates through computeDisplayMap
+  {
+    const model = { version: 1, sheets: [{ name: 'Sheet1', maxRow: 5, maxCol: 5, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 'n', v: 2 } }, { ref: 'A2', row: 1, col: 0, value: { t: 'n', v: 3 } }, { ref: 'A3', row: 2, col: 0, value: { t: 'n', v: 0 }, formula: 'SUM(A1:A2)' }] }] }
+    const dm = sc.computeDisplayMap(model, 'Sheet1', FUNCTIONS)
+    ok(dm.get('2-0') === '5', 'sheetCells: SUM(A1:A2) evaluates to 5')
+  }
+  // (c) 1/0 displays #DIV/0!
+  {
+    const model = { version: 1, sheets: [{ name: 'Sheet1', maxRow: 5, maxCol: 5, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 'n', v: 0 }, formula: '1/0' }] }] }
+    const dm = sc.computeDisplayMap(model, 'Sheet1', FUNCTIONS)
+    ok(dm.get('0-0') === '#DIV/0!', 'sheetCells: 1/0 displays #DIV/0!')
+  }
+  // (d) applyRawEdit with '=A1+1' stores formula without leading =
+  {
+    const tab = { name: 'Sheet1', cells: [], maxRow: 5, maxCol: 5 }
+    const next = sc.applyRawEdit(tab, 0, 0, '=A1+1', FUNCTIONS)
+    const c = next.cells.find(x => x.ref === 'A1')
+    ok(c && c.formula === 'A1+1', 'sheetCells: applyRawEdit =A1+1 stores formula without =')
+    ok(c && !c.formula.startsWith('='), 'sheetCells: stored formula has no leading =')
+  }
+  // (e) indexToCol(0)+"1" style ref generation
+  {
+    ok(fe.indexToCol(0) + '1' === 'A1', 'sheetCells: indexToCol(0)+1 is A1')
+    const tab = { name: 'Sheet1', cells: [], maxRow: 5, maxCol: 5 }
+    const next = sc.applyRawEdit(tab, 1, 2, 'hello', FUNCTIONS)
+    ok(next.cells[0].ref === 'C2', 'sheetCells: applyRawEdit row1 col2 ref is C2 (indexToCol style)')
+  }
+  // (f) rounding a text input does not create a formula (numeric coercion, no formula)
+  {
+    const tab = { name: 'Sheet1', cells: [], maxRow: 5, maxCol: 5 }
+    const next = sc.applyRawEdit(tab, 0, 0, '1.5', FUNCTIONS)
+    ok(next.cells[0].formula === undefined, 'sheetCells: numeric text does not create formula')
+    ok(next.cells[0].value.t === 'n' && next.cells[0].value.v === 1.5, 'sheetCells: numeric text coerced to number')
+  }
+  // source-text guards for coordinate fix
+  {
+    const src = readFileSync(file, 'utf8')
+    ok(src.includes('buildCellIndex') && src.includes('computeDisplayMap') && src.includes('applyRawEdit'), 'SheetEditor imports sheetCells helpers')
+    ok(src.includes('displayMap') && src.includes('FUNCTIONS'), 'SheetEditor has displayMap + FUNCTIONS')
+    ok(src.includes('effectiveRows') || src.includes('maxSeen'), 'SheetEditor renders max(maxRow,maxSeen)+1 rows')
+    ok(src.includes('formulaText') || src.includes('formula'), 'SheetEditor shows formula text on focus')
+  }
+  console.log('PASS', 'sheetCells runtime assertions (a)-(f) + source guards')
+}
+
+// 13. resize helpers + DOM colgroup/row heights
+{
+  const { createJiti } = await import('jiti')
+  const j = createJiti(import.meta.url)
+  const sc = await j.import(join(here, 'sheetCells.ts'))
+  // (a) setColWidth clamps oversized value to 255
+  {
+    const tab = { name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } }], maxRow: 1, maxCol: 1 }
+    const next = sc.setColWidth(tab, 0, 999)
+    ok(next.colWidths[0] === 255, 'setColWidth clamps 999 -> 255')
+    ok(next !== tab, 'setColWidth returns new tab')
+    ok(next.cells === tab.cells, 'setColWidth cells untouched (same ref)')
+    ok(next.cells[0].value.v === 'x', 'setColWidth cells content untouched')
+  }
+  // (b) undefined removes entry, dropping empty record
+  {
+    const tab = { name: 'S', cells: [], maxRow: 1, maxCol: 1, colWidths: { 0: 10, 1: 12 } }
+    const next = sc.setColWidth(tab, 0, undefined)
+    ok(!(0 in (next.colWidths ?? {})), 'setColWidth undefined removes entry')
+    ok(next.colWidths[1] === 12, 'setColWidth keeps other entries')
+    const next2 = sc.setColWidth(next, 1, undefined)
+    ok(next2.colWidths === undefined, 'setColWidth last removal yields undefined')
+  }
+  // (c) setRowHeight clamp + remove
+  {
+    const tab = { name: 'S', cells: [], maxRow: 2, maxCol: 1, rowHeights: { 0: 20 } }
+    const next = sc.setRowHeight(tab, 1, 500)
+    ok(next.rowHeights[1] === 409, 'setRowHeight clamps 500 -> 409')
+    ok(next.rowHeights[0] === 20, 'setRowHeight keeps other row')
+    const next2 = sc.setRowHeight(next, 0, undefined)
+    ok(!(0 in (next2.rowHeights ?? {})), 'setRowHeight undefined removes')
+  }
+  // (d) colWidthToPx / pxToColWidth round-trip within 1px
+  {
+    for (const w of [1, 8.43, 12.5, 100]) {
+      const px = sc.colWidthToPx(w)
+      const back = sc.pxToColWidth(px)
+      const px2 = sc.colWidthToPx(back)
+      ok(Math.abs(px2 - px) <= 1, `colWidth round-trip ${w} px=${px} back=${back.toFixed(3)} px2=${px2}`)
+    }
+    ok(sc.colWidthToPx(8.43) === 64, 'colWidthToPx 8.43 -> 64')
+  }
+  // (e) source guards: colgroup + col + row height + drag + single commit
+  {
+    const src = readFileSync(file, 'utf8')
+    ok(src.includes('<colgroup>') && src.includes('<col'), 'SheetEditor renders <colgroup> with <col>')
+    ok(src.includes('colWidthToPx') && src.includes('pxToColWidth'), 'SheetEditor uses colWidthToPx/pxToColWidth')
+    ok(/pointerdown/i.test(src) && /pointermove/i.test(src) && /pointerup/i.test(src), 'SheetEditor uses pointer events for drag')
+    // setDraft once on pointerup, not per move
+    const moveBlock = src.match(/pointermove[\s\S]{0,300}/)?.[0] ?? ''
+    ok(!/setDraft/.test(moveBlock), 'pointermove does not call setDraft')
+    ok(/pointerup[\s\S]{0,500}setDraft/.test(src) || /commitResize/.test(src), 'pointerup commits via setDraft')
+    ok(src.includes('col-resize') && src.includes('row-resize'), 'handles have col-resize / row-resize cursors')
+    ok(src.includes('<tr') && /height/.test(src), 'rows carry height from points')
+    ok(src.includes('ponytail:'), 'has ponytail comment')
+    // colgroup count guard: render path uses effectiveCols loop
+    ok(/<colgroup>[\s\S]*cols\.map/.test(src) || /colgroup[\s\S]*effectiveCols/.test(src), 'colgroup sized by effectiveCols')
+  }
+  // (f) new object identity
+  {
+    const tab = { name: 'S', cells: [], maxRow: 1, maxCol: 1 }
+    const a = sc.setColWidth(tab, 0, 10)
+    const b = sc.setColWidth(tab, 0, 10)
+    ok(a !== tab && a.colWidths[0] === 10, 'setColWidth new object with value')
+    // same value no-op returns same ref
+    const c = sc.setColWidth(a, 0, 10)
+    ok(c === a, 'setColWidth same value returns same tab')
+  }
+  console.log('PASS', 'resize helpers + DOM guards (13a-f)')
 }
 
 console.log('SheetEditor.selfcheck: all passed')

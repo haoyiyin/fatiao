@@ -211,4 +211,168 @@ async function buildXlsx({ withChart = false, withSharedStrings = null, rows } =
   assert(byRef['B1']?.t === 'n' && byRef['B1'].v === 5, '6 B1 is 5 (not swallowed)')
 }
 
+// helpers for formula fixtures: build raw sheet xml
+async function buildRawXlsx(sheetDataInner) {
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetDataInner}</sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  return tmpFile('formula-' + Math.random().toString(36).slice(2) + '.xlsx', buf)
+}
+
+// 7. plain formula cell yields formula + cached value
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A3)</f><v>6</v></c></row>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '7 plain formula not null')
+  const c = m.sheets[0].cells.find(x => x.ref === 'A1')
+  assert(c?.formula === 'SUM(A1:A3)', '7 A1 formula SUM(A1:A3)')
+  assert(c?.value.t === 'n' && c?.value.v === 6, '7 A1 cached value 6')
+}
+
+// 8. <f> positioned before <v> and after <v> both parse
+{
+  const p1 = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A3)</f><v>6</v></c></row>`)
+  const m1 = await parseSheet(p1)
+  assert(m1.sheets[0].cells.find(c=>c.ref==='A1')?.formula === 'SUM(A1:A3)', '8 f before v')
+  const p2 = await buildRawXlsx(`<row r="1"><c r="A1"><v>6</v><f>SUM(A1:A3)</f></c></row>`)
+  const m2 = await parseSheet(p2)
+  assert(m2.sheets[0].cells.find(c=>c.ref==='A1')?.formula === 'SUM(A1:A3)', '8 f after v')
+}
+
+// 9. entity-escaped formula text decoded
+{
+  // decoded should be SUM('My Sheet'!A1:B2)&"<x>"
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM('My Sheet'!A1:B2)&amp;&quot;&lt;x&gt;&quot;</f><v>0</v></c></row>`)
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x=>x.ref==='A1')
+  assert(c?.formula === `SUM('My Sheet'!A1:B2)&"<x>"`, '9 entity decoded')
+}
+
+// 10. t="shared" empty-body yields no formula but keeps value
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A3">SUM(A1:A3)</f><v>6</v></c><c r="A2"><f t="shared" si="0"/><v>6</v></c><c r="A3"><f t="shared" si="0"></f><v>6</v></c></row>`)
+  const m = await parseSheet(p)
+  const a1 = m.sheets[0].cells.find(c=>c.ref==='A1')
+  const a2 = m.sheets[0].cells.find(c=>c.ref==='A2')
+  const a3 = m.sheets[0].cells.find(c=>c.ref==='A3')
+  assert(a1?.formula === 'SUM(A1:A3)', '10 shared master keeps formula')
+  assert(a2?.formula === undefined, '10 shared empty self-closing no formula')
+  assert(a2?.value.t === 'n' && a2?.value.v === 6, '10 shared empty keeps cached value')
+  assert(a3?.formula === undefined, '10 shared empty paired no formula')
+}
+
+// 11. normal cell with no <f> unchanged (regression)
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><v>42</v></c></row>`)
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x=>x.ref==='A1')
+  assert(c?.formula === undefined, '11 no-f no formula')
+  assert(c?.value.t === 'n' && c?.value.v === 42, '11 no-f value 42')
+}
+
+// 12. t="str" cached formula string still parses + formula preserved
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1" t="str"><f>CONCAT(A1,B1)</f><v>hello</v></c></row>`)
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x=>x.ref==='A1')
+  assert(c?.value.t === 's' && c?.value.v === 'hello', '12 t=str value hello')
+  assert(c?.formula === 'CONCAT(A1,B1)', '12 t=str formula preserved')
+}
+
+// 13. formula-only (no <v>) must emit with placeholder s:""
+{
+  const p = await buildRawXlsx(`<row r="3"><c r="A3"><f>SUM(A1:A2)</f></c></row>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '13 no-v formula not null')
+  const c = m.sheets[0].cells.find(x => x.ref === 'A3')
+  assert(c !== undefined, '13 no-v formula exists')
+  assert(c?.formula === 'SUM(A1:A2)', '13 no-v formula SUM(A1:A2)')
+  assert(c?.value.t === 's' && c?.value.v === '', '13 no-v placeholder s:""')
+}
+
+// 14. same no-v formula with <f> after <v> — cached value wins
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><v>3</v><f>SUM(A1:A2)</f></c></row>`)
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x => x.ref === 'A1')
+  assert(c?.formula === 'SUM(A1:A2)', '14 f after v formula')
+  assert(c?.value.t === 'n' && c?.value.v === 3, '14 f after v cached value 3 wins')
+  // also verify f-before-v with no-v placeholder not regressed
+  const p2 = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A2)</f><v>3</v></c></row>`)
+  const m2 = await parseSheet(p2)
+  const c2 = m2.sheets[0].cells.find(x => x.ref === 'A1')
+  assert(c2?.formula === 'SUM(A1:A2)' && c2?.value.t === 'n' && c2?.value.v === 3, '14 f before v cached value wins')
+}
+
+// 15. self-closing <c/> with no formula and no value still skipped
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"/><c r="B1"><v>5</v></c></row>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '15 self-closing skip not null')
+  const byRef = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c]))
+  assert(byRef['A1'] === undefined, '15 A1 self-closing skipped')
+  assert(byRef['B1']?.value.v === 5, '15 B1 still 5')
+}
+
+// 16. t="shared" empty-body formula with no <v> still skipped (documented ceiling)
+{
+  const p = await buildRawXlsx(`<row r="1"><c r="A1"><f t="shared" si="0"/></c></row>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '16 shared empty no-v not null')
+  assert(m.sheets[0].cells.length === 0, '16 shared empty no-v skipped (no placeholder)')
+  const p2 = await buildRawXlsx(`<row r="1"><c r="A1"><f t="shared" si="0"></f></c></row>`)
+  const m2 = await parseSheet(p2)
+  assert(m2.sheets[0].cells.length === 0, '16 shared empty paired no-v skipped')
+}
+
+// 17. colWidths / rowHeights roundtrip + clamps/caps
+{
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="12.5" customWidth="1"/><col min="3" max="4" width="20" customWidth="1"/><col min="70" max="70" width="10" customWidth="1"/><col min="2" max="2" width="abc" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row r="3" ht="15" customHeight="1"><c r="A3" t="inlineStr"><is><t>b</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>c</t></is></c></row></sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const p = tmpFile('widths.xlsx', buf)
+  const m = await parseSheet(p)
+  assert(m !== null, '17 widths not null')
+  const cw = m.sheets[0].colWidths
+  assert(cw && cw[0] === 12.5 && cw[2] === 20 && cw[3] === 20, `17 colWidths ${JSON.stringify(cw)} === {0:12.5,2:20,3:20}`)
+  assert(cw[1] === undefined, '17 malformed width ignored')
+  assert(cw[69] === undefined, '17 out-of-range col 70 dropped (cap 64)')
+  const rh = m.sheets[0].rowHeights
+  assert(rh && rh[0] === 30 && rh[2] === 15, `17 rowHeights ${JSON.stringify(rh)}`)
+  assert(rh[1] === undefined, '17 row without ht not in map')
+}
+
+// 18. row ht clamp and col width clamp on read
+{
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="999" customWidth="1"/><col min="2" max="2" width="0" customWidth="1"/></cols><sheetData><row r="1" ht="999" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" ht="0" customHeight="1"><c r="A2"><v>2</v></c></row></sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const p = tmpFile('clamp.xlsx', buf)
+  const m = await parseSheet(p)
+  const cw = m.sheets[0].colWidths
+  assert(cw && cw[0] === 255, '18 width clamped to 255')
+  assert(cw[1] === undefined, '18 width 0 ignored')
+  const rh = m.sheets[0].rowHeights
+  assert(rh && rh[0] === 409, '18 height clamped to 409')
+  assert(rh[1] === undefined, '18 height 0 ignored')
+}
+
 console.log('parseSheet.selfcheck: all passed')

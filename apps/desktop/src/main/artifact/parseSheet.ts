@@ -2,8 +2,8 @@ import { readFileSync } from 'fs'
 import type { CellValue, SheetCell, SheetModel, SheetTab } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 
-// ponytail: minimal OOXML sheet parser — jszip + regex, no exceljs. Ignores drawings/charts/styles.
-// Upgrade when needing merged cells, formulas, styles, or >64 cols.
+// ponytail: minimal OOXML sheet parser — jszip + regex, no exceljs. Ignores drawings/charts/styles/merged cells/defaultColWidth/hidden.
+// Upgrade when needing merged cells, styles, or >64 cols. Widths/heights are parsed (see clamps below).
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -122,7 +122,56 @@ function parseSharedStrings(xml: string): string[] {
   return out
 }
 
-function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: SheetCell[]; maxRow: number; maxCol: number } {
+const COL_WIDTH_MAX = 255
+const ROW_HEIGHT_MAX = 409
+function clampWidth(v: number): number | null {
+  if (!Number.isFinite(v) || v <= 0) return null
+  if (v > COL_WIDTH_MAX) return COL_WIDTH_MAX
+  return v
+}
+function clampHeight(v: number): number | null {
+  if (!Number.isFinite(v) || v <= 0) return null
+  if (v > ROW_HEIGHT_MAX) return ROW_HEIGHT_MAX
+  return v
+}
+function parseColWidths(sheetXml: string): Record<number, number> | undefined {
+  const out: Record<number, number> = {}
+  const re = /<col\b[^>]*\/>/g
+  let m: RegExpExecArray | null
+  // also handle non-self-closing <col ...>
+  const altRe = /<col\b[^>]*>/g
+  const tags = new Set<string>()
+  while ((m = re.exec(sheetXml))) tags.add(m[0])
+  // include non-self-closing that were not already captured (avoid double)
+  while ((m = altRe.exec(sheetXml))) {
+    const t = m[0]
+    if (!t.endsWith('/>')) tags.add(t)
+    else if (!tags.has(t)) tags.add(t)
+  }
+  for (const tag of tags) {
+    const minS = /min="([^"]*)"/.exec(tag)?.[1]
+    const maxS = /max="([^"]*)"/.exec(tag)?.[1]
+    const wS = /width="([^"]*)"/.exec(tag)?.[1]
+    if (minS == null || maxS == null || wS == null) continue
+    const min = parseInt(minS, 10)
+    const max = parseInt(maxS, 10)
+    const wRaw = parseFloat(wS)
+    if (!Number.isFinite(min) || !Number.isFinite(max) || Number.isNaN(wRaw)) continue
+    const w = clampWidth(wRaw)
+    if (w == null) continue
+    // ponytail: hidden/BestFit/customWidth ignored beyond width preservation; upgrade when column visibility needed.
+    for (let c = min; c <= max; c++) {
+      const idx = c - 1 // 1-based inclusive -> 0-based
+      if (idx < 0 || idx >= SHEET_MAX_COLS) continue // cap: SHEET_MAX_COLS
+      out[idx] = w
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } {
+  const colWidths = parseColWidths(sheetXml)
+  const rowHeights: Record<number, number> = {}
   const cells: SheetCell[] = []
   let maxRow = 0
   let maxCol = 0
@@ -149,6 +198,15 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
     const rAttr = /r="(\d+)"/.exec(rowAttrs)?.[1]
     const rowNumber = rAttr ? parseInt(rAttr, 10) - 1 : rowIdx
     rowIdx = rowNumber + 1
+    // row heights: ht in points; clamp 0 < h <= 409; cap rows at SHEET_MAX_ROWS
+    if (rowNumber >= 0 && rowNumber < SHEET_MAX_ROWS) {
+      const htS = /ht="([^"]*)"/.exec(rowAttrs)?.[1]
+      if (htS != null) {
+        const hRaw = parseFloat(htS)
+        const h = clampHeight(hRaw)
+        if (h != null) rowHeights[rowNumber] = h
+      }
+    }
 
     // parse cells inside row
     const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g
@@ -180,12 +238,52 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
       const vText = /<v[^>]*>([\s\S]*?)<\/v>/.exec(cInner)?.[1]
       const isText = /<is\b[^>]*>([\s\S]*?)<\/is>/.exec(cInner)?.[1]
 
+      // formula: preserve <f> text (without leading '=') alongside cached value.
+      // Order-agnostic: <f> may appear before or after <v>. Entity-decode via xmlDecode.
+      // Captured independently of <v> so <c><f>..</f></c> with no cached value still emits a cell.
+      let formula: string | undefined
+      // self-closing <f/> has no body; paired <f> may be empty (shared). Scan paired first, then self-closing.
+      // Use explicit parse to avoid matching an outer <f/> when a paired one exists.
+      let fAttrs = ''
+      let fBody: string | null = null
+      {
+        const paired = /<f\b([^>]*)>([\s\S]*?)<\/f>/.exec(cInner)
+        const selfClose = /<f\b([^>]*)\/>/.exec(cInner)
+        if (paired) {
+          fAttrs = paired[1] ?? ''
+          fBody = paired[2] ?? ''
+        } else if (selfClose) {
+          fAttrs = selfClose[1] ?? ''
+          fBody = null
+        }
+        // If paired body is whitespace-only, treat as empty
+        if (fBody != null && fBody.trim() === '' && paired) {
+          // empty body — could be shared definition; keep as '' to signal empty
+          fBody = ''
+        }
+      }
+      if (fBody !== null) {
+        // ponytail: shared-formula (t="shared") bodies not expanded — cell keeps its cached value; upgrade when shared formulas must be edited in place
+        const isShared = /\bt\s*=\s*"shared"/.test(fAttrs)
+        const bodyTrimmed = fBody.trim()
+        if (!(isShared && bodyTrimmed === '')) {
+          // plain formula (or shared master with body)
+          let decoded = xmlDecode(fBody)
+          decoded = decoded.trim()
+          if (decoded.startsWith('=')) decoded = decoded.slice(1)
+          if (decoded) formula = decoded
+        }
+      }
+
       let value: CellValue | null = null
       if (tAttr === 's') {
-        if (vText == null) continue
-        const idx = parseInt(vText.trim(), 10)
-        const s = sharedStrings[idx] ?? ''
-        value = { t: 's', v: s }
+        if (vText == null) {
+          if (formula == null) continue
+        } else {
+          const idx = parseInt(vText.trim(), 10)
+          const s = sharedStrings[idx] ?? ''
+          value = { t: 's', v: s }
+        }
       } else if (tAttr === 'inlineStr') {
         // <is><t>text</t></is> — may have multiple <t>
         if (isText != null) {
@@ -201,14 +299,17 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
           let s = ''
           while ((tm = tRe.exec(cInner))) s += xmlDecode(tm[1])
           if (s || cInner.includes('<t')) value = { t: 's', v: s }
-          else continue
+          else if (formula == null) continue
         }
       } else if (tAttr === 'str') {
         // formula cached string — take <v>
         const raw = vText != null ? xmlDecode(vText) : ''
-        if (raw === '' && vText == null) continue
-        // if it looks numeric treat as s? spec says str is string
-        value = { t: 's', v: raw }
+        if (raw === '' && vText == null) {
+          if (formula == null) continue
+        } else {
+          // if it looks numeric treat as s? spec says str is string
+          value = { t: 's', v: raw }
+        }
       } else if (tAttr === 'b') {
         const raw = (vText ?? '').trim()
         value = { t: 'b', v: raw === '1' }
@@ -216,23 +317,37 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
         value = { t: 'e' }
       } else {
         // t absent or t="n" — numeric
-        if (vText == null) continue
-        const raw = vText.trim()
-        if (raw === '') continue
-        const num = Number(raw)
-        if (Number.isNaN(num)) {
-          // treat as string fallback
-          value = { t: 's', v: xmlDecode(raw) }
+        if (vText == null) {
+          if (formula == null) continue
         } else {
-          value = { t: 'n', v: num }
+          const raw = vText.trim()
+          if (raw === '') {
+            if (formula == null) continue
+          } else {
+            const num = Number(raw)
+            if (Number.isNaN(num)) {
+              // treat as string fallback
+              value = { t: 's', v: xmlDecode(raw) }
+            } else {
+              value = { t: 'n', v: num }
+            }
+          }
         }
       }
 
-      if (!value) continue
+      if (!value) {
+        if (formula != null) {
+          // ponytail: formula cell with no cached value gets an empty-string placeholder; consumers that need a real value must evaluate the formula — upgrade when a headless evaluator exists on the main side.
+          value = { t: 's', v: '' }
+        } else {
+          continue
+        }
+      }
       // skip empty string cells? keep them if explicitly present but empty? sparse: skip empty s
       // But tasks says sparse: only cells with values — empty string is still a value? keep it; don't over-filter
       const ref = refAttr ?? `${colLetter(col)}${row + 1}`
-      cells.push({ ref, row, col, value })
+      const cell: SheetCell = formula != null ? { ref, row, col, value, formula } : { ref, row, col, value }
+      cells.push(cell)
       if (!hasAny) {
         hasAny = true
         maxRow = row
@@ -246,8 +361,16 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
     // handle self-closing <c .../> inside row with no inner — no value, skip
   }
 
-  if (!hasAny) return { cells: [], maxRow: 0, maxCol: 0 }
-  return { cells, maxRow, maxCol }
+  if (!hasAny) {
+    const empty: { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } = { cells: [], maxRow: 0, maxCol: 0 }
+    if (colWidths) empty.colWidths = colWidths
+    if (Object.keys(rowHeights).length) empty.rowHeights = rowHeights
+    return empty
+  }
+  const out: { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } = { cells, maxRow, maxCol }
+  if (colWidths) out.colWidths = colWidths
+  if (Object.keys(rowHeights).length) out.rowHeights = rowHeights
+  return out
 }
 
 export async function parseSheet(abs: string, signal?: AbortSignal): Promise<SheetModel | null> {
@@ -305,9 +428,12 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
         tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0 })
         continue
       }
-      const { cells, maxRow, maxCol } = parseSheetCells(sheetXml, sharedStrings)
+      const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
-      tabs.push({ name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) })
+      const tab: SheetTab = { name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) }
+      if (colWidths) tab.colWidths = colWidths
+      if (rowHeights) tab.rowHeights = rowHeights
+      tabs.push(tab)
     }
 
     if (tabs.length === 0) return null

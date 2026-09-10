@@ -1,7 +1,12 @@
 import type { CellValue, SheetModel } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 
-// ponytail: inlineStr-only, minimal OOXML. Upgrade to sharedStrings/styles when needing styles/formulas.
+// ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping). Upgrade to sharedStrings/styles/mergedCells/numberFormats when needed.
+// ponytail: cols/rowHeights emitted; hidden/defaultColWidth/BestFit/styles/mergedCells still ignored — upgrade when needed.
+const COL_WIDTH_MAX = 255
+const ROW_HEIGHT_MAX = 409
+function clampWidth(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > COL_WIDTH_MAX) return COL_WIDTH_MAX; return v }
+function clampHeight(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > ROW_HEIGHT_MAX) return ROW_HEIGHT_MAX; return v }
 
 function xmlEscape(s: string): string {
   s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
@@ -26,7 +31,22 @@ function colLetter(idx: number): string {
   return s
 }
 
-function cellXml(ref: string, value: CellValue): string {
+function parseRefA1(ref: string): { row: number; col: number } | null {
+  const m = /^([A-Za-z]+)(\d+)$/.exec(ref.trim())
+  if (!m) return null
+  let n = 0
+  const letters = m[1].toUpperCase()
+  for (let i = 0; i < letters.length; i++) n = n * 26 + (letters.charCodeAt(i) - 64)
+  const col = n - 1
+  const row = parseInt(m[2], 10) - 1
+  if (row < 0 || col < 0 || !Number.isFinite(row) || !Number.isFinite(col)) return null
+  return { row, col }
+}
+
+function cellXml(ref: string, value: CellValue, formula?: string): string {
+  if (formula !== undefined && formula !== '') {
+    return `<c r="${xmlEscape(ref)}"><f>${xmlEscape(formula)}</f></c>`
+  }
   if (value.t === 's') {
     const t = xmlEscape(value.v)
     // xml:space preserve keeps leading/trailing spaces
@@ -47,10 +67,12 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const zip = new (JSZip as unknown as new () => import('jszip'))()
 
   // Normalize sheets: empty model -> one empty sheet so zip is openable
-  const rawSheets = model.sheets.length === 0 ? [{ name: 'Sheet1', cells: [], maxRow: 0, maxCol: 0 }] : model.sheets
+  const rawSheets = model.sheets.length === 0 ? [{ name: 'Sheet1', cells: [], maxRow: 0, maxCol: 0 } as SheetModel['sheets'][number]] : model.sheets
   const sheets = rawSheets.map((s, i) => ({
     name: sanitizeSheetName(s.name || `Sheet${i + 1}`),
     cells: s.cells,
+    colWidths: (s as { colWidths?: Record<number, number> }).colWidths,
+    rowHeights: (s as { rowHeights?: Record<number, number> }).rowHeights,
   }))
 
   const ctOverrides = sheets
@@ -69,41 +91,91 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const workbookSheets = sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')
   zip.file(
     'xl/workbook.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets></workbook>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>`,
   )
 
   const rels = sheets
     .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`)
     .join('')
+  // styles rel uses id after all worksheet ids so it can never collide
+  const stylesRel = `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
   zip.file(
     'xl/_rels/workbook.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}${stylesRel}</Relationships>`,
   )
-  zip.file('xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  // ponytail: minimal coherent styleSheet (one default cellXf) so the part is linked AND valid; richer styles/numberFormats model is a later slice.
+  zip.file('xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`)
 
   for (let si = 0; si < sheets.length; si++) {
     const sh = sheets[si]
-    // Group cells by row (truncate per SHEET_MAX caps)
+    // Group cells by row (truncate per SHEET_MAX caps); ref is source of truth for coords
     const byRow = new Map<number, string[]>()
     for (const c of sh.cells) {
-      if (c.row >= SHEET_MAX_ROWS || c.col >= SHEET_MAX_COLS) continue
+      // ponytail: parse ref as source of truth for row/col; fallback to c.row/c.col only when ref malformed. Upgrade when ref validation is strict at ingestion.
+      const parsed = c.ref ? parseRefA1(c.ref) : null
+      let effRow: number
+      let effCol: number
+      let outRef: string
+      if (parsed) {
+        effRow = parsed.row; effCol = parsed.col
+        outRef = c.ref as string
+      } else {
+        // ponytail: malformed or missing ref falls back to stored row/col; writer emits derived ref so XML stays well-formed. Upgrade when writer should reject malformed refs.
+        effRow = c.row; effCol = c.col
+        outRef = `${colLetter(effCol)}${effRow + 1}`
+      }
+      if (effRow >= SHEET_MAX_ROWS || effCol >= SHEET_MAX_COLS) continue
       if (c.value.t === 'e') {
         // Error cells: still emit t=e (no value), but skip? emit to preserve but parseSheet maps to t=e
         // We emit them; parseSheet will roundtrip.
       }
-      const ref = c.ref || `${colLetter(c.col)}${c.row + 1}`
-      const xml = cellXml(ref, c.value)
-      const arr = byRow.get(c.row)
+      const xml = cellXml(outRef, c.value, c.formula)
+      const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
-      else byRow.set(c.row, [xml])
+      else byRow.set(effRow, [xml])
+    }
+    // cols: sorted by index, clamped, capped at SHEET_MAX_COLS
+    let colsXml = ''
+    if (sh.colWidths) {
+      const entries = Object.entries(sh.colWidths)
+        .map(([k, v]) => [parseInt(k, 10), v] as const)
+        .filter(([idx, w]) => Number.isInteger(idx) && idx >= 0 && idx < SHEET_MAX_COLS && clampWidth(w as number) != null)
+        .sort((a, b) => a[0] - b[0])
+      if (entries.length) {
+        const cols = entries.map(([idx, w]) => {
+          const cw = clampWidth(w as number)!
+          const n = idx + 1
+          return `<col min="${n}" max="${n}" width="${cw}" customWidth="1"/>`
+        }).join('')
+        colsXml = `<cols>${cols}</cols>`
+      }
+    }
+    // rows: inject ht/customHeight where rowHeights present (clamped, capped)
+    const rowHeights = sh.rowHeights
+    // ensure rows that have a height but no cells still emit a <row> (otherwise height lost)
+    if (rowHeights) {
+      for (const k of Object.keys(rowHeights)) {
+        const idx = parseInt(k, 10)
+        if (!Number.isInteger(idx) || idx < 0 || idx >= SHEET_MAX_ROWS) continue
+        if (clampHeight(rowHeights[idx] as number) == null) continue
+        if (!byRow.has(idx)) byRow.set(idx, [])
+      }
     }
     const rows = [...byRow.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([rowIdx, cells]) => `<row r="${rowIdx + 1}">${cells.join('')}</row>`)
+      .map(([rowIdx, cells]) => {
+        let extra = ''
+        if (rowHeights && rowIdx >= 0 && rowIdx < SHEET_MAX_ROWS) {
+          const hRaw = rowHeights[rowIdx]
+          const h = hRaw != null ? clampHeight(hRaw as number) : null
+          if (h != null) extra = ` ht="${h}" customHeight="1"`
+        }
+        return `<row r="${rowIdx + 1}"${extra}>${cells.join('')}</row>`
+      })
       .join('')
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${rows}</sheetData></worksheet>`,
     )
   }
 
