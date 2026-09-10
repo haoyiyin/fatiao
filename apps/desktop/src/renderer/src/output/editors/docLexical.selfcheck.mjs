@@ -94,7 +94,7 @@ async function roundtrip(model) {
   eq(out.blocks[0].runs[0].color, '#ABC123', 'lowercase color -> uppercase')
 }
 
-// 7. table degrade without throw (listItem no longer degrades — see list tests below)
+// 7. table is now first-class (was degraded in slice 2 — that assertion is intentionally removed)
 {
   const m = { version: 1, blocks: [
     { kind: 'table', rows: [[[{ text: 'cell' }]]] },
@@ -104,10 +104,11 @@ async function roundtrip(model) {
   let threw = false
   try { out = await roundtrip(m) } catch (e) { threw = true; console.log('FAIL: threw', e.message) }
   ok(!threw, 'table does not throw')
-  ok(out.blocks[0].kind === 'paragraph', 'table degrades to paragraph')
-  ok(out.blocks[0].runs[0].text === 'cell', 'table first cell text preserved')
-  ok(out.blocks[1].kind === 'paragraph', 'empty table degrades to paragraph')
-  // listItem no longer degrades — verified in sections 10+
+  ok(out.blocks[0].kind === 'table', '1x1 table roundtrips as table (not degraded)')
+  eq(out.blocks[0].rows, [[[{ text: 'cell' }]]], '1x1 table cell preserved')
+  ok(out.blocks[1].kind === 'table', 'empty table roundtrips as table')
+  eq(out.blocks[1].rows, [], 'empty table rows [] preserved')
+  // old degrade assertions (kind==='paragraph') removed — tables are no longer flattened
 }
 
 // 8. full ~6 blocks mixing all supported shapes
@@ -362,6 +363,185 @@ async function roundtrip(model) {
   // after heading, level 1 with no preceding level 0 in that run is clamped to 0
   eq(out.blocks[3].level, 0, 'level after heading with no prior context clamps to 0')
   eq(out.blocks[3].ordered, false, 'ordered survives after heading break')
+}
+
+// 22. 2x2 plain text table round-trips
+{
+  const m = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }], [{ text: 'b' }]],
+    [[{ text: 'c' }], [{ text: 'd' }]],
+  ]}] }
+  const out = await roundtrip(m)
+  eq(out, m, '2x2 plain table roundtrip')
+  // lexical shape: TableNode -> 2 TableRowNodes each with 2 TableCellNodes each containing one paragraph
+  const ed = freshEditor()
+  docModelToLexicalState(m, ed)
+  await new Promise(r => setTimeout(r, 60))
+  ed.getEditorState().read(() => {
+    const kids = $getRoot().getChildren()
+    ok(kids.length === 1, '2x2 table: one root child')
+    const { $isTableNode } = require('@lexical/table')
+    const { $isTableRowNode } = require('@lexical/table')
+    const { $isTableCellNode } = require('@lexical/table')
+    ok($isTableNode(kids[0]), '2x2 table: root child is TableNode')
+    const rows = kids[0].getChildren()
+    ok(rows.length === 2, '2x2 table: 2 rows')
+    ok($isTableRowNode(rows[0]) && $isTableRowNode(rows[1]), '2x2 rows are TableRowNodes')
+    for (const row of rows) {
+      const cells = row.getChildren()
+      ok(cells.length === 2, '2x2: each row has 2 cells')
+      for (const cell of cells) {
+        ok($isTableCellNode(cell), 'cell is TableCellNode')
+        const paras = cell.getChildren().filter(c => $isParagraphNode(c))
+        ok(paras.length === 1, 'cell contains exactly one paragraph')
+      }
+    }
+  })
+}
+
+// 23. formatted runs inside cells (bold + colour) survive
+{
+  const m = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'bold', bold: true }, { text: ' plain' }], [{ text: 'col', color: '#FF0000' }]],
+    [[{ text: 'both', bold: true, color: '#00AAFF', size: 14, fontFamily: 'Arial' }], [{ text: 'x', italic: true, underline: true }]],
+  ]}] }
+  const out = await roundtrip(m)
+  eq(out, m, 'formatted runs inside cells survive (bold+colour+size+font)')
+}
+
+// 24. 1xN and Nx1 tables round-trip
+{
+  const m1 = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }], [{ text: 'b' }], [{ text: 'c' }], [{ text: 'd' }]],
+  ]}] }
+  eq(await roundtrip(m1), m1, '1x4 table roundtrip')
+  const m2 = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }]],
+    [[{ text: 'b' }]],
+    [[{ text: 'c' }]],
+    [[{ text: 'd' }]],
+  ]}] }
+  eq(await roundtrip(m2), m2, '4x1 table roundtrip')
+}
+
+// 25. empty cell keeps position and comes back as [] (not [{text:''}])
+{
+  const m = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }], []],
+    [[], [{ text: 'd' }]],
+  ]}] }
+  const out = await roundtrip(m)
+  eq(out, m, 'empty cells keep position and stay []')
+  ok(Array.isArray(out.blocks[0].rows[0][1]) && out.blocks[0].rows[0][1].length === 0, 'empty cell [0][1] is []')
+  ok(Array.isArray(out.blocks[0].rows[1][0]) && out.blocks[0].rows[1][0].length === 0, 'empty cell [1][0] is []')
+  // ensure no empty-string runs leaked
+  for (const row of out.blocks[0].rows) for (const cell of row) for (const r of cell) ok(r.text !== '' || !!r.bold || !!r.italic || !!r.underline || !!r.color || r.size !== undefined || !!r.fontFamily, 'no empty-string run without attrs in empty-adjacent cells')
+  // lexical: empty cell still has one (empty) paragraph so table is structurally valid
+  const ed = freshEditor()
+  docModelToLexicalState(m, ed)
+  await new Promise(r => setTimeout(r, 60))
+  ed.getEditorState().read(() => {
+    const table = $getRoot().getFirstChild()
+    const row0 = table.getChildren()[0]
+    const cell01 = row0.getChildren()[1]
+    ok(cell01.getChildren().length === 1 && $isParagraphNode(cell01.getChildren()[0]), 'empty cell still has one paragraph')
+    ok(cell01.getChildren()[0].getChildren().length === 0, 'empty cell paragraph has no text nodes')
+  })
+}
+
+// 26. ragged rows are padded to rectangle on export; padded cells are []
+{
+  const m = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }], [{ text: 'b' }], [{ text: 'c' }]],
+    [[{ text: 'd' }]],
+    [[{ text: 'e' }], [{ text: 'f' }]],
+  ]}] }
+  const out = await roundtrip(m)
+  // Lexical tables are rectangular -> export pads ragged rows to maxCols with []
+  const expected = { version: 1, blocks: [{ kind: 'table', rows: [
+    [[{ text: 'a' }], [{ text: 'b' }], [{ text: 'c' }]],
+    [[{ text: 'd' }], [], []],
+    [[{ text: 'e' }], [{ text: 'f' }], []],
+  ]}] }
+  eq(out, expected, 'ragged rows padded to rectangle with []')
+  // re-import of padded form does not grow text (padded cells are empty, not "")
+  const out2 = await roundtrip(out)
+  eq(out2, expected, 'padded ragged table stable on second roundtrip')
+}
+
+// 27. empty table (rows:[]) round-trips without throwing and stays table
+{
+  const m = { version: 1, blocks: [{ kind: 'table', rows: [] }] }
+  let threw = false
+  let out
+  try { out = await roundtrip(m) } catch (e) { threw = true; console.log('FAIL empty table threw', e.message) }
+  ok(!threw, 'empty table does not throw')
+  eq(out, m, 'empty table rows:[] roundtrip')
+  const ed = freshEditor()
+  docModelToLexicalState(m, ed)
+  await new Promise(r => setTimeout(r, 60))
+  ed.getEditorState().read(() => {
+    const { $isTableNode } = require('@lexical/table')
+    const kids = $getRoot().getChildren()
+    ok(kids.length === 1 && $isTableNode(kids[0]), 'empty table: TableNode at root')
+    ok(kids[0].getChildren().length === 0, 'empty table: zero rows')
+  })
+}
+
+// 28. mixed document: paragraph -> table -> heading -> list -> table (order preserved)
+{
+  const m = { version: 1, blocks: [
+    { kind: 'paragraph', runs: [{ text: 'intro' }] },
+    { kind: 'table', rows: [[[{ text: 't1' }], [{ text: 't2' }]]] },
+    { kind: 'heading', level: 2, runs: [{ text: 'sec' }] },
+    { kind: 'listItem', ordered: false, level: 0, runs: [{ text: 'li1' }] },
+    { kind: 'listItem', ordered: false, level: 0, runs: [{ text: 'li2' }] },
+    { kind: 'table', rows: [[[{ text: 'b1' }]], [[{ text: 'b2' }]]] },
+  ]}
+  const out = await roundtrip(m)
+  eq(out, m, 'mixed para->table->heading->list->table roundtrip order preserved')
+  const ed = freshEditor()
+  docModelToLexicalState(m, ed)
+  await new Promise(r => setTimeout(r, 60))
+  ed.getEditorState().read(() => {
+    const kids = $getRoot().getChildren()
+    ok(kids.length === 5, 'mixed doc: 5 root children (list collapses 2 items into 1 list)')
+    const { $isTableNode } = require('@lexical/table')
+    ok($isParagraphNode(kids[0]), 'mixed doc: first is paragraph')
+    ok($isTableNode(kids[1]), 'mixed doc: second is TableNode')
+    ok(kids[2].getType() === 'heading', 'mixed doc: third is heading')
+    ok($isListNode(kids[3]), 'mixed doc: fourth is ListNode')
+    ok($isTableNode(kids[4]), 'mixed doc: fifth is TableNode')
+  })
+}
+
+// 29. cell with multiple paragraphs: ceiling is "concatenate with \n"
+{
+  const { $createParagraphNode, $createTextNode } = require('lexical')
+  const { $createTableCellNode, $createTableNode, $createTableRowNode } = require('@lexical/table')
+  const ed = freshEditor()
+  ed.update(() => {
+    const root = $getRoot()
+    const table = $createTableNode()
+    const row = $createTableRowNode()
+    const cell = $createTableCellNode()
+    const p1 = $createParagraphNode()
+    p1.append($createTextNode('first'))
+    const p2 = $createParagraphNode()
+    p2.append($createTextNode('second'))
+    cell.append(p1, p2)
+    row.append(cell)
+    table.append(row)
+    root.append(table)
+  }, { discrete: true })
+  await new Promise(r => setTimeout(r, 60))
+  const out = lexicalStateToDocModel(ed.getEditorState())
+  ok(out.blocks[0].kind === 'table', 'multi-para cell exports as table')
+  // ceiling is newline-joined; plain runs may split at the boundary into two adjacent plain runs — assert joined text
+  const joined = out.blocks[0].rows[0][0].map(r => r.text).join('')
+  eq(joined, 'first\nsecond', 'multi-para cell joined text is first\\nsecond')
+  // also assert no attrs leaked (both sides plain) — single or split plain runs both acceptable
+  ok(out.blocks[0].rows[0][0].every(r => !r.bold && !r.italic && !r.underline && !r.color && r.size===undefined && !r.fontFamily), 'multi-para plain cell runs stay plain')
 }
 
 console.log(`\nAll ${pass} assertions passed`)

@@ -271,18 +271,39 @@ export function docModelToLexicalState(model: DocModel, editor: LexicalEditor): 
           prevEffective = effectiveLevel
         } else if (block.kind === 'table') {
           resetLists()
-          // ponytail: table mapping lands in the next slice; degraded to a paragraph for now
-          const para = $createParagraphNode()
-          const rows = Array.isArray((block as Extract<DocBlock, { kind: 'table' }>).rows)
+          const rawRows = Array.isArray((block as Extract<DocBlock, { kind: 'table' }>).rows)
             ? (block as Extract<DocBlock, { kind: 'table' }>).rows
             : []
-          const firstRow = Array.isArray(rows[0]) ? rows[0] : null
-          const firstCell = firstRow && Array.isArray(firstRow[0]) ? (firstRow[0] as DocRun[]) : null
-          const flatRuns: DocRun[] = Array.isArray(firstCell) ? firstCell : []
-          if (flatRuns.length > 0) {
-            for (const t of runsToParagraphChildren(flatRuns)) para.append(t)
+          // Empty table: still materialise an empty TableNode so round-trip preserves kind:'table'
+          // (Lexical TableNode is structurally valid with zero rows; no colWidths needed).
+          const tableNode = $createTableNode()
+          if (rawRows.length === 0) {
+            root.append(tableNode)
+          } else {
+            for (const rawRow of rawRows) {
+              const row = $createTableRowNode()
+              const cells: unknown[] = Array.isArray(rawRow) ? rawRow : []
+              if (cells.length === 0) {
+                // row with no cells still gets one empty cell so Lexical structure stays valid;
+                // export will pad/normalise anyway — keep minimal invalid-free state
+                const cell = $createTableCellNode()
+                cell.append($createParagraphNode())
+                row.append(cell)
+              } else {
+                for (const rawCell of cells) {
+                  const runs: DocRun[] = Array.isArray(rawCell) ? (rawCell as DocRun[]) : []
+                  const cell = $createTableCellNode()
+                  const p = $createParagraphNode()
+                  // reuse existing run helpers — do not duplicate mark/style logic
+                  for (const t of runsToParagraphChildren(runs)) p.append(t)
+                  cell.append(p)
+                  row.append(cell)
+                }
+              }
+              tableNode.append(row)
+            }
+            root.append(tableNode)
           }
-          root.append(para)
         } else {
           resetLists()
           root.append($createParagraphNode())
@@ -407,20 +428,103 @@ export function lexicalStateToDocModel(state: EditorState): DocModel {
         const runs = collectListItemRuns(orphan)
         blocks.push({ kind: 'listItem', ordered: false, level: 0, runs })
         for (const nl of nested) walkListNode(nl, 1, blocks)
-      } else if ($isTableNode(child) || $isTableRowNode(child) || $isTableCellNode(child)) {
-        // ponytail: table mapping lands in the next slice; degraded to a paragraph for now
-        // flatten text for degraded export
-        const texts: string[] = []
-        const collect = (n: LexicalNode) => {
-          if ($isTextNode(n)) texts.push((n as TextNode).getTextContent())
-          else if ($isElementNode(n)) {
-            for (const ch of (n as unknown as { getChildren: () => LexicalNode[] }).getChildren()) collect(ch)
+      } else if ($isTableNode(child)) {
+        const table = child as TableNode
+        const rowNodes: TableRowNode[] = []
+        for (const c of table.getChildren()) if ($isTableRowNode(c)) rowNodes.push(c as TableRowNode)
+        if (rowNodes.length === 0) {
+          blocks.push({ kind: 'table', rows: [] })
+        } else {
+          // Lexical tables are rectangular; export pads ragged rows to maxCols with []
+          // so re-import does not grow text (padded cells are empty, not "").
+          let maxCols = 0
+          const cellRows: TableCellNode[][] = rowNodes.map((r) => {
+            const cells: TableCellNode[] = []
+            for (const c of r.getChildren()) if ($isTableCellNode(c)) cells.push(c as TableCellNode)
+            if (cells.length > maxCols) maxCols = cells.length
+            return cells
+          })
+          const rows: DocRun[][][] = []
+          for (const cells of cellRows) {
+            const row: DocRun[][] = []
+            for (let ci = 0; ci < cells.length; ci++) {
+              const cell = cells[ci]!
+              // ponytail: cell may contain multiple paragraphs (user edits); ceiling is concatenate with newline between paragraphs. Upgrade to per-paragraph arrays when model gains multi-para cells.
+              const paras: ParagraphNode[] = []
+              for (const ch of cell.getChildren()) {
+                if ($isParagraphNode(ch)) paras.push(ch as ParagraphNode)
+                else if ($isElementNode(ch)) {
+                  // unlikely wrapper — treat its text children as paragraph-like
+                  for (const gc of (ch as unknown as { getChildren: () => LexicalNode[] }).getChildren()) {
+                    if ($isParagraphNode(gc)) paras.push(gc as ParagraphNode)
+                  }
+                }
+              }
+              // Fallback: cell with no paragraph still yields []
+              if (paras.length === 0) {
+                row.push([])
+                continue
+              }
+              const runs: DocRun[] = []
+              for (let pi = 0; pi < paras.length; pi++) {
+                const para = paras[pi]!
+                if (pi > 0) {
+                  // join paragraphs with "\n" — preserve boundary without merging attributes across paras
+                  const prev = runs[runs.length - 1]
+                  if (prev) {
+                    // newline is inert text; attach to previous run's style would bleed — use plain "\n"
+                    // but must not merge with prev if styles differ: push as separate run
+                    // simplest: extend previous run text (styles already split by runsEqual later is not needed)
+                    // we push a plain-text "\n" run; collector will merge only if styles match
+                    runs.push({ text: '\n' })
+                  } else {
+                    runs.push({ text: '\n' })
+                  }
+                }
+                for (const c of para.getChildren()) {
+                  if ($isTextNode(c)) {
+                    const run = textNodeToRun(c as TextNode)
+                    const hasAttrs = !!run.bold || !!run.italic || !!run.underline || !!run.color || run.size !== undefined || !!run.fontFamily
+                    if (run.text === '' && !hasAttrs) continue
+                    if (runs.length > 0 && runsEqual(runs[runs.length - 1]!, run)) {
+                      runs[runs.length - 1]!.text += run.text
+                    } else {
+                      runs.push(run)
+                    }
+                  } else if ($isElementNode(c)) {
+                    for (const gc of (c as unknown as { getChildren: () => LexicalNode[] }).getChildren()) {
+                      if ($isTextNode(gc)) {
+                        const run = textNodeToRun(gc as TextNode)
+                        const hasAttrs = !!run.bold || !!run.italic || !!run.underline || !!run.color || run.size !== undefined || !!run.fontFamily
+                        if (run.text === '' && !hasAttrs) continue
+                        if (runs.length > 0 && runsEqual(runs[runs.length - 1]!, run)) {
+                          runs[runs.length - 1]!.text += run.text
+                        } else {
+                          runs.push(run)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              // Collapse no-op: if cell was empty paragraph, runs is [] (exported empty, not [{text:""}])
+              // Filter out bare "\n"-only junk from empty multi-para edge? keep as-is; "\n" runs are meaningful only when paras>1 and non-empty
+              // Drop leading "\n" if first para was empty
+              while (runs.length > 0 && runs[0]!.text === '\n') runs.shift()
+              while (runs.length > 0 && runs[runs.length - 1]!.text === '\n') runs.pop()
+              // Collapse "\n"-only cell to [] (empty cell)
+              const allNewline = runs.length > 0 && runs.every((r) => r.text === '\n')
+              row.push(allNewline ? [] : runs)
+            }
+            // pad ragged row to rectangle
+            while (row.length < maxCols) row.push([])
+            rows.push(row)
           }
+          blocks.push({ kind: 'table', rows })
         }
-        collect(child)
-        const joined = texts.join('')
-        if (joined) blocks.push({ kind: 'paragraph', runs: [{ text: joined }] })
-        else blocks.push({ kind: 'paragraph', runs: [] })
+      } else if ($isTableRowNode(child) || $isTableCellNode(child)) {
+        // Orphan row/cell at root (should not occur outside a table) — degrade to empty paragraph for safety
+        blocks.push({ kind: 'paragraph', runs: [] })
       } else {
         // unknown node kind — degrade gracefully
         blocks.push({ kind: 'paragraph', runs: [] })
