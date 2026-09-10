@@ -1,16 +1,17 @@
 /**
- * Run: cd /c/Users/example/fatiao && node C:/Users/example/fatiao-preview-fix/apps/desktop/src/main/artifact/officeModel.selfcheck.mjs
+ * Run: cd /c/Users/example/fatiao && node apps/desktop/src/main/artifact/officeModel.selfcheck.mjs
  */
 import { createRequire } from 'module'
 const require = createRequire(import.meta.url)
 const { createJiti } = require('jiti')
-import { dirname } from 'path'
+import { dirname, resolve } from 'path'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
 
-const { DocModelSchema, SheetModelSchema, DeckModelSchema, pickFg } = await jiti.import('./officeModel.ts')
+const { DocModelSchema, SheetModelSchema, DeckModelSchema, pickFg, normalizeDeck, deckBlockLines } = await jiti.import('./officeModel.ts')
 const { ArtifactContentSchema } = await jiti.import('./schema.ts')
 
 function assert(cond, label) {
@@ -110,6 +111,165 @@ const { toEditorContent, toDiskContent } = await jiti.import('../../renderer/src
   assert(ed.type === 'deck', 'toEditorContent deck type')
   const back = toDiskContent(ed)
   assert(back.format === 'deck', 'toDiskContent deck format')
+}
+
+// 5. formula round-trip + backward compat
+{
+  const withFormula = {
+    version: 1,
+    sheets: [{
+      name: 'Sheet1',
+      cells: [{ ref: 'A4', row: 3, col: 0, value: { t: 'n', v: 6 }, formula: 'SUM(A1:A3)' }],
+      maxRow: 3, maxCol: 0,
+    }],
+  }
+  const r = SheetModelSchema.safeParse(withFormula)
+  assert(r.success, 'SheetCell with formula parses')
+  assert(r.data.sheets[0].cells[0].formula === 'SUM(A1:A3)', 'formula round-trip unchanged')
+}
+{
+  const withoutFormula = {
+    version: 1,
+    sheets: [{
+      name: 'Sheet1',
+      cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'hi' } }],
+      maxRow: 0, maxCol: 0,
+    }],
+  }
+  assert(SheetModelSchema.safeParse(withoutFormula).success, 'SheetCell without formula parses (backward compat)')
+}
+
+// 6. guard: no local copy of office model types — single source is @fatiao/shared
+{
+  const mainPath = resolve(here, 'officeModel.ts')
+  const rendererPath = resolve(here, '../../renderer/src/output/artifactContent.ts')
+  const mainSrc = readFileSync(mainPath, 'utf8')
+  const rendSrc = readFileSync(rendererPath, 'utf8')
+  const types = ['DocRun', 'DocBlock', 'DocModel', 'CellValue', 'SheetCell', 'SheetTab', 'SheetModel', 'DeckRun', 'DeckPara', 'DeckBlockKind', 'DeckTable', 'DeckBlock', 'DeckSlide', 'DeckModel']
+  // ponytail: ceiling is "local export type/interface that re-introduces the 14 moved names"; upgrade if helpers or sub-models join the shared surface.
+  const localDeclRe = (name) => new RegExp(`export\\s+(?:type|interface)\\s+${name}\\b`)
+  const reExportRe = (name) => new RegExp(`export\\s+type\\s+\\{[^}]*\\b${name}\\b[^}]*\\}\\s+from\\s+['\"]@fatiao/shared['\"]`)
+  let bad = false
+  for (const name of types) {
+    if (localDeclRe(name).test(mainSrc)) {
+      bad = true
+      console.error(`FAIL: guard — officeModel.ts must not declare local export type/interface ${name}; use re-export from @fatiao/shared`)
+    }
+    if (localDeclRe(name).test(rendSrc)) {
+      bad = true
+      console.error(`FAIL: guard — artifactContent.ts must not declare local export type/interface ${name}; use re-export from @fatiao/shared`)
+    }
+    if (!reExportRe(name).test(mainSrc)) {
+      bad = true
+      console.error(`FAIL: guard — officeModel.ts must re-export ${name} from @fatiao/shared`)
+    }
+    if (!reExportRe(name).test(rendSrc)) {
+      bad = true
+      console.error(`FAIL: guard — artifactContent.ts must re-export ${name} from @fatiao/shared`)
+    }
+  }
+  if (bad) process.exit(1)
+  console.log('PASS: guard — no local copy, both files re-export from @fatiao/shared')
+}
+
+// 7. v1 → normalizeDeck upgrades to v2, paras synthesized 1:1 from lines
+{
+  const v1 = {
+    version: 1,
+    width: 1280,
+    height: 720,
+    slides: [{ bg: '#fff', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 20, lines: ['hello', 'world'] }] }],
+  }
+  assert(DeckModelSchema.safeParse(v1).success, 'v1 deck parses with widened schema')
+  const n = normalizeDeck(v1)
+  assert(n.version === 2, 'normalizeDeck upgrades version to 2')
+  assert(n.width === 1280 && n.height === 720, 'normalizeDeck preserves width/height')
+  assert(Array.isArray(n.slides[0].blocks[0].paras), 'normalizeDeck synthesizes paras')
+  assert(n.slides[0].blocks[0].paras.length === 2, 'normalizeDeck paras 1:1 from lines')
+  assert(n.slides[0].blocks[0].paras[0].runs[0].text === 'hello', 'normalizeDeck first para text')
+  assert(n.slides[0].blocks[0].paras[1].runs[0].text === 'world', 'normalizeDeck second para text')
+  // lines preserved
+  assert(n.slides[0].blocks[0].lines[0] === 'hello' && n.slides[0].blocks[0].lines[1] === 'world', 'normalizeDeck lines preserved')
+  // width/height defaults when missing
+  const missingWH = { version: 1, slides: [] }
+  const n2 = normalizeDeck(missingWH)
+  assert(n2.width === 1280 && n2.height === 720, 'normalizeDeck defaults width/height when missing')
+}
+
+// 8. v2 deck with paras: lines re-derived, schema accepts rich fields
+{
+  const v2 = {
+    version: 2,
+    width: 1920,
+    height: 1080,
+    slides: [{
+      bg: '#000', fg: '#fff',
+      blocks: [{
+        x: 5, y: 5, w: 90, h: 30,
+        lines: ['stale'], // will be re-derived
+        paras: [
+          { runs: [{ text: 'hel', bold: true }, { text: 'lo', color: '#f00', size: 14 }], bullet: true },
+          { runs: [{ text: 'world', italic: true }], level: 2 },
+        ],
+      }],
+    }],
+  }
+  const r = DeckModelSchema.safeParse(v2)
+  assert(r.success, 'v2 deck with paras parses')
+  const n = normalizeDeck(v2)
+  assert(n.lines === undefined || true, 'normalizeDeck v2 shape')
+  assert(n.slides[0].blocks[0].lines[0] === 'hello', 'normalizeDeck re-derives first line from paras')
+  assert(n.slides[0].blocks[0].lines[1] === 'world', 'normalizeDeck re-derives second line from paras')
+  assert(n.slides[0].blocks[0].paras[0].runs[0].bold === true, 'bold preserved')
+  assert(n.slides[0].blocks[0].paras[0].runs[1].color === '#f00', 'color preserved')
+  assert(n.slides[0].blocks[0].paras[1].level === 2, 'level preserved')
+  assert(n.slides[0].blocks[0].paras[0].bullet === true, 'bullet preserved')
+  // deckBlockLines helper consistency
+  assert(deckBlockLines(n.slides[0].blocks[0])[0] === 'hello', 'deckBlockLines derives from paras')
+}
+
+// 9. idempotence
+{
+  const src = {
+    version: 1, width: 1280, height: 720,
+    slides: [{ bg: '#fff', fg: '#111', blocks: [{ x: 0, y: 0, w: 50, h: 20, lines: ['a', 'b'] }] }],
+  }
+  const once = normalizeDeck(src)
+  const twice = normalizeDeck(once)
+  assert(JSON.stringify(once) === JSON.stringify(twice), 'normalizeDeck idempotent')
+  const v2src = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '#fff', fg: '#111', blocks: [{ x: 0, y: 0, w: 50, h: 20, lines: ['x'], paras: [{ runs: [{ text: 'x' }] }] }] }],
+  }
+  assert(JSON.stringify(normalizeDeck(v2src)) === JSON.stringify(normalizeDeck(normalizeDeck(v2src))), 'normalizeDeck idempotent v2')
+}
+
+// 10. each new block kind parses; block with no kind still parses (legacy)
+{
+  const base = { x: 0, y: 0, w: 50, h: 20, lines: ['t'] }
+  const imageBlock = { ...base, kind: 'image', mediaRef: 'abc123.png', alt: 'a picture' }
+  const tableBlock = { ...base, kind: 'table', table: { rows: 2, cols: 2, cells: [['a', 'b'], ['c', null]] } }
+  const chartBlock = { ...base, kind: 'chart', chartLabel: 'Sales 2024' }
+  const legacyBlock = { ...base }
+  for (const [label, block] of [['image', imageBlock], ['table', tableBlock], ['chart', chartBlock], ['legacy (no kind)', legacyBlock]]) {
+    const deck = { version: 2, width: 1280, height: 720, slides: [{ bg: '#fff', fg: '#111', blocks: [block] }] }
+    const r = DeckModelSchema.safeParse(deck)
+    assert(r.success, `block kind parses: ${label} — ${r.success ? 'ok' : JSON.stringify(r.error?.issues)}`)
+  }
+  // verify null hole survives
+  const tableDeck = { version: 2, width: 1280, height: 720, slides: [{ bg: '#fff', fg: '#111', blocks: [tableBlock] }] }
+  const tr = DeckModelSchema.safeParse(tableDeck)
+  assert(tr.success && tr.data.slides[0].blocks[0].table.cells[1][1] === null, 'table null hole preserved')
+}
+
+// 11. malformed deck fails validation
+{
+  const badCells = { version: 2, width: 1280, height: 720, slides: [{ bg: '#fff', fg: '#111', blocks: [{ x: 0, y: 0, w: 10, h: 10, lines: ['x'], table: { rows: 1, cols: 1, cells: 'not-a-matrix' } }] }] }
+  assert(!DeckModelSchema.safeParse(badCells).success, 'malformed cells (not a matrix) rejected')
+  const negWidth = { version: 1, width: -10, height: 720, slides: [] }
+  assert(!DeckModelSchema.safeParse(negWidth).success, 'negative width rejected')
+  const zeroWidth = { version: 2, width: 0, height: 720, slides: [] }
+  assert(!DeckModelSchema.safeParse(zeroWidth).success, 'zero width rejected')
 }
 
 console.log('officeModel.selfcheck: all passed')

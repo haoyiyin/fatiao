@@ -1,0 +1,179 @@
+export type DocRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string /* #RRGGBB uppercase */; size?: number /* pt */; fontFamily?: string }
+export type DocBlock =
+  | { kind: 'paragraph'; runs: DocRun[] }
+  | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
+  | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
+  | { kind: 'table'; rows: DocRun[][][] }
+
+export type DocModel = { version: 1; blocks: DocBlock[] }
+
+export type CellValue =
+  | { t: 's'; v: string }
+  | { t: 'n'; v: number }
+  | { t: 'b'; v: boolean }
+  | { t: 'e' }
+
+export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string }
+// colWidths: 0-based col index → width in character units (xlsx <col width> unit); rowHeights: 0-based row index → height in points (xlsx <row ht> unit).
+// Sparse records so a 2000-row sheet does not allocate a 2000-entry array.
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> }
+export type SheetModel = { version: 1; sheets: SheetTab[] }
+
+export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }
+export type DeckPara = { runs: DeckRun[]; level?: number; bullet?: boolean; align?: 'l' | 'ctr' | 'r' }
+export type DeckBlockKind = 'text' | 'image' | 'table' | 'chart'
+// ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
+export type DeckTable = { rows: number; cols: number; cells: (string | null)[][] }
+// fill/line/geom/transform — additive, optional; colours #RRGGBB uppercase; width in pt; rot in degrees
+// ponytail: effects/shadow/3D, clrMap remapping, theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
+export type DeckFill = { kind: 'solid' | 'gradient' | 'picture' | 'none'; color?: string /* #RRGGBB */; color2?: string /* #RRGGBB second stop for gradient */; angle?: number /* degrees for gradient linear */; mediaRef?: string; alpha?: number /* 0..1 */ }
+export type DeckLine = { color?: string /* #RRGGBB */; width?: number /* pt */; dash?: string /* prstDash val */; none?: boolean }
+export type DeckBlock = {
+  x: number; y: number; w: number; h: number // percent of the slide box, unchanged
+  lines: string[] // KEEP required; it is the compat/plain-text view
+  color?: string; size?: number // KEEP (existing consumers read these)
+  kind?: DeckBlockKind // absent = 'text'
+  paras?: DeckPara[] // rich text; `lines` must stay derivable from it
+  mediaRef?: string // image sidecar reference (e.g. '<sha1>.png')
+  alt?: string // image alt text, pass-through from the file
+  table?: DeckTable // table content when kind === 'table'
+  chartLabel?: string // chart placeholder label when kind === 'chart'
+  fill?: DeckFill // shape fill (solid/gradient/picture/none)
+  line?: DeckLine // shape outline
+  geom?: string // prstGeom preset name e.g. 'rect' | 'roundRect' | 'ellipse'
+  rot?: number // degrees (OOXML rot 60000ths → degrees)
+  flipH?: boolean
+  flipV?: boolean
+}
+export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[] }
+export type DeckModel = { version: 1 | 2; width: number; height: number; slides: DeckSlide[] }
+
+// pipeline changed materially twice: office blueprint rewrite, then formula/pptx-fidelity rewrite
+// ponytail: ceiling is single int marker; upgrade to semver/migration map when per-format versioning needed
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+// (unused-vars suppression kept for parity with previous local declaration; shared constant is consumed via re-export)
+export const CURRENT_PIPELINE_VERSION = 2
+
+export function deckBlockLines(block: DeckBlock): string[] {
+  if (block.paras && block.paras.length > 0) {
+    return block.paras.map((p) => p.runs.map((r) => r.text).join(''))
+  }
+  return Array.isArray(block.lines) ? [...block.lines] : []
+}
+
+// ponytail: ceiling is "normalize to v2 with line/para symmetry + defaults"; upgrade when nested validation/migration needed.
+export function normalizeDeck(model: DeckModel | unknown): DeckModel {
+  const raw = model != null && typeof model === 'object' && !Array.isArray(model) ? (model as Record<string, unknown>) : {}
+  const width = typeof raw['width'] === 'number' && (raw['width'] as number) > 0 ? (raw['width'] as number) : 1280
+  const height = typeof raw['height'] === 'number' && (raw['height'] as number) > 0 ? (raw['height'] as number) : 720
+  const slidesRaw: unknown[] = Array.isArray(raw['slides']) ? (raw['slides'] as unknown[]) : []
+  const slides: DeckSlide[] = slidesRaw.map((s) => {
+    const rec = s != null && typeof s === 'object' && !Array.isArray(s) ? (s as Record<string, unknown>) : {}
+    const bg = typeof rec['bg'] === 'string' ? (rec['bg'] as string) : '#FFFFFF'
+    const fg = typeof rec['fg'] === 'string' ? (rec['fg'] as string) : pickFg(bg)
+    const blocksRaw: unknown[] = Array.isArray(rec['blocks']) ? (rec['blocks'] as unknown[]) : []
+    const blocks: DeckBlock[] = blocksRaw.map((b) => {
+      const br = b != null && typeof b === 'object' && !Array.isArray(b) ? (b as Record<string, unknown>) : {}
+      const x = typeof br['x'] === 'number' ? (br['x'] as number) : 0
+      const y = typeof br['y'] === 'number' ? (br['y'] as number) : 0
+      const w = typeof br['w'] === 'number' ? (br['w'] as number) : 0
+      const h = typeof br['h'] === 'number' ? (br['h'] as number) : 0
+      const lines: string[] = Array.isArray(br['lines']) ? (br['lines'] as unknown[]).map((v) => String(v)) : []
+      const color = typeof br['color'] === 'string' ? (br['color'] as string) : undefined
+      const size = typeof br['size'] === 'number' ? (br['size'] as number) : undefined
+      const kindRaw = br['kind']
+      const kind: DeckBlockKind = kindRaw === 'image' || kindRaw === 'table' || kindRaw === 'chart' || kindRaw === 'text' ? (kindRaw as DeckBlockKind) : 'text'
+      let paras: DeckPara[] | undefined
+      if (Array.isArray(br['paras'])) {
+        paras = (br['paras'] as unknown[]).map((p) => {
+          const pr = p != null && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : {}
+          const runsRaw: unknown[] = Array.isArray(pr['runs']) ? (pr['runs'] as unknown[]) : []
+          const runs: DeckRun[] = runsRaw.map((r) => {
+            const rr = r != null && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : {}
+            const run: DeckRun = { text: typeof rr['text'] === 'string' ? (rr['text'] as string) : String(rr['text'] ?? '') }
+            if (typeof rr['bold'] === 'boolean') run.bold = rr['bold'] as boolean
+            if (typeof rr['italic'] === 'boolean') run.italic = rr['italic'] as boolean
+            if (typeof rr['underline'] === 'boolean') run.underline = rr['underline'] as boolean
+            if (typeof rr['color'] === 'string') run.color = rr['color'] as string
+            if (typeof rr['size'] === 'number') run.size = rr['size'] as number
+            return run
+          })
+          const para: DeckPara = { runs: runs.length > 0 ? runs : [{ text: '' }] }
+          if (typeof pr['level'] === 'number' && Number.isInteger(pr['level'] as number) && (pr['level'] as number) >= 0) para.level = pr['level'] as number
+          if (typeof pr['bullet'] === 'boolean') para.bullet = pr['bullet'] as boolean
+          if (pr['align'] === 'l' || pr['align'] === 'ctr' || pr['align'] === 'r') para.align = pr['align'] as DeckPara['align']
+          return para
+        })
+        if (paras.length === 0) paras = undefined
+      }
+      const mediaRef = typeof br['mediaRef'] === 'string' ? (br['mediaRef'] as string) : undefined
+      const alt = typeof br['alt'] === 'string' ? (br['alt'] as string) : undefined
+      let table: DeckTable | undefined
+      if (br['table'] != null && typeof br['table'] === 'object' && !Array.isArray(br['table'])) {
+        const tr = br['table'] as Record<string, unknown>
+        if (typeof tr['rows'] === 'number' && typeof tr['cols'] === 'number' && Array.isArray(tr['cells'])) {
+          table = { rows: tr['rows'] as number, cols: tr['cols'] as number, cells: tr['cells'] as (string | null)[][] }
+        }
+      }
+      const chartLabel = typeof br['chartLabel'] === 'string' ? (br['chartLabel'] as string) : undefined
+      // fill: safe defaults — unknown kind becomes undefined
+      let fill: DeckFill | undefined
+      if (br['fill'] != null && typeof br['fill'] === 'object' && !Array.isArray(br['fill'])) {
+        const fr = br['fill'] as Record<string, unknown>
+        const k = fr['kind']
+        if (k === 'solid' || k === 'gradient' || k === 'picture' || k === 'none') {
+          const f: DeckFill = { kind: k as DeckFill['kind'] }
+          if (typeof fr['color'] === 'string' && /^#[0-9A-F]{6}$/.test(fr['color'] as string)) f.color = (fr['color'] as string).toUpperCase()
+          else if (typeof fr['color'] === 'string' && /^[0-9A-F]{6}$/.test((fr['color'] as string).replace(/^#/, ''))) f.color = `#${(fr['color'] as string).replace(/^#/, '').toUpperCase()}`
+          if (typeof fr['color2'] === 'string' && /^#[0-9A-F]{6}$/.test(fr['color2'] as string)) f.color2 = (fr['color2'] as string).toUpperCase()
+          else if (typeof fr['color2'] === 'string' && /^[0-9A-F]{6}$/.test((fr['color2'] as string).replace(/^#/, ''))) f.color2 = `#${(fr['color2'] as string).replace(/^#/, '').toUpperCase()}`
+          if (typeof fr['angle'] === 'number' && Number.isFinite(fr['angle'] as number)) f.angle = fr['angle'] as number
+          if (typeof fr['mediaRef'] === 'string') f.mediaRef = fr['mediaRef'] as string
+          if (typeof fr['alpha'] === 'number' && Number.isFinite(fr['alpha'] as number)) f.alpha = Math.max(0, Math.min(1, fr['alpha'] as number))
+          fill = f
+        }
+      }
+      let line: DeckLine | undefined
+      if (br['line'] != null && typeof br['line'] === 'object' && !Array.isArray(br['line'])) {
+        const lr = br['line'] as Record<string, unknown>
+        const hasAny = typeof lr['color'] === 'string' || typeof lr['width'] === 'number' || typeof lr['dash'] === 'string' || typeof lr['none'] === 'boolean'
+        if (hasAny) {
+          const l: DeckLine = {}
+          if (typeof lr['color'] === 'string' && /^#[0-9A-F]{6}$/.test(lr['color'] as string)) l.color = (lr['color'] as string).toUpperCase()
+          else if (typeof lr['color'] === 'string' && /^[0-9A-F]{6}$/.test((lr['color'] as string).replace(/^#/, ''))) l.color = `#${(lr['color'] as string).replace(/^#/, '').toUpperCase()}`
+          if (typeof lr['width'] === 'number' && Number.isFinite(lr['width'] as number) && (lr['width'] as number) >= 0) l.width = lr['width'] as number
+          if (typeof lr['dash'] === 'string') l.dash = lr['dash'] as string
+          if (typeof lr['none'] === 'boolean') l.none = lr['none'] as boolean
+          if (l.color !== undefined || l.width !== undefined || l.dash !== undefined || l.none !== undefined) line = l
+        }
+      }
+      const geom = typeof br['geom'] === 'string' && br['geom'].length > 0 ? (br['geom'] as string) : undefined
+      const rot = typeof br['rot'] === 'number' && Number.isFinite(br['rot'] as number) ? (br['rot'] as number) : undefined
+      const flipH = typeof br['flipH'] === 'boolean' ? (br['flipH'] as boolean) : undefined
+      const flipV = typeof br['flipV'] === 'boolean' ? (br['flipV'] as boolean) : undefined
+      const block: DeckBlock = { x, y, w, h, lines, ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}), kind, ...(paras ? { paras } : {}), ...(mediaRef !== undefined ? { mediaRef } : {}), ...(alt !== undefined ? { alt } : {}), ...(table ? { table } : {}), ...(chartLabel !== undefined ? { chartLabel } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(geom ? { geom } : {}), ...(rot !== undefined ? { rot } : {}), ...(flipH !== undefined ? { flipH } : {}), ...(flipV !== undefined ? { flipV } : {}) }
+      if (block.paras && block.paras.length > 0) {
+        block.lines = deckBlockLines(block)
+      } else if ((!block.paras || block.paras.length === 0) && block.lines.length > 0) {
+        block.paras = block.lines.map((text) => ({ runs: [{ text }] }))
+      } else if ((!block.paras || block.paras.length === 0) && block.lines.length === 0 && (block.fill || block.line || block.geom || block.rot !== undefined || block.flipH || block.flipV)) {
+        // keep text-less decorative shape with empty lines/paras if it carries visual props
+        block.lines = []
+        block.paras = []
+      }
+      return block
+    })
+    return { bg, fg, blocks }
+  })
+  return { version: 2, width, height, slides }
+}
+
+export function pickFg(bg: string): string {
+  const hex = bg.startsWith('#') ? bg.slice(1) : bg
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) return '#111'
+  const r = parseInt(hex.slice(0, 2), 16)
+  const g = parseInt(hex.slice(2, 4), 16)
+  const b = parseInt(hex.slice(4, 6), 16)
+  const lum = 0.299 * r + 0.587 * g + 0.114 * b
+  return lum >= 128 ? '#111' : '#fff'
+}

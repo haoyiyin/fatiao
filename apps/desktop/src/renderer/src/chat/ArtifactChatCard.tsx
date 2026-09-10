@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Artifact } from '../types/session'
 import FormatGlyph from '../output/FormatGlyph'
 import { displayArtifactTitle } from '../output/formats'
+import type { DocBlock, DocRun } from '@fatiao/shared'
 import { toEditorContent } from '../output/artifactContent'
 import { PdfThumb } from '../output/pdf/PdfViewer'
 
@@ -59,7 +60,7 @@ function previewSnippet(content: unknown): string | null {
       return text.length > 110 ? text.slice(0, 110) + '…' : text
     }
     case 'doc': {
-      const text = c.doc.blocks.flatMap((b) => (b.kind === 'table' ? b.rows.flat(2).map((r) => r.text) : b.runs.map((r) => r.text))).join(' ')
+      const text = c.doc.blocks.flatMap((b: DocBlock) => (b.kind === 'table' ? b.rows.flat(2).map((r: DocRun) => r.text) : b.runs.map((r: DocRun) => r.text))).join(' ')
         .replace(/\s+/g, ' ').trim()
       return text.length > 110 ? text.slice(0, 110) + '…' : text || null
     }

@@ -4,6 +4,7 @@
 import { createRequire } from 'module'
 const require = createRequire(import.meta.url)
 const { createJiti } = require('jiti')
+import { readFileSync } from 'fs'
 import { dirname } from 'path'
 import { fileURLToPath } from 'url'
 
@@ -139,7 +140,7 @@ function countTag(html, tag) {
   }
   const h2 = renderDeck(m2)
   // should still render p
-  assert(h2.includes('<p>'), '9 plain block has <p>')
+  assert(h2.includes('<p'), '9 plain block has <p>')
 }
 
 // extra: renderSlide exported
@@ -158,4 +159,302 @@ function countTag(html, tag) {
   assert(countTag(html, 'p') === 0, 'extra empty lines no <p>')
 }
 
+// 10) slide frame follows model.width/height
+{
+  const m960 = { version: 1, width: 960, height: 540, slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['x'] }] }] }
+  const h960 = renderDeck(m960)
+  assert(h960.includes('width:960px'), '10 width 960px')
+  assert(h960.includes('height:540px'), '10 height 540px')
+  const m1280 = { version: 1, width: 1280, height: 720, slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['x'] }] }] }
+  const h1280 = renderDeck(m1280)
+  assert(h1280.includes('width:1280px'), '10 width 1280px (second probe)')
+  assert(h1280.includes('height:720px'), '10 height 720px (second probe)')
+}
+
+// 11) paras rich text: bold/italic/underline runs, bullet marker, level indent, align
+{
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['fallback'],
+      paras: [
+        { runs: [{ text: 'bold', bold: true }, { text: 'italic', italic: true }, { text: 'underline', underline: true }, { text: 'colored', color: '#ff0000', size: 18 }], align: 'ctr' },
+        { runs: [{ text: 'bullet text' }], bullet: true, level: 1, align: 'l' },
+        { runs: [{ text: 'right' }], align: 'r' },
+      ]
+    }] }]
+  }
+  const html = renderDeck(model)
+  assert(html.includes('<strong>'), '11 bold <strong>')
+  assert(html.includes('<em>'), '11 italic <em>')
+  assert(html.includes('<u>'), '11 underline <u>')
+  assert(html.includes('#ff0000') || html.includes('#FF0000'), '11 run color')
+  assert(html.includes('font-size:18px'), '11 run size 18px')
+  // bullet marker via ul/li
+  assert(html.includes('<ul') && html.includes('<li'), '11 bullet ul/li')
+  // level indentation (margin-left or padding)
+  assert(html.includes('margin-left') || html.includes('padding-left'), '11 level indent')
+  assert(html.includes('text-align:center'), '11 align center')
+  assert(html.includes('text-align:left') || html.includes('text-align: left'), '11 align left bullet')
+  assert(html.includes('text-align:right'), '11 align right')
+}
+
+// 12) legacy lines still renders
+{
+  const model = { version: 1, width: 1280, height: 720, slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['legacy line one', 'legacy line two'] }] }] }
+  const html = renderDeck(model)
+  assert(html.includes('legacy line one'), '12 legacy line one')
+  assert(html.includes('legacy line two'), '12 legacy line two')
+}
+
+// 13) table block
+{
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'table',
+      table: { rows: 2, cols: 2, cells: [['a', '<script>alert(1)</script>'], ['c', null]] }
+    }] }]
+  }
+  const html = renderDeck(model)
+  assert(html.includes('<table'), '13 has <table>')
+  assert(countTag(html, 'tr') === 2, `13 2 rows got ${countTag(html, 'tr')}`)
+  assert(countTag(html, 'td') === 4, `13 4 cells got ${countTag(html, 'td')}`)
+  assert(!html.includes('<script'), '13 no raw <script')
+  assert(html.includes('&lt;script&gt;'), '13 escaped <script>')
+  // null cell renders empty td
+  assert(html.includes('<td'), '13 has td')
+}
+
+// 14) chart placeholder renders label
+{
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'chart', chartLabel: 'My Chart' }] }]
+  }
+  const html = renderDeck(model)
+  assert(html.includes('My Chart'), '14 chart label')
+  // placeholder has dashed border
+  assert(html.includes('dashed'), '14 chart dashed border')
+}
+
+// 15) image block with resolver and without
+{
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 50, h: 50, lines: [], kind: 'image', mediaRef: 'abc.png', alt: 'my alt' }] }]
+  }
+  const withUri = renderDeck(model, { mediaDataUri: () => 'data:image/png;base64,AAA=' })
+  assert(withUri.includes('<img'), '15 with resolver has <img')
+  assert(withUri.includes('data:image/png;base64,AAA='), '15 img src data uri')
+  assert(withUri.includes('object-fit:contain'), '15 img object-fit contain')
+  const without = renderDeck(model)
+  assert(!without.includes('<img'), '15 no resolver no <img>')
+  assert(without.includes('my alt'), '15 placeholder has alt')
+  const nullResolver = renderDeck(model, { mediaDataUri: () => null })
+  assert(!nullResolver.includes('<img'), '15 null resolver no <img>')
+  assert(nullResolver.includes('my alt'), '15 null resolver placeholder has alt')
+  // renderSlide also accepts opts
+  const s = { bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 50, h: 50, lines: [], kind: 'image', mediaRef: 'abc.png', alt: 'alt2' }] }
+  const slideHtml = renderSlide(s, 0, { mediaDataUri: () => 'data:image/png;base64,BBB=' })
+  assert(slideHtml.includes('<img'), '15 renderSlide with resolver has <img>')
+}
+
+// 16) small h still emits all text (no clipping)
+{
+  const model = {
+    version: 1, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 80, h: 1, lines: ['alpha', 'beta', 'gamma'] }] }]
+  }
+  const html = renderDeck(model)
+  assert(html.includes('alpha'), '16 alpha visible despite small h')
+  assert(html.includes('beta'), '16 beta visible despite small h')
+  assert(html.includes('gamma'), '16 gamma visible despite small h')
+  // also with paras
+  const m2 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 80, h: 1, lines: ['fallback'], paras: [{ runs: [{ text: 'paraA' }] }, { runs: [{ text: 'paraB' }] }] }] }]
+  }
+  const h2 = renderDeck(m2)
+  assert(h2.includes('paraA'), '16 paraA visible')
+  assert(h2.includes('paraB'), '16 paraB visible')
+  // text blocks should have overflow:visible
+  assert(html.includes('overflow:visible') || h2.includes('overflow:visible'), '16 overflow:visible on text block')
+}
+
+// duplication guard: deckLayout.ts must not redeclare slide rendering bodies
+{
+  const layoutPath = new URL('../../renderer/src/output/editors/deckLayout.ts', import.meta.url)
+  const layoutSrc = readFileSync(layoutPath, 'utf8')
+  const dupes = [
+    { pat: /function\s+esc\s*\(/, label: 'deckLayout must not declare esc body (use shared)' },
+    { pat: /function\s+normHex\s*\(/, label: 'deckLayout must not declare normHex body' },
+    { pat: /function\s+renderRun\s*\(/, label: 'deckLayout must not declare renderRun body' },
+    { pat: /function\s+renderPara\s*\(/, label: 'deckLayout must not declare renderPara body' },
+    { pat: /function\s+renderBlockInner\s*\(/, label: 'deckLayout must not declare renderBlockInner body' },
+  ]
+  for (const { pat, label } of dupes) {
+    const has = pat.test(layoutSrc)
+    assert(!has, label)
+  }
+  // buildSlideHtml may exist only as a thin wrapper delegating to shared — not a full body duplicate
+  {
+    const hasFn = /function\s+buildSlideHtml\s*\(/.test(layoutSrc)
+    const isWrapper = layoutSrc.includes('sharedBuildSlideHtml')
+    // wrapper is allowed; standalone body is not
+    if (hasFn) assert(isWrapper, 'deckLayout must not declare buildSlideHtml body (use shared)')
+  }
+  // but it must import/re-export them from shared
+  assert(layoutSrc.includes('@fatiao/shared') || layoutSrc.includes('from \'@fatiao/shared\'') || layoutSrc.includes('from "@fatiao/shared"'), 'deckLayout imports from @fatiao/shared')
+  assert(layoutSrc.includes('esc') && layoutSrc.includes('renderRun'), 'deckLayout re-exports/uses esc/renderRun')
+}
+
+// 17) shape layer: fill/line/geom/transform/regression guards
+function blockStyle(html, idx) {
+  const re = new RegExp('data-bp-block="' + idx + '"[^>]*style="([^"]*)"')
+  const m = html.match(re)
+  return m ? m[1] : ''
+}
+function slideBlocks(html) { return html }
+
+// 17a solid fill
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], fill: { kind: 'solid', color: '#FF0000' } }] }] }
+  const html = renderDeck(model)
+  const s = blockStyle(html, 0)
+  assert(s.includes('background:#FF0000'), '17a solid fill background:#FF0000 in block style: ' + s)
+}
+// 17b solid fill with alpha -> rgba
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], fill: { kind: 'solid', color: '#FF0000', alpha: 0.5 } }] }] }
+  const html = renderDeck(model)
+  const s = blockStyle(html, 0)
+  assert(s.includes('rgba(') && s.includes('255') , '17b solid alpha rgba present: ' + s)
+  assert(s.includes('rgba(255,0,0,0.5)'), '17b rgba(255,0,0,0.5): ' + s)
+}
+// 17c gradient
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], fill: { kind: 'gradient', color: '#FF0000', color2: '#0000FF', angle: 90 } }] }] }
+  const html = renderDeck(model)
+  const s = blockStyle(html, 0)
+  assert(s.includes('linear-gradient(90deg, #FF0000, #0000FF)'), '17c gradient linear-gradient(90deg, #FF0000, #0000FF): ' + s)
+}
+// 17d picture fill with resolver and without
+{
+  const hex40 = 'a'.repeat(40)
+  const ref = hex40 + '.png'
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], fill: { kind: 'picture', mediaRef: ref } }] }] }
+  const withUri = renderDeck(model, { mediaDataUri: (r) => r === ref ? 'data:image/png;base64,AAA' : null })
+  assert(withUri.includes('background-image:url("data:'), '17d picture with resolver background-image:url("data:)')
+  const without = renderDeck(model)
+  assert(without.includes('data-bp-block="0"'), '17d picture without resolver still has block')
+  const sWithout = blockStyle(without, 0)
+  assert(sWithout.length > 0 && (sWithout.includes('#E5E7EB') || sWithout.includes('background:')), '17d picture without resolver fallback background: ' + sWithout)
+  assert(without.length > 200, '17d picture without resolver non-empty html')
+  const nullResolver = renderDeck(model, { mediaDataUri: () => null })
+  assert(nullResolver.includes('data-bp-block="0"'), '17d picture null resolver still has block')
+}
+// 17e line variants
+{
+  const mDash = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], line: { color: '#00FF00', width: 2, dash: 'dash' } }] }] }
+  const htmlDash = renderDeck(mDash)
+  const sDash = blockStyle(htmlDash, 0)
+  assert(sDash.includes('border:2pt dashed #00FF00'), '17e line dash border:2pt dashed #00FF00: ' + sDash)
+  const mNone = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], line: { none: true } }] }] }
+  const sNone = blockStyle(renderDeck(mNone), 0)
+  assert(!sNone.includes('border:'), '17e line none no border: ' + sNone)
+  const mSolid = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], line: { color: '#00FF00', width: 1 } }] }] }
+  const sSolid = blockStyle(renderDeck(mSolid), 0)
+  assert(sSolid.includes('border:1pt solid #00FF00'), '17e line solid border:1pt solid #00FF00: ' + sSolid)
+}
+// 17f geom
+{
+  const mRR = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], geom: 'roundRect' }] }] }
+  const sRR = blockStyle(renderDeck(mRR), 0)
+  assert(sRR.includes('border-radius:'), '17f roundRect border-radius present: ' + sRR)
+  assert(sRR.includes('border-radius:12px'), '17f roundRect 12px: ' + sRR)
+  const mEl = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], geom: 'ellipse' }] }] }
+  const sEl = blockStyle(renderDeck(mEl), 0)
+  assert(sEl.includes('border-radius:50%'), '17f ellipse border-radius:50%: ' + sEl)
+}
+// 17g rot + flipH
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['t'], rot: 270, flipH: true }] }] }
+  const s = blockStyle(renderDeck(model), 0)
+  assert(s.includes('rotate(270deg)'), '17g rotate(270deg): ' + s)
+  assert(s.includes('scaleX(-1)'), '17g scaleX(-1): ' + s)
+  assert(s.includes('transform:'), '17g has transform: ' + s)
+}
+// 17h regression: no text/no paras but fill+geom -> non-empty
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, fill: { kind: 'solid', color: '#FF0000' }, geom: 'roundRect' }] }] }
+  const html = renderDeck(model)
+  const s = blockStyle(html, 0)
+  assert(s.includes('background:#FF0000'), '17h textless fill still has background: ' + s)
+  assert(html.includes('data-bp-block="0"'), '17h has data-bp-block')
+  assert(html.includes('</div>'), '17h has closing </div>')
+  // block markup must not be empty div
+  const blockRe = /data-bp-block="0"[^>]*>[\s\S]*?<\/div>/
+  const m = html.match(blockRe)
+  assert(m && m[0].length > 30, '17h block markup non-empty length>30: ' + (m ? m[0].slice(0,120) : 'no match'))
+  assert(m && m[0].includes('&#8203;'), '17h placeholder &#8203; injected')
+}
+// 17i no stray styles on plain blocks
+{
+  const model = { version: 2, width: 1280, height: 720, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 50, h: 30, lines: ['plain'] }] }] }
+  const html = renderDeck(model)
+  const s = blockStyle(html, 0)
+  assert(!s.includes('background:'), '17i plain no background: ' + s)
+  assert(!s.includes('border-radius'), '17i plain no border-radius: ' + s)
+  assert(!s.includes('transform:'), '17i plain no transform: ' + s)
+  // also ensure no border injected
+  assert(!s.includes('border:'), '17i plain no border: ' + s)
+}
+
+
+// 18) deck print stylesheet: one style, @page size matches model, pagination rules, renderSlide regression
+{
+  const model = {
+    version: 1, width: 1280, height: 720,
+    slides: [
+      { bg: '#FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['a'] }] },
+      { bg: '#FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['b'] }] },
+    ]
+  }
+  const html = renderDeck(model)
+  const styleCount = (html.match(/<style/g) || []).length
+  assert(styleCount === 1, '18 exactly one <style (got '+styleCount+')')
+  assert(html.includes('<style data-deck-print>') || html.includes('data-deck-print'), '18 style has data-deck-print marker')
+  // @page with model dims
+  assert(html.includes('@page{size:1280px 720px') || html.includes('@page {size:1280px 720px') || html.includes('@page{size: 1280px 720px') || /@page\s*\{\s*size:\s*1280px\s+720px/.test(html), '18 @page size 1280px 720px')
+  assert(html.includes('margin:0') || html.includes('margin: 0'), '18 @page margin 0')
+  assert(html.includes('break-after:page') || html.includes('break-after: page'), '18 break-after page')
+  assert(html.includes('break-inside:avoid') || html.includes('break-inside: avoid'), '18 break-inside avoid')
+  assert(html.includes('overflow:visible') || html.includes('overflow: visible'), '18 overflow visible in print media')
+  assert(html.includes('.slide:last-child'), '18 last-child break-after auto')
+  // style is before first slide section
+  assert(html.indexOf('<style') < html.indexOf('<section'), '18 style before first section')
+  // different model dims reflect
+  const m960 = { version: 1, width: 960, height: 540, slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['x'] }] }] }
+  const h960 = renderDeck(m960)
+  assert(/@page\s*\{\s*size:\s*960px\s+540px/.test(h960), '18 @page size 960px 540px for 960 model')
+
+  // regression: buildSlideHtml output unchanged (strip print style and compare)
+  // renderSlide must NOT emit print style
+  const singleSlide = { bg: '#FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 80, h: 20, lines: ['hello world'] }] }
+  const slideHtml = renderSlide(singleSlide, 0)
+  assert(!slideHtml.includes('@page') && !slideHtml.includes('data-deck-print'), '18 renderSlide has no print style')
+  assert(slideHtml.includes('class="slide"'), '18 renderSlide still has slide section')
+  assert(slideHtml.trim().startsWith('<section'), '18 renderSlide starts with <section')
+
+  // slide sections byte-identical to before: strip style and compare section count/content
+  const stripped = html.replace(/<style[^>]*>[\s\S]*?<\/style>/, '')
+  assert((stripped.match(/<section/g) || []).length === 2, '18 stripped still 2 sections')
+  assert(stripped.includes('hello') === false, '18 stripped sentinel (no false positive)')
+  assert(stripped.includes('data-bp-slide="0"') && stripped.includes('data-bp-slide="1"'), '18 stripped has both slides')
+
+  // empty deck still empty (no stray style)
+  assert(renderDeck({ version: 1, width: 1280, height: 720, slides: [] }) === '', '18 empty still empty')
+  assert(renderDeck(null) === '', '18 null still empty')
+}
 console.log('renderDeck.selfcheck: all passed')

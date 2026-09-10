@@ -1,26 +1,6 @@
-// ── Renderer-local artifact content normalizer ──
-//
-// Mirrored office JSON models — keep in sync with apps/desktop/src/main/artifact/officeModel.ts
-// (renderer does not import from main; see useAgentBridge comment: renderer owns its own copy).
-// Keep this block identical to officeModel.ts; only the EditorContent union / mappers add the
-// type:'doc'|'sheet'|'deck' wrappers.
-
-export type DocRun = { text: string; bold?: boolean; italic?: boolean }
-export type DocBlock =
-  | { kind: 'paragraph'; runs: DocRun[] }
-  | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
-  | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
-  | { kind: 'table'; rows: DocRun[][][] }
-export type DocModel = { version: 1; blocks: DocBlock[] }
-
-export type CellValue = { t: 's'; v: string } | { t: 'n'; v: number } | { t: 'b'; v: boolean } | { t: 'e' }
-export type SheetCell = { ref: string; row: number; col: number; value: CellValue }
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number }
-export type SheetModel = { version: 1; sheets: SheetTab[] }
-
-export type DeckBlock = { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number }
-export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[] }
-export type DeckModel = { version: 1; width: 1280; height: 720; slides: DeckSlide[] }
+// Office model types re-exported from @fatiao/shared (single source of truth).
+import type { DocModel, SheetModel, DeckModel } from '@fatiao/shared'
+export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckSlide, DeckModel } from '@fatiao/shared'
 //
 // Disk (main) schema uses `format` as the discriminatedUnion key:
 //   { format: 'document', markdown } | { format: 'spreadsheet', columns, rows } | ...

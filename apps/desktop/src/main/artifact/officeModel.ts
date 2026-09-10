@@ -1,20 +1,27 @@
 import { z } from 'zod'
+import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+import { normalizeDeck as sharedNormalizeDeck, deckBlockLines as sharedDeckBlockLines } from '@fatiao/shared'
+
+import { CURRENT_PIPELINE_VERSION } from '@fatiao/shared'
+export { CURRENT_PIPELINE_VERSION }
+
+export function artifactNeedsRefresh(doc: { pipelineVersion?: number } | null | undefined): boolean {
+  if (!doc) return false
+  const v = typeof doc.pipelineVersion === 'number' ? doc.pipelineVersion : 0
+  return v < CURRENT_PIPELINE_VERSION
+}
 
 // ── DocModel ────────────────────────────────────────────────────────────────
-
-export type DocRun = { text: string; bold?: boolean; italic?: boolean }
-export type DocBlock =
-  | { kind: 'paragraph'; runs: DocRun[] }
-  | { kind: 'heading'; level: 1 | 2 | 3; runs: DocRun[] }
-  | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
-  | { kind: 'table'; rows: DocRun[][][] } // rows[row][cell] = runs[]
-
-export type DocModel = { version: 1; blocks: DocBlock[] }
 
 const DocRunSchema = z.object({
   text: z.string(),
   bold: z.boolean().optional(),
   italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  color: z.string().optional(),
+  size: z.number().optional(),
+  fontFamily: z.string().optional(),
 })
 
 const DocBlockSchema = z.discriminatedUnion('kind', [
@@ -31,15 +38,7 @@ export const DocModelSchema = z.object({
 
 // ── SheetModel ────────────────────────────────────────────────────────────
 
-export type CellValue =
-  | { t: 's'; v: string }
-  | { t: 'n'; v: number }
-  | { t: 'b'; v: boolean }
-  | { t: 'e' }
-
-export type SheetCell = { ref: string; row: number; col: number; value: CellValue }
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number }
-export type SheetModel = { version: 1; sheets: SheetTab[] }
+// (CellValue/SheetCell/SheetTab/SheetModel re-exported from @fatiao/shared above)
 
 const CellValueSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('s'), v: z.string() }),
@@ -53,6 +52,7 @@ const SheetCellSchema = z.object({
   row: z.number().int().min(0),
   col: z.number().int().min(0),
   value: CellValueSchema,
+  formula: z.string().optional(),
 })
 
 const SheetTabSchema = z.object({
@@ -60,6 +60,8 @@ const SheetTabSchema = z.object({
   cells: z.array(SheetCellSchema),
   maxRow: z.number().int().min(0),
   maxCol: z.number().int().min(0),
+  colWidths: z.record(z.coerce.number().int().min(0), z.number().positive().max(255)).optional(),
+  rowHeights: z.record(z.coerce.number().int().min(0), z.number().positive().max(409)).optional(),
 })
 
 export const SheetModelSchema = z.object({
@@ -69,19 +71,45 @@ export const SheetModelSchema = z.object({
 
 // ── DeckModel ─────────────────────────────────────────────────────────────
 
-export type DeckBlock = {
-  x: number
-  y: number
-  w: number
-  h: number // percent, relative 1280x720
-  lines: string[]
-  color?: string
-  size?: number
-}
+// (DeckRun/DeckPara/DeckBlockKind/DeckTable/DeckBlock/DeckSlide/DeckModel re-exported from @fatiao/shared above)
 
-export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[] }
-export type DeckModel = { version: 1; width: 1280; height: 720; slides: DeckSlide[] }
+const DeckRunSchema = z.object({
+  text: z.string(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  color: z.string().optional(),
+  size: z.number().optional(),
+})
 
+const DeckParaSchema = z.object({
+  runs: z.array(DeckRunSchema),
+  level: z.number().int().min(0).optional(),
+  bullet: z.boolean().optional(),
+  align: z.enum(['l', 'ctr', 'r']).optional(),
+})
+
+// ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
+const DeckTableSchema = z.object({
+  rows: z.number().int().min(0),
+  cols: z.number().int().min(0),
+  cells: z.array(z.array(z.union([z.string(), z.null()]))),
+})
+
+const DeckFillSchema = z.object({
+  kind: z.enum(['solid', 'gradient', 'picture', 'none']),
+  color: z.string().optional(),
+  color2: z.string().optional(),
+  angle: z.number().optional(),
+  mediaRef: z.string().optional(),
+  alpha: z.number().min(0).max(1).optional(),
+})
+const DeckLineSchema = z.object({
+  color: z.string().optional(),
+  width: z.number().optional(),
+  dash: z.string().optional(),
+  none: z.boolean().optional(),
+})
 const DeckBlockSchema = z.object({
   x: z.number(),
   y: z.number(),
@@ -90,6 +118,18 @@ const DeckBlockSchema = z.object({
   lines: z.array(z.string()),
   color: z.string().optional(),
   size: z.number().optional(),
+  kind: z.enum(['text', 'image', 'table', 'chart']).optional(),
+  paras: z.array(DeckParaSchema).optional(),
+  mediaRef: z.string().optional(),
+  alt: z.string().optional(),
+  table: DeckTableSchema.optional(),
+  chartLabel: z.string().optional(),
+  fill: DeckFillSchema.optional(),
+  line: DeckLineSchema.optional(),
+  geom: z.string().optional(),
+  rot: z.number().optional(),
+  flipH: z.boolean().optional(),
+  flipV: z.boolean().optional(),
 })
 
 const DeckSlideSchema = z.object({
@@ -99,11 +139,22 @@ const DeckSlideSchema = z.object({
 })
 
 export const DeckModelSchema = z.object({
-  version: z.literal(1),
-  width: z.literal(1280),
-  height: z.literal(720),
+  version: z.union([z.literal(1), z.literal(2)]),
+  width: z.number().positive().default(1280),
+  height: z.number().positive().default(720),
   slides: z.array(DeckSlideSchema),
 })
+
+// ── Deck helpers (pure) ─────────────────────────────────────────────────
+
+export function deckBlockLines(block: DeckBlock): string[] {
+  return sharedDeckBlockLines(block as unknown as Parameters<typeof sharedDeckBlockLines>[0])
+}
+
+// ponytail: ceiling is "normalize to v2 with line/para symmetry + defaults"; upgrade when nested validation/migration needed.
+export function normalizeDeck(model: DeckModel | unknown): DeckModel {
+  return sharedNormalizeDeck(model) as unknown as DeckModel
+}
 
 // ── pickFg ────────────────────────────────────────────────────────────────
 

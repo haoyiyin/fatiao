@@ -4,12 +4,32 @@
 import { createRequire } from 'module'
 const require = createRequire(import.meta.url)
 const { createJiti } = require('jiti')
-import { dirname } from 'path'
+import { dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
+import { readFileSync } from 'fs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
 const { renderDoc, renderDocBlock } = await jiti.import('./renderDoc.ts')
+
+// Guard: DocEditor must import renderDoc, not re-declare esc/renderRuns/renderDoc
+{
+  const p = resolve(here, '../../renderer/src/output/editors/DocEditor.tsx')
+  const src = readFileSync(p, 'utf8')
+  const hasImport = /from\s+['"]@fatiao\/shared['"]/.test(src) && /renderDoc/.test(src)
+  assert(hasImport, 'guard DocEditor imports renderDoc from @fatiao/shared')
+  const declaresLocal = /(^|\n)\s*function\s+(esc|renderRuns|renderDoc)\s*\(/.test(src)
+  assert(!declaresLocal, 'guard DocEditor does not declare own esc/renderRuns/renderDoc')
+}
+// Guard: renderDoc.ts must be thin re-export, not re-implementation
+{
+  const p = resolve(here, './renderDoc.ts')
+  const src = readFileSync(p, 'utf8')
+  const isReexport = /export\s*\{[^}]*renderDoc[^}]*\}\s*from\s*['"]@fatiao\/shared['"]/.test(src)
+  assert(isReexport, 'guard renderDoc.ts re-exports from @fatiao/shared')
+  const hasImpl = /function\s+esc\s*\(/.test(src) || /function\s+renderRuns\s*\(/.test(src)
+  assert(!hasImpl, 'guard renderDoc.ts does not re-implement esc/renderRuns')
+}
 
 function assert(cond, label) {
   if (!cond) { console.error('FAIL:', label); process.exit(1) }
@@ -156,6 +176,49 @@ function countTag(html, tag) {
 // extra: renderDocBlock exported
 {
   assert(typeof renderDocBlock === 'function', 'extra renderDocBlock exported')
+}
+
+// 11 CJK fallback chain (option a) + no fontFamily + quote escaping
+{
+  // Calibri run must emit fallback chain
+  const m = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'hi', fontFamily: 'Calibri' }] }] }
+  const html = renderDoc(m)
+  // extract style="..."
+  const sm = html.match(/style="([^"]*)"/)
+  assert(sm, '11 has style attr for Calibri run')
+  const style = sm[1]
+  // decode &quot; for inspection (renderDoc escapes quotes)
+  const decoded = style.replace(/&quot;/g, '"')
+  assert(decoded.includes('Calibri'), '11 Calibri present')
+  // at least two CJK families
+  const cjkFamilies = ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC']
+  let cjkCount = 0
+  for (const f of cjkFamilies) if (decoded.includes(f)) cjkCount++
+  assert(cjkCount >= 2, `11 at least 2 CJK families got ${cjkCount} in ${decoded}`)
+  // ends with generic family
+  assert(/sans-serif\s*$/.test(decoded), `11 ends with sans-serif got ${decoded}`)
+  // Calibri quoted and first
+  assert(decoded.indexOf('Calibri') < decoded.indexOf('Microsoft YaHei'), '11 Calibri before CJK fallback')
+  assert(decoded.includes('"Calibri"'), '11 Calibri quoted')
+  // no fontFamily -> no font-family
+  const m2 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'plain' }] }] }
+  const html2 = renderDoc(m2)
+  assert(!html2.includes('font-family'), '11 no fontFamily emits no font-family')
+  // bold without fontFamily also no font-family
+  const m2b = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'b', bold: true }] }] }
+  assert(!renderDoc(m2b).includes('font-family'), '11 bold without fontFamily still no font-family')
+  // quote escaping
+  const m3 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamily: 'Foo"Bar' }] }] }
+  const html3 = renderDoc(m3)
+  // raw HTML must not contain unescaped Foo"Bar inside style breaking attribute: the style attr value is quoted with " so an unescaped " would break it
+  // esc() encodes " as &quot;, cssQuote encodes inner " as \" then esc -> \&quot;
+  assert(html3.includes('Foo\\&quot;Bar'), `11 quote escaped got ${html3}`)
+  // also not produce broken CSS like font-family:Foo"Bar
+  assert(!html3.includes('font-family:Foo"Bar'), '11 no broken CSS')
+  // backslash handling sanity
+  const m4 = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'x', fontFamily: 'A\\B' }] }] }
+  const html4 = renderDoc(m4)
+  assert(html4.includes('A\\\\B') || html4.includes('A\\B'), '11 backslash preserved')
 }
 
 console.log('renderDoc.selfcheck: all passed')
