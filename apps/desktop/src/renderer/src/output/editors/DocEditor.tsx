@@ -3,7 +3,9 @@ import type { EditorContent, DocModel } from '../artifactContent'
 import { LexicalComposer } from '@lexical/react/LexicalComposer'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { ContentEditable } from '@lexical/react/LexicalContentEditable'
-import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin'
+import { HistoryPlugin, createEmptyHistoryState } from '@lexical/react/LexicalHistoryPlugin'
+import type { HistoryState } from '@lexical/react/LexicalHistoryPlugin'
+import { CJK_FALLBACK } from '@fatiao/shared'
 import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { ListPlugin } from '@lexical/react/LexicalListPlugin'
 import { TablePlugin } from '@lexical/react/LexicalTablePlugin'
@@ -38,6 +40,12 @@ const EMPTY_TB: ToolbarState = { boldActive: false, italicActive: false, underli
 
 // Undo routing: (a) Lexical HistoryPlugin owns Ctrl+Z inside the editor (fast, in-place, per-keystroke granularity); app-level undo/redo increments applyEpoch and re-seeds the editor. Both histories coexist without fighting.
 const BURST_MS = 900
+// Retry interval used only while an IME composition is still in flight.
+const COMPOSE_RETRY_MS = 120
+// Document font stack: latin/system faces first, then the CJK chain whose single source of truth
+// is CJK_FALLBACK (@fatiao/shared → packages/shared/src/office/renderDoc.ts). The editable surface
+// gets it inline from TS so the family list is never duplicated inside App.css.
+const DOC_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial' + CJK_FALLBACK
 
 function LexicalInner({
   draft,
@@ -58,13 +66,36 @@ function LexicalInner({
   const lastAppliedRef = useRef<string | null>(null)
   const lastExportedRef = useRef<string | null>(null)
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const composeRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<DocModel | null>(null)
   const lastApplyEpochRef = useRef<number | undefined>(applyEpoch)
+  // re-run token for a re-seed that had to wait for compositionend
+  const [composeTick, setComposeTick] = useState(0)
+  // We own the HistoryPlugin stack so an applyEpoch re-seed can drop it (see resetHistory).
+  const historyState = useMemo<HistoryState>(() => createEmptyHistoryState(), [])
+
+  // History token: resetHistory empties the engine's own undo/redo stack. HistoryState is a plain
+  // mutable object ({ current, undoStack, redoStack }) and HistoryPlugin accepts it via
+  // externalHistoryState, so clearing in place mirrors @lexical/history's internal clearHistory().
+  const resetHistory = useCallback(() => {
+    historyState.undoStack.length = 0
+    historyState.redoStack.length = 0
+    historyState.current = null
+  }, [historyState])
 
   const doFlush = useCallback(() => {
     if (flushTimerRef.current) { clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     const pending = pendingSaveRef.current
     if (!pending) return
+    // IME guard — verified on lexical@0.50.0: dist/LexicalEditor.d.ts:633 `isComposing(): boolean`.
+    // Mid-composition the serialized model is a half-composed candidate, so defer the write and
+    // let compositionend (or the retry below) land it once the candidate is committed.
+    if (editor.isComposing()) {
+      if (composeRetryRef.current === null) {
+        composeRetryRef.current = setTimeout(() => { composeRetryRef.current = null; doFlush() }, COMPOSE_RETRY_MS)
+      }
+      return
+    }
     const json = JSON.stringify(pending)
     if (json === lastExportedRef.current || json === lastAppliedRef.current) {
       pendingSaveRef.current = null
@@ -74,14 +105,24 @@ function LexicalInner({
     lastAppliedRef.current = json
     pendingSaveRef.current = null
     setDraft({ type: 'doc', doc: pending })
-  }, [setDraft])
+  }, [setDraft, editor])
 
-  // ponytail: applyEpoch re-seed does NOT clear Lexical's own HistoryPlugin stack, so Ctrl+Z after an app undo can step back into pre-undo content — ceiling is a shared history token (editor.update with a history-clear) — upgrade in P4-S2
   // applyEpoch-driven re-seed: app replaced draft via undo/redo → flush pending burst then re-seed editor.
   // Re-seeding is not an edit: it must not push history and must not loop (lastApplied/lastExported reset).
+  // History token: because we pass externalHistoryState below, resetHistory() can drop the engine
+  // stack after the re-seed, so Ctrl+Z cannot step back into pre-undo content.
   useEffect(() => {
     if (applyEpoch === undefined) return
     if (applyEpoch === lastApplyEpochRef.current) return
+    // IME guard: never swap the document out from under an in-flight candidate. Wait for
+    // compositionend, then re-run this effect once via composeTick (one-shot listener, no loop).
+    if (editor.isComposing()) {
+      const root = editor.getRootElement()
+      if (!root) return
+      const onCompositionEnd = () => setComposeTick((t) => t + 1)
+      root.addEventListener('compositionend', onCompositionEnd, { once: true })
+      return () => root.removeEventListener('compositionend', onCompositionEnd)
+    }
     lastApplyEpochRef.current = applyEpoch
     if (!doc) return
     if (pendingSaveRef.current) doFlush()
@@ -89,14 +130,17 @@ function LexicalInner({
     lastAppliedRef.current = json
     lastExportedRef.current = json
     docModelToLexicalState(doc, editor)
+    // Drop the engine's own history so an in-editor Ctrl+Z cannot undo past the app-level undo.
+    resetHistory()
     const t = setTimeout(() => {
       try {
         const exported = JSON.stringify(lexicalStateToDocModel(editor.getEditorState()))
         lastExportedRef.current = exported
       } catch {}
+      resetHistory()
     }, 80)
     return () => clearTimeout(t)
-  }, [applyEpoch, doc, editor, doFlush])
+  }, [applyEpoch, doc, editor, doFlush, resetHistory, composeTick])
 
   // seed from model on mount / external change (own-save echo is filtered via lastExported/lastApplied).
   // If an external change arrives while the user has unsaved typing (pending burst), prefer keeping the user's text — do not clobber.
@@ -130,20 +174,34 @@ function LexicalInner({
   useEffect(() => {
     let cur: HTMLElement | null = null
     const onBlur = () => doFlush()
+    // compositionend: a burst that the isComposing() guard deferred is delivered here.
+    const onCompositionEnd = () => doFlush()
     const unregisterRoot = editor.registerRootListener((root) => {
-      if (cur) cur.removeEventListener('focusout', onBlur)
+      if (cur) {
+        cur.removeEventListener('focusout', onBlur)
+        cur.removeEventListener('compositionend', onCompositionEnd)
+      }
       cur = root
-      if (cur) cur.addEventListener('focusout', onBlur)
+      if (cur) {
+        cur.addEventListener('focusout', onBlur)
+        cur.addEventListener('compositionend', onCompositionEnd)
+      }
     })
     return () => {
       unregisterRoot()
-      if (cur) cur.removeEventListener('focusout', onBlur)
+      if (cur) {
+        cur.removeEventListener('focusout', onBlur)
+        cur.removeEventListener('compositionend', onCompositionEnd)
+      }
     }
   }, [editor, doFlush])
 
   useEffect(() => {
     return () => {
       if (flushTimerRef.current) { clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
+      if (composeRetryRef.current) { clearTimeout(composeRetryRef.current); composeRetryRef.current = null }
+      // Last-resort flush: unmount cannot defer, so persist even mid-composition — losing a
+      // half-typed candidate entirely is worse than serializing it.
       const pending = pendingSaveRef.current
       if (pending) {
         const json = JSON.stringify(pending)
@@ -315,7 +373,7 @@ function LexicalInner({
           className="bp-doc-contentEditable"
           aria-placeholder={locale === 'zh' ? '无文档内容' : 'No document content'}
           placeholder={<div className="bp-doc-placeholder" style={{ position: 'absolute', top: 16, left: 16, color: '#9ca3af', pointerEvents: 'none' }}>{locale === 'zh' ? '无文档内容' : 'No document content'}</div>}
-          style={{ outline: 'none', minHeight: '100%' }}
+          style={{ outline: 'none', minHeight: 'max(320px, 100%)', fontFamily: DOC_FONT_STACK }}
         />
       </div>
       <OnChangePlugin
@@ -327,7 +385,7 @@ function LexicalInner({
           void ed
         }}
       />
-      <HistoryPlugin />
+      <HistoryPlugin externalHistoryState={historyState} />
       <ListPlugin />
       <TablePlugin />
     </>

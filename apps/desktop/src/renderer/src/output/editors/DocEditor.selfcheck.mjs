@@ -40,7 +40,7 @@ ok(/draft.*setDraft.*locale/.test(src), 'props draft/setDraft/locale preserved')
 }
 {
   // applyEpoch-driven re-seed exists and is not a plain doc-change effect
-  const reSeed = src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[applyEpoch, doc, editor, doFlush\]\)/)?.[0] ?? ''
+  const reSeed = src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[applyEpoch, doc, editor, doFlush, resetHistory, composeTick\]\)/)?.[0] ?? ''
   ok(reSeed.length > 0, 'applyEpoch re-seed effect exists')
   ok(reSeed.includes('lastApplyEpochRef') && /applyEpoch === lastApplyEpochRef\.current/.test(reSeed), 're-seed only fires when applyEpoch actually changed')
   ok(reSeed.includes('docModelToLexicalState(doc, editor)'), 're-seed re-seeds the editor from the new draft')
@@ -131,5 +131,72 @@ ok(!/from\s+['\"]\.\/docSelection['\"]/.test(src) && !src.includes('docSelection
   console.log(resolvable ? 'INFO @lexical/selection resolvable via root node_modules (transitive; should be declared explicit)' : 'INFO @lexical/selection not resolvable — would need local helper')
   ok(src.includes('@lexical/selection'), 'imports from @lexical/selection')
 }
+
+// 12. editable surface styling: CJK font stack (from CJK_FALLBACK), min-height/padding, table borders
+{
+  const cssPath = join(here, '..', '..', 'App.css')
+  const css = existsSync(cssPath) ? readFileSync(cssPath, 'utf8') : ''
+  ok(css.length > 0, 'App.css readable from selfcheck')
+  ok(/\.bp-doc-contentEditable\s*\{/.test(css), '.bp-doc-contentEditable rule exists in App.css')
+  // The family list must be the real names, not a variable reference.
+  ok(/fontFamily:\s*DOC_FONT_STACK/.test(src), 'editable surface applies the font stack inline via DOC_FONT_STACK')
+  ok(/DOC_FONT_STACK\s*=\s*[^\n]*CJK_FALLBACK/.test(src), 'DOC_FONT_STACK is built from the CJK_FALLBACK constant (no duplicated family list)')
+  ok(/import \{ CJK_FALLBACK \} from '@fatiao\/shared'/.test(src), 'imports CJK_FALLBACK from @fatiao/shared (single source of truth)')
+  // CJK_FALLBACK's actual contents, asserted against the shared package.
+  let shared = ''
+  for (let d = here, i = 0; i < 10 && d !== dirname(d); i++) {
+    const cand = join(d, 'packages', 'shared', 'src', 'office', 'renderDoc.ts')
+    if (existsSync(cand)) { shared = readFileSync(cand, 'utf8'); break }
+    d = dirname(d)
+  }
+  ok(shared.length > 0, 'located packages/shared/src/office/renderDoc.ts by walking up from the selfcheck')
+  const cjk = shared.match(/export const CJK_FALLBACK = '([^']*)'/)?.[1] ?? ''
+  ok(cjk.length > 0, 'CJK_FALLBACK constant found in packages/shared/src/office/renderDoc.ts')
+  for (const fam of ['Microsoft YaHei', 'PingFang SC', 'Noto Sans SC']) {
+    ok(cjk.includes(fam), `CJK chain names ${fam} (asserted from the shared constant, not a variable)`)
+  }
+  const rule = css.match(/\.bp-doc-contentEditable\s*\{[^}]*\}/)?.[0] ?? ''
+  ok(/min-height:/.test(rule), 'editable surface has min-height (click target exists)')
+  ok(/padding:/.test(rule), 'editable surface has padding')
+  ok(/line-height:/.test(rule), 'editable surface has a comfortable line-height')
+  ok(/outline:\s*none/.test(css), 'focus outline suppressed on the editable surface')
+  ok(/\.bp-doc-contentEditable +table\s*\{/.test(css), 'table rule exists for the editable surface')
+  const cellRule = css.match(/\.bp-doc-contentEditable td,[\s\S]*?\}/)?.[0] ?? ''
+  ok(cellRule.length > 0 && /border:\s*1px solid/.test(cellRule), 'editable table cells carry a visible 1px border')
+  ok(/\.bp-doc-contentEditable +p\s*\{/.test(css) || /\.bp-doc-contentEditable p/.test(css), 'paragraph margin reset exists')
+  ok(/\.bp-doc-contentEditable +(ul|ol)/.test(css), 'list margin reset exists')
+  ok(!/\.bp-doc-iframe/.test(css), 'obsolete .bp-doc-iframe rule removed (verified unreferenced in tsx/ts/css/html)')
+  ok(!/\.bp-doc-iframe/.test(src) && !/bp-doc-iframe/.test(src), 'DocEditor.tsx does not reference .bp-doc-iframe')
+}
+
+// 13. IME / composition guards
+{
+  ok(/editor\.isComposing\(\)/.test(src), 'uses editor.isComposing() (lexical@0.50.0: dist/LexicalEditor.d.ts:633 isComposing(): boolean)')
+  const flushBody = src.match(/const doFlush = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\)/)?.[0] ?? ''
+  ok(flushBody.length > 0, 'doFlush body located')
+  ok(/editor\.isComposing\(\)/.test(flushBody), 'burst flush path is guarded by isComposing (no half-composed write)')
+  ok(/composeRetryRef/.test(flushBody), 'mid-composition flush is deferred, not dropped (retry timer)')
+  ok(/COMPOSE_RETRY_MS/.test(src), 'deferred flush uses a bounded retry interval (no busy loop)')
+  const reSeed = src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[applyEpoch, doc, editor, doFlush, resetHistory, composeTick\]\)/)?.[0] ?? ''
+  ok(reSeed.length > 0, 'applyEpoch re-seed effect located with composeTick dependency')
+  ok(/editor\.isComposing\(\)/.test(reSeed), 're-seed path is guarded by isComposing (in-flight candidate is not eaten)')
+  ok(/compositionend/.test(reSeed) && /\{ once: true \}/.test(reSeed), 're-seed waits on a one-shot compositionend listener, then re-runs')
+  ok(/composeTick/.test(reSeed) && /setComposeTick/.test(reSeed), 'deferred re-seed re-runs via the same effect dependency')
+  ok(/compositionend/.test(src.match(/registerRootListener[\s\S]*?\}, \[editor, doFlush\]\)/)?.[0] ?? ''), 'compositionend also triggers a trailing flush on the root element')
+}
+
+// 14. history token on re-seed
+{
+  ok(/createEmptyHistoryState/.test(src), 'creates an owned HistoryState (createEmptyHistoryState)')
+  ok(/<HistoryPlugin externalHistoryState=\{historyState\}/.test(src), 'HistoryPlugin is wired to the owned history state')
+  ok(/resetHistory\(\)/.test(src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[applyEpoch, doc, editor, doFlush, resetHistory, composeTick\]\)/)?.[0] ?? ''), 're-seed clears the engine history stack (Ctrl+Z cannot step into pre-undo content)')
+  ok(/undoStack\.length = 0/.test(src) && /redoStack\.length = 0/.test(src) && /current = null/.test(src), 'history clear empties undoStack/redoStack and nulls current (mirrors @lexical\/history clearHistory)')
+}
+
+// 15. cadence + no-op guard still intact
+ok(/const BURST_MS = 900\b/.test(src), '900ms burst cadence preserved')
+ok(/setTimeout\(doFlush, BURST_MS\)/.test(src), 'burst still schedules a trailing-edge flush at BURST_MS')
+ok(/json === lastExportedRef\.current \|\| json === lastAppliedRef\.current/.test(src), 'no-op write guard still present')
+ok(/focusout/.test(src), 'flush on blur preserved')
 
 console.log('DocEditor.selfcheck: all passed')
