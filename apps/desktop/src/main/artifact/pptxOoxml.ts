@@ -1,6 +1,7 @@
 import type { DeckModel } from './officeModel'
 
-// ponytail: minimal OOXML deck writer — jszip + hardcoded master/layout/theme. Upgrade when needing images/tables/charts.
+// ponytail: OOXML deck writer — per-run paras/bullets/alignment + real slide size + images/tables/charts (placeholder) + shape fills/outlines/rotation. Ceiling: shadows/effects, theme colour refs, custom geometry, notes, animations. Upgrade when those slices need structured emission.
+// ponytail: 96dpi px assumption shared with the parser/renderer; upgrade when non-96dpi sources appear
 
 function xmlEscape(s: string): string {
   s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
@@ -12,49 +13,170 @@ function normalizeHex6(v: string): string {
   return /^[0-9A-F]{6}$/.test(h) ? h : 'FFFFFF'
 }
 
-// 1280x720 px @96dpi -> 13.333in x 7.5in -> EMU = inch * 914400
-const EMU_W = Math.round((1280 / 96) * 914400) // 12192000
-const EMU_H = Math.round((720 / 96) * 914400) // 6858000
-
-function pctToEmuX(pct: number): number {
-  return Math.round((pct / 100) * EMU_W)
-}
-function pctToEmuY(pct: number): number {
-  return Math.round((pct / 100) * EMU_H)
-}
-function pctToEmuCx(pct: number): number {
-  return Math.round((pct / 100) * EMU_W)
-}
-function pctToEmuCy(pct: number): number {
-  return Math.round((pct / 100) * EMU_H)
+function normalizeHex6OrNull(v: string | undefined): string | null {
+  if (typeof v !== 'string') return null
+  const t = v.trim()
+  if (t === '') return null
+  const h = t.replace(/^#/, '').toUpperCase()
+  return /^[0-9A-F]{6}$/.test(h) ? h : null
 }
 
-export async function deckToPptx(model: DeckModel): Promise<Buffer> {
+function pxToEmu(px: number): number {
+  return Math.round((px / 96) * 914400)
+}
+
+function getSlideEmu(model: DeckModel): { w: number; h: number } {
+  const wPx = typeof model.width === 'number' && Number.isFinite(model.width) && model.width > 0 ? model.width : 1280
+  const hPx = typeof model.height === 'number' && Number.isFinite(model.height) && model.height > 0 ? model.height : 720
+  return { w: pxToEmu(wPx), h: pxToEmu(hPx) }
+}
+
+function sldSzType(cx: number, cy: number): string | null {
+  if (cx === 12192000 && cy === 6858000) return 'screen16x9'
+  if (cx === 9144000 && cy === 6858000) return 'screen4x3'
+  return null
+}
+
+const REF_RE = /^[0-9a-f]{40}\.[A-Za-z0-9]+$/
+const ALLOWED_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'emf', 'wmf', 'tiff'])
+const EXT_TO_CONTENT_TYPE: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  emf: 'image/x-emf',
+  wmf: 'image/x-wmf',
+  tiff: 'image/tiff',
+}
+
+export type PptxOpts = {
+  artifactId?: string
+  readMedia?: (ref: string) => Promise<Buffer | null>
+}
+
+export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
   const zip = new (JSZip as unknown as new () => import('jszip'))()
 
   const slides = Array.isArray(model.slides) ? model.slides : []
+  const { w: EMU_W, h: EMU_H } = getSlideEmu(model as DeckModel)
+  const sldSzTypeAttr = sldSzType(EMU_W, EMU_H)
+  const sldSzXml = sldSzTypeAttr ? `<p:sldSz cx="${EMU_W}" cy="${EMU_H}" type="${sldSzTypeAttr}"/>` : `<p:sldSz cx="${EMU_W}" cy="${EMU_H}"/>`
 
-  // _rels/.rels
+  function pctToEmuX(pct: number): number {
+    return Math.round((pct / 100) * EMU_W)
+  }
+  function pctToEmuY(pct: number): number {
+    return Math.round((pct / 100) * EMU_H)
+  }
+  function pctToEmuCx(pct: number): number {
+    return Math.round((pct / 100) * EMU_W)
+  }
+  function pctToEmuCy(pct: number): number {
+    return Math.round((pct / 100) * EMU_H)
+  }
+
+  // Gather image media (deduplicated, content-addressed)
+  // readMedia takes precedence over artifactId.
+  const mediaMap = new Map<string, Buffer>()
+  const extensionSet = new Set<string>()
+  const uniqueRefs = new Set<string>()
+  for (const slide of slides) {
+    const blocks = Array.isArray((slide as unknown as { blocks?: unknown[] }).blocks) ? (slide as unknown as { blocks: unknown[] }).blocks : []
+    for (const raw of blocks) {
+      const b = raw as { kind?: string; mediaRef?: string; fill?: { kind?: string; mediaRef?: string } }
+      if (b && b.kind === 'image' && typeof b.mediaRef === 'string' && b.mediaRef.trim() !== '') {
+        uniqueRefs.add(b.mediaRef.trim())
+      }
+      if (b && b.fill && b.fill.kind === 'picture' && typeof b.fill.mediaRef === 'string' && b.fill.mediaRef.trim() !== '') {
+        uniqueRefs.add(b.fill.mediaRef.trim())
+      }
+    }
+  }
+  for (const ref of uniqueRefs) {
+    if (!REF_RE.test(ref)) continue
+    const ext = ref.split('.').pop()!.toLowerCase()
+    if (!ALLOWED_EXTS.has(ext)) continue
+    let buf: Buffer | null = null
+    try {
+      if (opts?.readMedia) {
+        buf = await opts.readMedia(ref)
+      } else if (opts?.artifactId) {
+        const { readMediaFile } = await import('./pptxMedia')
+        buf = await readMediaFile(opts.artifactId, ref)
+      }
+    } catch {
+      buf = null
+    }
+    if (buf != null) {
+      const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf as unknown as Uint8Array)
+      if (bytes.length === 0) continue
+      mediaMap.set(ref, bytes)
+      extensionSet.add(ext)
+    }
+  }
+
+  // write media parts (deduplicated)
+  for (const [ref, bytes] of mediaMap) {
+    zip.file(`ppt/media/${ref}`, bytes)
+  }
+
+  // _rels/.rels — officeDocument (rId1) + core-properties (rId2) + extended-properties (rId3)
   zip.file(
     '_rels/.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`,
   )
 
-  // Content_Types
+  // Content_Types — add Default per distinct image extension (Override does not apply to images)
   const slideOverrides = slides
     .map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`)
     .join('')
+  const imageDefaults = [...extensionSet]
+    .sort()
+    .map((ext) => {
+      const ct = EXT_TO_CONTENT_TYPE[ext] ?? `image/${ext}`
+      // normalize jpeg alias already in map
+      return `<Default Extension="${ext}" ContentType="${ct}"/>`
+    })
+    .join('')
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}</Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${imageDefaults}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
   )
 
-  // docProps/core.xml (optional but harmless)
+  // Presentation-level parts PowerPoint always writes; declared in [Content_Types] + presentation rels above.
+  // ponytail: presProps/viewProps/tableStyles emitted as minimal valid shapes (no custom shows, no named table styles); upgrade when slide-show config or table style authoring appears.
+  zip.file(
+    'ppt/presProps.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
+  )
+  // element order inside p:viewPr is schema-significant — do not reorder children
+  zip.file(
+    'ppt/viewProps.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:normalViewPr/><p:slideViewPr><p:cSldViewPr><p:cViewPr><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr><p:guideLst/></p:cSldViewPr></p:slideViewPr><p:notesTextViewPr><p:cViewPr><p:scale><a:sx n="100" d="100"/><a:sy n="100" d="100"/></p:scale><p:origin x="0" y="0"/></p:cViewPr></p:notesTextViewPr><p:gridSpacing cx="78028800" cy="78028800"/></p:viewPr>`,
+  )
+  zip.file(
+    'ppt/tableStyles.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>`,
+  )
+
+  // docProps: core (rId2 in _rels/.rels) + extended/app (rId3). Previously omitted as an orphan; now written properly linked.
+  // ponytail: fixed W3CDTF timestamp — the builder is pure (no clock, no model date); upgrade when a real created/modified date is plumbed through DeckModel/PptxOpts.
+  const DECK_TIMESTAMP = '2000-01-01T00:00:00Z'
+  // ponytail: app.xml carries only Application/PresentationFormat/Slides; child order matches PowerPoint (not the strict xsd sequence). Upgrade when word/character counts are wanted.
+  const presentationFormat = EMU_W === 12192000 && EMU_H === 6858000 ? 'Widescreen' : EMU_W === 9144000 && EMU_H === 6858000 ? 'On-screen Show (4:3)' : 'Custom'
   zip.file(
     'docProps/core.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>Fatiao</dc:creator><cp:revision>1</cp:revision><dcterms:created xsi:type="dcterms:W3CDTF">2026-09-09T00:00:00Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">2026-09-09T00:00:00Z</dcterms:modified></cp:coreProperties>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>Fatiao</dc:creator><cp:lastModifiedBy>Fatiao</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${DECK_TIMESTAMP}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${DECK_TIMESTAMP}</dcterms:modified></cp:coreProperties>`,
   )
+  zip.file(
+    'docProps/app.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Fatiao</Application><PresentationFormat>${presentationFormat}</PresentationFormat><Slides>${slides.length}</Slides></Properties>`,
+  )
+
 
   // presentation.xml
   const sldIdEntries = slides
@@ -62,7 +184,7 @@ export async function deckToPptx(model: DeckModel): Promise<Buffer> {
     .join('')
   zip.file(
     'ppt/presentation.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIdEntries}</p:sldIdLst><p:sldSz cx="${EMU_W}" cy="${EMU_H}"/><p:notesSz cx="${EMU_H}" cy="${EMU_W}"/></p:presentation>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIdEntries}</p:sldIdLst>${sldSzXml}<p:notesSz cx="${EMU_H}" cy="${EMU_W}"/></p:presentation>`,
   )
 
   // presentation rels
@@ -72,7 +194,7 @@ export async function deckToPptx(model: DeckModel): Promise<Buffer> {
   const n = slides.length
   zip.file(
     'ppt/_rels/presentation.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>${slideRels}<Relationship Id="rId${2 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>${slideRels}<Relationship Id="rId${2 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId${3 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/><Relationship Id="rId${4 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/><Relationship Id="rId${5 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/></Relationships>`,
   )
 
   // slideMaster
@@ -107,43 +229,251 @@ export async function deckToPptx(model: DeckModel): Promise<Buffer> {
     const bgHex = normalizeHex6(slide.bg ?? 'FFFFFF')
     let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></p:bgPr></p:bg>`
     const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
-    let spXml = ''
+    // per-slide image+picture-fill rels: dedup ref -> rId, never reuse rId1 (layout)
+    const slideRefToRid = new Map<string, string>()
+    let nextRid = 2
+    for (const raw of blocks) {
+      const b = raw as { kind?: string; mediaRef?: string; fill?: { kind?: string; mediaRef?: string } }
+      if (b && b.kind === 'image' && typeof b.mediaRef === 'string' && mediaMap.has(b.mediaRef.trim())) {
+        const ref = b.mediaRef.trim()
+        if (!slideRefToRid.has(ref)) {
+          slideRefToRid.set(ref, `rId${nextRid++}`)
+        }
+      }
+      if (b && b.fill && b.fill.kind === 'picture' && typeof b.fill.mediaRef === 'string' && mediaMap.has(b.fill.mediaRef.trim())) {
+        const ref = b.fill.mediaRef.trim()
+        if (!slideRefToRid.has(ref)) {
+          slideRefToRid.set(ref, `rId${nextRid++}`)
+        }
+      }
+    }
+    function buildXfrmXml(xEmu: number, yEmu: number, cxEmu: number, cyEmu: number, src: { rot?: number; flipH?: boolean; flipV?: boolean }): string {
+      let attrs = ''
+      if (typeof src.rot === 'number' && Number.isFinite(src.rot)) {
+        const rot60 = Math.round(src.rot * 60000)
+        attrs += ` rot="${rot60}"`
+      }
+      if (src.flipH === true) attrs += ` flipH="1"`
+      if (src.flipV === true) attrs += ` flipV="1"`
+      return `<a:xfrm${attrs}><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm>`
+    }
+    function buildGeomXml(src: { geom?: string }, fallbackPrst: string): string {
+      const prst = typeof src.geom === 'string' && src.geom.trim() !== '' ? src.geom.trim() : fallbackPrst
+      return `<a:prstGeom prst="${xmlEscape(prst)}"><a:avLst/></a:prstGeom>`
+    }
+    function buildFillXml(src: { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } }, ridMap: Map<string,string>): string {
+      const f = src.fill as unknown as { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } | undefined
+      if (!f || typeof f.kind !== 'string') return ''
+      if (f.kind === 'solid') {
+        const hex = normalizeHex6OrNull(f.color)
+        if (!hex) return ''
+        return `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`
+      }
+      if (f.kind === 'gradient') {
+        const hex1 = normalizeHex6OrNull(f.color)
+        if (!hex1) return ''
+        const hex2 = normalizeHex6OrNull(f.color2)
+        const c2 = hex2 ?? hex1
+        const angDeg = typeof f.angle === 'number' && Number.isFinite(f.angle) ? f.angle : 0
+        const ang = Math.round(angDeg * 60000)
+        return `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${hex1}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${c2}"/></a:gs></a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`
+      }
+      if (f.kind === 'picture') {
+        const ref = typeof f.mediaRef === 'string' ? f.mediaRef.trim() : ''
+        const rid = ref ? ridMap.get(ref) : undefined
+        if (!rid) return '<a:noFill/>'
+        return `<a:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+      }
+      if (f.kind === 'none') {
+        return '<a:noFill/>'
+      }
+      return ''
+    }
+    function buildLineXml(src: { line?: { color?: string; width?: number; dash?: string; none?: boolean } }): string {
+      const l = src.line as unknown as { color?: string; width?: number; dash?: string; none?: boolean } | undefined
+      if (!l) return ''
+      if (l.none === true) return '<a:ln><a:noFill/></a:ln>'
+      const hasColor = normalizeHex6OrNull(l.color) != null
+      const hasWidth = typeof l.width === 'number' && Number.isFinite(l.width) && l.width >= 0
+      const hasDash = typeof l.dash === 'string' && l.dash.trim() !== ''
+      if (!hasColor && !hasWidth && !hasDash) return ''
+      let attrs = ''
+      if (hasWidth) attrs += ` w="${Math.round((l.width as number) * 12700)}"`
+      let inner = ''
+      const hex = normalizeHex6OrNull(l.color)
+      if (hex) inner += `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`
+      if (hasDash) inner += `<a:prstDash val="${xmlEscape((l.dash as string).trim())}"/>`
+      return `<a:ln${attrs}>${inner}</a:ln>`
+    }
+    function buildSpPr(xEmu: number, yEmu: number, cxEmu: number, cyEmu: number, src: { rot?: number; flipH?: boolean; flipV?: boolean; geom?: string; fill?: unknown; line?: unknown }, fallbackGeom: string, ridMap: Map<string,string>): string {
+      const xfrm = buildXfrmXml(xEmu, yEmu, cxEmu, cyEmu, src)
+      const geom = buildGeomXml(src as { geom?: string }, fallbackGeom)
+      const fill = buildFillXml(src as { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } }, ridMap)
+      const ln = buildLineXml(src as { line?: { color?: string; width?: number; dash?: string; none?: boolean } })
+      return `<p:spPr>${xfrm}${geom}${fill}${ln}</p:spPr>`
+    }
+    let shapesXml = ''
+    let shapeId = 2
     for (let bi = 0; bi < blocks.length; bi++) {
-      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number }
+      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; kind?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string }; line?: { color?: string; width?: number; dash?: string; none?: boolean }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
       if (!b || typeof b.x !== 'number' || typeof b.y !== 'number' || typeof b.w !== 'number' || typeof b.h !== 'number') continue
       const xEmu = pctToEmuX(Math.max(0, Math.min(100, b.x)))
       const yEmu = pctToEmuY(Math.max(0, Math.min(100, b.y)))
       const cxEmu = pctToEmuCx(Math.max(1, Math.min(100, b.w)))
       const cyEmu = pctToEmuCy(Math.max(1, Math.min(100, b.h)))
-      const lines = Array.isArray(b.lines) ? b.lines : []
-      // color
-      let colorFill = ''
-      if (typeof b.color === 'string' && b.color.trim() !== '') {
-        const cHex = b.color.replace(/^#/, '').toUpperCase()
-        if (/^[0-9A-F]{6}$/.test(cHex)) {
-          colorFill = `<a:solidFill><a:srgbClr val="${cHex}"/></a:solidFill>`
+
+      // image blocks
+      if (b.kind === 'image') {
+        const ref = typeof b.mediaRef === 'string' ? b.mediaRef.trim() : ''
+        const rid = ref ? slideRefToRid.get(ref) : undefined
+        if (rid && mediaMap.has(ref)) {
+          const altAttr = typeof b.alt === 'string' && b.alt.trim() !== '' ? ` descr="${xmlEscape(b.alt)}"` : ''
+          const picName = xmlEscape(`Image ${bi}`)
+          shapesXml += `<p:pic><p:nvPicPr><p:cNvPr id="${shapeId++}" name="${picName}"${altAttr}/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
+          continue
+        } else {
+          // fallback placeholder text box carrying alt or ref
+          const placeholderText = typeof b.alt === 'string' && b.alt.trim() !== '' ? b.alt : (ref || 'image')
+          const esc = xmlEscape(placeholderText)
+          const paras = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve">${esc}</a:t></a:r></a:p>`
+          const phSpPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b as { rot?: number; flipH?: boolean; flipV?: boolean; geom?: string; fill?: unknown; line?: unknown }, 'rect', slideRefToRid)
+          shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Image placeholder ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${phSpPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+          continue
         }
       }
-      let sizeAttr = ''
-      if (typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0) {
-        sizeAttr = ` sz="${Math.round(b.size * 100)}"`
+
+      // table blocks
+      if (b.kind === 'table' && b.table && typeof b.table.rows === 'number' && typeof b.table.cols === 'number' && Array.isArray(b.table.cells)) {
+        const rows = Math.max(0, Math.floor(b.table.rows))
+        const cols = Math.max(0, Math.floor(b.table.cols))
+        if (rows > 0 && cols > 0) {
+          // ponytail: equal column widths from block width; row heights equal divisions of block height. Upgrade when per-column/row sizing metadata appears.
+          const colW = Math.round(cxEmu / cols)
+          let gridCols = ''
+          for (let c = 0; c < cols; c++) {
+            const w = c === cols - 1 ? cxEmu - colW * (cols - 1) : colW
+            gridCols += `<a:gridCol w="${w}"/>`
+          }
+          const rowH = Math.round(cyEmu / rows)
+          let trs = ''
+          for (let r = 0; r < rows; r++) {
+            const h = r === rows - 1 ? cyEmu - rowH * (rows - 1) : rowH
+            let tcs = ''
+            for (let c = 0; c < cols; c++) {
+              const rawCell = b.table.cells[r]?.[c] ?? null
+              let cellParas = ''
+              if (typeof rawCell === 'string') {
+                const esc = xmlEscape(rawCell)
+                cellParas = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve">${esc}</a:t></a:r></a:p>`
+              } else {
+                cellParas = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve"></a:t></a:r></a:p>`
+                // empty cell: ensure at least empty paragraph without "null" text
+                // ponytail: null -> empty cell, not string "null"
+              }
+              // simplify tcPr handling — no borders/fills
+              tcs += `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${cellParas}</a:txBody><a:tcPr/></a:tc>`
+            }
+            trs += `<a:tr h="${h}">${tcs}</a:tr>`
+          }
+          shapesXml += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${shapeId++}" name="Table ${bi}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${gridCols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+          continue
+        }
+        // fallthrough to text if table empty/malformed -> treat as zero-size skip
+        continue
       }
+
+      // chart placeholder
+      if (b.kind === 'chart') {
+        // ponytail: rounded-rectangle text shape carrying chartLabel; no chart parts fabricated (would be unopenable). Upgrade when real chart XML needed.
+        const label = typeof b.chartLabel === 'string' && b.chartLabel.trim() !== '' ? b.chartLabel : (Array.isArray(b.lines) && b.lines.length > 0 ? b.lines[0] : 'chart')
+        const esc = xmlEscape(label)
+        const paras = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve">${esc}</a:t></a:r></a:p>`
+        const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'roundRect', slideRefToRid)
+        shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Chart ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+        continue
+      }
+
+      // text blocks (default)
+      const useParas = (b.kind == null || b.kind === 'text') && Array.isArray(b.paras) && b.paras.length > 0
       let paras = ''
-      if (lines.length === 0) {
-        paras = `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
+      if (useParas) {
+        const blockColorHex = normalizeHex6OrNull(b.color)
+        const blockSize = typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0 ? b.size : undefined
+        for (const para of b.paras!) {
+          const runs = Array.isArray(para.runs) ? para.runs : []
+          let pPr = ''
+          const hasLvl = typeof para.level === 'number' && Number.isInteger(para.level) && para.level >= 0
+          const hasAlgn = para.align === 'l' || para.align === 'ctr' || para.align === 'r'
+          const hasBullet = typeof para.bullet === 'boolean'
+          if (hasLvl || hasAlgn || hasBullet) {
+            let attrs = ''
+            if (hasLvl) attrs += ` lvl="${para.level}"`
+            if (hasAlgn) attrs += ` algn="${para.align}"`
+            let bulletInner = ''
+            if (para.bullet === true) bulletInner = '<a:buChar char="•"/>'
+            else if (para.bullet === false) bulletInner = '<a:buNone/>'
+            if (bulletInner) pPr = `<a:pPr${attrs}>${bulletInner}</a:pPr>`
+            else pPr = `<a:pPr${attrs}/>`
+          }
+          let runsXml = ''
+          for (const run of runs) {
+            const text = typeof run.text === 'string' ? run.text : String(run.text ?? '')
+            const escText = xmlEscape(text)
+            let rPrAttrs = ' lang="en-US"'
+            if (run.bold) rPrAttrs += ' b="1"'
+            if (run.italic) rPrAttrs += ' i="1"'
+            if (run.underline) rPrAttrs += ' u="sng"'
+            const runSize = typeof run.size === 'number' && Number.isFinite(run.size) && run.size > 0 ? run.size : blockSize
+            if (runSize != null) rPrAttrs += ` sz="${Math.round(runSize * 100)}"`
+            const runHex = normalizeHex6OrNull(run.color) ?? blockColorHex
+            let colorFill = ''
+            if (runHex) colorFill = `<a:solidFill><a:srgbClr val="${runHex}"/></a:solidFill>`
+            runsXml += `<a:r><a:rPr${rPrAttrs}>${colorFill}</a:rPr><a:t xml:space="preserve">${escText}</a:t></a:r>`
+          }
+          if (runs.length === 0) {
+            paras += `<a:p>${pPr}</a:p>`
+          } else {
+            paras += `<a:p>${pPr}${runsXml}</a:p>`
+          }
+        }
+        if (paras === '') {
+          paras = `<a:p><a:r><a:rPr lang="en-US"></a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
+        }
       } else {
-        for (const line of lines) {
-          const t = xmlEscape(String(line))
-          paras += `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve">${t}</a:t></a:r></a:p>`
+        const lines = Array.isArray(b.lines) ? b.lines : []
+        let colorFill = ''
+        if (typeof b.color === 'string' && b.color.trim() !== '') {
+          const cHex = b.color.replace(/^#/, '').toUpperCase()
+          if (/^[0-9A-F]{6}$/.test(cHex)) {
+            colorFill = `<a:solidFill><a:srgbClr val="${cHex}"/></a:solidFill>`
+          }
+        }
+        let sizeAttr = ''
+        if (typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0) {
+          sizeAttr = ` sz="${Math.round(b.size * 100)}"`
+        }
+        if (lines.length === 0) {
+          paras = `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
+        } else {
+          for (const line of lines) {
+            const t = xmlEscape(String(line))
+            paras += `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve">${t}</a:t></a:r></a:p>`
+          }
         }
       }
-      spXml += `<p:sp><p:nvSpPr><p:cNvPr id="${2 + bi}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+      const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'rect', slideRefToRid)
+      shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
     }
-    const slideContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${spXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+    const slideContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapesXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
     zip.file(`ppt/slides/slide${si + 1}.xml`, slideContent)
+    // slide rels: layout + image rels (distinct ids, dedup per slide)
+    let imageRelsXml = ''
+    for (const [ref, rid] of slideRefToRid) {
+      imageRelsXml += `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${ref}"/>`
+    }
     zip.file(
       `ppt/slides/_rels/slide${si + 1}.xml.rels`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>${imageRelsXml}</Relationships>`,
     )
   }
 

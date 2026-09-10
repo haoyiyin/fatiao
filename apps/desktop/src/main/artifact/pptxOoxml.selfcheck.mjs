@@ -19,6 +19,20 @@ function assert(cond, label) {
   console.log('PASS', label)
 }
 
+// XML well-formedness: @xmldom/xmldom when resolvable, else a tag-balance heuristic
+async function parsesXmlAs(str, rootName) {
+  try {
+    const { DOMParser } = await import('@xmldom/xmldom')
+    const doc = new DOMParser().parseFromString(str, 'application/xml')
+    return !!doc && !!doc.documentElement && doc.documentElement.nodeName === rootName
+  } catch {
+    const open = (str.match(/<[^/!?][^>]*[^/]>/g) || []).length
+    const close = (str.match(/<\/[^>]+>/g) || []).length
+    const self = (str.match(/<[^>]*\/>/g) || []).length
+    return str.trim().startsWith('<') && str.includes('<' + rootName) && open - close - self === 0
+  }
+}
+
 function tmpPptx(buf, name = 't.pptx') {
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-pptx-'))
   const p = join(dir, name)
@@ -59,8 +73,8 @@ function tmpPptx(buf, name = 't.pptx') {
   const model = {
     version: 1, width: 1280, height: 720,
     slides: [
-      { bg: '112233', fg: '#fff', blocks: [{ x: 5, y: 5, w: 90, h: 40, lines: ['hello 世界', 'a <b> & c'] }, { x: 10, y: 50, w: 80, h: 20, lines: ['second block \"quote\"'] }] },
-      { bg: 'AABBCC', fg: '#111', blocks: [{ x: 8, y: 8, w: 84, h: 30, lines: ['slide2-1 中文'] }, { x: 8, y: 50, w: 84, h: 30, lines: ['slide2-2 <>&\"'] }] },
+      { bg: '112233', fg: '#fff', blocks: [{ x: 5, y: 5, w: 90, h: 40, lines: ['hello 世界', 'a <b> & c'] }, { x: 10, y: 50, w: 80, h: 20, lines: ['second block "quote"'] }] },
+      { bg: 'AABBCC', fg: '#111', blocks: [{ x: 8, y: 8, w: 84, h: 30, lines: ['slide2-1 中文'] }, { x: 8, y: 50, w: 84, h: 30, lines: ['slide2-2 <>&"'] }] },
     ],
   }
   const buf = await deckToPptx(model)
@@ -94,7 +108,7 @@ function tmpPptx(buf, name = 't.pptx') {
 
 // 4. XML escape roundtrip
 {
-  const raw = 'a <b> & \"c\" \' d'
+  const raw = 'a <b> & "c" \' d'
   const model = { version: 1, width: 1280, height: 720, slides: [{ bg: '000000', fg: '#fff', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: [raw] }] }] }
   const buf = await deckToPptx(model)
   const JSZip = (await import('jszip')).default
@@ -118,6 +132,590 @@ function tmpPptx(buf, name = 't.pptx') {
   const zip = await JSZip.loadAsync(buf)
   assert(zip.file('[Content_Types].xml') != null, '5 has ct')
   assert(zip.file('ppt/presentation.xml') != null, '5 has presentation')
+}
+
+// 6. Real slide size: cx/cy follow model and block EMU scales
+{
+  const JSZip = (await import('jszip')).default
+  // 1280x720
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 20, w: 50, h: 30, lines: ['hi'] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const pres = await zip.file('ppt/presentation.xml').async('string')
+    const cx = pres.match(/<p:sldSz[^>]*cx="([^"]+)"/)?.[1]
+    const cy = pres.match(/<p:sldSz[^>]*cy="([^"]+)"/)?.[1]
+    assert(cx === '12192000' && cy === '6858000', `6a 1280 sldSz cx/cy ${cx}/${cy}`)
+    assert(pres.includes('type="screen16x9"'), '6a type screen16x9')
+    const slide = await zip.file('ppt/slides/slide1.xml').async('string')
+    const offs = [...slide.matchAll(/<a:off x="([^"]+)" y="([^"]+)"\/>/g)]
+    const exts = [...slide.matchAll(/<a:ext cx="([^"]+)" cy="([^"]+)"\/>/g)]
+    // last off/ext is the text shape (first is group)
+    const off = offs[offs.length - 1], ext = exts[exts.length - 1]
+    assert(off[1] === '1219200' && off[2] === '1371600', `6a off 10%/20% got ${off[1]}/${off[2]}`)
+    assert(ext[1] === '6096000' && ext[2] === '2057400', `6a ext 50%/30% got ${ext[1]}/${ext[2]}`)
+  }
+  // 960x720 (4:3)
+  {
+    const model = { version: 2, width: 960, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 20, w: 50, h: 30, lines: ['hi'] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const pres = await zip.file('ppt/presentation.xml').async('string')
+    const cx = pres.match(/<p:sldSz[^>]*cx="([^"]+)"/)?.[1]
+    const cy = pres.match(/<p:sldSz[^>]*cy="([^"]+)"/)?.[1]
+    assert(cx === '9144000' && cy === '6858000', `6b 960 sldSz cx/cy ${cx}/${cy}`)
+    assert(pres.includes('type="screen4x3"'), '6b type screen4x3')
+    const slide = await zip.file('ppt/slides/slide1.xml').async('string')
+    const offs = [...slide.matchAll(/<a:off x="([^"]+)" y="([^"]+)"\/>/g)]
+    const exts = [...slide.matchAll(/<a:ext cx="([^"]+)" cy="([^"]+)"\/>/g)]
+    const off = offs[offs.length - 1], ext = exts[exts.length - 1]
+    assert(off[1] === '914400' && off[2] === '1371600', `6b off 10%/20% got ${off[1]}/${off[2]}`)
+    assert(ext[1] === '4572000' && ext[2] === '2057400', `6b ext 50%/30% got ${ext[1]}/${ext[2]}`)
+  }
+  // unknown size omits type
+  {
+    const model = { version: 2, width: 1000, height: 700, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 10, h: 10, lines: ['x'] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const pres = await zip.file('ppt/presentation.xml').async('string')
+    const tag = pres.match(/<p:sldSz[^>]*\/>/)?.[0] ?? ''
+    assert(!tag.includes('type='), `6c unknown size no type got ${tag}`)
+  }
+}
+
+// 7. Paragraphs and runs: bold+italic, size 18, color #-normalised, underline
+{
+  const JSZip = (await import('jszip')).default
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100,
+      lines: ['HelloWorld', 'Under'],
+      paras: [
+        { runs: [{ text: 'Hello', bold: true, italic: true }, { text: 'World', size: 18 }, { text: 'Red', color: '#ff0000' }] },
+        { runs: [{ text: 'Under', underline: true, color: '#00FF00' }] },
+      ],
+      kind: 'text',
+    }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  // bold+italic run
+  assert(xml.includes('b="1"') && xml.includes('i="1"'), '7a bold+italic b/i present')
+  // explicitly sized run sz 1800
+  assert(xml.includes('sz="1800"'), '7b sz 1800 present')
+  // coloured run normalised #ff0000 -> FF0000
+  assert(xml.includes('val="FF0000"'), '7c color #ff0000 normalised to FF0000')
+  assert(xml.includes('val="00FF00"'), '7c2 color #00FF00 present')
+  // underlined run
+  assert(xml.includes('u="sng"'), '7d underline u sng present')
+  // two paragraphs
+  const paras = [...xml.matchAll(/<a:p>/g)]
+  assert(paras.length === 2, `7e 2 paras got ${paras.length}`)
+  // block-level fallback: run without size inherits block size; run without color inherits block color
+  const model2 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['x'], color: '#112233', size: 20,
+      paras: [{ runs: [{ text: 'inherit' }] }],
+    }] }],
+  }
+  const buf2 = await deckToPptx(model2)
+  const zip2 = await JSZip.loadAsync(buf2)
+  const xml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
+  assert(xml2.includes('sz="2000"'), '7f inherit block size 20 -> 2000')
+  assert(xml2.includes('val="112233"'), '7g inherit block color')
+  // no size anywhere -> omit sz
+  const model3 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['x'],
+      paras: [{ runs: [{ text: 'plain' }] }],
+    }] }],
+  }
+  const buf3 = await deckToPptx(model3)
+  const zip3 = await JSZip.loadAsync(buf3)
+  const xml3 = await zip3.file('ppt/slides/slide1.xml').async('string')
+  const rPrs = [...xml3.matchAll(/<a:rPr[^>]*>/g)].map(m => m[0])
+  assert(!rPrs.some(s => s.includes('sz=')), '7h no size -> no sz attr')
+  // invalid color ignored (no solidFill from invalid)
+  const model4 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['x'],
+      paras: [{ runs: [{ text: 'bad', color: 'not-a-color' }] }],
+    }] }],
+  }
+  const buf4 = await deckToPptx(model4)
+  const zip4 = await JSZip.loadAsync(buf4)
+  const xml4 = await zip4.file('ppt/slides/slide1.xml').async('string')
+  assert(!xml4.includes('not-a-color') && !xml4.includes('val="not'), '7i invalid color ignored')
+  // empty run still emitted
+  const model5 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: [''],
+      paras: [{ runs: [{ text: '', bold: true }, { text: 'after' }] }],
+    }] }],
+  }
+  const buf5 = await deckToPptx(model5)
+  const zip5 = await JSZip.loadAsync(buf5)
+  const xml5 = await zip5.file('ppt/slides/slide1.xml').async('string')
+  assert(xml5.includes('<a:t xml:space="preserve"></a:t>'), '7j empty run emitted')
+}
+
+// 8. Bullets / level / align
+{
+  const JSZip = (await import('jszip')).default
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['a', 'b', 'c'],
+      paras: [
+        { runs: [{ text: 'a' }], bullet: true },
+        { runs: [{ text: 'b' }], bullet: false },
+        { runs: [{ text: 'c' }] },
+      ],
+    }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  const pBlocks = [...xml.matchAll(/<a:p>([\s\S]*?)<\/a:p>/g)].map(m => m[1])
+  assert(pBlocks[0].includes('buChar'), '8a bullet true -> buChar')
+  assert(pBlocks[1].includes('buNone'), '8b bullet false -> buNone')
+  assert(!pBlocks[2].includes('buChar') && !pBlocks[2].includes('buNone'), '8c absent -> neither')
+  // level and align
+  const model2 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 0, y: 0, w: 100, h: 100, lines: ['x'],
+      paras: [{ runs: [{ text: 'x' }], level: 1, align: 'ctr' }],
+    }] }],
+  }
+  const buf2 = await deckToPptx(model2)
+  const zip2 = await JSZip.loadAsync(buf2)
+  const xml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
+  assert(xml2.includes('lvl="1"'), '8d lvl 1')
+  assert(xml2.includes('algn="ctr"'), '8e algn ctr')
+}
+
+// 9. Legacy fallback unchanged (no paras -> lines markup byte-identical-ish)
+{
+  const JSZip = (await import('jszip')).default
+  const model = { version: 1, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 80, h: 20, lines: ['hello', 'world'], color: '#112233', size: 18 }] }] }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
+  assert(paras.length === 2 && paras[0] === 'hello' && paras[1] === 'world', `9 legacy lines paras ${JSON.stringify(paras)}`)
+}
+
+// 10. Image block with readMedia -> media part, p:pic, r:embed, rels, Content_Types
+{
+  const JSZip = (await import('jszip')).default
+  // 1x1 png bytes (minimal valid png)
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const ref = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 80, h: 60, lines: [], kind: 'image', mediaRef: ref, alt: 'my alt' }] }],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? png : null })
+  const zip = await JSZip.loadAsync(buf)
+  assert(zip.file(`ppt/media/${ref}`) != null, '10 has media part')
+  const mediaBytes = await zip.file(`ppt/media/${ref}`).async('nodebuffer')
+  assert(Buffer.compare(Buffer.from(mediaBytes), png) === 0, '10 media bytes match')
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml.includes('<p:pic>'), '10 slide has p:pic')
+  // r:embed id
+  const embedMatch = slideXml.match(/<a:blip[^>]*r:embed="([^"]+)"/)
+  assert(embedMatch != null, '10 blip r:embed present')
+  const rid = embedMatch[1]
+  assert(rid !== 'rId1', '10 embed rid not rId1 (layout)')
+  assert(slideXml.includes('descr="my alt"'), '10 alt descr present')
+  // rels maps rid -> ../media/<ref>
+  const relsXml = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  assert(relsXml.includes(`Target="../media/${ref}"`), '10 rels has media target')
+  assert(relsXml.includes(`Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"`), '10 rels has image type')
+  // Content_Types png default
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('Extension="png"') && ct.includes('ContentType="image/png"'), '10 ct png')
+  // geometry uses same percent->EMU path (check off/ext values for 5,5,80,60)
+  assert(slideXml.includes('x="609600"') && slideXml.includes('y="342900"'), '10 pic off 5%/5%')
+  assert(slideXml.includes('cx="9753600"') && slideXml.includes('cy="4114800"'), '10 pic ext 80%/60%')
+}
+
+// 11. Same ref used twice -> one media part, two pics, shared rel (dedup per slide)
+{
+  const JSZip = (await import('jszip')).default
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const ref = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [
+      { x: 0, y: 0, w: 40, h: 40, lines: [], kind: 'image', mediaRef: ref, alt: 'a' },
+      { x: 50, y: 50, w: 40, h: 40, lines: [], kind: 'image', mediaRef: ref, alt: 'b' },
+    ] }],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? png : null })
+  const zip = await JSZip.loadAsync(buf)
+  // exactly one media part for this ref (filter ppt/media/ entries)
+  const mediaFiles = Object.keys(zip.files).filter(k => k.startsWith('ppt/media/') && !zip.files[k].dir)
+  assert(mediaFiles.length === 1 && mediaFiles[0] === `ppt/media/${ref}`, `11 one media part got ${JSON.stringify(mediaFiles)}`)
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  const picCount = [...slideXml.matchAll(/<p:pic>/g)].length
+  assert(picCount === 2, `11 two pics got ${picCount}`)
+  const embeds = [...slideXml.matchAll(/r:embed="([^"]+)"/g)].map(m => m[1])
+  assert(embeds.length === 2 && embeds[0] === embeds[1], `11 shared rId for same ref got ${JSON.stringify(embeds)}`)
+  const relsXml = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  const imageRels = [...relsXml.matchAll(/Type="http:\/\/schemas.openxmlformats.org\/officeDocument\/2006\/relationships\/image"/g)].length
+  assert(imageRels === 1, `11 one image rel (shared) got ${imageRels}`)
+}
+
+// 12. Image with no readMedia / unresolvable -> placeholder text, no media part
+{
+  const JSZip = (await import('jszip')).default
+  const ref = 'cccccccccccccccccccccccccccccccccccccccc.png'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 80, h: 20, lines: [], kind: 'image', mediaRef: ref, alt: 'fallback alt' }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  assert(zip.file(`ppt/media/${ref}`) == null, '12 no media part')
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(!slideXml.includes('<p:pic>'), '12 no p:pic')
+  assert(slideXml.includes('fallback alt'), '12 placeholder has alt text')
+  // with readMedia returning null -> same fallback
+  const buf2 = await deckToPptx(model, { readMedia: async () => null })
+  const zip2 = await JSZip.loadAsync(buf2)
+  assert(zip2.file(`ppt/media/${ref}`) == null, '12b no media part null readMedia')
+  const slideXml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml2.includes('fallback alt'), '12b placeholder alt')
+}
+
+// 13. jpg image -> Content_Types jpeg entry correct
+{
+  const JSZip = (await import('jszip')).default
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+  const ref = 'dddddddddddddddddddddddddddddddddddddddd.jpg'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 50, h: 50, lines: [], kind: 'image', mediaRef: ref }] }],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? jpgBytes : null })
+  const zip = await JSZip.loadAsync(buf)
+  assert(zip.file(`ppt/media/${ref}`) != null, '13 has jpg media')
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('Extension="jpg"') && ct.includes('ContentType="image/jpeg"'), '13 ct jpg jpeg')
+  // also test that png+jpg together emits both defaults
+  const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const pngRef = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.png'
+  const model2 = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [
+      { x: 0, y: 0, w: 40, h: 40, lines: [], kind: 'image', mediaRef: pngRef },
+      { x: 50, y: 50, w: 40, h: 40, lines: [], kind: 'image', mediaRef: ref },
+    ] }],
+  }
+  const buf2 = await deckToPptx(model2, { readMedia: async (r) => r === pngRef ? pngBytes : r === ref ? jpgBytes : null })
+  const zip2 = await JSZip.loadAsync(buf2)
+  const ct2 = await zip2.file('[Content_Types].xml').async('string')
+  assert(ct2.includes('Extension="png"') && ct2.includes('image/png'), '13b ct has png')
+  assert(ct2.includes('Extension="jpg"') && ct2.includes('image/jpeg'), '13b ct has jpg')
+}
+
+// 14. 2x3 table -> a:tbl with 2 tr, 3 gridCol, cell text, null empty
+{
+  const JSZip = (await import('jszip')).default
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{
+      x: 10, y: 10, w: 60, h: 40, lines: [], kind: 'table',
+      table: { rows: 2, cols: 3, cells: [['a', 'b', null], ['c <>&"', 'd', 'e']] },
+    }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml.includes('<p:graphicFrame>'), '14 has graphicFrame')
+  assert(slideXml.includes('uri="http://schemas.openxmlformats.org/drawingml/2006/table"'), '14 table uri')
+  assert(slideXml.includes('<a:tbl>'), '14 has a:tbl')
+  const gridCols = [...slideXml.matchAll(/<a:gridCol\b/g)].length
+  assert(gridCols === 3, `14 3 gridCol got ${gridCols}`)
+  const trs = [...slideXml.matchAll(/<a:tr\b/g)].length
+  assert(trs === 2, `14 2 tr got ${trs}`)
+  assert(slideXml.includes('>a</a:t>') || slideXml.includes('>a<'), '14 cell a present')
+  assert(slideXml.includes('&lt;') && slideXml.includes('&amp;') && slideXml.includes('&quot;'), '14 cell escaped')
+  assert(!slideXml.includes('>null<'), '14 null not string null')
+  // check empty cell produces empty t (not null text)
+  const emptyCells = [...slideXml.matchAll(/<a:t xml:space="preserve"><\/a:t>/g)].length
+  assert(emptyCells >= 1, `14 empty cell t got ${emptyCells}`)
+  // geometry uses pct->EMU (already checked for image, also verify table frame uses same path)
+  assert(slideXml.includes('<p:nvGraphicFramePr>'), '14 nvGraphicFramePr')
+}
+
+// 15. Chart block -> label in slide XML (roundedRect placeholder)
+{
+  const JSZip = (await import('jszip')).default
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 5, y: 5, w: 80, h: 60, lines: [], kind: 'chart', chartLabel: 'Sales 2024' }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml.includes('Sales 2024'), '15 chart label present')
+  assert(slideXml.includes('roundRect'), '15 chart roundRect')
+}
+
+// 16. Regression: plain text block still same markup, legacy lines untouched
+{
+  const JSZip = (await import('jszip')).default
+  const model = { version: 1, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 80, h: 20, lines: ['hello', 'world'], color: '#112233', size: 18 }] }] }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
+  assert(paras.length === 2 && paras[0] === 'hello' && paras[1] === 'world', `16 legacy ${JSON.stringify(paras)}`)
+  // also ensure no p:pic/graphicFrame when only text
+  assert(!xml.includes('<p:pic>'), '16 no pic')
+  assert(!xml.includes('<p:graphicFrame>'), '16 no graphicFrame')
+}
+
+// 17. Shape fills/outlines/rot/geom/flip + order + picture fill + plain identity
+{
+  const JSZip = (await import('jszip')).default
+  // helper to extract first p:sp's p:spPr inner
+  function firstSpPr(xml) {
+    const m = xml.match(/<p:sp>.*?<p:spPr>([\s\S]*?)<\/p:spPr>/)
+    return m ? m[1] : null
+  }
+  // 17a solid fill
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'solid', color: '#FF0000' } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr !== null, '17a spPr exists')
+    assert(spPr.includes('<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'), '17a solid fill FF0000')
+  }
+  // 17b gradient with two stops + lin ang
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'gradient', color: '#FF0000', color2: '#0000FF', angle: 90 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('<a:gradFill>'), '17b gradFill present')
+    const gsCount = [...spPr.matchAll(/<a:gs\b/g)].length
+    assert(gsCount === 2, `17b two gs got ${gsCount}`)
+    assert(spPr.includes('<a:lin ang="5400000"'), '17b lin ang 90*60000=5400000')
+    assert(spPr.includes('val="FF0000"') && spPr.includes('val="0000FF"'), '17b grad colors')
+  }
+  // 17c line with color/width/dash
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], line: { color: '#00FF00', width: 2, dash: 'dash' } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('<a:ln w="25400"'), '17c ln w 2*12700=25400')
+    assert(spPr.includes('val="00FF00"'), '17c ln color 00FF00')
+    assert(spPr.includes('<a:prstDash val="dash"'), '17c prstDash dash')
+  }
+  // 17d line none
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], line: { none: true } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('<a:ln><a:noFill/></a:ln>'), '17d ln noFill')
+  }
+  // 17e rot 270 + flipH
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], rot: 270, flipH: true }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('rot="16200000"'), '17e rot 270*60000=16200000')
+    assert(spPr.includes('flipH="1"'), '17e flipH 1')
+    // plain rot absence check: no rot attr when not set handled in 17g
+  }
+  // 17f element order xfrm -> prstGeom -> fill -> ln
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], geom: 'ellipse', fill: { kind: 'solid', color: '#FF0000' }, line: { color: '#00FF00', width: 1 }, rot: 10 }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    const ixXfrm = spPr.indexOf('<a:xfrm')
+    const ixGeom = spPr.indexOf('<a:prstGeom')
+    const ixFill = spPr.indexOf('<a:solidFill>')
+    const ixLn = spPr.indexOf('<a:ln')
+    assert(ixXfrm >= 0 && ixGeom >= 0 && ixFill >= 0 && ixLn >= 0, '17f all present for order')
+    assert(ixXfrm < ixGeom && ixGeom < ixFill && ixFill < ixLn, `17f order xfrm(${ixXfrm})<geom(${ixGeom})<fill(${ixFill})<ln(${ixLn})`)
+  }
+  // 17g picture fill reuses media machinery
+  {
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+    const ref = 'ffffffffffffffffffffffffffffffffffffffff.png'
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'picture', mediaRef: ref } }] }] }
+    const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? png : null })
+    const zip = await JSZip.loadAsync(buf)
+    assert(zip.file(`ppt/media/${ref}`) != null, '17g picture fill media part')
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('<a:blipFill>'), '17g blipFill present')
+    const m = spPr.match(/<a:blip[^>]*r:embed="([^"]+)"/)
+    assert(m != null, '17g blip r:embed')
+    const rid = m[1]
+    const rels = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+    assert(rels.includes(`Target="../media/${ref}"`) && rels.includes(rid), '17g rels has picture fill media')
+    const ct = await zip.file('[Content_Types].xml').async('string')
+    assert(ct.includes('Extension="png"'), '17g ct png for picture fill')
+  }
+  // 17h plain block with no fill/line/rot still byte-identical fragment
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 80, h: 20, lines: ['plain'] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    // expected exact spPr fragment for plain block: no rot/flip attrs, rect geom, no fill/ln
+    // x=10% -> 1219200, y=10% -> 685800, w=80% -> 9753600, h=20% -> 1371600 at 1280x720
+    const expected = '<p:spPr><a:xfrm><a:off x="1219200" y="685800"/><a:ext cx="9753600" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
+    assert(xml.includes(expected), `17h plain spPr identical got ${xml.match(/<p:spPr>.*?<\/p:spPr>/)?.[0]?.slice(0,120)}`)
+  }
+  // 17i text-less decorated block has empty txBody
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: [], fill: { kind: 'solid', color: '#FF0000' } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert(xml.includes('<p:txBody>'), '17i text-less has txBody')
+    assert(!xml.includes('<p:sp><p:nvSpPr') === false, '17i shape exists')
+  }
+  // 17j fill none emits noFill
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'none' } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert(spPr.includes('<a:noFill/>'), '17j fill none noFill')
+  }
+}
+
+// 18. PowerPoint-class completeness: presProps/viewProps/tableStyles + docProps core/app fully wired
+{
+  const JSZip = (await import('jszip')).default
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const ref = '1111111111111111111111111111111111111111.png'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [
+      { bg: 'FFFFFF', fg: '#111', blocks: [
+        { x: 5, y: 5, w: 40, h: 40, lines: [], kind: 'image', mediaRef: ref, alt: 'img' },
+        { x: 50, y: 50, w: 40, h: 40, lines: [], kind: 'table', table: { rows: 2, cols: 2, cells: [['a', 'b'], ['c', null]] } },
+      ] },
+      { bg: 'FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 100, lines: ['two'] }] },
+    ],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? png : null })
+  const zip = await JSZip.loadAsync(buf)
+
+  // 18a five new parts present, declared with exact content type, parse as XML
+  const newParts = {
+    'ppt/presProps.xml': { ct: 'application/vnd.openxmlformats-officedocument.presentationml.presProps+xml', root: 'p:presentationPr' },
+    'ppt/viewProps.xml': { ct: 'application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml', root: 'p:viewPr' },
+    'ppt/tableStyles.xml': { ct: 'application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml', root: 'a:tblStyleLst' },
+    'docProps/app.xml': { ct: 'application/vnd.openxmlformats-officedocument.extended-properties+xml', root: 'Properties' },
+    'docProps/core.xml': { ct: 'application/vnd.openxmlformats-package.core-properties+xml', root: 'cp:coreProperties' },
+  }
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  for (const [name, meta] of Object.entries(newParts)) {
+    assert(zip.file(name) != null, '18a has ' + name)
+    assert(ct.includes(`PartName="/${name}" ContentType="${meta.ct}"`), `18b ct override ${name}`)
+    const xml = await zip.file(name).async('string')
+    assert(await parsesXmlAs(xml, meta.root), `18d parses ${name}`)
+  }
+
+  // 18e full declared <-> present set (both directions)
+  const overrides = [...ct.matchAll(/<Override PartName="([^"]+)" ContentType="([^"]+)"/g)]
+  const overrideParts = new Set(overrides.map(m => m[1].replace(/^\//, '')))
+  assert(overrideParts.size === overrides.length, '18e no duplicate Override PartName')
+  for (const part of overrideParts) assert(zip.file(part) != null, `18e Override part present: ${part}`)
+  const defaults = new Set([...ct.matchAll(/<Default Extension="([^"]+)"/g)].map(m => m[1].toLowerCase()))
+  for (const name of Object.keys(zip.files)) {
+    const f = zip.files[name]
+    if (f.dir || name.endsWith('/')) continue
+    const ext = name.split('.').pop().toLowerCase()
+    assert(overrideParts.has(name) || defaults.has(ext), `18e part declared: ${name}`)
+  }
+
+  // 18c relationship wiring + resolvability
+  async function loadRels(relsPath, baseDir) {
+    const xml = await zip.file(relsPath).async('string')
+    assert(await parsesXmlAs(xml, 'Relationships'), '18c parses ' + relsPath)
+    const rels = [...xml.matchAll(/<Relationship Id="([^"]+)" Type="([^"]+)" Target="([^"]+)"\/>/g)].map(m => ({ id: m[1], type: m[2], target: m[3] }))
+    const ids = rels.map(r => r.id)
+    assert(new Set(ids).size === ids.length, '18c distinct ids in ' + relsPath)
+    for (const r of rels) {
+      let resolved
+      if (r.target.startsWith('/')) resolved = r.target.slice(1)
+      else if (baseDir === '') resolved = r.target
+      else {
+        resolved = baseDir + '/' + r.target
+        while (resolved.includes('/../')) resolved = resolved.replace(/[^/]+\/\.\.\//, '')
+      }
+      assert(zip.file(resolved) != null, `18c resolvable target ${relsPath} ${r.id} -> ${r.target} (${resolved})`)
+    }
+    return rels
+  }
+
+  const rootRels = await loadRels('_rels/.rels', '')
+  const officeDoc = rootRels.find(r => r.type.endsWith('/officeDocument'))
+  const coreProps = rootRels.find(r => r.type === 'http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties')
+  const extProps = rootRels.find(r => r.type.endsWith('/extended-properties'))
+  assert(officeDoc != null && officeDoc.target === 'ppt/presentation.xml', '18c root rels officeDocument')
+  assert(coreProps != null && coreProps.target === 'docProps/core.xml', '18c root rels core-properties')
+  assert(extProps != null && extProps.target === 'docProps/app.xml', '18c root rels extended-properties')
+  assert(officeDoc.id !== coreProps.id, '18c officeDocument/core-properties distinct ids')
+
+  const presRels = await loadRels('ppt/_rels/presentation.xml.rels', 'ppt')
+  const presRel = presRels.find(r => r.type.endsWith('/presProps'))
+  const viewRel = presRels.find(r => r.type.endsWith('/viewProps'))
+  const tblRel = presRels.find(r => r.type.endsWith('/tableStyles'))
+  assert(presRel != null && presRel.target === 'presProps.xml', '18c presProps rel')
+  assert(viewRel != null && viewRel.target === 'viewProps.xml', '18c viewProps rel')
+  assert(tblRel != null && tblRel.target === 'tableStyles.xml', '18c tableStyles rel')
+  const slideMasterRel = presRels.find(r => r.type.endsWith('/slideMaster'))
+  const themeRel = presRels.find(r => r.type.endsWith('/theme'))
+  const newRelIds = [presRel.id, viewRel.id, tblRel.id]
+  assert(new Set(newRelIds).size === 3, '18c presProps/viewProps/tableStyles distinct ids')
+  for (const id of newRelIds) assert(id !== slideMasterRel.id && id !== themeRel.id, '18c no id collide with slideMaster/theme: ' + id)
+
+  const appXml = await zip.file('docProps/app.xml').async('string')
+  assert(appXml.includes('<Application>Fatiao</Application>'), '18c app Application Fatiao')
+  assert(appXml.includes('<Slides>2</Slides>'), '18c app Slides=2')
+  assert(appXml.indexOf('<Application>') < appXml.indexOf('<PresentationFormat>') && appXml.indexOf('<PresentationFormat>') < appXml.indexOf('<Slides>'), '18c app child order')
+  const coreXml = await zip.file('docProps/core.xml').async('string')
+  assert(coreXml.includes('xsi:type="dcterms:W3CDTF"'), '18c core W3CDTF timestamps')
+  assert(!coreXml.includes('<dc:title>'), '18c core omits title (no title in model)')
+
+  // 18f regression: image media part + rels + Default entry, table frame intact
+  assert(zip.file(`ppt/media/${ref}`) != null, '18f image media part')
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml.includes('<p:pic>'), '18f slide has p:pic')
+  assert(slideXml.includes('<p:graphicFrame>'), '18f slide has graphicFrame')
+  const slideRels = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  assert(slideRels.includes(`Target="../media/${ref}"`), '18f slide rels media target')
+  assert(ct.includes('Extension="png"') && ct.includes('ContentType="image/png"'), '18f ct png default')
 }
 
 console.log('pptxOoxml.selfcheck: all passed')

@@ -1,60 +1,37 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { EditorContent, DeckModel, DeckSlide, DeckBlock } from '../artifactContent'
+import type { EditorContent, DeckModel, DeckSlide, DeckBlock, DeckPara } from '../artifactContent'
+import { getDesignSize, computeStageScale, buildSlideHtml, buildStageSrcDoc, buildThumbSrcDoc, bytesToDataUrl } from './deckLayout'
+
+// ponytail: ceiling is plain-text edit collapses per-run formatting (bold/italic/colour) into one plain run per line because the editor edits plain text only; upgrade when editor supports rich-text runs.
+export function syncTextLines(lines: string[]): { lines: string[]; paras: DeckPara[] } {
+  return { lines, paras: lines.map((t) => ({ runs: [{ text: t }] })) }
+}
+export function applyTextEditToBlock(b: DeckBlock, lines: string[]): DeckBlock {
+  return { ...b, ...syncTextLines(lines) }
+}
+export function shouldFetchMedia(ref: string, artifactId: string | null, cached: boolean, inFlight: boolean, attempted: boolean): boolean {
+  if (!ref) return false
+  if (cached) return false
+  if (!artifactId) return false
+  if (inFlight) return false
+  if (attempted) return false
+  return true
+}
 type ArtifactContent = EditorContent
 
 interface DeckEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: string
+  artifactId?: string
 }
 
 function isDeckContent(c: ArtifactContent | null): c is { type: 'deck'; deck: DeckModel } {
   return c != null && c.type === 'deck' && typeof (c as { deck?: unknown }).deck === 'object'
 }
 
-function esc(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-function normHex(v: string, fallback: string): string {
-  if (!v || typeof v !== 'string') return fallback
-  return v.startsWith('#') ? v : `#${v}`
-}
-
-function renderSlide(slide: DeckSlide, index: number): string {
-  const bg = normHex(slide.bg, '#FFFFFF')
-  const fg = normHex(slide.fg, '#111')
-  const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
-  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:1280px;height:720px;box-sizing:border-box;overflow:hidden;background:${esc(bg)};color:${esc(fg)}">`
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i] as DeckBlock
-    if (!b || typeof b.x !== 'number' || typeof b.y !== 'number' || typeof b.w !== 'number' || typeof b.h !== 'number') continue
-    const lines = Array.isArray(b.lines) ? b.lines : []
-    let blockStyle = `position:absolute;left:${b.x}%;top:${b.y}%;width:${b.w}%;height:${b.h}%;box-sizing:border-box;overflow:hidden`
-    if (b.color) blockStyle += `;color:${esc(b.color)}`
-    if (typeof b.size === 'number' && Number.isFinite(b.size)) blockStyle += `;font-size:${b.size}px`
-    html += `<div data-bp-slide="${index}" data-bp-block="${i}" style="${blockStyle}">`
-    for (const line of lines) html += `<p>${esc(String(line))}</p>`
-    html += `</div>`
-  }
-  html += `</section>`
-  return html
-}
-
-function buildStageSrcDoc(slideHtml: string): string {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;width:1280px;height:720px;background:transparent}section.slide{box-sizing:border-box}</style></head><body>${slideHtml}</body></html>`
-}
-
-function buildThumbSrcDoc(slideHtml: string): string {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden;width:1280px;height:720px;background:transparent}section.slide{box-sizing:border-box;width:1280px!important;height:720px!important;margin:0!important;overflow:hidden!important}</style></head><body>${slideHtml}</body></html>`
-}
-
-const DESIGN_W = 1280
-const DESIGN_H = 720
-const THUMB_W = 152
-const THUMB_H = (THUMB_W * DESIGN_H) / DESIGN_W
-const THUMB_SCALE = THUMB_W / DESIGN_W
-
-export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps): JSX.Element {
+export default function DeckEditor({ draft, setDraft, locale, artifactId }: DeckEditorProps): JSX.Element {
+  // hooks unconditional (no early return before hooks)
   const isDeck = isDeckContent(draft)
   const deck = isDeck ? draft.deck : null
   const n = deck && Array.isArray(deck.slides) ? deck.slides.length : 0
@@ -69,6 +46,68 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
   const stageHostRef = useRef<HTMLDivElement | null>(null)
   const editingRef = useRef(false)
   const isComposingRef = useRef(false)
+  const mediaCacheRef = useRef<Map<string, string>>(new Map())
+  const [mediaTick, setMediaTick] = useState(0)
+  const mediaFetchInFlightRef = useRef<Set<string>>(new Set())
+  const mediaAttemptedRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
+  const [resolvedArtifactId, setResolvedArtifactId] = useState<string | null>(artifactId ?? null)
+  useEffect(() => { if (artifactId) setResolvedArtifactId(artifactId) }, [artifactId])
+  useEffect(() => {
+    if (resolvedArtifactId) return
+    const host = stageHostRef.current
+    if (!host) return
+    const root = host.closest('[data-artifact-id]') as HTMLElement | null
+    if (root) {
+      const aid = root.getAttribute('data-artifact-id')
+      if (aid) setResolvedArtifactId(aid)
+    }
+  }, [n, resolvedArtifactId])
+  // ponytail: ceiling is "images without artifactId show placeholder"; upgrade when shell passes artifactId prop.
+
+  // derive design size from model
+  const designSize = getDesignSize(deck)
+  const DESIGN_W = designSize.width
+  const DESIGN_H = designSize.height
+  const THUMB_W = 152
+  const THUMB_H = (THUMB_W * DESIGN_H) / DESIGN_W
+  const THUMB_SCALE = THUMB_W / DESIGN_W
+
+  const getMediaUri = useCallback((ref: string): string | null => {
+    if (!ref) return null
+    const cached = mediaCacheRef.current.get(ref)
+    if (cached) return cached
+    if (mediaAttemptedRef.current.has(ref)) return null
+    const aid = resolvedArtifactId
+    if (!shouldFetchMedia(ref, aid, !!cached, mediaFetchInFlightRef.current.has(ref), mediaAttemptedRef.current.has(ref))) return null
+    mediaFetchInFlightRef.current.add(ref)
+    const api = (window as unknown as { api?: { artifactGetMedia?: (p: { artifactId: string; ref: string }) => Promise<unknown> } }).api
+    if (api?.artifactGetMedia) {
+      void api.artifactGetMedia({ artifactId: aid!, ref }).then((res: unknown) => {
+        const r = res as { ok?: boolean; value?: Uint8Array; message?: string }
+        if (r?.ok && r.value) {
+          try {
+            const bytes = r.value instanceof Uint8Array ? r.value : new Uint8Array(r.value as unknown as ArrayBuffer)
+            const uri = bytesToDataUrl(bytes, ref)
+            if (!mountedRef.current) return
+            mediaCacheRef.current.set(ref, uri)
+            setMediaTick((t) => t + 1)
+          } catch {
+            if (mountedRef.current) mediaAttemptedRef.current.add(ref)
+          }
+        } else {
+          if (mountedRef.current) mediaAttemptedRef.current.add(ref)
+        }
+      }).catch(() => {
+        if (mountedRef.current) mediaAttemptedRef.current.add(ref)
+      }).finally(() => mediaFetchInFlightRef.current.delete(ref))
+    } else {
+      mediaFetchInFlightRef.current.delete(ref)
+      mediaAttemptedRef.current.add(ref)
+    }
+    return null
+  }, [resolvedArtifactId])
 
   // ponytail: flush pending contentEditable edit before switching slides; composition gate preserved
   const flushPendingEdit = useCallback(() => {
@@ -118,7 +157,7 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
       if (si !== slideIdx) return sl
       const nextBlocks = sl.blocks.map((b, bi) => {
         if (bi !== blockIdx) return b
-        return { ...b, lines }
+        return applyTextEditToBlock(b, lines)
       })
       return { ...sl, blocks: nextBlocks }
     })
@@ -167,13 +206,13 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
     if (!host) return
     const measure = () => {
       const w = host.clientWidth
-      if (w > 0) setStageScale(w / DESIGN_W)
+      if (w > 0) setStageScale(computeStageScale(w, DESIGN_W))
     }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(host)
     return () => ro.disconnect()
-  }, [n > 0])
+  }, [DESIGN_W, n > 0])
 
   const handleStageLoad = useCallback(() => {
     const iframe = stageRef.current
@@ -234,7 +273,7 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
           if (si !== slideIdx) return s
           const nextBlocks = s.blocks.map((b, bi) => {
             if (bi !== blockIdx) return b
-            return { ...b, lines }
+            return applyTextEditToBlock(b, lines)
           })
           return { ...s, blocks: nextBlocks }
         })
@@ -279,13 +318,14 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
   }
 
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
-  const stageHtml = renderSlide(deck.slides[safeIdx]!, safeIdx)
-  const stageSrcDoc = buildStageSrcDoc(stageHtml)
+  void mediaTick
+  const stageHtml = buildSlideHtml(deck.slides[safeIdx]!, safeIdx, DESIGN_W, DESIGN_H, { mediaDataUri: getMediaUri })
+  const stageSrcDoc = buildStageSrcDoc(stageHtml, DESIGN_W, DESIGN_H)
 
   return (
-    <div className="bp-deck-editor" style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
+    <div className="bp-deck-editor" style={{ display: 'flex', height: '100%' }}>
       <div className="bp-deck-filmstrip ft-pres-filmstrip">
-        {deck.slides.map((s, i) => (
+        {deck.slides.map((s: DeckSlide, i: number) => (
           <div
             key={i}
             className={`ft-pres-thumb${i === safeIdx ? ' ft-pres-thumb-sel' : ''} bp-deck-thumb`}
@@ -296,7 +336,7 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
               <iframe
                 className="ft-pres-thumb-iframe"
                 sandbox=""
-                srcDoc={buildThumbSrcDoc(renderSlide(s, i))}
+                srcDoc={buildThumbSrcDoc(buildSlideHtml(s, i, DESIGN_W, DESIGN_H, { mediaDataUri: getMediaUri }), DESIGN_W, DESIGN_H)}
                 title={`Slide ${i + 1}`}
                 width={DESIGN_W}
                 height={DESIGN_H}
@@ -308,7 +348,8 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
       </div>
 
       <div className="bp-deck-stage ft-pres-stage" style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <div className="bp-deck-stage-frame ft-pres-stage-frame" ref={stageHostRef} style={{ position: 'relative', overflow: 'hidden' }}>
+        <div className="bp-deck-stage-frame ft-pres-stage-frame" ref={stageHostRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'center', flex: 1, minHeight: 0 }}>
+          <div style={{ position: 'relative', width: DESIGN_W * stageScale, height: DESIGN_H * stageScale, flexShrink: 0 }}>
           <iframe
             key={safeIdx}
             ref={stageRef}
@@ -329,6 +370,7 @@ export default function DeckEditor({ draft, setDraft, locale }: DeckEditorProps)
               background: '#fff',
             }}
           />
+          </div>
         </div>
         <div className="ft-pres-footer bp-deck-footer">
           {locale === 'zh' ? `第 ${safeIdx + 1} / ${n} 页` : `Slide ${safeIdx + 1} of ${n}`}

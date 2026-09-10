@@ -1,0 +1,704 @@
+// ponytail: read-only DOM layer for pptx slides — real XML (linkedom) for slide size, geometry, and rich text. Tables/charts/images/groups/master inheritance are later slices; upgrade when those slices need structured extraction.
+// Upgrade when needing full theme/master/layout inheritance or non-text shape kinds.
+
+import type { DeckPara, DeckRun } from './officeModel'
+
+export type DeckCtx = {
+  theme?: Map<string, string>
+  rels?: Map<string, string> // relId -> target for blipFill r:embed resolve (optional; enables picture fills)
+  // slide total size in EMU — used to convert a:off/a:ext EMU to percent.
+  // Accept multiple aliases so later slices can pass whichever name they have; all optional.
+  slideWEmu?: number
+  slideHEmu?: number
+  slideWidthEmu?: number
+  slideHeightEmu?: number
+  widthEmu?: number
+  heightEmu?: number
+  cx?: number
+  cy?: number
+}
+
+export type ShapeFill =
+  | { kind: 'solid'; color: string; alpha?: number }
+  | { kind: 'gradient'; color: string; color2?: string; angle?: number }
+  | { kind: 'picture'; mediaRef?: string }
+  | { kind: 'none' }
+export type ShapeLine = { color?: string; width?: number; dash?: string; none?: boolean }
+export type ShapeProps = { fill?: ShapeFill; line?: ShapeLine; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
+
+export type ShapeText = { paras: DeckPara[]; lines: string[]; plain: string; color?: string; size?: number }
+
+const EMU_PER_INCH = 914400
+const DPI = 96
+const EMU_PER_PX = EMU_PER_INCH / DPI // 9525
+const DEFAULT_W_EMU = Math.round((1280 / DPI) * EMU_PER_INCH) // 12192000
+const DEFAULT_H_EMU = Math.round((720 / DPI) * EMU_PER_INCH) // 6858000
+const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+
+// ── DOM helpers (namespace-robust) ────────────────────────────────────────
+
+function local(el: Element): string {
+  // linkedom keeps prefix in both tagName and localName (e.g. "p:sldSz"),
+  // so always strip prefix if present.
+  const tag = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
+  const idx = tag.indexOf(':')
+  return idx >= 0 ? tag.slice(idx + 1) : tag
+}
+
+function allElements(root: ParentNode): Element[] {
+  // linkedom: getElementsByTagName('*') returns 0 for namespaced docs;
+  // walk via .children instead (which is prefix-aware).
+  const out: Element[] = []
+  const stack: Element[] = []
+  // seed with documentElement and its descendants
+  const docEl = (root as unknown as Document).documentElement ?? (root as Element)
+  if (docEl) stack.push(docEl as Element)
+  // if root is Document, also handle case where walk should include root itself
+  // Otherwise seed from root's children
+  if (stack.length === 0) {
+    for (const c of Array.from((root as Element).children ?? [])) stack.push(c as Element)
+  }
+  while (stack.length) {
+    const cur = stack.pop()!
+    out.push(cur)
+    const kids = Array.from(cur.children ?? []) as Element[]
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
+  }
+  return out
+}
+
+// linkedom parses namespaced XML but normalizes namespaceURI to XHTML for
+// prefixed tags (tagName keeps prefix, localName keeps prefix too). So we
+// cannot rely on namespaceURI — match by local name only. Keep the helpers
+// as no-ops for now; they return true when ns is XHTML to preserve intent.
+function isPresentationEl(_el: Element): boolean { return true }
+function isDrawingEl(_el: Element): boolean { return true }
+
+function getAttr(el: Element, name: string): string | null {
+  return el.getAttribute(name)
+}
+
+function findDirectChildByLocal(parent: Element, wanted: string): Element | null {
+  for (const c of Array.from(parent.children)) {
+    if (local(c as Element) === wanted) return c as Element
+  }
+  return null
+}
+
+function findDescendantByLocal(root: Element, wanted: string): Element | null {
+  // BFS
+  const stack: Element[] = [root]
+  while (stack.length) {
+    const cur = stack.shift()!
+    for (const c of Array.from(cur.children)) {
+      const el = c as Element
+      if (local(el) === wanted) return el
+      stack.push(el)
+    }
+  }
+  return null
+}
+
+function ancestorHasLocal(el: Element, wanted: string): boolean {
+  let cur: Element | null = el.parentElement
+  while (cur) {
+    if (local(cur) === wanted) return true
+    cur = cur.parentElement
+  }
+  return false
+}
+
+function getSlideTotals(ctx: DeckCtx): { w: number; h: number } {
+  const w =
+    ctx.slideWEmu ??
+    ctx.slideWidthEmu ??
+    ctx.widthEmu ??
+    ctx.cx ??
+    DEFAULT_W_EMU
+  const h =
+    ctx.slideHEmu ??
+    ctx.slideHeightEmu ??
+    ctx.heightEmu ??
+    ctx.cy ??
+    DEFAULT_H_EMU
+  const wNum = typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : DEFAULT_W_EMU
+  const hNum = typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : DEFAULT_H_EMU
+  return { w: wNum, h: hNum }
+}
+
+// ── linkedom accessor (sync, for sync API) ───────────────────────────────
+
+let _DOMParser: (new () => { parseFromString(xml: string, type: string): Document }) | null = null
+function getDOMParserCtor(): new () => { parseFromString(xml: string, type: string): Document } {
+  if (_DOMParser) return _DOMParser
+  try {
+    // ponytail: sync require for sync API; sibling async paths use await import('linkedom') for code-splitting.
+    // Upgrade when all callers are async and can share the dynamic import.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod: unknown = require('linkedom')
+    const rec = mod as Record<string, unknown>
+    const ctor =
+      (rec['DOMParser'] as unknown) ??
+      ((rec['default'] as Record<string, unknown> | undefined)?.['DOMParser'] as unknown) ??
+      null
+    if (ctor && typeof ctor === 'function') {
+      _DOMParser = ctor as new () => { parseFromString(xml: string, type: string): Document }
+      return _DOMParser
+    }
+  } catch {}
+  // Fallback: try to use global DOMParser if available (test env)
+  const g = globalThis as unknown as Record<string, unknown>
+  if (typeof g['DOMParser'] === 'function') {
+    _DOMParser = g['DOMParser'] as new () => { parseFromString(xml: string, type: string): Document }
+    return _DOMParser
+  }
+  throw new Error('linkedom DOMParser not available')
+}
+
+// ── exports ───────────────────────────────────────────────────────────────
+
+export function parseSlideSize(presentationXml: string): { width: number; height: number } {
+  const def = { width: 1280, height: 720 }
+  if (!presentationXml || typeof presentationXml !== 'string') return def
+  let doc: Document
+  try {
+    const Parser = getDOMParserCtor()
+    doc = new Parser().parseFromString(presentationXml, 'text/xml') as unknown as Document
+  } catch {
+    // fallback: regex on raw string (tolerates broken XML)
+    const cx = /<[^>]*sldSz[^>]*\bcx="([^"]+)"/.exec(presentationXml)?.[1]
+    const cy = /<[^>]*sldSz[^>]*\bcy="([^"]+)"/.exec(presentationXml)?.[1]
+    const cxN = cx ? parseInt(cx, 10) : NaN
+    const cyN = cy ? parseInt(cy, 10) : NaN
+    if (!Number.isFinite(cxN) || !Number.isFinite(cyN) || cxN <= 0 || cyN <= 0) return def
+    return { width: Math.round(cxN / EMU_PER_PX), height: Math.round(cyN / EMU_PER_PX) }
+  }
+  // namespace-robust search for sldSz by local name
+  const all = allElements(doc as unknown as ParentNode)
+  const szEl = all.find((el) => local(el) === 'sldSz')
+  if (!szEl) return def
+  const cxStr = getAttr(szEl, 'cx')
+  const cyStr = getAttr(szEl, 'cy')
+  if (cxStr == null || cyStr == null) return def
+  const cx = parseInt(cxStr, 10)
+  const cy = parseInt(cyStr, 10)
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || cx <= 0 || cy <= 0) return def
+  return { width: Math.round(cx / EMU_PER_PX), height: Math.round(cy / EMU_PER_PX) }
+}
+
+export function loadSlideDom(slideXml: string): Document {
+  const Parser = getDOMParserCtor()
+  return new Parser().parseFromString(slideXml, 'text/xml') as unknown as Document
+}
+
+export function shapesOf(doc: Document): Element[] {
+  const all = allElements(doc as unknown as ParentNode)
+  const out: Element[] = []
+  for (const el of all) {
+    if (local(el) !== 'sp') continue
+    // presentationML p:sp vs drawingML has no sp; filter by tagName prefix when available
+    // Allow any prefix (x:sp) mapped to presentation uri — local matches already, so accept.
+    // Exclude those nested in p:grpSp (any prefix).
+    if (ancestorHasLocal(el, 'grpSp')) continue
+    // Additional guard: ancestor must be spTree (top-level) or slide root, not grpSp handled above
+    out.push(el)
+  }
+  return out
+}
+
+export function shapeBox(sp: Element, ctx: DeckCtx): { x: number; y: number; w: number; h: number } | null {
+  // sp -> spPr -> xfrm -> off/ext (drawingML)
+  const spPr = findDirectChildByLocal(sp, 'spPr') ?? findDescendantByLocal(sp, 'spPr')
+  // spPr must be direct child for geometry; but be permissive: search direct first
+  let xfrm: Element | null = null
+  if (spPr) {
+    xfrm = findDirectChildByLocal(spPr, 'xfrm') ?? findDescendantByLocal(spPr, 'xfrm')
+  } else {
+    // some files may have txBody-level xfrm? no, ignore
+    return null
+  }
+  if (!xfrm) return null
+  const off = findDirectChildByLocal(xfrm, 'off') ?? findDescendantByLocal(xfrm, 'off')
+  const ext = findDirectChildByLocal(xfrm, 'ext') ?? findDescendantByLocal(xfrm, 'ext')
+  if (!off || !ext) return null
+  const xStr = getAttr(off, 'x')
+  const yStr = getAttr(off, 'y')
+  const cxStr = getAttr(ext, 'cx')
+  const cyStr = getAttr(ext, 'cy')
+  if (xStr == null || yStr == null || cxStr == null || cyStr == null) return null
+  const x = parseInt(xStr, 10)
+  const y = parseInt(yStr, 10)
+  const cx = parseInt(cxStr, 10)
+  const cy = parseInt(cyStr, 10)
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(cx) || !Number.isFinite(cy)) return null
+  if (cx <= 0 || cy <= 0) return null
+  const totals = getSlideTotals(ctx)
+  return {
+    x: (x / totals.w) * 100,
+    y: (y / totals.h) * 100,
+    w: (cx / totals.w) * 100,
+    h: (cy / totals.h) * 100,
+  }
+}
+
+function parseBold(el: Element | null): boolean | undefined {
+  if (!el) return undefined
+  const v = getAttr(el, 'b')
+  if (v == null) return undefined
+  const low = v.trim().toLowerCase()
+  if (low === '1' || low === 'true') return true
+  return undefined
+}
+function parseItalic(el: Element | null): boolean | undefined {
+  if (!el) return undefined
+  const v = getAttr(el, 'i')
+  if (v == null) return undefined
+  const low = v.trim().toLowerCase()
+  if (low === '1' || low === 'true') return true
+  return undefined
+}
+function parseUnderline(el: Element | null): boolean | undefined {
+  if (!el) return undefined
+  const v = getAttr(el, 'u')
+  if (v == null) return undefined
+  const low = v.trim().toLowerCase()
+  if (low === '' || low === 'none' || low === '0' || low === 'false') return undefined
+  return true
+}
+function parseSizePt(el: Element | null): number | undefined {
+  if (!el) return undefined
+  const v = getAttr(el, 'sz')
+  if (v == null) return undefined
+  const n = parseInt(v, 10)
+  if (!Number.isFinite(n) || n <= 0) return undefined
+  return n / 100 // hundredths of point -> pt
+}
+
+function extractColorFromRPr(rPr: Element | null, ctx: DeckCtx): string | undefined {
+  if (!rPr) return undefined
+  // find solidFill descendant
+  const solid = findDirectChildByLocal(rPr, 'solidFill') ?? findDescendantByLocal(rPr, 'solidFill')
+  if (!solid) return undefined
+  const srgb = findDirectChildByLocal(solid, 'srgbClr') ?? findDescendantByLocal(solid, 'srgbClr')
+  if (srgb) {
+    const val = getAttr(srgb, 'val')
+    if (val && /^[0-9a-fA-F]{6}$/.test(val)) return `#${val.toUpperCase()}`
+    return undefined
+  }
+  const scheme = findDirectChildByLocal(solid, 'schemeClr') ?? findDescendantByLocal(solid, 'schemeClr')
+  if (scheme) {
+    const val = getAttr(scheme, 'val')
+    if (!val) return undefined
+    const theme = ctx.theme
+    if (theme) {
+      // case-insensitive lookup
+      for (const [k, v] of theme.entries()) {
+        if (k.toLowerCase() === val.toLowerCase()) {
+          const h = v.replace(/^#/, '').toUpperCase()
+          if (/^[0-9A-F]{6}$/.test(h)) return `#${h}`
+          return v.startsWith('#') ? v : `#${v}`
+        }
+      }
+    }
+    return undefined // unresolved schemeClr -> omit
+  }
+  return undefined
+}
+
+function findTxBody(sp: Element): Element | null {
+  return findDirectChildByLocal(sp, 'txBody') ?? findDescendantByLocal(sp, 'txBody')
+}
+
+function getShapeDefRPr(sp: Element): Element | null {
+  const tx = findTxBody(sp)
+  if (!tx) return null
+  // shape-level: txBody -> lstStyle -> defPPr -> defRPr  (preferred)
+  const lst = findDirectChildByLocal(tx, 'lstStyle')
+  if (lst) {
+    const defPPr = findDirectChildByLocal(lst, 'defPPr') ?? findDescendantByLocal(lst, 'defPPr')
+    if (defPPr) {
+      const defRPr = findDirectChildByLocal(defPPr, 'defRPr') ?? findDescendantByLocal(defPPr, 'defRPr')
+      if (defRPr) return defRPr
+    }
+  }
+  // fallback: any defRPr inside txBody that is NOT inside an a:p (drawing p)
+  const all = allElements(tx as unknown as ParentNode)
+  for (const el of all) {
+    if (local(el) !== 'defRPr') continue
+    let cur: Element | null = el.parentElement
+    let insideP = false
+    while (cur && cur !== tx) {
+      if (local(cur) === 'p') { insideP = true; break }
+      cur = cur.parentElement
+    }
+    if (!insideP) return el
+  }
+  return null
+}
+
+export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
+  const tx = findTxBody(sp)
+  if (!tx) return { paras: [], lines: [], plain: '', color: undefined, size: undefined }
+
+  const shapeDefRPr = getShapeDefRPr(sp)
+  const shapeDefSize = parseSizePt(shapeDefRPr)
+  const shapeDefBold = parseBold(shapeDefRPr)
+  const shapeDefItalic = parseItalic(shapeDefRPr)
+  const shapeDefUnderline = parseUnderline(shapeDefRPr)
+  const shapeDefColor = extractColorFromRPr(shapeDefRPr, ctx)
+
+  // Collect a:p direct children of txBody in order
+  const pEls: Element[] = []
+  for (const c of Array.from(tx.children)) {
+    if (local(c as Element) === 'p') pEls.push(c as Element)
+  }
+  const paras: DeckPara[] = []
+
+  for (const pEl of pEls) {
+    const pPr = findDirectChildByLocal(pEl, 'pPr')
+    let level: number | undefined
+    let align: DeckPara['align'] | undefined
+    let bullet: boolean | undefined
+
+    if (pPr) {
+      const lvlStr = getAttr(pPr, 'lvl')
+      if (lvlStr != null) {
+        const n = parseInt(lvlStr, 10)
+        if (Number.isFinite(n) && n >= 0) level = n
+      }
+      const algn = getAttr(pPr, 'algn')
+      if (algn === 'l' || algn === 'ctr' || algn === 'r') align = algn
+      // bullets: check for buChar / buAutoNum / buNone inside pPr
+      let hasChar = false
+      let hasAuto = false
+      let hasNone = false
+      for (const pc of Array.from(pPr.children)) {
+        const ln = local(pc as Element)
+        if (ln === 'buChar') hasChar = true
+        if (ln === 'buAutoNum') hasAuto = true
+        if (ln === 'buNone') hasNone = true
+      }
+      // also check deeper? bu* could be deeper? but spec says presence inside pPr
+      // fallback search descendant if not found direct
+      if (!hasChar && !hasAuto && !hasNone) {
+        // scan descendants of pPr for bullet markers
+        const descs = Array.from(pPr.getElementsByTagName('*')) as Element[]
+        for (const d of descs) {
+          const ln = local(d)
+          if (ln === 'buChar') hasChar = true
+          if (ln === 'buAutoNum') hasAuto = true
+          if (ln === 'buNone') hasNone = true
+        }
+      }
+      if (hasNone) bullet = false
+      else if (hasChar || hasAuto) bullet = true
+    }
+
+    const defRPrPara = pPr ? (findDirectChildByLocal(pPr, 'defRPr') ?? findDescendantByLocal(pPr, 'defRPr')) : null
+    const paraDefSize = parseSizePt(defRPrPara)
+    const paraDefBold = parseBold(defRPrPara)
+    const paraDefItalic = parseItalic(defRPrPara)
+    const paraDefUnderline = parseUnderline(defRPrPara)
+    const paraDefColor = extractColorFromRPr(defRPrPara, ctx)
+
+    const rEls: Element[] = []
+    for (const c of Array.from(pEl.children)) {
+      if (local(c as Element) === 'r') rEls.push(c as Element)
+    }
+
+    const runs: DeckRun[] = []
+    for (const rEl of rEls) {
+      const rPr = findDirectChildByLocal(rEl, 'rPr')
+      const tEl = findDirectChildByLocal(rEl, 't')
+      const rawText = (tEl?.textContent ?? '') as string
+      // keep rawText as-is (linkedom already decodes entities). Do not double-decode.
+      // Skip runs with no t element? If t missing, text is '' but we only keep runs that have text or formatting?
+      // We keep runs that have a t element (even empty) to preserve ordering, but empty text runs are dropped later via paragraph emptiness check.
+      // If no t element at all, skip this r (no text content)
+      if (!tEl) continue
+
+      // text may be empty string -> still produce run? We'll keep it; paragraph emptiness filter will handle.
+      let bold = parseBold(rPr)
+      let italic = parseItalic(rPr)
+      let underline = parseUnderline(rPr)
+      let size = parseSizePt(rPr)
+      let color = extractColorFromRPr(rPr, ctx)
+
+      // fallback chain: run -> para defRPr -> shape defRPr
+      if (size == null) size = paraDefSize ?? shapeDefSize
+      if (bold == null) bold = paraDefBold ?? shapeDefBold
+      if (italic == null) italic = paraDefItalic ?? shapeDefItalic
+      if (underline == null) underline = paraDefUnderline ?? shapeDefUnderline
+      if (color == null) color = paraDefColor ?? shapeDefColor
+
+      const run: DeckRun = { text: rawText }
+      if (bold) run.bold = true
+      if (italic) run.italic = true
+      if (underline) run.underline = true
+      if (color) run.color = color
+      if (size != null) run.size = size
+      runs.push(run)
+    }
+
+    if (runs.length === 0) {
+      // Skip paragraphs with no runs (no textual content)
+      continue
+    }
+    const paraText = runs.map((r) => r.text).join('')
+    if (paraText === '') {
+      // Skip empty text paragraphs with no visible content
+      continue
+    }
+    const para: DeckPara = { runs }
+    if (level != null) para.level = level
+    if (bullet != null) para.bullet = bullet
+    if (align != null) para.align = align
+    paras.push(para)
+  }
+
+  const lines = paras.map((p) => p.runs.map((r) => r.text).join(''))
+  const plain = lines.join('\n')
+
+  // Aggregate first available color/size for compat fields
+  let aggColor: string | undefined
+  let aggSize: number | undefined
+  for (const pa of paras) {
+    for (const ru of pa.runs) {
+      if (!aggColor && ru.color) aggColor = ru.color
+      if (aggSize == null && ru.size != null) aggSize = ru.size
+      if (aggColor && aggSize != null) break
+    }
+    if (aggColor && aggSize != null) break
+  }
+  if (!aggColor) aggColor = shapeDefColor ?? undefined
+  if (aggSize == null) aggSize = shapeDefSize ?? undefined
+
+  return { paras, lines, plain, color: aggColor, size: aggSize }
+}
+
+export function shapeName(sp: Element): string {
+  const nv = findDirectChildByLocal(sp, 'nvSpPr') ?? findDescendantByLocal(sp, 'nvSpPr')
+  if (!nv) return ''
+  const cNv = findDirectChildByLocal(nv, 'cNvPr') ?? findDescendantByLocal(nv, 'cNvPr')
+  if (!cNv) return ''
+  return getAttr(cNv, 'name') ?? ''
+}
+
+function emuToPt(emu: number): number { return emu / 12700 }
+function parseAlpha(el: Element | null): number | undefined {
+  if (!el) return undefined
+  // <a:alpha val="50000"> where 100000 = 100%? Actually Office: alpha val 0..100000 where 1000=1%? Use 100000 as opaque.
+  const av = getAttr(el, 'val')
+  if (av == null) return undefined
+  const n = parseInt(av, 10)
+  if (!Number.isFinite(n)) return undefined
+  // ponytail: trivial alpha only — treat presence as opacity 0..1 via dividing by 100000; ignore lumMod/lumOff/sat etc.
+  return Math.max(0, Math.min(1, n / 100000))
+}
+function extractAlpha(solidOrClrEl: Element): number | undefined {
+  // look for a:alpha or a:srgbClr child etc. Search solidFill's srgbClr/schemeClr child alpha.
+  const a = findDirectChildByLocal(solidOrClrEl, 'alpha') ?? findDescendantByLocal(solidOrClrEl, 'alpha')
+  // but srgbClr may contain alpha child; original called with solid or srgb? Let's search param's descendant
+  if (a) return parseAlpha(a)
+  return undefined
+}
+function colorFromSolid(solid: Element, ctx: DeckCtx): { color?: string; alpha?: number } {
+  const srgb = findDirectChildByLocal(solid, 'srgbClr') ?? findDescendantByLocal(solid, 'srgbClr')
+  if (srgb) {
+    const val = getAttr(srgb, 'val')
+    if (val && /^[0-9a-fA-F]{6}$/.test(val)) {
+      const alpha = parseAlpha(findDirectChildByLocal(srgb, 'alpha') ?? findDescendantByLocal(srgb, 'alpha'))
+      return { color: `#${val.toUpperCase()}`, ...(alpha !== undefined ? { alpha } : {}) }
+    }
+    return {}
+  }
+  const scheme = findDirectChildByLocal(solid, 'schemeClr') ?? findDescendantByLocal(solid, 'schemeClr')
+  if (scheme) {
+    const val = getAttr(scheme, 'val')
+    if (!val) return {}
+    let resolved: string | undefined
+    if (ctx.theme) {
+      for (const [k, v] of ctx.theme.entries()) {
+        if (k.toLowerCase() === val.toLowerCase()) {
+          const h = v.replace(/^#/, '').toUpperCase()
+          if (/^[0-9A-F]{6}$/.test(h)) resolved = `#${h}`
+          else resolved = v.startsWith('#') ? v : `#${v}`
+          break
+        }
+      }
+    }
+    if (!resolved) return {}
+    const alpha = parseAlpha(findDirectChildByLocal(scheme, 'alpha') ?? findDescendantByLocal(scheme, 'alpha'))
+    return { color: resolved, ...(alpha !== undefined ? { alpha } : {}) }
+  }
+  return {}
+}
+
+export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
+  const out: ShapeProps = {}
+  const spPr = findDirectChildByLocal(sp, 'spPr') ?? findDescendantByLocal(sp, 'spPr')
+  // xfrm rot/flip
+  if (spPr) {
+    const xfrm = findDirectChildByLocal(spPr, 'xfrm') ?? findDescendantByLocal(spPr, 'xfrm')
+    if (xfrm) {
+      const rotStr = getAttr(xfrm, 'rot')
+      if (rotStr != null) {
+        const n = parseInt(rotStr, 10)
+        if (Number.isFinite(n)) {
+          // 60000 per degree -> degrees
+          let deg = n / 60000
+          deg = ((deg % 360) + 360) % 360
+          if (deg > 180) deg -= 360 // keep signed? spec says 0..21600000; just normalize to -180..360
+          // Better keep 0..360 normalized to shortest? Provide degrees as computed; allow negative wrap
+          // For verification: 16200000 -> 270
+          //((270%360)=270) no subtract; so keep computed raw.
+          // Recompute without signed adjust:
+          let raw = n / 60000
+          raw = raw % 360
+          out.rot = raw
+        }
+      }
+      const fh = getAttr(xfrm, 'flipH')
+      if (fh === '1' || fh?.toLowerCase() === 'true') out.flipH = true
+      const fv = getAttr(xfrm, 'flipV')
+      if (fv === '1' || fv?.toLowerCase() === 'true') out.flipV = true
+    }
+  }
+  if (spPr) {
+    const prst = findDirectChildByLocal(spPr, 'prstGeom') ?? findDescendantByLocal(spPr, 'prstGeom')
+    if (prst) {
+      const pr = getAttr(prst, 'prst')
+      if (pr) out.geom = pr
+    }
+  }
+  if (spPr) {
+    // fill: check precedence: noFill > solidFill > gradFill > blipFill
+    const noFill = findDirectChildByLocal(spPr, 'noFill')
+    // ensure it's direct child of spPr, not inside ln
+    let hasNoFill = false
+    if (noFill) hasNoFill = true
+    // Also search among direct children only for fill kind to avoid ln/noFill false positive
+    let directChildren: Element[] = []
+    try { directChildren = Array.from(spPr.children) as Element[] } catch { directChildren = [] }
+    let fillEl: Element | null = null
+    let fillKind: string | null = null
+    for (const c of directChildren) {
+      const ln = local(c)
+      if (ln === 'noFill' || ln === 'solidFill' || ln === 'gradFill' || ln === 'blipFill') { fillEl = c; fillKind = ln; break }
+    }
+    // fallback descendant if direct missing (some files wrap?)
+    if (!fillKind) {
+      for (const want of ['noFill', 'solidFill', 'gradFill', 'blipFill']) {
+        const f = findDirectChildByLocal(spPr, want)
+        if (f) { fillEl = f; fillKind = want; break }
+      }
+    }
+    if (fillKind === 'noFill' && fillEl) {
+      out.fill = { kind: 'none' }
+    } else if (fillKind === 'solidFill' && fillEl) {
+      const { color, alpha } = colorFromSolid(fillEl, ctx)
+      if (color) out.fill = { kind: 'solid', color, ...(alpha !== undefined ? { alpha } : {}) }
+      else {
+        // solidFill present but without resolvable color -> still none? treat as none to avoid empty
+        // ponytail: unsupported fill variants (hslClr, scrgbClr, prstClr, sysClr) ignored.
+      }
+    } else if (fillKind === 'gradFill' && fillEl) {
+      const gsLst = findDirectChildByLocal(fillEl, 'gsLst') ?? findDescendantByLocal(fillEl, 'gsLst')
+      let c1: string|undefined, c2: string|undefined
+      if (gsLst) {
+        const gsElems: Element[] = []
+        for (const cc of Array.from(gsLst.children)) if (local(cc as Element) === 'gs') gsElems.push(cc as Element)
+        const colors: string[] = []
+        for (const gs of gsElems) {
+          let solid: Element | null = findDirectChildByLocal(gs, 'solidFill') ?? findDescendantByLocal(gs, 'solidFill')
+          // some use srgbClr directly inside gs
+          if (!solid) {
+            const srgb = findDirectChildByLocal(gs, 'srgbClr') ?? findDescendantByLocal(gs, 'srgbClr')
+            if (srgb) {
+              const vv = getAttr(srgb, 'val')
+              if (vv && /^[0-9a-fA-F]{6}$/.test(vv)) colors.push(`#${vv.toUpperCase()}`)
+              else {
+                const sc = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
+                if (sc) {
+                  const vv2 = getAttr(sc, 'val')
+                  if (vv2 && ctx.theme) {
+                    for (const [k,v] of ctx.theme.entries()) if(k.toLowerCase()===vv2.toLowerCase()){ const h=v.replace(/^#/,'').toUpperCase(); if(/^[0-9A-F]{6}$/.test(h)) colors.push(`#${h}`); break }
+                  }
+                }
+              }
+              continue
+            }
+            const sc2 = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
+            if (sc2) {
+              const vv2 = getAttr(sc2, 'val')
+              if (vv2 && ctx.theme) {
+                for (const [k,v] of ctx.theme.entries()) if(k.toLowerCase()===vv2.toLowerCase()){ const h=v.replace(/^#/,'').toUpperCase(); if(/^[0-9A-F]{6}$/.test(h)) colors.push(`#${h}`); break }
+              }
+            }
+            continue
+          }
+          const { color } = colorFromSolid(solid, ctx)
+          if (color) colors.push(color)
+        }
+        c1 = colors[0]; c2 = colors[1]
+      }
+      if (c1) {
+        let angle: number | undefined
+        const lin = findDirectChildByLocal(fillEl, 'lin') ?? findDescendantByLocal(fillEl, 'lin')
+        if (lin) {
+          const angStr = getAttr(lin, 'ang')
+          if (angStr != null) { const n = parseInt(angStr, 10); if (Number.isFinite(n)) angle = (n / 60000) % 360 }
+        }
+        out.fill = { kind: 'gradient', color: c1, ...(c2 ? { color2: c2 } : {}), ...(angle !== undefined ? { angle } : {}) }
+      }
+    } else if (fillKind === 'blipFill' && fillEl) {
+      // blipFill: r:embed -> mediaRef via ctx.rels if available; else leave mediaRef undefined
+      let embed: string | null = null
+      const blip = findDirectChildByLocal(fillEl, 'blip') ?? findDescendantByLocal(fillEl, 'blip')
+      if (blip) { embed = getAttr(blip, 'embed') ?? getAttr(blip, 'r:embed') ?? null }
+      // ctx.rels not resolved here to media bytes — caller (parseDeck) may resolve; for deckXml direct, just expose placeholder mediaRef = embed target if ctx.rels provided
+      let mediaRef: string | undefined
+      if (embed && ctx.rels) {
+        const tgt = ctx.rels.get(embed)
+        if (tgt) mediaRef = tgt // parseDeck will convert to content-addressed later; deckXml selfcheck expects direct mapping? allow tgt
+      }
+      out.fill = { kind: 'picture', ...(mediaRef ? { mediaRef } : {}) }
+    }
+    // line
+    // find a:ln as direct child of spPr
+    let ln: Element | null = null
+    for (const c of directChildren) if (local(c) === 'ln') { ln = c; break }
+    if (!ln) ln = findDirectChildByLocal(spPr, 'ln')
+    if (ln) {
+      const noFillLn = findDirectChildByLocal(ln, 'noFill') ?? null
+      // check direct child vs descendant: if ln has noFill child -> line none
+      let lnHasNoFill = false
+      for (const cc of Array.from(ln.children)) if (local(cc as Element) === 'noFill') lnHasNoFill = true
+      if (lnHasNoFill) {
+        out.line = { none: true }
+      } else {
+        const line: ShapeLine = {}
+        const wStr = getAttr(ln, 'w')
+        if (wStr != null) { const n = parseInt(wStr, 10); if (Number.isFinite(n)) line.width = emuToPt(n) }
+        const solid = findDirectChildByLocal(ln, 'solidFill') ?? findDescendantByLocal(ln, 'solidFill')
+        if (solid) { const { color } = colorFromSolid(solid, ctx); if (color) line.color = color }
+        const prstDash = findDirectChildByLocal(ln, 'prstDash') ?? findDescendantByLocal(ln, 'prstDash')
+        if (prstDash) { const v = getAttr(prstDash, 'val'); if (v) line.dash = v }
+        if (line.color !== undefined || line.width !== undefined || line.dash !== undefined) out.line = line
+      }
+    }
+  }
+  return out
+}
+
+export function shapePlaceholderType(sp: Element): string | null {
+  const nv = findDirectChildByLocal(sp, 'nvSpPr') ?? findDescendantByLocal(sp, 'nvSpPr')
+  if (!nv) return null
+  const nvPr = findDirectChildByLocal(nv, 'nvPr') ?? findDescendantByLocal(nv, 'nvPr')
+  if (!nvPr) return null
+  const ph = findDirectChildByLocal(nvPr, 'ph') ?? findDescendantByLocal(nvPr, 'ph')
+  if (!ph) return null
+  const t = getAttr(ph, 'type')
+  return t ?? null
+}

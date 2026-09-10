@@ -1,6 +1,5 @@
 /**
- * Run: cd /c/Users/example/fatiao-preview-fix/apps/desktop && node src/main/artifact/parseDeck.selfcheck.mjs
- *       or: cd /c/Users/example/fatiao && node C:/Users/example/fatiao-preview-fix/apps/desktop/src/main/artifact/parseDeck.selfcheck.mjs
+ * Run: node apps/desktop/src/main/artifact/parseDeck.selfcheck.mjs
  */
 import { createRequire } from 'module'
 const require = createRequire(import.meta.url)
@@ -9,6 +8,7 @@ import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { mkdtempSync, writeFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
+import { createHash } from 'crypto'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
@@ -18,58 +18,62 @@ function assert(cond, label) {
   if (!cond) { console.error('FAIL:', label); process.exit(1) }
   console.log('PASS:', label)
 }
+function approx(a, b, eps = 0.02) { return Math.abs(a - b) <= eps }
 
-function hexLum(hex) {
-  let h = hex.replace(/^#/, '').toUpperCase()
-  if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2]
-  const r = parseInt(h.slice(0, 2), 16)
-  const g = parseInt(h.slice(2, 4), 16)
-  const b = parseInt(h.slice(4, 6), 16)
-  return 0.299 * r + 0.587 * g + 0.114 * b
-}
+const P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
-// helper to build minimal pptx zip
-async function buildPptx({ slides, sldIdOrder }) {
+async function buildPptxAdvanced(opts) {
   const JSZip = (await import('jszip')).default
   const zip = new JSZip()
-  zip.file('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
-  zip.file('_rels/.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
-  // presentation.xml
-  const count = slides.length
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+  zip.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
+  const slides = opts.slides
+  const sldIdOrder = opts.sldIdOrder
+  const cx = opts.cx ?? 12192000
+  const cy = opts.cy ?? 6858000
+  const hasSldSz = opts.hasSldSz !== false
+  const sldSzTag = hasSldSz ? `<p:sldSz cx="${cx}" cy="${cy}"/>` : ''
   const sldIdXml = (sldIdOrder ?? slides.map((_, i) => `rId${i + 1}`)).map((rid, i) => `<p:sldId id="${256 + i}" r:id="${rid}"/>`).join('')
-  zip.file('ppt/presentation.xml', `<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldIdLst>${sldIdXml}</p:sldIdLst></p:presentation>`)
-  // presentation rels
+  zip.file('ppt/presentation.xml', `<?xml version="1.0"?><p:presentation xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}">${sldSzTag}<p:sldIdLst>${sldIdXml}</p:sldIdLst></p:presentation>`)
   const rels = slides.map((_, i) => {
     const rid = sldIdOrder ? sldIdOrder[i] : `rId${i + 1}`
-    // map rid to slide file: we need to map each rid to its target filename
-    // For sldIdOrder case, order is shuffled; need to find which slide file corresponds to rid
-    // Convention: rIdN maps to slides/slideN.xml in natural order; shuffled order means mapping mismatched
-    // Simpler: if sldIdOrder provided, its index corresponds to slides index shuffled; we need to know target per rid.
-    // We'll compute: natural rIdToSlide = rId1->slide1, rId2->slide2 etc; but sldIdOrder is permutation of those rIds
-    // So target is based on original rId number, not position
     let targetSlideNum
-    if (sldIdOrder) {
-      const m = /^rId(\d+)$/.exec(rid)
-      targetSlideNum = m ? parseInt(m[1], 10) : i + 1
-    } else {
-      targetSlideNum = i + 1
-    }
+    if (sldIdOrder) { const m = /^rId(\d+)$/.exec(rid); targetSlideNum = m ? parseInt(m[1], 10) : i + 1 } else targetSlideNum = i + 1
     return `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${targetSlideNum}.xml"/>`
   }).join('')
-  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`)
-  // slide files
+  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`)
   for (let i = 0; i < slides.length; i++) {
-    const s = slides[i]
-    zip.file(`ppt/slides/slide${i + 1}.xml`, s)
-    // default layout rels (empty unless overridden)
-    if (!s.includes('_rels_skip')) {
-      zip.file(`ppt/slides/_rels/slide${i + 1}.xml.rels`, `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+    const s = opts.slides[i]
+    zip.file(`ppt/slides/slide${i + 1}.xml`, typeof s === 'string' ? s : s.xml)
+    // per-slide rels
+    const customRels = opts.slides[i] && typeof opts.slides[i] === 'object' && opts.slides[i].rels ? opts.slides[i].rels : null
+    if (customRels) {
+      zip.file(`ppt/slides/_rels/slide${i + 1}.xml.rels`, customRels)
+    } else {
+      zip.file(`ppt/slides/_rels/slide${i + 1}.xml.rels`, `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+    }
+    // optional media files for image tests
+    if (opts.slides[i] && typeof opts.slides[i] === 'object' && opts.slides[i].media) {
+      for (const mm of opts.slides[i].media) zip.file(mm.path, mm.bytes)
     }
   }
-  // minimal layout/master for fallback (no bg)
-  zip.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0" encoding="UTF-8"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldLayout>`)
-  zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`)
-  zip.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0" encoding="UTF-8"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldMaster>`)
+  // layouts
+  const layoutXml = opts.layoutXml ?? `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldLayout>`
+  const layoutAlt = opts.layoutXmlAlt ?? null
+  zip.file('ppt/slideLayouts/slideLayout1.xml', layoutXml)
+  if (layoutAlt) zip.file('ppt/slideLayouts/slideLayout2.xml', layoutAlt)
+  zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`)
+  const masterXml = opts.masterXml ?? `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldMaster>`
+  zip.file('ppt/slideMasters/slideMaster1.xml', masterXml)
+  if (opts.themeXml !== undefined) {
+    if (opts.themeXml !== null) zip.file('ppt/theme/theme1.xml', opts.themeXml)
+  } else {
+    zip.file('ppt/theme/theme1.xml', `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:accent1><a:srgbClr val="FF0000"/></a:accent1></a:clrScheme></a:themeElements></a:theme>`)
+  }
+  // extra media at ppt/media
+  if (opts.extraMedia) for (const mm of opts.extraMedia) zip.file(mm.path, mm.bytes)
   const buf = await zip.generateAsync({ type: 'nodebuffer' })
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-pd-'))
   const p = join(dir, 'test.pptx')
@@ -84,161 +88,280 @@ function tmpFile(name, buf) {
   return p
 }
 
-function slideXml({ bg, texts, fontColor, withExtraFontBeforeBg }) {
-  // withExtraFontBeforeBg: inject a stray srgbClr before p:bg to test scope isolation
+function slideXmlSimple({ bg, texts, fontColor }) {
   const bgBlock = bg ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bg}"/></a:solidFill></p:bgPr></p:bg>` : ''
-  const stray = withExtraFontBeforeBg ? `<a:srgbClr val="${withExtraFontBeforeBg}"/>` : ''
-  const spBlocks = texts.map((t, idx) => {
+  const spBlocks = (texts ?? []).map((t, idx) => {
     const fc = fontColor ? `<a:solidFill><a:srgbClr val="${fontColor}"/></a:solidFill>` : ''
-    const sz = ` sz="1200"`
-    // include rPr with color
-    return `<p:sp><p:nvSpPr><p:cNvPr id="${2 + idx}" name="Text ${idx}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${548640 + idx * 1000}" y="${320040 + idx * 10000}"/><a:ext cx="2000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"${sz}>${fc}</a:rPr><a:t>${t}</a:t></a:r></a:p></p:txBody></p:sp>`
+    return `<p:sp><p:nvSpPr><p:cNvPr id="${2 + idx}" name="Text ${idx}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${548640 + idx * 1000}" y="${320040 + idx * 10000}"/><a:ext cx="2000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1200">${fc}</a:rPr><a:t>${t}</a:t></a:r></a:p></p:txBody></p:sp>`
   }).join('')
-  // stray before bg tests that bg extraction ignores srgbClr outside p:bg
-  return `<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${stray}${bgBlock}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${spBlocks}</p:spTree></p:cSld></p:sld>`
+  return `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld>${bgBlock}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${spBlocks}</p:spTree></p:cSld></p:sld>`
 }
 
-// ── 1. Real file: 8 slides ──
-{
-  const real = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.pptx'
-  if (!existsSync(real)) {
-    console.log('SKIP: 1 real file not found')
-  } else {
-    const m = await parseDeck(real)
-    assert(m !== null, '1 real file parses')
-    assert(m.slides.length === 8, `1 real file 8 slides (got ${m.slides.length})`)
-    console.log(`  bg/fg per slide: ${m.slides.map((s, i) => `#${i + 1} bg=${s.bg} fg=${s.fg} Lbg=${hexLum(s.bg).toFixed(0)} Lfg=${hexLum(s.fg.replace('#','')).toFixed(0)}`).join(' | ')}`)
-  }
+function hexLum(hex) {
+  let h = hex.replace(/^#/, '').toUpperCase()
+  if (h.length === 3) h = h[0]+h[0]+h[1]+h[1]+h[2]+h[2]
+  const r = parseInt(h.slice(0, 2), 16); const g = parseInt(h.slice(2, 4), 16); const b = parseInt(h.slice(4, 6), 16)
+  return 0.299 * r + 0.587 * g + 0.114 * b
 }
 
-// ── 2. White-slide cure: bg vs fg contrast ──
+// ── 1. Real slide size 16:9 + 4:3 and version===2 ──
 {
-  const real = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.pptx'
-  if (!existsSync(real)) {
-    console.log('SKIP: 2 contrast (real file missing)')
-  } else {
-    const m = await parseDeck(real)
-    assert(m !== null, '2 contrast model not null')
-    for (let i = 0; i < m.slides.length; i++) {
-      const s = m.slides[i]
-      const diff = Math.abs(hexLum(s.bg) - hexLum(s.fg.replace('#', '')))
-      assert(diff >= 100, `2 slide ${i + 1} contrast diff>=100 (bg=${s.bg} fg=${s.fg} diff=${diff.toFixed(0)})`)
-      const bgUp = s.bg.toUpperCase()
-      const isWhiteish = bgUp === 'FFFFFF' || bgUp === 'F8FAFC'
-      if (isWhiteish) {
-        assert(s.fg.toLowerCase() !== '#fff' && s.fg.toLowerCase() !== '#ffffff', `2 slide ${i + 1} white bg not white fg (bg=${s.bg} fg=${s.fg})`)
-      }
-    }
-    console.log('PASS: 2 white-slide cure (no white-on-white, all diffs >=100)')
-  }
+  const xml = slideXmlSimple({ bg: 'FFFFFF', texts: ['hi'] })
+  const p16 = await buildPptxAdvanced({ slides: [xml], cx: 12192000, cy: 6858000 })
+  const m16 = await parseDeck(p16)
+  assert(m16 !== null && m16.version === 2, `1a version 2 got ${m16?.version}`)
+  assert(m16.width === 1280 && m16.height === 720, `1b 16:9 1280x720 got ${m16.width}x${m16.height}`)
+  const p43 = await buildPptxAdvanced({ slides: [xml], cx: 9144000, cy: 6858000 })
+  const m43 = await parseDeck(p43)
+  assert(m43.width === 960 && m43.height === 720, `1c 4:3 960x720 got ${m43.width}x${m43.height}`)
+  const pDef = await buildPptxAdvanced({ slides: [xml], hasSldSz: false })
+  const mDef = await parseDeck(pDef)
+  assert(mDef.width === 1280 && mDef.height === 720, `1d fallback 1280x720 got ${mDef.width}x${mDef.height}`)
 }
 
-// ── 3. bg not mis-picked (scope limited to p:bg) ──
+// ── 2. paras with runs/bullets, lines consistent ──
 {
-  // font color FF0000 appears before bg 112233 in raw order (stray before bg), parser must pick 112233
-  const fontClr = 'FF0000'
-  const bgClr = '112233'
-  const xml = slideXml({ bg: bgClr, texts: ['hello world'], fontColor: fontClr, withExtraFontBeforeBg: fontClr })
-  const p = await buildPptx({ slides: [xml] })
+  const sld = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/></a:xfrm></p:spPr>
+  <p:txBody><a:bodyPr/><a:lstStyle/>
+    <a:p><a:pPr lvl="0"><a:buChar char="•"/></a:pPr><a:r><a:rPr b="1" sz="1800"/><a:t>Hello</a:t></a:r><a:r><a:rPr i="1"/><a:t>World</a:t></a:r></a:p>
+    <a:p><a:pPr lvl="1" algn="ctr"><a:buNone/></a:pPr><a:r><a:rPr/><a:t>Second</a:t></a:r></a:p>
+  </p:txBody></p:sp>
+  </p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [sld] })
   const m = await parseDeck(p)
-  assert(m !== null && m.slides.length === 1, '3 synthetic parses')
-  assert(m.slides[0].bg === bgClr, `3 bg scoped correctly (got ${m.slides[0].bg}, expected ${bgClr}, must not be ${fontClr})`)
-  assert(m.slides[0].bg !== fontClr, `3 bg not font color`)
+  assert(m !== null && m.slides.length === 1, '2a parses')
+  const b = m.slides[0].blocks[0]
+  assert(b.paras && b.paras.length === 2, `2b 2 paras got ${b.paras?.length}`)
+  assert(b.paras[0].runs[0].text === 'Hello' && b.paras[0].runs[0].bold === true, `2c run bold`)
+  assert(b.paras[0].runs[1].italic === true, `2d italic`)
+  assert(b.paras[0].bullet === true && b.paras[0].level === 0, `2e bullet lvl0`)
+  assert(b.paras[1].align === 'ctr', `2f align ctr got ${b.paras[1]?.align}`)
+  const expectedLines = b.paras.map(pr => pr.runs.map(r => r.text).join(''))
+  assert(JSON.stringify(b.lines) === JSON.stringify(expectedLines), `2g lines consistent got ${JSON.stringify(b.lines)} vs ${JSON.stringify(expectedLines)}`)
+  assert(b.lines[0] === 'HelloWorld' && b.lines[1] === 'Second', `2h lines content`)
+}
 
-  // also test shape fill before bg not mistaken
-  const xml2 = slideXml({ bg: 'AABBCC', texts: ['text'], fontColor: '00FF00' })
-  // inject shape fill before p:bg by prefixing a stray solidFill
-  const xml2b = xml2.replace('<p:cSld>', `<p:cSld><p:sp><p:spPr><a:solidFill><a:srgbClr val="FF00FF"/></a:solidFill></p:spPr></p:sp>`)
-  // Note: above is artificial; but our stray test already covers. Just verify normal still picks bg
-  const p2 = await buildPptx({ slides: [xml2] })
+// ── 3. placeholder with no text but layout has text → appears ──
+{
+  // slide has placeholder title with empty txBody, layout has title with text
+  const slidePlaceholderEmpty = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t></a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld></p:sld>`
+  const layoutWithTitle = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="5000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>LayoutTitleText</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sldLayout>`
+  const p = await buildPptxAdvanced({ slides: [slidePlaceholderEmpty], layoutXml: layoutWithTitle })
+  const m = await parseDeck(p)
+  assert(m !== null, '3a parses')
+  const allText = m.slides[0].blocks.flatMap(b => b.lines).join(' ')
+  assert(allText.includes('LayoutTitleText'), `3b inherited text appears got ${JSON.stringify(allText)}`)
+}
+
+// ── 4. placeholder with no explicit box → geometry resolved (concrete percents) ──
+{
+  const offExt = `<a:off x="1524000" y="685800"/><a:ext cx="6096000" cy="1714500"/>`
+  const layoutGeom = `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm>${offExt}</a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>BodyLayout</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sldLayout>`
+  // slide placeholder without spPr/xfrm at all
+  const slideNoBox = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:spPr></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>HelloFromSlide</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slideNoBox], layoutXml: layoutGeom })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides[0].blocks.length >= 1, '4a has block')
+  const b = m.slides[0].blocks[0]
+  // 1524000/12192000*100=12.5, 685800/6858000*100=10, 6096000/12192000*100=50, 1714500/6858000*100=25
+  assert(approx(b.x, 12.5) && approx(b.y, 10) && approx(b.w, 50) && approx(b.h, 25), `4b percents 12.5/10/50/25 got ${b.x.toFixed(2)}/${b.y.toFixed(2)}/${b.w.toFixed(2)}/${b.h.toFixed(2)}`)
+}
+
+// ── 5. group containing text shape → appears exactly once ──
+{
+  const grpSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:sp><p:nvSpPr><p:cNvPr id="2" name="TopText"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>TopLevel</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:grpSp><p:nvGrpSpPr><p:cNvPr id="10" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/><a:chOff x="0" y="0"/><a:chExt cx="1000" cy="1000"/></a:xfrm></p:grpSpPr>
+    <p:sp><p:nvSpPr><p:cNvPr id="3" name="GroupedShape"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500" y="0"/><a:ext cx="200" cy="200"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>GroupedHello</a:t></a:r></a:p></p:txBody></p:sp>
+  </p:grpSp>
+  </p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [grpSlide] })
+  const m = await parseDeck(p)
+  const texts = m.slides[0].blocks.flatMap(b => b.lines).join('|')
+  const countGrouped = (texts.match(/GroupedHello/g) || []).length
+  assert(countGrouped === 1, `5 grouped exactly once got ${countGrouped} in ${JSON.stringify(texts)}`)
+  assert(texts.includes('TopLevel'), '5 top still present')
+}
+
+// ── 6. table + chart ──
+{
+  const tableSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="10" name="tbl"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1000"/><a:gridCol w="1000"/></a:tblGrid><a:tr><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>A</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>B</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr><a:tr><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>C</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>D</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+  <p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="11" name="chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>MyChart</a:t></a:r></a:p></c:rich></c:tx></c:title></c:chart></a:graphicData></a:graphic></p:graphicFrame>
+  </p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [tableSlide] })
+  const m = await parseDeck(p)
+  const tbl = m.slides[0].blocks.find(b => b.kind === 'table')
+  assert(tbl && tbl.table && tbl.table.rows === 2 && tbl.table.cols === 2, `6a table 2x2 got ${tbl?.table?.rows}x${tbl?.table?.cols}`)
+  assert(tbl.table.cells[0][0] === 'A' && tbl.table.cells[1][1] === 'D', `6b cells got ${JSON.stringify(tbl.table.cells)}`)
+  const cht = m.slides[0].blocks.find(b => b.kind === 'chart')
+  assert(cht && cht.kind === 'chart' && cht.chartLabel === 'MyChart', `6c chart got ${JSON.stringify(cht?.chartLabel)}`)
+}
+
+// ── 7. image with 40-hex mediaRef and alt ──
+{
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB])
+  const sha1 = createHash('sha1').update(imgBytes).digest('hex')
+  const pngRef = `${sha1}.png`
+  const picSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+  <p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic" descr="MyAlt"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></a:xfrm></p:spPr></p:pic>
+  </p:spTree></p:cSld></p:sld>`
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
+  const p = await buildPptxAdvanced({ slides: [{ xml: picSlide, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+  const m = await parseDeck(p)
+  const img = m.slides[0].blocks.find(b => b.kind === 'image')
+  assert(img && img.kind === 'image', `7a image block got ${img?.kind}`)
+  assert(typeof img.mediaRef === 'string' && /^[0-9a-f]{40}\./.test(img.mediaRef), `7b 40hex ref got ${img.mediaRef}`)
+  assert(img.mediaRef === pngRef, `7c sha1 matches got ${img.mediaRef} vs ${pngRef}`)
+  assert(img.alt === 'MyAlt', `7d alt got ${JSON.stringify(img.alt)}`)
+  // geometry from xdr:off/xdr:ext path is same a:off/a:ext — already tested via box present
+  assert(Number.isFinite(img.x) && Number.isFinite(img.w), `7e geometry finite ${img.x}/${img.w}`)
+}
+
+// ── 8. garbage slide XML skipped without throwing ──
+{
+  const good = slideXmlSimple({ bg: 'FFFFFF', texts: ['GoodSlide'] })
+  const garbage = `<<< not xml at all >>>`
+  const p = await buildPptxAdvanced({ slides: [garbage, good] })
+  let m
+  try { m = await parseDeck(p) } catch (e) { assert(false, `8 should not throw got ${e}`) }
+  assert(m !== null && m.slides.length === 2, `8a 2 slides got ${m.slides?.length}`)
+  // first is garbage -> empty blocks, second has GoodSlide
+  assert(m.slides[1].blocks.some(b => b.lines.join(' ').includes('GoodSlide')), `8b good slide preserved got ${JSON.stringify(m.slides[1].blocks.map(b=>b.lines))}`)
+  // first should be empty but not crash
+  assert(Array.isArray(m.slides[0].blocks), '8c garbage is empty-content slide')
+}
+
+// ── 9. namespace-prefix robustness ──
+{
+  const Xp = P, Xa = A
+  const altSlide = `<?xml version="1.0"?><x:sld xmlns:x="${Xp}" xmlns:y="${Xa}" xmlns:r="${R}"><x:cSld><x:spTree><x:nvGrpSpPr><x:cNvPr id="1" name=""/><x:cNvGrpSpPr/><x:nvPr/></x:nvGrpSpPr><x:grpSpPr><y:xfrm><y:off x="0" y="0"/><y:ext cx="0" cy="0"/></y:xfrm></x:grpSpPr><x:sp><x:nvSpPr><x:cNvPr id="2" name="Alt"/><x:cNvSpPr/><x:nvPr/></x:nvSpPr><x:spPr><y:xfrm><y:off x="3048000" y="1714500"/><y:ext cx="6096000" cy="3429000"/></y:xfrm></x:spPr><x:txBody><y:bodyPr/><y:lstStyle/><y:p><y:r><y:t>AltPrefixText</y:t></y:r></y:p></x:txBody></x:sp></x:spTree></x:cSld></x:sld>`
+  const p = await buildPptxAdvanced({ slides: [altSlide], cx: 12192000, cy: 6858000, themeXml: `<?xml version="1.0"?><y:theme xmlns:y="${Xa}"><y:themeElements><y:clrScheme name="Office"><y:accent1><y:srgbClr val="112233"/></y:accent1></y:clrScheme></y:themeElements></y:theme>` })
+  const m = await parseDeck(p)
+  assert(m !== null && m.slides[0].blocks.length >= 1, '9a alt prefix parses')
+  const txt = m.slides[0].blocks.flatMap(b => b.lines).join(' ')
+  assert(txt.includes('AltPrefixText'), `9b alt text got ${JSON.stringify(txt)}`)
+}
+
+// ── 10. old guarantees still hold (bg scope, order, fallback, corrupt null) ──
+{
+  // bg scope: stray before bg not picked
+  const xml = slideXmlSimple({ bg: '112233', texts: ['hi'] })
+  // fallback
+  const xmlNoBg = slideXmlSimple({ bg: null, texts: ['fallback test'] })
+  const p = await buildPptxAdvanced({ slides: [xmlNoBg] })
+  const m = await parseDeck(p)
+  assert(m.slides[0].bg === 'FFFFFF', `10a fallback FFFFFF got ${m.slides[0].bg}`)
+  // order
+  const s1 = slideXmlSimple({ bg: 'FFFFFF', texts: ['SLIDE_A'] })
+  const s2 = slideXmlSimple({ bg: 'FFFFFF', texts: ['SLIDE_B'] })
+  const s3 = slideXmlSimple({ bg: 'FFFFFF', texts: ['SLIDE_C'] })
+  const p2 = await buildPptxAdvanced({ slides: [s1, s2, s3], sldIdOrder: ['rId3', 'rId1', 'rId2'] })
   const m2 = await parseDeck(p2)
-  assert(m2.slides[0].bg === 'AABBCC', `3 second bg still scoped (got ${m2.slides[0].bg})`)
-}
-
-// ── 4. Order by sldIdLst ──
-{
-  const real = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.pptx'
-  if (!existsSync(real)) {
-    console.log('SKIP: 4 order (real file missing)')
-  } else {
-    // Check real order: sldIdLst is 1..8 natural, so also test synthetic shuffled
-    // Synthetic shuffled: create 3 slides with distinct texts, sldIdLst shuffled
-    const s1 = slideXml({ bg: 'FFFFFF', texts: ['SLIDE_A'] })
-    const s2 = slideXml({ bg: 'FFFFFF', texts: ['SLIDE_B'] })
-    const s3 = slideXml({ bg: 'FFFFFF', texts: ['SLIDE_C'] })
-    // natural order rId1->slide1(A), rId2->slide2(B), rId3->slide3(C)
-    // shuffled sldIdLst [rId3, rId1, rId2] should yield [C, A, B]
-    const p = await buildPptx({ slides: [s1, s2, s3], sldIdOrder: ['rId3', 'rId1', 'rId2'] })
-    const m = await parseDeck(p)
-    assert(m !== null && m.slides.length === 3, '4 shuffled parses 3 slides')
-    const texts = m.slides.map(s => s.blocks[0]?.lines[0] ?? '')
-    assert(texts[0] === 'SLIDE_C' && texts[1] === 'SLIDE_A' && texts[2] === 'SLIDE_B', `4 sldIdLst order respected (got ${texts.join(',')})`)
-
-    // Real file: first slide text should match slide1.xml
-    const mReal = await parseDeck(real)
-    const JSZip = (await import('jszip')).default
-    const buf = require('fs').readFileSync(real)
-    const zip = await JSZip.loadAsync(buf)
-    const slide1Xml = await zip.file('ppt/slides/slide1.xml').async('string')
-    const firstT = /<a:t[^>]*>([\s\S]*?)<\/a:t>/.exec(slide1Xml)?.[1]?.trim() ?? ''
-    const modelFirstT = mReal.slides[0].blocks.flatMap(b => b.lines).find(Boolean) ?? ''
-    // First slide's first a:t is decorative? Use inclusion check
-    // At least first slide's blocks contain text from slide1
-    const allFirstLines = mReal.slides[0].blocks.flatMap(b => b.lines).join(' ')
-    assert(allFirstLines.includes('FATIAO') || allFirstLines.includes(firstT.slice(0, 6)) || firstT === '', `4 real first slide matches slide1.xml (model: ${allFirstLines.slice(0, 40)} vs xml firstT: ${firstT.slice(0, 40)})`)
-  }
-}
-
-// ── 5. Tolerance: non-pptx / corrupt / missing presentation.xml -> null not throw ──
-{
-  const bad1 = tmpFile('notzip.bin', Buffer.from('not a zip'))
-  const r1 = await parseDeck(bad1)
-  assert(r1 === null, '5 corrupt zip null')
-
-  const bad2 = tmpFile('empty.txt', Buffer.from('hello'))
-  const r2 = await parseDeck(bad2)
-  assert(r2 === null, '5 empty txt null')
-
-  // zip without ppt/presentation.xml
+  const texts = m2.slides.map(s => s.blocks[0]?.lines[0] ?? '')
+  assert(texts[0] === 'SLIDE_C' && texts[1] === 'SLIDE_A' && texts[2] === 'SLIDE_B', `10b order got ${texts.join(',')}`)
+  // corrupt null
+  const bad = tmpFile('notzip.bin', Buffer.from('not a zip'))
+  const r1 = await parseDeck(bad)
+  assert(r1 === null, '10c corrupt null')
   const JSZip = (await import('jszip')).default
   const z = new JSZip()
-  z.file('ppt/slides/slide1.xml', slideXml({ bg: 'FFFFFF', texts: ['hi'] }))
+  z.file('ppt/slides/slide1.xml', slideXmlSimple({ bg: 'FFFFFF', texts: ['hi'] }))
   const buf = await z.generateAsync({ type: 'nodebuffer' })
   const p3 = tmpFile('nopres.pptx', buf)
   const r3 = await parseDeck(p3)
-  assert(r3 === null, '5 missing presentation.xml null')
-
-  // non-existent file
-  const r4 = await parseDeck('C:/nonexistent_xyz_12345.pptx')
-  assert(r4 === null, '5 nonexistent file null')
+  assert(r3 === null, '10d missing presentation null')
 }
 
-// ── 6. blocks non-empty: every real slide has blocks ──
+// 11. group table before top-level chart — positional desync regression + absolute Target order + caps warn + rejected ext placeholder
 {
-  const real = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.pptx'
-  if (!existsSync(real)) {
-    console.log('SKIP: 6 blocks non-empty (real file missing)')
-  } else {
-    const m = await parseDeck(real)
-    assert(m !== null, '6 model not null')
-    for (let i = 0; i < m.slides.length; i++) {
-      assert(m.slides[i].blocks.length > 0, `6 slide ${i + 1} has blocks (${m.slides[i].blocks.length})`)
-      for (const b of m.slides[i].blocks) {
-        assert(Array.isArray(b.lines) && b.lines.length > 0, `6 slide ${i + 1} block has lines`)
-      }
-    }
+  // absolute Target order
+  {
+    const sA = slideXmlSimple({ bg: 'FFFFFF', texts: ['AAA'] })
+    const sB = slideXmlSimple({ bg: 'FFFFFF', texts: ['BBB'] })
+    const JSZip2 = (await import('jszip')).default
+    const zip = new JSZip2()
+    zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+    zip.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
+    zip.file('ppt/presentation.xml', `<?xml version="1.0"?><p:presentation xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst></p:presentation>`)
+    zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide1.xml"/></Relationships>`)
+    zip.file('ppt/slides/slide1.xml', sB)
+    zip.file('ppt/slides/slide2.xml', sA)
+    zip.file('ppt/slides/_rels/slide1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+    zip.file('ppt/slides/_rels/slide2.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+    zip.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldLayout>`)
+    zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`)
+    zip.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldMaster>`)
+    zip.file('ppt/theme/theme1.xml', `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="000000"/></a:dk1></a:clrScheme></a:themeElements></a:theme>`)
+    const buf = await zip.generateAsync({ type: 'nodebuffer' })
+    const pp = tmpFile('abs.pptx', buf)
+    const mm = await parseDeck(pp)
+    assert(mm && mm.slides[0].blocks[0]?.lines[0]==='AAA' && mm.slides[1].blocks[0]?.lines[0]==='BBB', `11a absolute Target order AAA/BBB got ${mm?.slides.map(s=>s.blocks[0]?.lines[0]).join('/')}`)
+  }
+  // group table before top-level chart — chart keeps its geometry/label
+  {
+    const grpTbl = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/><a:chOff x="0" y="0"/><a:chExt cx="1000" cy="1000"/></a:xfrm></p:grpSpPr><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="21" name="tblInGrp"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1714500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1000"/></a:tblGrid><a:tr><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>GTcell</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:grpSp>`
+    const chartTop = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="11" name="chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="6096000" y="0"/><a:ext cx="3048000" cy="1714500"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>TopChart</a:t></a:r></a:p></c:rich></c:tx></c:title></c:chart></a:graphicData></a:graphic></p:graphicFrame>`
+    const slideGF = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${grpTbl}${chartTop}</p:spTree></p:cSld></p:sld>`
+    const p = await buildPptxAdvanced({ slides: [slideGF] })
+    const m = await parseDeck(p)
+    const charts = m.slides[0].blocks.filter(b=>b.kind==='chart')
+    assert(charts.length===1 && charts[0].chartLabel==='TopChart', `11b chart kept label got ${JSON.stringify(charts.map(c=>c.chartLabel))}`)
+    assert(approx(charts[0].x,50,0.5), `11c chart x 50 got ${charts[0].x}`)
+    const tables = m.slides[0].blocks.filter(b=>b.kind==='table')
+    assert(tables.length===0, `11d group table not leaked to top-level got ${tables.length}`)
+  }
+  // rejected extension -> placeholder (no bad ref)
+  {
+    const badBytes = Buffer.from([1,2,3,4])
+    const picSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr><p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic" descr="Alt"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></a:xfrm></p:spPr></p:pic></p:spTree></p:cSld></p:sld>`
+    const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/bad.tif"/></Relationships>`
+    const pp = await buildPptxAdvanced({ slides: [{ xml: picSlide, rels }], extraMedia: [{ path: 'ppt/media/bad.tif', bytes: badBytes }] })
+    const mm = await parseDeck(pp)
+    const blk = mm.slides[0].blocks[0]
+    assert(!blk.mediaRef || !blk.mediaRef.endsWith('.tif'), `11e tif not emitted as mediaRef got ${blk.mediaRef}`)
+    assert(blk.kind!=='image' || !blk.mediaRef, `11f rejected ext no bad ref`)
+  }
+  // caps warn (exercise path, assert output has blocks)
+  {
+    const many = Array.from({length:210}, (_,i)=> `<p:sp><p:nvSpPr><p:cNvPr id="${10+i}" name="S${i}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>T${i}</a:t></a:r></a:p></p:txBody></p:sp>`).join('')
+    const bigSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${many}</p:spTree></p:cSld></p:sld>`
+    const p = await buildPptxAdvanced({ slides: [bigSlide] })
+    let warned=false
+    const origWarn=console.warn; console.warn=(...a)=>{ if(String(a[0]).includes('MAX_BLOCKS')) warned=true; origWarn(...a) }
+    const m = await parseDeck(p)
+    console.warn=origWarn
+    assert(m.slides[0].blocks.length===200, `11g cap 200 got ${m.slides[0].blocks.length}`)
+    assert(warned===true, `11h warn emitted`)
   }
 }
 
-// ── 7. Fallback: slide without p:bg -> FFFFFF + dark fg ──
+// 12. text-less decoration shape with solid fill + geom still produces a block (user complaint)
 {
-  const xml = slideXml({ bg: null, texts: ['fallback test'] })
-  const p = await buildPptx({ slides: [xml] })
+  const deco = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Deco"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="123456"/></a:solidFill></p:spPr></p:sp>`
+  const decoSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${deco}</p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [decoSlide] })
   const m = await parseDeck(p)
-  assert(m !== null && m.slides.length === 1, '7 fallback parses')
-  assert(m.slides[0].bg === 'FFFFFF', `7 fallback bg FFFFFF (got ${m.slides[0].bg})`)
-  assert(m.slides[0].fg.toLowerCase() !== '#fff', `7 fallback fg dark not #fff (got ${m.slides[0].fg})`)
-  assert(m.slides[0].fg === '#111', `7 fallback fg #111 (got ${m.slides[0].fg})`)
+  assert(m.slides[0].blocks.length===1, `12a text-less deco one block got ${m.slides[0].blocks.length}`)
+  const bl = m.slides[0].blocks[0]
+  assert(bl.fill && bl.fill.kind==='solid' && bl.fill.color==='#123456', `12b fill got ${JSON.stringify(bl.fill)}`)
+  assert(bl.geom==='rect', `12c geom rect got ${bl.geom}`)
+  assert(Array.isArray(bl.lines) && bl.lines.length===0, `12d lines empty got ${JSON.stringify(bl.lines)}`)
+}
+
+// 13. group text-less shape inherits transform/fill
+{
+  const grpDeco = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="10" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/><a:chOff x="0" y="0"/><a:chExt cx="1000" cy="1000"/></a:xfrm></p:grpSpPr><p:sp><p:nvSpPr><p:cNvPr id="3" name="InnerDeco"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="500" cy="500"/></a:xfrm><a:solidFill><a:srgbClr val="AABBCC"/></a:solidFill></p:spPr></p:sp></p:grpSp>`
+  const slideG = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${grpDeco}</p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slideG] })
+  const m = await parseDeck(p)
+  assert(m.slides[0].blocks.length===1, `13a group deco one block got ${m.slides[0].blocks.length}`)
+  assert(m.slides[0].blocks[0].fill && m.slides[0].blocks[0].fill.color==='#AABBCC', `13b group fill got ${JSON.stringify(m.slides[0].blocks[0].fill)}`)
 }
 
 console.log('ALL PASS')

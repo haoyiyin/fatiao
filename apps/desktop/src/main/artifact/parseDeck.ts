@@ -1,9 +1,18 @@
 import { readFileSync } from 'fs'
-import { pickFg } from './officeModel'
-import type { DeckBlock, DeckModel, DeckSlide } from './officeModel'
+import { refForBytes } from './pptxMedia'
+// ponytail: unsupported shape types (cxnSp, alternateContent, oleObj) are ignored; only p:sp / p:pic / p:graphicFrame handled.
+// Upgrade when decks need connectors or OLE.
+import { pickFg, normalizeDeck, deckBlockLines } from './officeModel'
+import type { DeckBlock, DeckFill, DeckModel, DeckSlide } from './officeModel'
+import { parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapePlaceholderType, readShapeProps } from './deckXml'
+import type { DeckCtx } from './deckXml'
+import { readGraphicFrames, flattenGroups } from './deckFrame'
+import { buildThemeColors, readLayoutText, resolvePlaceholderBox } from './deckInherit'
 
-// ponytail: minimal OOXML deck parser — jszip + regex, no pptx lib. Only p:sp text + p:bg srcClr + EMU layout.
-// Upgrade when needing shapes/images/tables/charts/master theme resolution.
+// ponytail: orchestrator caps — per-slide blocks and total slides. Truncation preserves head, drops tail.
+// Upgrade when real decks exceed 200 blocks/slide or 500 slides (rare; virtualize or paginate).
+const MAX_BLOCKS_PER_SLIDE = 200 // ponytail: ceiling 200 blocks/slide, upgrade when decks need more (paginate or raise)
+const MAX_SLIDES = 500 // ponytail: ceiling 500 slides, upgrade when presentation exceeds (stream or paginate)
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -47,7 +56,6 @@ function parseSldIdLst(xml: string): string[] {
   const re = /<p:sldId\b[^>]*r:id="([^"]*)"[^>]*\/?>/g
   let m: RegExpExecArray | null
   while ((m = re.exec(xml))) out.push(m[1])
-  // fallback without r: prefix
   if (out.length === 0) {
     const re2 = /<p:sldId\b[^>]*>/g
     while ((m = re2.exec(xml))) {
@@ -59,33 +67,15 @@ function parseSldIdLst(xml: string): string[] {
   return out
 }
 
-function extractBgFromXml(xml: string): string | null {
-  // Only inside <p:bg>...</p:bg> — not font fills etc.
-  const bgRe = /<p:bg\b[^>]*>([\s\S]*?)<\/p:bg>/g
-  let m: RegExpExecArray | null
-  while ((m = bgRe.exec(xml))) {
-    const inner = m[1]
-    const c = /<a:srgbClr[^>]*val="([0-9A-Fa-f]{6})"/.exec(inner)?.[1]
-    if (c) return c.toUpperCase()
-  }
-  return null
-}
-
-function normalizeHex6(v: string | null | undefined): string {
-  if (!v) return 'FFFFFF'
-  const h = v.replace(/^#/, '').toUpperCase()
-  if (/^[0-9A-F]{6}$/.test(h)) return h
-  return 'FFFFFF'
-}
-
 function resolveZipTarget(raw: string, baseDir: string): string {
-  // raw like "../slideLayouts/slideLayout1.xml" relative to baseDir e.g. "ppt/slides"
-  // normalize: baseDir + "/" + raw, then collapse .. segments
   let p = raw.trim()
-  if (p.startsWith('/')) return p.slice(1)
-  // if raw already looks absolute like "ppt/slideLayouts/..." return as-is
+  if (p.startsWith('/')) {
+    // ponytail: absolute Target is package-root-relative — stripping '/' keeps sldIdLst order, not filename-sort fallback.
+    // Upgrade when Targets use Windows separators or drive prefixes (not in OOXML spec).
+    p = p.replace(/^\/+/, '')
+    return p
+  }
   if (p.startsWith('ppt/')) return p
-  // join
   const joined = baseDir ? `${baseDir}/${p}` : p
   const parts = joined.split('/')
   const stack: string[] = []
@@ -97,165 +87,127 @@ function resolveZipTarget(raw: string, baseDir: string): string {
   return stack.join('/')
 }
 
-function parseSpBlocks(slideXml: string): { lines: string[]; color?: string; size?: number; x?: number; y?: number; w?: number; h?: number }[] {
-  const out: { lines: string[]; color?: string; size?: number; x?: number; y?: number; w?: number; h?: number }[] = []
-  const spRe = /<p:sp\b[^>]*>([\s\S]*?)<\/p:sp>/g
+function normalizeHex6(v: string | null | undefined): string {
+  if (!v) return 'FFFFFF'
+  const h = v.replace(/^#/, '').toUpperCase()
+  if (/^[0-9A-F]{6}$/.test(h)) return h
+  return 'FFFFFF'
+}
+
+function extractBgFromXml(xml: string): string | null {
+  const bgRe = /<p:bg\b[^>]*>([\s\S]*?)<\/p:bg>/g
   let m: RegExpExecArray | null
-  while ((m = spRe.exec(slideXml))) {
-    const spXml = m[1]
-    // must have txBody to be a text shape; skip decorative shapes without text container?
-    // But spec: keep all p:sp and extract lines; if no a:t skip? We skip empty ones after extraction.
-    const off = /<a:off\b[^>]*x="([^"]*)"[^>]*y="([^"]*)"/.exec(spXml) ?? /<a:off\b[^>]*y="([^"]*)"[^>]*x="([^"]*)"/.exec(spXml)
-    // The second branch swaps; handle both orders uniformly
-    let xEmu: number | null = null
-    let yEmu: number | null = null
-    const offTag = /<a:off\b[^>]*\/>/.exec(spXml)?.[0]
-    if (offTag) {
-      const xv = /x="([^"]*)"/.exec(offTag)?.[1]
-      const yv = /y="([^"]*)"/.exec(offTag)?.[1]
-      if (xv != null) xEmu = parseInt(xv, 10)
-      if (yv != null) yEmu = parseInt(yv, 10)
-    }
-    let cxEmu: number | null = null
-    let cyEmu: number | null = null
-    const extTag = /<a:ext\b[^>]*\/>/.exec(spXml)?.[0]
-    if (extTag) {
-      const cxv = /cx="([^"]*)"/.exec(extTag)?.[1]
-      const cyv = /cy="([^"]*)"/.exec(extTag)?.[1]
-      if (cxv != null) cxEmu = parseInt(cxv, 10)
-      if (cyv != null) cyEmu = parseInt(cyv, 10)
-    }
+  while ((m = bgRe.exec(xml))) {
+    const inner = m[1]
+    const c = /<a:srgbClr[^>]*val="([0-9A-Fa-f]{6})"/.exec(inner)?.[1]
+    if (c) return c.toUpperCase()
+  }
+  return null
+}
 
-    // lines: each <a:p> is a line; inside each p collect <a:t> pieces concatenated
-    const lines: string[] = []
-    const pRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g
-    let pm: RegExpExecArray | null
-    while ((pm = pRe.exec(spXml))) {
-      const pInner = pm[1]
-      const tRe = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-      let tm: RegExpExecArray | null
-      let line = ''
-      while ((tm = tRe.exec(pInner))) line += tm[1]
-      // decode xml entities
-      line = line
-        .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-        .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(parseInt(d, 10)))
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-        .replace(/&amp;/g, '&')
-      if (line.trim() !== '') lines.push(line)
-      else if (line !== '' && pInner.includes('<a:t')) lines.push(line) // keep whitespace-only? skip empty trimmed already
-    }
-    // fallback: if no <a:p> matched but there are <a:t> directly
-    if (lines.length === 0) {
-      const tRe = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-      let tm: RegExpExecArray | null
-      while ((tm = tRe.exec(spXml))) {
-        const raw = tm[1]
-          .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-          .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(parseInt(d, 10)))
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .replace(/&quot;/g, '"')
-          .replace(/&apos;/g, "'")
-          .replace(/&amp;/g, '&')
-        if (raw.trim() !== '') lines.push(raw)
-      }
-    }
-    if (lines.length === 0) continue
+// local helper for namespace-robust DOM walks (mirrors deckXml/deckFrame)
+function localEl(el: Element): string {
+  const t = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
+  const idx = t.indexOf(':')
+  return idx >= 0 ? t.slice(idx + 1) : t
+}
+function getAttrEl(el: Element, name: string): string | null { return el.getAttribute(name) }
 
-    // color: first srgbClr inside a:solidFill within a:rPr or a:defRPr (font color)
-    // Scope to spXml but that's fine — font fill is inside txBody; bg already handled separately via p:bg.
-    // Use a:defRPr/a:rPr containing solidFill
-    let color: string | undefined
-    const rPrRe = /<a:(?:rPr|defRPr)\b[^>]*>([\s\S]*?)<\/a:(?:rPr|defRPr)>/g
-    // also self-closing <a:rPr .../> with nested? In OOXML rPr can be self-closing with child? Actually rPr contains solidFill as child,
-    // so need to capture solidFill inside either self-closing or full. Simpler: search inside sp for <a:solidFill>...<a:srgbClr val=...>
-    // but prefer inside rPr/defRPr to avoid shape fill. We try rPr block first.
-    // To handle <a:rPr ...><a:solidFill><a:srgbClr val="...">, the rPr is not self-closing.
-    // We'll just scan rPr/defRPr blocks for srgbClr.
-    let bestColor: string | null = null
-    let rm: RegExpExecArray | null
-    // Extend to also catch self-closing rPr that immediately followed by solidFill? In practice solidFill is inside rPr open..close.
-    // So scan all rPr/defRPr open..close spans; also scan any remaining solidFill inside sp as fallback but only if not from spPr shape fill.
-    // For simplicity, collect srgbClr inside any <a:rPr> or <a:defRPr> span.
-    // Use a regex that matches both <a:rPr ...>...</a:rPr> and <a:defRPr ...>...</a:defRPr>
-    const rPrBlockRe = /<a:(?:rPr|defRPr)\b[^>]*>([\s\S]*?)<\/a:(?:rPr|defRPr)>/g
-    while ((rm = rPrBlockRe.exec(spXml))) {
-      const inner = rm[1]
-      const c = /<a:srgbClr[^>]*val="([0-9A-Fa-f]{6})"/.exec(inner)?.[1]
-      if (c) { bestColor = c.toUpperCase(); break }
-    }
-    if (bestColor) color = `#${bestColor}`
-
-    // size: sz attr in a:rPr or a:defRPr (hundredths of point, e.g. 1800 = 18pt). Take first.
-    let size: number | undefined
-    const szRe = /<a:(?:rPr|defRPr)\b[^>]*\bsz="(\d+)"/
-    const szM = szRe.exec(spXml)
-    if (szM) {
-      const raw = parseInt(szM[1], 10)
-      if (Number.isFinite(raw) && raw > 0) size = raw / 100
-    }
-
-    // EMU -> percent: 914400 EMU = 1 inch; 13.333 inch = 1280px @96dpi; 7.5 inch = 720px
-    // x% = x_emu / 914400 / 13.333... *100 ; y% = y_emu / 914400 / 7.5 *100 etc.
-    const toPctX = (emu: number) => (emu / 914400 / 13.333333333333334) * 100
-    const toPctY = (emu: number) => (emu / 914400 / 7.5) * 100
-    const toPctW = (emu: number) => (emu / 914400 / 13.333333333333334) * 100
-    const toPctH = (emu: number) => (emu / 914400 / 7.5) * 100
-
-    let x: number | undefined
-    let y: number | undefined
-    let w: number | undefined
-    let h: number | undefined
-    if (xEmu != null && Number.isFinite(xEmu)) x = toPctX(xEmu)
-    if (yEmu != null && Number.isFinite(yEmu)) y = toPctY(yEmu)
-    if (cxEmu != null && Number.isFinite(cxEmu)) w = toPctW(cxEmu)
-    if (cyEmu != null && Number.isFinite(cyEmu)) h = toPctH(cyEmu)
-
-    // Clamp/normalize percents to reasonable range; if out of bounds leave as-is renderer will clip.
-    out.push({ lines, color, size, x, y, w, h })
+function allElementsDom(root: ParentNode): Element[] {
+  const out: Element[] = []
+  const docEl = (root as unknown as Document).documentElement ?? (root as Element)
+  const stack: Element[] = docEl ? [docEl as Element] : []
+  if (stack.length === 0) {
+    for (const c of Array.from((root as Element).children ?? [])) stack.push(c as Element)
+  }
+  while (stack.length) {
+    const cur = stack.pop()!
+    out.push(cur)
+    const kids = Array.from(cur.children ?? []) as Element[]
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i])
   }
   return out
 }
 
-function toDeckBlocks(
-  raws: ReturnType<typeof parseSpBlocks>,
-): DeckBlock[] {
-  const blocks: DeckBlock[] = []
-  for (let i = 0; i < raws.length; i++) {
-    const r = raws[i]
-    // If EMU sizes missing or nonsensical, use fallback incremental layout
-    let x = r.x
-    let y = r.y
-    let w = r.w
-    let h = r.h
-    const hasGeom = x != null && y != null && w != null && h != null
-      && Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h)
-      && w > 0 && h > 0
-    if (!hasGeom) {
-      // fallback: stack vertically
-      x = 8
-      y = 6 + i * 12
-      w = 84
-      h = 8
-      // clamp y
-      if (y > 88) y = 88
-    } else {
-      // normalize to 0..100 and keep small positive sizes
-      x = Math.max(0, Math.min(100, x!))
-      y = Math.max(0, Math.min(100, y!))
-      w = Math.max(1, Math.min(100 - x, w!))
-      h = Math.max(1, Math.min(100 - y, h!))
+type PicInfo = { el: Element; boxPct: { x: number; y: number; w: number; h: number } | null; embed: string | null; alt: string | null }
+
+function collectPics(doc: Document, ctx: DeckCtx, relMap: Map<string, string>): PicInfo[] {
+  const out: PicInfo[] = []
+  const all = allElementsDom(doc as unknown as ParentNode)
+  for (const el of all) {
+    if (localEl(el) !== 'pic') continue
+    // skip pics inside groups — handled via flattenGroups? flattenGroups includes pic. To avoid double, skip those inside grpSp.
+    let anc: Element | null = el.parentElement
+    let insideGrp = false
+    while (anc) { if (localEl(anc) === 'grpSp') { insideGrp = true; break } anc = anc.parentElement }
+    if (insideGrp) continue
+
+    // alt from cNvPr descr
+    let alt: string | null = null
+    // find cNvPr descendant of pic
+    for (const c of allElementsDom(el as unknown as ParentNode)) {
+      if (localEl(c) === 'cNvPr') {
+        const d = getAttrEl(c, 'descr')
+        if (d != null && d !== '') alt = d
+        break
+      }
     }
-    const b: DeckBlock = { x: x!, y: y!, w: w!, h: h!, lines: r.lines }
-    if (r.color) b.color = r.color
-    if (r.size != null) b.size = r.size
-    blocks.push(b)
+    // embed (linkedom keeps prefix in attr name: r:embed)
+    let embed: string | null = null
+    for (const c of allElementsDom(el as unknown as ParentNode)) {
+      if (localEl(c) === 'blip') {
+        const e = getAttrEl(c, 'embed') ?? getAttrEl(c, 'r:embed')
+        if (e) { embed = e; break }
+      }
+    }
+    // box: search for spPr/xfrm/off/ext or xfrm directly
+    let box: { x: number; y: number; w: number; h: number } | null = null
+    try {
+      // collect off/ext similar to deckXml: find spPr or xfrm
+      let xfrm: Element | null = null
+      for (const c of allElementsDom(el as unknown as ParentNode)) {
+        if (localEl(c) === 'xfrm') { xfrm = c; break }
+      }
+      if (xfrm) {
+        let off: Element | null = null
+        let ext: Element | null = null
+        for (const ch of Array.from(xfrm.children)) {
+          const ln = localEl(ch as Element)
+          if (ln === 'off') off = ch as Element
+          if (ln === 'ext') ext = ch as Element
+        }
+        // also try descendant if direct missing
+        if (!off || !ext) {
+          for (const d of allElementsDom(xfrm as unknown as ParentNode)) {
+            const ln = localEl(d)
+            if (!off && ln === 'off') off = d
+            if (!ext && ln === 'ext') ext = d
+          }
+        }
+        if (off && ext) {
+          const xs = getAttrEl(off, 'x'); const ys = getAttrEl(off, 'y')
+          const cxs = getAttrEl(ext, 'cx'); const cys = getAttrEl(ext, 'cy')
+          if (xs != null && ys != null && cxs != null && cys != null) {
+            const x = parseInt(xs, 10); const y = parseInt(ys, 10); const cx = parseInt(cxs, 10); const cy = parseInt(cys, 10)
+            if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(cx) && Number.isFinite(cy) && cx > 0 && cy > 0) {
+              const w = (ctx as unknown as Record<string, number>).slideWEmu ?? (ctx as unknown as Record<string, number>).slideWidthEmu ?? (ctx as unknown as Record<string, number>).widthEmu ?? 12192000
+              const h = (ctx as unknown as Record<string, number>).slideHEmu ?? (ctx as unknown as Record<string, number>).slideHeightEmu ?? (ctx as unknown as Record<string, number>).heightEmu ?? 6858000
+              const wNum = typeof w === 'number' && w > 0 ? w : 12192000
+              const hNum = typeof h === 'number' && h > 0 ? h : 6858000
+              box = { x: (x / wNum) * 100, y: (y / hNum) * 100, w: (cx / wNum) * 100, h: (cy / hNum) * 100 }
+            }
+          }
+        }
+      }
+    } catch { box = null }
+    out.push({ el, boxPct: box, embed, alt })
   }
-  return blocks
+  return out
+}
+
+function fallbackGeom(i: number): { x: number; y: number; w: number; h: number } {
+  const y = 6 + i * 12
+  return { x: 8, y: y > 88 ? 88 : y, w: 84, h: 8 }
 }
 
 export async function parseDeck(abs: string, signal?: AbortSignal): Promise<DeckModel | null> {
@@ -269,8 +221,23 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
     const presXml = await presFile.async('string')
     signal?.throwIfAborted?.()
 
+    const { width, height } = parseSlideSize(presXml)
+    const wEmu = Math.round(width * 914400 / 96)
+    const hEmu = Math.round(height * 914400 / 96)
+    const baseCtx: DeckCtx = { slideWEmu: wEmu, slideHEmu: hEmu, slideWidthEmu: wEmu, slideHeightEmu: hEmu, widthEmu: wEmu, heightEmu: hEmu, cx: wEmu, cy: hEmu }
+
+    // theme once
+    let theme: Map<string, string> | undefined
+    try {
+      const tf = zip.file('ppt/theme/theme1.xml')
+      if (tf) {
+        const themeXml = await tf.async('string')
+        theme = buildThemeColors(themeXml)
+      }
+    } catch { theme = undefined }
+    const ctxWithTheme: DeckCtx = theme ? { ...baseCtx, theme } : baseCtx
+
     const sldIds = parseSldIdLst(presXml)
-    // rels
     let relMap = new Map<string, string>()
     const relsFile = zip.file('ppt/_rels/presentation.xml.rels')
     if (relsFile) {
@@ -278,22 +245,17 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
       relMap = parseRels(relsXml)
     }
 
-    // Build ordered slide targets from sldIdLst
     let slideTargets: string[] = []
     if (sldIds.length > 0) {
       for (const rid of sldIds) {
         const tgt = relMap.get(rid)
         if (!tgt) continue
-        // Target like "slides/slide1.xml" relative to ppt/
-        let full = tgt.startsWith('ppt/') ? tgt : `ppt/${tgt.replace(/^\//, '').replace(/^\.\//, '')}`
-        // Normalize any stray leading slash
-        full = full.replace(/^\/+/, '')
-        // Ensure ppt/ prefix
-        if (!full.startsWith('ppt/')) full = `ppt/${full}`
+        // skip notesSlides by type? old parser didn't filter but keep guard: if target contains notesSlide skip
+        if (/notesSlide/i.test(tgt)) continue
+        let full = resolveZipTarget(tgt, 'ppt')
         slideTargets.push(full)
       }
     }
-    // fallback: numeric sort
     if (slideTargets.length === 0) {
       slideTargets = Object.keys(zip.files)
         .filter((n) => /^ppt\/slides\/slide\d+\.xml$/i.test(n))
@@ -304,115 +266,411 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         })
     }
     if (slideTargets.length === 0) return null
+    // ponytail: total slide cap 500 — truncate tail preserves head order.
+    // Upgrade when decks exceed 500 slides: stream or paginate.
+    if (slideTargets.length > MAX_SLIDES) { console.warn(`[parseDeck] truncated ${slideTargets.length - MAX_SLIDES} slides exceeding MAX_SLIDES=${MAX_SLIDES}`); slideTargets = slideTargets.slice(0, MAX_SLIDES) }
 
     const slides: DeckSlide[] = []
     for (let idx = 0; idx < slideTargets.length; idx++) {
       signal?.throwIfAborted?.()
       const target = slideTargets[idx]
-      const file = zip.file(target)
-      if (!file) continue
-      const slideXml = await file.async('string')
-      signal?.throwIfAborted?.()
+      try {
+        const file = zip.file(target)
+        if (!file) continue
+        const slideXml = await file.async('string')
+        signal?.throwIfAborted?.()
 
-      // bg: only inside p:bg
-      let bg: string | null = extractBgFromXml(slideXml)
-
-      // fallback layout -> master
-      if (!bg) {
-        // find layout target via slide rels
-        // slide file path like ppt/slides/slide1.xml -> rels at ppt/slides/_rels/slide1.xml.rels
-        const slideDir = target.slice(0, target.lastIndexOf('/')) // ppt/slides
-        const slideBase = target.slice(target.lastIndexOf('/') + 1) // slide1.xml
-        const relPath = `${slideDir}/_rels/${slideBase}.rels`
-        const relFile = zip.file(relPath)
-        if (relFile) {
-          try {
+        // bg with slide->layout->master fallback
+        let bg: string | null = extractBgFromXml(slideXml)
+        let layoutXml: string | null = null
+        let masterXml: string | null = null
+        let layoutFull: string | null = null
+        try {
+          const slideDir = target.slice(0, target.lastIndexOf('/'))
+          const slideBase = target.slice(target.lastIndexOf('/') + 1)
+          const relPath = `${slideDir}/_rels/${slideBase}.rels`
+          const relFile = zip.file(relPath)
+          if (relFile) {
             const relXml = await relFile.async('string')
-            const rels = parseRels(relXml)
-            // find slideLayout rel
             let layoutTarget: string | null = null
-            for (const [, tgt] of rels) {
-              // layout rel Type contains slideLayout
-              // Our parseRels drops Type; need to extract layout by scanning relXml directly
-              // Fallback: pick first target that contains slideLayout
-            }
-            // Re-scan with Type
             const layoutRe = /<Relationship\b[^>]*Type="[^"]*slideLayout[^"]*"[^>]*Target="([^"]*)"/g
             let lm: RegExpExecArray | null
-            while ((lm = layoutRe.exec(relXml))) {
-              layoutTarget = lm[1]
-              break
-            }
+            while ((lm = layoutRe.exec(relXml))) { layoutTarget = lm[1]; break }
             if (!layoutTarget) {
-              // try without Type filter: first rel that looks like layout
-              for (const [, tgt] of rels) {
-                if (/slideLayout/i.test(tgt)) { layoutTarget = tgt; break }
-              }
+              const map2 = parseRels(relXml)
+              for (const [, tgt] of map2) if (/slideLayout/i.test(tgt)) { layoutTarget = tgt; break }
             }
             if (layoutTarget) {
-              const layoutFull = resolveZipTarget(layoutTarget, slideDir)
-              const layoutFile = zip.file(layoutFull)
-              if (layoutFile) {
-                const layoutXml = await layoutFile.async('string')
-                bg = extractBgFromXml(layoutXml)
+              layoutFull = resolveZipTarget(layoutTarget, slideDir)
+              const lf = zip.file(layoutFull)
+              if (lf) {
+                layoutXml = await lf.async('string')
+                if (!bg) bg = extractBgFromXml(layoutXml)
                 if (!bg) {
-                  // try master via layout rels
                   const layoutDir = layoutFull.slice(0, layoutFull.lastIndexOf('/'))
                   const layoutBase = layoutFull.slice(layoutFull.lastIndexOf('/') + 1)
                   const layoutRelPath = `${layoutDir}/_rels/${layoutBase}.rels`
-                  const masterRelFile = zip.file(layoutRelPath)
-                  if (masterRelFile) {
-                    const mRelXml = await masterRelFile.async('string')
+                  const mrf = zip.file(layoutRelPath)
+                  if (mrf) {
+                    const mRelXml = await mrf.async('string')
+                    let masterTarget: string | null = null
                     const masterRe = /<Relationship\b[^>]*Type="[^"]*slideMaster[^"]*"[^>]*Target="([^"]*)"/g
                     let mm: RegExpExecArray | null
-                    let masterTarget: string | null = null
                     while ((mm = masterRe.exec(mRelXml))) { masterTarget = mm[1]; break }
                     if (masterTarget) {
                       const masterFull = resolveZipTarget(masterTarget, layoutDir)
-                      const masterFile = zip.file(masterFull)
-                      if (masterFile) {
-                        const masterXml = await masterFile.async('string')
-                        bg = extractBgFromXml(masterXml)
+                      const mf = zip.file(masterFull)
+                      if (mf) {
+                        masterXml = await mf.async('string')
+                        if (!bg) bg = extractBgFromXml(masterXml)
                       }
                     }
                   }
                 }
               }
             }
+          }
+        } catch { /* ignore bg fallback errors */ }
+
+        const bgHex = normalizeHex6(bg)
+        const fg = pickFg(bgHex)
+
+        let doc: Document
+        try {
+          doc = loadSlideDom(slideXml) as unknown as Document
+        } catch {
+          // ponytail: garbage slide XML skipped — slide becomes empty-content slide, never aborts deck.
+          // Upgrade when needing diagnostics: surface per-slide error list.
+          slides.push({ bg: bgHex, fg, blocks: [] })
+          continue
+        }
+
+        // build ctxSlide with rels for picture fills (blipFill)
+        const ctxSlide: DeckCtx = (() => {
+          // imgRelMap not yet built — start without, update after collect; but first need doc for imgRelMap.
+          // So init with theme, rels added later via mutable update below.
+          return ctxWithTheme
+        })()
+
+        // Collect image rel map for this slide (used also for picture fills)
+        let imgRelMap = new Map<string, string>()
+        try {
+          const slideDir = target.slice(0, target.lastIndexOf('/'))
+          const slideBase = target.slice(target.lastIndexOf('/') + 1)
+          const relPath = `${slideDir}/_rels/${slideBase}.rels`
+          const rf = zip.file(relPath)
+          if (rf) {
+            const rx = await rf.async('string')
+            const re = /<Relationship\b[^>]*>/g
+            let m: RegExpExecArray | null
+            while ((m = re.exec(rx))) {
+              const tag = m[0]
+              const id = /Id="([^"]*)"/.exec(tag)?.[1]
+              const tgt = /Target="([^"]*)"/.exec(tag)?.[1]
+              if (id && tgt) imgRelMap.set(id, tgt)
+            }
+          }
+        } catch { imgRelMap = new Map() }
+        // attach rels to ctxSlide for blipFill picture fills (readShapeProps resolves embed->target)
+        ;(ctxSlide as DeckCtx).rels = imgRelMap
+
+        // Build ordering via spTree child order
+        const spTree = (() => {
+          try {
+            const all = allElementsDom(doc as unknown as ParentNode)
+            for (const e of all) if (localEl(e) === 'spTree') return e as Element
+            return doc.documentElement as Element
+          } catch { return doc.documentElement as Element }
+        })()
+
+        const orderedChildren: Element[] = spTree ? Array.from(spTree.children) as Element[] : []
+
+        type Pending = { order: number; blocks: DeckBlock[] }
+        const pendings: Pending[] = []
+        let orderCounter = 0
+
+        // Precompute top-level shapes set for quick lookup, groups flattened, pics, frames
+        let topShapes: Element[] = []
+        try { topShapes = shapesOf(doc as unknown as Document) } catch { topShapes = [] }
+        const topShapeSet = new Set(topShapes)
+
+        let groupEntries: ReturnType<typeof flattenGroups> = []
+        try { groupEntries = flattenGroups(doc as unknown as Document, ctxSlide) } catch { groupEntries = [] }
+        const groupElToBox = new Map<Element, { x: number; y: number; w: number; h: number } | null>()
+        for (const g of groupEntries) groupElToBox.set(g.el as Element, g.box)
+
+        let frameRes: ReturnType<typeof readGraphicFrames>
+        try { frameRes = readGraphicFrames(doc as unknown as Document, ctxSlide) } catch { frameRes = { blocks: [], entries: [], skipped: 0, dropped: { tablesTruncated: 0, cellsDropped: 0 } } }
+        if (frameRes.dropped.tablesTruncated || frameRes.dropped.cellsDropped) console.warn(`[parseDeck] slide ${idx + 1}: truncated ${frameRes.dropped.tablesTruncated} table rows, ${frameRes.dropped.cellsDropped} cells`)
+
+        // ponytail: associate by element identity via entries[].el — avoids positional desync when frames nested in grpSp.
+        // Upgrade when readGraphicFrames filters semantics change, revisit membership test.
+        const frameBlocksByEl = new Map<Element, DeckBlock[]>()
+        for (const e of (frameRes.entries ?? [])) {
+          let cur: Element | null = (e.el as Element).parentElement
+          let isGrouped = false
+          while (cur) {
+            if (localEl(cur) === 'grpSp') { isGrouped = true; break }
+            cur = cur.parentElement
+          }
+          // ponytail: walk ancestor chain to root (covers nested grpSp without depth assumption).
+          // Upgrade when spTree-invariant changes: keep walk-to-root.
+          if (isGrouped) continue
+          frameBlocksByEl.set(e.el as Element, [e.block])
+        }
+        const leftoverBlocks: DeckBlock[] = []
+
+        // pics top-level
+        const pics = collectPics(doc as unknown as Document, ctxSlide, imgRelMap)
+
+        // Build fast lookup for pic element to info
+        const picByEl = new Map<Element, PicInfo>()
+        for (const p of pics) picByEl.set(p.el, p)
+
+        // Helper to make text block from sp
+        let textSeq = 0
+        const resolvePictureFillRef = async (fillMediaRef: string | undefined): Promise<string | undefined> => {
+          if (!fillMediaRef) return undefined
+          // fillMediaRef from readShapeProps is the Target path (e.g. ../media/image1.png) — resolve via imgRelMap not needed, it's already target.
+          // Actually readShapeProps stores Target directly; need to find backing file.
+          // If it's a target path, resolve to full zip path and convert to content-addressed ref.
+          const slideDir = target.slice(0, target.lastIndexOf('/'))
+          const full = resolveZipTarget(fillMediaRef, slideDir)
+          const fe = zip.file(full)
+          if (!fe) return undefined
+          try {
+            const bytes = await fe.async('nodebuffer') as Buffer
+            const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes as unknown as Uint8Array)
+            const ref = refForBytes(buf, full)
+            return ref ?? undefined
+          } catch { return undefined }
+        }
+        const makeTextBlocks = (sp: Element, boxOverride: { x: number; y: number; w: number; h: number } | null | undefined): DeckBlock[] => {
+          try {
+            let st: ReturnType<typeof readShapeText> | null = null
+            try { st = readShapeText(sp as unknown as Element, ctxSlide) } catch { st = null }
+            let paras = st?.paras ?? []
+            let lines = st?.lines ?? []
+            let color = st?.color
+            let size = st?.size
+
+            // inherited text fallback
+            if (paras.length === 0) {
+              try {
+                const phType = shapePlaceholderType(sp as unknown as Element)
+                const inherited = readLayoutText(layoutXml ?? '', masterXml, phType)
+                if (inherited && inherited.paras.length > 0) {
+                  paras = inherited.paras
+                  lines = inherited.lines
+                  if (color == null) {
+                    for (const pa of paras) for (const ru of pa.runs) if (ru.color) { color = ru.color; break }
+                  }
+                  if (size == null) {
+                    for (const pa of paras) for (const ru of pa.runs) if (ru.size != null) { size = ru.size; break }
+                  }
+                }
+              } catch { /* ignore */ }
+            }
+            // shape visual props (fill/line/geom/rot) — always read even for text shapes
+            let props: ReturnType<typeof readShapeProps> | null = null
+            try { props = readShapeProps(sp as unknown as Element, ctxSlide) } catch { props = null }
+            const hasText = paras.length > 0 || lines.length > 0
+            const hasVisual = !!(props && (props.fill || props.line || props.geom || props.rot !== undefined || props.flipH || props.flipV))
+            if (!hasText && !hasVisual) return []
+
+            let box = boxOverride !== undefined ? boxOverride as { x: number; y: number; w: number; h: number } | null : (() => { try { return shapeBox(sp as unknown as Element, ctxSlide) } catch { return null } })()
+            if (!box) {
+              try {
+                const fb = resolvePlaceholderBox(sp as unknown as Element, layoutXml, masterXml, ctxSlide)
+                if (fb) box = fb
+              } catch { /* ignore */ }
+            }
+            let geom: { x: number; y: number; w: number; h: number }
+            if (box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.w) && Number.isFinite(box.h) && box.w > 0 && box.h > 0) {
+              geom = { x: Math.max(0, Math.min(100, box.x)), y: Math.max(0, Math.min(100, box.y)), w: Math.max(1, Math.min(100 - Math.max(0, box.x), box.w)), h: Math.max(1, Math.min(100 - Math.max(0, box.y), box.h)) }
+            } else {
+              geom = fallbackGeom(textSeq++)
+            }
+
+            const block: DeckBlock = { x: geom.x, y: geom.y, w: geom.w, h: geom.h, lines: [...lines], ...(color ? { color } : {}), ...(size != null ? { size } : {}), paras: paras.length ? paras : lines.map(t => ({ runs: [{ text: t }] })) }
+            if (props?.fill) {
+              // picture fill mediaRef needs async resolve — handled via pending fills below; store placeholder now
+              const f = { ...props.fill } as DeckBlock['fill']
+              block.fill = f as DeckBlock['fill']
+            }
+            if (props?.line) block.line = props.line as DeckBlock['line']
+            if (props?.geom) block.geom = props.geom
+            if (props?.rot !== undefined) block.rot = props.rot
+            if (props?.flipH) block.flipH = true
+            if (props?.flipV) block.flipV = true
+            const derived = deckBlockLines(block)
+            if (derived.length) block.lines = derived
+            if (!hasText) { block.lines = []; block.paras = [] }
+            return [block]
           } catch {
-            // ignore layout/master fallback errors
+            return []
           }
         }
-      }
 
-      const bgHex = normalizeHex6(bg)
-      const fg = pickFg(bgHex)
-
-      const raws = parseSpBlocks(slideXml)
-      const blocks = toDeckBlocks(raws)
-      // Per spec: every slide should have at least some block; if zero, synthesize one from plain a:t fallback
-      // parseSpBlocks already skips empty; if still zero but slide had text, try generic a:t extraction as one block
-      if (blocks.length === 0) {
-        const tRe = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
-        let tm: RegExpExecArray | null
-        const lines: string[] = []
-        while ((tm = tRe.exec(slideXml))) {
-          const raw = tm[1]
-            .replace(/&#x([0-9a-fA-F]+);/g, (_: string, h: string) => String.fromCharCode(parseInt(h, 16)))
-            .replace(/&#(\d+);/g, (_: string, d: string) => String.fromCharCode(parseInt(d, 10)))
-            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
-          if (raw.trim() !== '') lines.push(raw.trim())
+        // Walk orderedChildren to preserve document order
+        for (const ch of orderedChildren) {
+          const ln = localEl(ch)
+          if (ln === 'sp') {
+            if (!topShapeSet.has(ch)) continue // skip grouped (already excluded by shapesOf, but guard)
+            const bs = makeTextBlocks(ch, undefined)
+            if (bs.length) pendings.push({ order: orderCounter++, blocks: bs })
+          } else if (ln === 'grpSp') {
+            // collect flattened children belonging to this grpSp in order
+            const grpChildren = groupEntries.filter(g => {
+              let cur: Element | null = (g.el as Element).parentElement
+              while (cur && cur !== ch && localEl(cur) !== 'spTree') cur = cur.parentElement
+              // heuristic: if nearest grpSp ancestor is ch
+              let anc: Element | null = (g.el as Element).parentElement
+              let nearest: Element | null = null
+              while (anc) { if (localEl(anc) === 'grpSp') { nearest = anc; break } anc = anc.parentElement }
+              // For direct children of ch, nearest should be ch; for nested, nearest is deeper but still inside ch; we include all descendants of ch
+              let inside = false
+              let cur2: Element | null = g.el as Element
+              while (cur2) { if (cur2 === ch) { inside = true; break } cur2 = cur2.parentElement }
+              return inside
+            })
+            // deduplicate by element
+            const seen = new Set<Element>()
+            for (const ge of grpChildren) {
+              const el = ge.el as Element
+              if (seen.has(el)) continue
+              seen.add(el)
+              if (localEl(el) === 'sp') {
+                const bs = makeTextBlocks(el, ge.box)
+                if (bs.length) pendings.push({ order: orderCounter++, blocks: bs })
+              } else if (localEl(el) === 'pic') {
+                // image inside group
+                const pi = groupElToBox.has(el) ? { boxPct: groupElToBox.get(el) ?? null } : null
+                // need embed/alt for this pic
+                let alt: string | null = null
+                let embed: string | null = null
+                for (const d of allElementsDom(el as unknown as ParentNode)) {
+                  if (localEl(d) === 'cNvPr' && alt == null) { const v = getAttrEl(d, 'descr'); if (v) alt = v }
+                  if (localEl(d) === 'blip' && embed == null) { const v = getAttrEl(d, 'embed') ?? getAttrEl(d, 'r:embed'); if (v) embed = v }
+                }
+                const box = (ge.box as { x: number; y: number; w: number; h: number } | null) ?? null
+                let mediaRef: string | undefined
+                let droppedImage = 0
+                if (embed && imgRelMap.has(embed)) {
+                  const tgt = imgRelMap.get(embed)!
+                  const full = resolveZipTarget(tgt, target.slice(0, target.lastIndexOf('/')))
+                  const fe = zip.file(full)
+                  if (fe) {
+                    try {
+                      const bytes = await fe.async('nodebuffer') as Buffer
+                      const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes as unknown as Uint8Array)
+                      const ref = refForBytes(buf, full)
+                      if (ref) mediaRef = ref
+                      else droppedImage = 1
+                    } catch { /* ignore */ }
+                  }
+                }
+                if (droppedImage) console.warn(`[parseDeck] slide ${idx + 1}: dropped 1 image with non-whitelisted extension`)
+                if (droppedImage) { /* emit placeholder text instead of bad ref */ const ph: DeckBlock = { x: Math.max(0, Math.min(100, box?.x ?? 8)), y: Math.max(0, Math.min(100, box?.y ?? 6)), w: Math.max(1, Math.min(100, box?.w ?? 84)), h: Math.max(1, Math.min(100, box?.h ?? 8)), lines: alt ? [alt] : ['[unsupported image]'] }; pendings.push({ order: orderCounter++, blocks: [ph] })
+                } else {
+                const geom = box && box.w > 0 && box.h > 0 ? box : fallbackGeom(textSeq++)
+                const b: DeckBlock = { x: Math.max(0, Math.min(100, geom.x)), y: Math.max(0, Math.min(100, geom.y)), w: Math.max(1, Math.min(100 - Math.max(0, geom.x), geom.w)), h: Math.max(1, Math.min(100 - Math.max(0, geom.y), geom.h)), lines: alt ? [alt] : [], kind: 'image', ...(mediaRef ? { mediaRef } : {}), ...(alt ? { alt } : {}) }
+                pendings.push({ order: orderCounter++, blocks: [b] })
+                }
+              }
+            }
+          } else if (ln === 'graphicFrame') {
+            const mapped = frameBlocksByEl.get(ch)
+            if (mapped && mapped.length) pendings.push({ order: orderCounter++, blocks: mapped })
+          } else if (ln === 'pic') {
+            const info = picByEl.get(ch)
+            if (!info) continue
+            let mediaRef: string | undefined
+            let picDropped = 0
+            if (info.embed && imgRelMap.has(info.embed)) {
+              const tgt = imgRelMap.get(info.embed)!
+              const full = resolveZipTarget(tgt, target.slice(0, target.lastIndexOf('/')))
+              const fe = zip.file(full)
+              if (fe) {
+                try {
+                  const bytes = await fe.async('nodebuffer') as Buffer
+                  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes as unknown as Uint8Array)
+                  const ref = refForBytes(buf, full)
+                  if (ref) mediaRef = ref
+                  else picDropped = 1
+                } catch { /* ignore */ }
+              }
+            }
+            const box = info.boxPct
+            if (picDropped) {
+              const ph: DeckBlock = { x: Math.max(0, Math.min(100, (box as { x: number } | null)?.x ?? 8)), y: Math.max(0, Math.min(100, (box as { y: number } | null)?.y ?? 6)), w: Math.max(1, Math.min(100, (box as { w: number } | null)?.w ?? 84)), h: Math.max(1, Math.min(100, (box as { h: number } | null)?.h ?? 8)), lines: info.alt ? [info.alt] : ['[unsupported image]'] }
+              pendings.push({ order: orderCounter++, blocks: [ph] })
+            } else {
+              // ponytail: image geometry from a:off/a:ext only; missing box falls back to stacked placeholder, alt may be absent.
+              // Upgrade when xdr or alternate drawing namespaces need full box resolution.
+              const geom = box && box.w > 0 && box.h > 0 ? box : fallbackGeom(textSeq++)
+              const b: DeckBlock = { x: Math.max(0, Math.min(100, geom.x)), y: Math.max(0, Math.min(100, geom.y)), w: Math.max(1, Math.min(100 - Math.max(0, geom.x), geom.w)), h: Math.max(1, Math.min(100 - Math.max(0, geom.y), geom.h)), lines: info.alt ? [info.alt] : [], kind: 'image', ...(mediaRef ? { mediaRef } : {}), ...(info.alt ? { alt: info.alt } : {}) }
+              pendings.push({ order: orderCounter++, blocks: [b] })
+            }
+          }
         }
-        if (lines.length > 0) {
-          blocks.push({ x: 8, y: 6, w: 84, h: 8, lines })
-        }
-      }
 
-      slides.push({ bg: bgHex, fg, blocks })
+        // append leftover graphic blocks (if any) at end to preserve
+        for (const lb of leftoverBlocks) pendings.push({ order: orderCounter++, blocks: [lb] })
+
+        // resolve picture fills to content-addressed mediaRef (async, before cap)
+        for (const entry of pendings) for (const bl of entry.blocks) {
+          const fr = (bl as DeckBlock).fill
+          if (fr && fr.kind === 'picture' && fr.mediaRef) {
+            const resolved = await resolvePictureFillRef(fr.mediaRef)
+            if (resolved) (bl as DeckBlock).fill = { kind: 'picture', mediaRef: resolved }
+            else { const { mediaRef: _mr, ...rest } = fr as DeckFill & Record<string, unknown>; (bl as DeckBlock).fill = { kind: 'picture' } as DeckBlock['fill'] }
+          }
+        }
+        // fixup grouped picture fills already handled via makeTextBlocks picture path? No, grouped pics use pic pipeline, not makeTextBlocks.
+        // Also handle grouped text-less shape fills with picture kind already covered above.
+
+        // Flatten pendings in order
+        pendings.sort((a, b) => a.order - b.order)
+        let blocks: DeckBlock[] = []
+        for (const p of pendings) blocks.push(...p.blocks)
+
+        // ponytail: per-slide block cap 200 — truncate tail preserves head (document order).
+        // Upgrade when decks need >200 blocks/slide (paginate or raise cap).
+        if (blocks.length > MAX_BLOCKS_PER_SLIDE) { const dropped = blocks.length - MAX_BLOCKS_PER_SLIDE; console.warn(`[parseDeck] slide ${idx + 1}: dropped ${dropped} blocks exceeding MAX_BLOCKS_PER_SLIDE=${MAX_BLOCKS_PER_SLIDE}`); blocks = blocks.slice(0, MAX_BLOCKS_PER_SLIDE) }
+
+        // If no blocks but slide had text fallback (old behavior), try generic a:t extraction
+        if (blocks.length === 0) {
+          const tRe = /<a:t[^>]*>([\s\S]*?)<\/a:t>/g
+          let tm: RegExpExecArray | null
+          const lines: string[] = []
+          while ((tm = tRe.exec(slideXml))) {
+            const raw = tm[1]
+              .replace(/&#x([0-9a-fA-F]+);/g, (_: string, h: string) => String.fromCharCode(parseInt(h, 16)))
+              .replace(/&#(\d+);/g, (_: string, d: string) => String.fromCharCode(parseInt(d, 10)))
+              .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+            if (raw.trim() !== '') lines.push(raw.trim())
+          }
+          if (lines.length > 0) {
+            blocks.push({ x: 8, y: 6, w: 84, h: 8, lines, paras: lines.map(t => ({ runs: [{ text: t }] })) })
+          }
+        }
+
+        slides.push({ bg: bgHex, fg, blocks })
+      } catch {
+        // ponytail: per-slide failure skipped — slide becomes empty-content slide, deck continues.
+        // Upgrade when diagnostics needed: collect per-slide error.
+        try {
+          const bg = 'FFFFFF'
+          slides.push({ bg, fg: pickFg(bg), blocks: [] })
+        } catch { /* ignore */ }
+      }
     }
 
     if (slides.length === 0) return null
-    return { version: 1, width: 1280, height: 720, slides }
+    const rawModel: DeckModel = { version: 2, width, height, slides }
+    // use normalizeDeck to ensure v2 + line/para symmetry
+    try { return normalizeDeck(rawModel) as DeckModel } catch { return rawModel }
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError') throw e
     if (e instanceof DOMException && e.name === 'AbortError') throw e
