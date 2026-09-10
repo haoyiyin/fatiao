@@ -116,8 +116,41 @@ for (const bad of ['srcDoc', '<iframe', 'iframeRef', 'data-bp-block', 'buildSrcD
   ok(!src.includes(bad), `no leftover iframe identifier: ${bad}`)
 }
 
-// 10. does not import docSelection (kept on disk but unused)
-ok(!/from\s+['\"]\.\/docSelection['\"]/.test(src) && !src.includes('docSelection'), 'no longer imports docSelection')
+// 10. iframe-era selection toolkit is really gone: file deleted, no source under output/ references it,
+//     and none of the deleted docSelection symbols survived in DocEditor.tsx.
+{
+  const DELETED_DOC_SELECTION_EXPORTS = [
+    'runsToPlainText',
+    'textOffsetToRun',
+    'runRangeAtOffset',
+    'splitRunsAtOffsets',
+    'applyRunFormat',
+    'toggleRunFormat',
+    'setRunAttribute',
+    'plainTextToSingleRun',
+  ]
+  const { readdirSync } = await import('node:fs')
+  const outputDir = join(here, '..')
+  const refs = []
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.git') continue
+      const p = join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (/\.(ts|tsx|mjs)$/.test(e.name) && e.name !== 'DocEditor.selfcheck.mjs') {
+        if (readFileSync(p, 'utf8').includes('docSelection')) refs.push(p)
+      }
+    }
+  }
+  walk(outputDir)
+  ok(refs.length === 0, `no source under output/ references docSelection (found ${refs.length}${refs.length ? ': ' + refs.join(', ') : ''})`)
+  ok(!existsSync(join(here, 'docSelection.ts')), 'docSelection.ts deleted (no empty husk left)')
+  ok(!existsSync(join(here, 'docSelection.selfcheck.mjs')), 'docSelection.selfcheck.mjs deleted with it')
+  ok(!/from\s+['\"]\.\/docSelection['\"]/.test(src) && !src.includes('docSelection'), 'DocEditor.tsx does not import docSelection')
+  for (const name of DELETED_DOC_SELECTION_EXPORTS) {
+    ok(!src.includes(name), `deleted docSelection symbol absent from DocEditor.tsx: ${name}`)
+  }
+}
 
 // 11. @lexical/selection resolvability check (report-only, not hard fail)
 {

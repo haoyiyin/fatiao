@@ -544,4 +544,165 @@ async function roundtrip(model) {
   ok(out.blocks[0].rows[0][0].every(r => !r.bold && !r.italic && !r.underline && !r.color && r.size===undefined && !r.fontFamily), 'multi-para plain cell runs stay plain')
 }
 
+// 30. 200-case deterministic fuzz: pseudo-random DocModels must round-trip exactly.
+// Seeded LCG (no Math.random) so any failure is reproducible from its case index alone.
+{
+  const WORDS = ['alpha', 'beta', 'gamma', 'delta', '文档编辑器', '你好世界', '表格内容', '中文混排abc', '列表项', '标题文字', 'Lexical', '编辑器']
+  const COLORS = ['#FF0000', '#00A86B', '#1A2B3C', '#ABCDEF']
+  const SIZES = [8, 10, 12, 14, 18, 24]
+  const FAMILIES = ['Arial', 'Microsoft YaHei', 'Songti SC', 'Times New Roman']
+
+  let s = 0x9e3779b9 >>> 0
+  function rnd() { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 0x100000000 }
+  function ri(n) { return Math.floor(rnd() * n) }
+  function pick(a) { return a[ri(a.length)] }
+  function chance(p) { return rnd() < p }
+
+  const sig = (a) => [!!a.bold, !!a.italic, !!a.underline, a.color ?? '', a.size ?? -1, a.fontFamily ?? ''].join('|')
+  function randomAttrs() {
+    const a = {}
+    if (chance(0.45)) a.bold = true
+    if (chance(0.35)) a.italic = true
+    if (chance(0.30)) a.underline = true
+    if (chance(0.35)) a.color = pick(COLORS)
+    if (chance(0.30)) a.size = pick(SIZES)
+    if (chance(0.25)) a.fontFamily = pick(FAMILIES)
+    return a
+  }
+  // Adjacent runs with identical attributes are merged by the exporter, so the generator
+  // never emits two neighbours with the same signature (otherwise the case could not round-trip).
+  function makeRun(prevSig) {
+    const a = randomAttrs()
+    const run = { text: chance(0.12) ? '' : pick(WORDS) }
+    // differentiate from the previous run by toggling italic — delete, never set false:
+    // the exporter omits falsy attributes, so `italic: false` would never round-trip.
+    if (prevSig !== null && sig(a) === prevSig) {
+      if (a.italic) delete a.italic
+      else a.italic = true
+    }
+    Object.assign(run, a)
+    return run
+  }
+  function makeRuns(max) {
+    const n = ri(max + 1)
+    const runs = []
+    let prev = null
+    for (let i = 0; i < n; i++) { const r = makeRun(prev); runs.push(r); prev = sig(r) }
+    return runs
+  }
+  function makeBlocks() {
+    const blocks = []
+    const n = 1 + ri(6)
+    let inList = false
+    let prevLevel = -1
+    for (let i = 0; i < n; i++) {
+      const k = ri(10)
+      if (k < 4) {
+        blocks.push({ kind: 'paragraph', runs: makeRuns(4) })
+        inList = false; prevLevel = -1
+      } else if (k < 6) {
+        blocks.push({ kind: 'heading', level: 1 + ri(3), runs: makeRuns(3) })
+        inList = false; prevLevel = -1
+      } else if (k < 8) {
+        // EXCLUDED CLASS: a list run's first item is always forced to level 0, and a jump of
+        // more than one level is clamped to prev+1. The generator stays inside that envelope
+        // (0 for the first item, at most prev+1 afterwards) instead of emitting levels that
+        // the importer is documented to normalise.
+        let lvl = 0
+        if (inList) {
+          lvl = prevLevel + (chance(0.4) ? 1 : 0) - (chance(0.3) ? 1 : 0)
+          if (lvl < 0) lvl = 0
+          if (lvl > 3) lvl = 3
+        }
+        blocks.push({ kind: 'listItem', ordered: chance(0.4), level: lvl, runs: makeRuns(3) })
+        inList = true; prevLevel = lvl
+      } else {
+        const rows = 1 + ri(4)
+        const baseCols = 1 + ri(4)
+        const ragged = chance(0.2)
+        const table = []
+        for (let r = 0; r < rows; r++) {
+          const cols = ragged && chance(0.5) ? Math.max(1, baseCols - 1 - ri(2)) : baseCols
+          const row = []
+          for (let c = 0; c < cols; c++) row.push(makeRuns(2))
+          table.push(row)
+        }
+        blocks.push({ kind: 'table', rows: table })
+        inList = false; prevLevel = -1
+      }
+    }
+    return blocks
+  }
+  // EXCLUDED CLASS 2 (runs): a run whose text is '' never survives, whatever its attributes —
+  // Lexical itself discards zero-length TextNodes during reconciliation, so the exporter can
+  // never see them. Empty runs are still GENERATED (coverage requirement) but removed from the
+  // expected model here. Removing one can make two neighbours attribute-identical, so the
+  // exporter's adjacent-identical-merge is applied here too.
+  // EXCLUDED CLASS 3 (tables): ragged tables. Lexical tables are rectangular and the exporter
+  // pads short rows to maxCols with []; the padded model, not the ragged one, is the contract.
+  function normalizeRuns(runs) {
+    const out = []
+    for (const r of runs) {
+      if (r.text === '') continue
+      const prev = out[out.length - 1]
+      if (prev && sig(prev) === sig(r)) prev.text += r.text
+      else out.push({ ...r })
+    }
+    return out
+  }
+  function normalize(model) {
+    return {
+      version: 1,
+      blocks: model.blocks.map((b) => {
+        if (b.kind === 'table') {
+          const maxCols = b.rows.reduce((m, r) => Math.max(m, r.length), 0)
+          return {
+            kind: 'table',
+            rows: b.rows.map((r) => {
+              const out = r.map((c) => normalizeRuns(c))
+              while (out.length < maxCols) out.push([])
+              return out
+            }),
+          }
+        }
+        return { ...b, runs: normalizeRuns(b.runs) }
+      }),
+    }
+  }
+  function rectangularize(model) {
+    return {
+      version: 1,
+      blocks: model.blocks.map((b) => {
+        if (b.kind !== 'table') return b
+        const maxCols = b.rows.reduce((m, r) => Math.max(m, r.length), 0)
+        return {
+          kind: 'table',
+          rows: b.rows.map((r) => { const out = r.slice(); while (out.length < maxCols) out.push([]); return out }),
+        }
+      }),
+    }
+  }
+  const flatten = (m) =>
+    m.blocks
+      .map((b) =>
+        b.kind === 'table'
+          ? b.rows.map((r) => r.map((c) => c.map((x) => x.text).join('')).join('\u0001')).join('\u0002')
+          : b.runs.map((r) => r.text).join(''),
+      )
+      .join('\u0003')
+
+  let fuzzPass = 0
+  for (let i = 0; i < 200; i++) {
+    const model = { version: 1, blocks: makeBlocks() }
+    const expected = rectangularize(normalize(model))
+    const out = await roundtrip(model)
+    assert.deepStrictEqual(out, expected, `fuzz case ${i} round-trips exactly`)
+    // join invariant: no text lost, none duplicated (empty runs carry no text, so compare
+    // against the raw model with '' runs removed the same way)
+    assert.equal(flatten(out), flatten(rectangularize(normalize(model))), `fuzz case ${i} join invariant (no text lost/duplicated)`)
+    fuzzPass++
+  }
+  ok(fuzzPass === 200, `fuzz: ${fuzzPass}/200 generated DocModels round-trip exactly + join invariant`)
+}
+
 console.log(`\nAll ${pass} assertions passed`)
