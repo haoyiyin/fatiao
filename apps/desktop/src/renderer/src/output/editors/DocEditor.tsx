@@ -17,6 +17,7 @@ interface DocEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: string
+  applyEpoch?: number
 }
 
 function isDocContent(c: ArtifactContent | null): c is { type: 'doc'; doc: DocModel } {
@@ -35,14 +36,19 @@ type ToolbarState = {
 
 const EMPTY_TB: ToolbarState = { boldActive: false, italicActive: false, underlineActive: false, color: null, size: null, fontFamily: null, canApply: false }
 
+// Undo routing: (a) Lexical HistoryPlugin owns Ctrl+Z inside the editor (fast, in-place, per-keystroke granularity); app-level undo/redo increments applyEpoch and re-seeds the editor. Both histories coexist without fighting.
+const BURST_MS = 900
+
 function LexicalInner({
   draft,
   setDraft,
   locale,
+  applyEpoch,
 }: {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   locale: string
+  applyEpoch?: number
 }): JSX.Element {
   const [editor] = useLexicalComposerContext()
   const isDoc = isDocContent(draft)
@@ -53,24 +59,7 @@ function LexicalInner({
   const lastExportedRef = useRef<string | null>(null)
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<DocModel | null>(null)
-
-  // seed from model on mount / external change
-  useEffect(() => {
-    if (!doc) return
-    const json = JSON.stringify(doc)
-    if (json === lastAppliedRef.current || json === lastExportedRef.current) return
-    lastAppliedRef.current = json
-    docModelToLexicalState(doc, editor)
-    // after seeded state commits, lastExported should align to avoid echo loop
-    // schedule microtask to capture exported after update
-    const t = setTimeout(() => {
-      try {
-        const exported = JSON.stringify(lexicalStateToDocModel(editor.getEditorState()))
-        lastExportedRef.current = exported
-      } catch {}
-    }, 80)
-    return () => clearTimeout(t)
-  }, [doc, editor])
+  const lastApplyEpochRef = useRef<number | undefined>(applyEpoch)
 
   const doFlush = useCallback(() => {
     if (flushTimerRef.current) { clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
@@ -87,13 +76,54 @@ function LexicalInner({
     setDraft({ type: 'doc', doc: pending })
   }, [setDraft])
 
+  // ponytail: applyEpoch re-seed does NOT clear Lexical's own HistoryPlugin stack, so Ctrl+Z after an app undo can step back into pre-undo content — ceiling is a shared history token (editor.update with a history-clear) — upgrade in P4-S2
+  // applyEpoch-driven re-seed: app replaced draft via undo/redo → flush pending burst then re-seed editor.
+  // Re-seeding is not an edit: it must not push history and must not loop (lastApplied/lastExported reset).
+  useEffect(() => {
+    if (applyEpoch === undefined) return
+    if (applyEpoch === lastApplyEpochRef.current) return
+    lastApplyEpochRef.current = applyEpoch
+    if (!doc) return
+    if (pendingSaveRef.current) doFlush()
+    const json = JSON.stringify(doc)
+    lastAppliedRef.current = json
+    lastExportedRef.current = json
+    docModelToLexicalState(doc, editor)
+    const t = setTimeout(() => {
+      try {
+        const exported = JSON.stringify(lexicalStateToDocModel(editor.getEditorState()))
+        lastExportedRef.current = exported
+      } catch {}
+    }, 80)
+    return () => clearTimeout(t)
+  }, [applyEpoch, doc, editor, doFlush])
+
+  // seed from model on mount / external change (own-save echo is filtered via lastExported/lastApplied).
+  // If an external change arrives while the user has unsaved typing (pending burst), prefer keeping the user's text — do not clobber.
+  useEffect(() => {
+    if (!doc) return
+    const json = JSON.stringify(doc)
+    if (json === lastAppliedRef.current || json === lastExportedRef.current) return
+    if (pendingSaveRef.current) return
+    lastAppliedRef.current = json
+    docModelToLexicalState(doc, editor)
+    // after seeded state commits, lastExported should align to avoid echo loop
+    // schedule microtask to capture exported after update
+    const t = setTimeout(() => {
+      try {
+        const exported = JSON.stringify(lexicalStateToDocModel(editor.getEditorState()))
+        lastExportedRef.current = exported
+      } catch {}
+    }, 80)
+    return () => clearTimeout(t)
+  }, [doc, editor])
+
   const scheduleSave = useCallback((model: DocModel) => {
     const json = JSON.stringify(model)
     if (json === lastExportedRef.current || json === lastAppliedRef.current) return
     pendingSaveRef.current = model
     if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
-    // ponytail: provisional 400ms debounce; ceiling is 900ms burst merging + applyEpoch wiring — upgrade in P4-S1
-    flushTimerRef.current = setTimeout(doFlush, 400)
+    flushTimerRef.current = setTimeout(doFlush, BURST_MS)
   }, [doFlush])
 
   // flush on blur and unmount — use registerRootListener so we don't race getRootElement() before mount
@@ -291,7 +321,6 @@ function LexicalInner({
       <OnChangePlugin
         ignoreSelectionChange
         onChange={(editorState, ed) => {
-          // ponytail: provisional 400ms debounce; ceiling is 900ms burst merging + applyEpoch wiring — upgrade in P4-S1
           if (editorState.isEmpty()) return
           const model = lexicalStateToDocModel(editorState)
           scheduleSave(model)
@@ -305,7 +334,7 @@ function LexicalInner({
   )
 }
 
-export default function DocEditor({ draft, setDraft, locale }: DocEditorProps): JSX.Element {
+export default function DocEditor({ draft, setDraft, locale, applyEpoch }: DocEditorProps): JSX.Element {
   const isDoc = isDocContent(draft)
   const doc = isDoc ? draft.doc : null
 
@@ -335,7 +364,7 @@ export default function DocEditor({ draft, setDraft, locale }: DocEditorProps): 
   return (
     <div className="bp-doc-editor" style={{ height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
       <LexicalComposer initialConfig={initialConfig}>
-        <LexicalInner draft={draft} setDraft={setDraft} locale={locale} />
+        <LexicalInner draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
       </LexicalComposer>
     </div>
   )

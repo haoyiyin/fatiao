@@ -21,12 +21,38 @@ const src = readFileSync(file, 'utf8')
 // 1. default export preserved
 ok(/export\s+default\s+function\s+DocEditor/.test(src), 'default exports function DocEditor')
 
-// 2. props shape unchanged, no applyEpoch yet (P4-S1 defers it)
+// 2. props shape: draft/setDraft/locale preserved, applyEpoch threaded as optional prop
 ok(/draft.*setDraft.*locale/.test(src), 'props draft/setDraft/locale preserved')
-ok(src.includes('applyEpoch') && src.includes('P4-S1'), 'mentions applyEpoch as deferred ponytail (P4-S1) but does not add prop')
 {
   const iface = src.match(/interface DocEditorProps[\s\S]*?\}/)?.[0] ?? ''
-  ok(!iface.includes('applyEpoch'), 'DocEditorProps does not yet include applyEpoch (deferred)')
+  ok(/applyEpoch\??\s*:\s*number/.test(iface), 'DocEditorProps accepts applyEpoch as optional number prop')
+  const def = src.match(/export default function DocEditor\(\{([^}]*)\}/)?.[1] ?? ''
+  ok(def.includes('applyEpoch'), 'DocEditor destructures applyEpoch')
+  ok(/<LexicalInner[^>]*applyEpoch=\{applyEpoch\}/.test(src), 'applyEpoch is threaded into LexicalInner')
+  const innerIface = src.match(/function LexicalInner\(\{[\s\S]*?\}:\s*\{[\s\S]*?\}/)?.[0] ?? ''
+  ok(/applyEpoch\??\s*:\s*number/.test(innerIface), 'LexicalInner accepts applyEpoch prop (optional, types stay compatible)')
+  // host wiring
+  const shell = join(here, 'ArtifactEditorShell.tsx')
+  const shellSrc = existsSync(shell) ? readFileSync(shell, 'utf8') : ''
+  const docRenders = (shellSrc.match(/<DocEditor[^>]*>/g) ?? [])
+  ok(docRenders.length > 0, 'ArtifactEditorShell renders DocEditor')
+  ok(docRenders.every((r) => r.includes('applyEpoch={applyEpoch}')), 'every <DocEditor> render passes applyEpoch={applyEpoch}')
+}
+{
+  // applyEpoch-driven re-seed exists and is not a plain doc-change effect
+  const reSeed = src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[applyEpoch, doc, editor, doFlush\]\)/)?.[0] ?? ''
+  ok(reSeed.length > 0, 'applyEpoch re-seed effect exists')
+  ok(reSeed.includes('lastApplyEpochRef') && /applyEpoch === lastApplyEpochRef\.current/.test(reSeed), 're-seed only fires when applyEpoch actually changed')
+  ok(reSeed.includes('docModelToLexicalState(doc, editor)'), 're-seed re-seeds the editor from the new draft')
+  ok(/(lastAppliedRef\.current\s*=\s*json[\s\S]{0,120}lastExportedRef\.current\s*=\s*json|lastExportedRef\.current = json[\s\S]{0,120}lastAppliedRef\.current = json)/.test(reSeed) || (reSeed.includes('lastAppliedRef.current = json') && reSeed.includes('lastExportedRef.current = json')), 're-seed resets lastApplied/lastExported so it cannot re-trigger a save (no loop)')
+  ok(reSeed.includes('doFlush()'), 're-seed flushes a pending burst before replacing content')
+  ok(/if \(pendingSaveRef\.current\) return/.test(src), 'own-save echo / external change cannot clobber unsaved typing (pending burst wins)')
+}
+{
+  // undo routing decision is documented in the source
+  const routed = /Undo routing:[\s\S]{0,200}?HistoryPlugin[\s\S]{0,200}?applyEpoch/.test(src)
+  ok(routed, 'undo routing decision documented in a comment (HistoryPlugin in-editor + applyEpoch re-seed)')
+  ok(/[(]a[)]/.test(src), 'undo routing names option (a)')
 }
 
 // 3. Lexical surface: imports and uses
@@ -53,11 +79,22 @@ ok(src.includes('lastAppliedRef') || src.includes('lastApplied'), 'has lastAppli
 ok(src.includes('lastExportedRef') || src.includes('lastExported'), 'has lastExported ref guard')
 ok(src.includes('docModelToLexicalState(doc, editor)') || src.includes('docModelToLexicalState('), 'seeds through docModelToLexicalState(draft.doc, editor)')
 
-// 6. save path: debounced ~400ms, flush on blur/unmount, guard against loop, ponytail comment
-ok(src.includes('setTimeout') && /400/.test(src), 'debounces ~400ms')
+// 6. save path: 900ms burst cadence, flush on blur/unmount, guard against no-op writes
+ok(/const BURST_MS = 900\b/.test(src), 'cadence constant BURST_MS is 900ms')
+ok(/setTimeout\(doFlush, BURST_MS\)/.test(src), 'burst schedules trailing-edge flush at BURST_MS')
+ok(!/setTimeout\(doFlush, 400\)/.test(src), 'provisional 400ms debounce removed')
+ok(!/400ms/.test(src), 'no stale 400ms cadence comment remains')
 ok(src.includes('doFlush') || src.includes('flush'), 'has flush logic')
 ok(src.includes('focusout') || src.includes('onBlur') || src.includes('blur'), 'flush on blur')
-ok(src.includes('ponytail') && src.includes('P4-S1'), 'ponytail comment naming P4-S1 (cadence + applyEpoch)')
+{
+  const blur = src.match(/registerRootListener[\s\S]*?\}, \[editor, doFlush\]\)/)?.[0] ?? ''
+  ok(/onBlur = \(\) => doFlush\(\)/.test(blur) || (blur.includes('focusout') && blur.includes('doFlush')), 'blur handler calls doFlush (trailing flush on blur)')
+  const unmount = src.match(/useEffect\(\(\) => \{\s*return \(\) => \{[\s\S]*?setDraft\(\{ type: 'doc', doc: pending \}\)\s*\}[\s\S]*?\}, \[setDraft\]\)/)?.[0] ?? ''
+  ok(unmount.length > 0, 'flush-on-unmount path exists')
+  ok(/clearTimeout\(flushTimerRef\.current\)/.test(unmount), 'unmount clears the pending burst timer')
+}
+ok(/json === lastExportedRef\.current \|\| json === lastAppliedRef\.current/.test(src), 'no-op writes skipped (never setDraft when model equals last written)')
+ok(src.includes('ponytail'), 'ponytail comments retained where ceilings remain')
 ok(/setDraft\s*\(\s*\{\s*type:\s*'doc'\s*,\s*doc/.test(src), "setDraft constructs { type:'doc', doc: ... }")
 ok(!src.includes('turndown'), 'does not use turndown')
 ok(!/dangerouslySetInnerHTML/.test(src), 'no dangerouslySetInnerHTML')

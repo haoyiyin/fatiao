@@ -364,7 +364,7 @@ function EditorBody({
         <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
       )
     case 'doc':
-      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
+      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
     case 'deck':
       return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
     case 'sheet':
@@ -400,7 +400,7 @@ function EditorBody({
       )
     case 'file': {
       // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
-      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
       if (draft?.type === 'sheet') return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
       if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
       const extPath =
