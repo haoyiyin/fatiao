@@ -127,18 +127,39 @@ function runsToParagraphChildren(runs: DocRun[]): TextNode[] {
   return runs.map((r) => runToTextNode(r))
 }
 
+function clampListLevel(level: unknown): number {
+  if (typeof level !== 'number' || !Number.isFinite(level)) return 0
+  const f = Math.floor(level)
+  return f < 0 ? 0 : f
+}
+
+function appendRunsToListItem(item: ListItemNode, runs: DocRun[]): void {
+  if (runs.length === 0) return
+  for (const t of runsToParagraphChildren(runs)) item.append(t)
+}
+
 export function docModelToLexicalState(model: DocModel, editor: LexicalEditor): void {
   editor.update(
     () => {
       const root = $getRoot()
       root.clear()
       const blocks: DocBlock[] = Array.isArray(model?.blocks) ? model.blocks : []
+      let listStack: ListNode[] = []
+      let itemStack: ListItemNode[] = []
+      let prevEffective = -1
+      const resetLists = () => {
+        listStack = []
+        itemStack = []
+        prevEffective = -1
+      }
       for (const block of blocks) {
         if (!block || typeof (block as DocBlock).kind !== 'string') {
+          resetLists()
           root.append($createParagraphNode())
           continue
         }
         if (block.kind === 'paragraph') {
+          resetLists()
           const para = $createParagraphNode()
           const runs = Array.isArray((block as Extract<DocBlock, { kind: 'paragraph' }>).runs)
             ? (block as Extract<DocBlock, { kind: 'paragraph' }>).runs
@@ -150,6 +171,7 @@ export function docModelToLexicalState(model: DocModel, editor: LexicalEditor): 
             root.append(para)
           }
         } else if (block.kind === 'heading') {
+          resetLists()
           const lvl = (block as { level: number }).level
           const tag = clampHeadingLevel(typeof lvl === 'number' ? lvl : 3)
           const h = $createHeadingNode(tag)
@@ -162,28 +184,107 @@ export function docModelToLexicalState(model: DocModel, editor: LexicalEditor): 
             for (const t of runsToParagraphChildren(runs)) h.append(t)
             root.append(h)
           }
-        } else if (block.kind === 'listItem' || block.kind === 'table') {
-          // ponytail: listItem/table mapping lands in the next two slices; degraded to a paragraph for now
-          const para = $createParagraphNode()
-          let flatRuns: DocRun[] = []
-          if (block.kind === 'listItem') {
-            flatRuns = Array.isArray((block as Extract<DocBlock, { kind: 'listItem' }>).runs)
-              ? (block as Extract<DocBlock, { kind: 'listItem' }>).runs
-              : []
+        } else if (block.kind === 'listItem') {
+          const rawLevel = (block as Extract<DocBlock, { kind: 'listItem' }>).level
+          const rawOrdered = (block as Extract<DocBlock, { kind: 'listItem' }>).ordered
+          const clampedLevel = clampListLevel(rawLevel)
+          const ordered = rawOrdered === true
+          const desiredType = ordered ? 'number' : 'bullet'
+          let effectiveLevel: number
+          if (prevEffective === -1) {
+            // first item in this run always level 0
+            effectiveLevel = Math.min(clampedLevel, 0)
+          } else if (clampedLevel > prevEffective + 1) {
+            // level jump >1 is clamped to one deeper only
+            effectiveLevel = prevEffective + 1
           } else {
-            const rows = Array.isArray((block as Extract<DocBlock, { kind: 'table' }>).rows)
-              ? (block as Extract<DocBlock, { kind: 'table' }>).rows
-              : []
-            // first cell only
-            const firstRow = Array.isArray(rows[0]) ? rows[0] : null
-            const firstCell = firstRow && Array.isArray(firstRow[0]) ? (firstRow[0] as DocRun[]) : null
-            flatRuns = Array.isArray(firstCell) ? firstCell : []
+            effectiveLevel = clampedLevel
           }
+          const runs = Array.isArray((block as Extract<DocBlock, { kind: 'listItem' }>).runs)
+            ? (block as Extract<DocBlock, { kind: 'listItem' }>).runs
+            : []
+          // ensure stacks sized correctly before inserting
+          if (listStack.length === 0) {
+            // must be level 0 after clamping
+            effectiveLevel = 0
+            const list = $createListNode(desiredType as 'bullet' | 'number')
+            root.append(list)
+            listStack = [list]
+            const item = $createListItemNode()
+            appendRunsToListItem(item, runs)
+            list.append(item)
+            itemStack = [item]
+          } else {
+            const curDepth = listStack.length - 1
+            if (effectiveLevel > curDepth) {
+              // nest one level deeper inside previous item
+              const parentItem = itemStack[curDepth]!
+              const list = $createListNode(desiredType as 'bullet' | 'number')
+              parentItem.append(list)
+              listStack.push(list)
+              const item = $createListItemNode()
+              appendRunsToListItem(item, runs)
+              list.append(item)
+              if (itemStack.length <= effectiveLevel) itemStack.length = effectiveLevel + 1
+              itemStack[effectiveLevel] = item
+            } else if (effectiveLevel === curDepth) {
+              const curList = listStack[effectiveLevel]!
+              if (curList.getListType() !== desiredType) {
+                // same-level ordered switch starts new sibling list
+                const parent = effectiveLevel === 0 ? root : itemStack[effectiveLevel - 1]!
+                const list = $createListNode(desiredType as 'bullet' | 'number')
+                parent.append(list)
+                listStack[effectiveLevel] = list
+                const item = $createListItemNode()
+                appendRunsToListItem(item, runs)
+                list.append(item)
+                itemStack[effectiveLevel] = item
+              } else {
+                const item = $createListItemNode()
+                appendRunsToListItem(item, runs)
+                curList.append(item)
+                itemStack[effectiveLevel] = item
+              }
+            } else {
+              // effectiveLevel < curDepth — going shallower
+              listStack.length = effectiveLevel + 1
+              itemStack.length = effectiveLevel + 1
+              const curList = listStack[effectiveLevel]!
+              if (curList.getListType() !== desiredType) {
+                const parent = effectiveLevel === 0 ? root : itemStack[effectiveLevel - 1]!
+                const list = $createListNode(desiredType as 'bullet' | 'number')
+                parent.append(list)
+                listStack[effectiveLevel] = list
+                const item = $createListItemNode()
+                appendRunsToListItem(item, runs)
+                list.append(item)
+                if (itemStack.length <= effectiveLevel) itemStack.length = effectiveLevel + 1
+                itemStack[effectiveLevel] = item
+              } else {
+                const item = $createListItemNode()
+                appendRunsToListItem(item, runs)
+                curList.append(item)
+                itemStack[effectiveLevel] = item
+              }
+            }
+          }
+          prevEffective = effectiveLevel
+        } else if (block.kind === 'table') {
+          resetLists()
+          // ponytail: table mapping lands in the next slice; degraded to a paragraph for now
+          const para = $createParagraphNode()
+          const rows = Array.isArray((block as Extract<DocBlock, { kind: 'table' }>).rows)
+            ? (block as Extract<DocBlock, { kind: 'table' }>).rows
+            : []
+          const firstRow = Array.isArray(rows[0]) ? rows[0] : null
+          const firstCell = firstRow && Array.isArray(firstRow[0]) ? (firstRow[0] as DocRun[]) : null
+          const flatRuns: DocRun[] = Array.isArray(firstCell) ? firstCell : []
           if (flatRuns.length > 0) {
             for (const t of runsToParagraphChildren(flatRuns)) para.append(t)
           }
           root.append(para)
         } else {
+          resetLists()
           root.append($createParagraphNode())
         }
       }
@@ -201,6 +302,54 @@ function runsEqual(a: DocRun, b: DocRun): boolean {
     (a.size ?? -1) === (b.size ?? -1) &&
     (a.fontFamily ?? '') === (b.fontFamily ?? '')
   )
+}
+
+function collectListItemRuns(item: ListItemNode): DocRun[] {
+  const runs: DocRun[] = []
+  for (const c of item.getChildren()) {
+    if ($isListNode(c)) continue
+    if ($isTextNode(c)) {
+      const run = textNodeToRun(c as TextNode)
+      const hasAttrs = !!run.bold || !!run.italic || !!run.underline || !!run.color || run.size !== undefined || !!run.fontFamily
+      if (run.text === '' && !hasAttrs) continue
+      if (runs.length > 0 && runsEqual(runs[runs.length - 1]!, run)) {
+        runs[runs.length - 1]!.text += run.text
+      } else {
+        runs.push(run)
+      }
+    } else if ($isElementNode(c)) {
+      for (const gc of (c as unknown as { getChildren: () => LexicalNode[] }).getChildren()) {
+        if ($isTextNode(gc)) {
+          const run = textNodeToRun(gc as TextNode)
+          const hasAttrs = !!run.bold || !!run.italic || !!run.underline || !!run.color || run.size !== undefined || !!run.fontFamily
+          if (run.text === '' && !hasAttrs) continue
+          if (runs.length > 0 && runsEqual(runs[runs.length - 1]!, run)) {
+            runs[runs.length - 1]!.text += run.text
+          } else {
+            runs.push(run)
+          }
+        }
+      }
+    }
+  }
+  return runs
+}
+
+function walkListNode(list: ListNode, depth: number, out: DocBlock[]): void {
+  const type = typeof (list as ListNode).getListType === 'function' ? (list as ListNode).getListType() : 'bullet'
+  const ordered = type === 'number'
+  for (const child of list.getChildren()) {
+    if (!$isListItemNode(child)) continue
+    const li = child as ListItemNode
+    // collect nested lists (Lexical expresses sub-level as a ListNode inside a ListItemNode)
+    const nestedLists: ListNode[] = []
+    for (const c of li.getChildren()) {
+      if ($isListNode(c)) nestedLists.push(c as ListNode)
+    }
+    const runs = collectListItemRuns(li)
+    out.push({ kind: 'listItem', ordered: ordered === true, level: depth, runs })
+    for (const nl of nestedLists) walkListNode(nl, depth + 1, out)
+  }
 }
 
 export function lexicalStateToDocModel(state: EditorState): DocModel {
@@ -249,8 +398,17 @@ export function lexicalStateToDocModel(state: EditorState): DocModel {
         } else {
           blocks.push({ kind: 'paragraph', runs })
         }
-      } else if ($isListNode(child) || $isListItemNode(child) || $isTableNode(child) || $isTableRowNode(child) || $isTableCellNode(child)) {
-        // ponytail: listItem/table mapping lands in the next two slices; degraded to a paragraph for now
+      } else if ($isListNode(child)) {
+        walkListNode(child as ListNode, 0, blocks)
+      } else if ($isListItemNode(child)) {
+        const orphan = child as ListItemNode
+        const nested: ListNode[] = []
+        for (const c of orphan.getChildren()) if ($isListNode(c)) nested.push(c as ListNode)
+        const runs = collectListItemRuns(orphan)
+        blocks.push({ kind: 'listItem', ordered: false, level: 0, runs })
+        for (const nl of nested) walkListNode(nl, 1, blocks)
+      } else if ($isTableNode(child) || $isTableRowNode(child) || $isTableCellNode(child)) {
+        // ponytail: table mapping lands in the next slice; degraded to a paragraph for now
         // flatten text for degraded export
         const texts: string[] = []
         const collect = (n: LexicalNode) => {
