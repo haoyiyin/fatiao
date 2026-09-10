@@ -69,6 +69,8 @@ const {
   stageWorkshopPackage,
   validatePreviewPath,
   buildWorkshopTags,
+  WORKSHOP_MAX_CONTENT_BYTES,
+  stagedContentBytes,
 } = await import('./workshopPublish.ts')
 
 const { derivePackageSlug, restoreParkedPluginConfig } = await import('./workshopInstall.ts')
@@ -273,6 +275,20 @@ check(
     JSON.stringify(['skill', 'hello']),
   'buildWorkshopTags skill strips plugin variants',
 )
+
+check(WORKSHOP_MAX_CONTENT_BYTES === 1073741824, 'WORKSHOP_MAX_CONTENT_BYTES === 1024**3')
+
+{
+  const szRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-bytes-'))
+  try {
+    writeFileSync(joinPath(szRoot, 'a.txt'), 'abc')
+    mkdirSync(joinPath(szRoot, 'sub'), { recursive: true })
+    writeFileSync(joinPath(szRoot, 'sub', 'b.txt'), 'hello')
+    check(stagedContentBytes(szRoot) === 8, 'stagedContentBytes sums nested files (3+5=8)')
+  } finally {
+    rmSync(szRoot, { recursive: true, force: true })
+  }
+}
 
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
 if (failed > 0) process.exit(1)

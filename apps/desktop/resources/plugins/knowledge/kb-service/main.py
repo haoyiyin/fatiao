@@ -25,6 +25,7 @@ from pydantic import BaseModel
 DATA_ROOT = os.environ.get("FATIAO_KB_DATA_ROOT")
 TOKEN = os.environ.get("FATIAO_KB_TOKEN")
 PORT = os.environ.get("FATIAO_KB_PORT", "8765")
+EMBED_MODE = os.environ.get("FATIAO_KB_EMBED_MODE", "local")
 
 if not DATA_ROOT:
     raise SystemExit(
@@ -61,6 +62,9 @@ PROVISION_ERROR = None
 
 def _provision_models() -> None:
     global MODELS_READY, PROVISION_ERROR
+    if EMBED_MODE == "cloud":
+        MODELS_READY = True
+        return
     try:
         ensure_embedding_models(DATA_ROOT)
         MODELS_READY = True
@@ -232,6 +236,7 @@ def job_status(job_id: str):
         "job_id": job.job_id,
         "status": job.status,
         "chunks": job.chunks,
+        "done_chunks": job.done_chunks,
         "error": job.error,
         "code": job.code,
     }
@@ -244,11 +249,11 @@ def delete_kb(body: DeleteKbRequest):
             status_code=400,
         )
     jobs.cancel_kb(body.kb_id)
-    name = f"kb_{body.kb_id}"
-    try:
-        _client().delete_collection(name)
-    except Exception:  # noqa: BLE001 - not found / never created -> still ok
-        pass
+    for name in (f"kb_{body.kb_id}", f"kb_{body.kb_id}-cloud"):
+        try:
+            _client().delete_collection(name)
+        except Exception:  # noqa: BLE001 - not found / never created -> still ok
+            pass
     return {"ok": True}
 
 @app.post("/delete_file")
@@ -287,7 +292,7 @@ def _cleanup_cancelled_collection(collection, job) -> None:
         pass
     try:
         if collection.count() == 0:
-            _client().delete_collection(f"kb_{job.kb_id}")
+            _client().delete_collection(_collection_name(job.kb_id))
     except Exception:  # noqa: BLE001 - best effort
         pass
 
@@ -319,11 +324,13 @@ def _run_ingest_job(job) -> None:
                     for j in range(len(batch))
                 ],
             )
+            job.done_chunks = i + len(batch)
         job.chunks = len(texts)
         if not jobs.mark_done(job):
             _cleanup_cancelled_collection(collection, job)
     except Exception as exc:  # noqa: BLE001 - report, do not crash the worker
-        jobs.mark_failed(job, str(exc), "E_KB_EMBED_NOT_READY")
+        code = "E_KB_EMBED_CLOUD" if str(exc).startswith("E_KB_EMBED_CLOUD") else "E_KB_EMBED_NOT_READY"
+        jobs.mark_failed(job, str(exc), code)
         try:
             collection = _get_collection(job.kb_id)
             collection.delete(where={"source": job.file_name})
@@ -349,11 +356,14 @@ def _client():
     return _chroma_client
 
 
+def _collection_name(kb_id: str) -> str:
+    return f"kb_{kb_id}" if EMBED_MODE != "cloud" else f"kb_{kb_id}-cloud"
+
 def _collection(kb_id: str):
     if not KB_ID_RE.fullmatch(kb_id):
         raise ValueError(f"invalid kb_id: {kb_id!r}")
     return _client().get_or_create_collection(
-        f"kb_{kb_id}",
+        _collection_name(kb_id),
         embedding_function=get_embedding_function(),
         metadata={"hnsw:space": "cosine"},
     )
@@ -363,7 +373,7 @@ def _get_collection(kb_id: str):
     if not KB_ID_RE.fullmatch(kb_id):
         raise ValueError(f"invalid kb_id: {kb_id!r}")
     return _client().get_collection(
-        f"kb_{kb_id}",
+        _collection_name(kb_id),
         embedding_function=get_embedding_function(),
     )
 

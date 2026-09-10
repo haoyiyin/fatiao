@@ -25,7 +25,7 @@ declare module './vendor/index.ts' {
     'conversation.session.header': { kind: 'list'; scope: 'session' }
     'conversation.chat.assistant-actions': { kind: 'list'; scope: 'session' }
     'sidebar.footer.action': { kind: 'list'; scope: 'root' }
-    'conversation.input.dock': { kind: 'list'; scope: 'session' }
+    'conversation.input.dock': { kind: 'list'; scope: 'session'; owner: ComposerDockOwner }
     'conversation.input.plan': { kind: 'single'; scope: 'session' }
     'conversation.input.overlay': { kind: 'list'; scope: 'session' }
     'conversation.composer.bar': { kind: 'list'; scope: 'session-maybe'; owner: ComposerOwner }

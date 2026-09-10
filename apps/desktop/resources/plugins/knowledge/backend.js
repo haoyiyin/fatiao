@@ -45,6 +45,22 @@ import { fileURLToPath } from 'node:url'
 // Pack root — backend.js always lives at <pack>/backend.js; kb-service sidecar ships inside the pack (S7 decouple).
 const here = dirname(fileURLToPath(import.meta.url))
 
+// Pure config parser. Never throws: bad input falls back to local defaults.
+export function parseEmbedConfig(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const mode = r.embeddingMode === 'cloud' ? 'cloud' : 'local'
+  const baseUrl =
+    typeof r.cloudBaseUrl === 'string' && r.cloudBaseUrl.trim()
+      ? r.cloudBaseUrl.trim().replace(/\/+$/, '')
+      : 'https://api.openai.com'
+  const apiKey = typeof r.cloudApiKey === 'string' ? r.cloudApiKey : ''
+  const model =
+    typeof r.cloudModel === 'string' && r.cloudModel.trim()
+      ? r.cloudModel.trim()
+      : 'text-embedding-3-small'
+  return { mode, baseUrl, apiKey, model }
+}
+
 // ── Host require port (captured at register time) ──
 let hostRequire = null
 let electronMod = null
@@ -69,6 +85,9 @@ const PLUGIN_DISABLED_ZH = '该能力所属出厂插件已关闭。'
 
 // Shared data root (set via setDataRoot / initStore / initSidecarManager).
 let _dataRoot = ''
+const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'flac', 'ogg'])
+let audioDepsReady = false
+let audioDepsInFlight = null
 
 function setDataRoot(root) {
   if (root) _dataRoot = root
@@ -293,6 +312,24 @@ let pythonError = null
 let lastMessage = ''
 let lastCode = undefined
 let sidecarQuitHooked = false
+let lastEmbedCfgKey = null
+
+function kbReadEmbedConfig() {
+  const fp = join(here, 'config.json')
+  if (!existsSync(fp)) return parseEmbedConfig({})
+  try {
+    return parseEmbedConfig(JSON.parse(readFileSync(fp, 'utf-8')))
+  } catch {
+    return parseEmbedConfig({})
+  }
+}
+function kbApplyEmbedConfig() {
+  const cfg = kbReadEmbedConfig()
+  const key = JSON.stringify(cfg)
+  if (lastEmbedCfgKey !== null && lastEmbedCfgKey !== key) kbSidecarStop()
+  lastEmbedCfgKey = key
+  return cfg
+}
 
 // ── PBS on-demand bootstrap (S11) ──
 const PBS_RELEASE = '20260825'
@@ -313,6 +350,8 @@ const EXTRA_INDEX_URL = 'https://abetlen.github.io/llama-cpp-python/whl/cpu'
 // ── embedding model on-demand (S11) ──
 const MODEL_FILENAME = 'embeddinggemma-300M-Q8_0.gguf'
 const MODEL_SHA256 = 'b5ce9d77a3fc4b3b39ccb5643c36777911cc4eb46a66962eadfa3f5f60490d63'
+const MODEL_FILENAME_Q4 = 'embeddinggemma-300M-Q4_K_M.gguf'
+const MODEL_SHA256_Q4 = '1116f16ff6b3e24361d1a030a51797607820810da38c744e270f7b0eb59fde2c'
 function kbModelUrl() {
   const src = process.env['FATIAO_KB_MODEL_SRC']
   if (src) {
@@ -323,6 +362,15 @@ function kbModelUrl() {
   return `${hf}/ggml-org/embeddinggemma-300M-GGUF/resolve/main/${MODEL_FILENAME}`
 }
 async function kbEnsureModel() {
+  const bundledDirQ4 = existsSync(join(kbBundledModelDir(), MODEL_FILENAME_Q4))
+  if (bundledDirQ4) return kbBundledModelDir()
+  const bundledDir = kbBundledModelDir()
+  if (existsSync(join(bundledDir, MODEL_FILENAME))) return bundledDir
+  const destQ4 = join(sidecarDataRoot, 'knowledge', 'models', MODEL_FILENAME_Q4)
+  if (existsSync(destQ4)) {
+    const got = await kbHashFile(destQ4)
+    if (got.toLowerCase() === MODEL_SHA256_Q4.toLowerCase()) return join(sidecarDataRoot, 'knowledge', 'models')
+  }
   const destDir = join(sidecarDataRoot, 'knowledge', 'models')
   const dest = join(destDir, MODEL_FILENAME)
   const part = dest + '.part'
@@ -549,7 +597,32 @@ function kbSidecarGetToken() {
 function kbServiceDir() {
   return join(here, 'kb-service')
 }
+function kbBundledVenvPython() {
+  const rel = process.platform === 'win32'
+    ? ['runtime', 'venv', 'Scripts', 'python.exe']
+    : ['runtime', 'venv', 'bin', 'python']
+  return join(here, ...rel)
+}
+function kbBundledPythonHome() {
+  return join(here, 'runtime', 'python')
+}
+function kbBundledModelDir() {
+  return join(here, 'models', 'embeddinggemma-300m')
+}
+function kbBundledTesseractDir() {
+  return join(here, 'runtime', 'tesseract')
+}
+function kbRelocateBundledVenv() {
+  const cfg = join(here, 'runtime', 'venv', 'pyvenv.cfg')
+  if (!existsSync(cfg)) return
+  const home = kbBundledPythonHome()
+  if (!existsSync(home)) return
+  let text = readFileSync(cfg, 'utf8')
+  const next = text.replace(/^home\s*=\s*.*$/m, 'home = ' + home)
+  if (next !== text) writeFileSync(cfg, next, 'utf8')
+}
 function kbVenvPythonPath() {
+  if (existsSync(kbBundledVenvPython())) return kbBundledVenvPython()
   const rel =
     process.platform === 'win32'
       ? ['knowledge', 'runtime', 'venv', 'Scripts', 'python.exe']
@@ -622,6 +695,10 @@ async function kbDiscoverPython() {
   return null
 }
 async function kbEnsureVenv() {
+  if (existsSync(kbBundledVenvPython())) {
+    kbRelocateBundledVenv()
+    return { ok: true }
+  }
   const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
   const venvPython = kbVenvPythonPath()
   if (existsSync(venvPython)) return { ok: true }
@@ -703,16 +780,20 @@ function kbOnceExit(child) {
   return new Promise((resolve) => child.once('exit', (code) => resolve(code)))
 }
 async function kbSidecarStart() {
+  const embedCfg = kbApplyEmbedConfig()
   modelsReady = false
   const venvPython = kbResolveKbPython()
+  if (existsSync(kbBundledVenvPython())) kbRelocateBundledVenv()
   let modelDir = null
-  try {
-    modelDir = await kbEnsureModel()
-  } catch (e) {
-    sidecarState = 'failed'
-    lastMessage = (e && e.message) || lastMessage || '模型哈希校验失败'
-    lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
-    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+  if (embedCfg.mode !== 'cloud') {
+    try {
+      modelDir = await kbEnsureModel()
+    } catch (e) {
+      sidecarState = 'failed'
+      lastMessage = (e && e.message) || lastMessage || '模型哈希校验失败'
+      lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
+      return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+    }
   }
   const timeoutMs = hasBeenReady ? 10_000 : 120_000
   const backoff = [2000, 4000, 8000]
@@ -735,6 +816,15 @@ async function kbSidecarStart() {
           FATIAO_KB_TOKEN: token,
           FATIAO_KB_PORT: String(port),
           ...(modelDir ? { FATIAO_KB_MODEL_DIR: modelDir } : {}),
+          ...(existsSync(kbBundledTesseractDir()) ? { FATIAO_KB_TESSERACT_DIR: kbBundledTesseractDir() } : {}),
+          ...(embedCfg.mode === 'cloud'
+            ? {
+                FATIAO_KB_EMBED_MODE: 'cloud',
+                FATIAO_KB_EMBED_BASE_URL: embedCfg.baseUrl,
+                ...(embedCfg.apiKey ? { FATIAO_KB_EMBED_API_KEY: embedCfg.apiKey } : {}),
+                FATIAO_KB_EMBED_MODEL: embedCfg.model,
+              }
+            : {}),
         },
         stdio: ['ignore', sidecarLogFd, sidecarLogFd],
         windowsHide: true,
@@ -970,6 +1060,56 @@ function failure(message, fatiaoCode) {
 function denyKb() {
   return failure(PLUGIN_DISABLED_ZH, E.PLUGIN_DISABLED)
 }
+function userFacingKbError(body, fallback) {
+  const code = body && body.code
+  const raw = (body && (body.error || body.message)) || ''
+  if (code === 'E_KB_TESSERACT_FAILED' || /tesseract|OCR|E_KB_TESSERACT|github\.com\/UB-Mannheim/i.test(String(raw)))
+    return '这张图片暂时无法识别'
+  if (code === 'E_KB_AUDIO_UNAVAILABLE' || /faster[-_]?whisper|ctranslate2|E_KB_AUDIO/i.test(String(raw)))
+    return '这段音频暂时无法识别'
+  if (code === 'E_KB_EMBED_CLOUD' || /E_KB_EMBED_CLOUD|云端|embeddings/i.test(String(raw)))
+    return '云端入库失败，请检查接口地址和密钥'
+  return raw || code || fallback
+}
+async function kbEnsureAudioDeps(kbId, fileId, name) {
+  if (audioDepsReady) return { ok: true }
+  if (audioDepsInFlight) return audioDepsInFlight
+  audioDepsInFlight = (async () => {
+    const probe = await kbRunFile(kbVenvPythonPath(), ['-c', 'import faster_whisper'])
+    if (probe.code === 0) {
+      audioDepsReady = true
+      return { ok: true }
+    }
+    kbUpdateFile(kbId, fileId, { status: 'pending', preparingAudio: true })
+    push({ kbId, fileId, name, phase: 'preparing-audio' })
+    let pipLogFd = null
+    try {
+      const logDir = join(sidecarDataRoot, 'logs')
+      mkdirSync(logDir, { recursive: true })
+      pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
+      const pip = spawn(kbVenvPythonPath(), ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements-audio.txt')], {
+        stdio: ['ignore', pipLogFd, pipLogFd],
+        windowsHide: true,
+      })
+      const pipCode = await new Promise((resolve) => {
+        pip.once('exit', (c) => resolve(c ?? 0))
+        pip.once('error', () => resolve(1))
+      })
+      if (pipCode !== 0) return { ok: false, error: '这段音频暂时无法识别' }
+      kbSidecarStop()
+      const ensure = await kbSidecarEnsureReady()
+      if (!ensure.ok) return { ok: false, error: '这段音频暂时无法识别', fatiaoCode: ensure.fatiaoCode }
+      audioDepsReady = true
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: '这段音频暂时无法识别' }
+    } finally {
+      if (pipLogFd !== null) { try { closeSync(pipLogFd) } catch {} }
+      kbUpdateFile(kbId, fileId, { preparingAudio: false })
+    }
+  })().finally(() => { audioDepsInFlight = null })
+  return audioDepsInFlight
+}
 
 // knowledge:progress push — the host used getMainWindow().webContents.send.
 // The pack cannot reach the host's main window directly (host service allowlist
@@ -1145,6 +1285,11 @@ function registerJob(jobId, track) {
               code: data.code,
             })
             inflightJobs.delete(id)
+          } else if (res.ok && (data.status === 'running' || data.status === 'queued')) {
+            if (typeof data.done_chunks === 'number' && typeof data.chunks === 'number' && data.chunks > 0) {
+              kbUpdateFile(t.kbId, t.fileId, { embeddingDone: data.done_chunks, embeddingTotal: data.chunks })
+              push({ kbId: t.kbId, fileId: t.fileId, name: t.name, phase: 'embedding', current: data.done_chunks, total: data.chunks })
+            }
           }
         } catch {
           // sidecarFetch itself does not throw; keep the job pending if it does.
@@ -1165,9 +1310,19 @@ async function ingestPickedFile(kbId, pick) {
   push({ kbId, fileId, name, phase: 'uploading' })
   const ensure = await kbSidecarEnsureReady()
   if (!ensure.ok) {
-    kbUpdateFile(kbId, fileId, { status: 'error', error: ensure.message })
-    push({ kbId, fileId, name, phase: 'error', error: ensure.message, code: ensure.fatiaoCode })
-    return { fileId, error: ensure.message || '知识库服务启动失败' }
+    const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
+    kbUpdateFile(kbId, fileId, { status: 'error', error: msg })
+    push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
+    return { fileId, error: msg }
+  }
+  if (AUDIO_EXT.has(ext)) {
+    const audio = await kbEnsureAudioDeps(kbId, fileId, name)
+    if (!audio.ok) {
+      const msg = audio.error || '这段音频暂时无法识别'
+      kbUpdateFile(kbId, fileId, { status: 'error', error: msg, preparingAudio: false })
+      push({ kbId, fileId, name, phase: 'error', error: msg, code: 'E_KB_AUDIO_UNAVAILABLE' })
+      return { fileId, error: msg }
+    }
   }
   const upload = await sidecarUploadFile(
     kbSidecarGetPort(),

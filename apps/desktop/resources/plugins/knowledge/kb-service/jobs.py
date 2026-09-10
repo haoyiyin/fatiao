@@ -42,6 +42,7 @@ class Job:
     chunk_texts: list[str]
     status: str  # 'queued' | 'running' | 'done' | 'failed'
     chunks: Optional[int] = None
+    done_chunks: int = 0
     error: Optional[str] = None
     code: Optional[str] = None
     cancelled: bool = False

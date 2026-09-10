@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPO_ID = "ggml-org/embeddinggemma-300M-GGUF"
 MODEL_DIRNAME = "embeddinggemma-300m"
+MODEL_FILE_Q4 = "embeddinggemma-300M-Q4_K_M.gguf"
 MODEL_FILE = "embeddinggemma-300M-Q8_0.gguf"
 
 def _default_data_root():
@@ -22,13 +23,16 @@ def bundled_model_dir():
     env_dir = os.environ.get("FATIAO_KB_MODEL_DIR")
     if env_dir:
         return Path(env_dir)
+    pack = Path(__file__).resolve().parents[1] / "models" / "embeddinggemma-300m"
+    if _has_model(pack):
+        return pack
     return None
 
 def model_dir(data_root=None):
     return Path(data_root or _default_data_root()) / "knowledge" / "models" / MODEL_DIRNAME
 
 def _has_model(d):
-    return bool(d) and d.is_dir() and (d / MODEL_FILE).is_file()
+    return bool(d) and d.is_dir() and ((d / MODEL_FILE_Q4).is_file() or (d / MODEL_FILE).is_file())
 
 def ensure_embedding_models(data_root=None):
     """Use bundled model if present; else dataRoot copy; else download (Q8_0 only)."""

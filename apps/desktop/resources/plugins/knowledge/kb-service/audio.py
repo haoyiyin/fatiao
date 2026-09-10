@@ -1,8 +1,4 @@
-"""Audio transcription via faster-whisper (CPU int8, base model).
-
-`transcribe(path)` returns a `(text: str, lang: str)` tuple. `lang` is the
-two-letter language code detected by whisper (may be None if detection fails).
-"""
+"""Audio transcription via faster-whisper (CPU int8). Default model: tiny (fits the workshop 1GB cap). Override with FATIAO_KB_WHISPER_MODEL."""
 
 import os
 import sys
@@ -18,8 +14,21 @@ def _default_data_root():
 def _model_dir():
     return Path(_default_data_root()) / "knowledge" / "models" / "whisper"
 
+
+def _resolve_model_arg():
+    size = os.environ.get("FATIAO_KB_WHISPER_MODEL") or "tiny"
+    pack = Path(__file__).resolve().parents[1] / "models" / "whisper"
+    for base in (pack, _model_dir()):
+        if not base or not base.is_dir():
+            continue
+        for cand in (base / f"models--Systran--faster-whisper-{size}", base / size):
+            if cand.is_dir():
+                return str(cand)
+    return size
+
+
 def get_model():
-    """Lazy singleton. Loads the base whisper model on first use."""
+    """Lazy singleton. Loads whisper model on first use (default: tiny)."""
     global _singleton
     if _singleton is None:
         try:
@@ -29,7 +38,7 @@ def get_model():
                 f"E_KB_AUDIO_UNAVAILABLE: faster-whisper is not installed ({exc})"
             )
         _singleton = WhisperModel(
-            "base",
+            _resolve_model_arg(),
             device="cpu",
             compute_type="int8",
             download_root=str(_model_dir()),
@@ -72,7 +81,7 @@ def _selfcheck():
 
     if not (lang is None or (isinstance(lang, str) and len(lang) == 2)):
         raise RuntimeError(f"unexpected lang: {lang!r}")
-    print(f"PASS: whisper base loaded, silent wav -> lang={lang}")
+    print(f"PASS: whisper tiny loaded, silent wav -> lang={lang}")
     return 0
 
 if __name__ == "__main__":

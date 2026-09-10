@@ -109,3 +109,5 @@ apps/desktop/dist-helper-x64/
 /vk_swiftshader_icd.json
 /vulkan-1.dll
 
+apps/desktop/resources/plugins/knowledge/runtime/
+apps/desktop/resources/plugins/knowledge/models/

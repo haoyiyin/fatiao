@@ -51,9 +51,12 @@ def read_pdf(path):
             from ocr import pdf_to_text
         except ImportError:
             raise ParseError(
-                "scanned PDF requires the OCR module (tesseract)", "E_KB_TESSERACT_FAILED"
+                "这份文件暂时无法识别", "E_KB_TESSERACT_FAILED"
             )
-        return pdf_to_text(path)
+        try:
+            return pdf_to_text(path)
+        except RuntimeError as exc:
+            raise ParseError("这份文件暂时无法识别", "E_KB_TESSERACT_FAILED") from exc
     return text
 
 
@@ -197,20 +200,26 @@ def read_image(path):
         from ocr import image_to_text
     except ImportError:
         raise ParseError(
-            "image OCR requires the ocr module (tesseract)", "E_KB_TESSERACT_FAILED"
+            "这张图片暂时无法识别", "E_KB_TESSERACT_FAILED"
         )
-    return image_to_text(path)
+    try:
+        return image_to_text(path)
+    except RuntimeError as exc:
+        raise ParseError("这张图片暂时无法识别", "E_KB_TESSERACT_FAILED") from exc
 
 
 def read_audio(path):
     try:
         from audio import transcribe
-    except ImportError:
-        raise ParseError(
-            "audio transcription requires the audio module", "E_KB_AUDIO_UNAVAILABLE"
-        )
-    text, lang = transcribe(path)
-    return f"[{lang}] {text}"
+    except ImportError as exc:
+        raise ParseError("这段音频暂时无法识别", "E_KB_AUDIO_UNAVAILABLE") from exc
+    try:
+        text, lang = transcribe(path)
+        return f"[{lang}] {text}"
+    except ImportError as exc:
+        raise ParseError("这段音频暂时无法识别", "E_KB_AUDIO_UNAVAILABLE") from exc
+    except Exception as exc:
+        raise ParseError("这段音频暂时无法识别", "E_KB_AUDIO_UNAVAILABLE") from exc
 
 
 _READERS = {

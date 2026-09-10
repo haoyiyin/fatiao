@@ -639,7 +639,17 @@ export default function ChatComposer({
           canSendNow={queueBusy}
         />
       )}
-      <HostSlotOutlet name="conversation.input.dock" owner={{ sessionId: store.activeSessionId }} />
+      <HostSlotOutlet
+        name="conversation.input.dock"
+        owner={{
+          sessionId: store.activeSessionId,
+          kbIds,
+          kbOptions,
+          onKbIdsChange: handleKbIdsChange,
+          disabled: !kbFactoryOn,
+          locale,
+        }}
+      />
       <HostSlotOutlet name="conversation.input.plan" />
       <div style={{ position: 'relative' }}>
         <div

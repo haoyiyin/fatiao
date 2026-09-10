@@ -1075,6 +1075,8 @@ export function useAgentBridge() {
   const answeredAskRef = useRef(new Set<string>())
   /** Cancel intent timestamps — block reattach setRunning(true) for 2s (onSend clears intent). */
   const cancelIntentRef = useRef(new Map<string, number>())
+  /** Stop latched against the in-flight runGen. Terminal log must NOT clear this. */
+  const cancelledGenRef = useRef(new Map<string, number>())
   /** Per-session run generation — stale finally/safety-net must not kill a newer run. */
   const runGenRef = useRef(new Map<string, number>())
   /** Stop safety-net timer ids per session. */
@@ -2090,6 +2092,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
   // Callers MUST NOT optimistically clear composer state unless this is true —
   // a false value with no rollback silently drops attachments (see ChatComposer
   // send() restore).
+  // false = rejected (queue full/ensureDir/IPC throw); cancel NOT reject, detected via cancelledGenRef latched at onStop against in-flight runGen (do not trust live cancelIntentRef — log handler clears it).
   const runOne = async (
     sid: string,
     text: string,
@@ -2144,6 +2147,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
     // New user send supersedes cancel intent — must show running immediately.
     cancelIntentRef.current.delete(sid)
+    cancelledGenRef.current.delete(sid)
     const prevStopTimer = stopTimerRef.current.get(sid)
     if (prevStopTimer !== undefined) {
       window.clearTimeout(prevStopTimer)
@@ -2280,7 +2284,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       const res = await runPromise
       const stale = runGenRef.current.get(sid) !== runGen
       if (res && res.ok === false) runFailed = true
-      if (stale) return !runFailed
+      if (stale) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (res && res.ok === false) {
         // Queue full / rejected: the goal never entered the run and never entered
         // the native queue. Signal failure so the composer can roll back its
@@ -2317,7 +2321,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       }
     } catch (err) {
       runFailed = true
-      if (runGenRef.current.get(sid) !== runGen) return !runFailed
+      if (runGenRef.current.get(sid) !== runGen) return cancelledGenRef.current.get(sid) === runGen || !runFailed
       if (cancelIntentRef.current.has(sid)) {
         if (!terminalLiveRef.current.has(sid)) {
           terminalSyncRef.current.add(sid)
@@ -2353,7 +2357,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         void syncSessionBusy(sid, dispatch, localBusy(sid))
       }
     }
-    return !runFailed
+    return cancelledGenRef.current.get(sid) === runGen || !runFailed
     } finally {
       releaseFire()
       if (runFireChainRef.current.get(sid) === chained) runFireChainRef.current.delete(sid)
@@ -2407,6 +2411,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
 
     // New user send supersedes cancel intent — must show running immediately.
     cancelIntentRef.current.delete(sessionId)
+    cancelledGenRef.current.delete(sessionId)
     const prevStopTimer = stopTimerRef.current.get(sessionId)
     if (prevStopTimer !== undefined) {
       window.clearTimeout(prevStopTimer)
@@ -2688,8 +2693,9 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     // Allow cancelled agent:log through even if a prior sync fail marked the session.
     terminalSyncRef.current.delete(sid)
     cancelIntentRef.current.set(sid, Date.now())
-    // Bump gen so in-flight agentRun finally cannot re-lock a future send.
-    const stopGen = (runGenRef.current.get(sid) ?? 0) + 1
+    const curGen = runGenRef.current.get(sid) ?? 0
+    if (!cancelledGenRef.current.has(sid)) cancelledGenRef.current.set(sid, curGen)
+    const stopGen = curGen + 1
     runGenRef.current.set(sid, stopGen)
     // Cancel current only; queue cleared above.
     kickoffRef.current.delete(sid)

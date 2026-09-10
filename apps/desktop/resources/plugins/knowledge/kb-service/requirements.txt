@@ -18,3 +18,4 @@ pytesseract
 chromadb==1.5.9
 extract-msg
 llama-cpp-python
+httpx

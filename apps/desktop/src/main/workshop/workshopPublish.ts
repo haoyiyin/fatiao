@@ -13,6 +13,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -90,6 +91,20 @@ export function clearAgreementPending(dataRoot: string): void {
 }
 export const UGC_VISIBILITY_FRIENDS = 1
 export const UGC_VISIBILITY_PRIVATE = 2
+export const WORKSHOP_MAX_CONTENT_BYTES = 1024 * 1024 * 1024
+
+export function stagedContentBytes(root: string): number {
+  let total = 0
+  const walk = (dir: string) => {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, ent.name)
+      if (ent.isDirectory()) walk(p)
+      else if (ent.isFile()) total += lstatSync(p).size
+    }
+  }
+  walk(root)
+  return total
+}
 
 const PREVIEW_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif'])
 
@@ -186,6 +201,15 @@ export function stageWorkshopPackage(
   cpSync(sourceDir, join(staging, slug), { recursive: true, dereference: false })
   if (kind === 'plugin') {
     rmSync(join(staging, slug, 'config.json'), { force: true })
+  }
+  const packed = join(staging, slug)
+  const bytes = stagedContentBytes(packed)
+  if (bytes > WORKSHOP_MAX_CONTENT_BYTES) {
+    rmSync(staging, { recursive: true, force: true })
+    throw new WorkshopError(
+      'E_WORKSHOP_INVALID',
+      '内容超过 1 GB，无法上传到创意工坊',
+    )
   }
   return staging
 }

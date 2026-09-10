@@ -108,14 +108,14 @@ return (ctx) => {
     )
   }
 
-  // conversation.composer.dock occupant: shows the currently invoked KBs below the
-  // input with an × to un-invoke each one. KB chips no longer live in the input.
+  // conversation.input.dock occupant (order 20): shows the currently invoked KBs above the
+  // input with an × to un-invoke each one, below todo/ask/subagent.
   const KnowledgeMountedDock = (props) => {
     const { kbIds, kbOptions, onKbIdsChange, disabled } = props
     if (!kbIds || !kbOptions || typeof onKbIdsChange !== 'function') return null
     if (disabled) return null
     if (kbIds.length === 0) return null
-    const label = t('plugin.knowledge.composer.mountedLabel') || '已调用'
+    const label = t('plugin.knowledge.composer.mountedLabel') || '知识库'
     const rows = kbIds.map((id) => {
       const kb = kbOptions.find((k) => k.id === id)
       const name = (kb && kb.name) || id
@@ -129,189 +129,101 @@ return (ctx) => {
         }, '×'),
       )
     })
-    return React.createElement('div', { className: 'ft-kb-mounted', style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', marginTop: 4 } },
+    return React.createElement('div', { className: 'ft-kb-mounted', style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', marginBottom: 4 } },
       React.createElement('span', { style: { fontSize: 12, color: 'var(--ft-text-muted, #888)' } }, label),
       rows,
     )
   }
 
   // plugin.config occupant (config-page seat). UNGATED — always available
-  // when the plugin is enabled, regardless of chrome pin state. Self-contained
-  // KB management: list + create + delete. File upload lives in the host
-  // KnowledgePanel (reached via the nav item), so we only show a hint here.
-  // window.api reaches kbList/kbCreate/kbRemove/kbStatus/onKbProgress directly
-  // (same-world preload — no new IPC).
-  const api = (typeof window !== 'undefined' && window.api) || {}
+  // when the plugin is enabled, regardless of chrome pin state. Settings-only:
+  // embedding mode (local/cloud) config. KB management (list/create/delete)
+  // lives in the left-sidebar knowledge page (KnowledgeMain).
   const KnowledgeConfig = () => {
-    const [list, setList] = React.useState([])
-    const [loading, setLoading] = React.useState(true)
-    const [error, setError] = React.useState(null)
-    const [newName, setNewName] = React.useState('')
-    const [creating, setCreating] = React.useState(false)
-
-    const load = React.useCallback(() => {
-      setLoading(true)
-      setError(null)
-      Promise.resolve(api.kbList())
-        .then((res) => {
-          if (!res || !res.ok) {
-            setError((res && res.message) || t('plugin.knowledge.kb.loadError'))
-            setList([])
-            return
-          }
-          setList(Array.isArray(res.value) ? res.value : [])
-        })
-        .catch(() => setError(t('plugin.knowledge.kb.loadError')))
-        .finally(() => setLoading(false))
-    }, [])
-
-    React.useEffect(() => {
-      load()
-      const off =
-        typeof api.onKbProgress === 'function' ? api.onKbProgress(() => load()) : null
-      return () => {
-        if (typeof off === 'function') off()
+    const [embedCfg, setEmbedCfg] = React.useState(() => ({
+      mode: (ctx.config && ctx.config.embeddingMode) || 'local',
+      baseUrl: (ctx.config && ctx.config.cloudBaseUrl) || 'https://api.openai.com',
+      apiKey: (ctx.config && ctx.config.cloudApiKey) || '',
+      model: (ctx.config && ctx.config.cloudModel) || 'text-embedding-3-small',
+    }))
+    const saveEmbedCfg = React.useCallback((next) => {
+      const cfg = {
+        embeddingMode: next.mode,
+        cloudBaseUrl: (next.baseUrl || 'https://api.openai.com').trim().replace(/\/+$/, '') || 'https://api.openai.com',
+        cloudApiKey: next.apiKey || '',
+        cloudModel: next.model || 'text-embedding-3-small',
       }
-    }, [load])
-
-    const handleCreate = () => {
-      const name = newName.trim()
-      if (!name) return
-      setCreating(true)
-      Promise.resolve(api.kbCreate(name))
-        .then((res) => {
-          if (!res || !res.ok) {
-            setError((res && res.message) || t('plugin.knowledge.kb.loadError'))
-            return
-          }
-          setNewName('')
-          load()
-        })
-        .catch(() => setError(t('plugin.knowledge.kb.loadError')))
-        .finally(() => setCreating(false))
-    }
-
-    const handleDelete = (kbId) => {
-      Promise.resolve(api.kbRemove(kbId))
-        .then((res) => {
-          if (!res || !res.ok) {
-            setError((res && res.message) || t('plugin.knowledge.kb.loadError'))
-            return
-          }
-          load()
-        })
-        .catch(() => setError(t('plugin.knowledge.kb.loadError')))
-    }
-
-    const labelDelete = t('plugin.knowledge.kb.delete')
-    const renderItem = (kb) => {
-      const files = Array.isArray(kb.files) ? kb.files : []
-      const pending = files.some((f) => f.status === 'pending')
-      const status = pending ? 'processing' : files.length > 0 ? 'success' : 'default'
-      return React.createElement(
-        antd.List.Item,
-        {
-          actions: [
-            React.createElement(
-              antd.Popconfirm,
-              {
-                key: 'del',
-                title: labelDelete,
-                description: kb.name,
-                okText: labelDelete,
-                okButtonProps: { danger: true },
-                onConfirm: () => handleDelete(kb.id),
-              },
-              React.createElement(
-                antd.Button,
-                { type: 'text', danger: true },
-                labelDelete,
-              ),
-            ),
-          ],
-        },
-        React.createElement(
-          'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          React.createElement(antd.Badge, {
-            status,
-            text: React.createElement(Text ? Text : 'span', null, kb.name),
-          }),
-          React.createElement(
-            antd.Tag,
-            { color: status, style: { marginInlineStart: 'auto' } },
-            String(files.length),
-          ),
-        ),
-      )
-    }
+      try {
+        if (typeof window !== 'undefined' && window.api && typeof window.api.pluginsSetConfig === 'function') {
+          void window.api.pluginsSetConfig({ pluginId: 'knowledge', config: cfg })
+        } else {
+          console.warn('[knowledge] pluginsSetConfig unavailable')
+        }
+      } catch (e) {
+        console.warn('[knowledge] saveEmbedCfg failed', e && e.message)
+      }
+    }, [])
 
     const children = []
     children.push(
       React.createElement(antd.Typography.Title, { level: 5, key: 'h' },
         t('plugin.knowledge.kb.title')),
     )
-    if (loading) {
-      children.push(React.createElement(antd.Spin, { key: 'spin' }))
-    } else if (error) {
-      children.push(
-        React.createElement(antd.Alert, {
-          key: 'err',
-          type: 'error',
-          showIcon: true,
-          message: error,
-        }),
-      )
-    } else if (list.length === 0) {
-      children.push(
-        React.createElement(antd.Empty, {
-          key: 'empty',
-          description: t('plugin.knowledge.kb.empty'),
-        }),
-      )
-    } else {
-      children.push(
-        React.createElement(antd.List, {
-          key: 'list',
-          dataSource: list,
-          renderItem,
-          size: 'small',
-        }),
-      )
-    }
     children.push(
-      React.createElement(
-        'div',
-        { key: 'create', style: { display: 'flex', gap: 8, marginTop: 12 } },
-        React.createElement(antd.Input, {
-          value: newName,
-          placeholder: t('plugin.knowledge.kb.create'),
-          onChange: (e) => setNewName(e.target.value),
-          onPressEnter: handleCreate,
-        }),
-        React.createElement(
-          antd.Button,
-          {
-            type: 'primary',
-            loading: creating,
-            disabled: !newName.trim(),
-            onClick: handleCreate,
+      React.createElement('div', { key: 'embed-mode', style: { marginTop: 8 } },
+        React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginBottom: 4 } }, t('plugin.knowledge.kb.embedding.mode.label')),
+        React.createElement(antd.Radio.Group, {
+          value: embedCfg.mode,
+          onChange: (e) => {
+            const v = e && e.target ? e.target.value : e
+            const next = { ...embedCfg, mode: v }
+            setEmbedCfg(next)
+            saveEmbedCfg(next)
           },
-          t('plugin.knowledge.kb.create'),
+        },
+          React.createElement(antd.Radio, { value: 'local' }, t('plugin.knowledge.kb.embedding.mode.local')),
+          React.createElement(antd.Radio, { value: 'cloud' }, t('plugin.knowledge.kb.embedding.mode.cloud')),
         ),
       ),
     )
-    children.push(
-      React.createElement(
-        Text ? Text : 'span',
-        {
-          key: 'hint',
-          type: 'secondary',
-          style: { fontSize: 12, display: 'block', marginTop: 8 },
-        },
-        t('plugin.knowledge.kb.hint'),
-      ),
-    )
+    if (embedCfg.mode === 'cloud') {
+      children.push(
+        React.createElement('div', { key: 'embed-baseUrl', style: { marginTop: 8 } },
+          React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginBottom: 4 } }, t('plugin.knowledge.kb.embedding.cloud.baseUrl')),
+          React.createElement(antd.Input, {
+            value: embedCfg.baseUrl,
+            placeholder: 'https://api.openai.com',
+            onChange: (e) => setEmbedCfg((prev) => ({ ...prev, baseUrl: e.target.value })),
+            onBlur: () => saveEmbedCfg(embedCfg),
+          }),
+        ),
+      )
+      children.push(
+        React.createElement('div', { key: 'embed-apiKey', style: { marginTop: 8 } },
+          React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginBottom: 4 } }, t('plugin.knowledge.kb.embedding.cloud.apiKey')),
+          React.createElement(antd.Input, {
+            value: embedCfg.apiKey,
+            placeholder: 'sk-...',
+            onChange: (e) => setEmbedCfg((prev) => ({ ...prev, apiKey: e.target.value })),
+            onBlur: () => saveEmbedCfg(embedCfg),
+          }),
+        ),
+      )
+      children.push(
+        React.createElement('div', { key: 'embed-model', style: { marginTop: 8 } },
+          React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginBottom: 4 } }, t('plugin.knowledge.kb.embedding.cloud.model')),
+          React.createElement(antd.Input, {
+            value: embedCfg.model,
+            placeholder: 'text-embedding-3-small',
+            onChange: (e) => setEmbedCfg((prev) => ({ ...prev, model: e.target.value })),
+            onBlur: () => saveEmbedCfg(embedCfg),
+          }),
+        ),
+      )
+      children.push(
+        React.createElement(Text ? Text : 'span', { key: 'embed-hint', type: 'secondary', style: { fontSize: 12, display: 'block', marginTop: 8 } }, t('plugin.knowledge.kb.embedding.cloud.hint')),
+      )
+    }
     return React.createElement(
       'div',
       { className: 'ft-kb-config', style: { padding: '8px 0' } },
@@ -425,6 +337,7 @@ return (ctx) => {
       if (!dirty || savingRef.current) return
       savingRef.current = true
       setSaving(true)
+      setDraftAdds(function(prev){ return prev.map(function(p){ return Object.assign({}, p, { phase: 'uploading' }) }) })
       const addIds = draftAdds.map(function(p){return p.pickId})
       Promise.resolve(apiKb.kbCommitFiles(kb.id, addIds, draftRemoveIds)).then(function(res){
         const consumed = new Set(res && res.ok && res.value && Array.isArray(res.value.consumedPickIds) ? res.value.consumedPickIds : [])
@@ -434,7 +347,8 @@ return (ctx) => {
           setDraftRemoveIds(function(prev){ return prev.filter(function(id){ return !removed.has(id) }) })
         }
         return Promise.resolve(onRefresh ? onRefresh() : null).then(function(){
-          if (!res || !res.ok) { mmsg.error((res && res.message) || t('plugin.knowledge.kb.commitFailed')); return }
+          if (!res || !res.ok) { setDraftAdds(function(prev){ return prev.map(function(p){ var c = Object.assign({}, p); delete c.phase; return c }) }); mmsg.error((res && res.message) || t('plugin.knowledge.kb.commitFailed')); return }
+          setDraftAdds(function(prev){ return prev.filter(function(p){ return !consumed.has(p.pickId) }) })
           mmsg.success(t('plugin.knowledge.kb.saveSuccess'))
         })
       }).catch(function(){ mmsg.error(t('plugin.knowledge.kb.commitFailed')) })
@@ -458,7 +372,31 @@ return (ctx) => {
           return label
         })(statusInfo) : (t('plugin.knowledge.kb.ready') || 'ready')
 
-    const allItems = visibleFiles.map(function(f){ return { kind: 'file', file: f } }).concat(draftAdds.map(function(p){ return { kind: 'draft', draft: p } }))
+    // keep in sync with mergeDraftAndFiles.mjs
+    function mergeDraftAndFiles(draftAdds, files) {
+      var claimed = new Set()
+      var items = []
+      for (var di = 0; di < draftAdds.length; di++) {
+        var d = draftAdds[di]
+        var match = null
+        for (var fi = 0; fi < files.length; fi++) {
+          var f = files[fi]
+          if (!claimed.has(f.id) && f.name === d.name && f.size === d.size) { match = f; break }
+        }
+        if (match && (d.phase === 'uploading' || match.status === 'pending')) {
+          claimed.add(match.id)
+          items.push({ kind: 'file', file: match, key: d.pickId })
+        } else {
+          items.push({ kind: 'draft', draft: d, key: d.pickId })
+        }
+      }
+      for (var j = 0; j < files.length; j++) {
+        var fj = files[j]
+        if (!claimed.has(fj.id)) items.push({ kind: 'file', file: fj, key: fj.id })
+      }
+      return items
+    }
+    var allItems = mergeDraftAndFiles(draftAdds, visibleFiles)
 
     const listEl = allItems.length === 0
       ? React.createElement(antd.Empty, { description: t('plugin.knowledge.kb.noFiles'), style: { marginTop: 40 } })
@@ -468,22 +406,30 @@ return (ctx) => {
           renderItem: function(item){
             if (item.kind === 'draft') {
               const p = item.draft
-              return React.createElement(antd.List.Item, null,
+              var isUploading = p.phase === 'uploading'
+              return React.createElement(antd.List.Item, { key: item.key },
                 React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', flexWrap: 'wrap' } },
                   React.createElement(antd.Typography.Text || 'span', { ellipsis: true, style: { maxWidth: 320 } }, p.name),
                   React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + p.ext + ' \u00b7 ' + fmtSize(p.size)),
-                  React.createElement(antd.Tag, null, t('plugin.knowledge.kb.draftAdded')),
-                  React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ dropDraftAdd(p.pickId) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.knowledge.kb.deleteFile'), 'aria-label': t('plugin.knowledge.kb.deleteFile') })
+                  isUploading ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.uploading')) : React.createElement(antd.Tag, null, t('plugin.knowledge.kb.draftAdded')),
+                  isUploading ? React.createElement('span', { style: { marginLeft: 'auto' } }) : React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ dropDraftAdd(p.pickId) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.knowledge.kb.deleteFile'), 'aria-label': t('plugin.knowledge.kb.deleteFile') })
                 )
               )
             }
             const f = item.file
-            const tag = f.status === 'pending'
-              ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.uploading'))
-              : f.status === 'error'
-                ? React.createElement(antd.Tag, { color: 'error' }, f.error || t('plugin.knowledge.kb.error'))
-                : React.createElement(antd.Tag, { color: 'success' }, t('plugin.knowledge.kb.done'))
-            return React.createElement(antd.List.Item, null,
+            const tag = f.status === 'error'
+              ? React.createElement(antd.Tag, { color: 'error' }, f.error || t('plugin.knowledge.kb.error'))
+              : f.preparingAudio
+                ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.preparingAudio'))
+                : f.status === 'pending'
+                  ? (typeof f.embeddingTotal === 'number' && f.embeddingTotal > 0
+                    ? React.createElement(antd.Tag, { color: 'processing' },
+                      (t('plugin.knowledge.kb.embedding') || '正在入库')
+                        .replace('{current}', String(f.embeddingDone ?? 0))
+                        .replace('{total}', String(f.embeddingTotal)))
+                    : React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.uploading')))
+                  : React.createElement(antd.Tag, { color: 'success' }, t('plugin.knowledge.kb.done'))
+            return React.createElement(antd.List.Item, { key: item.key },
               React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, width: '100%', flexWrap: 'wrap' } },
                 React.createElement(antd.Typography.Text || 'span', { ellipsis: true, style: { maxWidth: 280 } }, f.name),
                 React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + f.ext + ' \u00b7 ' + fmtSize(f.size)),
@@ -683,20 +629,18 @@ return (ctx) => {
       ),
     )
   }
-  if (chromeGate('conversation.composer.dock')) {
-    disposers.push(
-      slots.register(
-        {
-          name: 'conversation.composer.dock',
-          id: 'knowledge-mounted',
-          order: 10,
-          registrant: 'knowledge',
-          priority: 50,
-        },
-        KnowledgeMountedDock,
-      ),
-    )
-  }
+  disposers.push(
+    slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'knowledge-mounted',
+        order: 20,
+        registrant: 'knowledge',
+        priority: 50,
+      },
+      KnowledgeMountedDock,
+    ),
+  )
   disposers.push(
     slots.register(
       {

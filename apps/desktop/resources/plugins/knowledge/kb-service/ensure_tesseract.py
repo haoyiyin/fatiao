@@ -23,7 +23,7 @@ TESSDATA_URL = (
     "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/"
     "chi_sim.traineddata"
 )
-INSTALL_TIMEOUT_S = 120
+INSTALL_TIMEOUT_S = 300
 
 
 def _default_data_root():
@@ -63,15 +63,25 @@ def _candidate_exes(data_root):
     which = shutil.which("tesseract")
     if which:
         cands.append(Path(which))
-    # 3. Standard system install locations.
+    # 3. Workshop-bundled runtime next to backend.js (FATIAO_KB_TESSERACT_DIR or pack fallback), before Program Files.
+    env_tess = os.environ.get("FATIAO_KB_TESSERACT_DIR")
+    if env_tess:
+        p = Path(env_tess)
+        cands.append(p / "tesseract.exe")
+        cands.append(p / "Tesseract-OCR" / "tesseract.exe")
+    pack_tess = Path(__file__).resolve().parents[1] / "runtime" / "tesseract"
+    cands.append(pack_tess / "tesseract.exe")
+    cands.append(pack_tess / "Tesseract-OCR" / "tesseract.exe")
+    # 4. Standard system install locations.
     for base in (
         os.environ.get("ProgramFiles", r"C:\Program Files"),
         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
         os.path.join(os.environ.get("LOCALAPPDATA", str(Path.home())), "Programs"),
     ):
         cands.append(Path(base) / "Tesseract-OCR" / "tesseract.exe")
-    # 4. Runtime dir copy.
+    # 5. Runtime dir copy.
     cands.append(tesseract_dir(data_root) / "tesseract.exe")
+    cands.append(tesseract_dir(data_root) / "Tesseract-OCR" / "tesseract.exe")
     return cands
 
 
@@ -129,7 +139,9 @@ def _ensure_tessdata(exe, data_root=None):
 
 
 def _silent_install_best_effort(data_root=None):
-    """Download and run the installer silently. Best effort, never fatal here."""
+    """Download and run the installer silently into runtime dir. Best effort, never fatal here."""
+    dest = tesseract_dir(data_root)
+    dest.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="tesseract-staging-"))
     try:
         installer = staging / "tesseract-setup.exe"
@@ -139,10 +151,11 @@ def _silent_install_best_effort(data_root=None):
         except Exception as exc:  # noqa: BLE001 - network/disk failure is fine
             print(f"[ensure_tesseract] installer download failed: {exc}")
             return
-        print("[ensure_tesseract] running silent installer (best effort)")
+        print(f"[ensure_tesseract] running silent installer (best effort) -> {dest}")
         try:
+            # NSIS rule: /D= must be last, must be unquoted even if spaces
             subprocess.run(
-                [str(installer), "/S"],
+                [str(installer), "/S", "/D=" + str(dest)],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -150,6 +163,9 @@ def _silent_install_best_effort(data_root=None):
             )
         except subprocess.TimeoutExpired:
             print(f"[ensure_tesseract] installer timed out after {INSTALL_TIMEOUT_S}s")
+        except (OSError, subprocess.SubprocessError) as exc:
+            # WinError 740 = installer requires elevation; expected on non-admin machines.
+            print(f"[ensure_tesseract] installer could not run: {exc}")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -166,11 +182,7 @@ def ensure_tesseract(data_root=None):
         exe = find_tesseract(data_root)
 
     if exe is None:
-        raise RuntimeError(
-            "E_KB_TESSERACT_FAILED: 未检测到可用的 Tesseract OCR。"
-            "请手动安装 Tesseract，并在安装时勾选 chi_sim 简体中文语言包："
-            "https://github.com/UB-Mannheim/tesseract/wiki"
-        )
+        raise RuntimeError("E_KB_TESSERACT_FAILED")
 
     tessdata = _ensure_tessdata(exe, data_root)
     os.environ["TESSDATA_PREFIX"] = str(tessdata)

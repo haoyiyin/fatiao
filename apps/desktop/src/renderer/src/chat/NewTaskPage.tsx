@@ -491,7 +491,17 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       </div>
       <div className="ft-composer">
 
-        <HostSlotOutlet name="conversation.input.dock" owner={{ sessionId: store.activeSessionId }} />
+        <HostSlotOutlet
+          name="conversation.input.dock"
+          owner={{
+            sessionId: store.activeSessionId,
+            kbIds,
+            kbOptions,
+            onKbIdsChange: handleKbIdsChange,
+            disabled: !kbFactoryOn,
+            locale,
+          }}
+        />
         <HostSlotOutlet name="conversation.input.plan" />
         <div style={{ position: 'relative' }}>
           <div

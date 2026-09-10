@@ -1,0 +1,37 @@
+{
+  "options": [
+    {
+      "key": "embeddingMode",
+      "label": "入库方式",
+      "labelEn": "Embedding mode",
+      "type": "select",
+      "required": false,
+      "default": "local",
+      "choices": ["local", "cloud"]
+    },
+    {
+      "key": "cloudBaseUrl",
+      "label": "API 地址",
+      "labelEn": "API base URL",
+      "type": "string",
+      "required": false,
+      "default": "https://api.openai.com"
+    },
+    {
+      "key": "cloudApiKey",
+      "label": "API 密钥",
+      "labelEn": "API key",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "cloudModel",
+      "label": "模型名称",
+      "labelEn": "Model name",
+      "type": "string",
+      "required": false,
+      "default": "text-embedding-3-small"
+    }
+  ]
+}

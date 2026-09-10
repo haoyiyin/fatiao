@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 MODEL_DIRNAME = "embeddinggemma-300m"
+_MODEL_FILE_Q4 = "embeddinggemma-300M-Q4_K_M.gguf"
 _MODEL_FILE = "embeddinggemma-300M-Q8_0.gguf"
 _MAX_TOKENS = 2048
 
@@ -59,13 +60,13 @@ class EmbeddingModel:
     def _find_gguf(self):
         if not self.model_dir.is_dir():
             return None
-        p = self.model_dir / _MODEL_FILE
-        if p.exists():
-            return p
-        # tolerate a flat layout as a fallback
-        p = self.model_dir / "gguf" / _MODEL_FILE
-        if p.exists():
-            return p
+        for name in (_MODEL_FILE_Q4, _MODEL_FILE):
+            p = self.model_dir / name
+            if p.exists():
+                return p
+            p = self.model_dir / "gguf" / name
+            if p.exists():
+                return p
         return None
 
     def _load(self):
@@ -75,7 +76,7 @@ class EmbeddingModel:
         gguf_path = self._find_gguf()
         if gguf_path is None:
             raise RuntimeError(
-                f"E_KB_EMBED_NOT_READY: 模型文件缺失 (missing {_MODEL_FILE} under {self.model_dir})"
+                f"E_KB_EMBED_NOT_READY: 模型文件缺失 (missing {_MODEL_FILE_Q4} or {_MODEL_FILE} under {self.model_dir})"
             )
 
         try:
@@ -167,13 +168,102 @@ class _LlamaCppEmbeddingFunction:
         return "cosine"
 
 
+def _unit(v):
+    n = float(np.linalg.norm(v))
+    if n == 0.0:
+        return v
+    if abs(n - 1.0) > 1e-3:
+        v = [x / n for x in v]
+    return v
+
+class CloudEmbeddingModel:
+    """OpenAI-compatible /v1/embeddings client; duck-typed Chroma EmbeddingFunction.
+
+    Same duck-typing rules as _LlamaCppEmbeddingFunction: __call__(self, input)
+    only (Chroma 1.5 inspects the signature), embed_query delegates, no
+    chromadb base class. apiKey NEVER appears in exception text.
+    """
+    _MAX_BATCH = 64
+
+    def __init__(self, base_url=None, api_key=None, model=None):
+        self.base_url = (base_url or os.environ.get("FATIAO_KB_EMBED_BASE_URL", "https://api.openai.com")).rstrip("/")
+        self.api_key = api_key if api_key is not None else os.environ.get("FATIAO_KB_EMBED_API_KEY", "")
+        self.model = model or os.environ.get("FATIAO_KB_EMBED_MODEL", "text-embedding-3-small")
+
+    def __call__(self, input):
+        return self.encode(list(input))
+
+    def embed_query(self, input):
+        return self.__call__(input)
+
+    def name(self):
+        return "cloud-openai"
+
+    def get_config(self):
+        return {}
+
+    @classmethod
+    def build_from_config(cls, config):
+        return cls()
+
+    @staticmethod
+    def default_space():
+        return "cosine"
+
+    def is_legacy(self):
+        return False
+
+    def encode(self, texts):
+        texts = [str(t) for t in texts]
+        if not texts:
+            return []
+        out = []
+        for i in range(0, len(texts), self._MAX_BATCH):
+            out.extend(self._post(texts[i:i + self._MAX_BATCH]))
+        return out
+
+    def _post(self, batch):
+        import httpx
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        payload = {"model": self.model, "input": batch}
+        last_err = None
+        for attempt in range(2):  # one retry on transient failure
+            try:
+                r = httpx.post(
+                    f"{self.base_url}/v1/embeddings",
+                    json=payload, headers=headers, timeout=30.0,
+                )
+                if r.status_code in (200, 201):
+                    data = r.json().get("data") or []
+                    vecs = [d.get("embedding") for d in data]
+                    if len(vecs) != len(batch) or any(v is None for v in vecs):
+                        raise RuntimeError("E_KB_EMBED_CLOUD: 云端接口返回数据不完整")
+                    return [_unit([float(x) for x in v]) for v in vecs]
+                if r.status_code in (401, 403):
+                    raise RuntimeError("E_KB_EMBED_CLOUD: 云端接口拒绝访问，请检查接口地址和密钥")
+                if r.status_code == 404:
+                    raise RuntimeError("E_KB_EMBED_CLOUD: 云端接口不存在，请检查接口地址和模型名称")
+                if r.status_code == 429 or r.status_code >= 500:
+                    last_err = RuntimeError("E_KB_EMBED_CLOUD: 云端接口暂时不可用")
+                    continue
+                last_err = RuntimeError(f"E_KB_EMBED_CLOUD: 云端接口异常 (HTTP {r.status_code})")
+                break
+            except RuntimeError:
+                raise
+            except Exception:
+                last_err = RuntimeError("E_KB_EMBED_CLOUD: 无法连接云端接口，请检查接口地址")
+        raise last_err
+
 def get_embedding_function():
-    """Process-wide singleton EmbeddingFunction for Chroma collections."""
     global _ef_singleton
     if _ef_singleton is None:
         with _init_lock:
             if _ef_singleton is None:
-                _ef_singleton = _LlamaCppEmbeddingFunction()
+                _ef_singleton = (
+                    CloudEmbeddingModel()
+                    if os.environ.get("FATIAO_KB_EMBED_MODE", "local") == "cloud"
+                    else _LlamaCppEmbeddingFunction()
+                )
     return _ef_singleton
 
 
