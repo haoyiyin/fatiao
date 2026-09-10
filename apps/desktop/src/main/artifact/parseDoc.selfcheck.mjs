@@ -148,4 +148,68 @@ function escXml(s) {
   assert(Array.isArray(m.blocks) && m.blocks.length === 0, `7 empty body blocks [] got ${m.blocks.length}`)
 }
 
+// 8 rich text: underline, color, size, fontFamily
+{
+  const p = `<w:p><w:r><w:rPr><w:u w:val="single"/><w:color w:val="FF0000"/><w:sz w:val="24"/><w:rFonts w:ascii="Arial"/></w:rPr><w:t>rich</w:t></w:r></w:p>`
+  const f = await buildDocx({ paragraphs: [p] })
+  const m = await parseDoc(f)
+  assert(m != null && m.blocks.length === 1, '8 rich parse ok')
+  const r = m.blocks[0].runs[0]
+  assert(r.text === 'rich', '8 rich text')
+  assert(r.underline === true, '8 underline true')
+  assert(r.color === '#FF0000', `8 color #FF0000 got ${r.color}`)
+  assert(r.size === 12, `8 size 12 got ${r.size}`)
+  assert(r.fontFamily === 'Arial', `8 fontFamily Arial got ${r.fontFamily}`)
+}
+// 9 omit auto color and none underline
+{
+  const p = `<w:p><w:r><w:rPr><w:u w:val="none"/><w:color w:val="auto"/><w:sz w:val="24"/></w:rPr><w:t>plain</w:t></w:r></w:p>`
+  const f = await buildDocx({ paragraphs: [p] })
+  const m = await parseDoc(f)
+  assert(m != null && m.blocks.length === 1, '9 omit parse ok')
+  const r = m.blocks[0].runs[0]
+  assert(!r.underline, `9 underline omitted got ${r.underline}`)
+  assert(!r.color, `9 color omitted got ${r.color}`)
+  assert(r.size === 12, `9 size still 12 got ${r.size}`)
+}
+// 10 rFonts fallback hAnsi, invalid sz ignored
+{
+  const p = `<w:p><w:r><w:rPr><w:rFonts w:hAnsi="Calibri"/><w:sz w:val="abc"/></w:rPr><w:t>fallback</w:t></w:r></w:p>`
+  const f = await buildDocx({ paragraphs: [p] })
+  const m = await parseDoc(f)
+  assert(m != null, '10 fallback parse ok')
+  const r = m.blocks[0].runs[0]
+  assert(r.fontFamily === 'Calibri', `10 hAnsi fallback got ${r.fontFamily}`)
+  assert(r.size == null, `10 invalid sz omitted got ${r.size}`)
+}
+// 11 renderDoc roundtrip for rich run
+{
+  const jiti2 = jiti
+  let renderDocFn
+  try {
+    const mod = await jiti2.import('@fatiao/shared')
+    renderDocFn = mod.renderDoc
+  } catch {
+    const mod2 = await jiti2.import('../../../packages/shared/src/office/renderDoc.ts')
+    renderDocFn = mod2.renderDoc
+  }
+  if (!renderDocFn) {
+    const mod3 = await jiti2.import('../../../../packages/shared/src/office/renderDoc.ts')
+    renderDocFn = mod3.renderDoc
+  }
+  // fallback direct import via path resolve
+  if (!renderDocFn) {
+    const { resolve } = await import('path')
+    const mod4 = await jiti2.import(resolve(here, '../../../../packages/shared/src/office/renderDoc.ts'))
+    renderDocFn = mod4.renderDoc
+  }
+  assert(typeof renderDocFn === 'function', '11 renderDoc imported')
+  const html = renderDocFn({ version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'rich', underline: true, color: '#FF0000', size: 12, fontFamily: 'Arial', bold: true }] }] })
+  assert(html.includes('<u>'), '11 render has <u>')
+  assert(html.includes('#FF0000'), '11 render has color')
+  assert(html.includes('12pt'), '11 render has 12pt')
+  assert(html.includes('Arial'), '11 render has Arial')
+  assert(html.includes('<strong>'), '11 render has <strong> with rich')
+}
+
 console.log('ALL PASS')

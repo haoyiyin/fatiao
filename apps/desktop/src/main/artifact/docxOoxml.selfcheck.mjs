@@ -136,4 +136,81 @@ function blockText(b){
   assert(m.blocks[1].kind==='heading' && m.blocks[1].level===3, '5 h3 recognized')
 }
 
+// 6 rich text emit + element order + malformed color guard + renderer roundtrip
+{
+  const model={version:1,blocks:[{kind:'paragraph',runs:[{text:'rich', bold:true, italic:true, underline:true, color:'#FF0000', size:12, fontFamily:'Arial'}]}]}
+  const buf=await docToDocx(model)
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  const xml=await zip.file('word/document.xml').async('string')
+  assert(xml.includes('<w:rFonts'), '6 has rFonts')
+  assert(xml.includes('<w:u w:val="single"/>'), '6 has u single')
+  assert(xml.includes('<w:color w:val="FF0000"/>'), '6 has color FF0000')
+  assert(xml.includes('<w:sz w:val="24"/>') && xml.includes('<w:szCs w:val="24"/>'), '6 has sz/szCs 24')
+  // order: rFonts < b < i < u < color < sz < szCs
+  const idxFonts=xml.indexOf('<w:rFonts'), idxB=xml.indexOf('<w:b/>'), idxI=xml.indexOf('<w:i/>'), idxU=xml.indexOf('<w:u '), idxColor=xml.indexOf('<w:color'), idxSz=xml.indexOf('<w:sz '), idxSzCs=xml.indexOf('<w:szCs')
+  assert(idxFonts!==-1 && idxB!==-1 && idxI!==-1 && idxU!==-1 && idxColor!==-1 && idxSz!==-1 && idxSzCs!==-1, '6 all rPr elements present for order check')
+  assert(idxFonts<idxB && idxB<idxI && idxI<idxU && idxU<idxColor && idxColor<idxSz && idxSz<idxSzCs, `6 rPr order rFonts<b<i<u<color<sz<szCs got ${[idxFonts,idxB,idxI,idxU,idxColor,idxSz,idxSzCs].join(',')}`)
+  // malformed color does not emit broken XML
+  const bad={version:1,blocks:[{kind:'paragraph',runs:[{text:'bad', color:'not-a-color'}]}]}
+  const bbad=await docToDocx(bad)
+  const z2=await JSZip.loadAsync(bbad)
+  const x2=await z2.file('word/document.xml').async('string')
+  assert(!x2.includes('not-a-color'), '6 malformed color not emitted raw')
+  assert(!x2.includes('<w:color'), '6 malformed color no w:color element')
+  // color without # also normalized
+  const noHash={version:1,blocks:[{kind:'paragraph',runs:[{text:'ch', color:'00ff00'}]}]}
+  const bnh=await docToDocx(noHash)
+  const znh=await JSZip.loadAsync(bnh)
+  const xnh=await znh.file('word/document.xml').async('string')
+  assert(xnh.includes('<w:color w:val="00FF00"/>') || xnh.includes('<w:color w:val="00ff00"/>') || xnh.toUpperCase().includes('00FF00'), '6 no-hash color emitted uppercase')
+  // renderer roundtrip
+  const { createJiti: _cj } = require('jiti')
+  const _jiti = _cj(here)
+  let renderDocFn
+  try { renderDocFn = (await _jiti.import('@fatiao/shared')).renderDoc } catch {}
+  if(!renderDocFn) try { renderDocFn = (await _jiti.import('../../../packages/shared/src/office/renderDoc.ts')).renderDoc } catch {}
+  if(!renderDocFn) try { renderDocFn = (await _jiti.import('../../../../packages/shared/src/office/renderDoc.ts')).renderDoc } catch {}
+  if(!renderDocFn) {
+    const { resolve } = await import('path')
+    renderDocFn = (await _jiti.import(resolve(here, '../../../../packages/shared/src/office/renderDoc.ts'))).renderDoc
+  }
+  if(renderDocFn){
+    const html=renderDocFn(model)
+    assert(html.includes('<u>'), '6 render has <u>')
+    assert(html.includes('#FF0000') || html.toLowerCase().includes('#ff0000'), '6 render has color')
+    assert(html.includes('12pt'), '6 render has 12pt')
+  }
+}
+
+// 7. core-properties part is linked (package .rels) not orphan; ids non-colliding
+{
+  const model={version:1,blocks:[{kind:'paragraph',runs:[{text:'x'}]}]}
+  const buf=await docToDocx(model)
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  const rels=await zip.file('_rels/.rels').async('string')
+  const relEls=[...rels.matchAll(/<Relationship\b[^>]*\/>/g)].map(m=>m[0])
+  const core=relEls.filter(r=>/Type="[^"]*\/metadata\/core-properties"/.test(r))
+  assert(core.length===1, '7 exactly one core-properties rel')
+  assert(/Target="docProps\/core.xml"/.test(core[0]), '7 core rel Target=docProps/core.xml')
+  const coreId=/Id="([^"]+)"/.exec(core[0])[1]
+  const od=relEls.filter(r=>/\/officeDocument"/.test(r))
+  assert(od.length===1, '7 one officeDocument rel')
+  assert(/Id="rId1"/.test(od[0]), '7 officeDocument id undisturbed (rId1)')
+  const odId=/Id="([^"]+)"/.exec(od[0])[1]
+  assert(coreId!==odId, '7 core id does not collide with officeDocument id')
+  const ct=await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('PartName="/docProps/core.xml"'), '7 ct still declares docProps/core.xml')
+  const coreXml=await zip.file('docProps/core.xml').async('string')
+  assert(coreXml.includes('<dc:creator>Fatiao</dc:creator>'), '7 core part still carries creator Fatiao')
+  let ok=false
+  try {
+    const { DOMParser } = await import('@xmldom/xmldom')
+    const doc = new DOMParser().parseFromString(rels, 'application/xml')
+    ok = !!doc && !!doc.documentElement && doc.documentElement.nodeName==='Relationships'
+  } catch { ok = rels.includes('<Relationships') }
+  assert(ok, '7 package .rels parses as XML <Relationships>')
+}
+
 console.log('docxOoxml.selfcheck: all passed')

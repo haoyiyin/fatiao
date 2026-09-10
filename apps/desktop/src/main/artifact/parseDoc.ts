@@ -1,8 +1,9 @@
 import { readFileSync } from 'fs'
 import type { DocBlock, DocModel, DocRun } from './officeModel'
 
-// ponytail: minimal OOXML doc parser — jszip + DOMParser(text/xml). Only w:p/w:tbl/w:tr/w:tc/w:r/w:t.
-// Upgrade when needing numbering resolution, images, footnotes, or style-based formatting.
+// ponytail: minimal OOXML doc parser — jszip + DOMParser(text/xml). Reads w:p/w:tbl/w:tr/w:tc/w:r/w:t plus w:rPr {w:b,w:i,w:u,w:color,w:sz,w:rFonts}.
+// Ignores w:highlight, w:vertAlign, w:shd, theme colors, w14/w15 extensions, images, footnotes, numbering resolution, style inheritance.
+// Upgrade when needing highlight/vertAlign, theme color resolution, or style-based formatting.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -60,6 +61,10 @@ function extractRuns(pEl: Element): DocRun[] {
     const rPr = child.getElementsByTagName('w:rPr')[0] as Element | undefined
     let bold: boolean | undefined
     let italic: boolean | undefined
+    let underline: boolean | undefined
+    let color: string | undefined
+    let size: number | undefined
+    let fontFamily: string | undefined
     if (rPr) {
       const bEl = rPr.getElementsByTagName('w:b')[0] as Element | undefined
       if (bEl) bold = !isBoldOff(bEl) || undefined
@@ -70,6 +75,32 @@ function extractRuns(pEl: Element): DocRun[] {
       if (iEl) {
         if (isBoldOff(iEl)) italic = undefined
         else italic = true
+      }
+      const uEl = rPr.getElementsByTagName('w:u')[0] as Element | undefined
+      if (uEl) {
+        const v = (uEl.getAttribute('w:val') ?? uEl.getAttribute('val') ?? '').toLowerCase().trim()
+        if (v !== 'none') underline = true
+      }
+      const colorEl = rPr.getElementsByTagName('w:color')[0] as Element | undefined
+      if (colorEl) {
+        const v = (colorEl.getAttribute('w:val') ?? colorEl.getAttribute('val') ?? '').trim()
+        if (v && v.toLowerCase() !== 'auto') {
+          const hex = v.replace(/^#/, '').toUpperCase()
+          if (/^[0-9A-F]{6}$/.test(hex)) color = '#' + hex
+        }
+      }
+      const szEl = rPr.getElementsByTagName('w:sz')[0] as Element | undefined
+      if (szEl) {
+        const v = (szEl.getAttribute('w:val') ?? szEl.getAttribute('val') ?? '').trim()
+        const n = Number(v)
+        if (v !== '' && Number.isFinite(n)) size = n / 2
+      }
+      const rFontsEl = rPr.getElementsByTagName('w:rFonts')[0] as Element | undefined
+      if (rFontsEl) {
+        const ascii = (rFontsEl.getAttribute('w:ascii') ?? rFontsEl.getAttribute('ascii') ?? '').trim()
+        const hAnsi = (rFontsEl.getAttribute('w:hAnsi') ?? rFontsEl.getAttribute('hAnsi') ?? '').trim()
+        const v = ascii || hAnsi
+        if (v) fontFamily = v
       }
     }
     const tEls = child.getElementsByTagName('w:t')
@@ -83,6 +114,10 @@ function extractRuns(pEl: Element): DocRun[] {
       const run: DocRun = { text }
       if (bold) run.bold = true
       if (italic) run.italic = true
+      if (underline) run.underline = true
+      if (color) run.color = color
+      if (size != null && Number.isFinite(size)) run.size = size
+      if (fontFamily) run.fontFamily = fontFamily
       runs.push(run)
     }
   }

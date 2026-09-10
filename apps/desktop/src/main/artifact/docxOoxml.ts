@@ -9,9 +9,24 @@ function xmlEscape(s: string): string {
 
 function runXml(run: DocRun): string {
   const t = xmlEscape(run.text)
+  // ponytail: rPr omits w:highlight, w:vertAlign, w:shd, theme colors. Upgrade when highlight/vertAlign needed.
+  // canonical OOXML order inside w:rPr: rFonts, b, i, u, color, sz, szCs
   let rPr = ''
+  if (run.fontFamily) {
+    const ff = xmlEscape(run.fontFamily)
+    rPr += `<w:rFonts w:ascii="${ff}" w:hAnsi="${ff}"/>`
+  }
   if (run.bold) rPr += '<w:b/>'
   if (run.italic) rPr += '<w:i/>'
+  if (run.underline) rPr += '<w:u w:val="single"/>'
+  if (run.color) {
+    const hex = String(run.color).replace(/^#/, '').toUpperCase()
+    if (/^[0-9A-F]{6}$/.test(hex)) rPr += `<w:color w:val="${hex}"/>`
+  }
+  if (typeof run.size === 'number' && Number.isFinite(run.size)) {
+    const half = Math.max(1, Math.round(run.size * 2))
+    rPr += `<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>`
+  }
   const rPrXml = rPr ? `<w:rPr>${rPr}</w:rPr>` : ''
   return `<w:r>${rPrXml}<w:t xml:space="preserve">${t}</w:t></w:r>`
 }
@@ -71,7 +86,7 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
   )
   zip.file(
     '_rels/.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
   )
   zip.file(
     'word/_rels/document.xml.rels',
