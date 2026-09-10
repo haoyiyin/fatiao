@@ -1,8 +1,77 @@
-import { basename } from 'path'
+import { basename, extname } from 'path'
+import { readFileSync } from 'fs'
 import type { ArtifactContent, ArtifactFormatType } from './schema'
 import { parseXlsxFirstSheet, sanitizeOfficeHtml } from './officeHtmlSanitize'
 
 export type OfficeExt = '.docx' | '.xlsx' | '.pptx'
+
+// ponytail: MIME whitelist for deck preview data URIs — mirrors pptxMedia/pptxOoxml ALLOWED_EXTS; upgrade when Office embeds video/audio that need sidecars.
+const MIME_FOR_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  emf: 'image/x-emf',
+  wmf: 'image/x-wmf',
+  tiff: 'image/tiff',
+}
+
+function mimeForExt(ext: string): string | null {
+  const k = ext.toLowerCase().replace(/^\./, '')
+  return MIME_FOR_EXT[k] ?? null
+}
+
+// ponytail: single writer for deck media sidecars — re-opens zip (entries not carried from parseDeck), content-addressed + idempotent; failure non-fatal (placeholder fallback). Upgrade to carry entries when parseDeck/ingestOffice return them.
+export async function persistDeckMedia(artifactId: string, abs: string, signal?: AbortSignal): Promise<number> {
+  signal?.throwIfAborted?.()
+  if (extname(abs).toLowerCase() !== '.pptx') return 0
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+  try {
+    const buf = readFileSync(abs)
+    signal?.throwIfAborted?.()
+    const { default: JSZip } = await import('jszip')
+    const zip = await (JSZip as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
+    signal?.throwIfAborted?.()
+    const { extractPptxMedia } = await import('./pptxMedia')
+    const entries = await extractPptxMedia(zip)
+    signal?.throwIfAborted?.()
+    if (entries.length === 0) return 0
+    const { writeMediaFiles } = await import('./pptxMedia')
+    return await writeMediaFiles(artifactId, entries)
+  } catch (e) {
+    if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e as Error
+    try { console.warn('[artifact] persistDeckMedia non-fatal:', e instanceof Error ? e.message : String(e)) } catch {}
+    return 0
+  }
+}
+
+// ponytail: preview resolver is sync, so build Map<ref,dataUri> in memory from already-extracted entries; do not hit fs in hot render path. Re-opens zip (parseDeck closed its zip). Upgrade to carry entries from parseDeck when that API streams bytes.
+async function buildPreviewDataUriMap(abs: string, signal?: AbortSignal): Promise<Map<string, string> | null> {
+  signal?.throwIfAborted?.()
+  try {
+    const buf = readFileSync(abs)
+    signal?.throwIfAborted?.()
+    const { default: JSZip } = await import('jszip')
+    const zip = await (JSZip as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf)
+    signal?.throwIfAborted?.()
+    const { extractPptxMedia } = await import('./pptxMedia')
+    const entries = await extractPptxMedia(zip)
+    signal?.throwIfAborted?.()
+    if (entries.length === 0) return null
+    const map = new Map<string, string>()
+    for (const e of entries) {
+      const mime = mimeForExt(e.ext)
+      if (!mime) continue
+      map.set(e.ref, `data:${mime};base64,${e.bytes.toString('base64')}`)
+    }
+    return map.size ? map : null
+  } catch {
+    return null
+  }
+}
 
 /** Fail-open: keep bytes on disk, card as generic file (no officecli). */
 export function officeFileContent(opts: {
@@ -62,7 +131,17 @@ export async function ingestOfficeHtml(opts: {
     opts.signal?.throwIfAborted?.()
     if (!model) return null
     const { renderDeck } = await import('./renderDeck')
-    const raw = renderDeck(model)
+    // ponytail: mediaDataUri built in-memory from extracted entries; re-opens zip because parseDeck closed it. Upgrade to carry entries when parseDeck exposes zip.
+    let mediaMap: Map<string, string> | null = null
+    try {
+      mediaMap = await buildPreviewDataUriMap(opts.abs, opts.signal)
+    } catch (e) {
+      if ((e as DOMException)?.name === 'AbortError' || opts.signal?.aborted) throw e
+      mediaMap = null
+    }
+    opts.signal?.throwIfAborted?.()
+    // ponytail: renderDeck output already fb-latched inside renderDeck (no sanitize needed); sanitize only non-deck paths above. Upgrade when deck text needs sanitizer.
+    let raw = mediaMap ? renderDeck(model, { mediaDataUri: (ref) => mediaMap!.get(ref) ?? null }) : renderDeck(model)
     if (!raw) return null
     return await sanitizeOfficeHtml(raw)
   } catch (e) {

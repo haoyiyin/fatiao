@@ -47,6 +47,8 @@ export function resolveExportFormat(
       // Word 文档 → 导出 .docx（所见即所得编辑，内容内部存 markdown）
       return { ext: 'docx', binary: true }
     case 'deck':
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
+      if (ext === 'pptx') return { ext: 'pptx', binary: true }
       return { ext: 'pptx', binary: true }
     case 'doc':
       return { ext: 'docx', binary: true }
@@ -202,8 +204,12 @@ function markdownToDocxChildren(
 function csvQuote(value: string): string {
   // Mitigate CSV injection: prefix with single quote when first char is a formula trigger
   // Ref: OWASP CSV Injection
+  // Exempt plain numbers: '-5' is data, not a formula, and prefixing it silently turns the
+  // number into text for every downstream CSV parser (Excel/Sheets/pandas).
+  // '-5%' / '-$5' are NOT exempt — those need a real expression parser, which is out of scope.
+  const isNumber = value.length > 0 && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value.trim())
   const dangerous = value.length > 0 && /^[=+\-@\t]/.test(value)
-  let safe = dangerous ? `'${value}` : value
+  let safe = dangerous && !isNumber ? `'${value}` : value
   if (!safe.includes(',') && !safe.includes('"') && !safe.includes('\n') && !safe.includes('\r')) {
     return safe
   }
@@ -328,7 +334,14 @@ export async function exportArtifactFile(
       if ((doc.content as { format: string }).format === 'deck') {
         const { deckToPptx } = await import('./pptxOoxml')
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
-        const pptxBuf = await deckToPptx(deck)
+        // ponytail: artifactId available on doc.id; readMediaFile is content-addressed + bounded; non-fatal — placeholders on miss. Upgrade when sidecars grow >64MB (paginate).
+        let pptxBuf: Buffer
+        try {
+          const { readMediaFile } = await import('./pptxMedia')
+          pptxBuf = await deckToPptx(deck, { artifactId: doc.id, readMedia: (ref: string) => readMediaFile(doc.id, ref) })
+        } catch {
+          pptxBuf = await deckToPptx(deck)
+        }
         return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
       }
       throw new Error('Content format mismatch for pptx export')
@@ -336,6 +349,44 @@ export async function exportArtifactFile(
 
     // ── PDF ──
     case 'pdf': {
+      if ((doc.content as { format: string }).format === 'deck') {
+        const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
+        const { renderDeck } = await import('./renderDeck')
+        let html: string
+        try {
+          const { readMediaFile } = await import('./pptxMedia')
+          const cache = new Map<string, string>()
+          const refs = new Set<string>()
+          for (const s of deck.slides ?? []) {
+            for (const b of (s as unknown as { blocks: unknown[] }).blocks ?? []) {
+              const r = (b as Record<string, unknown>).mediaRef
+              if (typeof r === 'string' && r) refs.add(r)
+              const f = (b as Record<string, unknown>).fill as Record<string, unknown> | undefined
+              const fr = f?.mediaRef
+              if (typeof fr === 'string' && fr) refs.add(fr)
+            }
+          }
+          for (const ref of refs) {
+            try {
+              const bytes = await readMediaFile(doc.id, ref)
+              if (bytes) {
+                const ext2 = ref.split('.').pop()?.toLowerCase() ?? 'png'
+                const mimeMap: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml' }
+                const mime = mimeMap[ext2] ?? 'image/png'
+                cache.set(ref, `data:${mime};base64,${bytes.toString('base64')}`)
+              }
+            } catch {}
+          }
+          html = renderDeck(deck, { mediaDataUri: (ref: string) => cache.get(ref) ?? null })
+        } catch {
+          html = renderDeck(deck)
+        }
+        const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
+        const result = await ensureHtmlPdfGenerated({ id: doc.id, html }, { preferCssPageSize: true })
+        const abs = resolveArtifactPath(result.pdfFile)
+        const buffer = readFileSync(abs)
+        return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
+      }
       if (doc.content.format === 'html') {
         // HTML artifact → PDF via hidden BrowserWindow printToPDF
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')

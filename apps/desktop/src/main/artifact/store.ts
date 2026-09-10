@@ -8,6 +8,7 @@ import {
   renameSync,
   statSync,
   readdirSync,
+  rmSync,
 } from 'fs'
 import {
   ArtifactDocument,
@@ -212,6 +213,15 @@ export function tryUnlinkPreviewFile(id: string): void {
   } catch { /* swallow */ }
 }
 
+/** Unlink media sidecar dir for an artifact (artifacts/<id>.media/). Non-fatal if missing. */
+export function tryUnlinkMediaDir(id: string): void {
+  try {
+    const safe = assertSafeArtifactId(id)
+    const dir = join(artifactsDir(), `${safe}.media`)
+    rmSync(dir, { recursive: true, force: true })
+  } catch { /* swallow */ }
+}
+
 /** Unlink an office artifact's preview cache files together (html, hashes, slide thumbs). */
 export function tryUnlinkOfficeFiles(id: string): void {
   const { html, srchash } = officePreviewPaths(id)
@@ -386,6 +396,7 @@ export function deleteArtifact(id: string): Promise<boolean> {
     tryUnlinkPdfFiles(id)
     tryUnlinkOfficeFiles(id)
     tryUnlinkPreviewFile(id)
+    tryUnlinkMediaDir(id)
     removeIndexEntry(id)
     return Promise.resolve(true)
   } catch {
@@ -402,6 +413,8 @@ export function deleteArtifactsBySession(sessionId: string): Promise<number> {
       if (existsSync(fp)) unlinkSync(fp)
       tryUnlinkPdfFiles(m.id)
       tryUnlinkOfficeFiles(m.id)
+      tryUnlinkPreviewFile(m.id)
+      tryUnlinkMediaDir(m.id)
       removeIndexEntry(m.id)
       count++
     } catch {

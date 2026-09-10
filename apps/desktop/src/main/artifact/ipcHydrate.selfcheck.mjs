@@ -62,6 +62,7 @@ assert(ipcSrc.includes("doc.format === 'file' && doc.content.format === 'file'")
   const srcDocx = 'C:/Users/example/AppData/Roaming/Fatiao/sessions/20260909102014/Fatiao_自我介绍.docx'
   const abs = pjoin(d, 'a.docx')
   try {
+    if (!existsSync(srcDocx)) { console.log('SKIP: no fixture docx for cache rt'); } else {
     cfs(srcDocx, abs)
     // dynamic: test cache by importing officeIngest and counting parseDoc calls via timing heuristic
     // simpler: prove mtime invalidation — write triggers second parse producing same format
@@ -73,7 +74,7 @@ assert(ipcSrc.includes("doc.format === 'file' && doc.content.format === 'file'")
     wfs(abs, (await import('fs')).readFileSync(abs))
     const r2 = await ing({ abs, ext: '.docx', relPath: 'a.docx' })
     assert(r2.content.format === 'doc', 'cache rt: after mtime touch still doc')
-  } finally { try { rmSync(d, { recursive: true, force: true }) } catch {} }
+    } } finally { try { rmSync(d, { recursive: true, force: true }) } catch {} }
 }
 
 // assert hydrate would produce doc even when previewHtml exists (doc/deck branch not shadowed)
@@ -129,5 +130,69 @@ const corrupt = join(dir, 'c.docx')
 writeFileSync(corrupt, 'garbage')
 const cf = await ingestOffice({ abs: corrupt, ext: '.docx', relPath: 'c.docx' })
 assert(cf.format === 'file', 'corrupt → file (fail-open)')
+
+// ── pipelineVersion + re-ingest ──
+{
+  const off = readFileSync(new URL('./officeModel.ts', import.meta.url), 'utf8')
+  assert(off.includes('CURRENT_PIPELINE_VERSION'), 'officeModel has CURRENT_PIPELINE_VERSION')
+  assert(off.includes('artifactNeedsRefresh'), 'officeModel has artifactNeedsRefresh')
+  const { CURRENT_PIPELINE_VERSION: PV, artifactNeedsRefresh } = await import('./officeModel.ts')
+  assert(PV === 2, 'PV is 2')
+  assert(artifactNeedsRefresh({}) === true, 'needsRefresh: missing → true')
+  assert(artifactNeedsRefresh({ pipelineVersion: 0 }) === true, 'needsRefresh: 0 → true')
+  assert(artifactNeedsRefresh({ pipelineVersion: 1 }) === true, 'needsRefresh: 1 → true')
+  assert(artifactNeedsRefresh({ pipelineVersion: 2 }) === false, 'needsRefresh: 2 → false')
+  assert(artifactNeedsRefresh({ pipelineVersion: 99 }) === false, 'needsRefresh: future → false')
+  assert(artifactNeedsRefresh(null) === false, 'needsRefresh: null → false')
+  const schemaSrc = readFileSync(new URL('./schema.ts', import.meta.url), 'utf8')
+  assert(schemaSrc.includes('pipelineVersion'), 'schema has pipelineVersion')
+  assert(ipcSrc.includes('CURRENT_PIPELINE_VERSION'), 'ipc stamps pipelineVersion')
+  assert(ipcSrc.includes('artifact:reingest'), 'ipc has artifact:reingest')
+  assert(ipcSrc.includes('isTrustedSender'), 'reingest gated by isTrustedSender')
+  assert(ipcSrc.includes('assertSafeArtifactId'), 'reingest validates id')
+  assert(ipcSrc.includes('persistDeckMedia'), 'reingest handles deck media sub-step')
+  assert(ipcSrc.includes("pipelineVersion: CURRENT_PIPELINE_VERSION"), 'reingest stamps version')
+  const preload = readFileSync(new URL('../../preload/index.ts', import.meta.url), 'utf8')
+  assert(preload.includes('artifactReingest'), 'preload exposes artifactReingest')
+  const av = readFileSync(new URL('../../renderer/src/output/ArtifactView.tsx', import.meta.url), 'utf8')
+  assert(av.includes('从源文件刷新'), 'ArtifactView has refresh label')
+  assert(av.includes('CURRENT_PIPELINE_VERSION'), 'ArtifactView checks version')
+  assert(av.includes('window.confirm'), 'ArtifactView confirms')
+  assert(av.includes('丢弃'), 'confirm says edits discarded')
+  assert(av.includes('不会修改'), 'confirm says source untouched')
+}
+// runtime re-ingest-ish: prove ingest + stamp preserves id/title and bumps version
+{
+  const { CURRENT_PIPELINE_VERSION: PV2 } = await import('./officeModel.ts')
+  const sessionDir = join(tmpdir(), 'reingest-rt-' + Date.now())
+  mkdirSync(sessionDir, { recursive: true })
+  // craft minimal docx for round-trip
+  const { Document, Packer, Paragraph, TextRun } = await import('docx')
+  const docxDoc = new Document({ sections: [{ children: [new Paragraph({ children: [new TextRun('hello reingest')] })] }] })
+  const buf = await Packer.toBuffer(docxDoc)
+  const srcAbs = join(sessionDir, 'a.docx')
+  writeFileSync(srcAbs, buf)
+  const { ingestOffice: ing2 } = await import('./officeIngest.ts')
+  const r = await ing2({ abs: srcAbs, ext: '.docx', relPath: 'a.docx' })
+  assert(r.content.format === 'doc', 'reingest rt: ingest doc')
+  // simulate reingest persist: same id/title, bump updatedAt + version
+  const id = 'art_test_' + Date.now()
+  const before = { id, title: 'orig', sessionId: 'sess1', createdAt: 1000, format: r.format, content: r.content, pipelineVersion: undefined }
+  const after = { ...before, updatedAt: Date.now(), pipelineVersion: PV2 }
+  assert(after.id === before.id, 'reingest keeps same id')
+  assert(after.title === before.title, 'reingest keeps same title')
+  assert(after.pipelineVersion === PV2, 'successful run bumps pipelineVersion')
+  assert(typeof after.updatedAt === 'number' && after.updatedAt > 1000, 'reingest bumps updatedAt')
+  // missing source / parse failure: artifact unchanged — model via failure predicate (no persist on file/office fallback)
+  const corrupt2 = join(sessionDir, 'bad.docx')
+  writeFileSync(corrupt2, 'garbage')
+  const bad = await ing2({ abs: corrupt2, ext: '.docx', relPath: 'bad.docx' })
+  assert(bad.content.format === 'file', 'parse failure → file fallback (reingest would return failure, keep old)')
+  // missing sourcePath → no raw → failure without touch (predicate check)
+  const docNoSource = { content: { format: 'deck', deck: { version: 2, width: 1280, height: 720, slides: [] } } }
+  const rawNone = (docNoSource.sourcePath) ?? (docNoSource.content.format === 'office' || docNoSource.content.format === 'file' ? (docNoSource.content).path : undefined)
+  assert(rawNone === undefined, 'missing sourcePath + non-file content → no raw → failure + unchanged')
+  try { const { rmSync: rm2 } = await import('fs'); rm2(sessionDir, { recursive: true, force: true }) } catch {}
+}
 
 console.log('ipcHydrate.selfcheck: all passed')

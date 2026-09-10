@@ -1,6 +1,7 @@
 /**
  * Run: node apps/desktop/src/main/artifact/export.selfcheck.mjs
  */
+import { readFileSync } from 'fs'
 import { dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { createJiti } from 'jiti'
@@ -102,4 +103,96 @@ const xlsxBin = resolveExportFormat(
 assert(xlsxBin.ext === 'xlsx', `spreadsheet binary → xlsx (got ${xlsxBin.ext})`)
 assert(xlsxBin.binary === true, 'xlsx binary true')
 
+// ── csvQuote: CSV injection defence must not corrupt plain numbers ──
+const csvDoc = doc({
+  format: 'spreadsheet',
+  content: {
+    format: 'spreadsheet',
+    columns: ['delta', 'eq', 'at', 'ok'],
+    rows: [['-5', '=1+1', '@handle', 'plain']],
+  },
+})
+const csv = await exportArtifactFile(csvDoc)
+const csvText = csv.buffer.toString('utf8')
+assert(csv.ext === 'csv', `spreadsheet → csv (got ${csv.ext})`)
+assert(
+  csvText === "delta,eq,at,ok\r\n-5,'=1+1,'@handle,plain\r\n",
+  `csv body preserves -5 as a number and prefixes formula triggers (got ${JSON.stringify(csvText)})`,
+)
+
+const csvRows = async (rows) =>
+  (
+    await exportArtifactFile(
+      doc({ format: 'spreadsheet', content: { format: 'spreadsheet', columns: ['v'], rows } }),
+    )
+  ).buffer.toString('utf8')
+
+const expected = [
+  [['-5'], '-5'],
+  [['-5.25'], '-5.25'],
+  [['1e-3'], '1e-3'],
+  [['+5'], "'+5"],
+  [['-5+3'], "'-5+3"],
+  [['a,"b'], '"a,""b"'],
+  [[''], ''],
+]
+for (const [row, cell] of expected) {
+  const out = await csvRows([row])
+  assert(out === `v\r\n${cell}\r\n`, `csv cell ${JSON.stringify(row[0])} → ${JSON.stringify(cell)} (got ${JSON.stringify(out)})`)
+}
+
+// ── deck native: ext honoured, default pptx, html pdf regression ──
+const deckDoc = (ext) =>
+  doc({
+    format: 'deck',
+    content: {
+      format: 'deck',
+      deck: { version: 1, width: 1280, height: 720, slides: [{ bg: '#fff', fg: '#000', blocks: [] }] },
+    },
+  })
+// ext param forwarded via resolveExportFormat third arg
+const deckPdf = resolveExportFormat(deckDoc(), true, 'pdf')
+assert(deckPdf.ext === 'pdf', `deck + pdf → pdf (got ${deckPdf.ext})`)
+assert(deckPdf.binary === true, 'deck pdf binary true')
+const deckPptx = resolveExportFormat(deckDoc(), true, 'pptx')
+assert(deckPptx.ext === 'pptx', `deck + pptx → pptx (got ${deckPptx.ext})`)
+const deckDefault = resolveExportFormat(deckDoc(), true, undefined)
+assert(deckDefault.ext === 'pptx', `deck + undefined → pptx (got ${deckDefault.ext})`)
+const deckNoBinary = resolveExportFormat(deckDoc(), false, 'pdf')
+assert(deckNoBinary.ext === 'pdf', `deck non-binary + pdf → pdf (got ${deckNoBinary.ext})`)
+// html artifact pdf still pdf (regression)
+const htmlPdf = resolveExportFormat(doc({ content: { format: 'html', html: '<p>x</p>' } }), true, 'pdf')
+assert(htmlPdf.ext === 'pdf', `html + pdf → pdf (got ${htmlPdf.ext})`)
+
+// ── deck dispatch: pdf uses print pipeline (dispatch decision asserted; actual PDF bytes need BrowserWindow) ──
+// Verify exportArtifactFile deck→pptx still works; deck→pdf dispatch asserted above via resolve.
+// Real PDF generation requires Electron BrowserWindow (generate.ts) — cannot run headless here.
+// Assert the deck pdf branch would be reached: spy by checking exportArtifactFile throws for unknown? Instead assert dispatch decision:
+// deck + pdf resolves to pdf, so exportArtifactFile will enter case 'pdf' deck branch (which needs Electron).
+// We assert the pptx path is synchronous-safe and that unsupported deck ext falls back to pptx.
+const deckPptxFile = await exportArtifactFile(deckDoc(), { binary: true, ext: 'pptx' })
+assert(deckPptxFile.ext === 'pptx', `deck export pptx ext (got ${deckPptxFile.ext})`)
+assert(deckPptxFile.filename.endsWith('.pptx'), `deck pptx filename ${deckPptxFile.filename}`)
+console.log('NOTE: deck→pdf dispatch verified via resolveExportFormat; actual PDF bytes need Electron BrowserWindow — not asserted headless.')
+
+
+// deck→pdf passes preferCssPageSize:true; other paths do not
+{
+  const src = readFileSync('apps/desktop/src/main/artifact/export.ts', 'utf8')
+  const deckPdfMarker = src.includes('ensureHtmlPdfGenerated({ id: doc.id, html }, { preferCssPageSize: true }')
+    || src.includes('ensureHtmlPdfGenerated({ id: doc.id, html },{ preferCssPageSize: true }')
+    || /ensureHtmlPdfGenerated\([^)]*preferCssPageSize:\s*true/.test(src)
+  assert(deckPdfMarker, 'export deck pdf branch passes preferCssPageSize:true')
+  // html artifact branch must NOT pass preferCssPageSize
+  // ensure only the deck branch has the flag
+  const hits = (src.match(/preferCssPageSize/g) || []).length
+  assert(hits === 1, 'export: exactly one preferCssPageSize occurrence (deck only) got '+hits)
+  const genSrc = readFileSync('apps/desktop/src/main/artifact/pdf/generate.ts', 'utf8')
+  assert(genSrc.includes('preferCssPageSize'), 'generate has preferCssPageSize param')
+  assert(genSrc.includes('preferCSSPageSize'), 'generate maps to Electron preferCSSPageSize')
+  // default branch should still be A4
+  assert(genSrc.includes("pageSize: 'A4'") || genSrc.includes('pageSize: "A4"'), 'generate default still A4')
+  // html/pdf/document paths not using preferCssPageSize: no other ensureHtmlPdfGenerated with flag
+  // already covered by hits===1
+}
 console.log('export.selfcheck: all passed')

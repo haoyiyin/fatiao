@@ -92,6 +92,7 @@ export const ArtifactDocument = z.object({
   content: ArtifactContentSchema,
   sourceTool: z.string().optional(),
   sourcePath: z.string().max(2048).optional(),
+  pipelineVersion: z.number().int().min(0).optional(),
 })
 
 export type ArtifactDocumentType = z.infer<typeof ArtifactDocument>

@@ -474,6 +474,10 @@ const api = {
     ipcRenderer.invoke('artifact:saveFile', params),
   artifactGetFilePreview: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getFilePreview', params),
+  artifactGetMedia: (params: { artifactId: string; ref: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:getMedia', params),
+  artifactReingest: (params: { id: string }): Promise<unknown> =>
+    ipcRenderer.invoke('artifact:reingest', params),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onArtifactChanged: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)

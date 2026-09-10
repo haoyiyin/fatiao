@@ -1,0 +1,261 @@
+import { dirname } from 'path'
+import { fileURLToPath } from 'url'
+import { createJiti } from 'jiti'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const jiti = createJiti(here)
+const { wrapHtmlDocument } = await jiti.import('./wrapHtml.ts')
+
+function assert(cond, label) {
+  if (!cond) { console.error('FAIL:', label); process.exit(1) }
+  console.log('PASS:', label)
+}
+
+const FRAG = '<div class="bp-doc"><p>测试</p></div>'
+
+// 1 bare fragment gets complete document, CJK intact, verbatim inside body
+{
+  const out = wrapHtmlDocument(FRAG)
+  assert(out.includes('<!DOCTYPE html>'), '1 has DOCTYPE')
+  assert(out.toLowerCase().includes('<meta charset="utf-8">') || out.toLowerCase().includes('<meta charset=utf-8'), '1 has meta charset')
+  // CJK font stack — must match markdown pipeline families
+  assert(out.includes('Microsoft YaHei'), '1 has Microsoft YaHei')
+  assert(out.includes('PingFang SC'), '1 has PingFang SC')
+  assert(out.includes('Noto Sans SC'), '1 has Noto Sans SC')
+  assert(out.includes('max-width:100%'), '1 has img max-width')
+  assert(out.includes(FRAG), '1 fragment bytes unchanged inside body (CJK mojibake regression)')
+  assert(out.includes('测试'), '1 CJK chars present verbatim')
+  // body wrapper
+  assert(out.includes('<body>') && out.includes('</body>'), '1 has body')
+  // charset before body
+  assert(out.indexOf('charset') < out.indexOf('<body>'), '1 charset before body')
+}
+
+// 2 complete document injection (replaces old "byte-identical" bypass — that bypass was the bug)
+// Complete docs must now receive charset (if missing) + CJK fallback style.
+// If a complete doc already has our markers / charset, second wrap is stable.
+{
+  // with charset — gets our CJK style appended, not returned identical
+  const complete = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{color:red}</style></head><body><p>hi</p></body></html>'
+  const out = wrapHtmlDocument(complete)
+  assert(out.includes('body{color:red}'), '2 author style preserved')
+  assert((out.match(/<meta[^>]*charset/gi) || []).length === 1, '2 exactly one charset')
+  assert(out.includes('data-fatiao-wrap'), '2 injected marker present')
+  assert(out.includes('Microsoft YaHei'), '2 has CJK fallback')
+  assert(out.includes('<html') && out.includes('<head'), '2 still one html/head')
+  // style injected before </head> so after author style
+  assert(out.indexOf('body{color:red}') < out.indexOf('data-fatiao-wrap'), '2 style appended after author style')
+  // idempotence: already-injected doc stable
+  assert(wrapHtmlDocument(out) === out, '2 injected doc idempotent')
+
+  // uppercase tags
+  const completeUpper = '<HTML><HEAD><meta charset="utf-8"></HEAD><BODY><p>x</p></BODY></HTML>'
+  const outUpper = wrapHtmlDocument(completeUpper)
+  assert(outUpper.includes('Microsoft YaHei'), '2 uppercase injected CJK')
+  assert((outUpper.match(/<meta[^>]*charset/gi) || []).length === 1, '2 uppercase exactly one charset')
+  assert(wrapHtmlDocument(outUpper) === outUpper, '2 uppercase idempotent')
+
+  // <head without <html still considered complete — gets injection, not fragment wrapping
+  const headOnly = '<head><meta charset="utf-8"><title>t</title></head><body><p>x</p></body>'
+  const outHeadOnly = wrapHtmlDocument(headOnly)
+  assert(outHeadOnly.includes('Microsoft YaHei'), '2 head-only injected CJK')
+  assert(outHeadOnly.includes('<title>t</title>'), '2 head-only title preserved')
+  assert(wrapHtmlDocument(outHeadOnly) === outHeadOnly, '2 head-only idempotent')
+}
+
+// 3 idempotence
+{
+  const once = wrapHtmlDocument(FRAG)
+  const twice = wrapHtmlDocument(once)
+  assert(twice === once, '3 idempotence wrap(wrap(x))===wrap(x)')
+  assert(wrapHtmlDocument(twice) === once, '3 triple wrap stable')
+}
+
+// 4 false positive: text containing "<head" substring must NOT trigger unless real tag
+// Accepted trade-off: literal unescaped "<head>" or "<head " tag does count as complete (documented in wrapHtml.ts).
+// But escaped text, "<headache>", or missing tag terminator should still be wrapped.
+{
+  const withHeadache = '<p>take &lt;headache&gt; pill</p><div>测试</div>'
+  // contains "<headache" literal unescaped would look like tag, but our regex requires boundary \s|>|/ so "<headache" NOT match
+  const headacheRaw = '<p>take <headache> pill</p>'
+  const outHeadache = wrapHtmlDocument(headacheRaw)
+  assert(outHeadache !== headacheRaw, '4 <headache> not treated as complete (wrapped)')
+  assert(outHeadache.includes('<!DOCTYPE html>'), '4 <headache> fragment was wrapped')
+
+  const escapedHead = '<p>example: &lt;head&gt; tag usage</p><p>测试</p>'
+  const outEscaped = wrapHtmlDocument(escapedHead)
+  assert(outEscaped !== escapedHead, '4 escaped &lt;head&gt; not treated as complete')
+  assert(outEscaped.includes(escapedHead), '4 escaped fragment preserved verbatim')
+
+  const plainTextHead = '<p>mention <head inside text without closing</p>'
+  // "<head " with space IS a real tag start — our regex treats it as complete (documented accepted false positive for rare code samples with unescaped real tag)
+  // So we assert the chosen behavior explicitly:
+  const realHeadTag = '<p>code: <head> sample</p>'
+  // This now gets head injection rather than being returned identical, but still treated as complete (not fragment-wrapped)
+  {
+    const outRealHead = wrapHtmlDocument(realHeadTag)
+    assert(!outRealHead.includes('<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family'), '4 real <head> tag not fragment-wrapped (treated as complete)')
+    assert(outRealHead.includes('Microsoft YaHei'), '4 real <head> tag got CJK injection')
+  }
+
+  const codeSampleWithHeadString = '<pre><code>&lt;head&gt;</code> 测试</pre>'
+  assert(wrapHtmlDocument(codeSampleWithHeadString) !== codeSampleWithHeadString, '4 escaped code sample still wrapped')
+}
+
+// 5 empty / whitespace-only does not crash, returns valid empty document
+{
+  const outEmpty = wrapHtmlDocument('')
+  assert(typeof outEmpty === 'string' && outEmpty.length > 0, '5 empty string returns non-empty document')
+  assert(outEmpty.includes('<!DOCTYPE html>'), '5 empty has DOCTYPE')
+  assert(outEmpty.includes('<meta charset'), '5 empty has meta')
+  assert(outEmpty.includes('<body>') && outEmpty.includes('</body>'), '5 empty has body')
+
+  const outWs = wrapHtmlDocument('   \n\t  ')
+  assert(typeof outWs === 'string' && outWs.includes('<!DOCTYPE html>'), '5 whitespace-only returns document')
+  assert(outWs.includes('<body>'), '5 whitespace has body')
+}
+
+// 6 title escaped
+{
+  const title = 'a <b> & "c" \'d\''
+  const out = wrapHtmlDocument('<p>hi</p>', { title })
+  assert(out.includes('<title>'), '6 has title tag')
+  assert(out.includes('&lt;b&gt;'), '6 title escapes <')
+  assert(out.includes('&amp;'), '6 title escapes &')
+  assert(out.includes('&quot;'), '6 title escapes double quote')
+  assert(out.includes('&#39;'), '6 title escapes single quote')
+  assert(!out.includes('<b>') || out.indexOf('&lt;b&gt;') !== -1, '6 no raw <b> in title')
+  // fragment still present
+  assert(out.includes('<p>hi</p>'), '6 body fragment present with title')
+  // no title leaks into body
+  const bodyIdx = out.indexOf('<body>')
+  const titleIdx = out.indexOf('<title>')
+  assert(titleIdx < bodyIdx, '6 title in head before body')
+}
+
+// 7 complete document WITHOUT charset: exactly one meta charset injected at start of head, one html/head
+{
+  const noCharset = '<!DOCTYPE html><html><head><title>t</title><style>body{color:blue}</style></head><body><p>hello 测试</p></body></html>'
+  const out = wrapHtmlDocument(noCharset)
+  const metas = out.match(/<meta[^>]*charset/gi) || []
+  assert(metas.length === 1, '7 exactly one meta charset')
+  assert(out.toLowerCase().includes('charset="utf-8"') || out.toLowerCase().includes("charset='utf-8'") || out.toLowerCase().includes('charset=utf-8'), '7 charset is utf-8')
+  assert((out.match(/<html/gi) || []).length === 1, '7 one html')
+  assert((out.match(/<head/gi) || []).length === 1, '7 one head')
+  // charset at very start of head, before content text / title / author style
+  const headOpenIdx = out.toLowerCase().indexOf('<head')
+  const headTagEnd = out.indexOf('>', headOpenIdx)
+  const charsetIdx = out.toLowerCase().indexOf('charset')
+  assert(charsetIdx > headTagEnd && charsetIdx < out.indexOf('<title>'), '7 charset first in head before title/style')
+  // author content still present, no corruption
+  assert(out.includes('<p>hello 测试</p>'), '7 body preserved')
+  // CJK fallback also injected
+  assert(out.includes('Microsoft YaHei'), '7 has CJK fallback')
+}
+
+// 8 charset conflict: document with meta charset="gbk" — we leave author's and skip ours
+// Rationale: HTML spec says first charset declaration wins and duplicates after it are ignored
+// or cause parser warnings; silently replacing author's explicit gbk could break their
+// rendering intent, and adding a second conflicting charset creates mojibake risk.
+// Keeping author's single declaration respects author intent and keeps document well-formed.
+{
+  const gbkDoc = '<!DOCTYPE html><html><head><meta charset="gbk"><style>body{margin:0}</style></head><body><p>hi</p></body></html>'
+  const out = wrapHtmlDocument(gbkDoc)
+  const metas = out.match(/<meta[^>]*charset/gi) || []
+  assert(metas.length === 1, '8 gbk: exactly one charset remains')
+  assert(out.toLowerCase().includes('gbk'), '8 gbk preserved')
+  // we must not have injected a second utf-8 meta
+  const utf8Count = (out.match(/charset\s*=\s*["']?utf-8/gi) || []).length
+  assert(utf8Count === 0, '8 no second utf-8 charset injected')
+  // still got CJK fallback style
+  assert(out.includes('Microsoft YaHei'), '8 still has CJK fallback even when charset conflict skipped')
+}
+
+// 9 Latin-only body font: our CJK fallback still present (fallback, not prohibition)
+{
+  const latinDoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif}</style></head><body><p>latin 测试</p></body></html>'
+  const out = wrapHtmlDocument(latinDoc)
+  assert(out.includes('body{font-family:-apple-system, BlinkMacSystemFont'), '9 author Latin stack preserved')
+  // our CJK fallback chain appended — check family names
+  assert(out.includes('Microsoft YaHei') && out.includes('PingFang SC') && out.includes('Noto Sans SC'), '9 CJK fallback families present')
+  assert(out.includes('data-fatiao-wrap'), '9 marker present with Latin doc')
+}
+
+// 10 idempotence for complete docs (fragment already covered in 3)
+{
+  const variants = [
+    '<!DOCTYPE html><html><head><title>a</title></head><body><p>x</p></body></html>',
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{color:red}</style></head><body><p>hi</p></body></html>',
+    '<html><body><p>no head at all</p></body></html>',
+  ]
+  for (let i = 0; i < variants.length; i++) {
+    const once = wrapHtmlDocument(variants[i])
+    const twice = wrapHtmlDocument(once)
+    assert(twice === once, `10 idempotence complete variant ${i}`)
+    assert(wrapHtmlDocument(twice) === once, `10 triple stable variant ${i}`)
+    // no second meta/style
+    const metas = (twice.match(/<meta[^>]*charset/gi) || []).length
+    assert(metas === 1, `10 variant ${i} exactly one charset after double wrap`)
+    const markers = (twice.match(/data-fatiao-wrap="cjk"/g) || []).length
+    assert(markers <= 1, `10 variant ${i} at most one cjk marker after double wrap`)
+    const heads = (twice.match(/<head/gi) || []).length
+    assert(heads === 1, `10 variant ${i} exactly one head after double wrap`)
+  }
+}
+
+// 11 <html> with no <head>: synthesize head with meta inside it
+{
+  const noHead = '<html lang="en"><body><p>hello 测试</p></body></html>'
+  const out = wrapHtmlDocument(noHead)
+  assert(out.includes('<head>'), '11 synthesized head exists')
+  assert((out.match(/<head/gi) || []).length === 1, '11 exactly one head')
+  const headOpen = out.toLowerCase().indexOf('<head>')
+  const headClose = out.toLowerCase().indexOf('</head>')
+  const charsetIdx = out.toLowerCase().indexOf('charset')
+  assert(charsetIdx > headOpen && charsetIdx < headClose, '11 charset inside synthesized head')
+  // head right after <html …>
+  const htmlOpen = out.toLowerCase().indexOf('<html')
+  const htmlTagEnd = out.indexOf('>', htmlOpen)
+  assert(headOpen === htmlTagEnd + 1 || out.slice(htmlTagEnd + 1, headOpen).trim() === '', '11 head immediately after html open')
+  assert(out.includes('Microsoft YaHei'), '11 has CJK fallback')
+  assert(wrapHtmlDocument(out) === out, '11 idempotent')
+}
+
+// 12 no <script / <link / @import added anywhere
+{
+  const cases = [
+    FRAG,
+    '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><p>x</p></body></html>',
+    '<!DOCTYPE html><html><head></head><body><p>y</p></body></html>',
+    '<html><body><p>no head</p></body></html>',
+  ]
+  for (let i = 0; i < cases.length; i++) {
+    const out = wrapHtmlDocument(cases[i])
+    assert(!/<script/i.test(out), `12 case ${i} no script tag`)
+    assert(!/<link[\s>]/i.test(out), `12 case ${i} no link tag`)
+    assert(!/@import/i.test(out), `12 case ${i} no @import`)
+  }
+}
+
+// 13 regression: fragment path output byte-identical to previous version
+{
+  const FRAG_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
+  assert(wrapHtmlDocument(FRAG) === FRAG_FIXTURE, '13 fragment regression fixture identical')
+  const EMPTY_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body></body></html>'
+  assert(wrapHtmlDocument('') === EMPTY_FIXTURE, '13 empty regression identical')
+}
+
+// 14 literal </head> inside <script> must not be mistaken for real closing tag
+{
+  const withScript = '<!DOCTYPE html><html><head><meta charset="utf-8"><script>var s="</head> fake";</script><style>body{color:red}</style></head><body><p>hi 测试</p></body></html>'
+  const out = wrapHtmlDocument(withScript)
+  assert(out.includes('var s="</head> fake"'), '14 script literal preserved')
+  // injection should be before real </head>, after </script>, not inside script string
+  const scriptClose = out.indexOf('</script>')
+  const injectedIdx = out.indexOf('data-fatiao-wrap="cjk"')
+  const realHeadClose = out.toLowerCase().lastIndexOf('</head>')
+  assert(injectedIdx > scriptClose && injectedIdx < realHeadClose, '14 injection between script and real head close, not inside script')
+  assert((out.match(/<head/gi) || []).length === 1, '14 still one head')
+}
+
+console.log('wrapHtml.selfcheck: all passed')

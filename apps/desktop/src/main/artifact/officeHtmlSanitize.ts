@@ -9,9 +9,59 @@ export const HTML_MAX_CHARS = 1_048_576
 
 const DROP_TAGS = new Set(['script', 'noscript', 'iframe', 'object', 'embed', 'applet'])
 
+function needsHtmlWrapper(html: string): boolean {
+  const t = html.trimStart()
+  if (!t) return false
+  if (/^<!doctype/i.test(t)) return false
+  if (/^<html[\s>]/i.test(t)) return false
+  return true
+}
+
+function toParseableHtml(html: string): string {
+  // linkedom fragment parse (e.g. "<style>…</style><section>…</section>") puts only the
+  // first top-level element into documentElement; siblings become Document children and
+  // are invisible to documentElement.outerHTML. Wrapping in <html><body> before parse
+  // makes body.innerHTML contain all top-level elements in order. Chose parse-time fix
+  // over serialize-time stitching because documentElement may itself be a fragment element
+  // (e.g. <style>), so serialize cannot reliably "move siblings into body" without
+  // building a new document — wrapping is a single deterministic transform.
+  if (!needsHtmlWrapper(html)) return html
+  return `<html><head></head><body>${html}</body></html>`
+}
+
 function serializeDocument(document: Document): string {
+  // Defensive fallback: if parse still produced sibling Document children (e.g. caller
+  // bypassed toParseableHtml), stitch element siblings after documentElement into body
+  // before serializing. For normal wrapped input this branch is dead.
+  const de = document.documentElement as Element | null
+  if (de && de.tagName.toLowerCase() !== 'html') {
+    const kids = Array.from((document as unknown as { childNodes: NodeListOf<ChildNode> }).childNodes)
+    const idx = kids.indexOf(de as unknown as ChildNode)
+    const after = idx >= 0 ? kids.slice(idx + 1).filter((n) => n.nodeType === 1) : []
+    if (after.length) {
+      // Synthesize a real <html><head></head><body>…</body></html> containing all children
+      // in order, rather than appending into the fragment element (e.g. <style>) itself.
+      const allEls = kids.filter((n) => n.nodeType === 1) as Element[]
+      const inner = allEls.map((e) => e.outerHTML).join('')
+      return `<!DOCTYPE html>\n<html><head></head><body>${inner}</body></html>`
+    }
+  } else if (de) {
+    const kids = Array.from((document as unknown as { childNodes: NodeListOf<ChildNode> }).childNodes)
+    const idx = kids.indexOf(de as unknown as ChildNode)
+    const after = idx >= 0 ? kids.slice(idx + 1).filter((n) => n.nodeType === 1) : []
+    if (after.length && document.body) {
+      for (const sib of after) document.body.appendChild(sib as unknown as Node)
+    }
+  }
   const html = document.documentElement?.outerHTML ?? ''
-  if (!html) return ''
+  if (!html) {
+    const all = Array.from((document as unknown as { childNodes: NodeListOf<ChildNode> }).childNodes)
+      .filter((n) => n.nodeType === 1)
+      .map((n) => (n as Element).outerHTML)
+      .join('')
+    if (!all) return ''
+    return `<!DOCTYPE html>\n<html><head></head><body>${all}</body></html>`
+  }
   if (/^<!DOCTYPE/i.test(html)) return html
   return `<!DOCTYPE html>\n${html}`
 }
@@ -66,7 +116,7 @@ function walkDrop(root: ParentNode): void {
 /** Strip scripts / handlers / nested frames. Keep `<style>` and tables. */
 export async function sanitizeOfficeHtml(html: string): Promise<string> {
   const { parseHTML } = await import('linkedom')
-  const { document } = parseHTML(html)
+  const { document } = parseHTML(toParseableHtml(html))
   walkDrop(document)
   return serializeDocument(document)
 }
@@ -78,7 +128,7 @@ export async function sanitizeOfficeHtml(html: string): Promise<string> {
  */
 export async function ensurePptxDeck(html: string): Promise<string> {
   const { parseHTML } = await import('linkedom')
-  const { document } = parseHTML(html)
+  const { document } = parseHTML(toParseableHtml(html))
   if (document.querySelector('section.slide')) {
     return serializeDocument(document)
   }

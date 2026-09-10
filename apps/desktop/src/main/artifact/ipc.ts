@@ -19,10 +19,13 @@ import {
   resolveArtifactPath,
 } from './store'
 import { exportArtifactFile, resolveExportFormat } from './export'
-import { ingestOffice, officeFileContent, type OfficeExt } from './officeIngest'
+import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
 import { extname, basename, sep } from 'path'
+import { isTrustedSender } from '../agentIpc'
+import { readMediaFile } from './pptxMedia'
+import { CURRENT_PIPELINE_VERSION } from './officeModel'
 
 // ponytail: hydrate cache avoids re-parsing same bytes on re-hydrate/fail-open retries
 // ceiling: unbounded Map; upgrade to LRU+disk when process churn or large files dominate
@@ -255,6 +258,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             content: ingested.content,
             updatedAt: Date.now(),
             sourcePath: doc.sourcePath ?? (doc.content.format === 'image' || doc.content.format === 'file' ? doc.content.path : undefined),
+            pipelineVersion: CURRENT_PIPELINE_VERSION,
           }
           await saveArtifact(next)
           const notifier = getArtifactChangeNotifier()
@@ -271,7 +275,11 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
             size: doc.content.size,
             mime: doc.content.mime,
           })
-          return success(await persist(ingested))
+          const saved = await persist(ingested)
+          if (doc.content.sub === 'pptx' && saved.content.format === 'deck') {
+            try { await persistDeckMedia(saved.id, abs) } catch {}
+          }
+          return success(saved)
         } catch {
           const fallback = officeFileContent({
             path: doc.content.path,
@@ -323,10 +331,14 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
                 content: nextContent,
                 updatedAt: Date.now(),
                 sourcePath: doc.sourcePath ?? p,
+                pipelineVersion: CURRENT_PIPELINE_VERSION,
               }
               const parsed3 = ArtifactDocument.safeParse(next)
               if (parsed3.success) {
                 await saveArtifact(parsed3.data)
+                if (oe === '.pptx' && parsed3.data.content.format === 'deck') {
+                  try { await persistDeckMedia(parsed3.data.id, abs) } catch {}
+                }
                 const notifier = getArtifactChangeNotifier()
                 if (notifier) notifier({ artifactId: parsed3.data.id, sessionId: parsed3.data.sessionId })
                 return success(parsed3.data)
@@ -819,7 +831,140 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
     }
   })
 
+  // ── artifact:getMedia ──
+  const GetMediaParams = z.object({
+    artifactId: z.string().min(1),
+    ref: z.string().min(1),
+  })
+  const MEDIA_REF_RE = /^[0-9a-f]{40}\.[A-Za-z0-9]+$/
+  ipcMain.handle('artifact:getMedia', async (e, params: unknown): Promise<Result<Uint8Array>> => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)) {
+      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    }
+    try {
+      const parsed = GetMediaParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const { artifactId, ref } = parsed.data
+      assertSafeArtifactId(artifactId)
+      if (!MEDIA_REF_RE.test(ref)) return failure('Invalid media ref')
+      const bytes = await readMediaFile(artifactId, ref)
+      if (!bytes) return failure('Media not found', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      return success(bytes as unknown as Uint8Array)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg === 'Invalid media ref') return failure(msg)
+      if (msg === 'Media file too large') return failure(msg, FatiaoErrorCode.ARTIFACT_EXPORT_FAILED)
+      return failure(msg)
+    }
+  })
+
   // Lazy spill fetch for large file previews (artifacts/<id>.preview.html).
+  // ── artifact:reingest ──
+  const ReingestParams = z.object({ id: z.string().min(1) })
+  ipcMain.handle('artifact:reingest', async (e, params: unknown): Promise<Result<unknown>> => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow?.()?.webContents)) {
+      return failure('拒绝：IPC 发送方不是主窗口', 'E_IPC_SENDER')
+    }
+    try {
+      const parsed = ReingestParams.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const id = assertSafeArtifactId(parsed.data.id)
+      const doc = await loadArtifact(id)
+      if (!doc) return failure('产物不存在或已被删除。', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      // authoritative source: sourcePath first, else content.path for file/office
+      let raw: string | undefined
+      if (typeof doc.sourcePath === 'string' && doc.sourcePath) raw = doc.sourcePath
+      else if (doc.content.format === 'office' || doc.content.format === 'file') raw = (doc.content as { path?: string }).path
+      if (!raw) return failure('没有可刷新的源文件', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      // resolve to absolute — mirror hydrate/file jail logic
+      let abs: string
+      try {
+        if (doc.content.format === 'office') {
+          abs = resolveArtifactPath(raw)
+        } else if (doc.content.format === 'file') {
+          abs = resolveFileArtifactAbs(doc as ArtifactDocumentType & { content: { format: 'file'; path: string } })
+          // if sourcePath was the resolved source and differs from content.path, re-resolve sourcePath via session jail
+          if (raw !== (doc.content as { path: string }).path) {
+            // raw is sourcePath (session-cwd-relative); resolve via session cwd
+            const dataRoot = process.env['FATIAO_DATA_ROOT']
+            if (!dataRoot) throw new Error('data root not initialized')
+            const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+            const cand = resolveArtifactPath(raw)
+            // if raw was session-relative, cand is dataRoot/raw — not inside sessionCwd, try sessionCwd join
+            if (cand !== sessionCwd && !cand.startsWith(sessionCwd + sep)) {
+              const alt = resolveArtifactPath(sessionCwd.replace(process.env['FATIAO_DATA_ROOT']!, '').replace(/^[/\\]+/, '') + sep + raw)
+              // fallback: direct join under sessionCwd
+              const { join: pjoin2 } = await import('path')
+              const direct = pjoin2(sessionCwd, raw)
+              const { existsSync: ex2, statSync: st2 } = await import('fs')
+              if (ex2(direct) && st2(direct).isFile()) abs = direct
+              else if (ex2(alt) && st2(alt).isFile()) abs = alt
+              else if (ex2(cand) && st2(cand).isFile()) abs = cand
+              else throw new Error('File not found')
+            }
+          }
+        } else {
+          // deck/doc/sheet with sourcePath: try office resolve then session jail
+          try {
+            abs = resolveArtifactPath(raw)
+            if (!existsSync(abs)) throw new Error('not found')
+          } catch {
+            const dataRoot = process.env['FATIAO_DATA_ROOT']
+            if (!dataRoot) throw new Error('data root not initialized')
+            const sessionCwd = resolveSessionCwd(doc.sessionId, dataRoot)
+            const { join: pjoin3 } = await import('path')
+            const direct = pjoin3(sessionCwd, raw)
+            if (existsSync(direct)) abs = direct
+            else {
+              // also try dataRoot-relative
+              const cand2 = resolveArtifactPath(raw)
+              if (existsSync(cand2)) abs = cand2
+              else throw new Error('File not found')
+            }
+          }
+        }
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+      if (!existsSync(abs) || !statSync(abs).isFile()) {
+        return failure('源文件不存在', FatiaoErrorCode.ARTIFACT_NOT_FOUND)
+      }
+      const ext = extname(abs).toLowerCase() as OfficeExt
+      const officeExts: Record<string, OfficeExt> = { '.docx': '.docx', '.xlsx': '.xlsx', '.pptx': '.pptx' }
+      const oe = officeExts[ext]
+      if (!oe) return failure('不支持的文件类型')
+      let ingested: { content: ArtifactContent; format: ArtifactFormatType }
+      try {
+        ingested = await cachedIngestOffice({ abs, ext: oe, relPath: raw, name: (doc.content as { name?: string }).name, size: (doc.content as { size?: number }).size, mime: (doc.content as { mime?: string }).mime })
+      } catch (err) {
+        return failure(err instanceof Error ? err.message : String(err))
+      }
+      // ingest returned file fallback → treat as failure, keep old content
+      if (ingested.content.format === 'file' || ingested.content.format === 'office') {
+        return failure('解析失败，产物保持不变')
+      }
+      const next: ArtifactDocumentType = {
+        ...doc,
+        format: ingested.format,
+        content: ingested.content,
+        updatedAt: Date.now(),
+        pipelineVersion: CURRENT_PIPELINE_VERSION,
+      }
+      const parsed2 = ArtifactDocument.safeParse(next)
+      if (!parsed2.success) return failure(formatZodError(parsed2.error))
+      await saveArtifact(parsed2.data)
+      // sub-step: deck media — warn but keep re-ingested model
+      if (oe === '.pptx' && parsed2.data.content.format === 'deck') {
+        try { await persistDeckMedia(parsed2.data.id, abs) } catch (err) { console.warn('[artifact:reingest] persistDeckMedia failed:', err instanceof Error ? err.message : String(err)) }
+      }
+      const notifier = getArtifactChangeNotifier()
+      if (notifier) notifier({ artifactId: parsed2.data.id, sessionId: parsed2.data.sessionId })
+      return success(parsed2.data)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
   ipcMain.handle('artifact:getFilePreview', async (_e, params: unknown): Promise<Result<{ html: string }>> => {
     try {
       const parsed = FileIdParams.safeParse(params)

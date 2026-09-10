@@ -72,13 +72,12 @@ function EditableEditor({
   const fromDocx =
     typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
   const htmlFromPptx = format === 'html' && typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)
-  const isNativeHtml = format === 'html' && /\.html?$/i.test(sourcePath ?? '')
   // format stays 'file' after hydrate, but content is html/spreadsheet; sourcePath
   // still points at original office file — treat as office for export UX.
   const officeFile = format === 'file' && /\.(docx|xlsx|pptx)$/i.test(sourcePath ?? '')
   const showCodeToggle =
     (format === 'document' && !isPlainTextSource(sourcePath)) ||
-    (format === 'html' && !fromDocx && !htmlFromPptx && !isNativeHtml)
+    (format === 'html' && !fromDocx && !htmlFromPptx)
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
     if (exportState === 'exporting') return
@@ -190,6 +189,33 @@ function EditableEditor({
                 title={t(locale, 'output.download')}
                 aria-label={t(locale, 'output.download')}
               />
+            ) : format === 'deck' ? (
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'pptx',
+                      label: t(locale, 'output.exportPptx'),
+                      onClick: () => handleExport('pptx' as const),
+                    },
+                    {
+                      key: 'pdf',
+                      label: t(locale, 'output.exportPdf'),
+                      onClick: () => handleExport('pdf'),
+                    },
+                  ],
+                }}
+                trigger={['click']}
+              >
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<DownloadOutlined />}
+                  loading={exportState === 'exporting'}
+                  title={t(locale, 'output.download')}
+                  aria-label={t(locale, 'output.download')}
+                />
+              </Dropdown>
             ) : format === 'html' || officeFile ? (
               <Dropdown
                 menu={{
@@ -287,7 +313,7 @@ function EditableEditor({
           locale={locale}
           draft={draft}
           setDraft={setDraft}
-          showCode={isNativeHtml || showCode}
+          showCode={showCode}
           sourcePath={sourcePath}
           applyEpoch={applyEpoch}
         />
@@ -340,7 +366,7 @@ function EditorBody({
     case 'doc':
       return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
     case 'deck':
-      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
     case 'sheet':
       return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
     case 'spreadsheet':
@@ -376,7 +402,7 @@ function EditorBody({
       // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
       if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} />
       if (draft?.type === 'sheet') return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
-      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
       const extPath =
         sourcePath || (draft && draft.type === 'file' ? draft.path : '') || ''
       if (/\.xlsx$/i.test(extPath) && draft?.type === 'spreadsheet')

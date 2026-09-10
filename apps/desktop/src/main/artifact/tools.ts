@@ -6,7 +6,7 @@ import {
   tryUnlinkPreviewFile,
 } from './store'
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
-import { ingestOfficeHtml, type OfficeExt } from './officeIngest'
+import { ingestOfficeHtml, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { createHash } from 'crypto'
 import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync, unlinkSync } from 'fs'
@@ -413,6 +413,7 @@ export async function importSessionCwdFile(opts: {
     artifactIdForDiag = artifactId
 
     const now = Date.now()
+    const { CURRENT_PIPELINE_VERSION: PV } = await import('./officeModel')
     const doc: ArtifactDocumentType = {
       id: artifactId,
       sessionId: opts.sessionId,
@@ -423,6 +424,7 @@ export async function importSessionCwdFile(opts: {
       updatedAt: now,
       content: contentForSave,
       sourcePath: relKey,
+      ...(built.format === 'doc' || built.format === 'deck' || built.format === 'sheet' ? { pipelineVersion: PV } : {}),
     }
     // 仅复用时清理孤儿 preview（覆盖旧 json 且新内容无 spill）；新建卡旧卡资源保留
     if (reuse) {
@@ -431,6 +433,10 @@ export async function importSessionCwdFile(opts: {
     }
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
+    // ponytail: single impl via persistDeckMedia (re-opens zip, content-addressed, non-fatal). Upgrade when buildImportedContent carries entries.
+    if (extLocal === '.pptx' && !opts.signal?.aborted) {
+      try { await persistDeckMedia(artifactId, abs, opts.signal) } catch {}
+    }
     importIndex.set(key, { id: artifactId, hash: newHash })
     const broadcastWithRetry = (attempt: number): void => {
       void import('./ipc')
