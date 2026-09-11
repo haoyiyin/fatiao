@@ -52,7 +52,7 @@ export function computeDisplayMap(
       const c = entry.cell
       if (c.formula !== undefined) {
         // ponytail: synthesize '='+formula so createEvalContext recognizes it as formula; upgrade when engine supports separate formula field
-        return { t: 's', v: `=${c.formula}` } as CellValueLike
+        return { t: 's', v: `=${c.formula.replace(/^=/, '')}` } as CellValueLike
       }
       const v = c.value
       if (!v) return undefined

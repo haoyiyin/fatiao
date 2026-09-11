@@ -650,7 +650,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                   const displayRow = row + 1
                   const displayCol = col + 1
                   const entry = cellIndex.get(key)
-                  const formulaText = entry?.cell.formula !== undefined ? `=${entry.cell.formula}` : undefined
+                  const formulaText = entry?.cell.formula !== undefined ? `=${entry.cell.formula.replace(/^=/, '')}` : undefined
                   const isFocused = focusedKey === key
                   // Excel rule: while a cell is focused (editing), show RAW value so the user edits the number, not the formatted string.
                   // Because the focused branch reads raw ?? formulaText ?? raw value, it cannot lose an in-progress edit: the keystroke is already in rawEdits before the display recomputes.

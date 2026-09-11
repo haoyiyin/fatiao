@@ -176,13 +176,15 @@ else {
     const byRef = new Map(sh.cells.map(c => [c.ref, c]))
     const a3 = byRef.get('A3')
     assert(a3 !== undefined, 'xlsx formula A3 exists')
-    assert(a3.formula === 'SUM(A1:A2)', `xlsx formula A3.formula===SUM(A1:A2) (got ${a3.formula})`)
+    // canonical in-memory form is '=…' (parseSheet normalizes bare <f> to '='-prefixed)
+    assert(a3.formula === '=SUM(A1:A2)', `xlsx formula A3.formula==='=SUM(A1:A2)' (got ${a3.formula})`)
     assert(a3.value.t === 'n' && a3.value.v === 3, `xlsx formula A3 cached value 3 (got ${a3.value.t}:${a3.value.v})`)
     const b1 = byRef.get('B1')
     assert(b1 !== undefined && b1.value.t === 's' && b1.value.v === 'hello', `xlsx formula B1 plain string round-trips (got ${b1?.value?.v})`)
     const c1 = byRef.get('C1')
     assert(c1 !== undefined, 'xlsx formula C1 exists')
-    assert(c1.formula === `SUM('My Sheet'!A1:B2)&"x"`, `xlsx formula C1 entity decode (got ${c1.formula})`)
+    // canonical is '=…' (same normalization as A3)
+    assert(c1.formula === `=SUM('My Sheet'!A1:B2)&"x"`, `xlsx formula C1 entity decode canonical '=…' (got ${c1.formula})`)
     const origFormulaA3 = a3.formula
     const origFormulaC1 = c1.formula
     // export and inspect xml
