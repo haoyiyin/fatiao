@@ -10,7 +10,7 @@ function ok(cond, label) { assert.ok(cond, label); n++; console.log('PASS', labe
 function eq(a, b, label) { assert.deepStrictEqual(a, b, label); n++; console.log('PASS', label) }
 
 const mod = await import('./sheetStyleEdits.ts')
-const { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setStrike, setFontSize, setFontName, setFontColor, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting } = mod
+const { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setStrike, setFontSize, setFontName, setFontColor, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay } = mod
 
 ok(existsSync(join(here, 'sheetStyleEdits.ts')), 'sheetStyleEdits.ts exists')
 {
@@ -237,6 +237,58 @@ function hasNoIndices(s) {
     clearFormatting(cell(undefined))
   } catch { threw = true }
   ok(!threw, 'no throw on cell with no style')
+}
+
+// 9. formatCellDisplay — pure display formatter
+{
+  ok(typeof formatCellDisplay === 'function', 'exports formatCellDisplay')
+  const nFmt = (code) => ({ numFmt: code })
+  const num = (v) => ({ t: 'n', v })
+  const str = (v) => ({ t: 's', v })
+  // each preset exact strings
+  eq(formatCellDisplay(num(12.3456), nFmt('General')), '12.3456', 'General shows raw')
+  eq(formatCellDisplay(num(12.3456), nFmt('0.00')), '12.35', '0.00 two decimals')
+  eq(formatCellDisplay(num(0.1234), nFmt('0.00%')), '12.34%', '0.00% fraction')
+  eq(formatCellDisplay(num(1234567), nFmt('#,##0')), '1,234,567', '#,##0 large with commas')
+  eq(formatCellDisplay(num(44961), nFmt('yyyy-mm-dd')), '2023-02-04', 'date serial 44961')
+  eq(formatCellDisplay(num(60), nFmt('yyyy-mm-dd')), '1900-02-29', 'date quirk serial 60')
+  eq(formatCellDisplay(str('hello'), nFmt('@')), 'hello', '@ text passthrough for string')
+  eq(formatCellDisplay(num(7), nFmt('@')), '7', '@ numeric falls back to raw')
+  eq(formatCellDisplay(num(12.345), undefined), '12.345', 'missing style returns raw')
+  // general no trailing .0
+  eq(formatCellDisplay(num(12), nFmt('General')), '12', 'General int no trailing .0')
+  // common imported codes
+  eq(formatCellDisplay(num(0.1234), nFmt('0%')), '12%', '0% imported')
+  eq(formatCellDisplay(num(1234.5), nFmt('#,##0.00')), '1,234.50', '#,##0.00 imported')
+  eq(formatCellDisplay(num(1.26), nFmt('0.0')), '1.3', '0.0 imported')
+  // negative, zero
+  eq(formatCellDisplay(num(-12.345), nFmt('0.00')), '-12.35', '0.00 negative')
+  eq(formatCellDisplay(num(0), nFmt('0.00')), '0.00', '0.00 zero')
+  eq(formatCellDisplay(num(-0.1234), nFmt('0.00%')), '-12.34%', '0.00% negative fraction')
+  eq(formatCellDisplay(num(-1234567), nFmt('#,##0')), '-1,234,567', '#,##0 negative large')
+  eq(formatCellDisplay(num(-1234.5), nFmt('#,##0.00')), '-1,234.50', '#,##0.00 negative')
+  // display formatter is coupled to presets: every preset code must format numerics (no silent no-op)
+  for (const p of NUMBER_FORMAT_PRESETS) {
+    const out = formatCellDisplay(num(1234.5), nFmt(p.code))
+    ok(typeof out === 'string' && out.length > 0, `formatCellDisplay handles preset ${p.code}`)
+    if (p.code === 'General' || p.code === '@') ok(out === '1234.5', `preset ${p.code} formats as raw`)
+  }
+  // unknown code fallback
+  eq(formatCellDisplay(num(12.345), nFmt('m/d/yyyy')), '12.345', 'unknown code fallback raw')
+  // ponytail: ceiling is 8 codes; fallback asserted above — add parser when custom codes needed.
+  // malformed / non-numeric inputs
+  eq(formatCellDisplay(str('hello'), nFmt('0.00')), 'hello', 'string with numeric format returns text')
+  eq(formatCellDisplay({ t: 'b', v: true }, nFmt('0.00')), 'TRUE', 'boolean true')
+  eq(formatCellDisplay({ t: 'b', v: false }, nFmt('0.00')), 'FALSE', 'boolean false')
+  eq(formatCellDisplay({ t: 'e' }, nFmt('0.00')), '#REF!', 'error type')
+  eq(formatCellDisplay(null, nFmt('0.00')), '', 'null value empty')
+  eq(formatCellDisplay(undefined, nFmt('0.00')), '', 'undefined value empty')
+  let threw = false
+  try { formatCellDisplay(null, undefined); formatCellDisplay({ t: 's', v: '' }, undefined); formatCellDisplay({ t: 'e' }, undefined) } catch { threw = true }
+  ok(!threw, 'formatCellDisplay never throws on malformed')
+  // purity: not mutating
+  const v0 = num(1.5); const s0 = nFmt('0.00'); const snap = JSON.stringify({ v: v0, s: s0 })
+  formatCellDisplay(v0, s0); eq(JSON.stringify({ v: v0, s: s0 }), snap, 'formatCellDisplay pure')
 }
 
 console.log(`All sheetStyleEdits.selfcheck assertions passed: ${n}`)

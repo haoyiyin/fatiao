@@ -1,6 +1,6 @@
 // Pure, dependency-free cell style edits.
 // No React / DOM / I/O.
-import type { SheetCell, SheetCellStyle, SheetAlignment } from '@fatiao/shared'
+import type { CellValue, SheetCell, SheetCellStyle, SheetAlignment } from '@fatiao/shared'
 
 // Sentinel: an edited style carries NO raw index tuple (xf / numFmtId / fontId / fillId / borderId).
 // Why: SheetCellStyle from the importer keeps the verbatim indices so an *unchanged* cell can
@@ -24,6 +24,74 @@ export const NUMBER_FORMAT_PRESETS: ReadonlyArray<NumberFormatPreset> = [
   { label: 'yyyy-mm-dd', code: 'yyyy-mm-dd', id: 14 },
   { label: '文本', code: '@', id: 49 },
 ]
+
+// Single source of truth for display formatting. This formatter is intentionally
+// coupled to NUMBER_FORMAT_PRESETS: every preset code is handled below so the
+// dropdown and the grid cannot drift (add a preset → add a branch here).
+// Date handling uses the Excel 1900 system with the 1900-02-29 leap-year quirk
+// preserved (serial 60 → 1900-02-29), so files round-trip the way Excel shows them.
+// Pure, dependency-free, no Intl (manual comma grouping, toFixed) to avoid locale drift.
+function formatWithCommas(n: number, decimals: number): string {
+  const sign = n < 0 ? '-' : ''
+  const abs = Math.abs(n)
+  const fixed = abs.toFixed(decimals)
+  const [intPart, fracPart] = fixed.split('.')
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return fracPart != null ? `${sign}${grouped}.${fracPart}` : `${sign}${grouped}`
+}
+
+function excelSerialToISO(serial: number): string {
+  const s = Math.floor(serial)
+  if (s === 60) return '1900-02-29'
+  const adjusted = s > 60 ? s - 1 : s
+  const base = Date.UTC(1899, 11, 31)
+  const ms = base + adjusted * 86400000
+  const d = new Date(ms)
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+/**
+ * Pure display formatter. Applies `style.numFmt` to a numeric CellValue and
+ * returns the exact string the grid should show. Non-numeric / empty / error
+ * values and a missing style return sensible text without throwing.
+ */
+export function formatCellDisplay(
+  value: CellValue | null | undefined,
+  style: SheetCellStyle | undefined,
+  _opts?: unknown,
+): string {
+  if (value == null) return ''
+  const t = (value as CellValue).t
+  if (t === 'e') return '#REF!'
+  const v: unknown = (value as unknown as { v?: unknown }).v
+  if (t === 's') return String(v ?? '')
+  if (t === 'b') return v ? 'TRUE' : 'FALSE'
+  if (t !== 'n') {
+    // empty or unknown shape: fall back to raw v if present
+    if (v != null) return String(v)
+    return ''
+  }
+  const n = v as number
+  if (!Number.isFinite(n)) return String(v)
+  const code = style?.numFmt?.trim() ?? ''
+  if (!code || code.toLowerCase() === 'general') return String(n)
+  if (code === '@') return String(n)
+  // date preset (the only date code in presets)
+  if (code === 'yyyy-mm-dd') return excelSerialToISO(n)
+  // core presets
+  if (code === '0.00') return n.toFixed(2)
+  if (code === '0.00%') return `${(n * 100).toFixed(2)}%`
+  if (code === '#,##0') return formatWithCommas(Math.round(n), 0)
+  // common imported codes
+  if (code === '0%') return `${Math.round(n * 100)}%`
+  if (code === '#,##0.00') return formatWithCommas(n, 2)
+  if (code === '0.0') return n.toFixed(1)
+  // ponytail: ceiling is 8 codes (6 presets + 0%, #,##0.00, 0.0); unknown codes fall back to String(v) — add a real formatCode parser when custom codes needed.
+  return String(n)
+}
 
 const PRESET_BY_ID = new Map<number, string>(NUMBER_FORMAT_PRESETS.filter((p) => p.id != null).map((p) => [p.id as number, p.code]))
 // also allow lookup by code for round-trip checks (not exported, tested via presets)
