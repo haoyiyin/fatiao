@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactContent, DraftKind } from './useArtifactDraft'
 import type { CellValue, SheetCell, SheetModel, SheetTab } from '../artifactContent'
 import { FUNCTIONS } from './formulaFunctions'
+import { parseA1 } from './formulaEval'
 import { buildCellIndex, computeDisplayMap, applyRawEdit, colWidthToPx, pxToColWidth, setColWidth, setRowHeight } from './sheetCells'
 import { insertRowAt, deleteRowAt, insertColAt, deleteColAt } from './sheetOps'
+import { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay } from './sheetStyleEdits'
 
 interface SheetEditorProps {
   draft: ArtifactContent | null
@@ -248,6 +250,46 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
   const pushedRawRef = useRef<Record<string, string>>({})
   // last focused cell — target of the row/column insert-delete buttons
   const activeRef = useRef<{ row: number; col: number }>({ row: 0, col: 0 })
+  const [focusedKey, setFocusedKey] = useState<string | null>(null)
+  const activeStyle = useMemo(() => {
+    if (!focusedKey) return undefined
+    return cellIndex.get(focusedKey)?.cell.style
+  }, [cellIndex, focusedKey])
+
+  // style change is one deliberate undo step -> 'structural'
+  const applyStyle = useCallback((updater: (cell: SheetCell) => SheetCell) => {
+    if (!isSheetEditorContent(draft)) return
+    const curTab = draft.sheet.sheets[0]
+    if (!curTab) return
+    const { row, col } = activeRef.current
+    const key = `${row}-${col}`
+    const entry = cellIndex.get(key)
+    // synthesize a cell if none exists (empty cell can still have style)
+    const base: SheetCell = entry ? entry.cell : { ref: `${colLetter(col)}${row + 1}`, row, col, value: { t: 's', v: '' } }
+    const nextCell = updater(base)
+    let nextCells: SheetCell[]
+    if (!entry && !nextCell.style) return
+    if (!entry) {
+      nextCells = [...curTab.cells, nextCell]
+    } else if (!nextCell.style) {
+      nextCells = curTab.cells.map(c => {
+        let r:number|undefined,c2:number|undefined
+        if(c.ref){ const pp=parseA1(c.ref); if(pp){r=pp.row;c2=pp.col} }
+        if(r===undefined||c2===undefined){r=c.row;c2=c.col}
+        return r===row&&c2===col ? nextCell : c
+      })
+    } else {
+      nextCells = curTab.cells.map(c => {
+        let r:number|undefined,c2:number|undefined
+        if(c.ref){ const pp=parseA1(c.ref); if(pp){r=pp.row;c2=pp.col} }
+        if(r===undefined||c2===undefined){r=c.row;c2=c.col}
+        return r===row&&c2===col ? nextCell : c
+      })
+    }
+    const nextTab: SheetTab = { ...curTab, cells: nextCells }
+    commitTab(nextTab, 'structural')
+  }, [draft, cellIndex, commitTab])
+
   useEffect(() => { rawEditsRef.current = rawEdits }, [rawEdits])
   useEffect(() => { applyCellsRef.current = applyCells }, [applyCells])
   // ponytail: flush pending rawEdits on unmount / window blur so switching artifacts does not lose edits (key={artifactId} in OutputPanel is primary isolation)
@@ -337,7 +379,7 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
 
   return (
     <div className="bp-sheet-editor">
-      <div className="bp-sheet-toolbar" style={{ display: 'flex', gap: 4, padding: '2px 0' }}>
+      <div className="bp-sheet-toolbar" style={{ display: 'flex', gap: 4, padding: '2px 0', alignItems: 'center', flexWrap: 'wrap' }}>
         {([
           ['insertRow', locale === 'zh' ? '插入行' : 'Insert row'],
           ['deleteRow', locale === 'zh' ? '删除行' : 'Delete row'],
@@ -348,6 +390,29 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
             {label}
           </button>
         ))}
+        <span style={{ width: 8 }} />
+        <button type="button" className="bp-sheet-style-btn" aria-label="Bold" data-active={activeStyle?.font?.bold ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setBold(c, !c.style?.font?.bold))} style={{ fontWeight: 700 }}>B</button>
+        <button type="button" className="bp-sheet-style-btn" aria-label="Italic" data-active={activeStyle?.font?.italic ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setItalic(c, !c.style?.font?.italic))} style={{ fontStyle: 'italic' }}>I</button>
+        <button type="button" className="bp-sheet-style-btn" aria-label="Underline" data-active={activeStyle?.font?.underline ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setUnderline(c, !c.style?.font?.underline))} style={{ textDecoration: 'underline' }}>U</button>
+        <span style={{ width: 4 }} />
+        <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }} aria-label="Fill color">
+          {(['#FFEB3B', '#FFCDD2', '#C8E6C9', '#BBDEFB', '#FFE0B2', '#E1BEE7'] as const).map(col => (
+            <button key={col} type="button" aria-label={`Fill ${col}`} data-active={activeStyle?.fill?.fgColor === col ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setFillColor(c, c.style?.fill?.fgColor === col ? null : col))} style={{ width: 18, height: 18, background: col, border: '1px solid #999', borderRadius: 2 }} />
+          ))}
+          <button type="button" aria-label="Clear fill" disabled={focusedKey == null} onClick={() => applyStyle(c => setFillColor(c, null))} style={{ fontSize: 11, padding: '2px 4px' }}>✕</button>
+        </span>
+        <span style={{ width: 4 }} />
+        <span style={{ display: 'inline-flex', gap: 2 }} aria-label="Alignment">
+          {(['left', 'center', 'right'] as const).map(a => (
+            <button key={a} type="button" aria-label={`Align ${a}`} data-active={activeStyle?.alignment?.horizontal === a ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setHorizontalAlignment(c, c.style?.alignment?.horizontal === a ? null : a))} style={{ fontSize: 11, padding: '2px 6px' }}>{a === 'left' ? '⟵' : a === 'center' ? '⟷' : '⟶'}</button>
+          ))}
+        </span>
+        <select aria-label="Number format" disabled={focusedKey == null} value={activeStyle?.numFmt ?? 'General'} onChange={e => { const v = e.target.value; applyStyle(c => setNumberFormat(c, v === 'General' ? null : v)) }} style={{ fontSize: 12, padding: '2px 4px' }}>
+          {NUMBER_FORMAT_PRESETS.map(pr => (
+            <option key={pr.code} value={pr.code}>{pr.label}</option>
+          ))}
+        </select>
+        <button type="button" aria-label="Clear formatting" disabled={focusedKey == null} onClick={() => applyStyle(c => clearFormatting(c))} style={{ fontSize: 11, padding: '2px 6px' }}>Clear</button>
       </div>
       <div className="bp-sheet-grid" style={{ overflow: 'auto' }}>
         <table className="bp-sheet-table" style={{ borderCollapse: 'collapse', tableLayout: 'fixed' }}>
@@ -413,12 +478,27 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                   const displayCol = col + 1
                   const entry = cellIndex.get(key)
                   const formulaText = entry?.cell.formula !== undefined ? `=${entry.cell.formula}` : undefined
+                  const isFocused = focusedKey === key
+                  // Excel rule: while a cell is focused (editing), show RAW value so the user edits the number, not the formatted string.
+                  // The switch uses focusedKey (set onFocus, cleared onBlur) and rawEdits (which holds the in-progress keystroke).
+                  // Because the focused branch reads raw ?? formulaText ?? raw value, it cannot lose an in-progress edit: the keystroke is already in rawEdits before the display recomputes.
                   let displayValue: string
-                  if (raw !== undefined) displayValue = raw
-                  else if (entry?.cell.formula !== undefined) displayValue = displayMap.get(key) ?? ''
-                  else displayValue = displayMap.get(key) ?? cellToString(cellMap.get(key))
+                  if (isFocused) {
+                    if (raw !== undefined) displayValue = raw
+                    else if (formulaText !== undefined) displayValue = formulaText
+                    else displayValue = cellToString(entry?.cell.value)
+                  } else {
+                    if (raw !== undefined) {
+                      // echo guard keeps raw for the editing cell only; non-focused raw is an echo that will be dropped — but while present show it raw to avoid flash
+                      displayValue = raw
+                    } else if (entry?.cell.formula !== undefined) displayValue = displayMap.get(key) ?? ''
+                    else displayValue = formatCellDisplay(entry?.cell.value, entry?.cell.style)
+                  }
+                  const st = entry?.cell.style
+                  const cellFill = st?.fill?.fgColor
+                  const cellAlign = st?.alignment?.horizontal
                   return (
-                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0 }}>
+                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0, background: cellFill ?? undefined, textAlign: (cellAlign as unknown as React.CSSProperties['textAlign']) ?? undefined } as React.CSSProperties}>
                       <input
                         className="bp-sheet-input"
                         data-bp-row={displayRow}
@@ -427,10 +507,10 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                         onFocus={(e) => {
                           editingKeyRef.current = key
                           activeRef.current = { row, col }
+                          setFocusedKey(key)
                           if (raw !== undefined) return
                           if (formulaText !== undefined) {
                             const el = e.target as HTMLInputElement
-                            // defer to avoid fighting controlled value
                             queueMicrotask(() => {
                               setRawEdits((prev) => ({ ...prev, [key]: formulaText }))
                             })
@@ -439,15 +519,13 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                         }}
                         onChange={(e) => {
                           const next = e.target.value
-                          // instant visuals from the local buffer (keeps "1." / "01" on screen)…
                           setRawEdits((prev) => ({ ...prev, [key]: next }))
-                          // …and the model reaches the draft on this very keystroke: kind 'text' folds
-                          // it into the current typing burst. No timer here — the shell owns the cadence.
                           updateCell(row, col, next, 'text')
                         }}
                         onBlur={(e) => {
                           const nextRaw = e.target.value
                           if (editingKeyRef.current === key) editingKeyRef.current = null
+                          setFocusedKey(k => k === key ? null : k)
                           delete lastPushedRef.current[key]
                           delete pushedRawRef.current[key]
                           setRawEdits((prev) => {
@@ -457,7 +535,17 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                           })
                           updateCell(row, col, nextRaw, 'text')
                         }}
-                        style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #ddd', padding: '4px 6px' }}
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          border: '1px solid #ddd',
+                          padding: '4px 6px',
+                          fontWeight: st?.font?.bold ? 700 : undefined,
+                          fontStyle: st?.font?.italic ? 'italic' : undefined,
+                          textDecoration: [st?.font?.underline ? 'underline' : '', st?.font?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
+                          background: cellFill ?? undefined,
+                          textAlign: (cellAlign === 'left' ? 'left' : cellAlign === 'center' ? 'center' : cellAlign === 'right' ? 'right' : undefined) as React.CSSProperties['textAlign'],
+                        }}
                       />
                     </td>
                   )

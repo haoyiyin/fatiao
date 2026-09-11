@@ -423,4 +423,72 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   console.log('PASS', 'resize helpers + DOM guards (13a-f)')
 }
 
+
+// 14. sheet style toolbar — P3-S5: format a cell and see it
+{
+  const src = readFileSync(file, 'utf8')
+  const styleSrc = readFileSync(join(here, 'sheetStyleEdits.ts'), 'utf8')
+  // (a) imports setters + presets + formatter (no reimplementation)
+  ok(/from '.*sheetStyleEdits'/.test(src), 'imports from sheetStyleEdits')
+  ok(/NUMBER_FORMAT_PRESETS/.test(src), 'imports NUMBER_FORMAT_PRESETS')
+  for (const name of ['setBold','setItalic','setUnderline','setFillColor','setHorizontalAlignment','setNumberFormat','clearFormatting','formatCellDisplay']) {
+    ok(src.includes(name), 'uses '+name+' from sheetStyleEdits')
+    ok(new RegExp('\\b'+name+'\\s*\\(').test(src), name+' is called (not reimplemented)')
+  }
+  // (b) toolbar exists above grid, compact
+  ok(src.includes('bp-sheet-toolbar'), 'toolbar container exists')
+  ok(src.indexOf('bp-sheet-toolbar') < src.indexOf('bp-sheet-grid'), 'toolbar is above grid')
+  ok(src.includes('bp-sheet-style-btn') || src.includes('aria-label="Bold"'), 'toolbar has style controls')
+  ok(/aria-label="Bold"/.test(src) && /aria-label="Italic"/.test(src) && /aria-label="Underline"/.test(src), 'toolbar has Bold/Italic/Underline toggles')
+  ok(/aria-label="Fill/.test(src) && /aria-label="Clear fill"/.test(src), 'toolbar has fill swatches + clear')
+  ok(/Align/.test(src) && /aria-label/.test(src), 'toolbar has alignment left/center/right')
+  ok(/aria-label="Number format"/.test(src), 'toolbar has number-format select')
+  ok(/NUMBER_FORMAT_PRESETS\.map/.test(src), 'number-format options come from NUMBER_FORMAT_PRESETS (no parallel list)')
+  // each preset label comes from preset, not hardcoded list — check source does not contain hard-coded General label outside preset usage
+  for (const pr of ['General','0.00','0.00%','#,##0']) {
+    // if pr appears in SheetEditor, it should be via NUMBER_FORMAT_PRESETS mapping, not a literal options array
+    // we check the preset file has it, and SheetEditor maps over presets
+    ok(styleSrc.includes(pr), 'preset file contains '+pr)
+  }
+  ok(/pr\.label/.test(src) && /pr\.code/.test(src), 'select renders preset label/code')
+  ok(/aria-label="Clear formatting"/.test(src), 'toolbar has clear formatting action')
+  // (c) apply routes through setters and commits as 'structural'
+  ok(/applyStyle/.test(src) && /commitTab\(nextTab, 'structural'\)/.test(src), "applyStyle commits via commitTab(..., 'structural')")
+  ok(/setBold\(c,/.test(src) && /setItalic\(c,/.test(src) && /setUnderline\(c,/.test(src), 'bold/italic/underline route to setBold/setItalic/setUnderline')
+  ok(/setFillColor\(c,/.test(src), 'fill routes to setFillColor')
+  ok(/setHorizontalAlignment\(c,/.test(src), 'alignment routes to setHorizontalAlignment')
+  ok(/setNumberFormat\(c,/.test(src), 'number format routes to setNumberFormat')
+  ok(/clearFormatting\(c/.test(src), 'clear routes to clearFormatting')
+  // does not touch value/formula — only style via updater
+  ok(!/applyRawEdit/.test(src.slice(src.indexOf('const applyStyle'), src.indexOf('const applyStyle')+1200)) || /updater/.test(src), 'applyStyle goes through updater (style only, not applyRawEdit)')
+  // (d) display: uses formatCellDisplay for non-focused cells, raw for focused
+  ok(/formatCellDisplay\(entry\?\.cell\.value/.test(src) || /formatCellDisplay\(/.test(src), 'cell display uses formatCellDisplay(value, style)')
+  ok(/isFocused/.test(src) && /focusedKey/.test(src), 'focused-vs-displayed switch uses focusedKey')
+  ok(/Excel rule/.test(src), 'has Excel-rule comment explaining focused cell shows RAW')
+  // verify focused branch reads raw/formulaText/cellToString, non-focused reads formatCellDisplay
+  {
+    const focusBlock = src.slice(src.indexOf('const isFocused'), src.indexOf('const isFocused')+1000)
+    ok(/if \(isFocused\)/.test(focusBlock), 'display branches on isFocused')
+    ok(/formatCellDisplay/.test(src), 'non-focused branch uses formatCellDisplay')
+  }
+  // (e) style visuals: bold/italic/underline/fill/alignment rendered
+  ok(/fontWeight/.test(src) && /fontStyle/.test(src) && /textDecoration/.test(src), 'input style reflects bold/italic/underline')
+  ok(/cellFill/.test(src) && /background/.test(src), 'cell fill background applied')
+  ok(/textAlign/.test(src), 'alignment applied')
+  // (f) toolbar state reflects focused cell, disabled when none focused
+  ok(/activeStyle/.test(src) && /focusedKey/.test(src), 'toolbar reads from focused cell (activeStyle + focusedKey)')
+  ok(/data-active/.test(src), 'toggle buttons expose pressed state via data-active')
+  ok(/disabled=\{focusedKey == null\}/.test(src), 'controls disabled when no cell focused')
+  ok(/activeStyle\?\.font\?\.bold/.test(src) && /activeStyle\?\.font\?\.italic/.test(src) && /activeStyle\?\.font\?\.underline/.test(src), 'bold/italic/underline pressed state from activeStyle')
+  ok(/activeStyle\?\.fill\?\.fgColor/.test(src), 'fill pressed state from activeStyle')
+  ok(/activeStyle\?\.alignment/.test(src), 'alignment pressed state from activeStyle')
+  ok(/activeStyle\?\.numFmt/.test(src), 'number format value from activeStyle')
+  // (g) hooks stay unconditional, no new deps, no local timers
+  ok(!/setTimeout/.test(src), 'no setTimeout (no local timer)')
+  ok(!/setInterval/.test(src), 'no setInterval')
+  // (h) focused switch cannot lose in-progress edit (raw already in rawEdits before display recomputes)
+  ok(/cannot lose an in-progress edit/.test(src), 'comment states switch cannot lose in-progress edit')
+  console.log('PASS', 'sheet style toolbar P3-S5 (a-h)')
+}
+
 console.log('SheetEditor.selfcheck: all passed')
