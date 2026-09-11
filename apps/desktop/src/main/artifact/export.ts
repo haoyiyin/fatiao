@@ -30,6 +30,26 @@ function sanitizeFilename(title: string): string {
   return safe
 }
 
+// ── Export filename ──
+// An artifact's `title` already contains its extension (the chat card shows "notes.md"),
+// so naively appending the target ext yields a doubled extension (报告.docx.docx).
+// REPLACE the trailing extension instead of stacking it.
+const TRAILING_EXT_RE = /(?:\.[^.\s]*)?[.\s]*$/
+
+export function exportFileName(title: string | undefined, ext: string, fallback = 'artifact'): string {
+  // `title` can carry path structure — an imported file's name may be "a/b.md", "../../x" or
+  // "C:\Users\y\x.docx" — and it flows straight into dialog defaultPath, which would point the
+  // save dialog outside the intended directory. Keep only the last real path segment
+  // (dropping empty / "." / ".." traversal segments) so the result is always a plain file name.
+  const leaf = (title ?? '').split(/[\\/]/).filter((s) => s !== '' && s !== '.' && s !== '..').pop() ?? ''
+  // Drop only the last extension (and any trailing dot/space: "notes." → "notes"), then append.
+  // Leading dots are a NAME, not an extension, so they are held back first: that keeps dotfiles
+  // ("..hidden" → ".hidden.pdf") while a dots-only/empty base (".", "..", "...") still falls back.
+  const body = leaf.replace(/^\.+/, '').replace(TRAILING_EXT_RE, '')
+  const base = (leaf.startsWith('.') ? '.' : '') + body
+  return `${body ? base : fallback}.${ext}`
+}
+
 // ── Resolve export format ──
 
 export function resolveExportFormat(

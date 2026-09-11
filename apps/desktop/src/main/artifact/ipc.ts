@@ -18,7 +18,7 @@ import {
   assertSafeArtifactId,
   resolveArtifactPath,
 } from './store'
-import { exportArtifactFile, resolveExportFormat } from './export'
+import { exportArtifactFile, exportFileName, resolveExportFormat } from './export'
 import { ingestOffice, officeFileContent, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { ensurePdfGenerated } from './pdf/generate'
 import { readFileSync, statSync, existsSync, writeFileSync, copyFileSync } from 'fs'
@@ -680,7 +680,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         }
         const { canceled, filePath } = await dialog.showSaveDialog(win, {
           title: '导出产物',
-          defaultPath: `${doc.title || 'artifact'}.${sub}`,
+          defaultPath: exportFileName(doc.title, sub),
           filters: [{ name: sub.toUpperCase(), extensions: [sub] }],
         })
         if (canceled || !filePath) {
@@ -699,7 +699,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
 
       const { canceled, filePath } = await dialog.showSaveDialog(win, {
         title: '导出产物',
-        defaultPath: `${doc.title || 'artifact'}.${format.ext}`,
+        defaultPath: exportFileName(doc.title, format.ext),
         filters: [{ name: filterExt, extensions: [format.ext] }],
       })
 
@@ -795,7 +795,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
         const fmt = resolveExportFormat(doc, binary)
         const win = getMainWindow?.()
         if (!win) return failure('No main window available for save dialog')
-        const defaultName = `${doc.title || 'artifact'}.${fmt.ext}`
+        const defaultName = exportFileName(doc.title, fmt.ext)
         const { canceled, filePath } = await dialog.showSaveDialog(win, {
           title: '另存文件',
           defaultPath: defaultName,
@@ -811,7 +811,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
       let defaultName: string
       if (doc.content.format === 'office') {
         abs = resolveArtifactPath(doc.content.path)
-        defaultName = `${doc.title || 'artifact'}.${doc.content.sub}`
+        defaultName = exportFileName(doc.title, doc.content.sub)
       } else {
         abs = resolveFileArtifactAbs(doc)
         defaultName = (doc.content.format === 'file' && doc.content.name) || basename(abs)

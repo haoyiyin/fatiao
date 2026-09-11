@@ -8,7 +8,7 @@ import { createJiti } from 'jiti'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
-const { resolveExportFormat, exportArtifactFile } = await jiti.import('./export.ts')
+const { resolveExportFormat, exportArtifactFile, exportFileName } = await jiti.import('./export.ts')
 
 function assert(cond, label) {
   if (!cond) {
@@ -195,4 +195,49 @@ console.log('NOTE: deck→pdf dispatch verified via resolveExportFormat; actual 
   // html/pdf/document paths not using preferCssPageSize: no other ensureHtmlPdfGenerated with flag
   // already covered by hits===1
 }
+// ── exportFileName: replace the extension, never stack it ──
+// Artifact `title` already carries its extension (card shows "notes.md"), so a naive
+// append produced doubled extensions like 报告.docx.docx.
+const fn = (title, ext, fallback) => exportFileName(title, ext, fallback)
+assert(fn('报告.docx', 'pdf') === '报告.pdf', `CJK title ext replaced (got ${fn('报告.docx', 'pdf')})`)
+assert(fn('notes.md', 'docx') === 'notes.docx', `md → docx (got ${fn('notes.md', 'docx')})`)
+assert(fn('notes', 'docx') === 'notes.docx', `bare title gets ext (got ${fn('notes', 'docx')})`)
+assert(fn(undefined, 'docx') === 'artifact.docx', `undefined title → artifact.docx (got ${fn(undefined, 'docx')})`)
+assert(fn('', 'pdf') === 'artifact.pdf', `empty title → artifact.pdf (got ${fn('', 'pdf')})`)
+assert(fn('my.report.md', 'pdf') === 'my.report.pdf', `only last ext replaced (got ${fn('my.report.md', 'pdf')})`)
+assert(fn('notes.', 'pdf') === 'notes.pdf', `trailing dot normalised (got ${fn('notes.', 'pdf')})`)
+assert(fn('notes..', 'pdf') === 'notes.pdf', `double trailing dot normalised (got ${fn('notes..', 'pdf')})`)
+assert(fn('a b c', 'pdf') === 'a b c.pdf', `spaces pass through (got ${fn('a b c', 'pdf')})`)
+assert(fn('季度 报告 v2.docx', 'pdf') === '季度 报告 v2.pdf', `CJK + spaces untouched (got ${fn('季度 报告 v2.docx', 'pdf')})`)
+assert(fn('报告.docx', 'docx') === '报告.docx', `same ext is idempotent, not doubled (got ${fn('报告.docx', 'docx')})`)
+// ext case is passed through untouched — the helper never re-cases it
+assert(fn('报告.pptx', 'PDF') === '报告.PDF', `uppercase ext preserved (got ${fn('报告.pptx', 'PDF')})`)
+assert(fn('报告.PPTX', 'pptx') === '报告.pptx', `lowercase ext preserved (got ${fn('报告.PPTX', 'pptx')})`)
+// custom fallback
+assert(fn(undefined, 'docx', '产物') === '产物.docx', `custom fallback (got ${fn(undefined, 'docx', '产物')})`)
+assert(fn('', 'pdf', '产物') === '产物.pdf', `custom fallback on empty (got ${fn('', 'pdf', '产物')})`)
+
+// ── exportFileName: path structure must be neutralised (dialog defaultPath safety) ──
+// A title can come from an imported file's name and flow straight into defaultPath.
+// Any directory part or traversal segment must be dropped so the dialog stays in its directory.
+assert(fn('a/b.md', 'pdf') === 'b.pdf', `posix dir stripped (got ${fn('a/b.md', 'pdf')})`)
+assert(fn('..\\..\\evil.md', 'pdf') === 'evil.pdf', `win32 traversal stripped (got ${fn('..\\..\\evil.md', 'pdf')})`)
+assert(fn('C:\\Users\\y\\x.docx', 'pdf') === 'x.pdf', `abs win path → leaf only (got ${fn('C:\\Users\\y\\x.docx', 'pdf')})`)
+assert(fn('/abs/dir/name.md', 'pdf') === 'name.pdf', `abs posix path → leaf only (got ${fn('/abs/dir/name.md', 'pdf')})`)
+assert(fn('a/../b.md', 'pdf') === 'b.pdf', `middle .. segment dropped (got ${fn('a/../b.md', 'pdf')})`)
+assert(fn('docs/', 'pdf') === 'docs.pdf', `trailing separator → dir name is the leaf (got ${fn('docs/', 'pdf')})`)
+assert(!/[\\/]/.test(fn('..\\..\\evil.md', 'pdf')), 'emitted name carries no separator')
+
+// ── exportFileName: leading dots are part of the name, not an extension ──
+assert(fn('..hidden', 'pdf') === '.hidden.pdf', `dotfile keeps one leading dot (got ${fn('..hidden', 'pdf')})`)
+assert(fn('.hidden', 'pdf') === '.hidden.pdf', `single-dot dotfile preserved (got ${fn('.hidden', 'pdf')})`)
+assert(fn('.profile.md', 'pdf') === '.profile.pdf', `dotfile ext replaced (got ${fn('.profile.md', 'pdf')})`)
+// dots-only bases have no name left → fallback
+assert(fn('.', 'pdf') === 'artifact.pdf', `single dot → fallback (got ${fn('.', 'pdf')})`)
+assert(fn('..', 'pdf') === 'artifact.pdf', `double dot → fallback (got ${fn('..', 'pdf')})`)
+assert(fn('...', 'pdf') === 'artifact.pdf', `triple dot → fallback (got ${fn('...', 'pdf')})`)
+assert(fn('.', 'docx', '产物') === '产物.docx', `dots-only obeys custom fallback (got ${fn('.', 'docx', '产物')})`)
+// traversal that collapses to nothing still lands on the fallback, never on a bare ".."
+assert(fn('../..', 'pdf') === 'artifact.pdf', `pure traversal → fallback (got ${fn('../..', 'pdf')})`)
+
 console.log('export.selfcheck: all passed')
