@@ -554,4 +554,92 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   assert(st.alignment?.vertical === 'middle', '27 vertical middle preserved')
 }
 
+// 28. merged cells A1:D1 parsed
+{
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c><c r="A2" t="inlineStr"><is><t>a</t></is></c><c r="B2" t="inlineStr"><is><t>b</t></is></c><c r="C2" t="inlineStr"><is><t>c</t></is></c><c r="D2" t="inlineStr"><is><t>d</t></is></c></row></sheetData><mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const p = tmpFile('merge.xlsx', buf)
+  const m = await parseSheet(p)
+  assert(m !== null, '28 merge not null')
+  assert(Array.isArray(m.sheets[0].merges) && m.sheets[0].merges.length === 1, '28 merges length 1')
+  const mg = m.sheets[0].merges[0]
+  assert(mg.r1 === 0 && mg.c1 === 0 && mg.r2 === 0 && mg.c2 === 3, `28 merge rect 0,0,0,3 got ${JSON.stringify(mg)}`)
+  const a1 = m.sheets[0].cells.find(c => c.ref === 'A1')
+  assert(a1?.value.v === 'Title', '28 A1 Title value on anchor')
+  // render check: anchor spans
+  const { renderSheetTab } = await jiti.import('./renderSheet.ts')
+  const html = renderSheetTab(m.sheets[0])
+  assert(html.includes('colspan="4"'), '28 html has colspan 4')
+  assert(html.includes('Title'), '28 html contains Title')
+  // covered cells not independently rendered as empty td with same row
+  const tdCount = (html.match(/<td/g) || []).length
+  // with A1:D1 merged, row 1 header absorbs 4 cols, so body row has 4 tds but header has 1 th
+  // just assert colspan present and not 4 separate th for title row
+  assert(!html.includes('<th>Title</th><th></th>'), '28 no scattered empties')
+}
+
+// 29. no-merge backward compat
+{
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c><c r="B1" t="inlineStr"><is><t>y</t></is></c></row></sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const p = tmpFile('nomerge.xlsx', buf)
+  const m = await parseSheet(p)
+  assert(m !== null, '29 nomerge not null')
+  assert(!m.sheets[0].merges || m.sheets[0].merges.length === 0, '29 no merges')
+  const { renderSheetTab } = await jiti.import('./renderSheet.ts')
+  assert(!renderSheetTab(m.sheets[0]).includes('colspan'), '29 no colspan when no merges')
+  // renderer backward compat: old model without merges field must not crash
+  const oldTab = { name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'hi' } }], maxRow: 0, maxCol: 0 }
+  const html2 = renderSheetTab(oldTab)
+  assert(html2.includes('hi'), '29 old model without merges renders')
+}
+
+// 30. malformed/overlapping/out-of-range merges must not throw — skipped/clamped
+{
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><mergeCells count="4"><mergeCell ref="BAD"/><mergeCell ref="A1:A1"/><mergeCell ref="A1:B1"/><mergeCell ref="A1:B1"/></mergeCells></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const p = tmpFile('malmerge.xlsx', buf)
+  const m = await parseSheet(p)
+  assert(m !== null, '30 malformed not throw')
+  assert(m.sheets[0].merges?.length === 1, `30 one valid merge kept got ${JSON.stringify(m.sheets[0].merges)}`)
+  assert(m.sheets[0].merges[0].r1 === 0 && m.sheets[0].merges[0].c2 === 1, '30 A1:B1 kept')
+  // overlapping case: second overlapping should be skipped
+  const zip2 = new JSZip()
+  zip2.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip2.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip2.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip2.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip2.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip2.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData><mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="B1:C2"/></mergeCells></worksheet>`)
+  const buf2 = await zip2.generateAsync({ type: 'nodebuffer' })
+  const p2 = tmpFile('overlap.xlsx', buf2)
+  const m2 = await parseSheet(p2)
+  assert(m2.sheets[0].merges?.length === 1, `30 overlap second skipped got ${JSON.stringify(m2.sheets[0].merges)}`)
+  // renderer with malformed merges must not throw
+  const { renderSheetTab: rt2 } = await jiti.import('./renderSheet.ts')
+  const htmlBad = rt2({ name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } }], maxRow: 1, maxCol: 1, merges: [{ r1: 0, c1: 0, r2: 0, c2: 0 }, { r1: -1, c1: 0, r2: 0, c2: 1 }] })
+  assert(htmlBad.includes('<table'), '30 renderer malformed merges not throw')
+}
+
 console.log('parseSheet.selfcheck: all passed')

@@ -1,5 +1,6 @@
 import type { CellValue, SheetModel, SheetTab } from './officeModel'
 import { colLetter as colLetterImported } from './officeHtmlSanitize'
+// ponytail: merges display-only (no authoring/unmerge). Outer border around merged area not specially rendered — Excel draws a border around the whole merged rect; we only collapse via colspan/rowspan and skip covered cells.
 
 // local fallback if import fails (should not), but keep pure
 function colLetterLocal(index: number): string {
@@ -67,6 +68,40 @@ export function renderSheetTab(tab: SheetTab): string {
       map.set(`${c.row},${c.col}`, c.value)
     }
 
+    // merges: normalize, clamp to eff bounds, skip malformed/overlapping/out-of-range
+    const rawMerges: { r1: number; c1: number; r2: number; c2: number }[] = Array.isArray((tab as unknown as { merges?: unknown }).merges) ? ((tab as unknown as { merges: { r1: number; c1: number; r2: number; c2: number }[] }).merges) : []
+    const merges: { r1: number; c1: number; r2: number; c2: number }[] = []
+    const covered = new Set<string>()
+    const anchor = new Map<string, { cs: number; rs: number }>()
+    for (const m of rawMerges) {
+      if (!m || typeof m.r1 !== 'number' || typeof m.c1 !== 'number' || typeof m.r2 !== 'number' || typeof m.c2 !== 'number') continue
+      let r1 = m.r1 | 0, c1 = m.c1 | 0, r2 = m.r2 | 0, c2 = m.c2 | 0
+      if (r1 < 0 || c1 < 0 || r2 < 0 || c2 < 0) continue
+      if (r1 > r2) [r1, r2] = [r2, r1]
+      if (c1 > c2) [c1, c2] = [c2, c1]
+      if (r1 === r2 && c1 === c2) continue
+      if (r1 >= effRows || c1 >= effCols) continue
+      if (r2 >= effRows) r2 = effRows - 1
+      if (c2 >= effCols) c2 = effCols - 1
+      if (r1 === r2 && c1 === c2) continue
+      const aKey = `${r1},${c1}`
+      // check overlap with already-accepted merges (anchor or covered)
+      let overlap = false
+      for (let rr = r1; rr <= r2 && !overlap; rr++) for (let cc = c1; cc <= c2 && !overlap; cc++) {
+        const k = `${rr},${cc}`
+        if (covered.has(k) || anchor.has(k)) overlap = true
+      }
+      if (overlap) continue
+      const cs = c2 - c1 + 1
+      const rs = r2 - r1 + 1
+      anchor.set(aKey, { cs, rs })
+      for (let rr = r1; rr <= r2; rr++) for (let cc = c1; cc <= c2; cc++) {
+        if (rr === r1 && cc === c1) continue
+        covered.add(`${rr},${cc}`)
+      }
+      merges.push({ r1, c1, r2, c2 })
+    }
+
     // header detection: first row all string cells
     let headerFromFirstRow = false
     if (effRows >= 1) {
@@ -83,14 +118,22 @@ export function renderSheetTab(tab: SheetTab): string {
     // thead
     html += '<thead><tr>'
     if (headerFromFirstRow) {
-      for (let col = 0; col < effCols; col++) {
+      let col = 0
+      while (col < effCols) {
+        if (covered.has(`0,${col}`)) { col++; continue }
+        const a = anchor.get(`0,${col}`)
         const v = map.get(`0,${col}`)
         const text = v ? esc(cellValueToString(v)) : ''
-        html += `<th>${text}</th>`
+        const csAttr = a && a.cs > 1 ? ` colspan="${a.cs}"` : ''
+        html += `<th${csAttr}>${text}</th>`
+        col += a ? a.cs : 1
       }
     } else {
       for (let col = 0; col < effCols; col++) {
-        html += `<th>${esc(colLetterFn(col))}</th>`
+        if (covered.has(`0,${col}`)) continue
+        const a = anchor.get(`0,${col}`)
+        const attrs = a && a.cs > 1 ? ` colspan="${a.cs}"` : ''
+        html += `<th${attrs}>${esc(colLetterFn(col))}</th>`
       }
     }
     html += '</tr></thead>'
@@ -101,9 +144,16 @@ export function renderSheetTab(tab: SheetTab): string {
     for (let r = startRow; r < effRows; r++) {
       html += '<tr>'
       for (let c = 0; c < effCols; c++) {
+        if (covered.has(`${r},${c}`)) continue
+        const a = anchor.get(`${r},${c}`)
         const v = map.get(`${r},${c}`)
         const text = v ? esc(cellValueToString(v)) : ''
-        html += `<td data-bp-row="${r}" data-bp-col="${c}">${text}</td>`
+        let attrs = ` data-bp-row="${r}" data-bp-col="${c}"`
+        if (a) {
+          if (a.cs > 1) attrs += ` colspan="${a.cs}"`
+          if (a.rs > 1) attrs += ` rowspan="${a.rs}"`
+        }
+        html += `<td${attrs}>${text}</td>`
       }
       html += '</tr>'
     }

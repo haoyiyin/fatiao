@@ -1,11 +1,11 @@
 import { readFileSync } from 'fs'
-import type { CellValue, SheetCell, SheetModel, SheetStyles, SheetTab } from './officeModel'
+import type { CellValue, SheetCell, SheetModel, SheetStyles, SheetTab, SheetMerge } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { parseStylesXml, resolveCellStyle } from './sheetStyles'
 
 // ponytail: minimal OOXML sheet parser — jszip + regex for the sheet part, real XML DOM (linkedom) for xl/styles.xml, no exceljs.
-// Ignores drawings/charts/merged cells/defaultColWidth/hidden. Upgrade when needing merged cells or >64 cols.
-// Widths/heights are parsed (see clamps below); cell styling is parsed via sheetStyles.ts (numFmts/fonts/fills/borders/cellXfs).
+// Drawings/charts/defaultColWidth/hidden ignored. Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
+// Upgrade when needing >64 cols or hidden/defaultColWidth handling.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -136,6 +136,48 @@ function clampHeight(v: number): number | null {
   if (v > ROW_HEIGHT_MAX) return ROW_HEIGHT_MAX
   return v
 }
+// ponytail: merges are display-only — parsed for renderSheet colspan/rowspan, no authoring API (unmerge/edit) emitted. Outer border beyond the merged rect not rendered.
+async function parseMergeCells(sheetXml: string): Promise<import('@fatiao/shared').SheetMerge[] | undefined> {
+  try {
+    const { DOMParser } = await import('linkedom')
+    const doc = new DOMParser().parseFromString(sheetXml, 'text/xml') as unknown as Document
+    const nodes = doc.getElementsByTagName('mergeCell')
+    const out: import('@fatiao/shared').SheetMerge[] = []
+    const seen = new Set<string>()
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i] as unknown as Element
+      const ref = el.getAttribute?.('ref') ?? (el as unknown as { getAttribute?(n: string): string | null }).getAttribute?.('ref') ?? null
+      if (!ref) continue
+      // ref is "A1:D1" or single "A1" (degenerate, skip)
+      const parts = ref.split(':')
+      if (parts.length !== 2) continue
+      const a = parseRef(parts[0].trim().toUpperCase())
+      const b = parseRef(parts[1].trim().toUpperCase())
+      if (!a || !b) continue
+      let r1 = Math.min(a.row, b.row), r2 = Math.max(a.row, b.row)
+      let c1 = Math.min(a.col, b.col), c2 = Math.max(a.col, b.col)
+      if (r1 === r2 && c1 === c2) continue
+      // clamp to sheet caps
+      if (r1 >= SHEET_MAX_ROWS || c1 >= SHEET_MAX_COLS) continue
+      if (r2 >= SHEET_MAX_ROWS) r2 = SHEET_MAX_ROWS - 1
+      if (c2 >= SHEET_MAX_COLS) c2 = SHEET_MAX_COLS - 1
+      // skip overlapping with already-accepted rects
+      let overlap = false
+      for (const m of out) {
+        if (!(r2 < m.r1 || r1 > m.r2 || c2 < m.c1 || c1 > m.c2)) { overlap = true; break }
+      }
+      if (overlap) continue
+      const key = `${r1},${c1},${r2},${c2}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ r1, c1, r2, c2 })
+    }
+    return out.length > 0 ? out : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseColWidths(sheetXml: string): Record<number, number> | undefined {
   const out: Record<number, number> = {}
   const re = /<col\b[^>]*\/>/g
@@ -454,10 +496,12 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
         continue
       }
       const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings, styles)
+      const merges = await parseMergeCells(sheetXml)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
       const tab: SheetTab = { name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) }
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights
+      if (merges) (tab as SheetTab & { merges?: SheetMerge[] }).merges = merges
       tabs.push(tab)
     }
 

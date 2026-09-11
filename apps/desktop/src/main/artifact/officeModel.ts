@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
-export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
-export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
+import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
+export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles, SheetMerge } from '@fatiao/shared'
 import { normalizeDeck as sharedNormalizeDeck, deckBlockLines as sharedDeckBlockLines } from '@fatiao/shared'
 
 import { CURRENT_PIPELINE_VERSION } from '@fatiao/shared'
@@ -132,6 +132,13 @@ const SheetCellSchema = z.object({
   style: SheetCellStyleSchema.optional(),
 })
 
+const SheetMergeSchema = z.object({
+  r1: z.number().int().min(0),
+  c1: z.number().int().min(0),
+  r2: z.number().int().min(0),
+  c2: z.number().int().min(0),
+})
+
 const SheetTabSchema = z.object({
   name: z.string(),
   cells: z.array(SheetCellSchema),
@@ -139,6 +146,7 @@ const SheetTabSchema = z.object({
   maxCol: z.number().int().min(0),
   colWidths: z.record(z.coerce.number().int().min(0), z.number().positive().max(255)).optional(),
   rowHeights: z.record(z.coerce.number().int().min(0), z.number().positive().max(409)).optional(),
+  merges: z.array(SheetMergeSchema).optional(),
 })
 
 export const SheetModelSchema = z.object({
