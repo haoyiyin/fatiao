@@ -43,8 +43,10 @@ export type SheetXf = {
 // Attached to a cell when its `s=` index resolves through cellXfs.
 // The raw index tuple (xf/numFmtId/fontId/fillId/borderId) is kept verbatim so the write slice can
 // round-trip the same indices back into styles.xml; the resolved sub-objects are the render view.
+// Contract: present = the raw `cellXfs` slot this cell came from, reusable only while the style is
+// untouched; absent = the style was edited and the writer must allocate a fresh/deduped slot.
 export type SheetCellStyle = {
-  xf: number
+  xf?: number
   numFmtId?: number
   fontId?: number
   fillId?: number

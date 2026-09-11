@@ -103,7 +103,9 @@ const SheetXfSchema = z.object({
 })
 
 const SheetCellStyleSchema = z.object({
-  xf: z.number().int().min(0),
+  // xf present = raw cellXfs slot this cell came from, reusable only while the style is untouched;
+  // absent = the style was edited and the writer must allocate a fresh/deduped slot.
+  xf: z.number().int().min(0).optional(),
   numFmtId: z.number().int().optional(),
   fontId: z.number().int().min(0).optional(),
   fillId: z.number().int().min(0).optional(),
