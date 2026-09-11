@@ -3,6 +3,7 @@ import type { ArtifactContent, DraftKind } from './useArtifactDraft'
 import type { CellValue, SheetCell, SheetModel, SheetTab } from '../artifactContent'
 import { FUNCTIONS } from './formulaFunctions'
 import { buildCellIndex, computeDisplayMap, applyRawEdit, colWidthToPx, pxToColWidth, setColWidth, setRowHeight } from './sheetCells'
+import { insertRowAt, deleteRowAt, insertColAt, deleteColAt } from './sheetOps'
 
 interface SheetEditorProps {
   draft: ArtifactContent | null
@@ -38,71 +39,19 @@ const DEFAULT_COL_WIDTH = 8.43
 const DEFAULT_COL_PX = 64 // colWidthToPx(8.43)
 const DEFAULT_ROW_PX = 21
 
-/** A1-style ref for a (row, col) pair — sheetCells treats the ref as the source of truth. */
 function shiftRef(row: number, col: number): string {
   return `${colLetter(col)}${row + 1}`
 }
 
-/** Model text of a cell, i.e. what it would display with no local raw edit in play. ref is the source of truth. */
 function tabTextAt(cells: SheetCell[], row: number, col: number): string | undefined {
   const want = shiftRef(row, col)
   const c = cells.find((x) => (x.ref ?? shiftRef(x.row, x.col)) === want)
   return c ? cellToString(c.value) : undefined
 }
 
-function shiftMap(m: Record<number, number> | undefined, at: number, delta: number): Record<number, number> | undefined {
-  if (!m) return m
-  const out: Record<number, number> = {}
-  for (const [k, v] of Object.entries(m)) {
-    const i = Number(k)
-    if (Number.isNaN(i)) continue
-    if (delta > 0) out[i >= at ? i + delta : i] = v
-    else if (i === at) continue
-    else out[i > at ? i + delta : i] = v
-  }
-  return out
-}
-
-function lastRowOf(tab: SheetTab): number {
-  let m = tab.maxRow ?? 0
-  for (const c of tab.cells) m = Math.max(m, c.row + 1)
-  return m
-}
-
-function lastColOf(tab: SheetTab): number {
-  let m = tab.maxCol ?? 0
-  for (const c of tab.cells) m = Math.max(m, c.col + 1)
-  return m
-}
-
-// Row/column insert-delete are deliberate structural edits: each one gets its own undo step
-// (kind 'structural'). ponytail: formulas are NOT rewritten when cells move — a reference to A1
-// keeps pointing at A1, which is the same trade-off the ref-based cell index makes.
-function insertRowAt(tab: SheetTab, at: number): SheetTab {
-  const cells = tab.cells.map((c) => (c.row >= at ? { ...c, row: c.row + 1, ref: shiftRef(c.row + 1, c.col) } : c))
-  return { ...tab, cells, maxRow: lastRowOf(tab) + 1, rowHeights: shiftMap(tab.rowHeights, at, +1) }
-}
-
-function deleteRowAt(tab: SheetTab, at: number): SheetTab | null {
-  if (lastRowOf(tab) <= 1) return null
-  const cells = tab.cells
-    .filter((c) => c.row !== at)
-    .map((c) => (c.row > at ? { ...c, row: c.row - 1, ref: shiftRef(c.row - 1, c.col) } : c))
-  return { ...tab, cells, maxRow: Math.max(1, lastRowOf(tab) - 1), rowHeights: shiftMap(tab.rowHeights, at, -1) }
-}
-
-function insertColAt(tab: SheetTab, at: number): SheetTab {
-  const cells = tab.cells.map((c) => (c.col >= at ? { ...c, col: c.col + 1, ref: shiftRef(c.row, c.col + 1) } : c))
-  return { ...tab, cells, maxCol: lastColOf(tab) + 1, colWidths: shiftMap(tab.colWidths, at, +1) }
-}
-
-function deleteColAt(tab: SheetTab, at: number): SheetTab | null {
-  if (lastColOf(tab) <= 1) return null
-  const cells = tab.cells
-    .filter((c) => c.col !== at)
-    .map((c) => (c.col > at ? { ...c, col: c.col - 1, ref: shiftRef(c.row, c.col - 1) } : c))
-  return { ...tab, cells, maxCol: Math.max(1, lastColOf(tab) - 1), colWidths: shiftMap(tab.colWidths, at, -1) }
-}
+// Structural row/column ops live in sheetOps.ts (pure, headless-testable). They rewrite every
+// formula via shiftFormula so references track the cells that moved; #REF! is kept as formula
+// text and surfaces as an error at render time via formulaEval.
 
 export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProps): JSX.Element {
   const tab = isSheetEditorContent(draft) ? draft.sheet.sheets[0] : undefined

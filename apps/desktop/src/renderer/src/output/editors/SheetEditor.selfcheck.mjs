@@ -171,8 +171,15 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   ok(/commitTab\(nextTab,\s*'structural'\)/.test(src), "resize commits with kind 'structural'")
   ok(/commitTab\(nextTab,\s*'structural'\)[\s\S]{0,0}/.test(src) || /runStructural[\s\S]{0,900}commitTab\(nextTab,\s*'structural'\)/.test(src), "insert/delete commits with kind 'structural'")
   // (b) insert-delete helpers exist and each op routes through runStructural
-  ok(/function insertRowAt/.test(src) && /function deleteRowAt/.test(src), 'has insertRowAt / deleteRowAt')
-  ok(/function insertColAt/.test(src) && /function deleteColAt/.test(src), 'has insertColAt / deleteColAt')
+  // P3-S3: helpers extracted to sheetOps.ts — SheetEditor imports them instead of defining inline.
+  {
+    const opsSrc = readFileSync(join(here, 'sheetOps.ts'), 'utf8')
+    ok(/export function insertRowAt/.test(opsSrc) && /export function deleteRowAt/.test(opsSrc), 'sheetOps exports insertRowAt / deleteRowAt')
+    ok(/export function insertColAt/.test(opsSrc) && /export function deleteColAt/.test(opsSrc), 'sheetOps exports insertColAt / deleteColAt')
+    ok(src.includes("from './sheetOps'") && /insertRowAt/.test(src) && /deleteRowAt/.test(src), 'SheetEditor imports insertRowAt / deleteRowAt from sheetOps')
+    ok(src.includes("from './sheetOps'") && /insertColAt/.test(src) && /deleteColAt/.test(src), 'SheetEditor imports insertColAt / deleteColAt from sheetOps')
+    ok(!/function insertRowAt/.test(src), 'SheetEditor no longer defines insertRowAt inline (extracted)')
+  }
   ok(/op === 'insertRow' \? insertRowAt\(curTab, row\)/.test(src), "runStructural 'insertRow' -> insertRowAt")
   ok(/op === 'deleteRow' \? deleteRowAt\(curTab, row\)/.test(src), "runStructural 'deleteRow' -> deleteRowAt")
   ok(/op === 'insertCol' \? insertColAt\(curTab, col\)/.test(src), "runStructural 'insertCol' -> insertColAt")
@@ -181,34 +188,6 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   // (c) toolbar affordance仍然存在 + resize handles untouched
   ok(src.includes('runStructural(op)'), 'toolbar buttons wire to runStructural')
   ok(src.includes('col-resize') && src.includes('row-resize'), 'resize handles preserved')
-  // (d) structural helpers are pure and shift by exactly one
-  function shiftRef(r, c) { let n = c, s = ''; do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1 } while (n >= 0); return `${s}${r + 1}` }
-  const tab = { name: 'S', maxRow: 2, maxCol: 2, cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 'n', v: 1 } }, { ref: 'B2', row: 1, col: 1, value: { t: 'n', v: 2 } }] }
-  function insertRowAtSim(t, at) {
-    return { ...t, maxRow: (t.maxRow ?? 0) + 1, cells: t.cells.map(c => c.row >= at ? { ...c, row: c.row + 1, ref: shiftRef(c.row + 1, c.col) } : c) }
-  }
-  function deleteRowAtSim(t, at) {
-    return { ...t, maxRow: Math.max(1, (t.maxRow ?? 0) - 1), cells: t.cells.filter(c => c.row !== at).map(c => c.row > at ? { ...c, row: c.row - 1, ref: shiftRef(c.row - 1, c.col) } : c) }
-  }
-  const ins = insertRowAtSim(tab, 0)
-  ok(ins.cells.length === 2 && ins.maxRow === 3, 'insertRowAt adds a row and keeps every cell')
-  ok(ins.cells.find(c => c.value.v === 1).ref === 'A2' && ins.cells.find(c => c.value.v === 1).row === 1, 'insertRowAt shifts A1 -> A2')
-  ok(ins.cells.find(c => c.value.v === 2).ref === 'B3', 'insertRowAt shifts B2 -> B3')
-  assert.notStrictEqual(ins, tab, 'insertRowAt is immutable (new object)')
-  const del = deleteRowAtSim(tab, 0)
-  // B2 (row1,col1) shifts up to row0 -> ref B1; A1 (row0) is gone
-  ok(del.cells.length === 1 && del.cells[0].ref === 'B1' && del.cells[0].row === 0, 'deleteRowAt removes the row and shifts the rest up')
-  ok(!del.cells.some(c => c.value.v === 1), 'deleteRowAt drops the cell that lived in the deleted row')
-  function insertColAtSim(t, at) {
-    return { ...t, maxCol: (t.maxCol ?? 0) + 1, cells: t.cells.map(c => c.col >= at ? { ...c, col: c.col + 1, ref: shiftRef(c.row, c.col + 1) } : c) }
-  }
-  function deleteColAtSim(t, at) {
-    return { ...t, maxCol: Math.max(1, (t.maxCol ?? 0) - 1), cells: t.cells.filter(c => c.col !== at).map(c => c.col > at ? { ...c, col: c.col - 1, ref: shiftRef(c.row, c.col - 1) } : c) }
-  }
-  const insC = insertColAtSim(tab, 0)
-  ok(insC.cells.find(c => c.value.v === 1).ref === 'B1' && insC.cells.find(c => c.value.v === 1).col === 1, 'insertColAt shifts A1 -> B1')
-  const delC = deleteColAtSim(tab, 0)
-  ok(delC.cells.length === 1 && delC.cells[0].ref === 'A2', 'deleteColAt removes the column and shifts the rest left')
   console.log('PASS', "structural ops: insert/delete row+col and resize use kind 'structural'")
 }
 
