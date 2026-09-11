@@ -5,6 +5,9 @@ import type { DeckPara, DeckRun } from './officeModel'
 
 export type DeckCtx = {
   theme?: Map<string, string>
+  // p:clrMap from the slide master: role (bg1/tx1/.../folHlink) -> a:clrScheme slot (lt1/dk1/.../folHlink).
+  // Optional: when absent, a scheme name is looked up in `theme` verbatim. See resolveSchemeClr().
+  clrMap?: Map<string, string>
   rels?: Map<string, string> // relId -> target for blipFill r:embed resolve (optional; enables picture fills)
   // slide total size in EMU — used to convert a:off/a:ext EMU to percent.
   // Accept multiple aliases so later slices can pass whichever name they have; all optional.
@@ -19,14 +22,16 @@ export type DeckCtx = {
 }
 
 export type ShapeFill =
-  | { kind: 'solid'; color: string; alpha?: number }
+  // `scheme` retains the raw a:schemeClr/@val (role or slot name) that produced `color`, so downstream
+  // never loses the original intent. New field, optional — see resolveSchemeClr().
+  | { kind: 'solid'; color: string; alpha?: number; scheme?: string }
   | { kind: 'gradient'; color: string; color2?: string; angle?: number }
   | { kind: 'picture'; mediaRef?: string }
   | { kind: 'none' }
-export type ShapeLine = { color?: string; width?: number; dash?: string; none?: boolean }
+export type ShapeLine = { color?: string; width?: number; dash?: string; none?: boolean; scheme?: string }
 export type ShapeProps = { fill?: ShapeFill; line?: ShapeLine; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
 
-export type ShapeText = { paras: DeckPara[]; lines: string[]; plain: string; color?: string; size?: number }
+export type ShapeText = { paras: DeckPara[]; lines: string[]; plain: string; color?: string; size?: number; colorScheme?: string }
 
 const EMU_PER_INCH = 914400
 const DPI = 96
@@ -35,6 +40,27 @@ const DEFAULT_W_EMU = Math.round((1280 / DPI) * EMU_PER_INCH) // 12192000
 const DEFAULT_H_EMU = Math.round((720 / DPI) * EMU_PER_INCH) // 6858000
 const P_NS = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 const A_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+
+// ── schemeClr helpers (clrMap + theme resolution) ─────────────────────────
+
+/** Build p:clrMap role→slot (e.g. bg1→lt1) from slide-master XML; undefined if missing. */
+export function buildClrMap(masterXml: string | null | undefined): Map<string, string> | undefined {
+  if (!masterXml || typeof masterXml !== 'string') return undefined
+  let doc: Document
+  try {
+    const Parser = getDOMParserCtor()
+    doc = new Parser().parseFromString(masterXml, 'text/xml') as unknown as Document
+  } catch { return undefined }
+  const all = allElements(doc as unknown as ParentNode)
+  const cm = all.find((el) => local(el) === 'clrMap')
+  if (!cm) return undefined
+  const out = new Map<string, string>()
+  for (const role of CLR_ROLES) {
+    const v = (cm as Element).getAttribute(role)
+    if (v && v.trim()) out.set(role.toLowerCase(), v.trim())
+  }
+  return out.size ? out : undefined
+}
 
 // ── DOM helpers (namespace-robust) ────────────────────────────────────────
 
@@ -275,33 +301,30 @@ function parseSizePt(el: Element | null): number | undefined {
   return n / 100 // hundredths of point -> pt
 }
 
-function extractColorFromRPr(rPr: Element | null, ctx: DeckCtx): string | undefined {
+type RPrColor = { hex?: string; scheme?: string }
+function extractColorFromRPr(rPr: Element | null, ctx: DeckCtx): RPrColor | undefined {
   if (!rPr) return undefined
-  // find solidFill descendant
   const solid = findDirectChildByLocal(rPr, 'solidFill') ?? findDescendantByLocal(rPr, 'solidFill')
   if (!solid) return undefined
   const srgb = findDirectChildByLocal(solid, 'srgbClr') ?? findDescendantByLocal(solid, 'srgbClr')
   if (srgb) {
     const val = getAttr(srgb, 'val')
-    if (val && /^[0-9a-fA-F]{6}$/.test(val)) return `#${val.toUpperCase()}`
+    if (val && /^[0-9a-fA-F]{6}$/.test(val)) return { hex: `#${val.toUpperCase()}` }
+    return undefined
+  }
+  const sys = findDirectChildByLocal(solid, 'sysClr') ?? findDescendantByLocal(solid, 'sysClr')
+  if (sys) {
+    const last = getAttr(sys, 'lastClr')
+    if (last && /^[0-9a-fA-F]{6}$/.test(last)) return { hex: `#${last.toUpperCase()}` }
     return undefined
   }
   const scheme = findDirectChildByLocal(solid, 'schemeClr') ?? findDescendantByLocal(solid, 'schemeClr')
   if (scheme) {
     const val = getAttr(scheme, 'val')
     if (!val) return undefined
-    const theme = ctx.theme
-    if (theme) {
-      // case-insensitive lookup
-      for (const [k, v] of theme.entries()) {
-        if (k.toLowerCase() === val.toLowerCase()) {
-          const h = v.replace(/^#/, '').toUpperCase()
-          if (/^[0-9A-F]{6}$/.test(h)) return `#${h}`
-          return v.startsWith('#') ? v : `#${v}`
-        }
-      }
-    }
-    return undefined // unresolved schemeClr -> omit
+    const { color, raw } = resolveSchemeClr(val, scheme, ctx)
+    if (!color) return undefined
+    return { hex: color, scheme: raw }
   }
   return undefined
 }
@@ -423,20 +446,20 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
       let italic = parseItalic(rPr)
       let underline = parseUnderline(rPr)
       let size = parseSizePt(rPr)
-      let color = extractColorFromRPr(rPr, ctx)
+      let colR: RPrColor | undefined = extractColorFromRPr(rPr, ctx)
 
       // fallback chain: run -> para defRPr -> shape defRPr
       if (size == null) size = paraDefSize ?? shapeDefSize
       if (bold == null) bold = paraDefBold ?? shapeDefBold
       if (italic == null) italic = paraDefItalic ?? shapeDefItalic
       if (underline == null) underline = paraDefUnderline ?? shapeDefUnderline
-      if (color == null) color = paraDefColor ?? shapeDefColor
+      if (!colR) colR = paraDefColor ?? shapeDefColor
 
       const run: DeckRun = { text: rawText }
       if (bold) run.bold = true
       if (italic) run.italic = true
       if (underline) run.underline = true
-      if (color) run.color = color
+      if (colR?.hex) { (run as DeckRun & { colorScheme?: string }).color = colR.hex; if (colR.scheme) (run as DeckRun & { colorScheme?: string }).colorScheme = colR.scheme }
       if (size != null) run.size = size
       runs.push(run)
     }
@@ -462,19 +485,20 @@ export function readShapeText(sp: Element, ctx: DeckCtx): ShapeText {
 
   // Aggregate first available color/size for compat fields
   let aggColor: string | undefined
+  let aggScheme: string | undefined
   let aggSize: number | undefined
   for (const pa of paras) {
     for (const ru of pa.runs) {
-      if (!aggColor && ru.color) aggColor = ru.color
+      if (!aggColor && ru.color) { aggColor = ru.color; aggScheme = (ru as DeckRun & { colorScheme?: string }).colorScheme }
       if (aggSize == null && ru.size != null) aggSize = ru.size
       if (aggColor && aggSize != null) break
     }
     if (aggColor && aggSize != null) break
   }
-  if (!aggColor) aggColor = shapeDefColor ?? undefined
+  if (!aggColor) { const sd = shapeDefColor as (RPrColor | undefined); if (sd?.hex) { aggColor = sd.hex; aggScheme = sd.scheme } }
   if (aggSize == null) aggSize = shapeDefSize ?? undefined
 
-  return { paras, lines, plain, color: aggColor, size: aggSize }
+  return { paras, lines, plain, color: aggColor, ...(aggScheme ? { colorScheme: aggScheme } : {}), size: aggSize }
 }
 
 export function shapeName(sp: Element): string {
@@ -497,13 +521,49 @@ function parseAlpha(el: Element | null): number | undefined {
   return Math.max(0, Math.min(1, n / 100000))
 }
 function extractAlpha(solidOrClrEl: Element): number | undefined {
-  // look for a:alpha or a:srgbClr child etc. Search solidFill's srgbClr/schemeClr child alpha.
   const a = findDirectChildByLocal(solidOrClrEl, 'alpha') ?? findDescendantByLocal(solidOrClrEl, 'alpha')
-  // but srgbClr may contain alpha child; original called with solid or srgb? Let's search param's descendant
   if (a) return parseAlpha(a)
   return undefined
 }
-function colorFromSolid(solid: Element, ctx: DeckCtx): { color?: string; alpha?: number } {
+// p:clrMap roles -> a:clrScheme slot names (put here so resolveSchemeClr and helpers reuse it)
+const CLR_ROLES = ['bg1', 'tx1', 'bg2', 'tx2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'] as const
+
+function mapSchemeName(val: string, ctx: DeckCtx): string {
+  if (!ctx.clrMap) return val
+  const v = val.trim()
+  const lower = v.toLowerCase()
+  for (const role of CLR_ROLES) {
+    if (lower !== role) continue
+    const mapped = ctx.clrMap.get(role.toLowerCase()) ?? ctx.clrMap.get(role)
+    if (mapped && mapped.trim()) return mapped.trim()
+    return v
+  }
+  // value is already a theme slot (accent1 etc.) or an unknown literal — pass through
+  return v
+}
+
+// ponytail: schemeClr child transforms (lumMod/lumOff/shade/tint/satMod/gray/inv etc.) deliberately left off; base colour returned as-is.
+// Upgrade when tint/state tests need a DOM tint stage (re-derive from base HSL).
+// ponytail: only srgbClr/sysClr(lastClr)/schemeClr handled; hslClr/scrgbClr/prstClr not baked — base kept as-is. Upgrade when those appear in fixtures.
+// ponytail: no inheritance across layouts/masters — theme+clrMap supplied per-slide by caller (parseDeck slice). Upgrade when hierarchical lookup needed.
+/** Resolve a:schemeClr/@val via clrMap→a:clrScheme slot→theme hex; keeps raw scheme name. Falls back to verbatim slot when no map. */
+export function resolveSchemeClr(val: string, schemeEl: Element, ctx: DeckCtx): { color?: string; raw: string } {
+  const raw = val.trim()
+  if (!ctx.theme) return { raw }
+  const mapped = mapSchemeName(raw, ctx)
+  const lower = mapped.toLowerCase()
+  for (const [k, v] of ctx.theme.entries()) {
+    if (k.toLowerCase() !== lower) continue
+    const h = v.replace(/^#/, '').toUpperCase()
+    const color = /^[0-9A-F]{6}$/.test(h) ? `#${h}` : (v.startsWith('#') ? v : `#${v}`)
+    // ponytail: a:schemeClr child modifiers (tint/shade/lumMod/lumOff/satMod/gray/inv etc.) deliberately left off — base kept.
+    void schemeEl
+    return { color, raw }
+  }
+  return { raw }
+}
+
+function colorFromSolid(solid: Element, ctx: DeckCtx): { color?: string; alpha?: number; scheme?: string } {
   const srgb = findDirectChildByLocal(solid, 'srgbClr') ?? findDescendantByLocal(solid, 'srgbClr')
   if (srgb) {
     const val = getAttr(srgb, 'val')
@@ -513,24 +573,23 @@ function colorFromSolid(solid: Element, ctx: DeckCtx): { color?: string; alpha?:
     }
     return {}
   }
+  const sys = findDirectChildByLocal(solid, 'sysClr') ?? findDescendantByLocal(solid, 'sysClr')
+  if (sys) {
+    const last = getAttr(sys, 'lastClr')
+    if (last && /^[0-9a-fA-F]{6}$/.test(last)) {
+      const alpha = parseAlpha(findDirectChildByLocal(sys, 'alpha') ?? findDescendantByLocal(sys, 'alpha'))
+      return { color: `#${last.toUpperCase()}`, ...(alpha !== undefined ? { alpha } : {}) }
+    }
+    return {}
+  }
   const scheme = findDirectChildByLocal(solid, 'schemeClr') ?? findDescendantByLocal(solid, 'schemeClr')
   if (scheme) {
     const val = getAttr(scheme, 'val')
     if (!val) return {}
-    let resolved: string | undefined
-    if (ctx.theme) {
-      for (const [k, v] of ctx.theme.entries()) {
-        if (k.toLowerCase() === val.toLowerCase()) {
-          const h = v.replace(/^#/, '').toUpperCase()
-          if (/^[0-9A-F]{6}$/.test(h)) resolved = `#${h}`
-          else resolved = v.startsWith('#') ? v : `#${v}`
-          break
-        }
-      }
-    }
-    if (!resolved) return {}
+    const { color, raw } = resolveSchemeClr(val, scheme, ctx)
+    if (!color) return {}
     const alpha = parseAlpha(findDirectChildByLocal(scheme, 'alpha') ?? findDescendantByLocal(scheme, 'alpha'))
-    return { color: resolved, ...(alpha !== undefined ? { alpha } : {}) }
+    return { color, ...(alpha !== undefined ? { alpha } : {}), scheme: raw }
   }
   return {}
 }
@@ -597,11 +656,10 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
     if (fillKind === 'noFill' && fillEl) {
       out.fill = { kind: 'none' }
     } else if (fillKind === 'solidFill' && fillEl) {
-      const { color, alpha } = colorFromSolid(fillEl, ctx)
-      if (color) out.fill = { kind: 'solid', color, ...(alpha !== undefined ? { alpha } : {}) }
+      const { color, alpha, scheme } = colorFromSolid(fillEl, ctx)
+      if (color) out.fill = { kind: 'solid', color, ...(alpha !== undefined ? { alpha } : {}), ...(scheme ? { scheme } : {}) }
       else {
-        // solidFill present but without resolvable color -> still none? treat as none to avoid empty
-        // ponytail: unsupported fill variants (hslClr, scrgbClr, prstClr, sysClr) ignored.
+        // ponytail: unsupported fill variants (hslClr, scrgbClr, prstClr, sysClr outside theme, prstClr) ignored.
       }
     } else if (fillKind === 'gradFill' && fillEl) {
       const gsLst = findDirectChildByLocal(fillEl, 'gsLst') ?? findDescendantByLocal(fillEl, 'gsLst')
@@ -682,7 +740,7 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
         const wStr = getAttr(ln, 'w')
         if (wStr != null) { const n = parseInt(wStr, 10); if (Number.isFinite(n)) line.width = emuToPt(n) }
         const solid = findDirectChildByLocal(ln, 'solidFill') ?? findDescendantByLocal(ln, 'solidFill')
-        if (solid) { const { color } = colorFromSolid(solid, ctx); if (color) line.color = color }
+        if (solid) { const { color, scheme } = colorFromSolid(solid, ctx); if (color) { line.color = color; if (scheme) line.scheme = scheme } }
         const prstDash = findDirectChildByLocal(ln, 'prstDash') ?? findDescendantByLocal(ln, 'prstDash')
         if (prstDash) { const v = getAttr(prstDash, 'val'); if (v) line.dash = v }
         if (line.color !== undefined || line.width !== undefined || line.dash !== undefined) out.line = line

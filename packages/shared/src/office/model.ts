@@ -73,15 +73,15 @@ export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCo
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 
-export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }
+export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; colorScheme?: string; size?: number }
 export type DeckPara = { runs: DeckRun[]; level?: number; bullet?: boolean; align?: 'l' | 'ctr' | 'r' }
 export type DeckBlockKind = 'text' | 'image' | 'table' | 'chart'
 // ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
 export type DeckTable = { rows: number; cols: number; cells: (string | null)[][] }
 // fill/line/geom/transform — additive, optional; colours #RRGGBB uppercase; width in pt; rot in degrees
-// ponytail: effects/shadow/3D, clrMap remapping, theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
-export type DeckFill = { kind: 'solid' | 'gradient' | 'picture' | 'none'; color?: string /* #RRGGBB */; color2?: string /* #RRGGBB second stop for gradient */; angle?: number /* degrees for gradient linear */; mediaRef?: string; alpha?: number /* 0..1 */ }
-export type DeckLine = { color?: string /* #RRGGBB */; width?: number /* pt */; dash?: string /* prstDash val */; none?: boolean }
+// ponytail: effects/shadow/3D, theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
+export type DeckFill = { kind: 'solid' | 'gradient' | 'picture' | 'none'; color?: string; scheme?: string /* #RRGGBB */; color2?: string /* #RRGGBB second stop for gradient */; angle?: number /* degrees for gradient linear */; mediaRef?: string; alpha?: number /* 0..1 */ }
+export type DeckLine = { color?: string; scheme?: string /* #RRGGBB */; width?: number /* pt */; dash?: string /* prstDash val */; none?: boolean }
 export type DeckBlock = {
   x: number; y: number; w: number; h: number // percent of the slide box, unchanged
   lines: string[] // KEEP required; it is the compat/plain-text view

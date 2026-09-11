@@ -11,7 +11,7 @@ import { fileURLToPath } from 'url'
 const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
 const m = await jiti.import('./deckXml.ts')
-const { parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapeName, shapePlaceholderType, readShapeProps } = m
+const { parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapeName, shapePlaceholderType, readShapeProps, buildClrMap, resolveSchemeClr } = m
 
 function assert(cond, label) {
   if (!cond) { console.error('FAIL:', label); process.exit(1) }
@@ -258,6 +258,89 @@ function ctx16() { return { slideWEmu: EMU_W, slideHEmu: EMU_H } }
   const prR = readShapeProps(spR, {})
   assert(prR.rot===270, `8h rot 270 got ${prR.rot}`)
   assert(prR.flipH===true && prR.flipV===true, `8h2 flip got ${prR.flipH}/${prR.flipV}`)
+}
+
+// 9. colour-resolution layer: srgbClr / sysClr(lastClr) / clrMap / scheme retained / degradation
+{
+  // 9a srgbClr solidFill still bakes
+  const solidSrgb = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:srgbClr val="1a2b3c"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9a = loadSlideDom(slideXml(solidSrgb))
+  const [sp9a] = shapesOf(d9a)
+  const pr9a = readShapeProps(sp9a, {})
+  assert(pr9a.fill && pr9a.fill.kind==='solid' && pr9a.fill.color==='#1A2B3C', `9a srgbClr solid got ${JSON.stringify(pr9a.fill)}`)
+  // also via text run
+  const tSrgb = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:solidFill><a:srgbClr val="aabbcc"/></a:solidFill></a:rPr><a:t>hi</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9a2 = loadSlideDom(slideXml(tSrgb))
+  const [sp9a2] = shapesOf(d9a2)
+  const tt = readShapeText(sp9a2, {})
+  assert(tt.paras[0].runs[0].color==='#AABBCC', `9a2 srgbClr run got ${tt.paras[0].runs[0].color}`)
+
+  // 9b sysClr via lastClr (fill + run + line)
+  const sysFill = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Sy"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:sysClr val="windowText" lastClr="112233"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9b = loadSlideDom(slideXml(sysFill))
+  const [sp9b] = shapesOf(d9b)
+  const pr9b = readShapeProps(sp9b, {})
+  assert(pr9b.fill && pr9b.fill.kind==='solid' && pr9b.fill.color==='#112233', `9b sysClr fill lastClr got ${JSON.stringify(pr9b.fill)}`)
+  const sysRun = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="SyR"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:solidFill><a:sysClr val="window" lastClr="445566"/></a:solidFill></a:rPr><a:t>hi</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9b2 = loadSlideDom(slideXml(sysRun))
+  const [sp9b2] = shapesOf(d9b2)
+  const t9b = readShapeText(sp9b2, {})
+  assert(t9b.paras[0].runs[0].color==='#445566', `9b2 sysClr run lastClr got ${t9b.paras[0].runs[0].color}`)
+  // sysClr without lastClr => no crash, no color
+  const sysNoLast = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="SyN"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:sysClr val="windowText"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9bn = loadSlideDom(slideXml(sysNoLast))
+  const [sp9bn] = shapesOf(d9bn)
+  const pr9bn = readShapeProps(sp9bn, {})
+  assert(!pr9bn.fill || !pr9bn.fill.color, `9b3 sysClr no lastClr no color got ${JSON.stringify(pr9bn.fill)}`)
+
+  // 9c clrMap remaps role bg1->lt1; schemeClr bg1 resolves via lt1 slot
+  const masterXml = `<?xml version="1.0"?><p:sldMaster xmlns:p="${P}" xmlns:a="${A}"><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:sldMaster>`
+  const cm = buildClrMap(masterXml)
+  assert(cm && cm.get('bg1')==='lt1', `9c clrMap bg1->lt1 got ${cm && cm.get('bg1')}`)
+  // resolve bg1 via theme where lt1 is mapped
+  const theme = new Map([['lt1','AABBCC'],['dk1','112233']])
+  const dummyEl = loadSlideDom(`<a:schemeClr xmlns:a="${A}" val="bg1"/>`).documentElement
+  const res = resolveSchemeClr('bg1', dummyEl, { theme, clrMap: cm })
+  assert(res.color==='#AABBCC' && res.raw==='bg1', `9c2 bg1 via clrMap lt1 got ${JSON.stringify(res)}`)
+  // verbatim slot when no map
+  const resNoMap = resolveSchemeClr('accent1', dummyEl, { theme: new Map([['accent1','FFEEDD']]) })
+  assert(resNoMap.color==='#FFEEDD', `9c3 verbatim slot got ${JSON.stringify(resNoMap)}`)
+  assert(typeof resolveSchemeClr==='function' && typeof buildClrMap==='function', '9c4 exported')
+
+  // 9d schemeClr val="accent1" resolved to hex with scheme retained (fill + run + line)
+  const schFill = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Sc"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9d = loadSlideDom(slideXml(schFill))
+  const [sp9d] = shapesOf(d9d)
+  const pr9d = readShapeProps(sp9d, { theme: new Map([['accent1','CC3300']]) })
+  assert(pr9d.fill && pr9d.fill.kind==='solid' && pr9d.fill.color==='#CC3300' && pr9d.fill.scheme==='accent1', `9d scheme fill retained got ${JSON.stringify(pr9d.fill)}`)
+  const schRun = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="ScR"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>hi</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9d2 = loadSlideDom(slideXml(schRun))
+  const [sp9d2] = shapesOf(d9d2)
+  const t9d = readShapeText(sp9d2, { theme: new Map([['accent1','CC3300']]) })
+  assert(t9d.paras[0].runs[0].color==='#CC3300' && t9d.paras[0].runs[0].colorScheme==='accent1', `9d2 scheme run retained got ${t9d.paras[0].runs[0].color}/${t9d.paras[0].runs[0].colorScheme}`)
+  assert(t9d.color==='#CC3300' && t9d.colorScheme==='accent1', `9d3 agg colorScheme got ${t9d.color}/${t9d.colorScheme}`)
+  // line scheme retained
+  const schLn = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Ln"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:ln w="12700"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9d3 = loadSlideDom(slideXml(schLn))
+  const [sp9d3] = shapesOf(d9d3)
+  const pr9d3 = readShapeProps(sp9d3, { theme: new Map([['accent2','00CC99']]) })
+  assert(pr9d3.line && pr9d3.line.color==='#00CC99' && pr9d3.line.scheme==='accent2', `9d4 scheme line retained got ${JSON.stringify(pr9d3.line)}`)
+
+  // 9e degradation: no master/no theme -> no crash, colour left as-is (scheme unresolved, srgb/sys unchanged)
+  assert(buildClrMap(null)===undefined && buildClrMap('')===undefined && buildClrMap('<p:sldMaster xmlns:p="'+P+'"/>')===undefined, '9e clrMap degradation')
+  const noCtxFill = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Deg"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9e = loadSlideDom(slideXml(noCtxFill))
+  const [sp9e] = shapesOf(d9e)
+  const pr9e = readShapeProps(sp9e, {})
+  assert(!pr9e.fill || !pr9e.fill.color, `9e no theme no color got ${JSON.stringify(pr9e.fill)}`)
+  const t9e = readShapeText(sp9e, {})
+  assert(t9e.paras[0].runs[0].color===undefined, `9e2 no theme run no color`)
+  // srgb still works even without theme
+  const srgbNoTheme = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Deg2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:solidFill><a:srgbClr val="ABCDEF"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const d9e2 = loadSlideDom(slideXml(srgbNoTheme))
+  const [sp9e2] = shapesOf(d9e2)
+  const pr9e2 = readShapeProps(sp9e2, {})
+  assert(pr9e2.fill && pr9e2.fill.color==='#ABCDEF', `9e3 srgb without theme still works got ${JSON.stringify(pr9e2.fill)}`)
 }
 
 console.log('deckXml.selfcheck: all passed')
