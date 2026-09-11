@@ -65,7 +65,9 @@ try {
   )
   const checks = [
     ['no run rPr → inherits style bold + style size', !!inherited?.bold === true && inherited?.size === h1.size],
-    ['explicit <w:b w:val="0"/> beats style bold (run NOT bold)', boldOff?.bold !== true],
+    // `!= null` is load-bearing: if the parser merged/dropped runs, `boldOff` is undefined and
+    // `undefined !== true` would PASS vacuously (the guard would stop guarding).
+    ['explicit <w:b w:val="0"/> beats style bold (run NOT bold)', boldOff != null && boldOff.bold !== true],
     ['explicit <w:sz w:val="40"/> beats style size (20pt, not the style size)', sized?.size === 20],
     ['explicit bold-off + explicit size together', both?.bold !== true && both?.size === 20],
   ]

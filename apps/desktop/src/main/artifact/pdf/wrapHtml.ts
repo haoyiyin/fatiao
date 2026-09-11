@@ -50,6 +50,13 @@ const PAGE_BREAK_RULES =
 // the slide dimensions explicitly.
 const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   doc: '@page{size:A4 portrait;margin:2cm 1.5cm}' + PAGE_BREAK_RULES,
+  // ponytail: NOT YET REACHABLE — there is no spreadsheet→PDF export path today. The only producers
+  // of `format` are ensurePdfGenerated (markdown → 'doc') and ensureHtmlPdfGenerated (html / 'deck'
+  // content), and resolveExportFormat (artifact/export.ts) never returns pdf for
+  // content.format === 'sheet'. Kept so a future sheet→PDF export stays a one-line caller change;
+  // do NOT read this entry as evidence that spreadsheet→PDF exists. It becomes live only when a
+  // caller passes { format: 'sheet' } — e.g. resolveExportFormat gaining a pdf branch for
+  // ArtifactContent 'sheet', or an artifact:export PDF path for xlsx cards.
   sheet: '@page{size:A4 landscape;margin:0.6cm}' + PAGE_BREAK_RULES,
   deck:
     '@page{size:1280px 720px;margin:0}' +
