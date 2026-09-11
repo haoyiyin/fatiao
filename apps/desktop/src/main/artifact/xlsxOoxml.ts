@@ -1,7 +1,9 @@
-import type { CellValue, SheetModel } from './officeModel'
+import type { CellValue, SheetCellStyle, SheetModel } from './officeModel'
+import { createStylesWriter } from './sheetStyles'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 
-// ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping). Upgrade to sharedStrings/styles/mergedCells/numberFormats when needed.
+// ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
+// styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings/mergedCells when needed.
 // ponytail: cols/rowHeights emitted; hidden/defaultColWidth/BestFit/styles/mergedCells still ignored — upgrade when needed.
 const COL_WIDTH_MAX = 255
 const ROW_HEIGHT_MAX = 409
@@ -43,24 +45,27 @@ function parseRefA1(ref: string): { row: number; col: number } | null {
   return { row, col }
 }
 
-function cellXml(ref: string, value: CellValue, formula?: string): string {
+function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number | null): string {
+  // `s` is the cellXfs index; omitted entirely when the cell carries no applied piece.
+  const sAttr = sIdx != null ? ` s="${sIdx}"` : ''
   if (formula !== undefined && formula !== '') {
-    return `<c r="${xmlEscape(ref)}"><f>${xmlEscape(formula)}</f></c>`
+    return `<c r="${xmlEscape(ref)}"${sAttr}><f>${xmlEscape(formula)}</f></c>`
   }
   if (value.t === 's') {
     const t = xmlEscape(value.v)
     // xml:space preserve keeps leading/trailing spaces
-    return `<c r="${xmlEscape(ref)}" t="inlineStr"><is><t xml:space="preserve">${t}</t></is></c>`
+    return `<c r="${xmlEscape(ref)}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${t}</t></is></c>`
   }
   if (value.t === 'n') {
-    return `<c r="${xmlEscape(ref)}"><v>${String(value.v)}</v></c>`
+    return `<c r="${xmlEscape(ref)}"${sAttr}><v>${String(value.v)}</v></c>`
   }
   if (value.t === 'b') {
-    return `<c r="${xmlEscape(ref)}" t="b"><v>${value.v ? '1' : '0'}</v></c>`
+    return `<c r="${xmlEscape(ref)}"${sAttr} t="b"><v>${value.v ? '1' : '0'}</v></c>`
   }
   // t==='e' — emit non-self-closing so parseSheet's <c>...</c> regex matches
-  return `<c r="${xmlEscape(ref)}" t="e"></c>`
+  return `<c r="${xmlEscape(ref)}"${sAttr} t="e"></c>`
 }
+
 
 export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
@@ -103,8 +108,18 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     'xl/_rels/workbook.xml.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}${stylesRel}</Relationships>`,
   )
-  // ponytail: minimal coherent styleSheet (one default cellXf) so the part is linked AND valid; richer styles/numberFormats model is a later slice.
-  zip.file('xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`)
+  // Style writer: seeded with the workbook's parsed styles so untouched cells keep their original
+  // indices; every styled cell is walked up-front so cellXfs is final before any part is written.
+  // ponytail: fonts/fills/borders/numFmts/cellXfs are emitted; cellStyleXfs, cellStyles (named styles),
+  // dxfs (conditional formats), tableStyles and protections are not modelled, so they are never written.
+  const stylesWriter = createStylesWriter(model.styles)
+  const styleIdxOf = new Map<string, number | null>()
+  for (const sh of sheets) {
+    for (const c of sh.cells) {
+      styleIdxOf.set(`${c.row}:${c.col}`, stylesWriter.xfFor((c as { style?: SheetCellStyle }).style))
+    }
+  }
+  zip.file('xl/styles.xml', stylesWriter.toXml())
 
   for (let si = 0; si < sheets.length; si++) {
     const sh = sheets[si]
@@ -129,7 +144,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         // Error cells: still emit t=e (no value), but skip? emit to preserve but parseSheet maps to t=e
         // We emit them; parseSheet will roundtrip.
       }
-      const xml = cellXml(outRef, c.value, c.formula)
+      const xml = cellXml(outRef, c.value, c.formula, styleIdxOf.get(`${effRow}:${effCol}`) ?? null)
       const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
       else byRow.set(effRow, [xml])

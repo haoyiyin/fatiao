@@ -378,3 +378,322 @@ export function resolveCellStyle(styles: SheetStyles | undefined, sIndex: number
 
   return pieces > 0 ? out : undefined
 }
+
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+// Write side: model -> xl/styles.xml + per-cell `s=` index.
+// Built from the SAME primitives the reader understands, so anything the reader cannot express is not
+// written as if it were supported. Ceilings (also mirrored as `// ponytail` comments):
+//   ponytail: no cellStyleXfs/xfId inheritance, no cellStyles (named styles), no dxfs (conditional
+//   formats), no tableStyles, no protections (applyProtection/hidden/locked) and no quotePrefix —
+//   the reader drops them, so the writer never emits them.
+//   ponytail: gradient fills are NOT round-trippable (the reader collapses them to pattern:'gradient'
+//   and drops every stop). Writing one back would fabricate stops, so a `gradient` fill is written as
+//   patternType="gradient" with no children — visually lossy by design; upgrade both sides together.
+//   ponytail: underline variants (double/dotted/dashed/singleAccounting) and theme/indexed colors are
+//   read as plain `underline: true` / undefined color, so the writer emits only those plain forms.
+//   ponytail: <start>/<end> locale border variants and diagonalUp/diagonalDown are dropped on read,
+//   so the writer emits only left/right/top/bottom/diagonal (in CT_Border sequence order).
+// ═════════════════════════════════════════════════════════════════════════════════════════════════
+
+// Custom numFmt ids must start here: 0-163 is the built-in range (BUILTIN_NUM_FMTS covers the ones we
+// know). Excel treats >=164 as "user defined", so emitting below 164 would collide with a built-in.
+const FIRST_CUSTOM_NUM_FMT_ID = 164
+
+const RESERVED_FILLS: SheetFill[] = [{ pattern: 'none' }, { pattern: 'gray125' }]
+
+function esc(v: string): string {
+  return v
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+// #RRGGBB -> AARRGGBB with an opaque alpha (the reader drops alpha, so FF is lossless).
+function colorRgb(c: string | undefined): string | null {
+  if (!c) return null
+  const t = c.trim()
+  return /^#[0-9a-fA-F]{6}$/.test(t) ? 'FF' + t.slice(1).toUpperCase() : null
+}
+
+function colorXml(c: string | undefined): string {
+  const rgb = colorRgb(c)
+  return rgb ? `<color rgb="${rgb}"/>` : ''
+}
+
+function fontKey(f: SheetFont): string {
+  return JSON.stringify([f.bold ? 1 : 0, f.italic ? 1 : 0, f.strike ? 1 : 0, f.underline ? 1 : 0, f.size ?? null, f.color ?? null, f.name ?? null])
+}
+
+// CT_Font child sequence: b, i, strike, u, sz, color, name — Excel rejects other orders.
+function fontXml(f: SheetFont): string {
+  let s = '<font>'
+  if (f.bold) s += '<b/>'
+  if (f.italic) s += '<i/>'
+  if (f.strike) s += '<strike/>'
+  if (f.underline) s += '<u/>'
+  if (f.size != null && Number.isFinite(f.size)) s += `<sz val="${f.size}"/>`
+  s += colorXml(f.color)
+  if (f.name) s += `<name val="${esc(f.name)}"/>`
+  return s === '<font>' ? '<font/>' : s + '</font>'
+}
+
+function fillKey(f: SheetFill): string {
+  return JSON.stringify([f.pattern ?? null, f.fgColor ?? null, f.bgColor ?? null])
+}
+
+// fgColor before bgColor (CT_PatternFill sequence); child names are fgColor/bgColor, not <color>.
+function namedColorXml(name: string, c: string | undefined): string {
+  const rgb = colorRgb(c)
+  return rgb ? `<${name} rgb="${rgb}"/>` : ''
+}
+
+function fillXml(f: SheetFill): string {
+  const inner = namedColorXml('fgColor', f.fgColor) + namedColorXml('bgColor', f.bgColor)
+  const pt = f.pattern ? ` patternType="${esc(f.pattern)}"` : ''
+  const pf = inner ? `<patternFill${pt}>${inner}</patternFill>` : `<patternFill${pt}/>`
+  return `<fill>${pf}</fill>`
+}
+
+function borderSideKey(s: SheetBorderSide | undefined): string {
+  return s ? JSON.stringify([s.style ?? null, s.color ?? null]) : ''
+}
+
+function borderKey(b: SheetBorder): string {
+  return JSON.stringify([borderSideKey(b.left), borderSideKey(b.right), borderSideKey(b.top), borderSideKey(b.bottom), borderSideKey(b.diagonal)])
+}
+
+function borderSideXml(name: string, s: SheetBorderSide | undefined): string {
+  if (!s) return ''
+  const st = s.style ? ` style="${esc(s.style)}"` : ''
+  const c = colorXml(s.color)
+  return c ? `<${name}${st}>${c}</${name}>` : `<${name}${st}/>`
+}
+
+// CT_Border sequence: start, end, left, right, top, bottom, diagonal (start/end dropped — see ceiling).
+function borderXml(b: SheetBorder): string {
+  const inner =
+    borderSideXml('left', b.left) +
+    borderSideXml('right', b.right) +
+    borderSideXml('top', b.top) +
+    borderSideXml('bottom', b.bottom) +
+    borderSideXml('diagonal', b.diagonal)
+  return inner ? '<border>' + inner + '</border>' : '<border/>'
+}
+
+function alignmentXml(a: SheetAlignment): string {
+  let s = '<alignment'
+  if (a.horizontal) s += ` horizontal="${esc(a.horizontal)}"`
+  if (a.vertical) s += ` vertical="${esc(a.vertical)}"`
+  if (a.textRotation != null && Number.isFinite(a.textRotation)) s += ` textRotation="${a.textRotation}"`
+  if (a.wrapText) s += ' wrapText="1"'
+  if (a.indent != null && Number.isFinite(a.indent)) s += ` indent="${a.indent}"`
+  return s + '/>'
+}
+
+function xfKey(x: SheetXf): string {
+  return JSON.stringify([
+    x.numFmtId ?? null,
+    x.fontId ?? null,
+    x.fillId ?? null,
+    x.borderId ?? null,
+    x.applyNumberFormat ? 1 : 0,
+    x.applyFont ? 1 : 0,
+    x.applyFill ? 1 : 0,
+    x.applyBorder ? 1 : 0,
+    x.applyAlignment ? 1 : 0,
+    x.alignment ? JSON.stringify(x.alignment) : null,
+  ])
+}
+
+function xfXml(x: SheetXf): string {
+  let s = '<xf'
+  s += ` numFmtId="${x.numFmtId ?? 0}"`
+  s += ` fontId="${x.fontId ?? 0}"`
+  s += ` fillId="${x.fillId ?? 0}"`
+  s += ` borderId="${x.borderId ?? 0}"`
+  if (x.applyNumberFormat) s += ' applyNumberFormat="1"'
+  if (x.applyFont) s += ' applyFont="1"'
+  if (x.applyFill) s += ' applyFill="1"'
+  if (x.applyBorder) s += ' applyBorder="1"'
+  if (x.applyAlignment) s += ' applyAlignment="1"'
+  // self-closing when no alignment child, so an unstyled workbook keeps byte-identical shape to before
+  if (!x.alignment) return s + '/>'
+  return s + '>' + alignmentXml(x.alignment) + '</xf>'
+}
+
+function defaultXf(): SheetXf {
+  return { numFmtId: 0, fontId: 0, fillId: 0, borderId: 0 }
+}
+
+export type StylesWriter = {
+  /** cellXfs index for a cell style, or null when the cell should carry no `s=` attribute. */
+  xfFor(style: SheetCellStyle | undefined): number | null
+  /** Serialize the whole xl/styles.xml part (always a valid, self-contained styleSheet). */
+  toXml(): string
+  /** Final cellXfs count (for assertions/tests). */
+  cellXfsCount(): number
+}
+
+/**
+ * Build a styleSheet by deduplicating fonts/fills/borders/numFmts across cells.
+ * `seed` (the workbook's parsed SheetStyles) is used to preserve the ORIGINAL font/fill/border/numFmt
+ * indices and the original `xf` slot where possible, so a read -> write -> read cycle is index-stable.
+ */
+export function createStylesWriter(seed?: SheetStyles): StylesWriter {
+  const fonts: SheetFont[] = []
+  const fontKeys = new Map<string, number>()
+  const fills: SheetFill[] = [...RESERVED_FILLS]
+  const fillKeys = new Map<string, number>(RESERVED_FILLS.map((f, i) => [fillKey(f), i] as const))
+  const borders: SheetBorder[] = []
+  const borderKeys = new Map<string, number>()
+  const numFmts: Record<number, string> = {}
+  const codeToId = new Map<string, number>()
+  let nextNumFmtId = FIRST_CUSTOM_NUM_FMT_ID
+  const xfs: (SheetXf | null)[] = []
+  const xfSlots = new Map<string, number>()
+
+  // reverse built-in map: a code we can express with a built-in id never needs a <numFmt> entry
+  const builtinByCode = new Map<string, number>()
+  for (const [id, code] of Object.entries(BUILTIN_NUM_FMTS)) {
+    const n = parseInt(id, 10)
+    if (!builtinByCode.has(code)) builtinByCode.set(code, n)
+  }
+
+  // Index 0 of fonts/borders (and 0/1 of fills) is the default every unstyled cell gets via cellXfs[0],
+  // so it must stay an unstyled entry: intern the fallback at 0 the first time anything is added.
+  const intern = <T>(arr: T[], keys: Map<string, number>, val: T, key: string, fallback: T, defaultKey: string): number => {
+    const hit = keys.get(key)
+    if (hit != null) return hit
+    if (arr.length === 0 && key !== defaultKey) {
+      arr.push(fallback)
+      keys.set(defaultKey, 0)
+    }
+    const idx = arr.push(val) - 1
+    keys.set(key, idx)
+    return idx
+  }
+  const FONT_DK = fontKey({})
+  const FILL_DK = fillKey(RESERVED_FILLS[0])
+  const BORDER_DK = borderKey({})
+
+  // Seed pass: keep the ORIGINAL table indices (no fallback slot) so untouched cells keep their ids.
+  const internAt = <T>(arr: T[], keys: Map<string, number>, val: T, key: string): number => {
+    const hit = keys.get(key)
+    if (hit != null) return hit
+    const idx = arr.push(val) - 1
+    keys.set(key, idx)
+    return idx
+  }
+  for (const f of seed?.fonts ?? []) internAt(fonts, fontKeys, f, fontKey(f))
+  for (const b of seed?.borders ?? []) internAt(borders, borderKeys, b, borderKey(b))
+  // fills: slots 0/1 stay the two mandatory reserved entries even if the seed disagreed (validity wins
+  // over index fidelity — ponytail: a file whose fill 0/1 is not none/gray125 is repaired here).
+  for (let i = 2; i < (seed?.fills?.length ?? 0); i++) {
+    const f = (seed?.fills as SheetFill[])[i]
+    intern(fills, fillKeys, f, fillKey(f), { pattern: 'none' }, FILL_DK)
+  }
+  for (const [idStr, code] of Object.entries((seed?.numFmts ?? {}) as Record<number, string>)) {
+    const id = parseInt(idStr, 10)
+    if (!Number.isFinite(id) || !code) continue
+    // ids below 164 belong to the built-in range: remap rather than collide
+    const target = id >= FIRST_CUSTOM_NUM_FMT_ID && numFmts[id] === undefined ? id : nextNumFmtId++
+    numFmts[target] = code
+    if (!codeToId.has(code)) codeToId.set(code, target)
+  }
+  for (const used of Object.keys(numFmts)) {
+    const n = parseInt(used, 10)
+    if (n >= nextNumFmtId) nextNumFmtId = n + 1
+  }
+  if (fonts.length === 0) fonts.push({})
+  if (borders.length === 0) borders.push({})
+
+  const numFmtIdFor = (code: string, hint: number | undefined): number => {
+    const builtin = builtinByCode.get(code)
+    if (builtin != null) return builtin
+    if (hint != null && hint >= FIRST_CUSTOM_NUM_FMT_ID && numFmts[hint] === code) return hint
+    const known = codeToId.get(code)
+    if (known != null) return known
+    const id = nextNumFmtId++
+    numFmts[id] = code
+    codeToId.set(code, id)
+    return id
+  }
+
+  return {
+    xfFor(style) {
+      if (!style) return null
+      const xf: SheetXf = defaultXf()
+      if (style.numFmt != null) {
+        xf.numFmtId = numFmtIdFor(style.numFmt, style.numFmtId)
+        xf.applyNumberFormat = true
+      } else if (style.numFmtId != null && (style.numFmtId < FIRST_CUSTOM_NUM_FMT_ID || numFmts[style.numFmtId] != null)) {
+        // bare id with no resolvable code: keep it only when it cannot dangle
+        xf.numFmtId = style.numFmtId
+      }
+      if (style.font) {
+        xf.fontId = intern(fonts, fontKeys, style.font, fontKey(style.font), {} as SheetFont, FONT_DK)
+        xf.applyFont = true
+      }
+      if (style.fill) {
+        xf.fillId = intern(fills, fillKeys, style.fill, fillKey(style.fill), { pattern: 'none' }, FILL_DK)
+        xf.applyFill = true
+      }
+      if (style.border) {
+        xf.borderId = intern(borders, borderKeys, style.border, borderKey(style.border), {} as SheetBorder, BORDER_DK)
+        xf.applyBorder = true
+      }
+      if (style.alignment) {
+        xf.alignment = style.alignment
+        xf.applyAlignment = true
+      }
+      const bare = !xf.applyNumberFormat && !xf.applyFont && !xf.applyFill && !xf.applyBorder && !xf.applyAlignment
+      if (bare) return null
+
+      const key = xfKey(xf)
+      // Prefer the original cellXfs slot so indices survive a read -> write -> read cycle.
+      const preferred = style.xf != null && seed?.cellXfs && style.xf >= 0 && style.xf < seed.cellXfs.length ? style.xf : -1
+      let slot = -1
+      if (preferred >= 0) {
+        while (xfs.length <= preferred) xfs.push(null)
+        const occupant = xfs[preferred]
+        if (!occupant || xfKey(occupant) === key) slot = preferred
+      }
+      if (slot < 0) slot = xfSlots.get(key) ?? xfs.length
+      while (xfs.length <= slot) xfs.push(null)
+      xfs[slot] = xf
+      xfSlots.set(key, slot)
+      return slot
+    },
+    cellXfsCount() {
+      return Math.max(xfs.length, 1)
+    },
+    toXml() {
+      const fontList = fonts.length > 0 ? fonts : [{} as SheetFont]
+      const borderList = borders.length > 0 ? borders : [{} as SheetBorder]
+      const xfList: SheetXf[] = []
+      for (let i = 0; i < xfs.length; i++) xfList.push(xfs[i] ?? defaultXf())
+      if (xfList.length === 0) xfList.push(defaultXf())
+
+      const ids = Object.keys(numFmts)
+        .map((k) => parseInt(k, 10))
+        .filter((n) => Number.isFinite(n))
+        .sort((a, b) => a - b)
+      const numFmtsXml = ids.length
+        ? `<numFmts count="${ids.length}">${ids.map((id) => `<numFmt numFmtId="${id}" formatCode="${esc(numFmts[id])}"/>`).join('')}</numFmts>`
+        : ''
+      // CT_Stylesheet sequence: numFmts, fonts, fills, borders, (cellStyleXfs), cellXfs
+      return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        numFmtsXml +
+        `<fonts count="${fontList.length}">${fontList.map(fontXml).join('')}</fonts>` +
+        `<fills count="${fills.length}">${fills.map(fillXml).join('')}</fills>` +
+        `<borders count="${borderList.length}">${borderList.map(borderXml).join('')}</borders>` +
+        `<cellXfs count="${xfList.length}">${xfList.map(xfXml).join('')}</cellXfs>` +
+        '</styleSheet>'
+      )
+    },
+  }
+}

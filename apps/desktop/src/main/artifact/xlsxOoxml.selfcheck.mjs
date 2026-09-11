@@ -330,4 +330,178 @@ async function parsesXml(str, rootName){
   assert(await parsesXml(rels,'Relationships'), '15 workbook.xml.rels parses as XML <Relationships>')
 }
 
+async function stylesOf(buf){
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  return await zip.file('xl/styles.xml').async('string')
+}
+
+// 16. STYLE ROUND-TRIP: parseSheet -> sheetToXlsx -> parseSheet yields identical resolved styles.
+// Primary assertion of the slice: fonts/fills/borders/number formats survive our export.
+{
+  // Source workbook is generated in-process (no binary fixture): take our own plain export and swap in a
+  // hand-authored styles.xml + sheet1.xml, so the first read goes through parseSheet's real style path.
+  const base=await sheetToXlsx({version:1,sheets:[{name:'Styled',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0}]})
+  const JSZip0=(await import('jszip')).default
+  const zsrc=await JSZip0.loadAsync(base)
+  zsrc.file('xl/styles.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    + '<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.00 &quot;EUR&quot;"/></numFmts>'
+    + '<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font>'
+    + '<font><b/><i/><sz val="14"/><color rgb="FFC00000"/><name val="Calibri"/></font><font><strike/></font></fonts>'
+    + '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+    + '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>'
+    + '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    + '<border><left style="dashed"/><top style="thin"><color rgb="FFFF0000"/></top><bottom style="medium"><color rgb="FF00FF00"/></bottom></border></borders>'
+    + '<cellXfs count="3">'
+    + '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+    + '<xf numFmtId="2" fontId="1" fillId="2" borderId="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" textRotation="45" wrapText="1" indent="1"/></xf>'
+    + '<xf numFmtId="164" fontId="2" fillId="0" borderId="0" applyNumberFormat="1" applyFont="1"/>'
+    + '</cellXfs></styleSheet>')
+  zsrc.file('xl/worksheets/sheet1.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    + '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>bold red 14</t></is></c>'
+    + '<c r="B1" s="2"><v>1234.5</v></c>'
+    + '<c r="C1" s="1" t="inlineStr"><is><t>boxed</t></is></c>'
+    + '<c r="D1" s="0"><v>1</v></c></row>'
+    + '<row r="2"><c r="A2" t="inlineStr"><is><t>plain</t></is></c></row>'
+    + '</sheetData></worksheet>')
+  const srcBuf=Buffer.from(await zsrc.generateAsync({type:'nodebuffer'}))
+  // read 1: parseSheet resolves styles.xml + cellXfs into per-cell SheetCellStyle
+  const m1=await parseSheet(tmpXlsx(srcBuf,'src-styled.xlsx'))
+  assert(m1!==null && m1.sheets.length===1, '16 read-back not null')
+  const byRef1=Object.fromEntries(m1.sheets[0].cells.map(c=>[c.ref,c]))
+  // A1: bold/italic/14pt/#C00000 font + solid #FFFF00 fill + thin top border + 0.00 fmt + alignment
+  const a1=byRef1['A1'].style
+  assert(a1 && a1.font && a1.font.bold===true && a1.font.italic===true, '16 A1 font bold+italic')
+  assert(a1.font.size===14 && a1.font.name==='Calibri' && a1.font.color==='#C00000', '16 A1 font size/name/color')
+  assert(a1.fill && a1.fill.pattern==='solid' && a1.fill.fgColor==='#FFFF00', '16 A1 solid fill #FFFF00')
+  assert(a1.fill.bgColor===undefined, '16 A1 indexed bgColor ceiling (dropped, not guessed)')
+  assert(a1.border && a1.border.top && a1.border.top.style==='thin' && a1.border.top.color==='#FF0000', '16 A1 border top thin red')
+  assert(a1.border.bottom && a1.border.bottom.style==='medium' && a1.border.bottom.color==='#00FF00', '16 A1 border bottom medium green')
+  assert(a1.border.left && a1.border.left.style==='dashed', '16 A1 border left dashed')
+  assert(a1.numFmt==='0.00', '16 A1 built-in numFmt 0.00')
+  const al=a1.alignment
+  assert(al && al.horizontal==='center' && al.vertical==='center' && al.wrapText===true, '16 A1 alignment h/v/wrap')
+  assert(al && al.textRotation===45 && al.indent===1, '16 A1 alignment rotation+indent')
+  const b1=byRef1['B1'].style
+  assert(b1 && b1.numFmt==='#,##0.00 "EUR"', '16 B1 custom numFmt code round-trips')
+  assert(b1.font && b1.font.strike===true, '16 B1 strike font')
+  assert(byRef1['A2'].style===undefined, '16 A2 unstyled cell has no style')
+
+  assert(byRef1['D1'].style===undefined, '16 D1 (default xf 0) has no style')
+
+  // write 1: export the re-read model, then read again and compare cell-by-cell
+  const buf=await sheetToXlsx(m1)
+  const m1b=await parseSheet(tmpXlsx(buf,'rt-styled.xlsx'))
+  const byRef1b=Object.fromEntries(m1b.sheets[0].cells.map(c=>[c.ref,c]))
+  assert(byRef1b['A1'] && byRef1b['A1'].value.v==='bold red 14', '16 write keeps A1 value')
+  // SECOND pass: write the re-read model again and compare cell-by-cell -> stable under repeated export
+  const buf2=await sheetToXlsx(m1b)
+  const m2=await parseSheet(tmpXlsx(buf2,'styled2.xlsx'))
+  const byRef2=Object.fromEntries(m2.sheets[0].cells.map(c=>[c.ref,c]))
+  const strip=x=>x?JSON.stringify({font:x.font,fill:x.fill,border:x.border,numFmt:x.numFmt,alignment:x.alignment}):'none'
+  assert(strip(byRef1b['A1'].style)===strip(a1), '16 write->read A1 style identical to source')
+  assert(strip(byRef1b['B1'].style)===strip(b1), '16 write->read B1 style identical to source')
+  assert(strip(byRef1b['C1'].style)===strip(a1), '16 write->read C1 shares A1 style')
+  assert(strip(byRef1b['A2'].style)==='none', '16 write->read A2 still unstyled')
+  assert(strip(byRef1b['D1'].style)==='none', '16 write->read D1 still unstyled')
+  assert(strip(byRef2['A1'].style)===strip(a1), '16 2nd-cycle A1 style identical')
+  assert(strip(byRef2['B1'].style)===strip(b1), '16 2nd-cycle B1 style identical')
+  assert(strip(byRef2['A2'].style)==='none', '16 2nd-cycle A2 still unstyled')
+  // index stability: the re-export keeps the original cellXfs slots
+  assert(byRef1b['A1'].style.xf===1 && byRef1b['B1'].style.xf===2, '16 cellXfs slots preserved (xf 1/2)')
+}
+
+// 17. VALID OOXML: reserved fills, flag correctness, custom numFmt ids >= 164, s= indices in range.
+{
+  const stylesIn={numFmts:{164:'0.000%'},
+    fonts:[{},{bold:true}],
+    fills:[{pattern:'none'},{pattern:'gray125'},{pattern:'solid',fgColor:'#00FF00'}],
+    borders:[{},{bottom:{style:'thick'}}],
+    cellXfs:[{numFmtId:0,fontId:0,fillId:0,borderId:0},{numFmtId:164,fontId:1,fillId:2,borderId:1,applyNumberFormat:true,applyFont:true,applyFill:true,applyBorder:true}]}
+  const model={version:1,styles:stylesIn,sheets:[{name:'V',cells:[
+    mkCell('A1',0,0,{t:'s',v:'a'}),
+    mkCell('B1',0,1,{t:'n',v:1}),
+    mkCell('C1',0,2,{t:'s',v:'c'}),
+  ],maxRow:0,maxCol:2}]}
+  // attach s= by giving each cell a style object pointing at xf 0 / 1 / 1
+  model.sheets[0].cells[0].style={xf:0,numFmtId:0,fontId:0,fillId:0,borderId:0}
+  model.sheets[0].cells[1].style={xf:1,numFmtId:164,fontId:1,fillId:2,borderId:1,numFmt:'0.000%',font:{bold:true},fill:{pattern:'solid',fgColor:'#00FF00'},border:{bottom:{style:'thick'}}}
+  model.sheets[0].cells[2].style={xf:0,numFmtId:0,fontId:0,fillId:0,borderId:0}
+  const buf=await sheetToXlsx(model)
+  const sx=await stylesOf(buf)
+  assert(await parsesXml(sx,'styleSheet'), '17 styles.xml is well-formed <styleSheet>')
+  // reserved fills at index 0/1
+  const fillsXml=/<fills count="\d+">([\s\S]*?)<\/fills>/.exec(sx)[1]
+  const fillEls=[...fillsXml.matchAll(/<fill>([\s\S]*?)<\/fill>/g)].map(m=>m[1])
+  assert(fillEls.length>=2, '17 at least 2 fills')
+  assert(/patternType="none"|patternFill\/>/.test(fillEls[0]) || /<patternFill\/>/.test(fillEls[0]), '17 fill[0] is none (reserved)')
+  assert(/patternType="gray125"/.test(fillEls[1]), '17 fill[1] is gray125 (reserved)')
+  assert(fillEls.some(f=>/patternType="solid"/.test(f) && /fgColor rgb="FF00FF00"/.test(f)), '17 solid fill carried fgColor')
+  // applyX flags + custom numFmt id
+  const cxfs=/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/.exec(sx)
+  const xfCount=parseInt(cxfs[1],10)
+  const xfEls=[...cxfs[2].matchAll(/<xf\b[^>]*>/g)].map(m=>m[0])
+  assert(xfEls.length===xfCount, '17 cellXfs count matches child count')
+  const styled=xfEls.find(x=>/applyFont="1"/.test(x))
+  assert(styled && /applyFill="1"/.test(styled) && /applyBorder="1"/.test(styled) && /applyNumberFormat="1"/.test(styled), '17 applyFont/Fill/Border/NumberFormat all set')
+  const fmtIds=[...sx.matchAll(/<numFmt numFmtId="(\d+)"/g)].map(m=>parseInt(m[1],10))
+  for(const id of fmtIds) assert(id>=164, '17 custom numFmt id '+id+' >= 164 (no built-in collision)')
+  // every xf reference is in range of its table
+  const maxFont=(sx.match(/<fonts count="(\d+)"/)||[])[1]
+  const maxBorder=(sx.match(/<borders count="(\d+)"/)||[])[1]
+  const maxFill=(sx.match(/<fills count="(\d+)"/)||[])[1]
+  for(const x of xfEls){
+    const gi=n=>{const m=new RegExp(n+'="(\\d+)"').exec(x); return m?parseInt(m[1],10):0}
+    assert(gi('fontId')<parseInt(maxFont,10), '17 fontId in range')
+    assert(gi('fillId')<parseInt(maxFill,10), '17 fillId in range')
+    assert(gi('borderId')<parseInt(maxBorder,10), '17 borderId in range')
+  }
+  // s= indices on cells are within cellXfs
+  const JSZip=(await import('jszip')).default
+  const shXml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+  const sVals=[...shXml.matchAll(/<c\b[^>]*\ss="(\d+)"/g)].map(m=>parseInt(m[1],10))
+  assert(sVals.length>0, '17 some cell carries s=')
+  for(const s of sVals) assert(s>=0 && s<xfCount, '17 s='+s+' within cellXfs range')
+}
+
+// 18. BACKWARD COMPAT: no styles in the model -> minimal styles part, no s= attribute anywhere.
+{
+  const model={version:1,sheets:[{name:'Plain',cells:[mkCell('A1',0,0,{t:'s',v:'hi'}),mkCell('B1',0,1,{t:'n',v:7})],maxRow:0,maxCol:1}]}
+  const buf=await sheetToXlsx(model)
+  const sx=await stylesOf(buf)
+  assert(await parsesXml(sx,'styleSheet'), '18 minimal styles part well-formed')
+  assert(/<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"\/><\/cellXfs>/.test(sx), '18 exactly one default cellXf')
+  assert(/<fills count="2"><fill><patternFill patternType="none"\/><\/fill><fill><patternFill patternType="gray125"\/><\/fill><\/fills>/.test(sx), '18 exactly the two reserved fills')
+  assert(!/<numFmts/.test(sx), '18 no numFmts when none used')
+  assert(/<fonts count="1"><font\/><\/fonts>/.test(sx), '18 single default font')
+  const JSZip=(await import('jszip')).default
+  const shXml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+  assert(!/\ss="/.test(shXml), '18 no s= attribute when unstyled')
+  const m=await parseSheet(tmpXlsx(buf,'plain.xlsx'))
+  assert(m.sheets[0].cells.every(c=>c.style===undefined), '18 read-back has no styles')
+}
+
+// 19. CEILINGS: what the read side drops is not written as if supported.
+{
+  // gradient fill survives only as patternType="gradient" with no fabricated stops
+  const model={version:1,sheets:[{name:'G',cells:[mkCell('A1',0,0,{t:'s',v:'g'})],maxRow:0,maxCol:0}]}
+  model.sheets[0].cells[0].style={xf:1,fillId:2,fill:{pattern:'gradient'},font:{bold:true}}
+  const buf=await sheetToXlsx(model)
+  const sx=await stylesOf(buf)
+  const grad=/<fill><patternFill patternType="gradient"([\s\S]*?)<\/fill>/.exec(sx)
+  assert(grad!==null, '19 gradient fill emitted as patternType=gradient')
+  assert(/^\s*(\/>|>\s*<\/patternFill>)/.test(grad[1]), '19 gradient emits no fabricated stops')
+  // no cellStyleXfs / cellStyles / dxfs / protections are ever written
+  assert(!/<cellStyleXfs/.test(sx), '19 no cellStyleXfs')
+  assert(!/<cellStyles/.test(sx), '19 no cellStyles')
+  assert(!/<dxfs/.test(sx), '19 no dxfs')
+  assert(!/<protection/.test(sx), '19 no protection')
+  assert(!/quotePrefix/.test(sx), '19 no quotePrefix')
+  assert(!/<start\b/.test(sx) && !/<end\b/.test(sx), '19 no start/end locale borders')
+  // theme/indexed colors are read as undefined -> never written back
+  assert(!/theme="\d+"/.test(sx) && !/indexed="\d+"/.test(sx), '19 no theme/indexed colors')
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')
