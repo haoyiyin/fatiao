@@ -86,7 +86,12 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
   // `s` is the cellXfs index; omitted entirely when the cell carries no applied piece.
   const sAttr = sIdx != null ? ` s="${sIdx}"` : ''
   if (formula !== undefined && formula !== '') {
-    return `<c r="${xmlEscape(ref)}"${sAttr}><f>${xmlEscape(formula)}</f></c>`
+    // canonical is '=…'; OOXML <f> must not carry leading '='
+    const bare = formula.startsWith('=') ? formula.slice(1) : formula
+    if (bare !== '') {
+      return `<c r="${xmlEscape(ref)}"${sAttr}><f>${xmlEscape(bare)}</f></c>`
+    }
+    // formula was bare '=' (or '==' collapsing to '=') -> never emit empty <f>
   }
   if (value.t === 's') {
     const t = xmlEscape(value.v)

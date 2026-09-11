@@ -290,7 +290,7 @@ function parseSheetCells(
       const vText = /<v[^>]*>([\s\S]*?)<\/v>/.exec(cInner)?.[1]
       const isText = /<is\b[^>]*>([\s\S]*?)<\/is>/.exec(cInner)?.[1]
 
-      // formula: preserve <f> text (without leading '=') alongside cached value.
+      // formula: canonical in-memory form is '=…' — normalize bare or '='-prefixed <f> to exactly one leading '='.
       // Order-agnostic: <f> may appear before or after <v>. Entity-decode via xmlDecode.
       // Captured independently of <v> so <c><f>..</f></c> with no cached value still emits a cell.
       let formula: string | undefined
@@ -323,7 +323,8 @@ function parseSheetCells(
           let decoded = xmlDecode(fBody)
           decoded = decoded.trim()
           if (decoded.startsWith('=')) decoded = decoded.slice(1)
-          if (decoded) formula = decoded
+          decoded = decoded.trim()
+          if (decoded) formula = '=' + decoded
         }
       }
 

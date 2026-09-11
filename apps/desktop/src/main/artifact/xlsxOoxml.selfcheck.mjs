@@ -180,7 +180,7 @@ async function parsesXml(str, rootName){
 
 // 7. Formula cell: <f> with no <v>, workbook calcPr after <sheets>
 {
-  const model={version:1,sheets:[{name:'F',cells:[{ref:'A1',row:0,col:0,value:{t:'n',v:0},formula:'SUM(A1:A3)'}],maxRow:0,maxCol:0}]}
+  const model={version:1,sheets:[{name:'F',cells:[{ref:'A1',row:0,col:0,value:{t:'n',v:0},formula:'=SUM(A1:A3)'}],maxRow:0,maxCol:0}]}
   const buf=await sheetToXlsx(model)
   const JSZip=(await import('jszip')).default
   const zip=await JSZip.loadAsync(buf)
@@ -219,7 +219,7 @@ async function parsesXml(str, rootName){
 }
 // 10. Formula xml escaping: &, <, >, quoted sheet name
 {
-  const f=`SUM('My Sheet'!A1:B2)&"<x>"`
+  const f=`=SUM('My Sheet'!A1:B2)&"<x>"`
   const esc=`SUM(&apos;My Sheet&apos;!A1:B2)&amp;&quot;&lt;x&gt;&quot;`
   const model={version:1,sheets:[{name:'Q',cells:[{ref:'A1',row:0,col:0,value:{t:'s',v:'x'},formula:f}],maxRow:0,maxCol:0}]}
   const buf=await sheetToXlsx(model)
@@ -645,6 +645,47 @@ async function stylesOf(buf){
   const claimed=parseInt(mcMatch[1],10)
   const kids=(mcMatch[2].match(/<mergeCell /g)||[]).length
   assert(claimed===kids && claimed===2, '22 mergeCells count matches children (2)')
+}
+
+// 23. Raw-XML: canonical '=B2*2' emits bare 'B2*2' (no '=', no '==')
+{
+  const model={version:1,sheets:[{name:'R',cells:[{ref:'C2',row:1,col:2,value:{t:'n',v:0},formula:'=B2*2'}],maxRow:1,maxCol:2}]}
+  const buf=await sheetToXlsx(model)
+  const JSZip=(await import('jszip')).default
+  const zip=await JSZip.loadAsync(buf)
+  const xml=await zip.file('xl/worksheets/sheet1.xml').async('string')
+  const m=/<f>([\s\S]*?)<\/f>/.exec(xml)
+  assert(m!==null, '23 f exists')
+  assert(m[1]==='B2*2', '23 raw <f> is exactly B2*2, got '+JSON.stringify(m[1]))
+  assert(!xml.includes('<f>=B2*2</f>') && !xml.includes('<f>==B2*2</f>'), '23 no = or == in <f>')
+}
+// 24. Cross-form round-trip: '=B2*2' written and bare 'B2*2' source both parse to '=B2*2'; idempotence: '==B2*2' does not become '===…'
+{
+  const JSZip=(await import('jszip')).default
+  // written from canonical
+  const model={version:1,sheets:[{name:'R',cells:[{ref:'C2',row:1,col:2,value:{t:'n',v:0},formula:'=B2*2'}],maxRow:1,maxCol:2}]}
+  const buf=await sheetToXlsx(model)
+  const p=tmpXlsx(buf,'rt-canonical.xlsx')
+  const parsed=await parseSheet(p)
+  const c=parsed.sheets[0].cells.find(x=>x.ref==='C2')
+  assert(c && c.formula==='=B2*2', '24a canonical write round-trip is =B2*2, got '+JSON.stringify(c && c.formula))
+  // bare source XML -> canonical
+  const base=await sheetToXlsx({version:1,sheets:[{name:'R',cells:[{ref:'A1',row:0,col:0,value:{t:'s',v:'x'}}],maxRow:0,maxCol:0}]})
+  const z=await JSZip.loadAsync(base)
+  z.file('xl/worksheets/sheet1.xml','<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="2"><c r="C2"><f>B2*2</f></c></row></sheetData></worksheet>')
+  const bareBuf=Buffer.from(await z.generateAsync({type:'nodebuffer'}))
+  const bare=await parseSheet(tmpXlsx(bareBuf,'bare-source.xlsx'))
+  const bc=bare.sheets[0].cells.find(x=>x.ref==='C2')
+  assert(bc && bc.formula==='=B2*2', '24b bare source parses to =B2*2, got '+JSON.stringify(bc && bc.formula))
+  // idempotence: '==B2*2' model does not emit '==B2*2' or '===B2*2'
+  const bad={version:1,sheets:[{name:'R',cells:[{ref:'C2',row:1,col:2,value:{t:'n',v:0},formula:'==B2*2'}],maxRow:1,maxCol:2}]}
+  const bbuf=await sheetToXlsx(bad)
+  const bz=await JSZip.loadAsync(bbuf)
+  const bxml=await bz.file('xl/worksheets/sheet1.xml').async('string')
+  const bm=/<f>([\s\S]*?)<\/f>/.exec(bxml)
+  assert(bm!==null, '24c idempotent f exists')
+  assert(bm[1]==='=B2*2', '24c ==B2*2 normalizes to =B2*2 in <f>, got '+JSON.stringify(bm[1]))
+  assert(!bxml.includes('<f>==B2*2</f>') && !bxml.includes('<f>===B2*2</f>'), '24c no == or === in <f>')
 }
 
 console.log('xlsxOoxml.selfcheck: all passed')

@@ -263,7 +263,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const m = await parseSheet(p)
   assert(m !== null, '7 plain formula not null')
   const c = m.sheets[0].cells.find(x => x.ref === 'A1')
-  assert(c?.formula === 'SUM(A1:A3)', '7 A1 formula SUM(A1:A3)')
+  assert(c?.formula === '=SUM(A1:A3)', '7 A1 formula =SUM(A1:A3)')
   assert(c?.value.t === 'n' && c?.value.v === 6, '7 A1 cached value 6')
 }
 
@@ -271,10 +271,10 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 {
   const p1 = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A3)</f><v>6</v></c></row>`)
   const m1 = await parseSheet(p1)
-  assert(m1.sheets[0].cells.find(c=>c.ref==='A1')?.formula === 'SUM(A1:A3)', '8 f before v')
+  assert(m1.sheets[0].cells.find(c=>c.ref==='A1')?.formula === '=SUM(A1:A3)', '8 f before v')
   const p2 = await buildRawXlsx(`<row r="1"><c r="A1"><v>6</v><f>SUM(A1:A3)</f></c></row>`)
   const m2 = await parseSheet(p2)
-  assert(m2.sheets[0].cells.find(c=>c.ref==='A1')?.formula === 'SUM(A1:A3)', '8 f after v')
+  assert(m2.sheets[0].cells.find(c=>c.ref==='A1')?.formula === '=SUM(A1:A3)', '8 f after v')
 }
 
 // 9. entity-escaped formula text decoded
@@ -283,7 +283,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const p = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM('My Sheet'!A1:B2)&amp;&quot;&lt;x&gt;&quot;</f><v>0</v></c></row>`)
   const m = await parseSheet(p)
   const c = m.sheets[0].cells.find(x=>x.ref==='A1')
-  assert(c?.formula === `SUM('My Sheet'!A1:B2)&"<x>"`, '9 entity decoded')
+  assert(c?.formula === `=SUM('My Sheet'!A1:B2)&"<x>"`, '9 entity decoded')
 }
 
 // 10. t="shared" empty-body yields no formula but keeps value
@@ -293,7 +293,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const a1 = m.sheets[0].cells.find(c=>c.ref==='A1')
   const a2 = m.sheets[0].cells.find(c=>c.ref==='A2')
   const a3 = m.sheets[0].cells.find(c=>c.ref==='A3')
-  assert(a1?.formula === 'SUM(A1:A3)', '10 shared master keeps formula')
+  assert(a1?.formula === '=SUM(A1:A3)', '10 shared master keeps formula')
   assert(a2?.formula === undefined, '10 shared empty self-closing no formula')
   assert(a2?.value.t === 'n' && a2?.value.v === 6, '10 shared empty keeps cached value')
   assert(a3?.formula === undefined, '10 shared empty paired no formula')
@@ -314,7 +314,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const m = await parseSheet(p)
   const c = m.sheets[0].cells.find(x=>x.ref==='A1')
   assert(c?.value.t === 's' && c?.value.v === 'hello', '12 t=str value hello')
-  assert(c?.formula === 'CONCAT(A1,B1)', '12 t=str formula preserved')
+  assert(c?.formula === '=CONCAT(A1,B1)', '12 t=str formula preserved')
 }
 
 // 13. formula-only (no <v>) must emit with placeholder s:""
@@ -324,7 +324,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   assert(m !== null, '13 no-v formula not null')
   const c = m.sheets[0].cells.find(x => x.ref === 'A3')
   assert(c !== undefined, '13 no-v formula exists')
-  assert(c?.formula === 'SUM(A1:A2)', '13 no-v formula SUM(A1:A2)')
+  assert(c?.formula === '=SUM(A1:A2)', '13 no-v formula =SUM(A1:A2)')
   assert(c?.value.t === 's' && c?.value.v === '', '13 no-v placeholder s:""')
 }
 
@@ -333,13 +333,13 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const p = await buildRawXlsx(`<row r="1"><c r="A1"><v>3</v><f>SUM(A1:A2)</f></c></row>`)
   const m = await parseSheet(p)
   const c = m.sheets[0].cells.find(x => x.ref === 'A1')
-  assert(c?.formula === 'SUM(A1:A2)', '14 f after v formula')
+  assert(c?.formula === '=SUM(A1:A2)', '14 f after v formula')
   assert(c?.value.t === 'n' && c?.value.v === 3, '14 f after v cached value 3 wins')
   // also verify f-before-v with no-v placeholder not regressed
   const p2 = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A2)</f><v>3</v></c></row>`)
   const m2 = await parseSheet(p2)
   const c2 = m2.sheets[0].cells.find(x => x.ref === 'A1')
-  assert(c2?.formula === 'SUM(A1:A2)' && c2?.value.t === 'n' && c2?.value.v === 3, '14 f before v cached value wins')
+  assert(c2?.formula === '=SUM(A1:A2)' && c2?.value.t === 'n' && c2?.value.v === 3, '14 f before v cached value wins')
 }
 
 // 15. self-closing <c/> with no formula and no value still skipped
@@ -523,7 +523,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const m = await parseSheet(p)
   const c = m.sheets[0].cells.find(x => x.ref === 'A1')
   assert(c.style?.numFmt === '0.00', `25 builtin 2 -> ${c.style?.numFmt}`)
-  assert(c.formula === 'SUM(B1:B2)', '25 formula preserved alongside style')
+  assert(c.formula === '=SUM(B1:B2)', '25 formula preserved alongside style')
   assert(c.value.v === 9, '25 value preserved alongside style')
   // numFmtId 0 (General) with applyNumberFormat absent -> no numFmt piece, so no style at all
   const p2 = await buildStyledXlsx(`<row r="1"><c r="A1" s="0"><v>1</v></c></row>`, `<?xml version="1.0"?><styleSheet ${STYLES_NS}><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`)
