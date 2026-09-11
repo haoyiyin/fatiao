@@ -104,6 +104,25 @@ function extractBgFromXml(xml: string): string | null {
   }
   return null
 }
+function extractBgEmbedFromXml(xml: string | null | undefined): string | null {
+  if (!xml || typeof xml !== 'string') return null
+  try {
+    const doc = loadSlideDom(xml) as unknown as Document
+    // ponytail: slide bg picture reused from blipFill path — r:embed resolved via same imgRelMap as shape fills; stretch/tile modes ignored (cover assumed).
+    const all = allElementsDom(doc as unknown as ParentNode)
+    for (const el of all) {
+      if (localEl(el) !== 'bg') continue
+      // p:bg -> p:bgPr -> a:blipFill -> a:blip (r:embed), same pattern as readShapeProps blipFill handling
+      const bgDescendants = allElementsDom(el as unknown as ParentNode)
+      for (const d of bgDescendants) {
+        if (localEl(d) !== 'blip') continue
+        const emb = getAttrEl(d, 'r:embed') ?? getAttrEl(d, 'embed')
+        if (emb) return emb
+      }
+    }
+    return null
+  } catch { return null }
+}
 
 // local helper for namespace-robust DOM walks (mirrors deckXml/deckFrame)
 function localEl(el: Element): string {
@@ -340,6 +359,10 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           }
         } catch { /* ignore bg fallback errors */ }
 
+        // bg picture: p:bg p:bgPr a:blipFill -> r:embed, resolved via same rel machinery as shape blipFill. Picture wins over colour — PowerPoint paints picture over fill.
+        let bgEmbed: string | null = extractBgEmbedFromXml(slideXml)
+        if (!bgEmbed && layoutXml) bgEmbed = extractBgEmbedFromXml(layoutXml)
+        if (!bgEmbed && masterXml) bgEmbed = extractBgEmbedFromXml(masterXml)
         const bgHex = normalizeHex6(bg)
         const fg = pickFg(bgHex)
 
@@ -511,6 +534,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
             if (props?.rot !== undefined) block.rot = props.rot
             if (props?.flipH) block.flipH = true
             if (props?.flipV) block.flipV = true
+            if (props?.hasEffects) { (block as DeckBlock & { hasEffects?: boolean }).hasEffects = true; if (props.unsupportedEffects?.length) (block as DeckBlock & { unsupportedEffects?: string[] }).unsupportedEffects = [...props.unsupportedEffects] }
             const derived = deckBlockLines(block)
             if (derived.length) block.lines = derived
             if (!hasText) { block.lines = []; block.paras = [] }
@@ -664,7 +688,15 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           }
         }
 
-        slides.push({ bg: bgHex, fg, blocks })
+        // resolve bg picture via same machinery as shape blipFill (r:embed -> rel target -> bytes -> refForBytes)
+        let bgMediaRef;
+        if (bgEmbed && imgRelMap.has(bgEmbed)) {
+          const tgt = imgRelMap.get(bgEmbed);
+          const full = resolveZipTarget(tgt, target.slice(0, target.lastIndexOf('/')));
+          const fe = zip.file(full);
+          if (fe) { try { const bytes = await fe.async('nodebuffer'); const buf = Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes); const ref=refForBytes(buf, full); if (ref) bgMediaRef=ref; } catch {} }
+        }
+        slides.push({ bg: bgHex, fg, blocks, ...(bgMediaRef?{bgMediaRef}:{}) })
       } catch {
         // ponytail: per-slide failure skipped — slide becomes empty-content slide, deck continues.
         // Upgrade when diagnostics needed: collect per-slide error.

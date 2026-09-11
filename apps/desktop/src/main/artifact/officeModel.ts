@@ -198,6 +198,7 @@ const DeckLineSchema = z.object({
   dash: z.string().optional(),
   none: z.boolean().optional(),
 })
+const DeckEffectKindSchema = z.enum(['shadow', 'softEdge', 'glow', 'reflection', 'scene3d', 'sp3d', 'extrusion', 'bevel3D', 'effectLst', 'effectDag', 'other'])
 const DeckBlockSchema = z.object({
   x: z.number(),
   y: z.number(),
@@ -218,12 +219,15 @@ const DeckBlockSchema = z.object({
   rot: z.number().optional(),
   flipH: z.boolean().optional(),
   flipV: z.boolean().optional(),
+  hasEffects: z.boolean().optional(),
+  unsupportedEffects: z.array(DeckEffectKindSchema).optional(),
 })
 
 const DeckSlideSchema = z.object({
   bg: z.string(),
   fg: z.string(),
   blocks: z.array(DeckBlockSchema),
+  bgMediaRef: z.string().optional(),
 })
 
 export const DeckModelSchema = z.object({

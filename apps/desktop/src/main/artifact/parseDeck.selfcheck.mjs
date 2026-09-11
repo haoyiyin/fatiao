@@ -379,4 +379,17 @@ function hexLum(hex) {
   assert(blk.fill.color2 === '#FF9900', `14d second stop also #FF9900 got ${blk.fill.color2}`)
 }
 
+// 15. bg picture (p:bg p:bgPr a:blipFill r:embed) -> bgMediaRef resolved via rels (DOM helper, not regex)
+{
+  const imgBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xCC, 0xDD])
+  const sha1 = createHash('sha1').update(imgBytes).digest('hex')
+  const expectedRef = `${sha1}.png`
+  const bgPicSlide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld></p:sld>`
+  const rels = `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>`
+  const p = await buildPptxAdvanced({ slides: [{ xml: bgPicSlide, rels }], extraMedia: [{ path: 'ppt/media/image1.png', bytes: imgBytes }] })
+  const m = await parseDeck(p)
+  assert(m && m.slides.length === 1, '15a bg pic parse')
+  assert(m.slides[0].bgMediaRef === expectedRef, `15b bgMediaRef ${expectedRef} got ${m.slides[0].bgMediaRef}`)
+}
+
 console.log('ALL PASS')

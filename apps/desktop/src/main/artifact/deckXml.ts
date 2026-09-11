@@ -29,7 +29,9 @@ export type ShapeFill =
   | { kind: 'picture'; mediaRef?: string }
   | { kind: 'none' }
 export type ShapeLine = { color?: string; width?: number; dash?: string; none?: boolean; scheme?: string }
-export type ShapeProps = { fill?: ShapeFill; line?: ShapeLine; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
+export type DeckEffectKind = 'shadow' | 'softEdge' | 'glow' | 'reflection' | 'scene3d' | 'sp3d' | 'extrusion' | 'bevel3D' | 'effectLst' | 'effectDag' | 'other'
+// ponytail: effects are detected only — shadow/softEdge/glow/reflection/scene3d/sp3d/extrusion/bevel3D/effectLst/effectDag are listed in unsupportedEffects/hasEffects, never rendered. Upgrade when effect rendering needed.
+export type ShapeProps = { fill?: ShapeFill; line?: ShapeLine; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean; hasEffects?: boolean; unsupportedEffects?: DeckEffectKind[] }
 
 export type ShapeText = { paras: DeckPara[]; lines: string[]; plain: string; color?: string; size?: number; colorScheme?: string }
 
@@ -718,6 +720,28 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
         if (tgt) mediaRef = tgt // parseDeck will convert to content-addressed later; deckXml selfcheck expects direct mapping? allow tgt
       }
       out.fill = { kind: 'picture', ...(mediaRef ? { mediaRef } : {}) }
+    }
+    // effects — detected but never rendered
+    {
+      const effects: DeckEffectKind[] = []
+      const hasLocal = (name: string): boolean => {
+        for (const c of directChildren) if (local(c) === name) return true
+        return false
+      }
+      const hasDesc = (name: string): boolean => !!findDescendantByLocal(spPr, name)
+      if (hasDesc('effectLst')) effects.push('effectLst')
+      if (hasDesc('effectDag')) effects.push('effectDag')
+      if (hasLocal('scene3d') || hasDesc('scene3d')) effects.push('scene3d')
+      if (hasLocal('sp3d') || hasDesc('sp3d')) effects.push('sp3d')
+      // a:extrusion lives inside sp3d; count once
+      if (hasDesc('extrusion')) effects.push('extrusion')
+      if (hasDesc('bevel') || hasDesc('bevelT') || hasDesc('bevelB')) effects.push('bevel3D')
+      if (hasDesc('outerShdw') || hasDesc('innerShdw') || hasDesc('prstShdw')) effects.push('shadow')
+      if (hasDesc('softEdge')) effects.push('softEdge')
+      if (hasDesc('glow')) effects.push('glow')
+      if (hasDesc('reflection')) effects.push('reflection')
+      const uniq = [...new Set(effects)]
+      if (uniq.length) { out.hasEffects = true; out.unsupportedEffects = uniq }
     }
     // line
     // find a:ln as direct child of spPr

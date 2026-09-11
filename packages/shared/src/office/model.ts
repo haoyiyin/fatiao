@@ -81,9 +81,10 @@ export type DeckBlockKind = 'text' | 'image' | 'table' | 'chart'
 // ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
 export type DeckTable = { rows: number; cols: number; cells: (string | null)[][] }
 // fill/line/geom/transform — additive, optional; colours #RRGGBB uppercase; width in pt; rot in degrees
-// ponytail: effects/shadow/3D, theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
+// ponytail: effects detected via hasEffects/unsupportedEffects (shadow/softEdge/glow/reflection/3D) — not rendered; theme font, complex alpha/lumMod not handled; upgrade when fidelity needs them.
 export type DeckFill = { kind: 'solid' | 'gradient' | 'picture' | 'none'; color?: string; scheme?: string /* #RRGGBB */; color2?: string /* #RRGGBB second stop for gradient */; angle?: number /* degrees for gradient linear */; mediaRef?: string; alpha?: number /* 0..1 */ }
 export type DeckLine = { color?: string; scheme?: string /* #RRGGBB */; width?: number /* pt */; dash?: string /* prstDash val */; none?: boolean }
+export type DeckEffectKind = 'shadow' | 'softEdge' | 'glow' | 'reflection' | 'scene3d' | 'sp3d' | 'extrusion' | 'bevel3D' | 'effectLst' | 'effectDag' | 'other'
 export type DeckBlock = {
   x: number; y: number; w: number; h: number // percent of the slide box, unchanged
   lines: string[] // KEEP required; it is the compat/plain-text view
@@ -100,8 +101,11 @@ export type DeckBlock = {
   rot?: number // degrees (OOXML rot 60000ths → degrees)
   flipH?: boolean
   flipV?: boolean
+  hasEffects?: boolean // true when OOXML shape carries one of the unsupportedEffects below
+  unsupportedEffects?: DeckEffectKind[] // which effects were dropped; see ponytail above
 }
-export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[] }
+// ponytail: slide bg picture (p:bg p:bgPr a:blipFill) wins over bg colour — PowerPoint paints the picture over the fill. Upgrade when tiling/stretch modes needed beyond cover.
+export type DeckSlide = { bg: string; fg: string; blocks: DeckBlock[]; bgMediaRef?: string }
 export type DeckModel = { version: 1 | 2; width: number; height: number; slides: DeckSlide[] }
 
 // pipeline changed materially twice: office blueprint rewrite, then formula/pptx-fidelity rewrite
@@ -207,7 +211,10 @@ export function normalizeDeck(model: DeckModel | unknown): DeckModel {
       const rot = typeof br['rot'] === 'number' && Number.isFinite(br['rot'] as number) ? (br['rot'] as number) : undefined
       const flipH = typeof br['flipH'] === 'boolean' ? (br['flipH'] as boolean) : undefined
       const flipV = typeof br['flipV'] === 'boolean' ? (br['flipV'] as boolean) : undefined
-      const block: DeckBlock = { x, y, w, h, lines, ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}), kind, ...(paras ? { paras } : {}), ...(mediaRef !== undefined ? { mediaRef } : {}), ...(alt !== undefined ? { alt } : {}), ...(table ? { table } : {}), ...(chartLabel !== undefined ? { chartLabel } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(geom ? { geom } : {}), ...(rot !== undefined ? { rot } : {}), ...(flipH !== undefined ? { flipH } : {}), ...(flipV !== undefined ? { flipV } : {}) }
+      let unsupportedEffects: string[] | undefined
+      if (Array.isArray(br['unsupportedEffects'])) unsupportedEffects = (br['unsupportedEffects'] as unknown[]).filter(v => typeof v === 'string') as string[]
+      const hasEffects = typeof br['hasEffects'] === 'boolean' ? (br['hasEffects'] as boolean) : (unsupportedEffects && unsupportedEffects.length ? true : undefined)
+      const block: DeckBlock = { x, y, w, h, lines, ...(color !== undefined ? { color } : {}), ...(size !== undefined ? { size } : {}), kind, ...(paras ? { paras } : {}), ...(mediaRef !== undefined ? { mediaRef } : {}), ...(alt !== undefined ? { alt } : {}), ...(table ? { table } : {}), ...(chartLabel !== undefined ? { chartLabel } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(geom ? { geom } : {}), ...(rot !== undefined ? { rot } : {}), ...(flipH !== undefined ? { flipH } : {}), ...(flipV !== undefined ? { flipV } : {}), ...(hasEffects ? { hasEffects: true } : {}), ...(unsupportedEffects && unsupportedEffects.length ? { unsupportedEffects: unsupportedEffects as unknown as DeckBlock['unsupportedEffects'] } : {}) }
       if (block.paras && block.paras.length > 0) {
         block.lines = deckBlockLines(block)
       } else if ((!block.paras || block.paras.length === 0) && block.lines.length > 0) {
@@ -219,7 +226,8 @@ export function normalizeDeck(model: DeckModel | unknown): DeckModel {
       }
       return block
     })
-    return { bg, fg, blocks }
+    const bgMediaRef = typeof rec['bgMediaRef'] === 'string' && rec['bgMediaRef'] ? (rec['bgMediaRef'] as string) : undefined
+    return { bg, fg, blocks, ...(bgMediaRef ? { bgMediaRef } : {}) }
   })
   return { version: 2, width, height, slides }
 }

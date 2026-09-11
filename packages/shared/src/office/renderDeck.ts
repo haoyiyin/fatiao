@@ -144,9 +144,13 @@ export function renderBlockInner(b: DeckBlock, opts?: RenderOpts): string {
 export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: number, opts?: RenderOpts): string {
   const bg = normHex(slide.bg, '#FFFFFF')
   const fg = normHex(slide.fg, '#111')
+  const bgRef = (slide as DeckSlide).bgMediaRef
+  const bgUri = bgRef && opts?.mediaDataUri ? opts.mediaDataUri(bgRef) : null
+  const bgStyle = bgUri
+    ? `background-image:url("${esc(bgUri)}");background-size:cover;background-position:center;background-color:${esc(bg)}`
+    : `background:${esc(bg)}`
   const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
-  // slide is fixed box — overflow:hidden intentional; text blocks use overflow:visible inside
-  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;background:${esc(bg)};color:${esc(fg)}">`
+  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;${bgStyle};color:${esc(fg)}">`
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i] as DeckBlock
     if (!b) continue
@@ -242,7 +246,12 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
     // keep text-less decorated shapes visible: if inner is empty but shape has visual props, inject zero-width placeholder so block not treated as empty nothing
     const hasVisual = !!((fill && (fill as { kind?: string }).kind !== 'none') || (line && !(line as { none?: boolean }).none && ((line as { color?: string }).color != null || typeof (line as { width?: number }).width === 'number' || typeof (line as { dash?: string }).dash === 'string')) || geom || hasRot || hasFlipH || hasFlipV)
     if (!inner && hasVisual) inner = '&#8203;'
-    html += `<div data-bp-slide="${index}" data-bp-block="${i}" style="${blockStyle}">${inner}</div>`
+    // effects: visible degradation — effect present but not rendered, surface as title so user can compare against PowerPoint
+    const eff = (b as DeckBlock & { hasEffects?: boolean; unsupportedEffects?: string[] })
+    const effectsTitle = eff.hasEffects ? `Unsupported effects: ${(eff.unsupportedEffects ?? ['effect']).join(', ')}` : undefined
+    // ponytail: effects title-only degradation — shadow/softEdge/glow/reflection/3D detected via hasEffects/unsupportedEffects, not rendered visually. Upgrade when effect rendering needed.
+    const extra = effectsTitle ? ` title="${esc(effectsTitle)}" data-unsupported-effects="${esc((eff.unsupportedEffects ?? []).join(','))}"` : ''
+    html += `<div data-bp-slide="${index}" data-bp-block="${i}"${extra} style="${blockStyle}">${inner}</div>`
   }
   html += `</section>`
   return html
