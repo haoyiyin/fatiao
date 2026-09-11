@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ArtifactContent, DraftKind } from './useArtifactDraft'
 import type { CellValue, SheetCell, SheetModel, SheetTab } from '../artifactContent'
 import { FUNCTIONS } from './formulaFunctions'
@@ -7,6 +7,7 @@ import { buildCellIndex, computeDisplayMap, applyRawEdit, colWidthToPx, pxToColW
 import { insertRowAt, deleteRowAt, insertColAt, deleteColAt } from './sheetOps'
 import { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay } from './sheetStyleEdits'
 import { addSheet, renameSheet, deleteSheet, getActiveSheet, getSheetNames, sheetDirtyState } from './sheetTabs'
+import { isNavKey, nextCell } from './sheetNav'
 
 interface SheetEditorProps {
   draft: ArtifactContent | null
@@ -43,6 +44,9 @@ function cellToString(v: CellValue | undefined): string {
 const DEFAULT_COL_WIDTH = 8.43
 const DEFAULT_COL_PX = 64 // colWidthToPx(8.43)
 const DEFAULT_ROW_PX = 21
+// Fixed gutter (row-number) column width in px; frozen-column sticky-left offsets are computed
+// from this plus the deterministic column widths below.
+const GUTTER_PX = 40
 
 function shiftRef(row: number, col: number): string {
   return `${colLetter(col)}${row + 1}`
@@ -279,6 +283,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
   const rawEditsRef = useRef(rawEdits)
   const applyCellsRef = useRef(applyCells)
   const editingKeyRef = useRef<string | null>(null)
+  const editOriginRawRef = useRef<string | null>(null)
   const lastPushedRef = useRef<Record<string, string | undefined>>({})
   const pushedRawRef = useRef<Record<string, string>>({})
   const activeRef = useRef<{ row: number; col: number }>({ row: 0, col: 0 })
@@ -485,6 +490,42 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
     })
   }, [cellIndex, incomingText])
 
+  // Frozen-pane display metrics. frozenRows/frozenCols are 0-based counts parsed from the
+  // worksheet <pane>; the editor is display-only and never offers freeze/unfreeze authoring.
+  // Sticky offsets need the *rendered* header/row heights (rows are auto-height when rowHeights
+  // is absent), so we measure after layout instead of guessing pixels. Column widths are fixed
+  // by table-layout so frozen-column offsets are computed directly from colPx.
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  const [headerH, setHeaderH] = useState(0)
+  const [frozenRowHeights, setFrozenRowHeights] = useState<number[]>([])
+
+  // Move focus to the cell at (row, col): queries the rendered input by its 1-based
+  // data-bp-row/data-bp-col and selects its content so typing replaces it (spreadsheet feel).
+  const focusCell = useCallback((row: number, col: number) => {
+    const grid = gridRef.current
+    if (!grid) return
+    const input = grid.querySelector(`input[data-bp-row="${row + 1}"][data-bp-col="${col + 1}"]`)
+    if (input instanceof HTMLInputElement) {
+      input.focus()
+      input.select()
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const grid = gridRef.current
+    if (!grid || !tab) return
+    const fr = Math.max(0, Math.floor(tab.frozenRows ?? 0))
+    const theadTr = grid.querySelector('thead tr')
+    const headerHeight = theadTr instanceof HTMLElement ? theadTr.getBoundingClientRect().height : 0
+    const tbodyTrs = grid.querySelectorAll('tbody tr')
+    const heights: number[] = []
+    for (let i = 0; i < fr; i++) {
+      const tr = tbodyTrs[i]
+      heights.push(tr instanceof HTMLElement ? tr.getBoundingClientRect().height : DEFAULT_ROW_PX)
+    }
+    setHeaderH((p) => (Math.abs(p - headerHeight) < 0.5 ? p : headerHeight))
+    setFrozenRowHeights((p) => (p.length === heights.length && p.every((v, i) => v === heights[i]) ? p : heights))
+  }, [tab, drag])
+
   // ponytail: reorder via drag not implemented (requires drag framework); use move-left/right buttons when needed.
 
   if (!isSheetEditorContent(draft)) {
@@ -505,6 +546,31 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
 
   const cols = Array.from({ length: effectiveCols }, (_, i) => i)
   const rows = Array.from({ length: effectiveRows }, (_, i) => i)
+
+  // Display-only frozen panes: clamp the parsed counts to the rendered grid, then compute
+  // deterministic column widths and cumulative sticky offsets.
+  // ponytail: frozen panes are display-only — no freeze/unfreeze authoring controls; upgrade when
+  // users need to create/adjust frozen rows/cols from the editor.
+  const frozenRows = Math.max(0, Math.floor(tab.frozenRows ?? 0))
+  const frozenCols = Math.max(0, Math.floor(tab.frozenCols ?? 0))
+  const frzRows = Math.min(frozenRows, rows.length)
+  const frzCols = Math.min(frozenCols, cols.length)
+  const colPx: number[] = cols.map((ci) => {
+    const charUnits = tab.colWidths?.[ci] ?? DEFAULT_COL_WIDTH
+    let wPx = colWidthToPx(charUnits)
+    if (drag && drag.kind === 'col' && drag.col === ci) wPx = drag.curPx
+    return wPx
+  })
+  const frozenColLeft = (ci: number): number => {
+    let acc = GUTTER_PX
+    for (let i = 0; i < ci; i++) acc += colPx[i] ?? DEFAULT_COL_PX
+    return acc
+  }
+  const frozenRowTop = (ri: number): number => {
+    let acc = headerH
+    for (let i = 0; i < ri; i++) acc += frozenRowHeights[i] ?? DEFAULT_ROW_PX
+    return acc
+  }
 
   return (
     <div className="bp-sheet-editor">
@@ -587,27 +653,22 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
         </select>
         <button type="button" aria-label="Clear formatting" disabled={focusedKey == null} onClick={() => applyStyle(c => clearFormatting(c))} style={{ fontSize: 11, padding: '2px 6px' }}>Clear</button>
       </div>
-      <div className="bp-sheet-grid" style={{ overflow: 'auto' }}>
+      <div className="bp-sheet-grid" ref={gridRef} style={{ overflow: 'auto' }}>
         <table className="bp-sheet-table" style={{ borderCollapse: 'collapse', tableLayout: 'fixed' }}>
           <colgroup>
-            <col style={{ width: 40 }} />
-            {cols.map((ci) => {
-              const charUnits = tab.colWidths?.[ci] ?? DEFAULT_COL_WIDTH
-              let wPx = colWidthToPx(charUnits)
-              if (drag && drag.kind === 'col' && drag.col === ci) wPx = drag.curPx
-              return <col key={ci} style={{ width: wPx }} />
-            })}
+            <col style={{ width: GUTTER_PX }} />
+            {cols.map((ci) => <col key={ci} style={{ width: colPx[ci] }} />)}
           </colgroup>
           <thead>
             <tr>
-              <th className="bp-sheet-gutter" style={{ minWidth: 40 }} />
+              <th className="bp-sheet-gutter" style={{ minWidth: GUTTER_PX, position: 'sticky', top: 0, left: 0, zIndex: 4 }} />
               {cols.map((ci) => {
                 const charUnits = tab.colWidths?.[ci] ?? DEFAULT_COL_WIDTH
-                let wPx = colWidthToPx(charUnits)
-                if (drag && drag.kind === 'col' && drag.col === ci) wPx = drag.curPx
+                const wPx = colPx[ci]
                 const title = `${charUnits.toFixed(2)} chars (${wPx}px)`
+                const isFrozenCol = ci < frzCols
                 return (
-                  <th key={ci} className="bp-sheet-col-head" title={title} style={{ minWidth: 20, textAlign: 'center', position: 'relative', width: wPx }}>
+                  <th key={ci} className="bp-sheet-col-head" title={title} style={{ minWidth: 20, textAlign: 'center', position: 'sticky', top: 0, left: isFrozenCol ? frozenColLeft(ci) : undefined, zIndex: isFrozenCol ? 3 : 1, width: wPx }}>
                     {colLetter(ci)}
                     <span
                       onPointerDown={(e) => {
@@ -630,7 +691,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
               if (drag && drag.kind === 'row' && drag.row === ri) hPx = drag.curPx
               return (
               <tr key={ri} style={hPx != null ? { height: hPx } : undefined}>
-                <td className="bp-sheet-gutter" title={pt != null ? `${pt}pt (${hPx}px)` : undefined} style={{ textAlign: 'center', minWidth: 40, position: 'relative', height: hPx }}>
+                <td className="bp-sheet-gutter" title={pt != null ? `${pt}pt (${hPx}px)` : undefined} style={{ textAlign: 'center', minWidth: GUTTER_PX, position: 'sticky', left: 0, top: ri < frzRows ? frozenRowTop(ri) : undefined, zIndex: ri < frzRows ? 2 : 1, height: hPx }}>
                   {ri + 1}
                   <span
                     onPointerDown={(e) => {
@@ -668,8 +729,10 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                   const st = entry?.cell.style
                   const cellFill = st?.fill?.fgColor
                   const cellAlign = st?.alignment?.horizontal
+                  const isFrozenRow = ri < frzRows
+                  const isFrozenCol = ci < frzCols
                   return (
-                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0, background: cellFill ?? undefined, textAlign: (cellAlign as unknown as React.CSSProperties['textAlign']) ?? undefined } as React.CSSProperties}>
+                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0, background: cellFill ?? undefined, textAlign: (cellAlign as unknown as React.CSSProperties['textAlign']) ?? undefined, position: isFrozenRow || isFrozenCol ? 'sticky' : undefined, top: isFrozenRow ? frozenRowTop(ri) : undefined, left: isFrozenCol ? frozenColLeft(ci) : undefined, zIndex: isFrozenRow && isFrozenCol ? 2 : isFrozenRow || isFrozenCol ? 1 : undefined } as React.CSSProperties}>
                       <input
                         className="bp-sheet-input"
                         data-bp-row={displayRow}
@@ -679,6 +742,8 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                           editingKeyRef.current = key
                           activeRef.current = { row, col }
                           setFocusedKey(key)
+                          // Capture the committed raw value so Escape can cancel the edit back to it.
+                          editOriginRawRef.current = raw ?? formulaText ?? cellToString(entry?.cell.value)
                           if (raw !== undefined) return
                           if (formulaText !== undefined) {
                             const el = e.target as HTMLInputElement
@@ -696,6 +761,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                         onBlur={(e) => {
                           const nextRaw = e.target.value
                           if (editingKeyRef.current === key) editingKeyRef.current = null
+                          editOriginRawRef.current = null
                           setFocusedKey(k => k === key ? null : k)
                           delete lastPushedRef.current[key]
                           delete pushedRawRef.current[key]
@@ -705,6 +771,35 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                             return n
                           })
                           updateCell(row, col, nextRaw, 'text')
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            // Cancel the in-progress edit: restore the committed value (captured on
+                            // focus) rather than committing the typed text, and drop the raw buffer.
+                            e.preventDefault()
+                            const origin = editOriginRawRef.current
+                            if (origin != null) {
+                              updateCell(row, col, origin, 'text')
+                            }
+                            setRawEdits((prev) => {
+                              const n = { ...prev }
+                              delete n[key]
+                              return n
+                            })
+                            delete lastPushedRef.current[key]
+                            delete pushedRawRef.current[key]
+                            editOriginRawRef.current = null
+                            const inputEl = e.target as HTMLInputElement
+                            inputEl.select()
+                            return
+                          }
+                          if (isNavKey(e.key)) {
+                            // Spreadsheet navigation: move focus one cell; the current edit is
+                            // committed by this input's onBlur, so no keystroke is lost.
+                            e.preventDefault()
+                            const next = nextCell(row, col, { rows: effectiveRows, cols: effectiveCols }, e.key, e.shiftKey)
+                            focusCell(next.row, next.col)
+                          }
                         }}
                         style={{
                           width: '100%',

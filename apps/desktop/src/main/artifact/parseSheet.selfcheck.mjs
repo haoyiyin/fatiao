@@ -372,7 +372,7 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
   zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
   zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
-  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="12.5" customWidth="1"/><col min="3" max="4" width="20" customWidth="1"/><col min="70" max="70" width="10" customWidth="1"/><col min="2" max="2" width="abc" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row r="3" ht="15" customHeight="1"><c r="A3" t="inlineStr"><is><t>b</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>c</t></is></c></row></sheetData></worksheet>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="12.5" customWidth="1"/><col min="3" max="4" width="20" customWidth="1"/><col min="70" max="70" width="10" customWidth="1"/><col min="256" max="256" width="9" customWidth="1"/><col min="257" max="257" width="8" customWidth="1"/><col min="301" max="301" width="7" customWidth="1"/><col min="2" max="2" width="abc" customWidth="1"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="BS1" t="inlineStr"><is><t>c70</t></is></c><c r="IV1" t="inlineStr"><is><t>c255</t></is></c><c r="IW1" t="inlineStr"><is><t>c256</t></is></c><c r="IX1" t="inlineStr"><is><t>c257</t></is></c></row><row r="3" ht="15" customHeight="1"><c r="A3" t="inlineStr"><is><t>b</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>c</t></is></c></row><row r="10000" ht="20" customHeight="1"><c r="A10000" t="inlineStr"><is><t>r9999</t></is></c></row><row r="10001" ht="25" customHeight="1"><c r="A10001" t="inlineStr"><is><t>r10000</t></is></c></row></sheetData></worksheet>`)
   const buf = await zip.generateAsync({ type: 'nodebuffer' })
   const p = tmpFile('widths.xlsx', buf)
   const m = await parseSheet(p)
@@ -380,10 +380,29 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const cw = m.sheets[0].colWidths
   assert(cw && cw[0] === 12.5 && cw[2] === 20 && cw[3] === 20, `17 colWidths ${JSON.stringify(cw)} === {0:12.5,2:20,3:20}`)
   assert(cw[1] === undefined, '17 malformed width ignored')
-  assert(cw[69] === undefined, '17 out-of-range col 70 dropped (cap 64)')
+  // SHEET_MAX_COLS=256: idx 69 (col 70) and idx 255 (=IV, last allowed) kept; idx 256/300 dropped.
+  // Exact collection: {0:12.5, 2:20, 3:20, 69:10, 255:9} and nothing else.
+  assert(cw[69] === 10, `17 col index 69 (= column 70) inside SHEET_MAX_COLS=256 kept with width 10, got ${JSON.stringify(cw[69])}`)
+  assert(cw[255] === 9, `17 col index 255 (=IV, last allowed under SHEET_MAX_COLS=256) kept with width 9, got ${JSON.stringify(cw[255])}`)
+  assert(cw[256] === undefined, '17 col index 256 (=IW) beyond SHEET_MAX_COLS=256 dropped')
+  assert(cw[300] === undefined, '17 col index 300 beyond SHEET_MAX_COLS=256 dropped')
+  assert(Object.keys(cw).length === 5, `17 exactly 5 in-cap widths kept, got ${JSON.stringify(cw)}`)
   const rh = m.sheets[0].rowHeights
   assert(rh && rh[0] === 30 && rh[2] === 15, `17 rowHeights ${JSON.stringify(rh)}`)
   assert(rh[1] === undefined, '17 row without ht not in map')
+  // SHEET_MAX_ROWS=10000: idx 9999 (r=10000) kept; idx 10000 (r=10001) dropped. Exact: {0:30, 2:15, 9999:20}.
+  assert(rh[9999] === 20, `17 row index 9999 (last allowed under SHEET_MAX_ROWS=10000) kept with height 20, got ${JSON.stringify(rh[9999])}`)
+  assert(rh[10000] === undefined, '17 row index 10000 beyond SHEET_MAX_ROWS=10000 dropped (ht ignored)')
+  assert(Object.keys(rh).length === 3, `17 exactly 3 in-cap heights kept, got ${JSON.stringify(rh)}`)
+  // cell axis: col idx 70/255 and row idx 9999 kept with their values; col idx 256/257 and row idx 10000 dropped.
+  const byRef = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c.value.v]))
+  assert(byRef['BS1'] === 'c70', `17 cell at col index 70 (BS) inside SHEET_MAX_COLS=256 kept, got ${JSON.stringify(byRef['BS1'])}`)
+  assert(byRef['IV1'] === 'c255', `17 cell at col index 255 (IV, last allowed) kept, got ${JSON.stringify(byRef['IV1'])}`)
+  assert(byRef['IW1'] === undefined, '17 cell at col index 256 (IW) beyond SHEET_MAX_COLS=256 dropped')
+  assert(byRef['IX1'] === undefined, '17 cell at col index 257 (IX) beyond SHEET_MAX_COLS=256 dropped')
+  assert(byRef['A10000'] === 'r9999', `17 cell at row index 9999 (r=10000, last allowed) kept, got ${JSON.stringify(byRef['A10000'])}`)
+  assert(byRef['A10001'] === undefined, '17 cell at row index 10000 (r=10001) beyond SHEET_MAX_ROWS=10000 dropped')
+  assert(m.sheets[0].maxCol === 255 && m.sheets[0].maxRow === 9999, `17 maxCol/maxRow capped at 255/9999, got ${m.sheets[0].maxCol}/${m.sheets[0].maxRow}`)
 }
 
 // 18. row ht clamp and col width clamp on read
@@ -640,6 +659,60 @@ const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   const { renderSheetTab: rt2 } = await jiti.import('./renderSheet.ts')
   const htmlBad = rt2({ name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } }], maxRow: 1, maxCol: 1, merges: [{ r1: 0, c1: 0, r2: 0, c2: 0 }, { r1: -1, c1: 0, r2: 0, c2: 1 }] })
   assert(htmlBad.includes('<table'), '30 renderer malformed merges not throw')
+}
+
+// 31. frozen panes: state="frozen" carries frozenCols/frozenRows as 0-based counts
+async function buildPaneXlsx(paneXml) {
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+  zip.file('xl/styles.xml', `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews>${paneXml}</sheetViews><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  return tmpFile('pane-' + Math.random().toString(36).slice(2) + '.xlsx', buf)
+}
+
+{
+  // 31a. frozen pane ySplit=2 xSplit=1 -> frozenRows=2 frozenCols=1
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="2" xSplit="1" topLeftCell="B3" activePane="bottomRight" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '31a frozen not null')
+  assert(m.sheets[0].frozenRows === 2 && m.sheets[0].frozenCols === 1, `31a frozenRows=2 frozenCols=1 got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
+{
+  // 31b. frozenSplit carries the same meaning
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="3" xSplit="2" topLeftCell="C4" state="frozenSplit"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m.sheets[0].frozenRows === 3 && m.sheets[0].frozenCols === 2, `31b frozenSplit frozenRows=3 frozenCols=2 got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
+{
+  // 31c. freeze top row only (xSplit=0) still keeps frozenCols=0 present
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="1" xSplit="0" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m.sheets[0].frozenRows === 1 && m.sheets[0].frozenCols === 0, `31c freeze top row frozenRows=1 frozenCols=0 got ${JSON.stringify({ frozenRows: m.sheets[0].frozenRows, frozenCols: m.sheets[0].frozenCols })}`)
+}
+{
+  // 31d. no pane -> both undefined
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><selection pane="topLeft" activeCell="A1" sqref="A1"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '31d no pane not null')
+  assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, '31d no pane -> frozenCols/frozenRows undefined')
+}
+{
+  // 31e. state="split" -> undefined
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="2000" xSplit="3000" topLeftCell="B2" activePane="bottomRight" state="split"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, '31e state=split -> undefined')
+}
+{
+  // 31f. malformed ySplit="abc" -> undefined and no throw
+  const p = await buildPaneXlsx(`<sheetView workbookViewId="0"><pane ySplit="abc" xSplit="1" topLeftCell="B3" state="frozen"/></sheetView>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '31f malformed ySplit not null (no throw)')
+  assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, '31f malformed ySplit -> both undefined')
 }
 
 console.log('parseSheet.selfcheck: all passed')

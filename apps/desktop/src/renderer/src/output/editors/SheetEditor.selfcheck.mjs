@@ -569,4 +569,61 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   console.log('PASS', 'P3-S6 tab strip + active-sheet routing + flush + delete-guard + dirty (15a-j)')
 }
 
+// 16. P4-S5b frozen panes — DISPLAY side: sticky rows/cols, no authoring controls, counts survive ops
+{
+  const src = readFileSync(file, 'utf8')
+  // (a) reads the parsed 0-based counts and clamps them for rendering
+  ok(src.includes('tab.frozenRows') && src.includes('tab.frozenCols'), 'reads tab.frozenRows / tab.frozenCols')
+  ok(src.includes('const frozenRows = Math.max(0, Math.floor(tab.frozenRows ?? 0))'), 'clamps frozenRows via Math.max(0, Math.floor(...))')
+  ok(src.includes('const frozenCols = Math.max(0, Math.floor(tab.frozenCols ?? 0))'), 'clamps frozenCols via Math.max(0, Math.floor(...))')
+  ok(src.includes('const frzRows = Math.min(frozenRows, rows.length)'), 'clamps frzRows to rows.length')
+  ok(src.includes('const frzCols = Math.min(frozenCols, cols.length)'), 'clamps frzCols to cols.length')
+  // (b) sticky styling is applied ONLY when a cell is inside the frozen band
+  ok(src.includes("position: isFrozenRow || isFrozenCol ? 'sticky' : undefined"), 'data cell sticky only when frozen row or col')
+  ok(src.includes('top: isFrozenRow ? frozenRowTop(ri) : undefined'), 'frozen rows stick to computed top offset')
+  ok(src.includes('left: isFrozenCol ? frozenColLeft(ci) : undefined'), 'frozen cols stick to computed left offset')
+  ok(src.includes('zIndex: isFrozenRow && isFrozenCol ? 2 : isFrozenRow || isFrozenCol ? 1 : undefined'), 'z-order: intersection 2, single-axis 1, ordinary undefined')
+  // header + gutter cells stick with correct offsets/z-order (resize handles still work: sticky is a positioned ancestor)
+  ok(src.includes("position: 'sticky', top: 0, left: 0, zIndex: 4"), 'corner cell sticky top+left, zIndex 4')
+  ok(src.includes("position: 'sticky', top: 0, left: isFrozenCol ? frozenColLeft(ci) : undefined, zIndex: isFrozenCol ? 3 : 1"), 'column headers stick top (frozen cols also left, z 3/1)')
+  ok(src.includes("position: 'sticky', left: 0, top: ri < frzRows ? frozenRowTop(ri) : undefined, zIndex: ri < frzRows ? 2 : 1"), 'gutters stick left (frozen rows also top, z 2/1)')
+  // (c) cumulative offset helpers exist and start at the right edges
+  ok(src.includes('const frozenColLeft = (ci: number): number =>') && src.includes('let acc = GUTTER_PX'), 'frozenColLeft starts at GUTTER_PX and sums column widths')
+  ok(src.includes('const frozenRowTop = (ri: number): number =>') && src.includes('let acc = headerH'), 'frozenRowTop starts at headerH and sums frozen row heights')
+  ok(src.includes('useLayoutEffect'), 'header/row heights measured with useLayoutEffect (rows are auto-height)')
+  ok(src.includes('const gridRef = useRef<HTMLDivElement | null>(null)'), 'gridRef drives measurement')
+  // (d) no freeze/unfreeze authoring controls (prose comment is fine, a control is not)
+  ok(!src.includes('冻结'), 'no 冻结 control label')
+  ok(!src.includes('Freeze panes'), 'no "Freeze panes" control label')
+  ok(!src.includes("'freeze'") && !src.includes('"freeze"'), 'no quoted freeze string used as a control/op')
+  ok(src.includes("['insertRow'") && src.includes("['deleteRow'") && src.includes("['insertCol'") && src.includes("['deleteCol'"), 'toolbar still maps the same 4 structural ops (no freeze op added)')
+  // (e) frozen counts survive every structural op (CONTENT assertions)
+  {
+    const { createJiti } = await import('jiti')
+    const j = createJiti(import.meta.url)
+    const ops = await j.import(join(here, 'sheetOps.ts'))
+    const sc = await j.import(join(here, 'sheetCells.ts'))
+    const ff = await j.import(join(here, 'formulaFunctions.ts'))
+    const tab = { name: 'S', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } }], maxRow: 3, maxCol: 3, frozenCols: 2, frozenRows: 1 }
+    const edited = sc.applyRawEdit(tab, 1, 1, 'hello', ff.FUNCTIONS)
+    ok(edited.frozenCols === 2 && edited.frozenRows === 1, 'frozenCols/frozenRows survive applyRawEdit (cell edit)')
+    const inserted = ops.insertRowAt(tab, 1)
+    ok(inserted.frozenCols === 2 && inserted.frozenRows === 1, 'frozenCols/frozenRows survive insertRowAt (row insert)')
+    const colInserted = ops.insertColAt(tab, 1)
+    ok(colInserted.frozenCols === 2 && colInserted.frozenRows === 1, 'frozenCols/frozenRows survive insertColAt')
+    const rowDeleted = ops.deleteRowAt(tab, 1)
+    ok(rowDeleted !== null && rowDeleted.frozenCols === 2 && rowDeleted.frozenRows === 1, 'frozenCols/frozenRows survive deleteRowAt')
+    const colDeleted = ops.deleteColAt(tab, 1)
+    ok(colDeleted !== null && colDeleted.frozenCols === 2 && colDeleted.frozenRows === 1, 'frozenCols/frozenRows survive deleteColAt')
+  }
+  // (f) a tab WITHOUT frozen counts yields frzRows/frzCols 0 → no frozen sticky applied
+  {
+    const noFreeze = { name: 'S', cells: [], maxRow: 3, maxCol: 3 }
+    const frzRowsNo = Math.min(Math.max(0, Math.floor(noFreeze.frozenRows ?? 0)), 3)
+    const frzColsNo = Math.min(Math.max(0, Math.floor(noFreeze.frozenCols ?? 0)), 3)
+    ok(frzRowsNo === 0 && frzColsNo === 0, 'tab without frozen counts → frzRows=0 and frzCols=0 (no sticky applied)')
+  }
+  console.log('PASS', 'P4-S5b frozen panes: sticky display + counts survive ops + no authoring controls (16a-f)')
+}
+
 console.log('SheetEditor.selfcheck: all passed')

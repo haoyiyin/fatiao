@@ -2,10 +2,29 @@
 // artifact/tools dynamic import (non-office path) does not pull the ~2MB adapters chunk.
 // Upgrade when bundling changes or when static import is needed for tree-shaking.
 
-/** Schema caps (artifact/schema.ts spreadsheet + html). */
-export const SHEET_MAX_COLS = 64
-export const SHEET_MAX_ROWS = 2000
+/**
+ * Editable sheet MODEL + export ceiling. parseSheet.ts and xlsxOoxml.ts import these.
+ * ponytail: 256 cols × 10000 rows, upgrade when a real spreadsheet exceeds either bound
+ * (Excel ceiling is 16384×1048576; 256×10000 already bounds a dense sheet to ~2.5M cells
+ * so the sparse JSON model and preview export stay reasonable).
+ */
+export const SHEET_MAX_COLS = 256
+export const SHEET_MAX_ROWS = 10000
+
+/** HTML artifact ceiling (artifact/schema.ts `html`). */
 export const HTML_MAX_CHARS = 1_048_576
+
+// ponytail: file-card THUMBNAIL ceiling stays 64×2000. The preview is best-effort and the
+// real .xlsx bytes survive on disk (format:'file' card keeps sourcePath); the editable model
+// uses SHEET_MAX_* above. Upgrade only if a richer card thumbnail is wanted.
+const PREVIEW_SHEET_MAX_COLS = 64
+const PREVIEW_SHEET_MAX_ROWS = 2000
+
+// CSV `spreadsheet` content is zod-capped in schema.ts (columns .max(64), rows .max(2000)).
+// parseCsvSheet fail-opens to a generic file card (returns null) above this, so a CSV is
+// never silently truncated and never exceeds the schema. Keep in sync with schema.ts.
+const CSV_SPREADSHEET_MAX_COLS = 64
+const CSV_SPREADSHEET_MAX_ROWS = 2000
 
 const DROP_TAGS = new Set(['script', 'noscript', 'iframe', 'object', 'embed', 'applet'])
 
@@ -158,13 +177,17 @@ export function colLetter(index: number): string {
   return s
 }
 
-export function capSheet(sheet: { columns: string[]; rows: string[][] }): {
+export function capSheet(
+  sheet: { columns: string[]; rows: string[][] },
+  maxCols: number = SHEET_MAX_COLS,
+  maxRows: number = SHEET_MAX_ROWS,
+): {
   columns: string[]
   rows: string[][]
 } {
-  const columns = (sheet.columns.length ? sheet.columns : ['A']).slice(0, SHEET_MAX_COLS)
+  const columns = (sheet.columns.length ? sheet.columns : ['A']).slice(0, maxCols)
   const width = columns.length
-  const rows = sheet.rows.slice(0, SHEET_MAX_ROWS).map((r) => {
+  const rows = sheet.rows.slice(0, maxRows).map((r) => {
     const next = r.slice(0, width)
     while (next.length < width) next.push('')
     return next
@@ -216,8 +239,8 @@ export async function parseXlsxFirstSheet(
   signal?.throwIfAborted?.()
   const ws = wb.worksheets[0]
   if (!ws) return { columns: ['A'], rows: [['']] }
-  const maxCol = Math.min(Math.max(ws.columnCount || 0, 1), SHEET_MAX_COLS)
-  const maxRow = Math.min(Math.max(ws.rowCount || 0, 1), SHEET_MAX_ROWS)
+  const maxCol = Math.min(Math.max(ws.columnCount || 0, 1), PREVIEW_SHEET_MAX_COLS)
+  const maxRow = Math.min(Math.max(ws.rowCount || 0, 1), PREVIEW_SHEET_MAX_ROWS)
   const headerRow = ws.getRow(1)
   const columns: string[] = []
   for (let c = 1; c <= maxCol; c++) {
@@ -233,10 +256,14 @@ export async function parseXlsxFirstSheet(
     }
     rows.push(arr)
   }
-  return capSheet({ columns, rows })
+  return capSheet({ columns, rows }, PREVIEW_SHEET_MAX_COLS, PREVIEW_SHEET_MAX_ROWS)
 }
 
-/** CSV via exceljs. Null = unreadable. Caller must fail-open file if dims exceed caps. */
+/**
+ * CSV via exceljs. Null = unreadable OR raw dims exceed the `spreadsheet` schema ceiling
+ * (64×2000, mirrors schema.ts) — caller fail-opens to a generic file card, so CSV data is
+ * never silently truncated.
+ */
 export async function parseCsvSheet(
   abs: string,
 ): Promise<{ columns: string[]; rows: string[][]; colCount: number; rowCount: number } | null> {
@@ -251,6 +278,9 @@ export async function parseCsvSheet(
   if (!ws) return { columns: ['A'], rows: [['']], colCount: 1, rowCount: 1 }
   const colCount = Math.max(ws.columnCount || 0, 1)
   const rowCount = Math.max(ws.rowCount || 0, 1)
+  if (colCount > CSV_SPREADSHEET_MAX_COLS || rowCount > CSV_SPREADSHEET_MAX_ROWS) {
+    return null
+  }
   const maxCol = Math.min(colCount, SHEET_MAX_COLS)
   const maxRow = Math.min(rowCount, SHEET_MAX_ROWS)
   const headerRow = ws.getRow(1)

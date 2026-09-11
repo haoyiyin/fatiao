@@ -10,8 +10,10 @@ import {
   sanitizeOfficeHtml,
   ensurePptxDeck,
   parseXlsxFirstSheet,
+  parseCsvSheet,
 } from './officeHtmlSanitize.ts'
 import { ingestOfficeHtml } from './officeIngest.ts'
+import { parseSheet } from './parseSheet.ts'
 
 function assert(cond, label) {
   if (!cond) {
@@ -61,6 +63,55 @@ try {
   assert(parsed && parsed.columns[0] === 'Name' && parsed.rows[0][1] === '3', `exceljs first sheet (got ${JSON.stringify(parsed)})`)
 } finally {
   rmSync(dir, { recursive: true, force: true })
+}
+
+// P4-S8: 80-col × 2500-row fixture. The old 64×2000 ceiling silently dropped real
+// xlsx columns 64-79 and rows 2000-2499 from the EDITABLE model (parseSheet). Decision:
+// (b) real data was lost → raise the model/export ceiling (SHEET_MAX_* = 256×10000) while
+// the file-card THUMBNAIL (parseXlsxFirstSheet) and the CSV `spreadsheet` schema cap stay
+// at 64×2000 (preview is cosmetic + CSV fail-opens to a file card).
+{
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-cap-'))
+  const bigXlsx = join(dir, 'big.xlsx')
+  const bigCsv = join(dir, 'big.csv')
+  try {
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Big')
+    ws.addRow(Array.from({ length: 80 }, (_, c) => `H${c}`))
+    for (let r = 1; r <= 2499; r++) {
+      ws.addRow(Array.from({ length: 80 }, (_, c) => `r${r}c${c}`))
+    }
+    await wb.xlsx.writeFile(bigXlsx)
+
+    // thumbnail: still capped at 64×2000 by design — file card keeps the full .xlsx bytes
+    const thumb = await parseXlsxFirstSheet(bigXlsx)
+    assert(thumb && thumb.columns.length === 64, `P4-S8 thumbnail columns capped at 64 (got ${thumb && thumb.columns.length})`)
+    assert(thumb && thumb.columns[63] === 'H63', `P4-S8 thumbnail last visible header H63 (got ${thumb && thumb.columns[63]})`)
+    assert(thumb && thumb.rows.length === 1999, `P4-S8 thumbnail rows capped at 1999 data rows (got ${thumb && thumb.rows.length})`)
+    assert(thumb && thumb.rows[1998][63] === 'r1999c63', `P4-S8 thumbnail far corner within cap (got ${thumb && thumb.rows[1998] && thumb.rows[1998][63]})`)
+
+    // editable model: the whole 80×2500 fixture must survive — this is the real data
+    const model = await parseSheet(bigXlsx)
+    assert(model && model.sheets.length === 1, 'P4-S8 big sheet parses to one tab')
+    const tab = model.sheets[0]
+    assert(tab.maxCol === 79, `P4-S8 model maxCol 79 = 80 columns survive (got ${tab.maxCol})`)
+    assert(tab.maxRow === 2499, `P4-S8 model maxRow 2499 = 2500 rows survive (got ${tab.maxRow})`)
+    const corner = tab.cells.find((c) => c.row === 2499 && c.col === 79)
+    assert(corner && corner.value && corner.value.v === 'r2499c79', `P4-S8 model far corner cell survives (got ${JSON.stringify(corner)})`)
+
+    // CSV fail-open: over the 64×2000 `spreadsheet` schema ceiling → null (caller → file card)
+    writeFileSync(bigCsv, [
+      Array.from({ length: 80 }, (_, c) => `H${c}`).join(','),
+      ...Array.from({ length: 2499 }, (_, r) => Array.from({ length: 80 }, (_, c) => `r${r + 1}c${c}`).join(',')),
+    ].join('\n'))
+    assert((await parseCsvSheet(bigCsv)) === null, 'P4-S8 oversized CSV fail-opens to null (no silent truncation)')
+    const smallCsv = join(dir, 'small.csv')
+    writeFileSync(smallCsv, 'Name,Qty\nwidget,3\n')
+    const small = await parseCsvSheet(smallCsv)
+    assert(small && small.columns[0] === 'Name' && small.rows[0][1] === '3', `P4-S8 small CSV still parses (got ${JSON.stringify(small)})`)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 }
 
 // wiring: preview html embeds data:image/png;base64, via ingestOfficeHtml -> buildPreviewDataUriMap -> renderDeck(mediaDataUri)

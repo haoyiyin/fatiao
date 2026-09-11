@@ -5,7 +5,41 @@ export type DocBlock =
   | { kind: 'listItem'; ordered: boolean; level: number; runs: DocRun[] }
   | { kind: 'table'; rows: DocRun[][][] }
 
-export type DocModel = { version: 1; blocks: DocBlock[] }
+export type DocModel = { version: 1; blocks: DocBlock[]; styles?: DocStyles }
+
+// ── Doc defaults & styles (word/styles.xml + word/theme/theme1.xml) ──────────────────────────────
+// Optional/additive: a doc without styles.xml or theme1.xml parses exactly as before (styles absent).
+// Colours #RRGGBB uppercase; sizes in pt; spacing/indent kept in raw twips (OOXML w:spacing/w:ind units).
+export type DocRunDefaults = {
+  fontFamily?: string
+  size?: number // pt (w:sz half-points ÷ 2)
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  color?: string // #RRGGBB uppercase
+}
+export type DocSpacing = { before?: number; after?: number; line?: number; lineRule?: string } // twips; lineRule 'auto'|'exact'|'atLeast' (kept verbatim)
+export type DocIndent = { left?: number; right?: number; firstLine?: number; hanging?: number } // twips
+export type DocParaDefaults = { spacing?: DocSpacing; indent?: DocIndent }
+export type DocStyle = {
+  id: string // w:styleId
+  name?: string // w:name/@w:val
+  type?: string // e.g. 'paragraph' | 'character' | 'table' | 'numbering'
+  default?: boolean // w:default (the paragraph default, conventionally Normal)
+  basedOn?: string // w:basedOn/@w:val → parent styleId
+  rPr?: DocRunDefaults
+  pPr?: DocParaDefaults
+}
+export type DocTheme = {
+  majorFont?: string
+  minorFont?: string
+  colors?: Record<string, string> // a:clrScheme slot (dk1/lt1/dk2/lt2/accent1..6/hlink/folHlink) → #RRGGBB
+}
+export type DocStyles = {
+  docDefaults?: { rPr?: DocRunDefaults; pPr?: DocParaDefaults }
+  styles?: DocStyle[]
+  theme?: DocTheme
+}
 
 export type CellValue =
   | { t: 's'; v: string }
@@ -71,7 +105,8 @@ export type SheetCell = { ref: string; row: number; col: number; value: CellValu
 export type SheetMerge = { r1: number; c1: number; r2: number; c2: number }
 // colWidths: 0-based col index → width in character units (xlsx <col width> unit); rowHeights: 0-based row index → height in points (xlsx <row ht> unit).
 // Sparse records so a 2000-row sheet does not allocate a 2000-entry array.
-export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[] }
+// frozenCols/frozenRows: 0-based counts from the worksheet's frozen <pane> (state="frozen"/"frozenSplit"); absent when no frozen pane, state="split", or malformed attrs. topLeftCell is not exposed (derivable from the counts).
+export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number>; merges?: SheetMerge[]; frozenCols?: number; frozenRows?: number }
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 

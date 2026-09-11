@@ -178,6 +178,39 @@ async function parseMergeCells(sheetXml: string): Promise<import('@fatiao/shared
   }
 }
 
+function parseSplitCount(raw: string | null): number | undefined {
+  if (raw == null) return undefined
+  const t = raw.trim()
+  if (!/^\d+$/.test(t)) return undefined
+  const n = parseInt(t, 10)
+  return Number.isFinite(n) ? n : undefined
+}
+
+// ponytail: frozen panes are read as 0-based counts (frozenCols/frozenRows); only state="frozen"/"frozenSplit" (same meaning: the top-left pane is frozen, not a movable split) counts. state="split" panes, topLeftCell and other selection panes are not represented; missing/malformed attrs leave the fields absent. Upgrade when non-frozen split panes must round-trip.
+async function parseFrozenPanes(sheetXml: string): Promise<{ frozenCols: number; frozenRows: number } | undefined> {
+  try {
+    const { DOMParser } = await import('linkedom')
+    const doc = new DOMParser().parseFromString(sheetXml, 'text/xml') as unknown as Document
+    const sheetViews = doc.getElementsByTagName('sheetView')
+    for (let i = 0; i < sheetViews.length; i++) {
+      const sv = sheetViews[i] as unknown as Element
+      const panes = sv.getElementsByTagName('pane')
+      if (!panes || panes.length === 0) continue
+      const pane = panes[0] as unknown as Element
+      const state = pane.getAttribute?.('state') ?? null
+      if (state !== 'frozen' && state !== 'frozenSplit') continue
+      const frozenCols = parseSplitCount(pane.getAttribute?.('xSplit') ?? null)
+      const frozenRows = parseSplitCount(pane.getAttribute?.('ySplit') ?? null)
+      if (frozenCols === undefined || frozenRows === undefined) return undefined
+      if (frozenCols === 0 && frozenRows === 0) return undefined
+      return { frozenCols, frozenRows }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 function parseColWidths(sheetXml: string): Record<number, number> | undefined {
   const out: Record<number, number> = {}
   const re = /<col\b[^>]*\/>/g
@@ -498,11 +531,16 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       }
       const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings, styles)
       const merges = await parseMergeCells(sheetXml)
+      const frozen = await parseFrozenPanes(sheetXml)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
       const tab: SheetTab = { name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) }
       if (colWidths) tab.colWidths = colWidths
       if (rowHeights) tab.rowHeights = rowHeights
       if (merges) (tab as SheetTab & { merges?: SheetMerge[] }).merges = merges
+      if (frozen) {
+        tab.frozenCols = frozen.frozenCols
+        tab.frozenRows = frozen.frozenRows
+      }
       tabs.push(tab)
     }
 
