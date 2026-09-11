@@ -1,10 +1,10 @@
-import type { CellValue, SheetCellStyle, SheetModel } from './officeModel'
+import type { CellValue, SheetCellStyle, SheetMerge, SheetModel } from './officeModel'
 import { createStylesWriter } from './sheetStyles'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 
 // ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
-// styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings/mergedCells when needed.
-// ponytail: cols/rowHeights emitted; hidden/defaultColWidth/BestFit/styles/mergedCells still ignored — upgrade when needed.
+// styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings when needed.
+// ponytail: cols/rowHeights/mergedCells emitted; hidden/defaultColWidth/BestFit still ignored — upgrade when needed.
 const COL_WIDTH_MAX = 255
 const ROW_HEIGHT_MAX = 409
 function clampWidth(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > COL_WIDTH_MAX) return COL_WIDTH_MAX; return v }
@@ -31,6 +31,43 @@ function colLetter(idx: number): string {
     n = Math.floor(n / 26) - 1
   } while (n >= 0)
   return s
+}
+
+function mergeRef(m: SheetMerge): string {
+  return `${colLetter(m.c1)}${m.r1 + 1}:${colLetter(m.c2)}${m.r2 + 1}`
+}
+
+function sanitizeMerges(raw: SheetMerge[] | undefined): SheetMerge[] {
+  if (!raw || raw.length === 0) return []
+  const out: SheetMerge[] = []
+  const seen = new Set<string>()
+  for (const mm of raw) {
+    const r1Raw = (mm as SheetMerge).r1
+    const c1Raw = (mm as SheetMerge).c1
+    const r2Raw = (mm as SheetMerge).r2
+    const c2Raw = (mm as SheetMerge).c2
+    if (!Number.isInteger(r1Raw) || !Number.isInteger(c1Raw) || !Number.isInteger(r2Raw) || !Number.isInteger(c2Raw)) continue
+    if (r1Raw < 0 || c1Raw < 0 || r2Raw < 0 || c2Raw < 0) continue
+    let r1 = Math.min(r1Raw, r2Raw)
+    let r2 = Math.max(r1Raw, r2Raw)
+    let c1 = Math.min(c1Raw, c2Raw)
+    let c2 = Math.max(c1Raw, c2Raw)
+    if (r1 === r2 && c1 === c2) continue
+    if (r1 >= SHEET_MAX_ROWS || c1 >= SHEET_MAX_COLS) continue
+    if (r2 >= SHEET_MAX_ROWS) r2 = SHEET_MAX_ROWS - 1
+    if (c2 >= SHEET_MAX_COLS) c2 = SHEET_MAX_COLS - 1
+    if (r1 === r2 && c1 === c2) continue
+    let overlap = false
+    for (const ex of out) {
+      if (!(r2 < ex.r1 || r1 > ex.r2 || c2 < ex.c1 || c1 > ex.c2)) { overlap = true; break }
+    }
+    if (overlap) continue
+    const key = `${r1},${c1},${r2},${c2}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ r1, c1, r2, c2 })
+  }
+  return out
 }
 
 function parseRefA1(ref: string): { row: number; col: number } | null {
@@ -78,6 +115,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     cells: s.cells,
     colWidths: (s as { colWidths?: Record<number, number> }).colWidths,
     rowHeights: (s as { rowHeights?: Record<number, number> }).rowHeights,
+    merges: (s as { merges?: SheetMerge[] }).merges,
   }))
 
   const ctOverrides = sheets
@@ -188,9 +226,16 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         return `<row r="${rowIdx + 1}"${extra}>${cells.join('')}</row>`
       })
       .join('')
+    // ponytail: covered (non-anchor) cells keep their values in the model; writer does not invent extra XML for them — Excel displays only the anchor cell's value for the merged rect and covered values reappear on unmerge.
+    const merges = sanitizeMerges(sh.merges as SheetMerge[] | undefined)
+    let mergeCellsXml = ''
+    if (merges.length > 0) {
+      const refs = merges.map(m => `<mergeCell ref="${mergeRef(m)}"/>`).join('')
+      mergeCellsXml = `<mergeCells count="${merges.length}">${refs}</mergeCells>`
+    }
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${rows}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
     )
   }
 

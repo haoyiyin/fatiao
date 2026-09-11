@@ -504,4 +504,147 @@ async function stylesOf(buf){
   assert(!/theme="\d+"/.test(sx) && !/indexed="\d+"/.test(sx), '19 no theme/indexed colors')
 }
 
+// 20. MERGED CELLS: writer emits <mergeCells> after sheetData, byte-identical when no merges
+{
+  // 20a. No merges -> no <mergeCells> element at all (byte-shape assertion)
+  const bare={version:1,sheets:[{name:'Plain',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0}]}
+  const bufBare=await sheetToXlsx(bare)
+  const JSZipB=(await import('jszip')).default
+  const zipB=await JSZipB.loadAsync(bufBare)
+  const xmlB=await zipB.file('xl/worksheets/sheet1.xml').async('string')
+  assert(!xmlB.includes('<mergeCells') && !xmlB.includes('<mergeCell'), '20a no merges emits no mergeCells element')
+  // also: undefined merges vs empty array vs absent -> same (no element)
+  const emptyMerges={version:1,sheets:[{name:'Plain',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0,merges:[]}]}
+  const bufEmpty=await sheetToXlsx(emptyMerges)
+  const zipE=await JSZipB.loadAsync(bufEmpty)
+  const xmlE=await zipE.file('xl/worksheets/sheet1.xml').async('string')
+  assert(!xmlE.includes('<mergeCells'), '20a empty merges array also emits no element')
+  assert(xmlB===xmlE, '20a bare vs empty-merges byte-identical sheet xml')
+
+  // 20b. Round-trip: build model with merges -> write -> parseSheet -> merges equal
+  const mWith={
+    version:1,
+    sheets:[{
+      name:'M',
+      cells:[mkCell('A1',0,0,{t:'s',v:'title'}), mkCell('A2',1,0,{t:'s',v:'a'}), mkCell('B2',1,1,{t:'s',v:'b'})],
+      maxRow:1,maxCol:1,
+      merges:[{r1:0,c1:0,r2:0,c2:3},{r1:2,c1:1,r2:4,c2:1}]
+    }]
+  }
+  const bufM=await sheetToXlsx(mWith)
+  const zipM=await JSZipB.loadAsync(bufM)
+  const xmlM=await zipM.file('xl/worksheets/sheet1.xml').async('string')
+  // element order: cols? sheetData -> mergeCells -> </worksheet>  (schema: mergeCells after sheetData, before pageMargins/pageSetup)
+  const sdIdx=xmlM.indexOf('<sheetData>')
+  const mcIdx=xmlM.indexOf('<mergeCells')
+  const wsClose=xmlM.indexOf('</worksheet>')
+  assert(sdIdx!==-1 && mcIdx!==-1 && sdIdx<mcIdx && mcIdx<wsClose, '20b mergeCells after sheetData before </worksheet>')
+  assert(xmlM.includes('<mergeCells count="2">'), '20b mergeCells count=2')
+  assert(xmlM.includes('<mergeCell ref="A1:D1"/>'), '20b merge A1:D1')
+  assert(xmlM.includes('<mergeCell ref="B3:B5"/>'), '20b merge B3:B5')
+  const pM=tmpXlsx(bufM,'merge-rt.xlsx')
+  const parsed=await parseSheet(pM)
+  assert(parsed!==null && parsed.sheets[0].merges && parsed.sheets[0].merges.length===2, '20b round-trip merges length 2')
+  const got=parsed.sheets[0].merges
+  // order preserved
+  assert(got[0].r1===0 && got[0].c1===0 && got[0].r2===0 && got[0].c2===3, '20b round-trip merges[0] A1:D1')
+  assert(got[1].r1===2 && got[1].c1===1 && got[1].r2===4 && got[1].c2===1, '20b round-trip merges[1] B3:B5')
+
+  // 20c. Multi-sheet: only sheet with merges emits element
+  const multi={
+    version:1,
+    sheets:[
+      {name:'S1',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0,merges:[{r1:0,c1:0,r2:0,c2:1}]},
+      {name:'S2',cells:[mkCell('A1',0,0,{t:'s',v:'y'})],maxRow:0,maxCol:0},
+    ]
+  }
+  const bufMulti=await sheetToXlsx(multi)
+  const zipMu=await JSZipB.loadAsync(bufMulti)
+  const xmlS1=await zipMu.file('xl/worksheets/sheet1.xml').async('string')
+  const xmlS2=await zipMu.file('xl/worksheets/sheet2.xml').async('string')
+  assert(xmlS1.includes('<mergeCells'), '20c sheet1 with merges emits element')
+  assert(!xmlS2.includes('<mergeCells'), '20c sheet2 without merges emits no element')
+}
+
+// 21. MERGED CELLS SANITY: malformed / out-of-range / overlapping / single-cell dropped
+{
+  const JSZip=(await import('jszip')).default
+  // 21a. single-cell "merge" A1:A1 must not be emitted
+  {
+    const m={version:1,sheets:[{name:'S',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0,merges:[{r1:0,c1:0,r2:0,c2:0}]}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    assert(!xml.includes('<mergeCells'), '21a single-cell merge not emitted')
+    const p=tmpXlsx(buf,'merge-single.xlsx')
+    const parsed=await parseSheet(p)
+    assert(!parsed.sheets[0].merges || parsed.sheets[0].merges.length===0, '21a single-cell merge round-trip empty')
+  }
+  // 21b. duplicate rect emitted once
+  {
+    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:0,r2:0,c2:2},{r1:0,c1:0,r2:0,c2:2},{r1:0,c1:0,r2:0,c2:2}]}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    const cnt=(xml.match(/<mergeCell /g)||[]).length
+    assert(cnt===1, '21b duplicate merges deduped to 1, got '+cnt)
+    assert(xml.includes('<mergeCells count="1">'), '21b duplicate merges count=1')
+  }
+  // 21c. overlapping second rect dropped
+  {
+    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:0,r2:1,c2:1},{r1:1,c1:1,r2:2,c2:2}]}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    const cnt=(xml.match(/<mergeCell /g)||[]).length
+    assert(cnt===1, '21c overlapping second merge dropped, got '+cnt)
+    assert(xml.includes('A1:B2'), '21c overlapping keeps first A1:B2')
+    assert(!xml.includes('B2:C3'), '21c overlapping second B2:C3 dropped')
+  }
+  // 21d. non-integer / negative rect dropped
+  {
+    const bad=[{r1:0,c1:0,r2:0,c2:1},{r1:1.5,c1:0,r2:1,c2:1},{r1:-1,c1:0,r2:0,c2:1},{r1:0,c1:0,r2:0,c2:NaN}]
+    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:bad}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    const cnt=(xml.match(/<mergeCell /g)||[]).length
+    assert(cnt===1 && xml.includes('A1:B1'), '21d malformed rects dropped, only valid A1:B1 remains')
+  }
+  // 21e. out-of-range start dropped, end clamped, reversed coords normalized
+  {
+    // SHEET_MAX_ROWS=2000, SHEET_MAX_COLS=64 -> last valid index r=1999, c=63 (col BL)
+    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[
+      {r1:5000,c1:0,r2:5001,c2:1}, // start beyond caps -> dropped
+      {r1:0,c1:0,r2:5000,c2:1}, // end beyond caps -> clamped to 1999
+      {r1:0,c1:3,r2:0,c2:2}, // reversed c -> normalized to C1:D1 (non-overlapping with clamped A1:B2000)
+    ]}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    assert(!xml.includes('5001'), '21e start beyond caps not emitted')
+    const cnt=(xml.match(/<mergeCell /g)||[]).length
+    assert(cnt===2, '21e clamped+normalized yields 2 merges, got '+cnt)
+    // clamped: A1:B2000 (c1=0->A, c2=1->B, r2 clamped to 1999 -> row 2000)
+    assert(xml.includes('A1:B2000'), '21e end clamped to A1:B2000')
+    assert(xml.includes('C1:D1'), '21e reversed normalized to C1:D1')
+  }
+  // 21f. entirely beyond-col cap dropped
+  {
+    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:70,r2:0,c2:71}]}]}
+    const buf=await sheetToXlsx(m)
+    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+    assert(!xml.includes('<mergeCells'), '21f col beyond cap dropped')
+  }
+}
+
+// 22. MERGED CELLS well-formedness: parses as XML, count matches children
+{
+  const m={version:1,sheets:[{name:'W',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0,merges:[{r1:0,c1:0,r2:0,c2:1},{r1:1,c1:0,r2:1,c2:1}]}]}
+  const buf=await sheetToXlsx(m)
+  const JSZip=(await import('jszip')).default
+  const shXml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
+  assert(await parsesXml(shXml,'worksheet'), '22 worksheet with mergeCells still parses as <worksheet>')
+  const mcMatch=/<mergeCells count="(\d+)">([\s\S]*?)<\/mergeCells>/.exec(shXml)
+  assert(mcMatch!==null, '22 mergeCells element found')
+  const claimed=parseInt(mcMatch[1],10)
+  const kids=(mcMatch[2].match(/<mergeCell /g)||[]).length
+  assert(claimed===kids && claimed===2, '22 mergeCells count matches children (2)')
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')
