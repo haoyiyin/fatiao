@@ -225,6 +225,38 @@ async function buildRawXlsx(sheetDataInner) {
   return tmpFile('formula-' + Math.random().toString(36).slice(2) + '.xlsx', buf)
 }
 
+// Builds an xlsx with a caller-supplied xl/styles.xml (or none at all when stylesXml === null).
+async function buildStyledXlsx(sheetDataInner, stylesXml) {
+  const JSZip = (await import('jszip')).default
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`)
+  zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+  zip.file('xl/workbook.xml', `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" r:id="rId1" sheetId="1"/></sheets></workbook>`)
+  zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)
+  if (stylesXml !== null) zip.file('xl/styles.xml', stylesXml)
+  zip.file('xl/worksheets/sheet1.xml', `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sheetDataInner}</sheetData></worksheet>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  return tmpFile('styled-' + Math.random().toString(36).slice(2) + '.xlsx', buf)
+}
+
+const STYLES_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+// A realistic minimal styles part: one built-in date fmt (14), one custom fmt (164), bold/red 24pt Arial font,
+// solid yellow fill, a full 4-edge border, and a fully-applied xf at index 1.
+const FULL_STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet ${STYLES_NS}>
+<numFmts count="1"><numFmt numFmtId="164" formatCode="0.00%\"/></numFmts>
+<fonts count="2"><font><sz val="11"/><color theme="1"/><name val="Calibri"/></font><font><b/><i/><u/><strike/><sz val="24"/><color rgb="FFC00000"/><name val="Arial"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF000000"/></left><right style="medium"><color rgb="FFFF0000"/></right><top style="thick"><color rgb="FF00FF00"/></top><bottom style="dashed"><color rgb="FF0000FF"/></bottom></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="3">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="14" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1" textRotation="45" indent="2"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`
+
 // 7. plain formula cell yields formula + cached value
 {
   const p = await buildRawXlsx(`<row r="1"><c r="A1"><f>SUM(A1:A3)</f><v>6</v></c></row>`)
@@ -373,6 +405,153 @@ async function buildRawXlsx(sheetDataInner) {
   const rh = m.sheets[0].rowHeights
   assert(rh && rh[0] === 409, '18 height clamped to 409')
   assert(rh[1] === undefined, '18 height 0 ignored')
+}
+
+// 19. styled fixture: font / fill / border / number format all resolve through cellXfs
+{
+  const p = await buildStyledXlsx(
+    `<row r="1"><c r="A1" s="1"><v>45000</v></c><c r="B1" s="2"><v>0.5</v></c><c r="C1"><v>7</v></c></row>`,
+    FULL_STYLES,
+  )
+  const m = await parseSheet(p)
+  assert(m !== null, '19 styled not null')
+  const byRef = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c]))
+  const st = byRef['A1']?.style
+  assert(st !== undefined, '19 A1 has style')
+  // resolved font
+  assert(st.font?.bold === true, '19 bold')
+  assert(st.font?.italic === true, '19 italic')
+  assert(st.font?.underline === true, '19 underline')
+  assert(st.font?.strike === true, '19 strike')
+  assert(st.font?.size === 24, '19 size 24')
+  assert(st.font?.name === 'Arial', '19 font name Arial')
+  assert(st.font?.color === '#C00000', `19 font color ${st.font?.color} === #C00000`)
+  // resolved fill (solid fgColor; bgColor indexed=64 unresolvable -> absent)
+  assert(st.fill?.pattern === 'solid', '19 fill pattern solid')
+  assert(st.fill?.fgColor === '#FFFF00', `19 fill fgColor ${st.fill?.fgColor} === #FFFF00`)
+  assert(st.fill?.bgColor === undefined, '19 indexed bgColor unresolved')
+  // resolved border (all four edges)
+  assert(st.border?.left?.style === 'thin' && st.border?.left?.color === '#000000', '19 border left thin #000000')
+  assert(st.border?.right?.style === 'medium' && st.border?.right?.color === '#FF0000', '19 border right medium #FF0000')
+  assert(st.border?.top?.style === 'thick' && st.border?.top?.color === '#00FF00', '19 border top thick #00FF00')
+  assert(st.border?.bottom?.style === 'dashed' && st.border?.bottom?.color === '#0000FF', '19 border bottom dashed #0000FF')
+  // built-in number format 14 (date) resolved without a <numFmt> entry in the file
+  assert(st.numFmt === 'mm-dd-yy', `19 builtin numFmt 14 -> ${st.numFmt}`)
+  // alignment
+  assert(st.alignment?.horizontal === 'center', '19 alignment horizontal center')
+  assert(st.alignment?.vertical === 'center', '19 alignment vertical center')
+  assert(st.alignment?.wrapText === true, '19 alignment wrapText')
+  assert(st.alignment?.textRotation === 45, '19 alignment textRotation 45')
+  // custom numFmt (164) from <numFmts>
+  assert(byRef['B1']?.style?.numFmt === '0.00%', `19 custom numFmt 164 -> ${byRef['B1']?.style?.numFmt}`)
+}
+
+// 20. index round-trip: raw index tuple preserved verbatim for the write slice
+{
+  const p = await buildStyledXlsx(`<row r="1"><c r="A1" s="1"><v>1</v></c></row>`, FULL_STYLES)
+  const m = await parseSheet(p)
+  const st = m.sheets[0].cells[0].style
+  assert(st.xf === 1, `20 xf index ${st.xf} === 1`)
+  assert(st.numFmtId === 14, '20 numFmtId 14 preserved')
+  assert(st.fontId === 1, '20 fontId 1 preserved')
+  assert(st.fillId === 2, '20 fillId 2 preserved')
+  assert(st.borderId === 1, '20 borderId 1 preserved')
+  // workbook-level styles retained, and the raw cellXfs/fonts/fills/borders arrays are addressable by that tuple
+  const S = m.styles
+  assert(S !== undefined, '20 model.styles present')
+  assert(S.cellXfs.length === 3 && S.fonts.length === 2 && S.fills.length === 3 && S.borders.length === 2, '20 styles arrays sized')
+  assert(S.fonts[st.fontId].name === 'Arial', '20 S.fonts[fontId] round-trips to same font')
+  assert(S.fills[st.fillId].fgColor === '#FFFF00', '20 S.fills[fillId] round-trips to same fill')
+  assert(S.borders[st.borderId].top.style === 'thick', '20 S.borders[borderId] round-trips to same border')
+  assert(S.cellXfs[st.xf].applyFont === true && S.cellXfs[st.xf].applyBorder === true, '20 S.cellXfs[xf] keeps applyX flags')
+  // reserved fills 0/1 kept even though the file also defines them
+  assert(S.fills[0].pattern === 'none' && S.fills[1].pattern === 'gray125', '20 reserved fills 0/1 present')
+}
+
+// 21. degradation: no xl/styles.xml part at all
+{
+  const p = await buildStyledXlsx(`<row r="1"><c r="A1" s="1"><v>1</v></c></row>`, null)
+  const m = await parseSheet(p)
+  assert(m !== null, '21 no styles part: model still parses')
+  assert(m.styles === undefined, '21 no styles part: model.styles absent')
+  assert(m.sheets[0].cells[0].style === undefined, '21 no styles part: cell unstyled')
+  assert(m.sheets[0].cells[0].value.v === 1, '21 no styles part: value intact')
+}
+
+// 22. degradation: empty styles part (<styleSheet/> with no children)
+{
+  const p = await buildStyledXlsx(`<row r="1"><c r="A1" s="1"><v>2</v></c></row>`, `<styleSheet ${STYLES_NS}/>`)
+  const m = await parseSheet(p)
+  assert(m !== null, '22 empty styles: model still parses')
+  assert(m.styles === undefined, '22 empty styles: model.styles absent')
+  assert(m.sheets[0].cells[0].style === undefined, '22 empty styles: cell unstyled')
+  assert(m.sheets[0].cells[0].value.v === 2, '22 empty styles: value intact')
+}
+
+// 23. degradation: cell with no `s` attribute keeps no style (even when the workbook is styled)
+{
+  const p = await buildStyledXlsx(`<row r="1"><c r="A1"><v>3</v></c><c r="B1" s="0"><v>4</v></c></row>`, FULL_STYLES)
+  const m = await parseSheet(p)
+  const byRef = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c]))
+  assert(byRef['A1'].style === undefined, '23 no s attr: style undefined')
+  assert(byRef['A1'].value.v === 3, '23 no s attr: value intact')
+  assert(byRef['B1'].style === undefined, '23 s=0 (xf with nothing applied): style undefined')
+  assert(m.styles !== undefined, '23 no s attr: workbook styles still captured')
+}
+
+// 24. degradation: out-of-range / malformed `s`
+{
+  const p = await buildStyledXlsx(
+    `<row r="1"><c r="A1" s="99"><v>5</v></c><c r="B1" s="-1"><v>6</v></c><c r="C1" s="abc"><v>7</v></c></row>`,
+    FULL_STYLES,
+  )
+  const m = await parseSheet(p)
+  assert(m !== null, '24 bad s: model still parses')
+  const byRef = Object.fromEntries(m.sheets[0].cells.map(c => [c.ref, c]))
+  assert(byRef['A1'] !== undefined && byRef['A1'].style === undefined, '24 s=99 out of range: unstyled')
+  assert(byRef['A1'].value.v === 5, '24 s=99: value intact')
+  assert(byRef['B1'] !== undefined && byRef['B1'].style === undefined, '24 s=-1 negative: unstyled')
+  assert(byRef['C1'] !== undefined && byRef['C1'].style === undefined, '24 s=abc non-numeric: unstyled')
+}
+
+// 25. built-in number formats resolve with no <numFmt> entry; styles survive alongside formulas
+{
+  const p = await buildStyledXlsx(
+    `<row r="1"><c r="A1" s="1"><f>SUM(B1:B2)</f><v>9</v></c></row>`,
+    `<?xml version="1.0"?><styleSheet ${STYLES_NS}><fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`,
+  )
+  const m = await parseSheet(p)
+  const c = m.sheets[0].cells.find(x => x.ref === 'A1')
+  assert(c.style?.numFmt === '0.00', `25 builtin 2 -> ${c.style?.numFmt}`)
+  assert(c.formula === 'SUM(B1:B2)', '25 formula preserved alongside style')
+  assert(c.value.v === 9, '25 value preserved alongside style')
+  // numFmtId 0 (General) with applyNumberFormat absent -> no numFmt piece, so no style at all
+  const p2 = await buildStyledXlsx(`<row r="1"><c r="A1" s="0"><v>1</v></c></row>`, `<?xml version="1.0"?><styleSheet ${STYLES_NS}><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`)
+  const m2 = await parseSheet(p2)
+  assert(m2.sheets[0].cells[0].style === undefined, '25 General-only xf: no style emitted')
+}
+
+// 26. applyX=0 suppresses the piece even though an index is present
+{
+  const p = await buildStyledXlsx(
+    `<row r="1"><c r="A1" s="1"><v>1</v></c></row>`,
+    `<?xml version="1.0"?><styleSheet ${STYLES_NS}><fonts count="2"><font><sz val="11"/></font><font><b/><sz val="30"/></font></fonts><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="0"/></cellXfs></styleSheet>`,
+  )
+  const m = await parseSheet(p)
+  assert(m.sheets[0].cells[0].style === undefined, '26 applyFont=0: font not applied (no pieces -> no style)')
+}
+
+// 27. theme colors degrade instead of guessing; vertical middle kept distinct from center
+{
+  const p = await buildStyledXlsx(
+    `<row r="1"><c r="A1" s="1"><v>1</v></c></row>`,
+    `<?xml version="1.0"?><styleSheet ${STYLES_NS}><fonts count="2"><font><sz val="11"/></font><font><color theme="3" tint="-0.25"/><b/></font></fonts><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" applyFont="1" applyAlignment="1"><alignment vertical="middle"/></xf></cellXfs></styleSheet>`,
+  )
+  const m = await parseSheet(p)
+  const st = m.sheets[0].cells[0].style
+  assert(st.font?.color === undefined, '27 theme color unresolved (ceiling)')
+  assert(st.font?.bold === true, '27 theme-coloured font still bold')
+  assert(st.alignment?.vertical === 'middle', '27 vertical middle preserved')
 }
 
 console.log('parseSheet.selfcheck: all passed')

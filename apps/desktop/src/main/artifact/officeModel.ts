@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
 export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
+export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
 import { normalizeDeck as sharedNormalizeDeck, deckBlockLines as sharedDeckBlockLines } from '@fatiao/shared'
 
 import { CURRENT_PIPELINE_VERSION } from '@fatiao/shared'
@@ -47,12 +48,88 @@ const CellValueSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('e') }),
 ])
 
+// ── Sheet styling (mirrors xl/styles.xml; all optional, pre-styling models stay valid) ──────────────
+
+const HexColorSchema = z.string().regex(/^#[0-9A-F]{6}$/)
+
+const SheetFontSchema = z.object({
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  strike: z.boolean().optional(),
+  size: z.number().optional(),
+  name: z.string().optional(),
+  color: HexColorSchema.optional(),
+})
+
+const SheetFillSchema = z.object({
+  pattern: z.string().optional(),
+  fgColor: HexColorSchema.optional(),
+  bgColor: HexColorSchema.optional(),
+})
+
+const SheetBorderSideSchema = z.object({
+  style: z.string().optional(),
+  color: HexColorSchema.optional(),
+})
+
+const SheetBorderSchema = z.object({
+  top: SheetBorderSideSchema.optional(),
+  bottom: SheetBorderSideSchema.optional(),
+  left: SheetBorderSideSchema.optional(),
+  right: SheetBorderSideSchema.optional(),
+  diagonal: SheetBorderSideSchema.optional(),
+})
+
+const SheetAlignmentSchema = z.object({
+  horizontal: z.enum(['general', 'left', 'center', 'right', 'justify', 'fill', 'centerContinuous', 'distributed']).optional(),
+  vertical: z.enum(['top', 'middle', 'center', 'bottom', 'justify', 'distributed']).optional(),
+  wrapText: z.boolean().optional(),
+  textRotation: z.number().optional(),
+  indent: z.number().int().optional(),
+})
+
+const SheetXfSchema = z.object({
+  numFmtId: z.number().int().optional(),
+  fontId: z.number().int().min(0).optional(),
+  fillId: z.number().int().min(0).optional(),
+  borderId: z.number().int().min(0).optional(),
+  applyNumberFormat: z.boolean().optional(),
+  applyFont: z.boolean().optional(),
+  applyFill: z.boolean().optional(),
+  applyBorder: z.boolean().optional(),
+  applyAlignment: z.boolean().optional(),
+  alignment: SheetAlignmentSchema.optional(),
+})
+
+const SheetCellStyleSchema = z.object({
+  xf: z.number().int().min(0),
+  numFmtId: z.number().int().optional(),
+  fontId: z.number().int().min(0).optional(),
+  fillId: z.number().int().min(0).optional(),
+  borderId: z.number().int().min(0).optional(),
+  numFmt: z.string().optional(),
+  font: SheetFontSchema.optional(),
+  fill: SheetFillSchema.optional(),
+  border: SheetBorderSchema.optional(),
+  alignment: SheetAlignmentSchema.optional(),
+})
+
+const SheetStylesSchema = z.object({
+  numFmts: z.record(z.coerce.number().int(), z.string()).optional(),
+  fonts: z.array(SheetFontSchema).optional(),
+  fills: z.array(SheetFillSchema).optional(),
+  borders: z.array(SheetBorderSchema).optional(),
+  cellXfs: z.array(SheetXfSchema).optional(),
+})
+
 const SheetCellSchema = z.object({
   ref: z.string(),
   row: z.number().int().min(0),
   col: z.number().int().min(0),
   value: CellValueSchema,
   formula: z.string().optional(),
+  style: SheetCellStyleSchema.optional(),
 })
 
 const SheetTabSchema = z.object({
@@ -67,6 +144,7 @@ const SheetTabSchema = z.object({
 export const SheetModelSchema = z.object({
   version: z.literal(1),
   sheets: z.array(SheetTabSchema),
+  styles: SheetStylesSchema.optional(),
 })
 
 // ── DeckModel ─────────────────────────────────────────────────────────────

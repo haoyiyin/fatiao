@@ -1,9 +1,11 @@
 import { readFileSync } from 'fs'
-import type { CellValue, SheetCell, SheetModel, SheetTab } from './officeModel'
+import type { CellValue, SheetCell, SheetModel, SheetStyles, SheetTab } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
+import { parseStylesXml, resolveCellStyle } from './sheetStyles'
 
-// ponytail: minimal OOXML sheet parser — jszip + regex, no exceljs. Ignores drawings/charts/styles/merged cells/defaultColWidth/hidden.
-// Upgrade when needing merged cells, styles, or >64 cols. Widths/heights are parsed (see clamps below).
+// ponytail: minimal OOXML sheet parser — jszip + regex for the sheet part, real XML DOM (linkedom) for xl/styles.xml, no exceljs.
+// Ignores drawings/charts/merged cells/defaultColWidth/hidden. Upgrade when needing merged cells or >64 cols.
+// Widths/heights are parsed (see clamps below); cell styling is parsed via sheetStyles.ts (numFmts/fonts/fills/borders/cellXfs).
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -169,7 +171,11 @@ function parseColWidths(sheetXml: string): Record<number, number> | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
-function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } {
+function parseSheetCells(
+  sheetXml: string,
+  sharedStrings: string[],
+  styles?: SheetStyles,
+): { cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> } {
   const colWidths = parseColWidths(sheetXml)
   const rowHeights: Record<number, number> = {}
   const cells: SheetCell[] = []
@@ -215,8 +221,12 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
     while ((cMatch = cellRe.exec(rowInner))) {
       const cAttrs = cMatch[1] ?? ''
       const cInner = cMatch[2] ?? ''
-      const refAttr = /r="([^"]*)"/.exec(cAttrs)?.[1]
-      const tAttr = /t="([^"]*)"/.exec(cAttrs)?.[1]
+      const refAttr = /\br="([^"]*)"/.exec(cAttrs)?.[1]
+      const tAttr = /\bt="([^"]*)"/.exec(cAttrs)?.[1]
+      // style: `s` is the cellXfs index; resolves to undefined when absent, non-numeric, or out of range.
+      const sRaw = /\ss="([^"]*)"/.exec(cAttrs)?.[1]
+      const sIndex = sRaw != null ? parseInt(sRaw.trim(), 10) : Number.NaN
+      const style = resolveCellStyle(styles, sIndex)
 
       let row: number
       let col: number
@@ -347,6 +357,7 @@ function parseSheetCells(sheetXml: string, sharedStrings: string[]): { cells: Sh
       // But tasks says sparse: only cells with values — empty string is still a value? keep it; don't over-filter
       const ref = refAttr ?? `${colLetter(col)}${row + 1}`
       const cell: SheetCell = formula != null ? { ref, row, col, value, formula } : { ref, row, col, value }
+      if (style) cell.style = style
       cells.push(cell)
       if (!hasAny) {
         hasAny = true
@@ -405,6 +416,20 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
       sharedStrings = parseSharedStrings(ssXml)
     }
 
+    // styles: xl/styles.xml is workbook-wide; absent/empty part degrades to "no styles" (every cell unstyled).
+    let styles: SheetStyles | undefined
+    const stylesFile = zip.file('xl/styles.xml')
+    if (stylesFile) {
+      try {
+        const stylesXml = await stylesFile.async('string')
+        signal?.throwIfAborted?.()
+        styles = await parseStylesXml(stylesXml, signal)
+      } catch (e) {
+        if ((e as DOMException)?.name === 'AbortError') throw e
+        styles = undefined
+      }
+    }
+
     const tabs: SheetTab[] = []
     for (let i = 0; i < sheets.length; i++) {
       signal?.throwIfAborted?.()
@@ -428,7 +453,7 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
         tabs.push({ name: info.name, cells: [], maxRow: 0, maxCol: 0 })
         continue
       }
-      const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings)
+      const { cells, maxRow, maxCol, colWidths, rowHeights } = parseSheetCells(sheetXml, sharedStrings, styles)
       // cap already applied per-cell; maxRow/Col already within caps except need clamp
       const tab: SheetTab = { name: info.name, cells, maxRow: Math.min(maxRow, SHEET_MAX_ROWS - 1), maxCol: Math.min(maxCol, SHEET_MAX_COLS - 1) }
       if (colWidths) tab.colWidths = colWidths
@@ -437,7 +462,9 @@ export async function parseSheet(abs: string, signal?: AbortSignal): Promise<She
     }
 
     if (tabs.length === 0) return null
-    return { version: 1, sheets: tabs }
+    const model: SheetModel = { version: 1, sheets: tabs }
+    if (styles) model.styles = styles
+    return model
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError') throw e
     // also handle signal aborted

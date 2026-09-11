@@ -13,11 +13,62 @@ export type CellValue =
   | { t: 'b'; v: boolean }
   | { t: 'e' }
 
-export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string }
+// ── Sheet styling (mirrors xl/styles.xml; every field optional so pre-styling models keep working) ──
+// Colours are #RRGGBB uppercase (OOXML rgb="AARRGGBB" → alpha dropped). Sizes in pt.
+export type SheetFont = { bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; size?: number; name?: string; color?: string }
+export type SheetFill = { pattern?: string /* patternType, e.g. 'solid' | 'none' | 'gray125' */; fgColor?: string; bgColor?: string }
+export type SheetBorderSide = { style?: string /* e.g. 'thin' | 'medium' | 'thick' | 'dashed' */; color?: string }
+export type SheetBorder = { top?: SheetBorderSide; bottom?: SheetBorderSide; left?: SheetBorderSide; right?: SheetBorderSide; diagonal?: SheetBorderSide }
+// ponytail: vertical-stacked text (textRotation 255) not distinguished from numeric rotation; upgrade when stacked glyph layout needed.
+export type SheetAlignment = {
+  horizontal?: 'general' | 'left' | 'center' | 'right' | 'justify' | 'fill' | 'centerContinuous' | 'distributed'
+  vertical?: 'top' | 'middle' | 'center' | 'bottom' | 'justify' | 'distributed'
+  wrapText?: boolean
+  textRotation?: number
+  indent?: number
+}
+// A cellXfs entry: raw references + the applyX flags that gate them.
+export type SheetXf = {
+  numFmtId?: number
+  fontId?: number
+  fillId?: number
+  borderId?: number
+  applyNumberFormat?: boolean
+  applyFont?: boolean
+  applyFill?: boolean
+  applyBorder?: boolean
+  applyAlignment?: boolean
+  alignment?: SheetAlignment
+}
+// Attached to a cell when its `s=` index resolves through cellXfs.
+// The raw index tuple (xf/numFmtId/fontId/fillId/borderId) is kept verbatim so the write slice can
+// round-trip the same indices back into styles.xml; the resolved sub-objects are the render view.
+export type SheetCellStyle = {
+  xf: number
+  numFmtId?: number
+  fontId?: number
+  fillId?: number
+  borderId?: number
+  numFmt?: string /* resolved formatCode (built-in or numFmts entry) */
+  font?: SheetFont
+  fill?: SheetFill
+  border?: SheetBorder
+  alignment?: SheetAlignment
+}
+export type SheetStyles = {
+  numFmts?: Record<number, string> /* numFmtId → formatCode (explicit entries only, not built-ins) */
+  fonts?: SheetFont[]
+  fills?: SheetFill[]
+  borders?: SheetBorder[]
+  cellXfs?: SheetXf[]
+}
+
+export type SheetCell = { ref: string; row: number; col: number; value: CellValue; formula?: string; style?: SheetCellStyle }
 // colWidths: 0-based col index → width in character units (xlsx <col width> unit); rowHeights: 0-based row index → height in points (xlsx <row ht> unit).
 // Sparse records so a 2000-row sheet does not allocate a 2000-entry array.
 export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCol: number; colWidths?: Record<number, number>; rowHeights?: Record<number, number> }
-export type SheetModel = { version: 1; sheets: SheetTab[] }
+// styles is workbook-wide (it comes from the single xl/styles.xml part).
+export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 
 export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }
 export type DeckPara = { runs: DeckRun[]; level?: number; bullet?: boolean; align?: 'l' | 'ctr' | 'r' }
