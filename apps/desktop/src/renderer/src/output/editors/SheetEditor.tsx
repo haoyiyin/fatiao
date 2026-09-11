@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ArtifactContent } from './useArtifactDraft'
-import type { CellValue, SheetCell, SheetModel } from '../artifactContent'
+import type { ArtifactContent, DraftKind } from './useArtifactDraft'
+import type { CellValue, SheetCell, SheetModel, SheetTab } from '../artifactContent'
 import { FUNCTIONS } from './formulaFunctions'
 import { buildCellIndex, computeDisplayMap, applyRawEdit, colWidthToPx, pxToColWidth, setColWidth, setRowHeight } from './sheetCells'
 
 interface SheetEditorProps {
   draft: ArtifactContent | null
-  setDraft: (next: ArtifactContent) => void
+  /** `kind` defaults to 'text' (typing burst, coalesced by the store); 'structural' = one deliberate action = one undo step. */
+  setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
 }
 
@@ -36,6 +37,72 @@ function cellToString(v: CellValue | undefined): string {
 const DEFAULT_COL_WIDTH = 8.43
 const DEFAULT_COL_PX = 64 // colWidthToPx(8.43)
 const DEFAULT_ROW_PX = 21
+
+/** A1-style ref for a (row, col) pair — sheetCells treats the ref as the source of truth. */
+function shiftRef(row: number, col: number): string {
+  return `${colLetter(col)}${row + 1}`
+}
+
+/** Model text of a cell, i.e. what it would display with no local raw edit in play. ref is the source of truth. */
+function tabTextAt(cells: SheetCell[], row: number, col: number): string | undefined {
+  const want = shiftRef(row, col)
+  const c = cells.find((x) => (x.ref ?? shiftRef(x.row, x.col)) === want)
+  return c ? cellToString(c.value) : undefined
+}
+
+function shiftMap(m: Record<number, number> | undefined, at: number, delta: number): Record<number, number> | undefined {
+  if (!m) return m
+  const out: Record<number, number> = {}
+  for (const [k, v] of Object.entries(m)) {
+    const i = Number(k)
+    if (Number.isNaN(i)) continue
+    if (delta > 0) out[i >= at ? i + delta : i] = v
+    else if (i === at) continue
+    else out[i > at ? i + delta : i] = v
+  }
+  return out
+}
+
+function lastRowOf(tab: SheetTab): number {
+  let m = tab.maxRow ?? 0
+  for (const c of tab.cells) m = Math.max(m, c.row + 1)
+  return m
+}
+
+function lastColOf(tab: SheetTab): number {
+  let m = tab.maxCol ?? 0
+  for (const c of tab.cells) m = Math.max(m, c.col + 1)
+  return m
+}
+
+// Row/column insert-delete are deliberate structural edits: each one gets its own undo step
+// (kind 'structural'). ponytail: formulas are NOT rewritten when cells move — a reference to A1
+// keeps pointing at A1, which is the same trade-off the ref-based cell index makes.
+function insertRowAt(tab: SheetTab, at: number): SheetTab {
+  const cells = tab.cells.map((c) => (c.row >= at ? { ...c, row: c.row + 1, ref: shiftRef(c.row + 1, c.col) } : c))
+  return { ...tab, cells, maxRow: lastRowOf(tab) + 1, rowHeights: shiftMap(tab.rowHeights, at, +1) }
+}
+
+function deleteRowAt(tab: SheetTab, at: number): SheetTab | null {
+  if (lastRowOf(tab) <= 1) return null
+  const cells = tab.cells
+    .filter((c) => c.row !== at)
+    .map((c) => (c.row > at ? { ...c, row: c.row - 1, ref: shiftRef(c.row - 1, c.col) } : c))
+  return { ...tab, cells, maxRow: Math.max(1, lastRowOf(tab) - 1), rowHeights: shiftMap(tab.rowHeights, at, -1) }
+}
+
+function insertColAt(tab: SheetTab, at: number): SheetTab {
+  const cells = tab.cells.map((c) => (c.col >= at ? { ...c, col: c.col + 1, ref: shiftRef(c.row, c.col + 1) } : c))
+  return { ...tab, cells, maxCol: lastColOf(tab) + 1, colWidths: shiftMap(tab.colWidths, at, +1) }
+}
+
+function deleteColAt(tab: SheetTab, at: number): SheetTab | null {
+  if (lastColOf(tab) <= 1) return null
+  const cells = tab.cells
+    .filter((c) => c.col !== at)
+    .map((c) => (c.col > at ? { ...c, col: c.col - 1, ref: shiftRef(c.row, c.col - 1) } : c))
+  return { ...tab, cells, maxCol: Math.max(1, lastColOf(tab) - 1), colWidths: shiftMap(tab.colWidths, at, -1) }
+}
 
 export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProps): JSX.Element {
   const tab = isSheetEditorContent(draft) ? draft.sheet.sheets[0] : undefined
@@ -104,7 +171,7 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
   }
 
   const updateCell = useCallback(
-    (row: number, col: number, raw: string) => {
+    (row: number, col: number, raw: string, kind: DraftKind = 'text') => {
       if (!isSheetEditorContent(draft)) return
       const curTab = draft.sheet.sheets[0]
       if (!curTab) return
@@ -113,15 +180,19 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
       if (applyCellToCells(curTab.cells, row, col, raw) === null) return
       const m = nextModelForApply(draft as { type: 'sheet'; sheet: SheetModel }, nextTab.cells)
       if (!m) return
-      setDraft({ type: 'sheet', sheet: m })
+      // remember what we pushed: the echo guard compares the incoming draft against it
+      const key = `${row}-${col}`
+      lastPushedRef.current[key] = tabTextAt(nextTab.cells, row, col)
+      pushedRawRef.current[key] = raw
+      setDraft({ type: 'sheet', sheet: m }, kind)
     },
     [draft, setDraft],
   )
 
   const applyCells = useCallback(
-    (entries: Array<[number, number, string]>) => {
+    (entries: Array<[number, number, string]>, kind: DraftKind = 'text') => {
       if (!isSheetEditorContent(draft) || entries.length === 0) return
-      let curTab: import('../artifactContent').SheetTab = draft.sheet.sheets[0]
+      let curTab: SheetTab = draft.sheet.sheets[0]
       if (!curTab) return
       let changed = false
       for (const [r, c, raw] of entries) {
@@ -131,9 +202,42 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
       if (!changed) return
       const m = nextModelForApply(draft as { type: 'sheet'; sheet: SheetModel }, curTab.cells)
       if (!m) return
-      setDraft({ type: 'sheet', sheet: m })
+      for (const [r, c, raw] of entries) {
+        lastPushedRef.current[`${r}-${c}`] = tabTextAt(curTab.cells, r, c)
+        pushedRawRef.current[`${r}-${c}`] = raw
+      }
+      setDraft({ type: 'sheet', sheet: m }, kind)
     },
     [draft, setDraft],
+  )
+
+  // Single structural commit path: every row/column insert-delete and every resize goes
+  // through here with kind 'structural' so each lands as its own undo step.
+  const commitTab = useCallback(
+    (nextTab: SheetTab | null, kind: DraftKind = 'structural') => {
+      if (!nextTab || !isSheetEditorContent(draft)) return
+      const curTab = draft.sheet.sheets[0]
+      if (!curTab || nextTab === curTab) return
+      const nextSheets = draft.sheet.sheets.map((s, i) => (i === 0 ? nextTab : s))
+      setDraft({ type: 'sheet', sheet: { ...draft.sheet, sheets: nextSheets } }, kind)
+    },
+    [draft, setDraft],
+  )
+
+  const runStructural = useCallback(
+    (op: 'insertRow' | 'deleteRow' | 'insertCol' | 'deleteCol') => {
+      if (!isSheetEditorContent(draft)) return
+      const curTab = draft.sheet.sheets[0]
+      if (!curTab) return
+      const { row, col } = activeRef.current
+      const nextTab =
+        op === 'insertRow' ? insertRowAt(curTab, row)
+          : op === 'deleteRow' ? deleteRowAt(curTab, row)
+            : op === 'insertCol' ? insertColAt(curTab, col)
+              : deleteColAt(curTab, col)
+      commitTab(nextTab, 'structural')
+    },
+    [draft, commitTab],
   )
 
   const commitResize = useCallback(() => {
@@ -141,7 +245,7 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
     if (!d || !isSheetEditorContent(draft)) return
     const curTab = draft.sheet.sheets[0]
     if (!curTab) return
-    let nextTab: import('../artifactContent').SheetTab | null = null
+    let nextTab: SheetTab | null = null
     if (d.kind === 'col') {
       const w = pxToColWidth(d.curPx)
       nextTab = setColWidth(curTab, d.col, w)
@@ -150,9 +254,9 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
       nextTab = setRowHeight(curTab, d.row, d.curPx)
     }
     if (!nextTab || nextTab === curTab) return
-    const nextSheets = draft.sheet.sheets.map((s, i) => (i === 0 ? nextTab! : s))
-    setDraft({ type: 'sheet', sheet: { ...draft.sheet, sheets: nextSheets } })
-  }, [draft, setDraft])
+    // A resize is one deliberate action, not typing → its own undo step ('structural').
+    commitTab(nextTab, 'structural')
+  }, [draft, commitTab])
 
   // pointermove/up on window — single commit on pointerup
   useEffect(() => {
@@ -182,10 +286,19 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
     }
   }, [drag, commitResize])
 
-  // raw edits kept locally until blur — avoids per-keystroke Number() normalization that breaks "1." / "01"
+  // raw edits kept locally for instant visuals (typing "1." shows "1." while the model already
+  // holds 1). They are no longer the only path to the draft: every keystroke also pushes the model.
   const [rawEdits, setRawEdits] = useState<Record<string, string>>({})
   const rawEditsRef = useRef(rawEdits)
   const applyCellsRef = useRef(applyCells)
+  // cell the caret is in — a rawEdits entry for this key is never dropped (see echo guard)
+  const editingKeyRef = useRef<string | null>(null)
+  // last model text this editor pushed per cell — lets the echo guard tell its own echo from an outside change
+  const lastPushedRef = useRef<Record<string, string | undefined>>({})
+  // last raw string pushed per cell; the flush nets skip these so they cannot double-commit
+  const pushedRawRef = useRef<Record<string, string>>({})
+  // last focused cell — target of the row/column insert-delete buttons
+  const activeRef = useRef<{ row: number; col: number }>({ row: 0, col: 0 })
   useEffect(() => { rawEditsRef.current = rawEdits }, [rawEdits])
   useEffect(() => { applyCellsRef.current = applyCells }, [applyCells])
   // ponytail: flush pending rawEdits on unmount / window blur so switching artifacts does not lose edits (key={artifactId} in OutputPanel is primary isolation)
@@ -194,13 +307,17 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
   useEffect(() => {
     const flushAll = () => {
       const pending = { ...rawEditsRef.current }
+      const pushed = pushedRawRef.current
       const entries: Array<[number, number, string]> = []
       for (const [k, v] of Object.entries(pending)) {
         const [r, c] = k.split('-').map(Number)
-        if (Number.isFinite(r) && Number.isFinite(c)) entries.push([r, c, v])
+        if (!Number.isFinite(r) || !Number.isFinite(c)) continue
+        // already committed keystroke-by-keystroke → skip, so the safety nets never double-commit
+        if (pushed[k] === v) continue
+        entries.push([r, c, v])
       }
       if (entries.length) {
-        applyCellsRef.current(entries)
+        applyCellsRef.current(entries, 'text')
         setRawEdits({})
       }
     }
@@ -214,6 +331,41 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
+
+  const incomingText = useCallback(
+    (key: string): string | undefined => {
+      const entry = cellIndex.get(key)
+      return entry ? cellToString(entry.cell.value) : undefined
+    },
+    [cellIndex],
+  )
+
+  // Echo guard — the rule: a rawEdits entry is dropped on an incoming draft only when BOTH
+  //   (a) the cell is NOT the one the caret is in (editingKeyRef), and
+  //   (b) the incoming draft carries a different value for it than the one we last pushed.
+  // (a) means our own per-keystroke commit — and the 900ms save / re-render it triggers — can never
+  // clobber characters typed after it started; (b) means an app-level undo or re-seed, which moves a
+  // cell the user is not typing in, becomes visible instead of being masked by stale local text.
+  useEffect(() => {
+    setRawEdits((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      const editing = editingKeyRef.current
+      let changed = false
+      const next: Record<string, string> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (k === editing) { next[k] = v; continue }
+        if (incomingText(k) !== lastPushedRef.current[k]) {
+          delete lastPushedRef.current[k]
+          delete pushedRawRef.current[k]
+          changed = true
+          continue
+        }
+        next[k] = v
+      }
+      return changed ? next : prev
+    })
+  }, [cellIndex, incomingText])
 
   if (!isSheetEditorContent(draft)) {
     return (
@@ -236,6 +388,18 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
 
   return (
     <div className="bp-sheet-editor">
+      <div className="bp-sheet-toolbar" style={{ display: 'flex', gap: 4, padding: '2px 0' }}>
+        {([
+          ['insertRow', locale === 'zh' ? '插入行' : 'Insert row'],
+          ['deleteRow', locale === 'zh' ? '删除行' : 'Delete row'],
+          ['insertCol', locale === 'zh' ? '插入列' : 'Insert column'],
+          ['deleteCol', locale === 'zh' ? '删除列' : 'Delete column'],
+        ] as const).map(([op, label]) => (
+          <button key={op} type="button" className="ft-editor-sheet-btn" onClick={() => runStructural(op)}>
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="bp-sheet-grid" style={{ overflow: 'auto' }}>
         <table className="bp-sheet-table" style={{ borderCollapse: 'collapse', tableLayout: 'fixed' }}>
           <colgroup>
@@ -312,6 +476,8 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                         data-bp-col={displayCol}
                         value={displayValue}
                         onFocus={(e) => {
+                          editingKeyRef.current = key
+                          activeRef.current = { row, col }
                           if (raw !== undefined) return
                           if (formulaText !== undefined) {
                             const el = e.target as HTMLInputElement
@@ -324,16 +490,23 @@ export default function SheetEditor({ draft, setDraft, locale }: SheetEditorProp
                         }}
                         onChange={(e) => {
                           const next = e.target.value
+                          // instant visuals from the local buffer (keeps "1." / "01" on screen)…
                           setRawEdits((prev) => ({ ...prev, [key]: next }))
+                          // …and the model reaches the draft on this very keystroke: kind 'text' folds
+                          // it into the current typing burst. No timer here — the shell owns the cadence.
+                          updateCell(row, col, next, 'text')
                         }}
                         onBlur={(e) => {
                           const nextRaw = e.target.value
+                          if (editingKeyRef.current === key) editingKeyRef.current = null
+                          delete lastPushedRef.current[key]
+                          delete pushedRawRef.current[key]
                           setRawEdits((prev) => {
                             const n = { ...prev }
                             delete n[key]
                             return n
                           })
-                          updateCell(row, col, nextRaw)
+                          updateCell(row, col, nextRaw, 'text')
                         }}
                         style={{ width: '100%', boxSizing: 'border-box', border: '1px solid #ddd', padding: '4px 6px' }}
                       />

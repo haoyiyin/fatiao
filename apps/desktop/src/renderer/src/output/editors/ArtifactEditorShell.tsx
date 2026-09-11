@@ -1,6 +1,6 @@
 import { Typography, Button, Dropdown } from 'antd'
 import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, CodeOutlined, EyeOutlined } from '@ant-design/icons'
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSettings } from '../../state/SettingsContext'
 import { t } from '../../i18n/i18n'
 import { formatOf, displayArtifactTitle } from '../formats'
@@ -27,6 +27,31 @@ function isPlainTextSource(sourcePath: string | undefined): boolean {
 interface ArtifactEditorShellProps {
   artifactId: string
   editable: boolean
+}
+
+/**
+ * One history rule for the whole app: an editor that owns its own engine-level
+ * history (Lexical, Monaco, a canvas engine, ...) registers it here, and both
+ * the Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y keys and the header buttons then drive that
+ * handle. Editors that do not register fall back to the shell's draft store.
+ * `null` = "I own nothing" (unregister). The shell never reaches into an editor
+ * module to build this: the editor hands it over, so the shell stays generic.
+ */
+export interface EngineHistoryHandle {
+  undo(): void
+  redo(): void
+}
+
+/** Registration contract handed to the active editor as `onEngineHistory`. */
+export type RegisterEngineHistory = (handle: EngineHistoryHandle | null) => void
+
+/** Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y — app-level undo/redo keys. */
+function historyKeyOf(e: KeyboardEvent): 'undo' | 'redo' | null {
+  if (!(e.ctrlKey || e.metaKey)) return null
+  const key = e.key.toLowerCase()
+  if (key === 'z') return e.shiftKey ? 'redo' : 'undo'
+  if (key === 'y') return 'redo'
+  return null
 }
 
 export default function ArtifactEditorShell({
@@ -62,6 +87,71 @@ function EditableEditor({
     useArtifactDraft(artifactId)
 
   const [showCode, setShowCode] = useState(false)
+
+  // Engine history of the *active* editor, registered via `onEngineHistory`.
+  // null => the shell's draft-store undo/redo is authoritative.
+  const [engineHistory, setEngineHistory] = useState<EngineHistoryHandle | null>(null)
+  const engineHistoryRef = useRef<EngineHistoryHandle | null>(null)
+
+  const registerEngineHistory = useCallback<RegisterEngineHistory>((handle) => {
+    engineHistoryRef.current = handle
+    // Bail out on re-registration of an identical handle so a sloppy editor
+    // effect cannot cause a render loop.
+    setEngineHistory((prev) => (prev === handle ? prev : handle))
+  }, [])
+
+  const hasEngineHistory = engineHistory !== null
+
+  // A dead editor's callback must never be invoked: drop the handle whenever the
+  // active artifact changes, and on unmount. Child effects run BEFORE parent
+  // effects, so the mount pass must not clear — that would wipe the handle the
+  // child just registered. Only a real artifact switch clears.
+  const prevArtifactIdRef = useRef(artifactId)
+  useEffect(() => {
+    if (prevArtifactIdRef.current === artifactId) return
+    prevArtifactIdRef.current = artifactId
+    engineHistoryRef.current = null
+    setEngineHistory(null)
+  }, [artifactId])
+
+  useEffect(() => () => {
+    engineHistoryRef.current = null
+  }, [])
+
+  /** One dispatch path for both the keys and the header buttons. */
+  const runUndo = useCallback(() => {
+    const handle = engineHistoryRef.current
+    if (handle) handle.undo()
+    else undo()
+  }, [undo])
+
+  const runRedo = useCallback(() => {
+    const handle = engineHistoryRef.current
+    if (handle) handle.redo()
+    else redo()
+  }, [redo])
+
+  const editorAreaRef = useRef<HTMLDivElement | null>(null)
+
+  // Capture-phase handler on the editor area only (never `window`):
+  // one undo rule for the app — engine history when the editor registered one,
+  // shell history otherwise. preventDefault() is unconditional for these keys,
+  // even with an empty stack, because a native textarea/iframe undo can step
+  // back past a re-seed and desync the controlled draft. Dialogs and menus live
+  // outside this container, so their native undo is untouched.
+  useEffect(() => {
+    const el = editorAreaRef.current
+    if (!el) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = historyKeyOf(e)
+      if (!action) return
+      e.preventDefault()
+      if (action === 'undo') runUndo()
+      else runRedo()
+    }
+    el.addEventListener('keydown', onKeyDown, { capture: true })
+    return () => el.removeEventListener('keydown', onKeyDown, { capture: true })
+  }, [runUndo, runRedo])
 
   const [exportState, setExportState] = useState<
     'idle' | 'exporting' | { done: true; ext?: string } | { error: string }
@@ -146,8 +236,8 @@ function EditableEditor({
             size="small"
             type="text"
             icon={<ArrowLeftOutlined />}
-            disabled={!canUndo}
-            onClick={undo}
+            disabled={!hasEngineHistory && !canUndo}
+            onClick={runUndo}
             title={t(locale, 'output.undo')}
             aria-label={t(locale, 'output.undo')}
           />
@@ -155,8 +245,8 @@ function EditableEditor({
             size="small"
             type="text"
             icon={<ArrowRightOutlined />}
-            disabled={!canRedo}
-            onClick={redo}
+            disabled={!hasEngineHistory && !canRedo}
+            onClick={runRedo}
             title={t(locale, 'output.redo')}
             aria-label={t(locale, 'output.redo')}
           />
@@ -306,9 +396,10 @@ function EditableEditor({
           )}
         </span>
       </div>
-      <div className="ft-artifact-editor-body">
+      <div className="ft-artifact-editor-body" ref={editorAreaRef}>
         <EditorBody
           artifactId={artifactId}
+          onEngineHistory={registerEngineHistory}
           format={format}
           locale={locale}
           draft={draft}
@@ -331,6 +422,7 @@ function EditorBody({
   showCode,
   sourcePath,
   applyEpoch,
+  onEngineHistory,
 }: {
   artifactId: string
   format: ArtifactFormat
@@ -340,6 +432,7 @@ function EditorBody({
   showCode: boolean
   sourcePath: string | undefined
   applyEpoch: number
+  onEngineHistory: RegisterEngineHistory
 }): JSX.Element {
   switch (format) {
     case 'document':
@@ -364,7 +457,7 @@ function EditorBody({
         <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
       )
     case 'doc':
-      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
+      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
     case 'deck':
       return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
     case 'sheet':
@@ -400,7 +493,7 @@ function EditorBody({
       )
     case 'file': {
       // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
-      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
+      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
       if (draft?.type === 'sheet') return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
       if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
       const extPath =

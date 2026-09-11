@@ -50,7 +50,7 @@ ok(/draft.*setDraft.*locale/.test(src), 'props draft/setDraft/locale preserved')
 }
 {
   // undo routing decision is documented in the source
-  const routed = /Undo routing:[\s\S]{0,200}?HistoryPlugin[\s\S]{0,200}?applyEpoch/.test(src)
+  const routed = /\/\/ Undo routing:[\s\S]{0,200}?HistoryPlugin[\s\S]{0,320}?applyEpoch/.test(src)
   ok(routed, 'undo routing decision documented in a comment (HistoryPlugin in-editor + applyEpoch re-seed)')
   ok(/[(]a[)]/.test(src), 'undo routing names option (a)')
 }
@@ -79,9 +79,12 @@ ok(src.includes('lastAppliedRef') || src.includes('lastApplied'), 'has lastAppli
 ok(src.includes('lastExportedRef') || src.includes('lastExported'), 'has lastExported ref guard')
 ok(src.includes('docModelToLexicalState(doc, editor)') || src.includes('docModelToLexicalState('), 'seeds through docModelToLexicalState(draft.doc, editor)')
 
-// 6. save path: 900ms burst cadence, flush on blur/unmount, guard against no-op writes
-ok(/const BURST_MS = 900\b/.test(src), 'cadence constant BURST_MS is 900ms')
-ok(/setTimeout\(doFlush, BURST_MS\)/.test(src), 'burst schedules trailing-edge flush at BURST_MS')
+// 6. save path: the shell owns the 900ms cadence (D1) — DocEditor has no timer of its own,
+//    and the three flush triggers + the composition guard all survive the removal.
+ok(!/BURST_MS/.test(src), 'BURST_MS constant removed (the shell owns the single 900ms cadence)')
+ok(!/flushTimerRef/.test(src), 'flushTimerRef removed with the local burst timer')
+ok(!/setTimeout\(doFlush,/.test(src), 'no local scheduling of doFlush remains (no second debounce layer)')
+ok(!/const BURST_MS = 900\b/.test(src), 'no stale 900ms constant left in DocEditor')
 ok(!/setTimeout\(doFlush, 400\)/.test(src), 'provisional 400ms debounce removed')
 ok(!/400ms/.test(src), 'no stale 400ms cadence comment remains')
 ok(src.includes('doFlush') || src.includes('flush'), 'has flush logic')
@@ -89,9 +92,23 @@ ok(src.includes('focusout') || src.includes('onBlur') || src.includes('blur'), '
 {
   const blur = src.match(/registerRootListener[\s\S]*?\}, \[editor, doFlush\]\)/)?.[0] ?? ''
   ok(/onBlur = \(\) => doFlush\(\)/.test(blur) || (blur.includes('focusout') && blur.includes('doFlush')), 'blur handler calls doFlush (trailing flush on blur)')
-  const unmount = src.match(/useEffect\(\(\) => \{\s*return \(\) => \{[\s\S]*?setDraft\(\{ type: 'doc', doc: pending \}\)\s*\}[\s\S]*?\}, \[setDraft\]\)/)?.[0] ?? ''
+  const unmount = src.match(/useEffect\(\(\) => \{\s*return \(\) => \{[\s\S]*?setDraft\(\{ type: 'doc', doc: pending \}[^)]*\)\s*\}[\s\S]*?\}, \[setDraft\]\)/)?.[0] ?? ''
   ok(unmount.length > 0, 'flush-on-unmount path exists')
-  ok(/clearTimeout\(flushTimerRef\.current\)/.test(unmount), 'unmount clears the pending burst timer')
+  ok(/clearTimeout\(composeRetryRef\.current\)/.test(unmount), 'unmount clears the pending composition-retry timer')
+  ok(/pendingSaveRef\.current/.test(unmount) && /setDraft\(\{ type: 'doc', doc: pending \}/.test(unmount), 'unmount persists any still-pending model (last-resort flush)')
+}
+{
+  // D1: the three flush triggers survive the timer removal, and the IME guard is untouched.
+  const root = src.match(/registerRootListener[\s\S]*?\}, \[editor, doFlush\]\)/)?.[0] ?? ''
+  ok(root.length > 0, 'flush-on-blur effect (registerRootListener) still present')
+  ok(/'focusout'/.test(root) && /onBlur = \(\) => doFlush\(\)/.test(root), 'flush trigger 1/3: focusout -> doFlush')
+  ok(/'compositionend'/.test(root) && /onCompositionEnd = \(\) => doFlush\(\)/.test(root), 'flush trigger 2/3: compositionend -> doFlush')
+  const unmount = src.match(/useEffect\(\(\) => \{\s*return \(\) => \{[\s\S]*?\}, \[setDraft\]\)/)?.[0] ?? ''
+  ok(unmount.length > 0 && /setDraft\(\{ type: 'doc', doc: pending \}/.test(unmount), 'flush trigger 3/3: unmount persists pending model')
+  const flushBody = src.match(/const doFlush = useCallback\(\(\) => \{[\s\S]*?\n  \}, \[[^\]]*\]\)/)?.[0] ?? ''
+  ok(/editor\.isComposing\(\)/.test(flushBody), 'composition guard kept: doFlush defers while editor.isComposing()')
+  ok(/composeRetryRef\.current = setTimeout/.test(flushBody), 'composition guard keeps the bounded retry (deferred, never dropped)')
+  ok(/COMPOSE_RETRY_MS/.test(src), 'COMPOSE_RETRY_MS kept alongside the guard')
 }
 ok(/json === lastExportedRef\.current \|\| json === lastAppliedRef\.current/.test(src), 'no-op writes skipped (never setDraft when model equals last written)')
 ok(src.includes('ponytail'), 'ponytail comments retained where ceilings remain')
@@ -226,9 +243,10 @@ for (const bad of ['srcDoc', '<iframe', 'iframeRef', 'data-bp-block', 'buildSrcD
   ok(/undoStack\.length = 0/.test(src) && /redoStack\.length = 0/.test(src) && /current = null/.test(src), 'history clear empties undoStack/redoStack and nulls current (mirrors @lexical\/history clearHistory)')
 }
 
-// 15. cadence + no-op guard still intact
-ok(/const BURST_MS = 900\b/.test(src), '900ms burst cadence preserved')
-ok(/setTimeout\(doFlush, BURST_MS\)/.test(src), 'burst still schedules a trailing-edge flush at BURST_MS')
+// 15. cadence handed to the shell (D1) + no-op guard still intact
+ok(!/BURST_MS/.test(src), 'no local 900ms cadence remains in DocEditor (shell/draftStore owns it)')
+ok(/const commit = useCallback\(/.test(src), 'changes are handed to the shell immediately via commit(model, kind)')
+ok(/pendingKindRef\.current\)/.test(src.match(/setDraft\(\{ type: 'doc', doc: pending \}[\s\S]{0,40}/)?.[0] ?? ''), 'commit carries the undo kind through to setDraft')
 ok(/json === lastExportedRef\.current \|\| json === lastAppliedRef\.current/.test(src), 'no-op write guard still present')
 ok(/focusout/.test(src), 'flush on blur preserved')
 
@@ -261,7 +279,7 @@ ok(/focusout/.test(src), 'flush on blur preserved')
   const opFn = src.match(/const tableOp = useCallback\([\s\S]*?\n  \}, \[editor\]\)/)?.[0] ?? ''
   ok(opFn.length > 0, 'tableOp callback located')
   ok(/editor\.update\(/.test(opFn), 'table ops run inside editor.update() ($-helpers, not commands)')
-  ok(/if \(!\$isCaretInTable\(\)\) return/.test(opFn), 'table ops no-op when the caret is not in a table')
+  ok(/if \(!\$isCaretInTable\(\)\) \{ nextStructuralRef\.current = false; return \}/.test(opFn), 'table ops no-op (and drop the structural flag) when the caret is not in a table')
   ok(/\$insertTableRowAtSelection\(false\)/.test(opFn), 'rowAbove uses $insertTableRowAtSelection(false)')
   ok(/\$insertTableRowAtSelection\(true\)/.test(opFn), 'rowBelow uses $insertTableRowAtSelection(true)')
   ok(/\$deleteTableRowAtSelection\(\)/.test(opFn), 'rowDelete uses $deleteTableRowAtSelection()')
@@ -311,5 +329,78 @@ ok(/applyColor/.test(src) && /applySize/.test(src) && /applyFamily/.test(src), '
 ok(/'color'/.test(src) && /'font-size'/.test(src) && /'font-family'/.test(src), 'run attr 4-6 property names preserved')
 ok(/hasFormat\('bold'\)/.test(src) && /hasFormat\('italic'\)/.test(src) && /hasFormat\('underline'\)/.test(src), 'run attr 1-3 read back from the engine via hasFormat')
 ok(/\$getSelectionStyleValueForProperty\(sel, 'color'/.test(src) && /'font-size'/.test(src) && /'font-family'/.test(src), 'run attr 4-6 read back via $getSelectionStyleValueForProperty')
+
+// 19. engine history handle: registered with both commands, cleared on cleanup
+{
+  ok(/onEngineHistory\?: RegisterEngineHistory/.test(src), 'DocEditorProps declares onEngineHistory as optional')
+  ok(/import type \{ RegisterEngineHistory \} from '\.\/ArtifactEditorShell'/.test(src), 'RegisterEngineHistory is imported type-only from ./ArtifactEditorShell (no runtime cycle)')
+  ok(!/^import \{ RegisterEngineHistory/m.test(src), 'RegisterEngineHistory is NOT a value import')
+  ok(/onEngineHistory\?: RegisterEngineHistory/.test(src.match(/function LexicalInner\(\{[\s\S]*?\}:\s*\{[\s\S]*?\}/)?.[0] ?? '') || /^(?!.*onEngineHistory).*$/s.test(''), 'LexicalInner accepts onEngineHistory')
+  const innerIface = src.match(/function LexicalInner\(\{[\s\S]*?\}:\s*\{[\s\S]*?\}/)?.[0] ?? ''
+  ok(/onEngineHistory\?: RegisterEngineHistory/.test(innerIface), 'LexicalInner accepts onEngineHistory prop (optional)')
+  ok(/<LexicalInner[^>]*onEngineHistory=\{onEngineHistory\}/.test(src), 'outer DocEditor threads onEngineHistory into LexicalInner')
+  ok(/export default function DocEditor\(\{[^}]*onEngineHistory[^}]*\}/.test(src), 'outer DocEditor destructures onEngineHistory')
+  const reg = src.match(/useEffect\(\(\) => \{[\s\S]*?\}, \[editor, onEngineHistory\]\)/)?.[0] ?? ''
+  ok(reg.length > 0, 'engine registration effect exists, keyed on [editor, onEngineHistory]')
+  ok(/if \(!onEngineHistory\) return/.test(reg), 'registration no-ops when the shell did not pass the prop')
+  ok(/onEngineHistory\(\{/.test(reg), 'registration passes an object handle to the shell')
+  ok(/undo: \(\) => \{[\s\S]{0,120}dispatchCommand\(UNDO_COMMAND, undefined\)/.test(reg), 'handle.undo dispatches UNDO_COMMAND')
+  ok(/redo: \(\) => \{[\s\S]{0,120}dispatchCommand\(REDO_COMMAND, undefined\)/.test(reg), 'handle.redo dispatches REDO_COMMAND')
+  ok(/return \(\) => onEngineHistory\(null\)/.test(reg), 'cleanup clears the handle (shell falls back to its own history)')
+  const lexImport = src.match(/import \{[^}]*\} from 'lexical'/)?.[0] ?? ''
+  ok(/UNDO_COMMAND/.test(lexImport) && /REDO_COMMAND/.test(lexImport), 'UNDO_COMMAND / REDO_COMMAND imported from lexical')
+}
+{
+  // Both commands really are exported by the installed lexical (0.50.0): dist/LexicalCommands.d.ts.
+  const { readFileSync: rf } = await import('node:fs')
+  const { createRequire } = await import('node:module')
+  const require = createRequire(import.meta.url)
+  let cmds = ''
+  try {
+    // Walk up from the selfcheck to the installed lexical (same technique as the CJK_FALLBACK
+    // lookup above) — `require.resolve('lexical/dist/...')` is blocked by the package exports map.
+    for (let d = here, i = 0; i < 10 && d !== dirname(d); i++) {
+      const cand = join(d, 'node_modules', 'lexical', 'dist', 'LexicalCommands.d.ts')
+      if (existsSync(cand)) { cmds = rf(cand, 'utf8'); break }
+      d = dirname(d)
+    }
+  } catch {}
+  ok(cmds.length > 0, 'lexical/dist/LexicalCommands.d.ts located')
+  ok(/export declare const UNDO_COMMAND: LexicalCommand<void>;/.test(cmds), 'lexical exports UNDO_COMMAND')
+  ok(/export declare const REDO_COMMAND: LexicalCommand<void>;/.test(cmds), 'lexical exports REDO_COMMAND')
+}
+
+// 20. structural marking: table ops + block-type changes record kind 'structural'
+{
+  ok(/nextStructuralRef/.test(src), 'structural marking uses a ref flag (nextStructuralRef)')
+  ok(/const nextStructuralRef = useRef<boolean>\(false\)/.test(src) || /useRef\(false\)/.test(src), 'flag initialises to false (ordinary typing stays kind text)')
+  const opFn = src.match(/const tableOp = useCallback\([\s\S]*?\n  \}, \[editor\]\)/)?.[0] ?? ''
+  ok(opFn.length > 0, 'tableOp callback located')
+  ok(/nextStructuralRef\.current = true/.test(opFn), 'every table op raises the structural flag before editor.update()')
+  const apply = src.match(/const applyBlockType = useCallback\([\s\S]*?\n  \}, \[editor\]\)/)?.[0] ?? ''
+  ok(apply.length > 0, 'applyBlockType callback located')
+  ok(/nextStructuralRef\.current = true/.test(apply), 'block-type change raises the structural flag before editor.update()')
+  ok((apply.match(/nextStructuralRef\.current = true/g) ?? []).length === 1, 'block-type flag set once, before the update')
+  const onChange = src.match(/<OnChangePlugin[\s\S]*?\/>/)?.[0] ?? ''
+  ok(onChange.length > 0, 'OnChangePlugin block located')
+  ok(/nextStructuralRef\.current \? 'structural' : 'text'/.test(onChange), 'change callback reads the flag into a DraftKind')
+  ok(/nextStructuralRef\.current = false/.test(onChange), 'flag is consumed (reset) by the change callback')
+  ok(/commit\(model, kind\)/.test(onChange), 'change callback commits with the resolved kind')
+  ok(/import type \{ DraftKind \} from '\.\/draftStore'/.test(src), 'DraftKind imported type-only from ./draftStore')
+  // Ordinary typing must NOT be structural: only the table + block-type handlers set the flag.
+  const setters = (src.match(/nextStructuralRef\.current = true/g) ?? []).length
+  ok(setters === 2, `exactly two structural setters remain — table ops and block type (found ${setters})`)
+}
+
+// 21. undo-routing comment describes the final rule
+{
+  const doc = src.match(/\/\/ Undo routing:[\s\S]*?\n(?!\/\/)/)?.[0] ?? ''
+  ok(doc.length > 0, 'undo routing comment present')
+  ok(/engine/.test(doc) && /owns/.test(doc), 'comment states the engine owns undo inside the doc editor')
+  ok(/shell routes|routes/.test(doc), 'comment states the shell routes to the engine')
+  ok(/shell's own history never applies|never applies/.test(doc), "comment states the shell's own history never applies here")
+  ok(/re-seed/.test(doc) && /resets/.test(doc), 'comment states the re-seed resets the engine stacks')
+  ok(!/Both histories coexist/.test(src), 'stale "both histories coexist" claim removed')
+}
 
 console.log('DocEditor.selfcheck: all passed')

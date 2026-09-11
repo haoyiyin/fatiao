@@ -10,7 +10,12 @@ import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { ListPlugin } from '@lexical/react/LexicalListPlugin'
 import { TablePlugin } from '@lexical/react/LexicalTablePlugin'
 import { DOC_LEXICAL_NODES, docModelToLexicalState, lexicalStateToDocModel } from './docLexical'
-import { FORMAT_TEXT_COMMAND, $createParagraphNode, $getSelection, $isRangeSelection } from 'lexical'
+// Type-only import: ArtifactEditorShell imports DocEditor at runtime, so a value import here
+// would close a cycle. Erased by tsc, so the emitted graph stays acyclic.
+import type { RegisterEngineHistory } from './ArtifactEditorShell'
+import type { DraftKind } from './draftStore'
+// UNDO_COMMAND / REDO_COMMAND verified present on lexical@0.50.0: dist/LexicalCommands.d.ts:87/91.
+import { FORMAT_TEXT_COMMAND, REDO_COMMAND, UNDO_COMMAND, $createParagraphNode, $getSelection, $isRangeSelection } from 'lexical'
 import { $createHeadingNode, $isHeadingNode } from '@lexical/rich-text'
 import { $createListItemNode, $createListNode, $isListItemNode, $isListNode } from '@lexical/list'
 import {
@@ -27,9 +32,13 @@ type ArtifactContent = EditorContent
 
 interface DocEditorProps {
   draft: ArtifactContent | null
-  setDraft: (next: ArtifactContent) => void
+  // Second arg is the undo-coalescing kind: 'text' (default, merges into a typing burst) or
+  // 'structural' (always its own undo step). The shell's setDraft accepts it; it is optional so
+  // every existing one-arg caller still type-checks.
+  setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
   applyEpoch?: number
+  onEngineHistory?: RegisterEngineHistory
 }
 
 function isDocContent(c: ArtifactContent | null): c is { type: 'doc'; doc: DocModel } {
@@ -91,8 +100,11 @@ function $isCaretInTable(): boolean {
   return false
 }
 
-// Undo routing: (a) Lexical HistoryPlugin owns Ctrl+Z inside the editor (fast, in-place, per-keystroke granularity); app-level undo/redo increments applyEpoch and re-seeds the editor. Both histories coexist without fighting.
-const BURST_MS = 900
+// Undo routing: (a) the engine (Lexical HistoryPlugin) owns Ctrl+Z inside the doc editor — this
+// component hands the shell an { undo, redo } handle over `onEngineHistory`, so the shell routes the
+// key (and its header buttons) here and the caret survives; (b) the shell's own history never applies
+// inside the doc editor, it only re-seeds via applyEpoch, and that re-seed also resets the engine's
+// stacks so an in-editor Ctrl+Z cannot step back past an app-level operation.
 // Retry interval used only while an IME composition is still in flight.
 const COMPOSE_RETRY_MS = 120
 // Document font stack: latin/system faces first, then the CJK chain whose single source of truth
@@ -105,11 +117,13 @@ function LexicalInner({
   setDraft,
   locale,
   applyEpoch,
+  onEngineHistory,
 }: {
   draft: ArtifactContent | null
-  setDraft: (next: ArtifactContent) => void
+  setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
   applyEpoch?: number
+  onEngineHistory?: RegisterEngineHistory
 }): JSX.Element {
   const [editor] = useLexicalComposerContext()
   const isDoc = isDocContent(draft)
@@ -118,9 +132,12 @@ function LexicalInner({
   // seed guard: JSON of last applied/exported
   const lastAppliedRef = useRef<string | null>(null)
   const lastExportedRef = useRef<string | null>(null)
-  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const composeRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingSaveRef = useRef<DocModel | null>(null)
+  // Undo kind of the pending write, consumed by doFlush (and the unmount flush).
+  const pendingKindRef = useRef<DraftKind>('text')
+  // Set immediately before a structural edit; the resulting OnChangePlugin callback consumes it.
+  const nextStructuralRef = useRef(false)
   const lastApplyEpochRef = useRef<number | undefined>(applyEpoch)
   // re-run token for a re-seed that had to wait for compositionend
   const [composeTick, setComposeTick] = useState(0)
@@ -137,7 +154,6 @@ function LexicalInner({
   }, [historyState])
 
   const doFlush = useCallback(() => {
-    if (flushTimerRef.current) { clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
     const pending = pendingSaveRef.current
     if (!pending) return
     // IME guard — verified on lexical@0.50.0: dist/LexicalEditor.d.ts:633 `isComposing(): boolean`.
@@ -157,7 +173,8 @@ function LexicalInner({
     lastExportedRef.current = json
     lastAppliedRef.current = json
     pendingSaveRef.current = null
-    setDraft({ type: 'doc', doc: pending })
+    setDraft({ type: 'doc', doc: pending }, pendingKindRef.current)
+    pendingKindRef.current = 'text'
   }, [setDraft, editor])
 
   // applyEpoch-driven re-seed: app replaced draft via undo/redo → flush pending burst then re-seed editor.
@@ -179,6 +196,7 @@ function LexicalInner({
     lastApplyEpochRef.current = applyEpoch
     if (!doc) return
     if (pendingSaveRef.current) doFlush()
+    pendingKindRef.current = 'text'
     const json = JSON.stringify(doc)
     lastAppliedRef.current = json
     lastExportedRef.current = json
@@ -215,13 +233,20 @@ function LexicalInner({
     return () => clearTimeout(t)
   }, [doc, editor])
 
-  const scheduleSave = useCallback((model: DocModel) => {
-    const json = JSON.stringify(model)
-    if (json === lastExportedRef.current || json === lastAppliedRef.current) return
-    pendingSaveRef.current = model
-    if (flushTimerRef.current) clearTimeout(flushTimerRef.current)
-    flushTimerRef.current = setTimeout(doFlush, BURST_MS)
-  }, [doFlush])
+  // No local debounce: the shell's draftStore owns the single 900ms save cadence (D1), so every
+  // change is handed over as it happens and the store decides whether it coalesces into the burst.
+  // `kind` is the undo granularity, not a timing hint — 'structural' for table ops / block-type
+  // changes so they undo as their own step, 'text' (default) for ordinary typing.
+  const commit = useCallback(
+    (model: DocModel, kind: DraftKind = 'text') => {
+      const json = JSON.stringify(model)
+      if (json === lastExportedRef.current || json === lastAppliedRef.current) return
+      pendingSaveRef.current = model
+      pendingKindRef.current = kind
+      doFlush()
+    },
+    [doFlush],
+  )
 
   // flush on blur and unmount — use registerRootListener so we don't race getRootElement() before mount
   useEffect(() => {
@@ -251,7 +276,6 @@ function LexicalInner({
 
   useEffect(() => {
     return () => {
-      if (flushTimerRef.current) { clearTimeout(flushTimerRef.current); flushTimerRef.current = null }
       if (composeRetryRef.current) { clearTimeout(composeRetryRef.current); composeRetryRef.current = null }
       // Last-resort flush: unmount cannot defer, so persist even mid-composition — losing a
       // half-typed candidate entirely is worse than serializing it.
@@ -261,12 +285,28 @@ function LexicalInner({
         if (json !== lastExportedRef.current && json !== lastAppliedRef.current) {
           lastExportedRef.current = json
           lastAppliedRef.current = json
-          setDraft({ type: 'doc', doc: pending })
+          setDraft({ type: 'doc', doc: pending }, pendingKindRef.current)
         }
         pendingSaveRef.current = null
       }
     }
   }, [setDraft])
+
+  // Hand the shell the engine's own undo/redo so Ctrl+Z (and the header buttons) reach Lexical and
+  // the caret stays put. Registered once the editor exists, cleared on cleanup so the shell falls
+  // back to its own history when this editor unmounts.
+  useEffect(() => {
+    if (!onEngineHistory) return
+    onEngineHistory({
+      undo: () => {
+        editor.dispatchCommand(UNDO_COMMAND, undefined)
+      },
+      redo: () => {
+        editor.dispatchCommand(REDO_COMMAND, undefined)
+      },
+    })
+    return () => onEngineHistory(null)
+  }, [editor, onEngineHistory])
 
   // toolbar active state from engine
   const [tb, setTb] = useState<ToolbarState>(EMPTY_TB)
@@ -359,9 +399,14 @@ function LexicalInner({
   // Table controls: @lexical/table@0.50.0 exposes row/column ops as $-functions taking no payload
   // (verified: dist/LexicalTableUtils.d.ts), so there is nothing to dispatchCommand — they must run
   // inside editor.update(). insertAfter=false → above/left, true → below/right.
+  // Structural edits: a row/column insert or delete must undo as one step, not melt into the
+  // surrounding typing burst. The flag is raised before editor.update() and consumed by the
+  // resulting OnChangePlugin callback — there is no other channel from a toolbar click to it.
   const tableOp = useCallback((op: TableOp) => {
+    nextStructuralRef.current = true
     editor.update(() => {
-      if (!$isCaretInTable()) return
+      // Aborted op (caret not in a table): drop the flag so it cannot leak onto the next keystroke.
+      if (!$isCaretInTable()) { nextStructuralRef.current = false; return }
       switch (op) {
         case 'rowAbove':
           $insertTableRowAtSelection(false)
@@ -387,9 +432,12 @@ function LexicalInner({
 
   const applyBlockType = useCallback((value: string) => {
     if (value !== 'paragraph' && value !== 'h1' && value !== 'h2' && value !== 'h3' && value !== 'bullet' && value !== 'number') return
+    // Same structural marking as the table ops: a block-type change is its own undo step.
+    nextStructuralRef.current = true
     editor.update(() => {
       const sel = $getSelection()
-      if (!$isRangeSelection(sel)) return
+      // Aborted op: drop the flag so it cannot leak onto the next keystroke.
+      if (!$isRangeSelection(sel)) { nextStructuralRef.current = false; return }
       if (value === 'bullet' || value === 'number') {
         // $setBlocksType wraps each selected block in a ListNode, then appends it as a ListItemNode
         // child — the canonical Lexical pattern.
@@ -531,7 +579,9 @@ function LexicalInner({
         onChange={(editorState, ed) => {
           if (editorState.isEmpty()) return
           const model = lexicalStateToDocModel(editorState)
-          scheduleSave(model)
+          const kind: DraftKind = nextStructuralRef.current ? 'structural' : 'text'
+          nextStructuralRef.current = false
+          commit(model, kind)
           void ed
         }}
       />
@@ -542,7 +592,7 @@ function LexicalInner({
   )
 }
 
-export default function DocEditor({ draft, setDraft, locale, applyEpoch }: DocEditorProps): JSX.Element {
+export default function DocEditor({ draft, setDraft, locale, applyEpoch, onEngineHistory }: DocEditorProps): JSX.Element {
   const isDoc = isDocContent(draft)
   const doc = isDoc ? draft.doc : null
 
@@ -572,7 +622,7 @@ export default function DocEditor({ draft, setDraft, locale, applyEpoch }: DocEd
   return (
     <div className="bp-doc-editor" style={{ height: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
       <LexicalComposer initialConfig={initialConfig}>
-        <LexicalInner draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
+        <LexicalInner draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
       </LexicalComposer>
     </div>
   )
