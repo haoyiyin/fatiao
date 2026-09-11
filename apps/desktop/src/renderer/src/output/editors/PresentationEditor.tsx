@@ -3,7 +3,7 @@
  * No source pane. Click text on stage → contentEditable → blur saves draft.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
+import type { ArtifactContent, DraftKind, HtmlContent } from './useArtifactDraft'
 import {
   isHtmlDeck,
   countSlides,
@@ -16,7 +16,7 @@ import {
 
 interface PresentationEditorProps {
   draft: ArtifactContent | null
-  setDraft: (next: ArtifactContent) => void
+  setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
 }
 
@@ -109,6 +109,12 @@ export default function PresentationEditor({
   const [stageScale, setStageScale] = useState(1)
 
   const editingRef = useRef(false)
+  // live doc changed since the last commit → the flush nets (blur/hidden/unmount) have work to do
+  const dirtyRef = useRef(false)
+  // pre-edit snapshot for Escape (discard)
+  const escapeHtmlRef = useRef<string | null>(null)
+  // commits the in-progress edit; swapped in by startEditing, no-op when nothing is being edited
+  const commitRef = useRef<(kind: DraftKind) => void>(() => {})
   const seededHtmlRef = useRef<string | null>(null)
   const selectedIndexRef = useRef(selectedIndex)
   const setDraftRef = useRef(setDraft)
@@ -119,7 +125,9 @@ export default function PresentationEditor({
   useEffect(() => { selectedIndexRef.current = selectedIndex }, [selectedIndex])
   useEffect(() => { setDraftRef.current = setDraft }, [setDraft])
 
-  // Filmstrip debounce (400ms); first paint immediate
+  // Filmstrip debounce (400ms); first paint immediate.
+  // RENDERING concern only — it throttles thumbnail re-render, it is NOT the save cadence.
+  // Saving is owned by the shell's single 900ms draft debounce; do not "unify" the two.
   useEffect(() => {
     if (!liveHtml) {
       setDebouncedHtml('')
@@ -205,37 +213,65 @@ export default function PresentationEditor({
 
     const startEditing = (el: HTMLElement) => {
       editingRef.current = true
+      dirtyRef.current = false
+      escapeHtmlRef.current = seededHtmlRef.current ?? cleanHtmlFromLiveDoc(doc)
       el.contentEditable = 'true'
       el.focus()
 
-      const onBlur = () => {
+      // Single commit path: serialize the live doc and hand it to the shell as 'text'
+      // (merges into the current typing burst). The shell owns the 900ms save cadence —
+      // there is no local save timer here.
+      const commit = (kind: DraftKind) => {
+        if (!doc) return // doc detached → leave dirtyRef set so a flush net retries
+        const html = cleanHtmlFromLiveDoc(doc)
+        seededHtmlRef.current = html
+        dirtyRef.current = false
+        setDraftRef.current({ type: 'html', html }, kind)
+      }
+      commitRef.current = commit
+
+      const detach = () => {
         el.removeEventListener('blur', onBlur)
         el.removeEventListener('keydown', onKeyDown)
+        el.removeEventListener('input', onInput)
         el.contentEditable = 'false'
         el.removeAttribute('contenteditable')
         editingRef.current = false
+        commitRef.current = () => {}
+      }
 
-        const html = cleanHtmlFromLiveDoc(doc)
-        seededHtmlRef.current = html
-        setDraftRef.current({ type: 'html', html })
+      // Commit as the user types so the shell's cadence persists it; blur is only a
+      // second (usually redundant) commit, not the sole one.
+      const onInput = () => {
+        dirtyRef.current = true
+        commit('text')
+      }
+
+      const onBlur = () => {
+        detach()
+        commit('text')
       }
 
       const onKeyDown = (ke: KeyboardEvent) => {
         if (ke.key !== 'Escape') return
         ke.preventDefault()
         ke.stopPropagation()
-        // Remove blur first so contentEditable=false does not commit
-        el.removeEventListener('blur', onBlur)
-        el.removeEventListener('keydown', onKeyDown)
-        editingRef.current = false
-        el.contentEditable = 'false'
-        el.removeAttribute('contenteditable')
-        const last = seededHtmlRef.current
-        if (last != null) forceReseed(last)
+        // Escape DISCARDS the in-progress edit — it is not an undo: nothing of the
+        // edited text is committed, the stage is re-seeded from the pre-edit snapshot
+        // and that snapshot is pushed back to the draft as its own ('structural') step.
+        detach()
+        dirtyRef.current = false
+        const snap = escapeHtmlRef.current
+        if (snap != null) {
+          seededHtmlRef.current = snap
+          setDraftRef.current({ type: 'html', html: snap }, 'structural')
+          forceReseed(snap)
+        }
       }
 
       el.addEventListener('blur', onBlur)
       el.addEventListener('keydown', onKeyDown)
+      el.addEventListener('input', onInput)
     }
 
     const handleClick = (e: MouseEvent) => {
@@ -250,6 +286,29 @@ export default function PresentationEditor({
     dblClickRef.current = handleClick
     doc.addEventListener('click', handleClick)
   }, [forceReseed])
+
+  // ponytail: flush the in-progress edit on window blur / tab hidden / unmount, so
+  // switching windows or artifacts cannot lose typing (same shape as SheetEditor/DeckEditor).
+  // The `input` handler already commits each keystroke; these nets catch the edit that
+  // never reached a commit (doc detached, keystroke in flight when focus left).
+  const flushPendingEdit = useCallback(() => {
+    if (!editingRef.current || !dirtyRef.current) return
+    commitRef.current('text')
+  }, [])
+
+  useEffect(() => {
+    const onWindowBlur = () => flushPendingEdit()
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingEdit()
+    }
+    window.addEventListener('blur', onWindowBlur)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      flushPendingEdit()
+      window.removeEventListener('blur', onWindowBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [flushPendingEdit])
 
   if (!isHtmlContent(draft) || n === 0) {
     return (
