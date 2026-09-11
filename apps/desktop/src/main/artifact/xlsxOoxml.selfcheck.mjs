@@ -288,17 +288,40 @@ async function parsesXml(str, rootName){
   assert(!xml.includes('<cols>'), '13 no cols when no widths')
   assert(!xml.includes('customHeight'), '13 no customHeight when no heights')
 }
-// 14. writer clamps and caps
+// 14. writer clamps (width 255 / height 409) and caps at SHEET_MAX_COLS=256 / SHEET_MAX_ROWS=10000
 {
-  const model={version:1,sheets:[{name:'C',cells:[mkCell('A1',0,0,{t:'s',v:'x'})],maxRow:0,maxCol:0,colWidths:{0:999,1:0,70:10},rowHeights:{0:999,1:0,3000:20}}]}
+  const model={version:1,sheets:[{name:'C',cells:[
+    mkCell('A1',0,0,{t:'s',v:'x'}),
+    mkCell('BS1',0,70,{t:'s',v:'c70'}),       // col idx 70, inside cap
+    mkCell('IV1',0,255,{t:'s',v:'c255'}),     // col idx 255 =IV, last allowed
+    mkCell('IW1',0,256,{t:'s',v:'c256'}),     // col idx 256 =IW, beyond cap -> dropped
+    mkCell('A10000',9999,0,{t:'s',v:'r9999'}), // row idx 9999, last allowed
+    mkCell('A10001',10000,0,{t:'s',v:'r10000'}), // row idx 10000, beyond cap -> dropped
+  ],maxRow:0,maxCol:0,
+    colWidths:{0:999,1:0,70:10,255:7,256:8,300:9},
+    rowHeights:{0:999,1:0,3000:20,9999:22,10000:24}}]}
   const buf=await sheetToXlsx(model)
   const JSZip=(await import('jszip')).default
   const zip=await JSZip.loadAsync(buf)
   const xml=await zip.file('xl/worksheets/sheet1.xml').async('string')
   assert(xml.includes('width="255"'), '14 width clamped 255')
   assert(!xml.includes('min="2"'), '14 width 0 dropped')
-  assert(!xml.includes('min="71"'), '14 col 70 beyond cap dropped')
   assert(xml.includes('ht="409"'), '14 height clamped 409')
+  // cell axis: col idx 70/255 and row idx 9999 kept; col idx 256 and row idx 10000 dropped
+  assert(xml.includes('r="BS1"') && xml.includes('c70'), '14 cell at col idx 70 (inside cap) kept')
+  assert(xml.includes('r="IV1"') && xml.includes('c255'), '14 cell at col idx 255 (last allowed) kept')
+  assert(!xml.includes('r="IW1"'), '14 cell at col idx 256 beyond SHEET_MAX_COLS=256 dropped')
+  assert(xml.includes('r="A10000"') && xml.includes('r9999'), '14 cell at row idx 9999 (last allowed) kept')
+  assert(!xml.includes('r="A10001"'), '14 cell at row idx 10000 beyond SHEET_MAX_ROWS=10000 dropped')
+  // cols exact: clamped idx 0, kept idx 70, kept idx 255 (last); idx 1 (width 0) / 256 / 300 dropped
+  const colsXml=/<cols>[\s\S]*?<\/cols>/.exec(xml)?.[0]
+  assert(colsXml==='<cols><col min="1" max="1" width="255" customWidth="1"/><col min="71" max="71" width="10" customWidth="1"/><col min="256" max="256" width="7" customWidth="1"/></cols>', `14 cols exactly ${colsXml}`)
+  assert(!xml.includes('min="257"'), '14 col idx 256 beyond SHEET_MAX_COLS=256 not emitted')
+  assert(!xml.includes('min="301"'), '14 col idx 300 beyond SHEET_MAX_COLS=256 not emitted')
+  // rows exact: idx 0 (clamped ht), 3000, 9999; idx 1 (ht 0) and idx 10000 (beyond cap) absent
+  const rowEls=[...xml.matchAll(/<row r="(\d+)"([^>]*)>/g)].map(m=>m[1]+m[2])
+  assert(JSON.stringify(rowEls)===JSON.stringify(['1 ht="409" customHeight="1"','3001 ht="20" customHeight="1"','10000 ht="22" customHeight="1"']), `14 rows exactly ${JSON.stringify(rowEls)}`)
+  assert(!xml.includes('<row r="10001"'), '14 row idx 10000 beyond SHEET_MAX_ROWS=10000 not emitted')
 }
 
 // 15. styles part is linked (workbook.xml.rels) not orphan, ids non-colliding, part coherent
@@ -476,6 +499,15 @@ async function stylesOf(buf){
   assert(/<fills count="2"><fill><patternFill patternType="none"\/><\/fill><fill><patternFill patternType="gray125"\/><\/fill><\/fills>/.test(sx), '18 exactly the two reserved fills')
   assert(!/<numFmts/.test(sx), '18 no numFmts when none used')
   assert(/<fonts count="1"><font\/><\/fonts>/.test(sx), '18 single default font')
+  // T2: the built-in "Normal" named style is always declared (raw-XML text, not via our parser)
+  assert(/<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"\/><\/cellStyleXfs>/.test(sx), '18 cellStyleXfs[0] default xf')
+  assert(/<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"\/><\/cellStyles>/.test(sx), '18 cellStyles declares Normal (raw XML)')
+  const bIdx=sx.indexOf('<borders')
+  const csxIdx=sx.indexOf('<cellStyleXfs')
+  const cxIdx=sx.indexOf('<cellXfs')
+  const csIdx=sx.indexOf('<cellStyles')
+  assert(bIdx!==-1 && csxIdx!==-1 && cxIdx!==-1 && csIdx!==-1, '18 all style elements present')
+  assert(bIdx<csxIdx && csxIdx<cxIdx && cxIdx<csIdx, '18 element order borders<cellStyleXfs<cellXfs<cellStyles')
   const JSZip=(await import('jszip')).default
   const shXml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
   assert(!/\ss="/.test(shXml), '18 no s= attribute when unstyled')
@@ -493,9 +525,9 @@ async function stylesOf(buf){
   const grad=/<fill><patternFill patternType="gradient"([\s\S]*?)<\/fill>/.exec(sx)
   assert(grad!==null, '19 gradient fill emitted as patternType=gradient')
   assert(/^\s*(\/>|>\s*<\/patternFill>)/.test(grad[1]), '19 gradient emits no fabricated stops')
-  // no cellStyleXfs / cellStyles / dxfs / protections are ever written
-  assert(!/<cellStyleXfs/.test(sx), '19 no cellStyleXfs')
-  assert(!/<cellStyles/.test(sx), '19 no cellStyles')
+  // no dxfs / protections are ever written; only the single built-in "Normal" named style is written
+  assert(/<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"\/><\/cellStyleXfs>/.test(sx), '19 exactly one cellStyleXfs (default)')
+  assert(/<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"\/><\/cellStyles>/.test(sx), '19 exactly one cellStyles (Normal)')
   assert(!/<dxfs/.test(sx), '19 no dxfs')
   assert(!/<protection/.test(sx), '19 no protection')
   assert(!/quotePrefix/.test(sx), '19 no quotePrefix')
@@ -607,29 +639,35 @@ async function stylesOf(buf){
     const cnt=(xml.match(/<mergeCell /g)||[]).length
     assert(cnt===1 && xml.includes('A1:B1'), '21d malformed rects dropped, only valid A1:B1 remains')
   }
-  // 21e. out-of-range start dropped, end clamped, reversed coords normalized
+  // 21e. out-of-range start dropped, end clamped (row and col axes), reversed coords normalized
   {
-    // SHEET_MAX_ROWS=2000, SHEET_MAX_COLS=64 -> last valid index r=1999, c=63 (col BL)
+    // SHEET_MAX_ROWS=10000, SHEET_MAX_COLS=256 -> last valid index r=9999, c=255 (col IV)
     const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[
-      {r1:5000,c1:0,r2:5001,c2:1}, // start beyond caps -> dropped
-      {r1:0,c1:0,r2:5000,c2:1}, // end beyond caps -> clamped to 1999
-      {r1:0,c1:3,r2:0,c2:2}, // reversed c -> normalized to C1:D1 (non-overlapping with clamped A1:B2000)
+      {r1:10000,c1:0,r2:10001,c2:1}, // start beyond row cap -> dropped
+      {r1:0,c1:0,r2:20000,c2:1}, // end beyond row cap -> clamped to 9999 -> A1:B10000
+      {r1:2,c1:3,r2:2,c2:2}, // reversed c -> normalized to C3:D3 (clear of the row-0 merges)
+      {r1:4,c1:2,r2:4,c2:300}, // end beyond col cap -> clamped to 255 -> C5:IV5
     ]}]}
     const buf=await sheetToXlsx(m)
     const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
-    assert(!xml.includes('5001'), '21e start beyond caps not emitted')
+    assert(!xml.includes('10001'), '21e row start beyond cap not emitted')
+    assert(!xml.includes('20000'), '21e unclamped row end not emitted')
     const cnt=(xml.match(/<mergeCell /g)||[]).length
-    assert(cnt===2, '21e clamped+normalized yields 2 merges, got '+cnt)
-    // clamped: A1:B2000 (c1=0->A, c2=1->B, r2 clamped to 1999 -> row 2000)
-    assert(xml.includes('A1:B2000'), '21e end clamped to A1:B2000')
-    assert(xml.includes('C1:D1'), '21e reversed normalized to C1:D1')
+    assert(cnt===3, '21e clamped+normalized yields 3 merges, got '+cnt)
+    // row clamp: A1:B10000 (c1=0->A, c2=1->B, r2 clamped 20000 -> 9999 -> row 10000)
+    assert(xml.includes('A1:B10000'), '21e row end clamped to A1:B10000 (r2 20000 -> 9999)')
+    // col clamp: C5:IV5 (c2 clamped 300 -> 255 -> IV)
+    assert(xml.includes('C5:IV5'), '21e col end clamped to C5:IV5 (c2 300 -> 255 -> IV)')
+    assert(xml.includes('C3:D3'), '21e reversed normalized to C3:D3')
   }
-  // 21f. entirely beyond-col cap dropped
+  // 21f. merge start beyond col cap dropped; last two in-cap columns kept
   {
-    const m={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:70,r2:0,c2:71}]}]}
-    const buf=await sheetToXlsx(m)
-    const xml=await (await JSZip.loadAsync(buf)).file('xl/worksheets/sheet1.xml').async('string')
-    assert(!xml.includes('<mergeCells'), '21f col beyond cap dropped')
+    const drop={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:256,r2:0,c2:300}]}]}
+    const xmlDrop=await (await JSZip.loadAsync(await sheetToXlsx(drop))).file('xl/worksheets/sheet1.xml').async('string')
+    assert(!xmlDrop.includes('<mergeCells'), '21f merge starting at col idx 256 (beyond SHEET_MAX_COLS=256) dropped')
+    const keep={version:1,sheets:[{name:'S',cells:[],maxRow:0,maxCol:0,merges:[{r1:0,c1:254,r2:0,c2:255}]}]}
+    const xmlKeep=await (await JSZip.loadAsync(await sheetToXlsx(keep))).file('xl/worksheets/sheet1.xml').async('string')
+    assert(xmlKeep.includes('<mergeCell ref="IU1:IV1"/>'), '21f merge ending at col idx 255 (last allowed) kept as IU1:IV1')
   }
 }
 

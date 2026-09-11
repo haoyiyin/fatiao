@@ -383,9 +383,11 @@ export function resolveCellStyle(styles: SheetStyles | undefined, sIndex: number
 // Write side: model -> xl/styles.xml + per-cell `s=` index.
 // Built from the SAME primitives the reader understands, so anything the reader cannot express is not
 // written as if it were supported. Ceilings (also mirrored as `// ponytail` comments):
-//   ponytail: no cellStyleXfs/xfId inheritance, no cellStyles (named styles), no dxfs (conditional
-//   formats), no tableStyles, no protections (applyProtection/hidden/locked) and no quotePrefix —
-//   the reader drops them, so the writer never emits them.
+//   ponytail: cellStyleXfs/cellStyles are emitted only as the single built-in "Normal" entry
+//   (cellStyleXfs[0] = default xf; cellStyles[0] = Normal with xfId=0/builtinId=0) so third-party
+//   readers see a default named style; arbitrary named styles and xfId inheritance are NOT modelled
+//   (the reader drops them, so the writer never emits them). No dxfs (conditional formats), no
+//   tableStyles, no protections (applyProtection/hidden/locked) and no quotePrefix — same reason.
 //   ponytail: gradient fills are NOT round-trippable (the reader collapses them to pattern:'gradient'
 //   and drops every stop). Writing one back would fabricate stops, so a `gradient` fill is written as
 //   patternType="gradient" with no children — visually lossy by design; upgrade both sides together.
@@ -683,7 +685,11 @@ export function createStylesWriter(seed?: SheetStyles): StylesWriter {
       const numFmtsXml = ids.length
         ? `<numFmts count="${ids.length}">${ids.map((id) => `<numFmt numFmtId="${id}" formatCode="${esc(numFmts[id])}"/>`).join('')}</numFmts>`
         : ''
-      // CT_Stylesheet sequence: numFmts, fonts, fills, borders, (cellStyleXfs), cellXfs
+      // CT_Stylesheet sequence: numFmts, fonts, fills, borders, cellStyleXfs, cellXfs, cellStyles.
+      // cellStyleXfs[0] + cellStyles "Normal" (builtinId=0, xfId=0) declare the built-in default named
+      // style so third-party readers (openpyxl) see a default instead of falling back to their own.
+      const cellStyleXfsXml = `<cellStyleXfs count="1">${xfXml(defaultXf())}</cellStyleXfs>`
+      const cellStylesXml = '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
       return (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
         '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
@@ -691,7 +697,9 @@ export function createStylesWriter(seed?: SheetStyles): StylesWriter {
         `<fonts count="${fontList.length}">${fontList.map(fontXml).join('')}</fonts>` +
         `<fills count="${fills.length}">${fills.map(fillXml).join('')}</fills>` +
         `<borders count="${borderList.length}">${borderList.map(borderXml).join('')}</borders>` +
+        cellStyleXfsXml +
         `<cellXfs count="${xfList.length}">${xfList.map(xfXml).join('')}</cellXfs>` +
+        cellStylesXml +
         '</styleSheet>'
       )
     },
