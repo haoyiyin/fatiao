@@ -680,9 +680,7 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
                 const sc = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
                 if (sc) {
                   const vv2 = getAttr(sc, 'val')
-                  if (vv2 && ctx.theme) {
-                    for (const [k,v] of ctx.theme.entries()) if(k.toLowerCase()===vv2.toLowerCase()){ const h=v.replace(/^#/,'').toUpperCase(); if(/^[0-9A-F]{6}$/.test(h)) colors.push(`#${h}`); break }
-                  }
+                  if (vv2) { const { color: c } = resolveSchemeClr(vv2, sc, ctx); if (c) colors.push(c) }
                 }
               }
               continue
@@ -690,9 +688,7 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
             const sc2 = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
             if (sc2) {
               const vv2 = getAttr(sc2, 'val')
-              if (vv2 && ctx.theme) {
-                for (const [k,v] of ctx.theme.entries()) if(k.toLowerCase()===vv2.toLowerCase()){ const h=v.replace(/^#/,'').toUpperCase(); if(/^[0-9A-F]{6}$/.test(h)) colors.push(`#${h}`); break }
-              }
+              if (vv2) { const { color: c } = resolveSchemeClr(vv2, sc2, ctx); if (c) colors.push(c) }
             }
             continue
           }

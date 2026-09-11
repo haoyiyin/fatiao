@@ -4,7 +4,7 @@ import { refForBytes } from './pptxMedia'
 // Upgrade when decks need connectors or OLE.
 import { pickFg, normalizeDeck, deckBlockLines } from './officeModel'
 import type { DeckBlock, DeckFill, DeckModel, DeckSlide } from './officeModel'
-import { parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapePlaceholderType, readShapeProps } from './deckXml'
+import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShapeText, shapePlaceholderType, readShapeProps } from './deckXml'
 import type { DeckCtx } from './deckXml'
 import { readGraphicFrames, flattenGroups } from './deckFrame'
 import { buildThemeColors, readLayoutText, resolvePlaceholderBox } from './deckInherit'
@@ -226,8 +226,9 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
     const hEmu = Math.round(height * 914400 / 96)
     const baseCtx: DeckCtx = { slideWEmu: wEmu, slideHEmu: hEmu, slideWidthEmu: wEmu, slideHeightEmu: hEmu, widthEmu: wEmu, heightEmu: hEmu, cx: wEmu, cy: hEmu }
 
-    // theme once
+    // theme once (+ clrMap from first slide master — ponytail: only slideMaster1.xml, upgrade when decks need N masters)
     let theme: Map<string, string> | undefined
+    let clrMap: Map<string, string> | undefined
     try {
       const tf = zip.file('ppt/theme/theme1.xml')
       if (tf) {
@@ -235,7 +236,14 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         theme = buildThemeColors(themeXml)
       }
     } catch { theme = undefined }
-    const ctxWithTheme: DeckCtx = theme ? { ...baseCtx, theme } : baseCtx
+    try {
+      const mf = zip.file('ppt/slideMasters/slideMaster1.xml')
+      if (mf) {
+        const masterXml = await mf.async('string')
+        clrMap = buildClrMap(masterXml)
+      }
+    } catch { clrMap = undefined }
+    const ctxWithTheme: DeckCtx = (theme || clrMap) ? { ...baseCtx, theme, clrMap } : baseCtx
 
     const sldIds = parseSldIdLst(presXml)
     let relMap = new Map<string, string>()

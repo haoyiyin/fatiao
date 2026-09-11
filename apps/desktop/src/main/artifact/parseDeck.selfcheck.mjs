@@ -364,4 +364,19 @@ function hexLum(hex) {
   assert(m.slides[0].blocks[0].fill && m.slides[0].blocks[0].fill.color==='#AABBCC', `13b group fill got ${JSON.stringify(m.slides[0].blocks[0].fill)}`)
 }
 
+// 14. clrMap: bg1 role remapped to accent1 via slideMaster clrMap resolves gradFill schemeClr val="bg1" to theme hex FF9900
+{
+  const themeXml = `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="FF9900"/></a:accent1><a:accent2><a:srgbClr val="00FF00"/></a:accent2></a:clrScheme></a:themeElements></a:theme>`
+  const masterXml = `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:clrMap bg1="accent1" tx1="dk1" bg2="lt1" tx2="dk1" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:cSld><p:spTree></p:spTree></p:cSld></p:sldMaster>`
+  const gradDeco = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="GradDeco"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6096000" cy="3429000"/></a:xfrm><a:gradFill><a:gsLst><a:gs pos="0"><a:schemeClr val="bg1"/></a:gs><a:gs pos="100000"><a:schemeClr val="bg1"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill></p:spPr></p:sp>`
+  const sld = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:grpSpPr>${gradDeco}</p:spTree></p:cSld></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [sld], themeXml, masterXml })
+  const m = await parseDeck(p)
+  assert(m && m.slides.length === 1, '14a clrMap grad parse')
+  const blk = m.slides[0].blocks[0]
+  assert(blk && blk.fill && blk.fill.kind === 'gradient', `14b gradient fill got ${JSON.stringify(blk?.fill)}`)
+  assert(blk.fill.color === '#FF9900', `14c bg1->accent1 #FF9900 got ${blk.fill.color}`)
+  assert(blk.fill.color2 === '#FF9900', `14d second stop also #FF9900 got ${blk.fill.color2}`)
+}
+
 console.log('ALL PASS')
