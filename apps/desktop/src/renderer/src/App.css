@@ -2764,6 +2764,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   outline: none;
   border-radius: 0;
 }
+.bp-sheet-style-btn[data-active="true"]{ background: var(--ft-bg-active); border-color: var(--ft-accent) !important; }
+.bp-sheet-style-btn:disabled{ opacity:0.45; }
 .bp-sheet-input:focus {
   border-color: var(--ft-focus);
   box-shadow: var(--ft-focus-ring);

@@ -491,4 +491,82 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   console.log('PASS', 'sheet style toolbar P3-S5 (a-h)')
 }
 
+// 15. P3-S6 multi-sheet tab strip + active-sheet routing
+{
+  const src = readFileSync(file, 'utf8')
+  // (a) tab strip exists, driven by module helpers not reimplementation
+  ok(src.includes('bp-sheet-tabs'), 'tab strip container bp-sheet-tabs exists')
+  ok(src.includes('role="tablist"'), 'tab strip has role tablist')
+  ok(/from '\.\/sheetTabs'/.test(src), 'imports from sheetTabs')
+  for (const name of ['addSheet','renameSheet','deleteSheet','getActiveSheet','getSheetNames','sheetDirtyState']) {
+    ok(src.includes(name), 'uses '+name+' from sheetTabs')
+  }
+  ok(!/function addSheet/.test(src) && !/function renameSheet/.test(src) && !/function deleteSheet/.test(src), 'does not reimplement sheetTabs helpers')
+  ok(src.includes('getSheetNames') && src.includes('displayNames'), 'tab labels come from getSheetNames')
+  ok(src.includes('getActiveSheet'), 'active tab via getActiveSheet')
+  // (b) no sheets[0] indexing remains on any editing path (except safe commented guard)
+  {
+    const noComment = src.split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
+    const hits = [...noComment.matchAll(/sheets\[0\]/g)]
+    ok(hits.length === 0, 'no sheets[0] indexing remains (outside comments) — all routed through active index')
+  }
+  // (c) every sheet-scoped op uses active index (not 0)
+  ok(/getActiveSheet\(draft\.sheet,\s*idx\)/.test(src), 'updateCell/applyCells/commitTab use getActiveSheet with active idx')
+  ok(/sheets\.map\(\(s,\s*i\)\s*=>\s*\(i\s*===\s*idx/.test(src), 'commitTab/nextModelForApply map by idx not 0')
+  ok(/activeIdxRef\.current/.test(src), 'editing paths read activeIdxRef')
+  // (d) switching sheets flushes pending edits first (echo guard rule)
+  ok(/flushPendingForSwitch/.test(src), 'has flushPendingForSwitch')
+  {
+    const extractBody = (name) => src.match(new RegExp(`const ${name} = useCallback\\([\\s\\S]*?\\n  \\}, \\[`))?.[0] ?? ''
+    for (const name of ['handleSwitchSheet', 'handleAddSheet', 'handleDeleteSheet']) {
+      const body = extractBody(name)
+      ok(body.length > 0, `${name} body extracted`)
+      ok(body.includes('flushPendingForSwitch'), name === 'handleSwitchSheet' ? 'switching sheet flushes pending edits first' : name === 'handleAddSheet' ? 'add sheet flushes pending edits' : 'delete sheet flushes pending edits')
+    }
+  }
+  ok(/applyCellsRef\.current\(entries,\s*'text'\)/.test(src), 'flush uses applyCells batch')
+  // (e) delete-last-sheet refused with visible message
+  ok(/sheets\.length\s*<=\s*1/.test(src) || /before\s*<=\s*1/.test(src), 'delete guards sheets.length <= 1')
+  ok(/At least one sheet required/.test(src), 'delete-last-sheet message exists')
+  ok(/role="status"/.test(src), 'tab message has role status')
+  // (f) rename empty/duplicate follows module rule and surfaces outcome
+  ok(/Name cannot be empty/.test(src), 'rename empty message')
+  ok(/Name already exists/.test(src), 'rename duplicate message')
+  ok(/trim\(\)/.test(src) && /renameSheet/.test(src), 'rename trims and delegates to renameSheet')
+  ok(/onDoubleClick/.test(src), 'rename via double-click')
+  // (g) dirty indicators from sheetDirtyState
+  ok(/sheetDirtyState\(sheetModel,\s*effectiveSaved\)/.test(src), 'dirty via sheetDirtyState(model, saved)')
+  ok(/isDirty.*•/.test(src) || /dirtyFlags\[i\]/.test(src), 'per-tab dirty indicator')
+  // (h) + button and delete button
+  ok(/aria-label.*Add sheet/.test(src), '+ button exists')
+  ok(/×/.test(src), 'delete × button exists')
+  // (i) reorder ponytail
+  ok(/ponytail:.*reorder/i.test(src), 'has reorder ponytail')
+  // (j) simulated multi-sheet isolation: editing sheet 1 does not touch sheet 0
+  {
+    const { createJiti } = await import('jiti')
+    const j = createJiti(import.meta.url)
+    const st = await j.import(join(here, 'sheetTabs.ts'))
+    const sc = await j.import(join(here, 'sheetCells.ts'))
+    const ff = await j.import(join(here, 'formulaFunctions.ts'))
+    const model = { version: 1, sheets: [{ name: 'Sheet1', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'a' } }], maxRow: 1, maxCol: 1 }, { name: 'Sheet2', cells: [], maxRow: 0, maxCol: 0 }] }
+    const activeSheet = st.getActiveSheet(model, 1)
+    ok(activeSheet.name === 'Sheet2', 'getActiveSheet(1) -> Sheet2')
+    const nextActive = sc.applyRawEdit(activeSheet, 0, 0, 'hello', ff.FUNCTIONS)
+    const nextModel = { ...model, sheets: model.sheets.map((s,i)=> i===1? nextActive: s) }
+    ok(nextModel.sheets[0].cells[0].value.v === 'a', 'editing Sheet2 leaves Sheet1 intact')
+    ok(nextModel.sheets[1].cells[0].value.v === 'hello', 'editing Sheet2 writes to Sheet2')
+    // rename duplicate refused
+    const renamed = st.renameSheet(model, 0, 'Sheet2')
+    ok(renamed === model, 'rename to duplicate refused (same ref)')
+    // delete last refused
+    const single = { version: 1, sheets: [{ name: 'Only', cells: [], maxRow: 0, maxCol: 0 }] }
+    ok(st.deleteSheet(single, 0) === single, 'delete last sheet refused')
+    // dirty
+    const dirty = st.sheetDirtyState(nextModel, model)
+    ok(dirty[0] === false && dirty[1] === true, 'dirty: only edited sheet true')
+  }
+  console.log('PASS', 'P3-S6 tab strip + active-sheet routing + flush + delete-guard + dirty (15a-j)')
+}
+
 console.log('SheetEditor.selfcheck: all passed')

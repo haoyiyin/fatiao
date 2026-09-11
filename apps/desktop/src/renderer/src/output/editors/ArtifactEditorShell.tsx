@@ -83,7 +83,7 @@ function EditableEditor({
   artifactId: string
   locale: string
 }): JSX.Element {
-  const { draft, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
+  const { draft, lastSaved, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
   const [showCode, setShowCode] = useState(false)
@@ -403,6 +403,7 @@ function EditableEditor({
           format={format}
           locale={locale}
           draft={draft}
+          lastSaved={lastSaved}
           setDraft={setDraft}
           showCode={showCode}
           sourcePath={sourcePath}
@@ -418,6 +419,7 @@ function EditorBody({
   format,
   locale,
   draft,
+  lastSaved,
   setDraft,
   showCode,
   sourcePath,
@@ -428,6 +430,7 @@ function EditorBody({
   format: ArtifactFormat
   locale: string
   draft: ArtifactContent | null
+  lastSaved: ArtifactContent | null
   setDraft: (next: ArtifactContent) => void
   showCode: boolean
   sourcePath: string | undefined
@@ -461,7 +464,7 @@ function EditorBody({
     case 'deck':
       return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
     case 'sheet':
-      return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
     case 'spreadsheet':
       return (
         <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
@@ -494,7 +497,7 @@ function EditorBody({
     case 'file': {
       // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
       if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
-      if (draft?.type === 'sheet') return <SheetEditor draft={draft} setDraft={setDraft} locale={locale} />
+      if (draft?.type === 'sheet') return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
       if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
       const extPath =
         sourcePath || (draft && draft.type === 'file' ? draft.path : '') || ''
