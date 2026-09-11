@@ -40,30 +40,37 @@ async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip
 
 function parseRels(xml: string): Map<string, string> {
   const map = new Map<string, string>()
-  const re = /<Relationship\b[^>]*\/>/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml))) {
-    const tag = m[0]
-    const id = /Id="([^"]*)"/.exec(tag)?.[1]
-    const target = /Target="([^"]*)"/.exec(tag)?.[1]
-    if (id && target) map.set(id, target)
-  }
+  try {
+    const doc = loadSlideDom(xml) as unknown as Document
+    const all = allElementsDom(doc as unknown as ParentNode)
+    for (const el of all) {
+      if (localEl(el) !== 'Relationship') continue
+      const id = getAttrEl(el, 'Id')
+      const target = getAttrEl(el, 'Target')
+      if (id && target) map.set(id, target)
+    }
+  } catch { /* broken rels XML — empty map (matches old regex no-match tolerance) */ }
   return map
 }
 
 function parseSldIdLst(xml: string): string[] {
   const out: string[] = []
-  const re = /<p:sldId\b[^>]*r:id="([^"]*)"[^>]*\/?>/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(xml))) out.push(m[1])
-  if (out.length === 0) {
-    const re2 = /<p:sldId\b[^>]*>/g
-    while ((m = re2.exec(xml))) {
-      const tag = m[0]
-      const rid = /(?:r:id|id)="([^"]*)"/.exec(tag)?.[1]
-      if (rid) out.push(rid)
+  try {
+    const doc = loadSlideDom(xml) as unknown as Document
+    const all = allElementsDom(doc as unknown as ParentNode)
+    const sldIds: Element[] = []
+    for (const el of all) if (localEl(el) === 'sldId') sldIds.push(el)
+    for (const el of sldIds) {
+      const rid = getAttrEl(el, 'r:id')
+      if (rid !== null) out.push(rid)
     }
-  }
+    if (out.length === 0) {
+      for (const el of sldIds) {
+        const rid = getAttrEl(el, 'r:id') ?? getAttrEl(el, 'id')
+        if (rid) out.push(rid)
+      }
+    }
+  } catch { /* broken presentation XML — empty slide-id list */ }
   return out
 }
 

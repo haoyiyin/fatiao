@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { mkdtempSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
+import { createHash } from 'crypto'
 import { createRequire } from 'module'
 const require = createRequire(import.meta.url)
 
@@ -716,6 +717,68 @@ function tmpPptx(buf, name = 't.pptx') {
   const slideRels = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
   assert(slideRels.includes(`Target="../media/${ref}"`), '18f slide rels media target')
   assert(ct.includes('Extension="png"') && ct.includes('ContentType="image/png"'), '18f ct png default')
+}
+
+// 19. Slide background picture (bgMediaRef) round-trips: media part + p:bg blipFill + rels + parseDeck reads same ref back
+{
+  const JSZip = (await import('jszip')).default
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const ref = `${createHash('sha1').update(png).digest('hex')}.png`
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [
+      { bg: 'FF0000', fg: '#111', bgMediaRef: ref, blocks: [{ x: 5, y: 5, w: 80, h: 20, lines: ['over bg pic'] }] },
+    ],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (r) => r === ref ? png : null })
+  const zip = await JSZip.loadAsync(buf)
+  // media part present and byte-identical
+  assert(zip.file(`ppt/media/${ref}`) != null, '19 has bg media part')
+  const mediaBytes = await zip.file(`ppt/media/${ref}`).async('nodebuffer')
+  assert(Buffer.compare(Buffer.from(mediaBytes), png) === 0, '19 bg media bytes match')
+  // slide XML emits p:bg -> p:bgPr -> a:blipFill with r:embed, not the solid fill
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slideXml.includes('<p:bg><p:bgPr><a:blipFill>'), '19 slide p:bg blipFill present')
+  const bgEmbed = slideXml.match(/<p:bg><p:bgPr><a:blipFill><a:blip[^>]*r:embed="([^"]+)"/)?.[1]
+  assert(bgEmbed != null, '19 bg blip r:embed present')
+  assert(bgEmbed !== 'rId1', '19 bg embed rid not rId1 (layout)')
+  assert(!slideXml.includes('<a:solidFill><a:srgbClr val="FF0000"/>'), '19 bg solid fill FF0000 replaced by picture')
+  // slide rels point rId -> ../media/<ref> with image type
+  const relsXml = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  assert(relsXml.includes(`Target="../media/${ref}"`), '19 rels has bg media target')
+  assert(relsXml.includes(`Id="${bgEmbed}"`), `19 rels has bg rId ${bgEmbed}`)
+  assert(relsXml.includes('Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'), '19 rels bg image type')
+  // Content_Types png default (media part declared)
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('Extension="png"') && ct.includes('ContentType="image/png"'), '19 ct png default')
+  // round-trip: parseDeck reads the same bgMediaRef back
+  const p = tmpPptx(buf, 'bg.pptx')
+  const back = await parseDeck(p)
+  assert(back !== null && back.slides.length === 1, '19 roundtrip parse')
+  assert(back.slides[0].bgMediaRef === ref, `19 roundtrip bgMediaRef ${ref} got ${back.slides[0].bgMediaRef}`)
+  // picture bg has no solid colour channel (p:bgPr holds a single fill); parseDeck falls back to the master's FFFFFF — the FF0000 solid bg is intentionally dropped because the picture wins.
+  assert(back.slides[0].bg.toUpperCase() === 'FFFFFF', `19 roundtrip bg FFFFFF (master fallback) got ${back.slides[0].bg}`)
+}
+
+// 20. bgMediaRef with no media available -> solid fill fallback, no blipFill, no bgMediaRef on roundtrip
+{
+  const JSZip = (await import('jszip')).default
+  const ref = '9999999999999999999999999999999999999999.png'
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '112233', fg: '#111', bgMediaRef: ref, blocks: [{ x: 0, y: 0, w: 50, h: 50, lines: ['no bg media'] }] }],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  assert(zip.file(`ppt/media/${ref}`) == null, '20 no media part for unresolved bgMediaRef')
+  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(!slideXml.includes('<a:blipFill>'), '20 no blipFill for unresolved bgMediaRef')
+  assert(slideXml.includes('<p:bg><p:bgPr><a:solidFill><a:srgbClr val="112233"/>'), '20 solid fill fallback preserved')
+  const p = tmpPptx(buf, 'bgfallback.pptx')
+  const back = await parseDeck(p)
+  assert(back !== null && back.slides.length === 1, '20 roundtrip parse')
+  assert(back.slides[0].bg.toUpperCase() === '112233', '20 roundtrip bg 112233')
+  assert(back.slides[0].bgMediaRef === undefined, `20 roundtrip no bgMediaRef got ${back.slides[0].bgMediaRef}`)
 }
 
 console.log('pptxOoxml.selfcheck: all passed')

@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { EditorContent, DeckModel, DeckSlide, DeckBlock, DeckPara } from '../artifactContent'
+import type { EditorContent, DeckModel, DeckSlide } from '../artifactContent'
 import type { DraftKind } from './draftStore'
 import { getDesignSize, computeStageScale, buildSlideHtml, buildStageSrcDoc, buildThumbSrcDoc, bytesToDataUrl } from './deckLayout'
+import { applyTextEditToBlock, syncTextLines } from './deckTextEdit'
 
-// ponytail: ceiling is plain-text edit collapses per-run formatting (bold/italic/colour) into one plain run per line because the editor edits plain text only; upgrade when editor supports rich-text runs.
-export function syncTextLines(lines: string[]): { lines: string[]; paras: DeckPara[] } {
-  return { lines, paras: lines.map((t) => ({ runs: [{ text: t }] })) }
-}
-export function applyTextEditToBlock(b: DeckBlock, lines: string[]): DeckBlock {
-  return { ...b, ...syncTextLines(lines) }
-}
+// In-place text editing collapses a block to plain lines. The application lives in the pure
+// module deckTextEdit.ts (no React/DOM): each edited line becomes one plain paragraph —
+// `paras:` → `[{ runs: [{ text }] }]` per line — and every other block field (geometry, fill,
+// line, effects flags) is spread through unchanged, so no rich-run formatting survives an edit.
+// Re-exported below so DeckEditor.selfcheck.mjs keeps importing these two helpers from here.
+export { syncTextLines, applyTextEditToBlock }
+
 export function shouldFetchMedia(ref: string, artifactId: string | null, cached: boolean, inFlight: boolean, attempted: boolean): boolean {
   if (!ref) return false
   if (cached) return false

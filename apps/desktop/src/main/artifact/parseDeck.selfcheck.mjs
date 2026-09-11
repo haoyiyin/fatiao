@@ -392,4 +392,30 @@ function hexLum(hex) {
   assert(m.slides[0].bgMediaRef === expectedRef, `15b bgMediaRef ${expectedRef} got ${m.slides[0].bgMediaRef}`)
 }
 
+// 16. attribute-order robustness: r:id AFTER id in p:sldId AND .rels attributes in shuffled order (DOM parse, not regex)
+{
+  const sA = slideXmlSimple({ bg: 'FFFFFF', texts: ['AAA'] })
+  const sB = slideXmlSimple({ bg: 'FFFFFF', texts: ['BBB'] })
+  const JSZip16 = (await import('jszip')).default
+  const zip = new JSZip16()
+  zip.file('[Content_Types].xml', `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+  zip.file('_rels/.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`)
+  // r:id AFTER id; .rels Id AFTER Type/Target (first) and Target/Id/Type shuffled (second)
+  zip.file('ppt/presentation.xml', `<?xml version="1.0"?><p:presentation xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst></p:presentation>`)
+  zip.file('ppt/_rels/presentation.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="/ppt/slides/slide2.xml" Id="rId2"/><Relationship Target="/ppt/slides/slide1.xml" Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"/></Relationships>`)
+  zip.file('ppt/slides/slide1.xml', sB)
+  zip.file('ppt/slides/slide2.xml', sA)
+  zip.file('ppt/slides/_rels/slide1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+  zip.file('ppt/slides/_rels/slide2.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`)
+  zip.file('ppt/slideLayouts/slideLayout1.xml', `<?xml version="1.0"?><p:sldLayout xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldLayout>`)
+  zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels', `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`)
+  zip.file('ppt/slideMasters/slideMaster1.xml', `<?xml version="1.0"?><p:sldMaster xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}"><p:cSld><p:spTree></p:spTree></p:cSld></p:sldMaster>`)
+  zip.file('ppt/theme/theme1.xml', `<?xml version="1.0"?><a:theme xmlns:a="${A}"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="000000"/></a:dk1></a:clrScheme></a:themeElements></a:theme>`)
+  const buf = await zip.generateAsync({ type: 'nodebuffer' })
+  const pp = tmpFile('attrorder.pptx', buf)
+  const mm = await parseDeck(pp)
+  const order = mm?.slides.map(s => s.blocks[0]?.lines[0]).join('/')
+  assert(order === 'AAA/BBB', `16 attribute-order slide order AAA/BBB got ${order}`)
+}
+
 console.log('ALL PASS')

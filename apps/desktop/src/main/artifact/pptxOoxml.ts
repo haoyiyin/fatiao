@@ -95,6 +95,10 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         uniqueRefs.add(b.fill.mediaRef.trim())
       }
     }
+    const slideBgRef = (slide as unknown as { bgMediaRef?: string }).bgMediaRef
+    if (typeof slideBgRef === 'string' && slideBgRef.trim() !== '') {
+      uniqueRefs.add(slideBgRef.trim())
+    }
   }
   for (const ref of uniqueRefs) {
     if (!REF_RE.test(ref)) continue
@@ -227,7 +231,6 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   for (let si = 0; si < slides.length; si++) {
     const slide = slides[si]
     const bgHex = normalizeHex6(slide.bg ?? 'FFFFFF')
-    let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></p:bgPr></p:bg>`
     const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
     // per-slide image+picture-fill rels: dedup ref -> rId, never reuse rId1 (layout)
     const slideRefToRid = new Map<string, string>()
@@ -246,6 +249,19 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
           slideRefToRid.set(ref, `rId${nextRid++}`)
         }
       }
+    }
+    // slide background picture (bgMediaRef) — reuses the same media machinery: dedup rId + slide rels entry + ppt/media part
+    const slideBgRef = typeof slide.bgMediaRef === 'string' ? slide.bgMediaRef.trim() : ''
+    if (slideBgRef && mediaMap.has(slideBgRef)) {
+      if (!slideRefToRid.has(slideBgRef)) {
+        slideRefToRid.set(slideBgRef, `rId${nextRid++}`)
+      }
+    }
+    // p:bg picture wins over solid colour (parseDeck precedence: blipFill paints over solidFill); no media available -> keep solid fill
+    let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></p:bgPr></p:bg>`
+    const bgRid = slideBgRef ? slideRefToRid.get(slideBgRef) : undefined
+    if (bgRid) {
+      bgXml = `<p:bg><p:bgPr><a:blipFill><a:blip r:embed="${bgRid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>`
     }
     function buildXfrmXml(xEmu: number, yEmu: number, cxEmu: number, cyEmu: number, src: { rot?: number; flipH?: boolean; flipV?: boolean }): string {
       let attrs = ''
