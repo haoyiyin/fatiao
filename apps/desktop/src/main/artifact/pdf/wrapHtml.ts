@@ -29,9 +29,39 @@ const COMPLETE_CSS =
   ':lang(zh),:lang(ja),:lang(ko){font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif}' +
   'img{max-width:100%}'
 
+export type PdfPrintFormat = 'doc' | 'sheet' | 'deck'
+
+// Page-break rules shared by every print profile: repeat table headers across
+// pages, keep rows / images / merged cells intact, keep headings attached to
+// their following content, and avoid splitting a table where possible.
+const PAGE_BREAK_RULES =
+  'thead{display:table-header-group}' +
+  'tr,img{break-inside:avoid}' +
+  'h1,h2,h3,h4,h5,h6{break-after:avoid}' +
+  'table{break-inside:avoid}' +
+  'td[colspan],td[rowspan],th[colspan],th[rowspan]{break-inside:avoid}'
+
+// Per-format print profiles. Each carries a DISTINCTIVE @page size/orientation
+// rule (the selfcheck asserts the three are mutually exclusive) plus the shared
+// page-break rules; the deck profile additionally pins one slide per page.
+// ponytail: deck profile assumes the default 16:9 (1280x720) slide canvas; a
+// deck with a non-default model size already carries its own @page (renderDeck
+// data-deck-print) which wins in document order. Upgrade when wrapHtml receives
+// the slide dimensions explicitly.
+const PROFILE_CSS: Record<PdfPrintFormat, string> = {
+  doc: '@page{size:A4 portrait;margin:2cm 1.5cm}' + PAGE_BREAK_RULES,
+  sheet: '@page{size:A4 landscape;margin:0.6cm}' + PAGE_BREAK_RULES,
+  deck:
+    '@page{size:1280px 720px;margin:0}' +
+    PAGE_BREAK_RULES +
+    '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}',
+}
+
 const MARKER_ATTR = 'data-fatiao-wrap'
 const MARKER_STYLE_VAL = 'cjk'
 const MARKER_META_VAL = 'charset'
+const MARKER_PROFILE_VAL = 'profile'
+const FORMAT_ATTR = 'data-fatiao-format'
 
 function hasCharset(html: string): boolean {
   // respect ignored ranges so a commented-out <meta charset> doesn't count
@@ -48,6 +78,14 @@ function hasStyleMarker(html: string): boolean {
   // unambiguous idempotence marker for our injected style
   return html.includes(MARKER_ATTR) && html.includes(MARKER_STYLE_VAL)
   // tighter check: /<style[^>]*data-fatiao-wrap\s*=\s*["']cjk["']/i would also work
+}
+
+function profileStyleTag(format: PdfPrintFormat): string {
+  return `<style ${MARKER_ATTR}="${MARKER_PROFILE_VAL}" ${FORMAT_ATTR}="${format}">${PROFILE_CSS[format]}</style>`
+}
+
+function hasProfileMarker(html: string, format: PdfPrintFormat): boolean {
+  return html.includes(`${FORMAT_ATTR}="${format}"`)
 }
 
 type Range = [number, number]
@@ -98,53 +136,41 @@ function hasTagOutsideIgnored(html: string, tag: string): boolean {
   return findTagOpen(html, tag, ranges) !== null
 }
 
-export function wrapHtmlDocument(html: string, opts?: { title?: string }): string {
+export function wrapHtmlDocument(html: string, opts?: { title?: string; format?: PdfPrintFormat }): string {
   const hasHtml = hasTagOutsideIgnored(html, 'html')
   const hasHead = hasTagOutsideIgnored(html, 'head')
+  const format = opts && opts.format ? opts.format : undefined
   // fragment: no <html> and no <head> outside ignored regions → wrap
   if (!hasHtml && !hasHead) {
     const title = opts && opts.title ? `<title>${escTitle(opts.title)}</title>` : ''
-    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">${title}<style>${FRAGMENT_STYLE}</style></head><body>${html}</body></html>`
+    const profileTag = format ? profileStyleTag(format) : ''
+    return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">${title}<style>${FRAGMENT_STYLE}</style>${profileTag}</head><body>${html}</body></html>`
   }
 
   // complete document path — inject into existing <head> (or synthesize one)
   const ranges = collectIgnoredRanges(html)
-  const needCharset = !hasCharset(html)
-  const needStyle = !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
+  const metaTag = !hasCharset(html) ? `<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">` : ''
+  const styleTag = !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
+    ? `<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`
+    : ''
+  const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format) : ''
 
-  if (!needCharset && !needStyle) return html
+  if (!metaTag && !styleTag && !profileTag) return html
 
   const headOpen = findTagOpen(html, 'head', ranges)
   if (headOpen) {
     const headClose = findTagClose(html, 'head', ranges)
     let out = html
-    // insert style before </head> (low-priority, after author styles)
-    if (needStyle) {
-      const styleTag = `<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`
-      if (headClose) {
-        // recompute headClose on original html; offset not shifted yet for meta
-        // do meta first at headOpen.end, then adjust headClose index
-        if (needCharset) {
-          const metaTag = `<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">`
-          out = out.slice(0, headOpen.end) + metaTag + out.slice(headOpen.end)
-          // headClose shifts by metaTag length
-          const shiftedClose = headClose.index + metaTag.length
-          out = out.slice(0, shiftedClose) + styleTag + out.slice(shiftedClose)
-        } else {
-          out = out.slice(0, headClose.index) + styleTag + out.slice(headClose.index)
-        }
-      } else {
-        // malformed: <head> without </head> — inject after head open
-        if (needCharset) {
-          const metaTag = `<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">`
-          out = out.slice(0, headOpen.end) + metaTag + styleTag + out.slice(headOpen.end)
-        } else {
-          out = out.slice(0, headOpen.end) + styleTag + out.slice(headOpen.end)
-        }
+    if (headClose) {
+      // meta charset must be first in <head>; styles go before </head> (low-priority, after author styles)
+      if (metaTag) {
+        out = out.slice(0, headOpen.end) + metaTag + out.slice(headOpen.end)
       }
-    } else if (needCharset) {
-      const metaTag = `<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">`
-      out = out.slice(0, headOpen.end) + metaTag + out.slice(headOpen.end)
+      const shiftedClose = headClose.index + metaTag.length
+      out = out.slice(0, shiftedClose) + styleTag + profileTag + out.slice(shiftedClose)
+    } else {
+      // malformed: <head> without </head> — inject after head open
+      out = out.slice(0, headOpen.end) + metaTag + styleTag + profileTag + out.slice(headOpen.end)
     }
     return out
   }
@@ -153,8 +179,9 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string }): strin
   const htmlOpen = findTagOpen(html, 'html', ranges)
   if (htmlOpen) {
     const parts: string[] = []
-    if (needCharset) parts.push(`<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">`)
-    if (needStyle) parts.push(`<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`)
+    if (metaTag) parts.push(metaTag)
+    if (styleTag) parts.push(styleTag)
+    if (profileTag) parts.push(profileTag)
     const headBlock = `<head>${parts.join('')}</head>`
     return html.slice(0, htmlOpen.end) + headBlock + html.slice(htmlOpen.end)
   }

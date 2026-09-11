@@ -258,4 +258,65 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert((out.match(/<head/gi) || []).length === 1, '14 still one head')
 }
 
+// 15 per-format print profiles: distinctive @page rule, no other profile's rule,
+// CJK stack intact, page-break rules present; no-format keeps old shape.
+{
+  const PAGE_BREAK_RULES = [
+    'thead{display:table-header-group}',
+    'tr,img{break-inside:avoid}',
+    'h1,h2,h3,h4,h5,h6{break-after:avoid}',
+    'table{break-inside:avoid}',
+    'td[colspan],td[rowspan],th[colspan],th[rowspan]{break-inside:avoid}',
+  ]
+  const PROFILES = {
+    doc: {
+      own: '@page{size:A4 portrait;margin:2cm 1.5cm}',
+      others: ['@page{size:A4 landscape;margin:0.6cm}', '@page{size:1280px 720px;margin:0}'],
+    },
+    sheet: {
+      own: '@page{size:A4 landscape;margin:0.6cm}',
+      others: ['@page{size:A4 portrait;margin:2cm 1.5cm}', '@page{size:1280px 720px;margin:0}'],
+    },
+    deck: {
+      own: '@page{size:1280px 720px;margin:0}',
+      others: ['@page{size:A4 portrait;margin:2cm 1.5cm}', '@page{size:A4 landscape;margin:0.6cm}'],
+    },
+  }
+
+  for (const [fmt, p] of Object.entries(PROFILES)) {
+    const out = wrapHtmlDocument(FRAG, { format: fmt })
+    assert(out.includes(p.own), `15 ${fmt} emits own page-size rule`)
+    for (const other of p.others) {
+      assert(!out.includes(other), `15 ${fmt} does NOT emit ${other}`)
+    }
+    // CJK font stack still present in every profile
+    assert(out.includes('Microsoft YaHei'), `15 ${fmt} has Microsoft YaHei`)
+    assert(out.includes('PingFang SC'), `15 ${fmt} has PingFang SC`)
+    assert(out.includes('Noto Sans SC'), `15 ${fmt} has Noto Sans SC`)
+    // page-break rules present for all three
+    for (const rule of PAGE_BREAK_RULES) {
+      assert(out.includes(rule), `15 ${fmt} has page-break rule ${rule}`)
+    }
+    // deck additionally pins one slide per page
+    if (fmt === 'deck') {
+      assert(out.includes('.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}'), '15 deck pins slide-per-page')
+    }
+    // per-format idempotence
+    assert(wrapHtmlDocument(out, { format: fmt }) === out, `15 ${fmt} idempotent`)
+  }
+
+  // no format → byte-identical to pre-profile captured expectation (old output shape)
+  const expectedNoFormat = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
+  assert(wrapHtmlDocument(FRAG) === expectedNoFormat, '15 no-format fragment byte-identical to captured expectation')
+  assert(!wrapHtmlDocument(FRAG).includes('@page'), '15 no-format injects no @page profile')
+  assert(!wrapHtmlDocument(FRAG).includes('data-fatiao-format'), '15 no-format injects no profile marker')
+
+  // complete doc + format: profile injected before </head>, idempotent
+  const completeDoc = '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{color:red}</style></head><body><table><thead><tr><td>测试</td></tr></thead></table></body></html>'
+  const outComplete = wrapHtmlDocument(completeDoc, { format: 'sheet' })
+  assert(outComplete.includes('data-fatiao-format="sheet"'), '15 sheet profile marker on complete doc')
+  assert(outComplete.includes('@page{size:A4 landscape;margin:0.6cm}'), '15 sheet profile css on complete doc')
+  assert(wrapHtmlDocument(outComplete, { format: 'sheet' }) === outComplete, '15 sheet complete idempotent')
+}
+
 console.log('wrapHtml.selfcheck: all passed')

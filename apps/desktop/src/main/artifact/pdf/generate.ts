@@ -13,6 +13,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { wrapHtmlDocument } from './wrapHtml'
+import type { PdfPrintFormat } from './wrapHtml'
 import { assertSafeArtifactId, pdfPath } from '../store'
 
 // ── HTML escape ──
@@ -399,11 +400,11 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
   }
 }
 
-function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSize?: boolean }): Promise<void> {
+function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat }): Promise<void> {
   return serialized(async () => {
     const win = await getPdfWindow()
 
-    const wrapped = wrapHtmlDocument(html)
+    const wrapped = wrapHtmlDocument(html, { format: opts?.format })
     await loadHtmlIntoWindow(win, wrapped)
 
     // Print to PDF
@@ -470,8 +471,8 @@ export async function ensurePdfGenerated(
   // Convert markdown to HTML
   const html = mdToHtml(doc.markdown)
 
-  // Generate PDF (serialized)
-  await generatePdf(html, pdfFileAbs)
+  // Generate PDF (serialized) — markdown artifacts are documents: portrait + text margins
+  await generatePdf(html, pdfFileAbs, { format: 'doc' })
 
   // Write hash cache
   const hashFile = `${pdfFileAbs}.mdhash`
@@ -494,11 +495,11 @@ export async function ensurePdfGenerated(
  */
 export async function ensureHtmlPdfGenerated(
   doc: { id: string; html: string; pdfFile?: string | null },
-  opts?: { preferCssPageSize?: boolean },
+  opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat },
 ): Promise<{ pdfFile: string }> {
   assertSafeArtifactId(doc.id)
 
-  const wrappedForHash = wrapHtmlDocument(doc.html)
+  const wrappedForHash = wrapHtmlDocument(doc.html, { format: opts?.format })
   const newHash = createHash('sha256').update(wrappedForHash).digest('hex')
 
   const pdfFileAbs = pdfPath(doc.id)
@@ -517,7 +518,7 @@ export async function ensureHtmlPdfGenerated(
   }
 
   // Generate PDF directly from HTML (no mdToHtml) — wrapped at generatePdf choke point; hash above is of wrapped output
-  await generatePdf(wrappedForHash, pdfFileAbs, { preferCssPageSize: opts?.preferCssPageSize })
+  await generatePdf(wrappedForHash, pdfFileAbs, { preferCssPageSize: opts?.preferCssPageSize, format: opts?.format })
 
   // Write hash cache
   const hashFile = `${pdfFileAbs}.htmlhash`
