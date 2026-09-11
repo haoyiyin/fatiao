@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { EditorContent, DeckModel, DeckSlide, DeckBlock, DeckPara } from '../artifactContent'
+import type { DraftKind } from './draftStore'
 import { getDesignSize, computeStageScale, buildSlideHtml, buildStageSrcDoc, buildThumbSrcDoc, bytesToDataUrl } from './deckLayout'
 
 // ponytail: ceiling is plain-text edit collapses per-run formatting (bold/italic/colour) into one plain run per line because the editor edits plain text only; upgrade when editor supports rich-text runs.
@@ -21,7 +22,10 @@ type ArtifactContent = EditorContent
 
 interface DeckEditorProps {
   draft: ArtifactContent | null
-  setDraft: (next: ArtifactContent) => void
+  // Second arg is the undo-coalescing kind owned by the shell's draft store: 'text' merges into a
+  // typing burst, 'structural' is its own undo step. Persistence cadence is the store's 900ms
+  // debounce — this editor never schedules a save of its own.
+  setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
   artifactId?: string
 }
@@ -38,6 +42,18 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
 
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [stageScale, setStageScale] = useState(1)
+  // Bumped only by Escape (see onKeyDown): remounts the stage iframe so an aborted edit's
+  // uncommitted local DOM text is dropped and the slide re-renders from the draft.
+  const [abortTick, setAbortTick] = useState(0)
+  // While an in-stage contentEditable edit is live the stage iframe must keep rendering the SAME
+  // srcdoc string: every keystroke now calls setDraft, and a changed srcdoc would reload the
+  // iframe and drop the caret mid-word. frozenSrcDocRef holds the pinned string (null = not
+  // editing), renderedSrcDocRef holds whatever string we last handed to the iframe.
+  const frozenSrcDocRef = useRef<string | null>(null)
+  const renderedSrcDocRef = useRef<string>('')
+  // Snapshot of the block at edit-open, used only by Escape to discard the local
+  // typing burst. Null = no edit in flight.
+  const abortBaselineRef = useRef<{ slideIdx: number; blockIdx: number; lines: string[] } | null>(null)
 
   const selectedIndexRef = useRef(selectedIndex)
   const setDraftRef = useRef(setDraft)
@@ -111,6 +127,10 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
 
   // ponytail: flush pending contentEditable edit before switching slides; composition gate preserved
   const flushPendingEdit = useCallback(() => {
+    // Unfreeze first: whatever the outcome (committed, or dropped because an IME composition was
+    // still open), the stage must render live draft content again from here on.
+    frozenSrcDocRef.current = null
+    abortBaselineRef.current = null
     if (!editingRef.current) return
     if (isComposingRef.current) {
       const doc = stageRef.current?.contentDocument
@@ -162,7 +182,8 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
       return { ...sl, blocks: nextBlocks }
     })
     const next: DeckModel = { ...cur, slides: nextSlides }
-    setDraftRef.current({ type: 'deck', deck: next })
+    // 'text': a flush of a typing edit belongs to the same typing burst as the input commits.
+    setDraftRef.current({ type: 'deck', deck: next }, 'text')
   }, [])
 
   const flushPendingEditRef = useRef(flushPendingEdit)
@@ -192,6 +213,8 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
       document.removeEventListener('visibilitychange', onVisibilityChange)
       editingRef.current = false
       isComposingRef.current = false
+      frozenSrcDocRef.current = null
+      abortBaselineRef.current = null
     }
   }, [])
 
@@ -199,6 +222,8 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
     // before stage remounts for new safeIdx, ensure lock does not survive
     editingRef.current = false
     isComposingRef.current = false
+    frozenSrcDocRef.current = null
+    abortBaselineRef.current = null
   }, [selectedIndex])
 
   useEffect(() => {
@@ -221,6 +246,28 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
     const doc = iframe.contentDocument
     if (!doc) return
 
+    // Read the editable element back as model lines. Shared by the per-keystroke input commit,
+    // compositionend, and every flush net below, so all paths agree on the line split.
+    const readLines = (el: HTMLElement): string[] => {
+      // 按 <p> 拆回 lines：每个 <p> 为一行，空 <p> 记为空字符串
+      const ps = el.querySelectorAll('p')
+      if (ps.length > 0) return Array.from(ps).map((p) => (p.textContent ?? '').replace(/\u00A0/g, ' '))
+      // 回退：无 <p> 时按换行拆分
+      return ((el as HTMLElement).innerText ?? el.textContent ?? '').split('\n')
+    }
+    const commitElement = (el: HTMLElement, slideIdx: number, blockIdx: number, kind: DraftKind): void => {
+      const cur = deckRef.current
+      if (!cur) return
+      const lines = readLines(el)
+      const nextSlides = cur.slides.map((s, si) => {
+        if (si !== slideIdx) return s
+        const nextBlocks = s.blocks.map((b, bi) => (bi !== blockIdx ? b : applyTextEditToBlock(b, lines)))
+        return { ...s, blocks: nextBlocks }
+      })
+      const next: DeckModel = { ...cur, slides: nextSlides }
+      setDraftRef.current({ type: 'deck', deck: next }, kind)
+    }
+
     const handleClick = (e: MouseEvent) => {
       if (editingRef.current) return
       let node: Node | null = e.target as Node | null
@@ -242,63 +289,79 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
       isComposingRef.current = false
       el.contentEditable = 'true'
       el.focus()
+      // Baseline for Escape: remember this block's lines at edit-open so an abort can
+      // discard the whole typing burst. Read from the cur deck via ref to avoid render drift.
+      {
+        const cur = deckRef.current
+        const sl = cur?.slides[slideIdx]
+        const bl = sl?.blocks[blockIdx]
+        if (bl) abortBaselineRef.current = { slideIdx, blockIdx, lines: [...(bl.lines ?? [])] }
+        else abortBaselineRef.current = null
+      }
 
       const onCompositionStart = () => { isComposingRef.current = true }
-      const onCompositionEnd = () => { isComposingRef.current = false }
+      // Ends of an IME candidate window. Suppress the follow-on input, then commit once.
+      const onCompositionEnd = () => { isComposingRef.current = false; commitElement(el!, slideIdx, blockIdx, 'text') }
+      // Commit the current editable text as the draft on each keystroke. The shell owns the
+      // 900ms persist cadence, so no local timer is used here — only setDraft(..., 'text').
+      const onInput = () => { if (!isComposingRef.current) commitElement(el!, slideIdx, blockIdx, 'text') }
 
-      const onBlur = () => {
-        if (isComposingRef.current) return
+      const detach = () => {
         el!.removeEventListener('blur', onBlur)
         el!.removeEventListener('compositionstart', onCompositionStart)
         el!.removeEventListener('compositionend', onCompositionEnd)
+        el!.removeEventListener('input', onInput)
         el!.removeEventListener('keydown', onKeyDown)
+      }
+
+      const finalizeEdit = () => {
+        // Unfreeze so the stage renders live draft content again after editing ends.
+        frozenSrcDocRef.current = null
+        abortBaselineRef.current = null
         el!.contentEditable = 'false'
         el!.removeAttribute('contenteditable')
         editingRef.current = false
+        isComposingRef.current = false
+      }
 
-        // 按 <p> 拆回 lines：每个 <p> 为一行，空 <p> 记为空字符串
-        const ps = el!.querySelectorAll('p')
-        let lines: string[]
-        if (ps.length > 0) {
-          lines = Array.from(ps).map((p) => (p.textContent ?? '').replace(/\u00A0/g, ' '))
-        } else {
-          // 回退：无 <p> 时按换行拆分
-          const text = (el!.innerText ?? el!.textContent ?? '')
-          lines = text.split('\n')
-        }
-
-        const cur = deckRef.current
-        if (!cur) return
-        const nextSlides = cur.slides.map((s, si) => {
-          if (si !== slideIdx) return s
-          const nextBlocks = s.blocks.map((b, bi) => {
-            if (bi !== blockIdx) return b
-            return applyTextEditToBlock(b, lines)
-          })
-          return { ...s, blocks: nextBlocks }
-        })
-        const next: DeckModel = { ...cur, slides: nextSlides }
-        setDraftRef.current({ type: 'deck', deck: next })
+      const onBlur = () => {
+        if (isComposingRef.current) return
+        detach()
+        // Final content is already in the draft thanks to onInput/input listening; however
+        // during key-repeat-through-blur races the last DOM mutation may not yet have fired an
+        // input event, so give the still-live draft one last chance to catch this element.
+        if (deckRef.current) commitElement(el!, slideIdx, blockIdx, 'text')
+        finalizeEdit()
       }
 
       const onKeyDown = (ke: KeyboardEvent) => {
         if (ke.key !== 'Escape') return
         ke.preventDefault()
         ke.stopPropagation()
-        el!.removeEventListener('blur', onBlur)
-        el!.removeEventListener('compositionstart', onCompositionStart)
-        el!.removeEventListener('compositionend', onCompositionEnd)
-        el!.removeEventListener('keydown', onKeyDown)
-        editingRef.current = false
-        isComposingRef.current = false
-        el!.contentEditable = 'false'
-        el!.removeAttribute('contenteditable')
-        // revert: re-trigger srcDoc reload by bumping key via parent state not needed; just leave as-is
+        detach()
+        // Escape aborts the in-progress edit: it discards the pending local text, it is not an undo. Snapshot the baseline taken at edit-open and restore that block; input commits
+        // up to now are overwritten in one 'text' write so the undo stack still coalesces.
+        const baseline = abortBaselineRef.current
+        finalizeEdit()
+        if (baseline) {
+          const cur = deckRef.current
+          if (cur) {
+            const nextSlides = cur.slides.map((s, si) => {
+              if (si !== baseline.slideIdx) return s
+              const nextBlocks = s.blocks.map((b, bi) => (bi !== baseline.blockIdx ? b : applyTextEditToBlock(b, baseline.lines)))
+              return { ...s, blocks: nextBlocks }
+            })
+            const next: DeckModel = { ...cur, slides: nextSlides }
+            setDraftRef.current({ type: 'deck', deck: next }, 'text')
+          }
+        }
+        setAbortTick((t) => t + 1)
       }
 
       el.addEventListener('blur', onBlur)
       el.addEventListener('compositionstart', onCompositionStart)
       el.addEventListener('compositionend', onCompositionEnd)
+      el.addEventListener('input', onInput)
       el.addEventListener('keydown', onKeyDown)
     }
 
@@ -319,8 +382,17 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
 
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
   void mediaTick
-  const stageHtml = buildSlideHtml(deck.slides[safeIdx]!, safeIdx, DESIGN_W, DESIGN_H, { mediaDataUri: getMediaUri })
-  const stageSrcDoc = buildStageSrcDoc(stageHtml, DESIGN_W, DESIGN_H)
+  void abortTick
+  const liveStageHtml = buildSlideHtml(deck.slides[safeIdx]!, safeIdx, DESIGN_W, DESIGN_H, { mediaDataUri: getMediaUri })
+  const liveStageSrcDoc = buildStageSrcDoc(liveStageHtml, DESIGN_W, DESIGN_H)
+  // While editing the stage's srcdoc must stay frozen: if every input off onInput mutates the
+  // draft and that new srcdoc were handed to the iframe at once, the iframe would reload and drop
+  // the caret after each keystroke. Instead we freeze at the start of the edit and unfreeze in
+  // onBlur/onKeyDown/any flush net, at which point the iframe reloads from the latest draft.
+  if (editingRef.current && frozenSrcDocRef.current === null) frozenSrcDocRef.current = renderedSrcDocRef.current || liveStageSrcDoc
+  const stageSrcDoc = editingRef.current && frozenSrcDocRef.current !== null ? frozenSrcDocRef.current : liveStageSrcDoc
+  // Track whatever we handed to the iframe for freeze seeding on next open.
+  renderedSrcDocRef.current = stageSrcDoc
 
   return (
     <div className="bp-deck-editor" style={{ display: 'flex', height: '100%' }}>
@@ -351,7 +423,7 @@ export default function DeckEditor({ draft, setDraft, locale, artifactId }: Deck
         <div className="bp-deck-stage-frame ft-pres-stage-frame" ref={stageHostRef} style={{ position: 'relative', display: 'flex', justifyContent: 'center', alignItems: 'center', flex: 1, minHeight: 0 }}>
           <div style={{ position: 'relative', width: DESIGN_W * stageScale, height: DESIGN_H * stageScale, flexShrink: 0 }}>
           <iframe
-            key={safeIdx}
+            key={`${safeIdx}:${abortTick}`}
             ref={stageRef}
             className="bp-deck-stage-iframe ft-pres-stage-iframe"
             sandbox="allow-same-origin"
