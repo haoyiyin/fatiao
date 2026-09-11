@@ -1,9 +1,12 @@
 import { readFileSync } from 'fs'
 import type { DocBlock, DocModel, DocRun } from './officeModel'
+import { parseDocStyles, parseDocTheme, parseRunProperties, resolveStyleRuns } from './docxTheme'
+import type { DocRunDefaults, DocStyles, DocTheme, ParsedDocStyles } from './docxTheme'
 
 // ponytail: minimal OOXML doc parser — jszip + DOMParser(text/xml). Reads w:p/w:tbl/w:tr/w:tc/w:r/w:t plus w:rPr {w:b,w:i,w:u,w:color,w:sz,w:rFonts}.
-// Ignores w:highlight, w:vertAlign, w:shd, theme colors, w14/w15 extensions, images, footnotes, numbering resolution, style inheritance.
-// Upgrade when needing highlight/vertAlign, theme color resolution, or style-based formatting.
+// Ignores w:highlight, w:vertAlign, w:shd, w14/w15 extensions, images, footnotes, numbering resolution.
+// Style-based formatting: word/styles.xml docDefaults + paragraph style rPr (via pStyle) resolved onto runs; theme fonts/colours from word/theme/theme1.xml (docxTheme.ts).
+// Upgrade when needing highlight/vertAlign, full style inheritance for tables/lists, or non-latin theme fonts.
 
 async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip')> {
   signal?.throwIfAborted?.()
@@ -53,56 +56,36 @@ function isBoldOff(el: Element): boolean {
   return low === '0' || low === 'false' || low === 'off'
 }
 
-function extractRuns(pEl: Element): DocRun[] {
+// run-level explicit "off" (w:b/i/u val=0/false/none) must suppress style/docDefaults bold/italic/underline.
+function runOffOverrides(rPr: Element | undefined): { boldOff?: boolean; italicOff?: boolean; underlineOff?: boolean } {
+  const out: { boldOff?: boolean; italicOff?: boolean; underlineOff?: boolean } = {}
+  if (!rPr) return out
+  const b = rPr.getElementsByTagName('w:b')[0] as Element | undefined
+  if (b && isBoldOff(b)) out.boldOff = true
+  const i = rPr.getElementsByTagName('w:i')[0] as Element | undefined
+  if (i && isBoldOff(i)) out.italicOff = true
+  const u = rPr.getElementsByTagName('w:u')[0] as Element | undefined
+  if (u) {
+    const v = (u.getAttribute('w:val') ?? u.getAttribute('val') ?? '').toLowerCase().trim()
+    if (v === 'none' || v === '0' || v === 'false') out.underlineOff = true
+  }
+  return out
+}
+
+function extractRuns(pEl: Element, defaults: DocRunDefaults, theme?: DocTheme): DocRun[] {
   const runs: DocRun[] = []
   for (const child of Array.from(pEl.children)) {
     if (child.tagName !== 'w:r') continue
     // w:r may contain w:rPr, w:t, w:br, w:tab etc. Collect w:t texts
     const rPr = child.getElementsByTagName('w:rPr')[0] as Element | undefined
-    let bold: boolean | undefined
-    let italic: boolean | undefined
-    let underline: boolean | undefined
-    let color: string | undefined
-    let size: number | undefined
-    let fontFamily: string | undefined
-    if (rPr) {
-      const bEl = rPr.getElementsByTagName('w:b')[0] as Element | undefined
-      if (bEl) bold = !isBoldOff(bEl) || undefined
-      // if b exists and not off => true, if off => leave undefined
-      if (bEl && isBoldOff(bEl)) bold = undefined
-      else if (bEl) bold = true
-      const iEl = rPr.getElementsByTagName('w:i')[0] as Element | undefined
-      if (iEl) {
-        if (isBoldOff(iEl)) italic = undefined
-        else italic = true
-      }
-      const uEl = rPr.getElementsByTagName('w:u')[0] as Element | undefined
-      if (uEl) {
-        const v = (uEl.getAttribute('w:val') ?? uEl.getAttribute('val') ?? '').toLowerCase().trim()
-        if (v !== 'none') underline = true
-      }
-      const colorEl = rPr.getElementsByTagName('w:color')[0] as Element | undefined
-      if (colorEl) {
-        const v = (colorEl.getAttribute('w:val') ?? colorEl.getAttribute('val') ?? '').trim()
-        if (v && v.toLowerCase() !== 'auto') {
-          const hex = v.replace(/^#/, '').toUpperCase()
-          if (/^[0-9A-F]{6}$/.test(hex)) color = '#' + hex
-        }
-      }
-      const szEl = rPr.getElementsByTagName('w:sz')[0] as Element | undefined
-      if (szEl) {
-        const v = (szEl.getAttribute('w:val') ?? szEl.getAttribute('val') ?? '').trim()
-        const n = Number(v)
-        if (v !== '' && Number.isFinite(n)) size = n / 2
-      }
-      const rFontsEl = rPr.getElementsByTagName('w:rFonts')[0] as Element | undefined
-      if (rFontsEl) {
-        const ascii = (rFontsEl.getAttribute('w:ascii') ?? rFontsEl.getAttribute('ascii') ?? '').trim()
-        const hAnsi = (rFontsEl.getAttribute('w:hAnsi') ?? rFontsEl.getAttribute('hAnsi') ?? '').trim()
-        const v = ascii || hAnsi
-        if (v) fontFamily = v
-      }
-    }
+    const parsed = parseRunProperties(rPr, theme)
+    const offs = runOffOverrides(rPr)
+    const bold = offs.boldOff ? undefined : (parsed.bold ?? defaults.bold)
+    const italic = offs.italicOff ? undefined : (parsed.italic ?? defaults.italic)
+    const underline = offs.underlineOff ? undefined : (parsed.underline ?? defaults.underline)
+    const color = parsed.color ?? defaults.color
+    const size = parsed.size ?? defaults.size
+    const fontFamily = parsed.fontFamily ?? defaults.fontFamily
     const tEls = child.getElementsByTagName('w:t')
     if (tEls.length === 0) {
       // No text: could be <w:br/> — skip (no text run)
@@ -124,13 +107,21 @@ function extractRuns(pEl: Element): DocRun[] {
   return runs
 }
 
-function parseP(pEl: Element): DocBlock | null {
-  const runs = extractRuns(pEl)
-  // Detect heading via pStyle
+function pStyleVal(pEl: Element): string | undefined {
   const pStyle = pEl.getElementsByTagName('w:pStyle')[0] as Element | undefined
-  if (pStyle) {
-    const val = pStyle.getAttribute('w:val') ?? pStyle.getAttribute('val') ?? ''
-    const lvl = headingLevel(val)
+  if (!pStyle) return undefined
+  const v = (pStyle.getAttribute('w:val') ?? pStyle.getAttribute('val') ?? '').trim()
+  return v || undefined
+}
+
+function parseP(pEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock | null {
+  const styleId = pStyleVal(pEl)
+  // paragraphs referencing a style id resolve that style's run defaults (basedOn chain + docDefaults); un-styled paragraphs stay as today
+  const defaults = parsedStyles && styleId ? resolveStyleRuns(parsedStyles, styleId) : {}
+  const runs = extractRuns(pEl, defaults, theme)
+  // Detect heading via pStyle
+  if (styleId) {
+    const lvl = headingLevel(styleId)
     if (lvl != null) {
       // heading with possibly empty runs — emit heading even if empty? keep as heading with runs
       if (runs.length === 0) return null
@@ -151,7 +142,7 @@ function parseP(pEl: Element): DocBlock | null {
   return { kind: 'paragraph', runs }
 }
 
-function parseTable(tblEl: Element): DocBlock | null {
+function parseTable(tblEl: Element, parsedStyles?: ParsedDocStyles, theme?: DocTheme): DocBlock | null {
   const rows: DocRun[][][] = []
   for (const tr of Array.from(tblEl.children)) {
     if (tr.tagName !== 'w:tr') continue
@@ -164,7 +155,9 @@ function parseTable(tblEl: Element): DocBlock | null {
       for (const p of Array.from(tc.getElementsByTagName('w:p') as unknown as Element[])) {
         // Only direct? tc.getElementsByTagName returns nested too but tc only has p children, flat.
         // To avoid nested tables, filter: parent is tc or descendant p in tc — for minimal parser accept all.
-        const prs = extractRuns(p)
+        const pStyle = pStyleVal(p)
+        const defaults = parsedStyles && pStyle ? resolveStyleRuns(parsedStyles, pStyle) : {}
+        const prs = extractRuns(p, defaults, theme)
         if (prs.length === 0) continue
         if (cellRuns.length > 0) {
           // separate paragraphs in same cell with a space run? spec doesn't define; just concat runs
@@ -180,6 +173,18 @@ function parseTable(tblEl: Element): DocBlock | null {
   return { kind: 'table', rows }
 }
 
+function buildDocStylesField(parsedStyles: ParsedDocStyles | undefined, theme: DocTheme | undefined): DocStyles | undefined {
+  const hasDocDefaults = !!parsedStyles?.docDefaults
+  const hasStyles = !!parsedStyles && parsedStyles.styles.length > 0
+  const hasTheme = !!theme && (!!theme.majorFont || !!theme.minorFont || !!(theme.colors && Object.keys(theme.colors).length))
+  if (!hasDocDefaults && !hasStyles && !hasTheme) return undefined
+  const out: DocStyles = {}
+  if (parsedStyles?.docDefaults) out.docDefaults = parsedStyles.docDefaults
+  if (parsedStyles && parsedStyles.styles.length) out.styles = parsedStyles.styles
+  if (hasTheme && theme) out.theme = theme
+  return out
+}
+
 export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocModel | null> {
   try {
     signal?.throwIfAborted?.()
@@ -192,26 +197,50 @@ export async function parseDoc(abs: string, signal?: AbortSignal): Promise<DocMo
     const { DOMParser } = await import('linkedom')
     const doc = new DOMParser().parseFromString(xml, 'text/xml')
     signal?.throwIfAborted?.()
+
+    // theme + styles (optional additive — absent parts degrade exactly as before)
+    let theme: DocTheme | undefined
+    let parsedStyles: ParsedDocStyles | undefined
+    try {
+      const themeFile = zip.file('word/theme/theme1.xml')
+      if (themeFile) {
+        const themeXml = await themeFile.async('string')
+        theme = parseDocTheme(themeXml)
+      }
+    } catch {
+      theme = undefined
+    }
+    try {
+      const stylesFile = zip.file('word/styles.xml')
+      if (stylesFile) {
+        const stylesXml = await stylesFile.async('string')
+        parsedStyles = parseDocStyles(stylesXml, theme)
+      }
+    } catch {
+      parsedStyles = undefined
+    }
+    const styles = buildDocStylesField(parsedStyles, theme)
+
     // Find w:body
     const bodies = doc.getElementsByTagName('w:body')
     const body = bodies[0] as Element | undefined
-    if (!body) return { version: 1, blocks: [] }
+    if (!body) return { version: 1, blocks: [], ...(styles ? { styles } : {}) }
     const blocks: DocBlock[] = []
     for (const child of Array.from(body.children)) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
       const tag = (child as Element).tagName
       if (tag === 'w:p') {
-        const b = parseP(child as Element)
+        const b = parseP(child as Element, parsedStyles, theme)
         if (b) blocks.push(b)
         // empty paragraph (no runs) -> skip (explained below)
       } else if (tag === 'w:tbl') {
-        const b = parseTable(child as Element)
+        const b = parseTable(child as Element, parsedStyles, theme)
         if (b) blocks.push(b)
       } else {
         // w:sectPr, w:bookmarkStart, w:sdt etc. -> ignore
       }
     }
-    return { version: 1, blocks }
+    return { version: 1, blocks, ...(styles ? { styles } : {}) }
   } catch (e) {
     if ((e as DOMException)?.name === 'AbortError') throw e
     if (e instanceof DOMException && e.name === 'AbortError') throw e
