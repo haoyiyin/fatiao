@@ -402,13 +402,24 @@ export async function exportArtifactFile(
           html = renderDeck(deck)
         }
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
-        const result = await ensureHtmlPdfGenerated({ id: doc.id, html }, { preferCssPageSize: true })
+        // deck → PDF: pass the 'deck' print profile so one slide lands per page at the
+        // slide aspect ratio (1280x720, no margin). Preferring the CSS page size makes
+        // the profile's @page size/margins actually win over the printToPDF default.
+        const result = await ensureHtmlPdfGenerated(
+          { id: doc.id, html },
+          { preferCssPageSize: true, format: 'deck' },
+        )
         const abs = resolveArtifactPath(result.pdfFile)
         const buffer = readFileSync(abs)
         return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }
       }
       if (doc.content.format === 'html') {
-        // HTML artifact → PDF via hidden BrowserWindow printToPDF
+        // HTML artifact → PDF via hidden BrowserWindow printToPDF.
+        // Deliberately NO print profile here: this path is arbitrary author HTML (which
+        // may carry its own print CSS, e.g. renderDeck's data-deck-print) and it does not
+                // ask printToPDF to prefer the CSS page size, so a profile @page size/margins
+        // would be ignored while its page-break rules would still re-paginate the document — changing existing
+        // export output without the intended benefit. Keep the neutral default.
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated({
           id: doc.id,

@@ -183,6 +183,10 @@ console.log('NOTE: deck→pdf dispatch verified via resolveExportFormat; actual 
     || src.includes('ensureHtmlPdfGenerated({ id: doc.id, html },{ preferCssPageSize: true }')
     || /ensureHtmlPdfGenerated\([^)]*preferCssPageSize:\s*true/.test(src)
   assert(deckPdfMarker, 'export deck pdf branch passes preferCssPageSize:true')
+  // wiring pin: the deck branch must also pass the 'deck' print profile, otherwise
+  // PROFILE_CSS.deck never reaches a real export (source-level pin; real coverage
+  // needs Electron's print window, which is unavailable headless).
+  assert(/ensureHtmlPdfGenerated\([^)]*format:\s*'deck'/.test(src), 'export deck pdf branch passes format:deck')
   // html artifact branch must NOT pass preferCssPageSize
   // ensure only the deck branch has the flag
   const hits = (src.match(/preferCssPageSize/g) || []).length
