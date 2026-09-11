@@ -289,6 +289,22 @@ function hasNoIndices(s) {
   // purity: not mutating
   const v0 = num(1.5); const s0 = nFmt('0.00'); const snap = JSON.stringify({ v: v0, s: s0 })
   formatCellDisplay(v0, s0); eq(JSON.stringify({ v: v0, s: s0 }), snap, 'formatCellDisplay pure')
+  // tie cases — half-away-from-zero (Excel-aligned)
+  eq(formatCellDisplay(num(-1234.5), nFmt('#,##0')), '-1,235', '#,##0 tie negative')
+  eq(formatCellDisplay(num(1234.5), nFmt('#,##0')), '1,235', '#,##0 tie positive')
+  eq(formatCellDisplay(num(-0.125), nFmt('0.00')), '-0.13', '0.00 tie negative')
+  eq(formatCellDisplay(num(0.125), nFmt('0.00')), '0.13', '0.00 tie positive')
+  eq(formatCellDisplay(num(-0.125), nFmt('0.00%')), '-12.50%', '0.00% tie negative (-0.125*100=-12.5 -> -12.50%)')
+  eq(formatCellDisplay(num(-0.005), nFmt('0.00%')), '-0.50%', '0.00% tie negative small (-0.005*100=-0.5 -> -0.50%)')
+  eq(formatCellDisplay(num(-0.125), nFmt('0%')), '-13%', '0% tie negative (-0.125*100=-12.5 -> -13%)')
+  eq(formatCellDisplay(num(0.125), nFmt('0%')), '13%', '0% tie positive (0.125*100=12.5 -> 13%)')
+  eq(formatCellDisplay(num(-0.005), nFmt('0%')), '-1%', '0% tie small negative (-0.005*100=-0.5 -> -1%, JS Math.round gives 0%)')
+  eq(formatCellDisplay(num(-1.25), nFmt('0.0')), '-1.3', '0.0 tie negative')
+  eq(formatCellDisplay(num(1.25), nFmt('0.0')), '1.3', '0.0 tie positive')
+  // non-tie negative unchanged
+  eq(formatCellDisplay(num(-1234.4), nFmt('#,##0')), '-1,234', '#,##0 non-tie negative unchanged')
+  eq(formatCellDisplay(num(-0.124), nFmt('0.00')), '-0.12', '0.00 non-tie negative unchanged')
+  eq(formatCellDisplay(num(-0.124), nFmt('0.00%')), '-12.40%', '0.00% non-tie negative unchanged')
 }
 
 console.log(`All sheetStyleEdits.selfcheck assertions passed: ${n}`)

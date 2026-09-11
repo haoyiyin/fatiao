@@ -31,11 +31,16 @@ export const NUMBER_FORMAT_PRESETS: ReadonlyArray<NumberFormatPreset> = [
 // Date handling uses the Excel 1900 system with the 1900-02-29 leap-year quirk
 // preserved (serial 60 → 1900-02-29), so files round-trip the way Excel shows them.
 // Pure, dependency-free, no Intl (manual comma grouping, toFixed) to avoid locale drift.
-function formatWithCommas(n: number, decimals: number): string {
+// ponytail: tie rule is half-away-from-zero to match Excel; not verified against a real Excel instance locally.
+function fixedAway(n: number, decimals: number): string {
   const sign = n < 0 ? '-' : ''
-  const abs = Math.abs(n)
-  const fixed = abs.toFixed(decimals)
-  const [intPart, fracPart] = fixed.split('.')
+  return `${sign}${Math.abs(n).toFixed(decimals)}`
+}
+function formatWithCommas(n: number, decimals: number): string {
+  const fixed = fixedAway(n, decimals)
+  const sign = fixed.startsWith('-') ? '-' : ''
+  const body = sign ? fixed.slice(1) : fixed
+  const [intPart, fracPart] = body.split('.')
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   return fracPart != null ? `${sign}${grouped}.${fracPart}` : `${sign}${grouped}`
 }
@@ -82,13 +87,13 @@ export function formatCellDisplay(
   // date preset (the only date code in presets)
   if (code === 'yyyy-mm-dd') return excelSerialToISO(n)
   // core presets
-  if (code === '0.00') return n.toFixed(2)
-  if (code === '0.00%') return `${(n * 100).toFixed(2)}%`
-  if (code === '#,##0') return formatWithCommas(Math.round(n), 0)
+  if (code === '0.00') return fixedAway(n, 2)
+  if (code === '0.00%') return `${fixedAway(n * 100, 2)}%`
+  if (code === '#,##0') return formatWithCommas(n, 0)
   // common imported codes
-  if (code === '0%') return `${Math.round(n * 100)}%`
+  if (code === '0%') return `${fixedAway(n * 100, 0)}%`
   if (code === '#,##0.00') return formatWithCommas(n, 2)
-  if (code === '0.0') return n.toFixed(1)
+  if (code === '0.0') return fixedAway(n, 1)
   // ponytail: ceiling is 8 codes (6 presets + 0%, #,##0.00, 0.0); unknown codes fall back to String(v) — add a real formatCode parser when custom codes needed.
   return String(n)
 }
