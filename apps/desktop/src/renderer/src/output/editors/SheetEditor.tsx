@@ -317,7 +317,15 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
     const idx = activeIdxRef.current
     const curTab = getActiveSheet(draft.sheet, idx)
     if (!curTab) return
-    const { row, col } = activeRef.current
+    // Target cell comes from the SAME source the toolbar gate reads (focusedKey). Deriving it from a
+    // second variable (activeRef) let the gate read "enabled" while the target had already moved —
+    // e.g. a structural delete that cleared one and not the other. The structural buttons keep using
+    // activeRef as their insertion anchor, which is a different question (where to insert, not where
+    // to format).
+    const [fRow, fCol] = (focusedKey ?? '').split('-')
+    const row = Number(fRow)
+    const col = Number(fCol)
+    if (!Number.isFinite(row) || !Number.isFinite(col)) return
     const key = `${row}-${col}`
     const entry = cellIndex.get(key)
     const base: SheetCell = entry ? entry.cell : { ref: `${colLetter(col)}${row + 1}`, row, col, value: { t: 's', v: '' } }
@@ -343,7 +351,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
     }
     const nextTab: SheetTab = { ...curTab, cells: nextCells }
     commitTab(nextTab, 'structural')
-  }, [draft, cellIndex, commitTab])
+  }, [draft, cellIndex, commitTab, focusedKey])
 
   // Sticky focus (bug fix): clicking a toolbar control used to blur the cell input, which cleared
   // focusedKey and re-rendered every style control as disabled — so only the structural buttons
@@ -602,14 +610,14 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
   return (
     <div className="bp-sheet-editor">
       {/* Tab strip */}
-      <div className="bp-sheet-tabs" role="tablist" style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '4px 4px 0', borderBottom: '1px solid #e5e7eb', flexWrap: 'wrap' }}>
+      <div className="bp-sheet-tabs" role="tablist" style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '4px 4px 0', borderBottom: 'var(--ft-border-strong)', flexWrap: 'wrap' }}>
         {sheetModel!.sheets.map((s, i) => {
           const label = displayNames[i] ?? s.name
           const isActive = i === safeIdx
           const isDirty = dirtyFlags[i] ?? false
           const isRenaming = renamingIdx === i
           return (
-            <div key={i} role="tab" aria-selected={isActive} data-active={isActive ? 'true' : 'false'} className="bp-sheet-tab" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 8px', borderRadius: '6px 6px 0 0', border: isActive ? '1px solid #d1d5db' : '1px solid transparent', borderBottom: isActive ? '1px solid #fff' : '1px solid transparent', background: isActive ? '#fff' : '#f3f4f6', cursor: 'pointer', fontSize: 12, marginBottom: -1, position: 'relative' }}>
+            <div key={i} role="tab" aria-selected={isActive} data-active={isActive ? 'true' : 'false'} className="bp-sheet-tab" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '4px 8px', borderRadius: '6px 6px 0 0', border: isActive ? 'var(--ft-border-strong)' : '1px solid transparent', borderBottom: isActive ? '1px solid var(--ft-bg-surface)' : '1px solid transparent', background: isActive ? 'var(--ft-bg-surface)' : 'var(--ft-bg-hover)', cursor: 'pointer', fontSize: 12, marginBottom: -1, position: 'relative' }}>
               {isRenaming ? (
                 <input
                   autoFocus
@@ -617,7 +625,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                   onChange={e => setRenameDraft(e.target.value)}
                   onBlur={handleRenameCommit}
                   onKeyDown={e => { if (e.key === 'Enter') handleRenameCommit(); if (e.key === 'Escape') setRenamingIdx(null) }}
-                  style={{ width: 90, fontSize: 12, padding: '1px 4px', border: '1px solid #3b82f6', borderRadius: 3 }}
+                  style={{ width: 90, fontSize: 12, padding: '1px 4px', border: '1px solid var(--ft-focus)', borderRadius: 3 }}
                 />
               ) : (
                 <span
@@ -634,7 +642,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                   type="button"
                   aria-label={locale === 'zh' ? `删除 ${label}` : `Delete ${label}`}
                   onClick={(e) => { e.stopPropagation(); handleDeleteSheet(i) }}
-                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: '0 2px', fontSize: 12, lineHeight: 1, color: '#9ca3af' }}
+                  style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: '0 2px', fontSize: 12, lineHeight: 1, color: 'var(--ft-text-muted)' }}
                 >
                   ×
                 </button>
@@ -642,7 +650,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
             </div>
           )
         })}
-        <button type="button" aria-label={locale === 'zh' ? '添加工作表' : 'Add sheet'} onClick={handleAddSheet} style={{ border: '1px dashed #d1d5db', background: '#fff', cursor: 'pointer', padding: '4px 8px', borderRadius: 6, fontSize: 12 }}>+</button>
+        <button type="button" aria-label={locale === 'zh' ? '添加工作表' : 'Add sheet'} onClick={handleAddSheet} style={{ border: '1px dashed var(--ft-text-muted)', background: 'var(--ft-bg-surface)', cursor: 'pointer', padding: '4px 8px', borderRadius: 6, fontSize: 12 }}>+</button>
         {tabMsg && <span role="status" style={{ marginLeft: 8, fontSize: 11, color: '#dc2626' }}>{tabMsg}</span>}
       </div>
       <div className="bp-sheet-toolbar" style={{ display: 'flex', gap: 4, padding: '2px 0', alignItems: 'center', flexWrap: 'wrap' }}>
