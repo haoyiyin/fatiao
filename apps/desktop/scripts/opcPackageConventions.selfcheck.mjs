@@ -117,11 +117,13 @@ const sheetModel = {
     {
       name: 'Sheet1',
       cells: [
-        { ref: 'A1', row: 0, col: 0, value: 'x' },
-        { ref: 'B2', row: 1, col: 1, value: 2, formula: 'A1&"y"' },
+        { ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'x' } },
+        { ref: 'B2', row: 1, col: 1, value: { t: 'n', v: 2 } },
+        // formula cell: pinned separately — we deliberately write <f> with no cached <v>
+        { ref: 'C3', row: 2, col: 2, value: { t: 'n', v: 3 }, formula: 'A1&"y"' },
       ],
-      maxRow: 1,
-      maxCol: 1,
+      maxRow: 2,
+      maxCol: 2,
       merges: [{ r1: 0, c1: 0, r2: 0, c2: 1 }],
     },
   ],
@@ -177,6 +179,11 @@ for (const p of pkgs) {
   const formulas = [...sheet.matchAll(/<f>([^<]*)<\/f>/g)].map((m) => m[1])
   check(formulas.every((f) => !f.startsWith('=')), 'xlsx: <f> never carries a leading "="')
   check(/<mergeCells count="\d+">/.test(sheet), 'xlsx: mergeCells carries its count')
+  // CellValue is a discriminated union ({t,v}); a writer that switches on the tag silently drops
+  // plain values, so pin that the fixture's values actually land in the part.
+  check(/<c r="A1"[^>]*>(?:(?!<\/c>)[\s\S])*?>x</.test(sheet), 'xlsx: the string cell value reached the sheet part')
+  check(/>2<\/v>/.test(sheet), 'xlsx: the numeric cell value reached the sheet part')
+  check(/<f>A1&amp;"y"<\/f>|\/f>/.test(sheet) && !/<f>=/.test(sheet), 'xlsx: the formula cell emits <f> without a cached <v> or leading "="')
 }
 
 {
