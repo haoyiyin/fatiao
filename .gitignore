@@ -111,3 +111,6 @@ apps/desktop/dist-helper-x64/
 
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
+
+# tsc incremental build info (build artifact)
+*.tsbuildinfo
