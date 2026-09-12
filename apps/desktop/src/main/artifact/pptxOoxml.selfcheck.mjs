@@ -629,14 +629,16 @@ function tmpPptx(buf, name = 't.pptx') {
     const expected = '<p:spPr><a:xfrm><a:off x="1219200" y="685800"/><a:ext cx="9753600" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
     assert(xml.includes(expected), `17h plain spPr identical got ${xml.match(/<p:spPr>.*?<\/p:spPr>/)?.[0]?.slice(0,120)}`)
   }
-  // 17i text-less decorated block has empty txBody
+  // 17i text-less decorated block moves to its own layout (round 8 / F1) with an empty txBody
   {
     const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: [], fill: { kind: 'solid', color: '#FF0000' } }] }] }
     const buf = await deckToPptx(model)
     const zip = await JSZip.loadAsync(buf)
-    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
-    assert(xml.includes('<p:txBody>'), '17i text-less has txBody')
-    assert(!xml.includes('<p:sp><p:nvSpPr') === false, '17i shape exists')
+    const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert(!slideXml.includes('<p:sp><p:nvSpPr'), '17i text-less shape not in slide (moved to layout)')
+    const layoutXml = await zip.file('ppt/slideLayouts/slideLayout1.xml').async('string')
+    assert(layoutXml.includes('<p:txBody>'), '17i layout has txBody')
+    assert(layoutXml.includes('<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'), '17i layout carries the decoration fill')
   }
   // 17j fill none emits noFill
   {
@@ -816,6 +818,60 @@ function tmpPptx(buf, name = 't.pptx') {
   assert(back !== null && back.slides.length === 1, '20 roundtrip parse')
   assert(back.slides[0].bg.toUpperCase() === '112233', '20 roundtrip bg 112233')
   assert(back.slides[0].bgMediaRef === undefined, `20 roundtrip no bgMediaRef got ${back.slides[0].bgMediaRef}`)
+}
+
+// 21. Decoration→layout (round 8 / F1): background decorations move to their own layout, foreground
+// overlays stay in the slide, empty layouts get an invisible fallback, and the wiring lists all N layouts.
+{
+  const JSZip = (await import('jszip')).default
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [
+      {
+        bg: 'FFFFFF', fg: '#111',
+        blocks: [
+          { x: 0, y: 0, w: 100, h: 100, lines: [], fill: { kind: 'solid', color: '#FF0000' } }, // bg decoration (before text)
+          { x: 10, y: 10, w: 80, h: 20, lines: ['title'] }, // text
+        ],
+      },
+      {
+        bg: 'FFFFFF', fg: '#111',
+        blocks: [
+          { x: 10, y: 10, w: 80, h: 20, lines: ['overlaid'] }, // text (index 0)
+          { x: 10, y: 10, w: 80, h: 20, lines: [], fill: { kind: 'solid', color: '#00FF00' } }, // fg decoration overlapping text AFTER it → stays
+        ],
+      },
+    ],
+  }
+  const buf = await deckToPptx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const s1 = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(!s1.includes('val="FF0000"'), '21 slide1 has no decor fill')
+  assert(s1.includes('>title</a:t>'), '21 slide1 keeps text')
+  const l1 = await zip.file('ppt/slideLayouts/slideLayout1.xml').async('string')
+  assert(l1.includes('<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'), '21 layout1 carries bg decoration')
+  const s2 = await zip.file('ppt/slides/slide2.xml').async('string')
+  assert(s2.includes('val="00FF00"'), '21 slide2 keeps foreground decoration')
+  assert(s2.includes('>overlaid</a:t>'), '21 slide2 keeps text')
+  const l2 = await zip.file('ppt/slideLayouts/slideLayout2.xml').async('string')
+  assert(l2.includes('<a:noFill/>'), '21 layout2 fallback has noFill')
+  assert(l2.includes('<a:ln><a:noFill/></a:ln>'), '21 layout2 fallback has no line')
+  const master = await zip.file('ppt/slideMasters/slideMaster1.xml').async('string')
+  const sldLayoutIds = [...master.matchAll(/<p:sldLayoutId /g)].length
+  assert(sldLayoutIds === 2, `21 master sldLayoutIdLst has 2 entries got ${sldLayoutIds}`)
+  assert(master.includes('r:id="rId1"') && master.includes('r:id="rId2"'), '21 master rId1/rId2 layout refs')
+  const masterRels = await zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels').async('string')
+  assert(masterRels.includes('Target="../slideLayouts/slideLayout1.xml"'), '21 master rels → layout1')
+  assert(masterRels.includes('Target="../slideLayouts/slideLayout2.xml"'), '21 master rels → layout2')
+  assert(masterRels.includes('relationships/theme'), '21 master rels → theme')
+  const l1Rels = await zip.file('ppt/slideLayouts/_rels/slideLayout1.xml.rels').async('string')
+  assert(l1Rels.includes('slideMaster'), '21 layout1 rels → master')
+  const s1Rels = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+  assert(s1Rels.includes('Target="../slideLayouts/slideLayout1.xml"'), '21 slide1 rels → layout1')
+  const s2Rels = await zip.file('ppt/slides/_rels/slide2.xml.rels').async('string')
+  assert(s2Rels.includes('Target="../slideLayouts/slideLayout2.xml"'), '21 slide2 rels → layout2')
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(ct.includes('/ppt/slideLayouts/slideLayout1.xml') && ct.includes('/ppt/slideLayouts/slideLayout2.xml'), '21 ct has both layout overrides')
 }
 
 console.log('pptxOoxml.selfcheck: all passed')

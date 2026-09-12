@@ -1,4 +1,5 @@
-import type { DeckModel } from './officeModel'
+import { deckBlockLines } from './officeModel'
+import type { DeckModel, DeckBlock } from './officeModel'
 
 import { OFFICE_THEME_XML } from './ooxmlTheme'
 
@@ -54,6 +55,56 @@ const EXT_TO_CONTENT_TYPE: Record<string, string> = {
   tiff: 'image/tiff',
 }
 
+// ── decoration → layout classification (round 8 / F1) ────────────────────────
+// macOS composites text-less autoshapes in the *slide* layer above text (ignoring document order and
+// shape id), but honours the PowerPoint rule that the layout layer paints below the slide layer. So the
+// genuine background decorations are moved out of the slide into that slide's own layout, where they can
+// never cover its text.
+//
+// A "decoration" is a text-less <p:sp> that actually renders something: a solid/gradient fill, or a
+// visible outline. Picture fills stay in the slide (they need slide-level image relationships), and
+// `fill:'none'`/no-line shapes are invisible so they are not decorations and stay put too.
+function hasVisibleText(b: DeckBlock): boolean {
+  if (b.kind === 'chart') {
+    return typeof b.chartLabel === 'string' && b.chartLabel.trim() !== ''
+  }
+  return deckBlockLines(b).join('').trim() !== ''
+}
+
+function isDecorShape(b: DeckBlock): boolean {
+  if (b.kind === 'image' || b.kind === 'table' || b.kind === 'chart') return false
+  if (hasVisibleText(b)) return false
+  const fill = b.fill
+  const line = b.line
+  const visibleFill = fill != null && (fill.kind === 'solid' || fill.kind === 'gradient')
+  const visibleLine = line != null && line.none !== true && (typeof line.color === 'string' || typeof line.width === 'number' || typeof line.dash === 'string')
+  return visibleFill || visibleLine
+}
+
+function rectsOverlap(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+// A decoration may move to its layout only if, in model (paint) order, it is not after any text block it
+// overlaps. If it overlaps text that precedes it, it is a deliberate foreground overlay and must stay in
+// the slide — moving it below the slide layer would hide the overlay behind the text and change the design.
+function isBackgroundDecoration(blocks: DeckBlock[], i: number): boolean {
+  const d = blocks[i]
+  if (!isDecorShape(d)) return false
+  for (let j = 0; j < blocks.length; j++) {
+    if (j === i) continue
+    const t = blocks[j]
+    if (!hasVisibleText(t)) continue
+    if (rectsOverlap(d, t) && j < i) return false
+  }
+  return true
+}
+
+// An invisible fallback shape for a layout whose slide has no decorations: an empty spTree layout is the
+// shape macOS refused in an earlier round, so every layout carries at least one (invisible) shape.
+const FALLBACK_LAYOUT_SHAPE =
+  '<p:sp><p:nvSpPr><p:cNvPr id="2" name=""/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144" cy="9144"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>'
+
 export type PptxOpts = {
   artifactId?: string
   readMedia?: (ref: string) => Promise<Buffer | null>
@@ -61,7 +112,7 @@ export type PptxOpts = {
 
 export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
-  const zip = new (JSZip as unknown as new () => import('jszip'))()
+  const zip = new JSZip()
   // jszip 3.x synthesizes a `dir/` entry for every nested path; OPC writers (Microsoft,
   // openpyxl) emit no directory entries and some phone/web viewers are picky — opt out per part.
   const noFolders = { createFolders: false }
@@ -144,6 +195,9 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   const slideOverrides = slides
     .map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`)
     .join('')
+  const layoutOverrides = slides
+    .map((_, i) => `<Override PartName="/ppt/slideLayouts/slideLayout${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>`)
+    .join('')
   const imageDefaults = [...extensionSet]
     .sort()
     .map((ext) => {
@@ -154,7 +208,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     .join('')
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${imageDefaults}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${imageDefaults}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>${layoutOverrides}<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
     noFolders,
   )
 
@@ -218,30 +272,49 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     noFolders,
   )
 
+  // Slide master keeps the 5 conventional placeholders (title/body/date/footer/slide-number) that the
+  // importer expects — the master spTree must not be empty. Each slide now gets its own dedicated layout
+  // (slideLayoutN ↔ slideN) that carries that slide's background decorations (see the decoration→layout
+  // classification at the top of this file); those layouts therefore need no placeholders of their own.
+  // ids 2..6 are local to the master's spTree (each spTree has its own id space); slides start their own
+  // shape ids at 2, so there is no cross-part collision.
+  function phShape(id: number, name: string, phXml: string, geom: { x: number; y: number; cx: number; cy: number } | null): string {
+    const spPr = geom
+      ? `<p:spPr><a:xfrm><a:off x="${geom.x}" y="${geom.y}"/><a:ext cx="${geom.cx}" cy="${geom.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>`
+      : `<p:spPr/>`
+    return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${phXml}</p:nvPr></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>`
+  }
+  const M = 457200 // 0.5" slide margin, mirrors the PowerPoint/python-pptx default skeleton
+  const masterPlaceholders =
+    phShape(2, 'Title Placeholder 1', `<p:ph type="title"/>`, { x: M, y: 274638, cx: Math.max(1, EMU_W - 2 * M), cy: 1143000 }) +
+    phShape(3, 'Text Placeholder 2', `<p:ph type="body" idx="1"/>`, { x: M, y: 1600200, cx: Math.max(1, EMU_W - 2 * M), cy: Math.max(1, EMU_H - 1600200 - M) }) +
+    phShape(4, 'Date Placeholder 3', `<p:ph type="dt" sz="half" idx="2"/>`, { x: M, y: Math.max(0, EMU_H - 501650), cx: 2133600, cy: 365125 }) +
+    phShape(5, 'Footer Placeholder 4', `<p:ph type="ftr" sz="quarter" idx="3"/>`, { x: Math.round(EMU_W / 2 - 1447800), y: Math.max(0, EMU_H - 501650), cx: 2895600, cy: 365125 }) +
+    phShape(6, 'Slide Number Placeholder 5', `<p:ph type="sldNum" sz="quarter" idx="4"/>`, { x: Math.max(0, EMU_W - 2590800), y: Math.max(0, EMU_H - 501650), cx: 2133600, cy: 365125 })
+  // one layout per slide: the master lists all N (id 2147483649.., rId1..rIdN)
+  const sldLayoutIdEntries = slides
+    .map((_, i) => `<p:sldLayoutId id="${2147483649 + i}" r:id="rId${i + 1}"/>`)
+    .join('')
+  const masterLayoutRels = slides
+    .map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout${i + 1}.xml"/>`)
+    .join('')
+
   // slideMaster
   // CT_SlideMaster ends with txStyles (after sldLayoutIdLst, before extLst); ECMA-376 (and PowerPoint) expect the
   // master text styles. CT_SlideMasterTextStyles children are all minOccurs=0, so the three empty containers are the
-  // minimal valid shape — no lvl1-9 list styling is invented here.
+  // minimal valid shape — no lvl1-9 list styling is invented here (inventing bullets/indents would risk restyling
+  // inherited placeholder text, so we stay at the smallest schema-legal form).
   zip.file(
     'ppt/slideMasters/slideMaster1.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${masterPlaceholders}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst>${sldLayoutIdEntries}</p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>`,
     noFolders,
   )
+  // PowerPoint's master always links the theme (rIdN+1, after the per-slide layout relationships); the
+  // presentation keeps its own theme relationship (real PowerPoint files carry the theme relationship at
+  // BOTH levels — see report round5-F1-pptx.md).
   zip.file(
     'ppt/slideMasters/_rels/slideMaster1.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`,
-    noFolders,
-  )
-
-  // slideLayout
-  zip.file(
-    'ppt/slideLayouts/slideLayout1.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`,
-    noFolders,
-  )
-  zip.file(
-    'ppt/slideLayouts/_rels/slideLayout1.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${masterLayoutRels}<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>`,
     noFolders,
   )
 
@@ -260,6 +333,11 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     const slide = slides[si]
     const bgHex = normalizeHex6(slide.bg ?? 'FFFFFF')
     const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
+    // background decorations move to this slide's own layout; everything else stays in the slide
+    const decorIndices = new Set<number>()
+    for (let i = 0; i < blocks.length; i++) {
+      if (isBackgroundDecoration(blocks as DeckBlock[], i)) decorIndices.add(i)
+    }
     // per-slide image+picture-fill rels: dedup ref -> rId, never reuse rId1 (layout)
     const slideRefToRid = new Map<string, string>()
     let nextRid = 2
@@ -356,8 +434,8 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       const ln = buildLineXml(src as { line?: { color?: string; width?: number; dash?: string; none?: boolean } })
       return `<p:spPr>${xfrm}${geom}${fill}${ln}</p:spPr>`
     }
-    let shapesXml = ''
-    let shapeId = 2
+    let layoutShapesXml = ''
+    let slideShapesXml = ''
     for (let bi = 0; bi < blocks.length; bi++) {
       const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; kind?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string }; line?: { color?: string; width?: number; dash?: string; none?: boolean }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
       if (!b || typeof b.x !== 'number' || typeof b.y !== 'number' || typeof b.w !== 'number' || typeof b.h !== 'number') continue
@@ -373,7 +451,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         if (rid && mediaMap.has(ref)) {
           const altAttr = typeof b.alt === 'string' && b.alt.trim() !== '' ? ` descr="${xmlEscape(b.alt)}"` : ''
           const picName = xmlEscape(`Image ${bi}`)
-          shapesXml += `<p:pic><p:nvPicPr><p:cNvPr id="${shapeId++}" name="${picName}"${altAttr}/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
+          slideShapesXml += `<p:pic><p:nvPicPr><p:cNvPr id="${bi + 2}" name="${picName}"${altAttr}/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
           continue
         } else {
           // fallback placeholder text box carrying alt or ref
@@ -381,7 +459,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
           const esc = xmlEscape(placeholderText)
           const paras = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve">${esc}</a:t></a:r></a:p>`
           const phSpPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b as { rot?: number; flipH?: boolean; flipV?: boolean; geom?: string; fill?: unknown; line?: unknown }, 'rect', slideRefToRid)
-          shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Image placeholder ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${phSpPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+          slideShapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Image placeholder ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${phSpPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
           continue
         }
       }
@@ -419,7 +497,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
             }
             trs += `<a:tr h="${h}">${tcs}</a:tr>`
           }
-          shapesXml += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${shapeId++}" name="Table ${bi}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${gridCols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+          slideShapesXml += `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${bi + 2}" name="Table ${bi}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${gridCols}</a:tblGrid>${trs}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
           continue
         }
         // fallthrough to text if table empty/malformed -> treat as zero-size skip
@@ -433,7 +511,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         const esc = xmlEscape(label)
         const paras = `<a:p><a:r><a:rPr lang="en-US"/><a:t xml:space="preserve">${esc}</a:t></a:r></a:p>`
         const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'roundRect', slideRefToRid)
-        shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Chart ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+        slideShapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Chart ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
         continue
       }
 
@@ -506,22 +584,34 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         }
       }
       const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'rect', slideRefToRid)
-      shapesXml += `<p:sp><p:nvSpPr><p:cNvPr id="${shapeId++}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+      const textShape = `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+      if (decorIndices.has(bi)) layoutShapesXml += textShape
+      else slideShapesXml += textShape
     }
-    const slideContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapesXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+    // this slide's own layout: its background decorations (or an invisible fallback when it has none)
+    const layoutShapeXml = layoutShapesXml !== '' ? layoutShapesXml : FALLBACK_LAYOUT_SHAPE
+    const layoutContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${layoutShapeXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`
+    zip.file(`ppt/slideLayouts/slideLayout${si + 1}.xml`, layoutContent, noFolders)
+    zip.file(
+      `ppt/slideLayouts/_rels/slideLayout${si + 1}.xml.rels`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`,
+      noFolders,
+    )
+
+    const slideContent = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${slideShapesXml}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
     zip.file(`ppt/slides/slide${si + 1}.xml`, slideContent, noFolders)
-    // slide rels: layout + image rels (distinct ids, dedup per slide)
+    // slide rels: its own layout (slideLayoutN) + image rels (distinct ids, dedup per slide)
     let imageRelsXml = ''
     for (const [ref, rid] of slideRefToRid) {
       imageRelsXml += `<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${ref}"/>`
     }
     zip.file(
       `ppt/slides/_rels/slide${si + 1}.xml.rels`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>${imageRelsXml}</Relationships>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout${si + 1}.xml"/>${imageRelsXml}</Relationships>`,
       noFolders,
     )
   }
 
-  const buf = await (zip as unknown as { generateAsync(o: { type: 'nodebuffer' }): Promise<Buffer> }).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   return Buffer.from(buf)
 }

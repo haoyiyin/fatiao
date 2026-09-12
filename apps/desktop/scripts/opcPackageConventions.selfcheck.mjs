@@ -180,6 +180,13 @@ for (const p of pkgs) {
   check(/<p:txStyles>/.test(master), 'pptx: slideMaster carries the required <p:txStyles>')
   check(/<p:sldLayoutIdLst>/.test(master), 'pptx: slideMaster carries sldLayoutIdLst')
   check(master.indexOf('<p:clrMap ') < master.indexOf('<p:sldLayoutIdLst>'), 'pptx: master children keep schema order (clrMap before sldLayoutIdLst)')
+  check((master.match(/<p:ph\b/g) ?? []).length >= 1, 'pptx: slideMaster spTree carries at least one placeholder (<p:ph>)')
+
+  const masterRels = part(pkgs[1].buf, e, 'ppt/slideMasters/_rels/slideMaster1.xml.rels') ?? ''
+  check(/relationships\/theme" Target="\.\.\/theme\/theme1\.xml"/.test(masterRels), 'pptx: slideMaster rels link the theme part')
+
+  const layout = part(pkgs[1].buf, e, 'ppt/slideLayouts/slideLayout1.xml') ?? ''
+  check((layout.match(/<p:sp\b/g) ?? []).length >= 1, 'pptx: slideLayout spTree carries at least one shape (decor or fallback)')
 
   const theme = part(pkgs[1].buf, e, 'ppt/theme/theme1.xml') ?? ''
   for (const list of ['fillStyleLst', 'lnStyleLst', 'effectStyleLst', 'bgFillStyleLst']) {
