@@ -827,7 +827,16 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     const unsub = window.api.onSessionsChanged((payload: unknown) => {
       const p = payload as { sessionId?: string; deleted?: boolean }
       if (!p.sessionId) return
-      if (p.deleted) return
+      if (p.deleted) {
+        // Main-side deletion (user delete, automation purge, or a future
+        // startup reconciliation broadcast) → drop it from the renderer list.
+        // Idempotent: session/delete filters by id, so an already-removed id
+        // (e.g. the sidebar already dispatched after its own sessionDeleteDir)
+        // is a no-op. This is the renderer-side half of ghost-session
+        // reconciliation; see round10-F report.
+        rawDispatch({ type: 'session/delete', sessionId: p.sessionId })
+        return
+      }
       if (storeRef.current.sessions.some((s) => s.id === p.sessionId)) return
       rawDispatch({ type: 'session/create', sessionId: p.sessionId })
     })

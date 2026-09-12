@@ -288,13 +288,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> {
     // Self-heal ghost sessions: callers that hold a stale sessionId (e.g. the
     // connect-qq plugin cache after the user deleted the session) must not run
-    // invisibly into the legacy workspace — re-register the session so it
-    // reappears in the list (ensureSessionDir broadcasts session:changed).
+    // invisibly into the legacy workspace. If the id is tombstoned (deleted),
+    // ensureSessionDir allocates a FRESH session id — we rebind `sessionId` to
+    // it so the run stays visible AND the deleted session stays deleted.
     try {
-      if (!getSessionEntry(sessionId)) ensureSessionDir(sessionId)
+      if (!getSessionEntry(sessionId)) {
+        const ensured = ensureSessionDir(sessionId)
+        if (ensured.recreated) {
+          console.warn(
+            `[agent:run] session ${sessionId} was deleted — running under fresh session ${ensured.sessionId}`,
+          )
+          sessionId = ensured.sessionId
+        }
+      }
       // Always broadcast: the renderer session list treats this as an
       // idempotent create (dedupes ids it already has) — heals stale list
-      // state for plugin/automation sessions.
+      // state for plugin/automation sessions. A tombstoned id is never
+      // broadcast again; the fresh id is broadcast instead.
       broadcastSessionChanged(sessionId)
     } catch {
       // never block the run on index recovery

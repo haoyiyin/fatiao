@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto'
 import { join, resolve, relative, isAbsolute } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync } from 'fs'
 import {
@@ -54,6 +55,8 @@ const INDEX_VERSION = 1
 interface SessionIndex {
   version: number
   items: SessionIndexEntry[]
+  /** Tombstoned sessionIds — deleted sessions must never be resurrected (delete is final). */
+  deleted: string[]
 }
 
 // ── Internal state ──
@@ -62,6 +65,10 @@ let dataRoot: string | null = null
 
 export function setSessionsDataRoot(root: string): void {
   dataRoot = root
+  // Startup reconciliation: drop ghost entries whose folders no longer exist.
+  // Idempotent; never adopts orphan folders and never drops data when the
+  // sessions dir is unreadable/missing.
+  reconcileIndex()
 }
 
 export function getSessionsDataRoot(): string {
@@ -86,12 +93,16 @@ function indexPath(): string {
 function loadIndex(): SessionIndex {
   const fp = indexPath()
   try {
-    if (!existsSync(fp)) return { version: INDEX_VERSION, items: [] }
+    if (!existsSync(fp)) return { version: INDEX_VERSION, items: [], deleted: [] }
     const raw = readFileSync(fp, 'utf-8')
     const json = JSON.parse(raw)
-    return { version: json.version ?? INDEX_VERSION, items: Array.isArray(json.items) ? json.items : [] }
+    return {
+      version: json.version ?? INDEX_VERSION,
+      items: Array.isArray(json.items) ? json.items : [],
+      deleted: Array.isArray(json.deleted) ? json.deleted : [],
+    }
   } catch {
-    return { version: INDEX_VERSION, items: [] }
+    return { version: INDEX_VERSION, items: [], deleted: [] }
   }
 }
 
@@ -114,9 +125,13 @@ function appendIndexEntry(entry: SessionIndexEntry): void {
   saveIndex(idx)
 }
 
-function removeIndexEntry(sessionId: string): void {
+/** Atomically drop the entry and record the tombstone in a single save (crash-safe). */
+function markDeleted(sessionId: string): void {
   const idx = loadIndex()
   idx.items = idx.items.filter((it) => it.sessionId !== sessionId)
+  const deleted = new Set(idx.deleted ?? [])
+  deleted.add(sessionId)
+  idx.deleted = [...deleted]
   saveIndex(idx)
 }
 
@@ -140,23 +155,37 @@ export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
   return idx.items.find((it) => it.sessionId === safe) ?? null
 }
 
+/** True when the sessionId has been tombstoned by a previous delete. */
+export function isSessionDeleted(sessionId: string): boolean {
+  const safe = assertSafeSessionId(sessionId)
+  const idx = loadIndex()
+  return (idx.deleted ?? []).includes(safe)
+}
+
 /**
  * Idempotent: create or retrieve a per-session folder on disk.
  * - sessionId already in index → return existing (mkdir in case dir was lost)
+ * - sessionId tombstoned → NEVER resurrect it; allocate a fresh sessionId and
+ *   return it with `recreated: true` so callers can run visibly without
+ *   falling back to the legacy workspace.
  * - Otherwise → sessionFolderName (YYYYMMDDHHmmss) → allocateFolder at
  *   sessionsDir() → mkdir → append index → return
  * firstMessage kept for IPC back-compat; ignored for naming.
  */
-export function ensureSessionDir(
-  sessionId: string,
-  _firstMessage?: string,
-): {
+export interface EnsureSessionResult {
   sessionId: string
   relativeDir: string
   createdDate: string
   folderName: string
   absolutePath: string
-} {
+  /** true when the requested id was tombstoned and a fresh id was allocated instead */
+  recreated: boolean
+}
+
+export function ensureSessionDir(
+  sessionId: string,
+  _firstMessage?: string,
+): EnsureSessionResult {
   const safe = assertSafeSessionId(sessionId)
 
   // Existing entry → idempotent
@@ -170,7 +199,16 @@ export function ensureSessionDir(
       createdDate: existing.createdDate,
       folderName: existing.folderName,
       absolutePath: absPath,
+      recreated: false,
     }
+  }
+
+  // Tombstoned id → never resurrect. Allocate a fresh session id so the caller
+  // still gets a real, visible session (no legacy-workspace fallback).
+  if (isSessionDeleted(safe)) {
+    const fresh = randomUUID()
+    const result = ensureSessionDir(fresh)
+    return { ...result, recreated: true }
   }
 
   const now = new Date()
@@ -198,6 +236,7 @@ export function ensureSessionDir(
     createdDate,
     folderName: allocated,
     absolutePath: sessionDirAbs,
+    recreated: false,
   }
 }
 
@@ -237,11 +276,50 @@ export function deleteSessionDir(sessionId: string): { removed: boolean; relativ
       const absPath = resolveSessionDirAbs(existing.relativeDir)
       if (existsSync(absPath)) rmSync(absPath, { recursive: true, force: true })
     } catch {
-      // poisoned path or fs error — still drop index entry
+      // poisoned path or fs error — still drop index entry + tombstone
     }
-    removeIndexEntry(safe)
+    markDeleted(safe)
     return { removed: true, relativeDir: existing.relativeDir }
   }
 
+  // No entry — still tombstone so a future ensureSessionDir can't resurrect an
+  // already-deleted id (delete is final, idempotent).
+  if (!isSessionDeleted(safe)) {
+    const idx = loadIndex()
+    idx.deleted = [...(idx.deleted ?? []), safe]
+    saveIndex(idx)
+  }
   return { removed: false }
+}
+
+/**
+ * Startup reconciliation: drop ghost index entries whose session folders no
+ * longer exist on disk (e.g. a crash removed the folder but not the entry).
+ * Never adopts orphan folders — those are user history left untouched.
+ * Idempotent and fail-safe: an unreadable/missing sessions dir never drops data.
+ */
+export function reconcileIndex(): { dropped: number; kept: number } {
+  const idx = loadIndex()
+  if (idx.items.length === 0) return { dropped: 0, kept: 0 }
+
+  const dir = sessionsDir()
+  if (!existsSync(dir)) return { dropped: 0, kept: idx.items.length }
+
+  const kept: SessionIndexEntry[] = []
+  let dropped = 0
+  for (const item of idx.items) {
+    let exists = false
+    try {
+      exists = existsSync(resolveSessionDirAbs(item.relativeDir))
+    } catch {
+      exists = false // poisoned/invalid relativeDir → ghost
+    }
+    if (exists) kept.push(item)
+    else dropped++
+  }
+
+  if (dropped === 0) return { dropped: 0, kept: kept.length }
+  idx.items = kept
+  saveIndex(idx)
+  return { dropped, kept: kept.length }
 }

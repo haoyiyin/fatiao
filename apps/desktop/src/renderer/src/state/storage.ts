@@ -2,10 +2,10 @@ import type { Message, SessionsStore, LayoutState, LegacyPermissionMode } from '
 import type { AppSettings } from '../types/settings'
 import { defaultSettings } from '../types/settings'
 import type { PermissionConfig } from '@fatiao/shared'
+import { capSessions } from './sessionCap'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
-const MAX_SESSIONS = 50
 const MAX_MESSAGES = 200
 const MAX_ARTIFACTS = 100
 
@@ -28,32 +28,6 @@ export function migratePermissionMode(
     return { approval: legacy.approval }
   }
   return pm
-}
-
-function capSessions(store: SessionsStore): SessionsStore {
-  // Automation history sessions must not compete with user tasks for the cap
-  // (and must not cause sessionDeleteDir of real chats).
-  const autos = store.sessions.filter((s) => s.id.startsWith('auto_sess_'))
-  const normals = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
-  if (normals.length <= MAX_SESSIONS) return store
-  const sorted = [...normals].sort((a, b) => b.updatedAt - a.updatedAt)
-  const keptNormals = sorted.slice(0, MAX_SESSIONS)
-  const keptIds = new Set([...keptNormals, ...autos].map((s) => s.id))
-  const dropped = sorted.slice(MAX_SESSIONS)
-  // Fire-and-forget delete session dirs for capped user sessions only
-  for (const s of dropped) {
-    if (s.sessionDir) {
-      void window.api.sessionDeleteDir({ sessionId: s.id }).catch(() => {})
-    }
-  }
-  return {
-    ...store,
-    sessions: [...keptNormals, ...autos],
-    activeSessionId:
-      store.activeSessionId && keptIds.has(store.activeSessionId)
-        ? store.activeSessionId
-        : keptNormals[0]?.id ?? null,
-  }
 }
 
 function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {

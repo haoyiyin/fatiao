@@ -121,6 +121,7 @@ interface EnsureDirValue {
   createdDate: string
   folderName: string
   absolutePath: string
+  recreated: boolean
 }
 
 interface GetDirValue {
@@ -146,7 +147,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
 
       const { sessionId, firstMessage } = parsed.data
       const result = ensureSessionDir(sessionId, firstMessage)
-      broadcastSessionChanged(sessionId)
+      broadcastSessionChanged(result.sessionId)
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
