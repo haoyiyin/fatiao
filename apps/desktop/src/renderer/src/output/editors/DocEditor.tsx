@@ -531,7 +531,7 @@ function LexicalInner({
           disabled={!hasSel}
           value={hasSel && tb.size != null ? String(tb.size) : ''}
           onChange={(e) => applySize(e.target.value ? Number(e.target.value) : undefined)}
-          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12 }}
+          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', color: '#1f2937', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12 }}
         >
           <option value="">默认</option>
           {[9, 10, 11, 12, 14, 16, 18, 24, 32].map((n) => (<option key={n} value={String(n)}>{n} pt</option>))}
@@ -542,7 +542,7 @@ function LexicalInner({
           disabled={!hasSel}
           value={hasSel ? tb.blockType : 'paragraph'}
           onChange={(e) => applyBlockType(e.target.value)}
-          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12, maxWidth: 120 }}
+          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', color: '#1f2937', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12, maxWidth: 120 }}
         >
           {BLOCK_OPTIONS.map((o) => (<option key={o.value} value={o.value}>{o.label}</option>))}
         </select>
@@ -566,7 +566,7 @@ function LexicalInner({
           disabled={!hasSel}
           value={hasSel && tb.fontFamily != null ? tb.fontFamily : ''}
           onChange={(e) => applyFamily(e.target.value || undefined)}
-          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12, maxWidth: 140 }}
+          style={{ height: 28, border: '1px solid #d1d5db', borderRadius: 6, background: '#fff', color: '#1f2937', opacity: hasSel ? 1 : 0.5, cursor: hasSel ? 'pointer' : 'default', fontSize: 12, maxWidth: 140 }}
         >
           <option value="">默认</option>
           <option value="SimSun">宋体</option>
