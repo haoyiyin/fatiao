@@ -58,6 +58,7 @@ export default defineConfig(({ mode }) => ({
           sandboxQuickE2e: resolve('src/main/sandboxQuickE2e.ts'),
           browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
           reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
+          rendererClicksE2e: resolve('src/main/rendererClicksE2e.ts'),
           steamHelper: resolve('src/main/workshop/steamHelper/steamHelperEntry.ts'),
         },
         output: {
@@ -85,7 +86,13 @@ export default defineConfig(({ mode }) => ({
     plugins: [react()],
     build: {
       outDir: resolve(outDir, 'renderer'),
-      emptyOutDir: true
+      emptyOutDir: true,
+      rollupOptions: {
+        input: {
+          index: resolve('src/renderer/index.html'),
+          harness: resolve('src/renderer/harness.html')
+        }
+      }
     }
   }
 }))

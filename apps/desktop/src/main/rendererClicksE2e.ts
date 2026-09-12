@@ -1,0 +1,304 @@
+/**
+ * Real-renderer click E2E. Complements the source-level selfchecks with an actual
+ * DOM click layer: mounts the production DocEditor / SheetEditor / PdfViewer in a
+ * real Electron renderer (see src/renderer/harness.html + harness.tsx) and drives
+ * them through webContents.executeJavaScript.
+ *
+ * Run: node apps/desktop/scripts/run-renderer-clicks-e2e.mjs
+ *
+ * Scoping note: the full App shell (sessions, artifacts store, model auth, plugin
+ * slots, …) is deliberately NOT booted here. The four "click did nothing" fixes live
+ * in the editor components themselves (registerRichText wiring, sheet sticky focus,
+ * pdf scroll container), so mounting the editors directly exercises the exact code
+ * path the user hit, without requiring the whole main-process IPC graph. The harness
+ * stubs only the three window.api channels PdfViewer/SettingsProvider touch.
+ *
+ * Like toolsE2e.ts, this entry never calls requestSingleInstanceLock so it can run
+ * alongside a live Fatiao instance, and it never imports index.ts (no crash hooks /
+ * tray / browser pool).
+ */
+import { app, BrowserWindow } from 'electron'
+import { readFileSync, existsSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+
+type Result = { name: string; pass: boolean; detail: string }
+const results: Result[] = []
+
+function record(name: string, pass: boolean, detail: string): void {
+  results.push({ name, pass, detail })
+  const detailStr = detail.length > 300 ? detail.slice(0, 300) + '…' : detail
+  console.log(`${pass ? 'PASS' : 'FAIL'} ${name} | ${detailStr}`)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function js<T>(win: BrowserWindow, code: string): Promise<T> {
+  return win.webContents.executeJavaScript(code, true) as Promise<T>
+}
+
+async function waitFor(win: BrowserWindow, predicateJs: string, timeoutMs = 10000, intervalMs = 100): Promise<boolean> {
+  const t0 = Date.now()
+  for (;;) {
+    const ok = await js<boolean>(win, `Boolean(${predicateJs})`)
+    if (ok) return true
+    if (Date.now() - t0 > timeoutMs) return false
+    await sleep(intervalMs)
+  }
+}
+
+function findPdf(): string | null {
+  const candidates = [
+    resolve(process.cwd(), 'resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
+    resolve(process.cwd(), 'apps/desktop/resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
+    resolve(__dirname, '../../resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
+    resolve(__dirname, '../../apps/desktop/resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
+  ]
+  for (const c of candidates) {
+    if (existsSync(c)) return c
+  }
+  return null
+}
+
+async function docScenario(win: BrowserWindow): Promise<void> {
+  const mounted = await waitFor(win, `!!document.querySelector('#doc-pane .bp-doc-contentEditable')`)
+  record('doc.render', mounted, 'contentEditable mounted in real renderer')
+  if (!mounted) return
+
+  // Focus + select-all (Ctrl+A → SELECT_ALL_COMMAND → $selectAll) so the Bold
+  // click has a real non-collapsed selection to act on.
+  await js(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    ce.focus();
+    ce.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
+  })()`)
+  await sleep(250)
+
+  // Real click on the toolbar Bold button.
+  const clicked = await js<boolean>(win, `(function(){
+    const b = document.querySelector('#doc-pane button[aria-label="Bold"]');
+    if (!b || b.disabled) return false;
+    b.click();
+    return true;
+  })()`)
+  record('doc.boldClick', clicked, 'Bold button clickable and clicked')
+  await sleep(250)
+
+  const docModel = await js<{ blocks?: Array<{ runs?: Array<{ text?: string; bold?: boolean }> }> } | null>(
+    win,
+    `(window.__harnessState && window.__harnessState.docModel) || null`,
+  )
+  const runs = docModel?.blocks?.[0]?.runs ?? []
+  const boldRun = runs.some((r) => r.bold === true)
+  record('doc.boldApplied', boldRun, `model runs=${JSON.stringify(runs)}`)
+
+  // Also assert the rendered DOM actually got a bold node (fontWeight ≥ 600).
+  const domBold = await js<boolean>(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    const el = ce.querySelector('strong, .bp-lex-bold');
+    if (!el) return false;
+    const w = getComputedStyle(el).fontWeight;
+    return w === 'bold' || Number(w) >= 600;
+  })()`)
+  record('doc.boldDom', domBold, 'bold rendered as <strong>/bp-lex-bold with fontWeight≥600')
+
+  // Delete: select-all then Backspace must actually remove text. registerRichText is
+  // what wires KEY_BACKSPACE→DELETE_CHARACTER→REMOVE_TEXT; without it, Backspace
+  // silently does nothing (the reported bug). We assert on the rendered DOM text
+  // because a full delete empties the editor and OnChangePlugin skips empty states,
+  // so the model would keep the pre-delete text.
+  await js(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    ce.focus();
+    ce.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
+  })()`)
+  await sleep(200)
+  const beforeDelete = await js<string>(win, `document.querySelector('#doc-pane .bp-doc-contentEditable').textContent || ''`)
+  await js(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    ce.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', code: 'Backspace', bubbles: true, cancelable: true }));
+  })()`)
+  await sleep(250)
+  const afterDelete = await js<string>(win, `document.querySelector('#doc-pane .bp-doc-contentEditable').textContent || ''`)
+  record(
+    'doc.deleteChar',
+    (afterDelete ?? '').length < (beforeDelete ?? '').length && (beforeDelete ?? '').length > 0,
+    `before=${JSON.stringify(beforeDelete)} after=${JSON.stringify(afterDelete)}`,
+  )
+}
+
+// Predicate builder: read the A1 cell style from the captured sheet model.
+function cellStylePred(expr: string): string {
+  return `(function(){const m=window.__harnessState&&window.__harnessState.sheetModel;const c=m&&m.sheets&&m.sheets[0]&&(m.sheets[0].cells||[]).find(function(x){return x.ref==='A1'});const s=c&&c.style;return !!(${expr});})()`
+}
+
+async function sheetScenario(win: BrowserWindow): Promise<void> {
+  const mounted = await waitFor(win, `!!document.querySelector('#sheet-pane input[data-bp-row="1"][data-bp-col="1"]')`)
+  record('sheet.render', mounted, 'grid input mounted in real renderer')
+  if (!mounted) return
+
+  // Focus A1 → sticky focus (focusedKey) enables the toolbar.
+  await js(win, `(function(){
+    const inp = document.querySelector('#sheet-pane input[data-bp-row="1"][data-bp-col="1"]');
+    inp.focus();
+  })()`)
+  await sleep(150)
+
+  const boldEnabled = await js<boolean>(win, `(function(){
+    const b = document.querySelector('#sheet-pane button[aria-label="Bold"]');
+    return b && !b.disabled;
+  })()`)
+  record('sheet.boldEnabled', boldEnabled, 'Bold enabled after focusing a cell (sticky focus)')
+
+  // Each style op is followed by a poll on the model so the next op always sees the
+  // re-rendered cell — programmatic clicks would otherwise race React's state flush.
+  await js(win, `document.querySelector('#sheet-pane button[aria-label="Bold"]').click()`)
+  const boldOk = await waitFor(win, cellStylePred(`s.font && s.font.bold === true`), 5000)
+  record('sheet.boldApplied', boldOk, 'font.bold landed on A1')
+
+  await js(win, `document.querySelector('#sheet-pane button[aria-label="Fill #FFEB3B"]').click()`)
+  const fillOk = await waitFor(win, cellStylePred(`s.fill && s.fill.fgColor === '#FFEB3B'`), 5000)
+  record('sheet.fillApplied', fillOk, 'fill #FFEB3B landed on A1')
+
+  await js(win, `document.querySelector('#sheet-pane button[aria-label="Align center"]').click()`)
+  const alignOk = await waitFor(win, cellStylePred(`s.alignment && s.alignment.horizontal === 'center'`), 5000)
+  record('sheet.alignApplied', alignOk, 'alignment center landed on A1')
+
+  await js(win, `(function(){
+    const sel = document.querySelector('#sheet-pane select[aria-label="Number format"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(sel, '0.00');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`)
+  const numFmtOk = await waitFor(win, cellStylePred(`s.numFmt === '0.00'`), 5000)
+  record('sheet.numFmtApplied', numFmtOk, 'numFmt 0.00 landed on A1')
+
+  const finalCell = await js<{ style?: { font?: { bold?: boolean }; fill?: { fgColor?: string }; alignment?: { horizontal?: string }; numFmt?: string } } | null>(
+    win,
+    `(function(){const m=window.__harnessState&&window.__harnessState.sheetModel;const c=m&&m.sheets&&m.sheets[0]&&(m.sheets[0].cells||[]).find(function(x){return x.ref==='A1'});return c||null})()`,
+  )
+  record('sheet.allStylesPersist', finalCell?.style?.font?.bold === true && finalCell?.style?.fill?.fgColor === '#FFEB3B' && finalCell?.style?.alignment?.horizontal === 'center' && finalCell?.style?.numFmt === '0.00', `final style=${JSON.stringify(finalCell?.style ?? null)}`)
+
+  // Rendered DOM: the cell input should now be bold + centered + filled.
+  const domStyle = await js<{ fontWeight?: string; textAlign?: string; background?: string }>(win, `(function(){
+    const inp = document.querySelector('#sheet-pane input[data-bp-row="1"][data-bp-col="1"]');
+    const cs = getComputedStyle(inp);
+    return { fontWeight: cs.fontWeight, textAlign: cs.textAlign, background: inp.style.background || cs.backgroundColor };
+  })()`)
+  record(
+    'sheet.boldDom',
+    domStyle?.fontWeight === '700' || domStyle?.fontWeight === 'bold',
+    `cell fontWeight=${domStyle?.fontWeight}`,
+  )
+  record('sheet.alignDom', domStyle?.textAlign === 'center', `cell textAlign=${domStyle?.textAlign}`)
+}
+
+async function pdfScenario(win: BrowserWindow): Promise<void> {
+  const pdfPath = findPdf()
+  if (!pdfPath) {
+    record('pdf.render', false, 'no fixture PDF found')
+    return
+  }
+  const dataUrl = `data:application/pdf;base64,${readFileSync(pdfPath).toString('base64')}`
+  await js(win, `(function(){ window.__renderPdf(${JSON.stringify(dataUrl)}); })()`)
+
+  const rendered = await waitFor(win, `(function(){
+    const c = document.querySelector('#pdf-pane .ft-pdf-canvas');
+    return !!c && c.width > 0 && c.getBoundingClientRect().height > 200;
+  })()`, 20000, 200)
+  record('pdf.render', rendered, `pdfjs rendered canvas (fixture=${pdfPath})`)
+
+  if (rendered) {
+    const metrics = await js<{ scrollHeight?: number; clientHeight?: number; canvasHeight?: number }>(win, `(function(){
+      const wrap = document.querySelector('#pdf-pane .ft-pdf-page-wrap');
+      const canvas = document.querySelector('#pdf-pane .ft-pdf-canvas');
+      return {
+        scrollHeight: wrap.scrollHeight,
+        clientHeight: wrap.clientHeight,
+        canvasHeight: canvas ? Math.round(canvas.getBoundingClientRect().height) : 0
+      };
+    })()`)
+    const canvasTaller = (metrics?.canvasHeight ?? 0) > (metrics?.clientHeight ?? 0)
+    const scrollable = (metrics?.scrollHeight ?? 0) > (metrics?.clientHeight ?? 0)
+    record('pdf.canvasTallerThanViewport', canvasTaller, `canvasHeight=${metrics?.canvasHeight} clientHeight=${metrics?.clientHeight}`)
+    record(
+      'pdf.scrollable',
+      scrollable,
+      `page-wrap scrollHeight=${metrics?.scrollHeight} clientHeight=${metrics?.clientHeight}`,
+    )
+  }
+}
+
+async function main(): Promise<number> {
+  const win = new BrowserWindow({
+    show: true,
+    width: 900,
+    height: 1000,
+    skipTaskbar: true,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+  try {
+    const harnessPath = join(__dirname, '../renderer/harness.html')
+    await win.loadFile(harnessPath)
+    const ready = await waitFor(win, `window.__harnessReady === true`, 15000)
+    record('harness.boot', ready, 'renderer harness mounted')
+    if (!ready) {
+      // Dump console errors to help diagnose a renderer boot failure.
+      const body = await js<string>(win, `document.body && document.body.innerText`)
+      record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
+    }
+
+    await docScenario(win)
+    await sheetScenario(win)
+    await pdfScenario(win)
+  } catch (e) {
+    record('harness.crash', false, e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e))
+  } finally {
+    try {
+      win.destroy()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const failed = results.filter((r) => !r.pass)
+  const report = {
+    total: results.length,
+    pass: results.length - failed.length,
+    fail: failed.length,
+    results,
+  }
+  const reportPath = join(tmpdir(), 'fatiao-renderer-clicks-e2e-report.json')
+  writeFileSync(reportPath, JSON.stringify(report, null, 2), 'utf8')
+  console.log(`\n=== SUMMARY pass=${report.pass} fail=${report.fail} total=${report.total}`)
+  console.log(`report: ${reportPath}`)
+  if (failed.length) {
+    console.log('FAILED:')
+    for (const f of failed) console.log(` - ${f.name}: ${f.detail.slice(0, 200)}`)
+  }
+  return failed.length === 0 ? 0 : 1
+}
+
+process.on('uncaughtException', (err) => console.error('[uncaughtException]', err))
+process.on('unhandledRejection', (reason) => console.error('[unhandledRejection]', reason))
+app.whenReady().then(async () => {
+  let code = 1
+  try {
+    code = await main()
+  } catch (e) {
+    console.error('rendererClicksE2e crashed', e)
+    code = 1
+  } finally {
+    app.exit(code)
+  }
+})
+
+app.on('window-all-closed', () => {
+  /* keep alive; app.exit(code) in finally */
+})
