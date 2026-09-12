@@ -1,11 +1,15 @@
 import type { CellValue, SheetCellStyle, SheetMerge, SheetModel } from './officeModel'
 import { createStylesWriter } from './sheetStyles'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
+import { OFFICE_THEME_XML } from './ooxmlTheme'
 
 // ponytail: inlineStr + formulas (no cached <v>, fullCalcOnLoad), minimal OOXML. String-XML writer emits its own bytes (not scraping).
 // styles (fonts/fills/borders/numFmts/cellXfs + per-cell s=) are now written — see sheetStyles.ts for its ceilings. Upgrade to sharedStrings when needed.
 // ponytail: cols/rowHeights/mergedCells emitted; hidden/defaultColWidth/BestFit still ignored — upgrade when needed.
 const COL_WIDTH_MAX = 255
+// Fixed W3CDTF stamp: the writers are pure (no clock, no model date) — mirrors the pptx writer's
+// DECK_TIMESTAMP. Upgrade when a real created/modified date is plumbed through SheetModel.
+const XLSX_TIMESTAMP = '2000-01-01T00:00:00Z'
 const ROW_HEIGHT_MAX = 409
 function clampWidth(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > COL_WIDTH_MAX) return COL_WIDTH_MAX; return v }
 function clampHeight(v: number): number | null { if (!Number.isFinite(v) || v <= 0) return null; if (v > ROW_HEIGHT_MAX) return ROW_HEIGHT_MAX; return v }
@@ -133,12 +137,12 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
 
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
     noFolders,
   )
   zip.file(
     '_rels/.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>`,
     noFolders,
   )
 
@@ -154,11 +158,31 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     .join('')
   // styles rel uses id after all worksheet ids so it can never collide
   const stylesRel = `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+  // theme rel id follows styles so it can never collide with a worksheet id either
+  const themeRel = `<Relationship Id="rId${sheets.length + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>`
   zip.file(
     'xl/_rels/workbook.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}${stylesRel}</Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}${stylesRel}${themeRel}</Relationships>`,
     noFolders,
   )
+
+  // Parts every conventional xlsx carries besides the sheets. We shipped without them at first; a
+  // package-level diff against files third-party viewers accept showed this was the only structural
+  // difference left, and the pptx/docx writers already emit them, so the shape is proven.
+  // Order note: CT_Properties is an ordered sequence in the schema, but Microsoft's own app.xml does
+  // not follow it either (measured on the MS template: TotalTime→Words→Application→PresentationFormat…),
+  // so the minimal Application-only shape openpyxl writes and every viewer opens is what we emit.
+  zip.file(
+    'docProps/core.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>Fatiao</dc:creator><cp:lastModifiedBy>Fatiao</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${XLSX_TIMESTAMP}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${XLSX_TIMESTAMP}</dcterms:modified></cp:coreProperties>`,
+    noFolders,
+  )
+  zip.file(
+    'docProps/app.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Fatiao</Application></Properties>`,
+    noFolders,
+  )
+  zip.file('xl/theme/theme1.xml', OFFICE_THEME_XML, noFolders)
   // Style writer: seeded with the workbook's parsed styles so untouched cells keep their original
   // indices; every styled cell is walked up-front so cellXfs is final before any part is written.
   // ponytail: fonts/fills/borders/numFmts/cellXfs are emitted; cellStyleXfs, cellStyles (named styles),

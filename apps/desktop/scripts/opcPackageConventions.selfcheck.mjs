@@ -176,6 +176,22 @@ for (const p of pkgs) {
   }
   check(/<fills count="\d+">/.test(styles) && (styles.match(/<fill>/g) ?? []).length >= 2, 'xlsx: fills keeps the two required entries (none + gray125)')
   const sheet = part(pkgs[2].buf, e, 'xl/worksheets/sheet1.xml') ?? ''
+  // Package parts every conventional xlsx carries: a package-level diff against files third-party
+  // viewers accept showed these were the only structural difference we had left.
+  for (const required of ['docProps/core.xml', 'docProps/app.xml', 'xl/theme/theme1.xml']) {
+    check(
+      e.some((x) => x.name === required),
+      `xlsx: package carries ${required}`,
+    )
+  }
+  const wbRels = part(pkgs[2].buf, e, 'xl/_rels/workbook.xml.rels') ?? ''
+  check(/relationships\/theme" Target="theme\/theme1\.xml"/.test(wbRels), 'xlsx: workbook rels point at the theme part')
+  const rootRels = part(pkgs[2].buf, e, '_rels/.rels') ?? ''
+  check(/metadata\/core-properties".*docProps\/core\.xml/.test(rootRels), 'xlsx: package rels point at docProps/core.xml')
+  const ct = part(pkgs[2].buf, e, '[Content_Types].xml') ?? ''
+  for (const declared of ['/xl/theme/theme1.xml', '/docProps/core.xml', '/docProps/app.xml']) {
+    check(ct.includes(`PartName="${declared}"`), `xlsx: content types declare ${declared}`)
+  }
   const formulas = [...sheet.matchAll(/<f>([^<]*)<\/f>/g)].map((m) => m[1])
   check(formulas.every((f) => !f.startsWith('=')), 'xlsx: <f> never carries a leading "="')
   check(/<mergeCells count="\d+">/.test(sheet), 'xlsx: mergeCells carries its count')
