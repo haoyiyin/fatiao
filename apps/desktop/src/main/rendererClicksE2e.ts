@@ -231,6 +231,89 @@ async function pdfScenario(win: BrowserWindow): Promise<void> {
   }
 }
 
+async function docSelectScenario(win: BrowserWindow): Promise<void> {
+  // The three native <select> controls in the doc toolbar are the one control class a real user
+  // cannot exercise through a synthetic click: opening a native dropdown is an OS popup. What CAN be
+  // reproduced is the part that breaks them — a real mousedown on the select blurs the
+  // contentEditable, which is what resets the toolbar state (and with it `disabled`/`value`). This
+  // scenario dispatches a real mousedown first, then a real change, and asserts the style lands in
+  // the model; a fake value-set with no mousedown would prove nothing (that was the earlier gap).
+  const focused = await js<boolean>(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    if (!ce) return false;
+    ce.focus();
+    ce.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
+    return true;
+  })()`)
+  if (!focused) {
+    record('doc.select.focus', false, 'contentEditable missing')
+    return
+  }
+  await sleep(250)
+
+  const before = await js<{ disabled: boolean; value: string; options: number } | null>(
+    win,
+    `(function(){
+      const s = document.querySelector('#doc-pane select[aria-label="Font size"]');
+      if (!s) return null;
+      return { disabled: s.disabled, value: s.value, options: s.options.length };
+    })()`,
+  )
+  record('doc.select.found', !!before, `font-size select: ${JSON.stringify(before)}`)
+  if (!before) return
+
+  const afterMouseDown = await js<{ disabled: boolean; value: string } | null>(win, `(function(){
+    const s = document.querySelector('#doc-pane select[aria-label="Font size"]');
+    if (!s) return null;
+    // A real user press: this is what steals focus from the contentEditable.
+    s.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
+    return { disabled: s.disabled, value: s.value };
+  })()`)
+  record(
+    'doc.select.survivesMouseDown',
+    !!afterMouseDown && afterMouseDown.disabled === false,
+    `after real mousedown: ${JSON.stringify(afterMouseDown)} (disabled=true means the control self-disables on focus loss)`,
+  )
+  await sleep(150)
+
+  const modelAfterA = await js<string>(win, `JSON.stringify((window.__harnessState && window.__harnessState.docModel) || null)`)
+  // The snapshot is only populated once the editor pushes a draft; at boot it is still null.
+  record('doc.select.modelAfterCtrlA', modelAfterA === 'null' || /Hello world/.test(modelAfterA), `after focus+ctrlA: ${modelAfterA.slice(0, 200)}`)
+
+  const applied = await js<{ changed: boolean; disabledNow: boolean; valueNow: string } | null>(win, `(function(){
+    const s = document.querySelector('#doc-pane select[aria-label="Font size"]');
+    if (!s) return null;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+    setter.call(s, '24');
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+    return { changed: true, disabledNow: s.disabled, valueNow: s.value };
+  })()`)
+  const modelAfterMouseDown = await js<string>(win, `JSON.stringify((window.__harnessState && window.__harnessState.docModel) || null)`)
+  record('doc.select.modelAfterMouseDown', /Hello world/.test(modelAfterMouseDown), `after mousedown: ${modelAfterMouseDown.slice(0, 200)}`)
+  // The shell saves on a 900ms debounce, so the model snapshot lands after that — wait past it.
+  await sleep(1400)
+
+  const model = await js<{ blocks?: Array<{ runs?: Array<{ text?: string; size?: number }> }> } | null>(
+    win,
+    `(window.__harnessState && window.__harnessState.docModel) || null`,
+  )
+  const runs = model?.blocks?.[0]?.runs ?? []
+  const sized = runs.filter((r) => r.size === 24)
+  record(
+    'doc.select.applied',
+    sized.length > 0,
+    `after mousedown+change: ${JSON.stringify(applied)} | model=${JSON.stringify(model)?.slice(0, 400)}`,
+  )
+
+  // The select must also keep showing what was applied (a reset would mean the controlled value
+  // fought the user).
+  const valueKept = await js<string>(win, `(function(){
+    const s = document.querySelector('#doc-pane select[aria-label="Font size"]');
+    return s ? s.value : 'missing';
+  })()`)
+  record('doc.select.valueKept', valueKept === '24', `select value after apply = ${JSON.stringify(valueKept)}`)
+}
+
 async function main(): Promise<number> {
   const win = new BrowserWindow({
     show: true,
@@ -254,6 +337,9 @@ async function main(): Promise<number> {
       record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
     }
 
+    // Select scenario FIRST: docScenario's delete test empties the document, so the native-select
+    // case needs the initial text still present.
+    await docSelectScenario(win)
     await docScenario(win)
     await sheetScenario(win)
     await pdfScenario(win)
