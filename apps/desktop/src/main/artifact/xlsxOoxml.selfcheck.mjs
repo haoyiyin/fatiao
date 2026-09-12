@@ -216,6 +216,19 @@ async function parsesXml(str, rootName){
   const zip=await JSZip.loadAsync(buf)
   const xml=await zip.file('xl/worksheets/sheet1.xml').async('string')
   assert(xml.includes('t="e"'), '9 xml t=e')
+  assert(!xml.includes('<v>#'), '9 error cell without text invents no value')
+  // 9b. error cell carrying Excel's text keeps it through the round trip (was: dropped on parse,
+  // so every error came back as an indistinguishable bare t=e and re-exported without <v>).
+  const model9b={version:1,sheets:[{name:'E2',cells:[mkCell('A1',0,0,{t:'e',v:'#REF!'}),mkCell('B1',0,1,{t:'e',v:'#N/A'})],maxRow:0,maxCol:1}]}
+  const buf9b=await sheetToXlsx(model9b)
+  const zip9b=await (await import('jszip')).default.loadAsync(buf9b)
+  const xml9b=await zip9b.file('xl/worksheets/sheet1.xml').async('string')
+  assert(xml9b.includes('t="e"><v>#REF!</v>'), '9b error text written into <v> (#REF!)')
+  assert(xml9b.includes('t="e"><v>#N/A</v>'), '9b error text written into <v> (#N/A)')
+  const m9b=await parseSheet(tmpXlsx(buf9b,'err9b.xlsx'))
+  const vals=Object.fromEntries(m9b.sheets[0].cells.map(c=>[c.ref,c.value]))
+  assert(vals.A1?.t==='e' && vals.A1?.v==='#REF!', '9b round trip keeps #REF!')
+  assert(vals.B1?.t==='e' && vals.B1?.v==='#N/A', '9b round trip keeps #N/A')
 }
 // 10. Formula xml escaping: &, <, >, quoted sheet name
 {

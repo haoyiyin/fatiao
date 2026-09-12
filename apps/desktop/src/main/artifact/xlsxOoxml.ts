@@ -104,8 +104,10 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
   if (value.t === 'b') {
     return `<c r="${xmlEscape(ref)}"${sAttr} t="b"><v>${value.v ? '1' : '0'}</v></c>`
   }
-  // t==='e' — emit non-self-closing so parseSheet's <c>...</c> regex matches
-  return `<c r="${xmlEscape(ref)}"${sAttr} t="e"></c>`
+  // t==='e' — Excel writes the error text in <v>; emit it when the model kept it. Non-self-closing
+  // either way so parseSheet's <c>...</c> regex matches.
+  const errText = typeof value.v === 'string' && value.v !== '' ? `<v>${xmlEscape(value.v)}</v>` : ''
+  return `<c r="${xmlEscape(ref)}"${sAttr} t="e">${errText}</c>`
 }
 
 

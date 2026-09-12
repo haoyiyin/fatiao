@@ -45,7 +45,7 @@ const CellValueSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('s'), v: z.string() }),
   z.object({ t: z.literal('n'), v: z.number() }),
   z.object({ t: z.literal('b'), v: z.boolean() }),
-  z.object({ t: z.literal('e') }),
+  z.object({ t: z.literal('e'), v: z.string().optional() }),
 ])
 
 // ── Sheet styling (mirrors xl/styles.xml; all optional, pre-styling models stay valid) ──────────────

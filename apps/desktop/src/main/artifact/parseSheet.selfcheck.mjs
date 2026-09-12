@@ -54,7 +54,7 @@ async function buildXlsx({ withChart = false, withSharedStrings = null, rows } =
         if (c.t === 's') return `<c r="${ref}" t="s"><v>${c.v}</v></c>`
         if (c.t === 'n') return `<c r="${ref}" t="n"><v>${c.v}</v></c>`
         if (c.t === 'b') return `<c r="${ref}" t="b"><v>${c.v ? 1 : 0}</v></c>`
-        if (c.t === 'e') return `<c r="${ref}" t="e"/>`
+        if (c.t === 'e') return c.v ? `<c r="${ref}" t="e"><v>${c.v}</v></c>` : `<c r="${ref}" t="e"/>`
         return `<c r="${ref}"><v>${c.v}</v></c>`
       }).join('')
       return `<row r="${ri + 1}">${cells}</row>`
@@ -67,6 +67,7 @@ async function buildXlsx({ withChart = false, withSharedStrings = null, rows } =
         if (c.t === 'inlineStr') return `<c r="${ref}" t="inlineStr"><is><t>${c.v}</t></is></c>`
         if (c.t === 's') return `<c r="${ref}" t="s"><v>${c.v}</v></c>`
         if (c.t === 'n') return `<c r="${ref}"><v>${c.v}</v></c>`
+        if (c.t === 'e') return c.v ? `<c r="${ref}" t="e"><v>${c.v}</v></c>` : `<c r="${ref}" t="e"/>`
         return `<c r="${ref}"><v>${c.v}</v></c>`
       }).join('')
       return `<row r="${ri + 1}">${cells}</row>`
@@ -713,6 +714,17 @@ async function buildPaneXlsx(paneXml) {
   const m = await parseSheet(p)
   assert(m !== null, '31f malformed ySplit not null (no throw)')
   assert(m.sheets[0].frozenRows === undefined && m.sheets[0].frozenCols === undefined, '31f malformed ySplit -> both undefined')
+}
+
+{
+  // 32. error cells keep Excel's error text instead of collapsing to a bare t=e
+  const buf = await buildXlsx({ rows: [[{ t: 'e', v: '#DIV/0!' }, { t: 'e' }, { t: 'inlineStr', v: 'ok' }]] })
+  const p = tmpFile('err-cells.xlsx', buf)
+  const m = await parseSheet(p)
+  const byRef = Object.fromEntries((m?.sheets[0].cells ?? []).map((c) => [c.ref, c.value]))
+  assert(byRef.A1?.t === 'e' && byRef.A1?.v === '#DIV/0!', '32 error cell keeps its text (#DIV/0!)')
+  assert(byRef.B1?.t === 'e' && byRef.B1?.v === undefined, '32 error cell without <v> stays bare (no invented value)')
+  assert(byRef.C1?.t === 's' && byRef.C1?.v === 'ok', '32 sibling cell unaffected')
 }
 
 console.log('parseSheet.selfcheck: all passed')

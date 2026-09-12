@@ -35,7 +35,8 @@ function colLetter(idx: number): string {
 }
 
 function cellToString(v: CellValue | undefined): string {
-  if (!v || v.t === 'e') return ''
+  if (!v) return ''
+  if (v.t === 'e') return v.v ?? '' // Excel's error text (#REF!…) when the model kept it; blank for legacy models
   if (v.t === 'n') return String(v.v)
   if (v.t === 'b') return String(v.v)
   return v.v

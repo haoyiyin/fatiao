@@ -400,7 +400,10 @@ function parseSheetCells(
         const raw = (vText ?? '').trim()
         value = { t: 'b', v: raw === '1' }
       } else if (tAttr === 'e') {
-        value = { t: 'e' }
+        // Excel writes the error text in <v> ("#REF!", "#DIV/0!", "#N/A"…). Keep it — dropping it made
+        // every error identical on the way back out.
+        const raw = vText != null ? xmlDecode(vText).trim() : ''
+        value = raw ? { t: 'e', v: raw } : { t: 'e' }
       } else {
         // t absent or t="n" — numeric
         if (vText == null) {

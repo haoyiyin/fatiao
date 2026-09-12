@@ -45,7 +45,7 @@ export type CellValue =
   | { t: 's'; v: string }
   | { t: 'n'; v: number }
   | { t: 'b'; v: boolean }
-  | { t: 'e' }
+  | { t: 'e'; v?: string /* Excel's error text, e.g. '#REF!', '#DIV/0!'. Absent on models imported before it was kept. */ }
 
 // ── Sheet styling (mirrors xl/styles.xml; every field optional so pre-styling models keep working) ──
 // Colours are #RRGGBB uppercase (OOXML rgb="AARRGGBB" → alpha dropped). Sizes in pt.
