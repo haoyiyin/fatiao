@@ -112,6 +112,8 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
 export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
   const zip = new (JSZip as unknown as new () => import('jszip'))()
+  // jszip 3.x rejects constructor args and synthesizes a `dir/` entry for every nested path, so pass createFolders:false per part: conventional OPC writers (openpyxl/Excel) emit no directory entries and some third-party readers are known to be picky about them.
+  const noFolders = { createFolders: false }
 
   // Normalize sheets: empty model -> one empty sheet so zip is openable
   const rawSheets = model.sheets.length === 0 ? [{ name: 'Sheet1', cells: [], maxRow: 0, maxCol: 0 } as SheetModel['sheets'][number]] : model.sheets
@@ -130,16 +132,19 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/></Types>`,
+    noFolders,
   )
   zip.file(
     '_rels/.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    noFolders,
   )
 
   const workbookSheets = sheets.map((s, i) => `<sheet name="${xmlEscape(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')
   zip.file(
     'xl/workbook.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>`,
+    noFolders,
   )
 
   const rels = sheets
@@ -150,6 +155,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   zip.file(
     'xl/_rels/workbook.xml.rels',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}${stylesRel}</Relationships>`,
+    noFolders,
   )
   // Style writer: seeded with the workbook's parsed styles so untouched cells keep their original
   // indices; every styled cell is walked up-front so cellXfs is final before any part is written.
@@ -162,7 +168,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
       styleIdxOf.set(`${c.row}:${c.col}`, stylesWriter.xfFor((c as { style?: SheetCellStyle }).style))
     }
   }
-  zip.file('xl/styles.xml', stylesWriter.toXml())
+  zip.file('xl/styles.xml', stylesWriter.toXml(), noFolders)
 
   for (let si = 0; si < sheets.length; si++) {
     const sh = sheets[si]
@@ -241,9 +247,10 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
+      noFolders,
     )
   }
 
-  const buf = await (zip as unknown as { generateAsync(o: { type: 'nodebuffer' }): Promise<Buffer> }).generateAsync({ type: 'nodebuffer' })
+  const buf = await (zip as unknown as { generateAsync(o: { type: 'nodebuffer' }): Promise<Buffer> }).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   return Buffer.from(buf)
 }

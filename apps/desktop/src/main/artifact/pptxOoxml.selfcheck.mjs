@@ -58,6 +58,9 @@ function tmpPptx(buf, name = 't.pptx') {
     'ppt/slideLayouts/slideLayout1.xml',
     'ppt/slideLayouts/_rels/slideLayout1.xml.rels',
     'ppt/theme/theme1.xml',
+    'ppt/viewProps.xml',
+    'ppt/presProps.xml',
+    'ppt/tableStyles.xml',
     'ppt/slides/slide1.xml',
     'ppt/slides/_rels/slide1.xml.rels',
   ]
@@ -67,6 +70,40 @@ function tmpPptx(buf, name = 't.pptx') {
   const presRels = await zip.file('ppt/_rels/presentation.xml.rels').async('string')
   assert(presRels.includes('slides/slide1.xml'), '1 pres rels has slide1')
   assert(presRels.includes('slideMaster'), '1 pres rels has slideMaster')
+
+  // 1a. Schema shapes PowerPoint actually enforces. A package can be structurally readable
+  // (python-pptx parses it) yet schema-invalid — that is exactly what PowerPoint/WPS refuse to open.
+  // CT_NormalViewProperties requires BOTH restoredLeft and restoredTop, and each CT_NormalViewPortion
+  // has a required sz; a bare <p:normalViewPr/> made every exported deck unopenable.
+  const viewProps = await zip.file('ppt/viewProps.xml').async('string')
+  const normalView = (viewProps.match(/<p:normalViewPr>[\s\S]*?<\/p:normalViewPr>/) ?? [''])[0]
+  assert(normalView.includes('<p:restoredLeft'), '1a viewProps normalViewPr has restoredLeft')
+  assert(normalView.includes('<p:restoredTop'), '1a viewProps normalViewPr has restoredTop')
+  assert(/<p:restoredLeft sz="\d+"\/>/.test(normalView), '1a restoredLeft carries required sz')
+  assert(/<p:restoredTop sz="\d+"\/>/.test(normalView), '1a restoredTop carries required sz')
+
+  // CT_SlideMaster: txStyles is expected by ECMA-376/PowerPoint, and the schema sequence puts it
+  // after sldLayoutIdLst. CT_SlideMasterTextStyles children are all optional, so empty containers
+  // are the minimal valid shape.
+  const master = await zip.file('ppt/slideMasters/slideMaster1.xml').async('string')
+  assert(master.includes('<p:txStyles>'), '1a master has txStyles')
+  assert(master.includes('<p:titleStyle/>') && master.includes('<p:bodyStyle/>') && master.includes('<p:otherStyle/>'), '1a txStyles has titleStyle/bodyStyle/otherStyle')
+  assert(master.indexOf('</p:sldLayoutIdLst>') < master.indexOf('<p:txStyles>'), '1a txStyles follows sldLayoutIdLst')
+
+  // CT_StyleMatrix (dml-main.xsd): fillStyleLst / lnStyleLst / effectStyleLst / bgFillStyleLst all
+  // declare minOccurs=3 — a single-entry list is schema-invalid.
+  const theme = await zip.file('ppt/theme/theme1.xml').async('string')
+  const countIn = (xml, listTag, entryRe) => {
+    const i = xml.indexOf('<a:' + listTag + '>')
+    if (i < 0) return -1
+    const body = xml.slice(i, xml.indexOf('</a:' + listTag + '>', i))
+    return (body.match(entryRe) ?? []).length
+  }
+  const FILL = /<a:(?:solidFill|gradFill|blipFill|pattFill|grpFill|noFill)>/g
+  assert(countIn(theme, 'fillStyleLst', FILL) >= 3, '1a theme fillStyleLst has >=3 fills')
+  assert(countIn(theme, 'lnStyleLst', /<a:ln[ >]/g) >= 3, '1a theme lnStyleLst has >=3 lines')
+  assert(countIn(theme, 'effectStyleLst', /<a:effectStyle>/g) >= 3, '1a theme effectStyleLst has >=3 effects')
+  assert(countIn(theme, 'bgFillStyleLst', FILL) >= 3, '1a theme bgFillStyleLst has >=3 fills')
 }
 
 // 2. Roundtrip: 2 slides x 2 blocks, chinese + special chars
