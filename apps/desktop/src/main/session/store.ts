@@ -63,12 +63,15 @@ interface SessionIndex {
 
 let dataRoot: string | null = null
 
-export function setSessionsDataRoot(root: string): void {
+/**
+ * Set the sessions dataRoot and run startup reconciliation. Returns the
+ * sessionIds of ghost entries dropped (folders no longer exist on disk) so the
+ * broadcast layer (sessionIpc.ts) can tell the renderer to prune them from its
+ * own localStorage list. Idempotent and fail-safe.
+ */
+export function setSessionsDataRoot(root: string): string[] {
   dataRoot = root
-  // Startup reconciliation: drop ghost entries whose folders no longer exist.
-  // Idempotent; never adopts orphan folders and never drops data when the
-  // sessions dir is unreadable/missing.
-  reconcileIndex()
+  return reconcileIndex().droppedIds
 }
 
 export function getSessionsDataRoot(): string {
@@ -292,21 +295,28 @@ export function deleteSessionDir(sessionId: string): { removed: boolean; relativ
   return { removed: false }
 }
 
+export interface ReconcileResult {
+  dropped: number
+  kept: number
+  /** sessionIds dropped as ghosts (folders missing) — consumed by the broadcast layer. */
+  droppedIds: string[]
+}
+
 /**
  * Startup reconciliation: drop ghost index entries whose session folders no
  * longer exist on disk (e.g. a crash removed the folder but not the entry).
  * Never adopts orphan folders — those are user history left untouched.
  * Idempotent and fail-safe: an unreadable/missing sessions dir never drops data.
  */
-export function reconcileIndex(): { dropped: number; kept: number } {
+export function reconcileIndex(): ReconcileResult {
   const idx = loadIndex()
-  if (idx.items.length === 0) return { dropped: 0, kept: 0 }
+  if (idx.items.length === 0) return { dropped: 0, kept: 0, droppedIds: [] }
 
   const dir = sessionsDir()
-  if (!existsSync(dir)) return { dropped: 0, kept: idx.items.length }
+  if (!existsSync(dir)) return { dropped: 0, kept: idx.items.length, droppedIds: [] }
 
   const kept: SessionIndexEntry[] = []
-  let dropped = 0
+  const droppedIds: string[] = []
   for (const item of idx.items) {
     let exists = false
     try {
@@ -315,11 +325,11 @@ export function reconcileIndex(): { dropped: number; kept: number } {
       exists = false // poisoned/invalid relativeDir → ghost
     }
     if (exists) kept.push(item)
-    else dropped++
+    else droppedIds.push(item.sessionId)
   }
 
-  if (dropped === 0) return { dropped: 0, kept: kept.length }
+  if (droppedIds.length === 0) return { dropped: 0, kept: kept.length, droppedIds: [] }
   idx.items = kept
   saveIndex(idx)
-  return { dropped, kept: kept.length }
+  return { dropped: droppedIds.length, kept: kept.length, droppedIds }
 }

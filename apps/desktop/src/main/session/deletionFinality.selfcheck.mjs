@@ -137,15 +137,50 @@ function readIndexRaw(root) {
     check('reconcile keeps live entry', getSessionEntry('sess-live') !== null)
     check('reconcile clears ghost entry', getSessionEntry('sess-ghost') === null)
     check('reconcile kept === dropped+kept original', rec.dropped + rec.kept === itemsBefore)
+    // F (round11): reconcile must expose the exact dropped ids so the broadcast
+    // layer can prune them from the renderer's localStorage list.
+    check('reconcile returns droppedIds array', Array.isArray(rec.droppedIds))
+    check('reconcile droppedIds includes ghost id', rec.droppedIds.includes('sess-ghost'))
+    check('reconcile droppedIds excludes live id', !rec.droppedIds.includes('sess-live'))
+    check('reconcile droppedIds length === dropped', rec.droppedIds.length === rec.dropped)
 
     // 孤儿文件夹不被收养
     const rawAfter = readIndexRaw(root)
     check('reconcile does not adopt orphan', !rawAfter.items.some((it) => it.relativeDir.includes('orphan-20260101')))
     check('orphan folder left untouched', existsSync(orphanAbs))
 
-    // 幂等：第二次对账 dropped=0
+    // 幂等：第二次对账 dropped=0 且 droppedIds 为空
     const rec2 = reconcileIndex()
     check('reconcile idempotent (second pass dropped 0)', rec2.dropped === 0)
+    check('reconcile idempotent (second pass droppedIds empty)', Array.isArray(rec2.droppedIds) && rec2.droppedIds.length === 0)
+  } finally {
+    if (failed === 0) rmSync(root, { recursive: true, force: true })
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// 3b. setSessionsDataRoot 返回被丢弃的 id（广播层消费的接口）
+// ────────────────────────────────────────────────────────────────────────────
+{
+  const root = newRoot('setdataroot-drops')
+  try {
+    const sdir = join(root, 'sessions')
+    mkdirSync(sdir, { recursive: true })
+    // 预置 index.json：一个幽灵条目（文件夹不存在）+ 一个孤儿文件夹
+    writeFileSync(join(sdir, 'index.json'), JSON.stringify({
+      version: 1,
+      items: [
+        { sessionId: 'ghost-a', relativeDir: '20991231235959', createdDate: '20991231', folderName: '20991231235959', createdAt: Date.now() },
+      ],
+      deleted: [],
+    }, null, 2), 'utf8')
+    mkdirSync(join(sdir, 'orphan-folder'), { recursive: true })
+
+    const dropped = setSessionsDataRoot(root)
+    check('setSessionsDataRoot returns dropped ghost ids', Array.isArray(dropped) && dropped.includes('ghost-a'))
+    check('setSessionsDataRoot returns only ghosts (not orphan)', !dropped.includes('orphan-folder') && dropped.length === 1)
+    check('setSessionsDataRoot dropped ghost entry from index', getSessionEntry('ghost-a') === null)
+    check('setSessionsDataRoot left orphan folder untouched', existsSync(join(sdir, 'orphan-folder')))
   } finally {
     if (failed === 0) rmSync(root, { recursive: true, force: true })
   }

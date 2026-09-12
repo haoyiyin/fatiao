@@ -138,6 +138,17 @@ export function broadcastSessionChanged(sessionId: string, deleted = false): voi
   getMainWindowFn?.()?.webContents.send('session:changed', { sessionId, ...(deleted ? { deleted: true } : {}) })
 }
 
+/**
+ * Broadcast startup-reconcile ghost drops to the renderer: each dropped id is
+ * sent once as `session:changed { sessionId, deleted: true }` so the renderer's
+ * localStorage list stops showing deleted-then-reappeared sessions.
+ * Idempotent on the renderer side (session/delete filters by id); the caller is
+ * responsible for scheduling this after the window can receive (did-finish-load).
+ */
+export function broadcastReconciledDeletions(sessionIds: string[]): void {
+  for (const id of sessionIds) broadcastSessionChanged(id, true)
+}
+
 export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): void {
   getMainWindowFn = getMainWindow
   ipcMain.handle('session:create', async (_e, params: unknown): Promise<Result<EnsureDirValue>> => {

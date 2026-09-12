@@ -21,7 +21,7 @@ import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
-import { registerSessionIpc } from './sessionIpc'
+import { registerSessionIpc, broadcastReconciledDeletions } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerMemoryIpc } from './memoryIpc'
 import { registerSkillsIpc } from './skillsIpc'
@@ -260,7 +260,7 @@ function bootstrap(): void {
     migrateAgentLayoutIfNeeded(dataRoot)
     setSettingsDataRoot(dataRoot)
     setArtifactDataRoot(dataRoot)
-    setSessionsDataRoot(dataRoot)
+    const droppedGhostIds = setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
     // Slug prefix migration (2026-09-04): fatiao-<x> → <x> BEFORE seeding so
@@ -358,6 +358,28 @@ function bootstrap(): void {
     }, 4000)
 
     createWindow()
+    // F (round11): broadcast the startup-reconcile ghost drops to the renderer so
+    // its localStorage session list stops showing deleted-then-reappeared sessions.
+    // The renderer subscribes via onSessionsChanged on mount, so this must fire
+    // AFTER did-finish-load + a short mount delay (React passive effects flush
+    // shortly after load). The safety re-broadcast covers slow mounts / HMR — both
+    // are idempotent no-ops on the renderer side (session/delete filters by id).
+    // Never blocks boot: the timeouts are fire-and-forget and failures only warn.
+    if (droppedGhostIds.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      const broadcastDrops = (): void => {
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            broadcastReconciledDeletions(droppedGhostIds)
+          }
+        } catch (err) {
+          console.warn('[boot] reconcile broadcast failed:', err)
+        }
+      }
+      mainWindow.webContents.once('did-finish-load', () => {
+        setTimeout(broadcastDrops, 300)
+        setTimeout(broadcastDrops, 1500)
+      })
+    }
     // B1 preheat: warm artifact/tools chunk off the hot path (idle, after window load).
     // Failure only emits artifact_tools_preheat diag; never blocks boot.
     try {
