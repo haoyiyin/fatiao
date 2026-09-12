@@ -11,6 +11,12 @@ themselves, and which dropping would silently eat leading/trailing spaces).
 
 Usage: python tmp_stubs/xsd-validate.py <file.docx|pptx|xlsx> [...]
 Exit:  0 = no FAIL, 1 = at least one part failed, 2 = usage/setup error
+
+Calibration (measured, so the result is interpreted honestly): this gate is STRICTER than real
+Office. Microsoft's own artefacts fail it — python-docx's Word template ships `<w:zoom>` without the
+schema-required `w:percent`, and its pptx template carries `mc:Ignorable` everywhere. So "passes"
+does not prove "Office opens it", but a FAIL is a real signal: the viewProps/txStyles/theme defects
+that made our pptx unopenable in real viewers were all caught here and nowhere else.
 """
 import os
 import sys
@@ -69,6 +75,22 @@ RELS_SCHEMA = OPC_SCHEMAS / 'opc-relationships.xsd'
 # The schema omits xml:space on these elements, but Excel/PowerPoint write it and we need it to
 # keep leading/trailing spaces. Reported as noise, not failure.
 KNOWN_NOISE = ('attribute \'{http://www.w3.org/XML/1998/namespace}space\' is not allowed',)
+
+# Markup Compatibility and Extensibility: a part may declare foreign namespaces as ignorable
+# (`mc:Ignorable="w14 wp14"`) and then use their attributes/elements. Consuming that contract is a
+# prerequisite for XSD validation — a plain schema run reports them as errors. Measured on
+# Microsoft's own artefacts: python-docx's Word template has mc:Ignorable in 7 parts. So an error is
+# noise when it concerns the markup-compatibility namespace itself, or a namespace THIS part declared
+# ignorable.
+MC_NS = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+
+
+def ignorable_namespaces(root):
+    declared = root.get(f'{{{MC_NS}}}Ignorable')
+    if not declared:
+        return set()
+    nsmap = root.nsmap
+    return {nsmap[prefix] for prefix in declared.split() if prefix in nsmap}
 
 _cache: dict[str, etree.XMLSchema] = {}
 
@@ -134,7 +156,16 @@ def validate(path: str, verbose: bool = False):
                 checked += 1
                 continue
             msgs = [str(e.message) for e in schema.error_log]
-            real = [m for m in msgs if not any(k in m for k in KNOWN_NOISE)]
+            ignorable = ignorable_namespaces(doc.getroot())
+
+            def is_noise(msg: str) -> bool:
+                if any(k in msg for k in KNOWN_NOISE):
+                    return True
+                if MC_NS in msg or f'{{{MC_NS}}}' in msg:
+                    return True
+                return any(f'{{{ns}}}' in msg for ns in ignorable)
+
+            real = [m for m in msgs if not is_noise(m)]
             if real:
                 fails.append((part, real[:3]))
             else:

@@ -46,6 +46,10 @@ function check(cond, label) {
 const { docToDocx } = await jiti.import('../src/main/artifact/docxOoxml.ts')
 const { deckToPptx } = await jiti.import('../src/main/artifact/pptxOoxml.ts')
 const { sheetToXlsx } = await jiti.import('../src/main/artifact/xlsxOoxml.ts')
+// Real export path for legacy `word`/`html` content: it goes through the third-party `docx` library's
+// Packer, whose jszip defaults produced directory entries + STORE compression until export.ts
+// normalised the result. Building it here keeps that path inside this gate instead of trusting it.
+const { exportArtifactFile } = await jiti.import('../src/main/artifact/export.ts')
 
 // ── minimal ZIP central-directory reader (no deps, works on our own output) ────
 function readZip(buf) {
@@ -133,11 +137,32 @@ const pkgs = [
   { label: 'docx', buf: Buffer.from(await docToDocx(docModel)), parts: ['word/document.xml', 'word/styles.xml'] },
   { label: 'pptx', buf: Buffer.from(await deckToPptx(deckModel)), parts: ['ppt/presentation.xml', 'ppt/viewProps.xml', 'ppt/slideMasters/slideMaster1.xml', 'ppt/theme/theme1.xml'] },
   { label: 'xlsx', buf: Buffer.from(await sheetToXlsx(sheetModel)), parts: ['xl/workbook.xml', 'xl/styles.xml', 'xl/worksheets/sheet1.xml'] },
+  {
+    label: 'legacy-docx',
+    buf: Buffer.from(
+      (
+        await exportArtifactFile(
+          { title: 'smoke', content: { format: 'word', markdown: '# Title\n\nBody **bold** text\n\n- item' } },
+          { binary: true },
+        )
+      ).buffer,
+    ),
+    parts: ['word/document.xml'],
+  },
 ]
 
 // ── Part A: zip shape ──────────────────────────────────────────────────────────
 for (const p of pkgs) {
   const entries = readZip(p.buf)
+  // The package must actually carry what it is supposed to: a shape-only check once let a broken
+  // repack through (a package holding just [Content_Types].xml still had valid compression, no
+  // directory entries, and the one remaining member validated against its schema).
+  for (const required of p.parts ?? []) {
+    check(
+      entries.some((e) => e.name === required),
+      `${p.label}: package carries ${required}`,
+    )
+  }
   const stored = entries.filter((e) => e.method !== 8).map((e) => `${e.name}(method ${e.method})`)
   check(stored.length === 0, `${p.label}: every entry is DEFLATE${stored.length ? ` — offenders: ${stored.slice(0, 3).join(', ')}` : ''}`)
   const dirs = entries.filter((e) => e.name.endsWith('/')).map((e) => e.name)
