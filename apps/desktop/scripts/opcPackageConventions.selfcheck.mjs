@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+/**
+ * Why this guard exists:
+ * A user exported a deck and PowerPoint/WPS refused to open it, while python-pptx read it
+ * fine and every selfcheck stayed green. The cause was a schema violation our own tests
+ * cannot see — ppt/viewProps.xml lacked the required <p:restoredLeft>/<p:restoredTop>, the
+ * theme's four style lists had 1 entry where the schema demands >=3, and the slide master
+ * had no <p:txStyles>. All three are fatal to real Office readers, invisible to lenient
+ * python libraries, and invisible to round-tripping through our own parser.
+ *
+ * The packages were also STORED (uncompressed) with jszip folder entries — legal ZIP, but
+ * unlike anything Microsoft/openpyxl emit, and phone/web viewers are exactly the consumers
+ * that choke on "legal but unconventional". Both classes are pinned here:
+ *
+ *   Part A (always on, no deps): zip shape — every entry DEFLATE, no directory entries.
+ *   Part B (always on, no deps): the specific schema must-haves real Office readers require.
+ *   Part C (optional): the official ISO-IEC29500 XSD validation, run when a validator
+ *     checkout is present (see OFFICE_XSD_DIR below); skipped with a note otherwise.
+ *
+ * Run: node apps/desktop/scripts/opcPackageConventions.selfcheck.mjs
+ */
+import { existsSync } from 'fs'
+import { dirname, join } from 'path'
+import { fileURLToPath } from 'url'
+import { createRequire } from 'module'
+import { execFileSync } from 'child_process'
+import { inflateRawSync } from 'zlib'
+import { mkdtempSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+
+const here = dirname(fileURLToPath(import.meta.url)) // apps/desktop/scripts
+const require = createRequire(import.meta.url)
+const { createJiti } = require('jiti')
+const jiti = createJiti(here)
+
+let failures = 0
+function check(cond, label) {
+  if (cond) console.log('PASS', label)
+  else {
+    console.error('FAIL', label)
+    failures += 1
+  }
+}
+
+// ── writers ────────────────────────────────────────────────────────────────────
+const { docToDocx } = await jiti.import('../src/main/artifact/docxOoxml.ts')
+const { deckToPptx } = await jiti.import('../src/main/artifact/pptxOoxml.ts')
+const { sheetToXlsx } = await jiti.import('../src/main/artifact/xlsxOoxml.ts')
+
+// ── minimal ZIP central-directory reader (no deps, works on our own output) ────
+function readZip(buf) {
+  const EOCD = 0x06054b50
+  let eocd = -1
+  for (let i = buf.length - 22; i >= 0 && i > buf.length - 66000; i--) {
+    if (buf.readUInt32LE(i) === EOCD) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw new Error('no EOCD record — not a zip')
+  const count = buf.readUInt16LE(eocd + 10)
+  let off = buf.readUInt32LE(eocd + 16)
+  const entries = []
+  for (let n = 0; n < count; n++) {
+    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error(`bad central directory header at ${off}`)
+    const method = buf.readUInt16LE(off + 10)
+    const compressedSize = buf.readUInt32LE(off + 20)
+    const uncompressedSize = buf.readUInt32LE(off + 24)
+    const nameLen = buf.readUInt16LE(off + 28)
+    const extraLen = buf.readUInt16LE(off + 30)
+    const commentLen = buf.readUInt16LE(off + 32)
+    const localOffset = buf.readUInt32LE(off + 42)
+    const name = buf.toString('utf8', off + 46, off + 46 + nameLen)
+    // local header: 30 bytes + name + extra, then the data
+    const localNameLen = buf.readUInt16LE(localOffset + 26)
+    const localExtraLen = buf.readUInt16LE(localOffset + 28)
+    entries.push({
+      name,
+      method,
+      compressedSize,
+      uncompressedSize,
+      dataOffset: localOffset + 30 + localNameLen + localExtraLen,
+    })
+    off += 46 + nameLen + extraLen + commentLen
+  }
+  return entries
+}
+
+function part(buf, entries, name) {
+  const e = entries.find((x) => x.name === name)
+  if (!e) return null
+  const raw = buf.subarray(e.dataOffset, e.dataOffset + e.compressedSize)
+  const bytes = e.method === 0 ? raw : inflateRawSync(raw)
+  return bytes.toString('utf8')
+}
+
+// ── fixtures ───────────────────────────────────────────────────────────────────
+const docModel = {
+  version: 1,
+  blocks: [
+    { kind: 'heading', level: 1, runs: [{ text: '标题' }] },
+    { kind: 'paragraph', runs: [{ text: '正文 ' }, { text: '加粗', bold: true }] },
+  ],
+}
+const deckModel = {
+  version: 2,
+  width: 960,
+  height: 540,
+  slides: [
+    { bg: 'FFFFFF', blocks: [{ kind: 'text', text: '第一页', x: 40, y: 40, w: 400, h: 80, size: 28 }] },
+    { bg: 'FFFFFF', blocks: [{ kind: 'text', text: '第二页', x: 40, y: 40, w: 400, h: 80, size: 24 }] },
+  ],
+}
+const sheetModel = {
+  version: 1,
+  sheets: [
+    {
+      name: 'Sheet1',
+      cells: [
+        { ref: 'A1', row: 0, col: 0, value: 'x' },
+        { ref: 'B2', row: 1, col: 1, value: 2, formula: 'A1&"y"' },
+      ],
+      maxRow: 1,
+      maxCol: 1,
+      merges: [{ r1: 0, c1: 0, r2: 0, c2: 1 }],
+    },
+  ],
+}
+
+const pkgs = [
+  { label: 'docx', buf: Buffer.from(await docToDocx(docModel)), parts: ['word/document.xml', 'word/styles.xml'] },
+  { label: 'pptx', buf: Buffer.from(await deckToPptx(deckModel)), parts: ['ppt/presentation.xml', 'ppt/viewProps.xml', 'ppt/slideMasters/slideMaster1.xml', 'ppt/theme/theme1.xml'] },
+  { label: 'xlsx', buf: Buffer.from(await sheetToXlsx(sheetModel)), parts: ['xl/workbook.xml', 'xl/styles.xml', 'xl/worksheets/sheet1.xml'] },
+]
+
+// ── Part A: zip shape ──────────────────────────────────────────────────────────
+for (const p of pkgs) {
+  const entries = readZip(p.buf)
+  const stored = entries.filter((e) => e.method !== 8).map((e) => `${e.name}(method ${e.method})`)
+  check(stored.length === 0, `${p.label}: every entry is DEFLATE${stored.length ? ` — offenders: ${stored.slice(0, 3).join(', ')}` : ''}`)
+  const dirs = entries.filter((e) => e.name.endsWith('/')).map((e) => e.name)
+  check(dirs.length === 0, `${p.label}: no directory entries in the package${dirs.length ? ` — offenders: ${dirs.slice(0, 3).join(', ')}` : ''}`)
+  check(entries.length > 0 && entries.every((e) => e.compressedSize > 0 || e.uncompressedSize === 0), `${p.label}: no truncated entries`)
+}
+
+// ── Part B: schema must-haves that real Office readers reject without ──────────
+{
+  const e = readZip(pkgs[1].buf)
+  const view = part(pkgs[1].buf, e, 'ppt/viewProps.xml') ?? ''
+  check(/<p:normalViewPr>/.test(view) && /<p:restoredLeft sz="\d+"\/>/.test(view) && /<p:restoredTop sz="\d+"\/>/.test(view), 'pptx: viewProps normalViewPr carries both required restoredLeft/restoredTop with sz')
+
+  const master = part(pkgs[1].buf, e, 'ppt/slideMasters/slideMaster1.xml') ?? ''
+  check(/<p:txStyles>/.test(master), 'pptx: slideMaster carries the required <p:txStyles>')
+  check(/<p:sldLayoutIdLst>/.test(master), 'pptx: slideMaster carries sldLayoutIdLst')
+  check(master.indexOf('<p:clrMap ') < master.indexOf('<p:sldLayoutIdLst>'), 'pptx: master children keep schema order (clrMap before sldLayoutIdLst)')
+
+  const theme = part(pkgs[1].buf, e, 'ppt/theme/theme1.xml') ?? ''
+  for (const list of ['fillStyleLst', 'lnStyleLst', 'effectStyleLst', 'bgFillStyleLst']) {
+    const m = new RegExp(`<a:${list}>([\\s\\S]*?)</a:${list}>`).exec(theme)
+    const count = m ? (m[1].match(new RegExp(`<a:${list === 'fillStyleLst' ? 'solidFill|gradFill|blipFill|pattFill|grpFill' : list === 'lnStyleLst' ? 'ln' : list === 'effectStyleLst' ? 'effectStyle' : 'solidFill|gradFill|blipFill|pattFill|grpFill'}`, 'g')) ?? []).length : 0
+    check(count >= 3, `pptx: theme ${list} has >=3 entries (schema minOccurs=3), got ${count}`)
+  }
+
+  const slide = part(pkgs[1].buf, e, 'ppt/slides/slide1.xml') ?? ''
+  check(/<p:clrMapOvr>/.test(slide), 'pptx: slide carries the required <p:clrMapOvr>')
+  check(/<p:cNvPr id="\d+" name="[^"]*"\/>/.test(slide), 'pptx: shape ids carry the required id+name')
+}
+
+{
+  const e = readZip(pkgs[2].buf)
+  const styles = part(pkgs[2].buf, e, 'xl/styles.xml') ?? ''
+  for (const need of ['<fonts ', '<fills ', '<borders ', '<cellStyleXfs ', '<cellXfs ']) {
+    check(styles.includes(need), `xlsx: styles.xml declares ${need.trim()}`)
+  }
+  check(/<fills count="\d+">/.test(styles) && (styles.match(/<fill>/g) ?? []).length >= 2, 'xlsx: fills keeps the two required entries (none + gray125)')
+  const sheet = part(pkgs[2].buf, e, 'xl/worksheets/sheet1.xml') ?? ''
+  const formulas = [...sheet.matchAll(/<f>([^<]*)<\/f>/g)].map((m) => m[1])
+  check(formulas.every((f) => !f.startsWith('=')), 'xlsx: <f> never carries a leading "="')
+  check(/<mergeCells count="\d+">/.test(sheet), 'xlsx: mergeCells carries its count')
+}
+
+{
+  const e = readZip(pkgs[0].buf)
+  const body = part(pkgs[0].buf, e, 'word/document.xml') ?? ''
+  check(/<w:body>/.test(body), 'docx: document.xml has <w:body>')
+  check(/<w:sectPr/.test(body), 'docx: document.xml ends with a <w:sectPr>')
+}
+
+// ── Part C: official XSD validation (optional) ─────────────────────────────────
+// The upstream validator covers docx/pptx only and explicitly refuses xlsx-family files,
+// so xlsx goes through the xl-family driver written for it (tmp_stubs/xlsx-validate.py).
+const validatorDir = process.env.OFFICE_XSD_DIR ?? join(here, '..', '..', '..', 'tmp_stubs', 'office-validator', 'office')
+const validator = join(validatorDir, 'validate.py')
+const xlsxValidator = join(here, '..', '..', '..', 'tmp_stubs', 'xlsx-validate.py')
+const dir = mkdtempSync(join(tmpdir(), 'opc-xsd-'))
+for (const p of pkgs) {
+  const isXlsx = p.label === 'xlsx'
+  const tool = isXlsx ? xlsxValidator : validator
+  if (!existsSync(tool)) {
+    console.log(`SKIP xsd: ${p.label} — no validator at ${tool} (set OFFICE_XSD_DIR to enable; parts A and B above still run)`)
+    continue
+  }
+  const f = join(dir, `smoke.${p.label}`)
+  writeFileSync(f, p.buf)
+  let out = ''
+  try {
+    out = execFileSync('python', [tool, f], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
+  } catch (err) {
+    out = String(err.stdout ?? '') + String(err.stderr ?? '')
+  }
+  const ok = /PASSED/.test(out) && !/FAILED|RESULT: FAILED/.test(out)
+  check(ok, `xsd: ${p.label} passes the official ISO-IEC29500 schema validation${ok ? '' : ` — ${out.split('\n').filter((l) => l.includes('error') || l.includes('FAILED')).slice(0, 2).join(' | ').slice(0, 200)}`}`)
+}
+
+if (failures > 0) {
+  console.error(`\nopcPackageConventions.selfcheck: ${failures} FAILURE(S)`)
+  process.exit(1)
+}
+console.log('\nopcPackageConventions.selfcheck: all passed')
