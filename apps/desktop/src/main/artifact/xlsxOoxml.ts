@@ -117,7 +117,7 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
 
 export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
-  const zip = new (JSZip as unknown as new () => import('jszip'))()
+  const zip = new JSZip()
   // jszip 3.x rejects constructor args and synthesizes a `dir/` entry for every nested path, so pass createFolders:false per part: conventional OPC writers (openpyxl/Excel) emit no directory entries and some third-party readers are known to be picky about them.
   const noFolders = { createFolders: false }
 
@@ -137,7 +137,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
 
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${ctOverrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`,
     noFolders,
   )
   zip.file(
@@ -200,6 +200,14 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     const sh = sheets[si]
     // Group cells by row (truncate per SHEET_MAX caps); ref is source of truth for coords
     const byRow = new Map<number, string[]>()
+    // bounding box of written cells (0-based inclusive) drives <dimension ref>; per-row column
+    // range drives each <row spans>. Both derive from the SAME effective coords the cells are
+    // grouped under, so dimension/spans can never disagree with what sheetData actually contains.
+    let minR = Infinity
+    let maxR = -Infinity
+    let minC = Infinity
+    let maxC = -Infinity
+    const rowSpan = new Map<number, { min: number; max: number }>()
     for (const c of sh.cells) {
       // ponytail: parse ref as source of truth for row/col; fallback to c.row/c.col only when ref malformed. Upgrade when ref validation is strict at ingestion.
       const parsed = c.ref ? parseRefA1(c.ref) : null
@@ -223,7 +231,27 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
       const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
       else byRow.set(effRow, [xml])
+      if (effRow < minR) minR = effRow
+      if (effRow > maxR) maxR = effRow
+      if (effCol < minC) minC = effCol
+      if (effCol > maxC) maxC = effCol
+      const sp = rowSpan.get(effRow)
+      if (sp) {
+        if (effCol < sp.min) sp.min = effCol
+        if (effCol > sp.max) sp.max = effCol
+      } else {
+        rowSpan.set(effRow, { min: effCol, max: effCol })
+      }
     }
+    // Conventional worksheet prologue (openpyxl/Excel both emit it; Apple Numbers' used-range
+    // detection reads <dimension> and, without it, showed only the header rows — round4 X1/X4 fix).
+    // Element order follows CT_Worksheet: sheetPr, dimension, sheetViews, sheetFormatPr, cols, sheetData.
+    const dimensionRef = minR === Infinity ? 'A1:A1' : `${colLetter(minC)}${minR + 1}:${colLetter(maxC)}${maxR + 1}`
+    const headerXml =
+      '<sheetPr><outlinePr summaryBelow="1" summaryRight="1"/><pageSetUpPr/></sheetPr>' +
+      `<dimension ref="${dimensionRef}"/>` +
+      '<sheetViews><sheetView workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>' +
+      '<sheetFormatPr baseColWidth="8" defaultRowHeight="15"/>'
     // cols: sorted by index, clamped, capped at SHEET_MAX_COLS
     let colsXml = ''
     if (sh.colWidths) {
@@ -260,7 +288,9 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
           const h = hRaw != null ? clampHeight(hRaw as number) : null
           if (h != null) extra = ` ht="${h}" customHeight="1"`
         }
-        return `<row r="${rowIdx + 1}"${extra}>${cells.join('')}</row>`
+        const sp = rowSpan.get(rowIdx)
+        const spansAttr = sp ? ` spans="${sp.min + 1}:${sp.max + 1}"` : ' spans="1:1"'
+        return `<row r="${rowIdx + 1}"${spansAttr}${extra}>${cells.join('')}</row>`
       })
       .join('')
     // ponytail: covered (non-anchor) cells keep their values in the model; writer does not invent extra XML for them — Excel displays only the anchor cell's value for the merged rect and covered values reappear on unmerge.
@@ -272,11 +302,11 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
     }
     zip.file(
       `xl/worksheets/sheet${si + 1}.xml`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${headerXml}${colsXml}<sheetData>${rows}</sheetData>${mergeCellsXml}</worksheet>`,
       noFolders,
     )
   }
 
-  const buf = await (zip as unknown as { generateAsync(o: { type: 'nodebuffer' }): Promise<Buffer> }).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   return Buffer.from(buf)
 }

@@ -252,8 +252,8 @@ async function parsesXml(str, rootName){
   const zip=await JSZip.loadAsync(buf)
   const xml=await zip.file('xl/worksheets/sheet1.xml').async('string')
   assert(xml.includes('r="B2"'), '11 mismatched cell emits ref B2')
-  assert(xml.includes('<row r="2">'), '11 mismatched cell grouped in row 2 (ref), not row 100')
-  assert(!xml.includes('<row r="100">'), '11 mismatched cell not in stale row 100')
+  assert(xml.includes('<row r="2" spans="2:2">'), '11 mismatched cell grouped in row 2 (ref), not row 100')
+  assert(!xml.includes('<row r="100"'), '11 mismatched cell not in stale row 100')
   // roundtrip through parseSheet should recover at B2 coords
   const p=tmpXlsx(buf,'mismatch.xlsx')
   const m=await parseSheet(p)
@@ -265,7 +265,7 @@ async function parsesXml(str, rootName){
   const zip2=await JSZip.loadAsync(buf2)
   const xml2=await zip2.file('xl/worksheets/sheet1.xml').async('string')
   assert(xml2.includes('r="C1"'), '11 malformed ref fallback emits C1 from row/col')
-  assert(xml2.includes('<row r="1">'), '11 malformed ref fallback in row 1')
+  assert(xml2.includes('<row r="1" spans="3:3">'), '11 malformed ref fallback in row 1')
 }
 
 // 12. colWidths/rowHeights writer: cols before sheetData, per-col min/max/width, row ht
@@ -333,7 +333,7 @@ async function parsesXml(str, rootName){
   assert(!xml.includes('min="301"'), '14 col idx 300 beyond SHEET_MAX_COLS=256 not emitted')
   // rows exact: idx 0 (clamped ht), 3000, 9999; idx 1 (ht 0) and idx 10000 (beyond cap) absent
   const rowEls=[...xml.matchAll(/<row r="(\d+)"([^>]*)>/g)].map(m=>m[1]+m[2])
-  assert(JSON.stringify(rowEls)===JSON.stringify(['1 ht="409" customHeight="1"','3001 ht="20" customHeight="1"','10000 ht="22" customHeight="1"']), `14 rows exactly ${JSON.stringify(rowEls)}`)
+  assert(JSON.stringify(rowEls)===JSON.stringify(['1 spans="1:256" ht="409" customHeight="1"','3001 spans="1:1" ht="20" customHeight="1"','10000 spans="1:1" ht="22" customHeight="1"']), `14 rows exactly ${JSON.stringify(rowEls)}`)
   assert(!xml.includes('<row r="10001"'), '14 row idx 10000 beyond SHEET_MAX_ROWS=10000 not emitted')
 }
 
@@ -737,6 +737,104 @@ async function stylesOf(buf){
   assert(bm!==null, '24c idempotent f exists')
   assert(bm[1]==='=B2*2', '24c ==B2*2 normalizes to =B2*2 in <f>, got '+JSON.stringify(bm[1]))
   assert(!bxml.includes('<f>==B2*2</f>') && !bxml.includes('<f>===B2*2</f>'), '24c no == or === in <f>')
+}
+
+// 25. WORKSHEET CONVENTIONAL HEADER GATE (round5 F2): every worksheet carries sheetPr/dimension/
+// sheetViews/sheetFormatPr before sheetData, <dimension ref> equals the actual cell bounding box,
+// and every <row> carries spans="min:max" for that row's actual column range. A mutation test strips
+// <dimension> and proves the gate turns red.
+{
+  const JSZip = (await import('jszip')).default
+  const colL = (n) => { let s = ''; do { s = String.fromCharCode(65 + (n % 26)) + s; n = Math.floor(n / 26) - 1 } while (n >= 0); return s }
+  const mkCell25 = (ref, row, col, v) => ({ ref, row, col, value: { t: 's', v } })
+  // independent expected-dimension/spans computation (deliberately not shared with the writer)
+  const ref25 = (ref) => {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(ref)
+    if (!m) return null
+    let n = 0
+    for (const ch of m[1].toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64)
+    return { col: n - 1, row: parseInt(m[2], 10) - 1 }
+  }
+  const expectDim = (cells) => {
+    let minR = Infinity, maxR = -Infinity, minC = Infinity, maxC = -Infinity
+    for (const c of cells) {
+      const p = ref25(c.ref)
+      if (!p || p.row < 0 || p.col < 0) continue
+      if (p.row < minR) minR = p.row
+      if (p.row > maxR) maxR = p.row
+      if (p.col < minC) minC = p.col
+      if (p.col > maxC) maxC = p.col
+    }
+    return minR === Infinity ? 'A1:A1' : `${colL(minC)}${minR + 1}:${colL(maxC)}${maxR + 1}`
+  }
+  const expectRowSpans = (cells) => {
+    const m = new Map()
+    for (const c of cells) {
+      const p = ref25(c.ref)
+      if (!p || p.row < 0 || p.col < 0) continue
+      const e = m.get(p.row)
+      if (e) { if (p.col < e.min) e.min = p.col; if (p.col > e.max) e.max = p.col }
+      else m.set(p.row, { min: p.col, max: p.col })
+    }
+    return m
+  }
+
+  const model = {
+    version: 1,
+    sheets: [
+      { name: '概览', cells: [mkCell25('B7', 6, 1, '发条'), mkCell25('D18', 17, 3, '尾'), mkCell25('B9', 8, 1, '中')], maxRow: 17, maxCol: 3 },
+      { name: '能力矩阵', cells: [mkCell25('B2', 1, 1, 't'), mkCell25('F17', 16, 5, 'x'), mkCell25('C5', 4, 2, 'h'), mkCell25('F6', 5, 5, 'e')], maxRow: 16, maxCol: 5 },
+      { name: '空表', cells: [], maxRow: 0, maxCol: 0 },
+    ],
+  }
+  const buf = await sheetToXlsx(model)
+  const zip = await JSZip.loadAsync(buf)
+  const audit = async (z) => {
+    const problems = []
+    for (let i = 0; i < model.sheets.length; i++) {
+      const f = z.file(`xl/worksheets/sheet${i + 1}.xml`)
+      if (!f) { problems.push(`sheet${i + 1}: part missing`); continue }
+      const xml = await f.async('string')
+      const dimM = /<dimension ref="([^"]*)"\/>/.exec(xml)
+      if (!dimM) problems.push(`sheet${i + 1}: missing <dimension ref>`)
+      else {
+        const exp = expectDim(model.sheets[i].cells)
+        if (dimM[1] !== exp) problems.push(`sheet${i + 1}: dimension ${dimM[1]} != expected ${exp}`)
+      }
+      if (!/<sheetViews>/.test(xml)) problems.push(`sheet${i + 1}: missing <sheetViews>`)
+      if (!/<sheetFormatPr /.test(xml)) problems.push(`sheet${i + 1}: missing <sheetFormatPr>`)
+      if (!/<sheetPr>/.test(xml)) problems.push(`sheet${i + 1}: missing <sheetPr>`)
+      const hIdx = xml.indexOf('<sheetPr>')
+      const sdIdx = xml.indexOf('<sheetData>')
+      if (!(hIdx !== -1 && sdIdx !== -1 && hIdx < sdIdx)) problems.push(`sheet${i + 1}: sheetPr not before sheetData`)
+      const rows = [...xml.matchAll(/<row r="(\d+)"([^>]*)>/g)]
+      const expectedRows = expectRowSpans(model.sheets[i].cells)
+      for (const m of rows) {
+        const rowIdx = parseInt(m[1], 10) - 1
+        const sm = / spans="(\d+):(\d+)"/.exec(' ' + m[2])
+        if (!sm) { problems.push(`sheet${i + 1}: row ${m[1]} missing spans`); continue }
+        const exp = expectedRows.get(rowIdx)
+        if (exp && (parseInt(sm[1], 10) !== exp.min + 1 || parseInt(sm[2], 10) !== exp.max + 1)) {
+          problems.push(`sheet${i + 1}: row ${m[1]} spans ${sm[1]}:${sm[2]} != expected ${exp.min + 1}:${exp.max + 1}`)
+        }
+      }
+    }
+    return problems
+  }
+  const problems = await audit(zip)
+  assert(problems.length === 0, '25 header gate passes: ' + (problems.length ? problems.join('; ') : 'dimension/spans/views/formatPr all correct'))
+
+  // mutation: strip <dimension> from every worksheet -> gate must turn red
+  const mut = await JSZip.loadAsync(buf)
+  for (let i = 0; i < model.sheets.length; i++) {
+    const f = `xl/worksheets/sheet${i + 1}.xml`
+    const xml = await mut.file(f).async('string')
+    mut.file(f, xml.replace(/<dimension ref="[^"]*"\/>/, ''))
+  }
+  const mutBuf = Buffer.from(await mut.generateAsync({ type: 'nodebuffer' }))
+  const mutZip = await JSZip.loadAsync(mutBuf)
+  const mutProblems = await audit(mutZip)
+  assert(mutProblems.length > 0 && mutProblems.some((p) => p.includes('missing <dimension ref>')), `25 mutation (strip dimension) turns gate red: ${mutProblems.join('; ')}`)
 }
 
 console.log('xlsxOoxml.selfcheck: all passed')
