@@ -2670,6 +2670,16 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
 .bp-doc-contentEditable th:focus-within {
   outline: 1px solid #2563eb;
 }
+/* Lexical theme classes referenced by DocEditor's editorConfig.theme. Lexical builds <strong>/<em>
+   itself for bold/italic, but underline has NO semantic element (getElementInnerTag returns
+   'span'), so with no rule here toggling it changed the model while the screen showed nothing —
+   which is what "the underline button stopped working" looked like. Strikethrough + the combined
+   class exist because both share the text-decoration property (Lexical's own contract). */
+.bp-doc-contentEditable .bp-lex-bold { font-weight: 700; }
+.bp-doc-contentEditable .bp-lex-italic { font-style: italic; }
+.bp-doc-contentEditable .bp-lex-underline { text-decoration: underline; }
+.bp-doc-contentEditable .bp-lex-strikethrough { text-decoration: line-through; }
+.bp-doc-contentEditable .bp-lex-underlineStrikethrough { text-decoration: underline line-through; }
 
 /* Deck: supplement ft-pres-* (DeckEditor mounts both) */
 .bp-deck-editor {

@@ -15,8 +15,13 @@ function escTitle(s: string): string {
 // script/style confusion, or a ">" inside an attribute value that looks like tag end.
 // Upgrade path: parse with a real HTML parser (e.g. linkedom/parse5) when available in this bundle.
 
+// Color emoji: Chromium falls back to the system emoji font by itself (measured: emoji in a
+// printToPDF page come out as colour Type3 glyphs), but naming the emoji faces makes the intent
+// explicit and keeps the guarantee if a future print path stops doing system fallback. This was
+// the difference between our PDFs and a hand-written ReportLab one from an agent session, where
+// emoji landed in a CJK font without those glyphs and printed as tofu boxes.
 const FRAGMENT_STYLE =
-  'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}'
+  'body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;margin:0;padding:0}img{max-width:100%}'
 
 // Injected for complete documents: low-priority fallback, does NOT override author's
 // body/div font-family (html is inherited, body/div directly set wins). We append the
@@ -25,8 +30,8 @@ const FRAGMENT_STYLE =
 // fallback covers missing CJK glyphs where possible. Separate slice will add per-run
 // inline fallbacks for renderer-produced spans. No @import, no <link>, no <script>.
 const COMPLETE_CSS =
-  'html{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif}' +
-  ':lang(zh),:lang(ja),:lang(ko){font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif}' +
+  'html{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif}' +
+  ':lang(zh),:lang(ja),:lang(ko){font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif}' +
   'img{max-width:100%}'
 
 export type PdfPrintFormat = 'doc' | 'sheet' | 'deck'

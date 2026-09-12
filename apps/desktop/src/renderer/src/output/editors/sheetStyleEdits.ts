@@ -277,6 +277,34 @@ export function setFillColor(cell: SheetCell, color: string | null | undefined):
   })
 }
 
+/** Text colours for filled cells: the same pair the light/dark themes use for body text. */
+export const CELL_TEXT_ON_LIGHT_FILL = '#111827'
+export const CELL_TEXT_ON_DARK_FILL = '#F9FAFB'
+
+/**
+ * Text colour for a cell whose fill would otherwise swallow the theme colour.
+ *
+ * A filled cell used to set only `background`; its text colour came from
+ * `.bp-sheet-input { color: var(--ft-text) }` — white in the dark theme — so any light fill
+ * (Excel's own white, our #FFEB3B swatch) rendered white-on-white. Filled cells now pick their
+ * own colour from the fill's relative luminance, so the answer does not depend on the app theme:
+ * a light fill stays readable in both.
+ */
+// ponytail: solid fgColor only — the importer already resolves theme-indexed fills to a hex
+// fgColor, which is everything the grid can render. Upgrade when gradients are rendered.
+export function readableTextColor(fill: string | null | undefined): string | undefined {
+  const m = /^#?([0-9A-Fa-f]{6})$/.exec(String(fill ?? '').trim())
+  if (!m) return undefined
+  const n = parseInt(m[1], 16)
+  const channel = (v: number): number => {
+    const c = v / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const lum =
+    0.2126 * channel((n >> 16) & 255) + 0.7152 * channel((n >> 8) & 255) + 0.0722 * channel(n & 255)
+  return lum > 0.5 ? CELL_TEXT_ON_LIGHT_FILL : CELL_TEXT_ON_DARK_FILL
+}
+
 export function setHorizontalAlignment(cell: SheetCell, align: SheetAlignment['horizontal'] | null | undefined): SheetCell {
   if (align == null) {
     if (cell.style?.alignment?.horizontal == null) return cell

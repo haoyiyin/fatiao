@@ -5,7 +5,7 @@ import { FUNCTIONS } from './formulaFunctions'
 import { parseA1 } from './formulaEval'
 import { buildCellIndex, computeDisplayMap, applyRawEdit, colWidthToPx, pxToColWidth, setColWidth, setRowHeight } from './sheetCells'
 import { insertRowAt, deleteRowAt, insertColAt, deleteColAt } from './sheetOps'
-import { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay } from './sheetStyleEdits'
+import { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay, readableTextColor } from './sheetStyleEdits'
 import { addSheet, renameSheet, deleteSheet, getActiveSheet, getSheetNames, sheetDirtyState } from './sheetTabs'
 import { isNavKey, nextCell } from './sheetNav'
 
@@ -763,11 +763,15 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                   }
                   const st = entry?.cell.style
                   const cellFill = st?.fill?.fgColor
+                  // Filled cells choose their own text colour (see readableTextColor): the theme's
+                  // --ft-text is white in dark mode, which made light fills white-on-white. An
+                  // explicit font colour from the file wins over the contrast choice.
+                  const cellText = st?.font?.color ?? readableTextColor(cellFill)
                   const cellAlign = st?.alignment?.horizontal
                   const isFrozenRow = ri < frzRows
                   const isFrozenCol = ci < frzCols
                   return (
-                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0, background: cellFill ?? undefined, textAlign: (cellAlign as unknown as React.CSSProperties['textAlign']) ?? undefined, position: isFrozenRow || isFrozenCol ? 'sticky' : undefined, top: isFrozenRow ? frozenRowTop(ri) : undefined, left: isFrozenCol ? frozenColLeft(ci) : undefined, zIndex: isFrozenRow && isFrozenCol ? 2 : isFrozenRow || isFrozenCol ? 1 : undefined } as React.CSSProperties}>
+                    <td key={ci} className="bp-sheet-cell" style={{ padding: 0, background: cellFill ?? undefined, color: cellText, textAlign: (cellAlign as unknown as React.CSSProperties['textAlign']) ?? undefined, position: isFrozenRow || isFrozenCol ? 'sticky' : undefined, top: isFrozenRow ? frozenRowTop(ri) : undefined, left: isFrozenCol ? frozenColLeft(ci) : undefined, zIndex: isFrozenRow && isFrozenCol ? 2 : isFrozenRow || isFrozenCol ? 1 : undefined } as React.CSSProperties}>
                       <input
                         className="bp-sheet-input"
                         data-bp-row={displayRow}
@@ -848,6 +852,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                           fontStyle: st?.font?.italic ? 'italic' : undefined,
                           textDecoration: [st?.font?.underline ? 'underline' : '', st?.font?.strike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined,
                           background: cellFill ?? undefined,
+                          color: cellText,
                           textAlign: (cellAlign === 'left' ? 'left' : cellAlign === 'center' ? 'center' : cellAlign === 'right' ? 'right' : undefined) as React.CSSProperties['textAlign'],
                         }}
                       />

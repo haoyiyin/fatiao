@@ -104,6 +104,36 @@ async function docScenario(win: BrowserWindow): Promise<void> {
   })()`)
   record('doc.boldDom', domBold, 'bold rendered as <strong>/bp-lex-bold with fontWeight≥600')
 
+  // Underline: Lexical pulls bold/italic out as <strong>/<em> by itself, but underline and
+  // strikethrough have NO semantic element — they are rendered purely through the theme class that
+  // DocEditor's editorConfig points at. If that class has no CSS rule the format lands in the model
+  // while the screen shows nothing, which is exactly how "the underline button stopped working"
+  // was reported. Assert the rendered node's computed decoration, not just the model.
+  const uClicked = await js<boolean>(win, `(function(){
+    const b = document.querySelector('#doc-pane button[aria-label="Underline"]');
+    if (!b || b.disabled) return false;
+    b.click();
+    return true;
+  })()`)
+  record('doc.underlineClick', uClicked, 'Underline button clickable and clicked')
+  await sleep(300)
+
+  const underlineModel = await js<boolean>(win, `(function(){
+    const m = window.__harnessState && window.__harnessState.docModel;
+    const runs = (m && m.blocks && m.blocks[0] && m.blocks[0].runs) || [];
+    return runs.some(function(r){ return r.underline === true });
+  })()`)
+  record('doc.underlineApplied', underlineModel, 'model carries underline:true after the click')
+
+  const underlineDom = await js<string>(win, `(function(){
+    const ce = document.querySelector('#doc-pane .bp-doc-contentEditable');
+    const el = ce.querySelector('.bp-lex-underline, u');
+    if (!el) return 'no underlined element in DOM';
+    const cs = getComputedStyle(el);
+    return 'class=' + el.className + ' decoration=' + (cs.textDecorationLine || cs.textDecoration);
+  })()`)
+  record('doc.underlineVisible', /decoration=.*underline/.test(underlineDom), underlineDom)
+
   // Delete: select-all then Backspace must actually remove text. registerRichText is
   // what wires KEY_BACKSPACE→DELETE_CHARACTER→REMOVE_TEXT; without it, Backspace
   // silently does nothing (the reported bug). We assert on the rendered DOM text
@@ -161,6 +191,26 @@ async function sheetScenario(win: BrowserWindow): Promise<void> {
   await js(win, `document.querySelector('#sheet-pane button[aria-label="Fill #FFEB3B"]').click()`)
   const fillOk = await waitFor(win, cellStylePred(`s.fill && s.fill.fgColor === '#FFEB3B'`), 5000)
   record('sheet.fillApplied', fillOk, 'fill #FFEB3B landed on A1')
+
+  // A filled cell must not keep the theme text colour: --ft-text is white in dark mode, so a light
+  // fill (this swatch, Excel's own white) rendered white-on-white. The colour now comes from the
+  // fill's luminance, so the assertion is theme-independent.
+  const fillTextColor = await js<string>(win, `(function(){
+    const inp = document.querySelector('#sheet-pane input[data-bp-row="1"][data-bp-col="1"]');
+    return getComputedStyle(inp).color;
+  })()`)
+  const fillTextDark = (function () {
+    const m = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(fillTextColor || '')
+    if (!m) return false
+    return Number(m[1]) < 128 && Number(m[2]) < 128 && Number(m[3]) < 128
+  })()
+  record('sheet.cellTextOnLightFill', fillTextDark, `text colour on the #FFEB3B fill = ${fillTextColor} (must be dark)`)
+
+  const unfilledInline = await js<string>(win, `(function(){
+    const inp = document.querySelector('#sheet-pane input[data-bp-row="4"][data-bp-col="3"]');
+    return inp ? (inp.style.color || '') : 'missing';
+  })()`)
+  record('sheet.noForcedColorWithoutFill', unfilledInline === '', `unfilled cell inline color = ${JSON.stringify(unfilledInline)} (empty = the theme decides)`)
 
   await js(win, `document.querySelector('#sheet-pane button[aria-label="Align center"]').click()`)
   const alignOk = await waitFor(win, cellStylePred(`s.alignment && s.alignment.horizontal === 'center'`), 5000)

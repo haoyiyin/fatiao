@@ -10,7 +10,7 @@ function ok(cond, label) { assert.ok(cond, label); n++; console.log('PASS', labe
 function eq(a, b, label) { assert.deepStrictEqual(a, b, label); n++; console.log('PASS', label) }
 
 const mod = await import('./sheetStyleEdits.ts')
-const { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setStrike, setFontSize, setFontName, setFontColor, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay } = mod
+const { NUMBER_FORMAT_PRESETS, setBold, setItalic, setUnderline, setStrike, setFontSize, setFontName, setFontColor, setFillColor, setHorizontalAlignment, setNumberFormat, clearFormatting, formatCellDisplay, readableTextColor } = mod
 
 ok(existsSync(join(here, 'sheetStyleEdits.ts')), 'sheetStyleEdits.ts exists')
 {
@@ -20,6 +20,7 @@ ok(existsSync(join(here, 'sheetStyleEdits.ts')), 'sheetStyleEdits.ts exists')
   ok(/export const NUMBER_FORMAT_PRESETS/.test(src), 'exports NUMBER_FORMAT_PRESETS')
   ok(/export function setBold/.test(src), 'exports setBold')
   ok(/export function clearFormatting/.test(src), 'exports clearFormatting')
+  ok(/export function readableTextColor/.test(src), 'exports readableTextColor (filled-cell contrast)')
   ok(/ponytail:/.test(src), 'has ponytail note')
   const ponytailLines = src.split('\n').filter(l => /ponytail:/.test(l))
   ok(ponytailLines.every(l => /^\s*\/\//.test(l)), 'every ponytail line is a comment (//)')
@@ -310,6 +311,27 @@ function hasNoIndices(s) {
   eq(formatCellDisplay(num(-1234.4), nFmt('#,##0')), '-1,234', '#,##0 non-tie negative unchanged')
   eq(formatCellDisplay(num(-0.124), nFmt('0.00')), '-0.12', '0.00 non-tie negative unchanged')
   eq(formatCellDisplay(num(-0.124), nFmt('0.00%')), '-12.40%', '0.00% non-tie negative unchanged')
+}
+
+// ── readableTextColor: filled cells must not inherit the theme's (dark-mode white) text ──
+{
+  // The three fills that actually shipped a white-on-white cell: Excel's own white, the toolbar
+  // swatch used by the click E2E, and a light grey from a real file.
+  eq(readableTextColor('#FFFFFF'), '#111827', 'white fill → dark text')
+  eq(readableTextColor('#FFEB3B'), '#111827', 'light yellow swatch (#FFEB3B) → dark text')
+  eq(readableTextColor('#F3F4F6'), '#111827', 'light grey fill → dark text')
+  eq(readableTextColor('#2563EB'), '#F9FAFB', 'saturated blue fill → light text')
+  eq(readableTextColor('#111827'), '#F9FAFB', 'near-black fill → light text')
+  eq(readableTextColor('#7F7F7F'), '#F9FAFB', 'mid-dark grey fill → light text')
+  // No fill (or an unusable value) must fall through to the theme colour, not force one.
+  eq(readableTextColor(undefined), undefined, 'no fill → theme text colour')
+  eq(readableTextColor(null), undefined, 'null fill → theme text colour')
+  eq(readableTextColor(''), undefined, 'empty fill → theme text colour')
+  eq(readableTextColor('red'), undefined, 'named colour (not hex) → theme text colour')
+  eq(readableTextColor('#FFF'), undefined, '3-digit hex → theme text colour (we only ever store #RRGGBB)')
+  eq(readableTextColor('#ffeb3b'), '#111827', 'lowercase hex is accepted')
+  // Mutation guard: the two constants must be opposites, otherwise "contrast" is a no-op.
+  ok(readableTextColor('#FFFFFF') !== readableTextColor('#000000'), 'light and dark fills get different text colours')
 }
 
 console.log(`All sheetStyleEdits.selfcheck assertions passed: ${n}`)
