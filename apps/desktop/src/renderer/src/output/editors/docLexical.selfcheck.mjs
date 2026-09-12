@@ -705,4 +705,130 @@ async function roundtrip(model) {
   ok(fuzzPass === 200, `fuzz: ${fuzzPass}/200 generated DocModels round-trip exactly + join invariant`)
 }
 
+// 26. interactive formatting: toolbar B/I/U edits must survive back into the DocModel.
+// Regression context: the toolbar dispatches FORMAT_TEXT_COMMAND, whose only listener is
+// registered by registerRichText() (@lexical/rich-text) — the layer RichTextPlugin installs.
+// Without it dispatchCommand() returns false and the model is untouched, which is what the
+// reported "Bold/Italic/Underline do nothing" looked like. The wiring assertion for
+// DocEditor.tsx itself lives in DocEditor.selfcheck.mjs (source-level); this block pins the
+// behaviour the wiring depends on, end-to-end through the mapping.
+{
+  const { registerRichText } = require('@lexical/rich-text')
+  const { $createRangeSelection, $setSelection, $isTextNode, $isRangeSelection, $getSelection, FORMAT_TEXT_COMMAND } = require('lexical')
+  const { $findTableNode, $deleteTableRowAtSelection, $isTableNode } = require('@lexical/table')
+
+  const $textKey = (want) => {
+    let found = null
+    const walk = (n) => {
+      if ($isTextNode(n) && (want == null || n.getTextContent() === want)) found ??= n.getKey()
+      for (const c of n.getChildren?.() ?? []) walk(c)
+    }
+    walk($getRoot())
+    return found
+  }
+  const $select = (startKey, start, endKey, end) => {
+    const s = $createRangeSelection()
+    s.anchor.set(startKey, start, 'text')
+    s.focus.set(endKey, end, 'text')
+    $setSelection(s)
+  }
+  const runFmt = async (model, fmt, select, withRichText) => {
+    const ed = freshEditor()
+    if (withRichText) registerRichText(ed)
+    docModelToLexicalState(model, ed)
+    await new Promise((r) => setTimeout(r, 60))
+    ed.update(() => select(), { discrete: true })
+    await new Promise((r) => setTimeout(r, 60))
+    const handled = ed.dispatchCommand(FORMAT_TEXT_COMMAND, fmt)
+    await new Promise((r) => setTimeout(r, 60))
+    return { handled, out: lexicalStateToDocModel(ed.getEditorState()) }
+  }
+
+  const para = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'Hello world' }] }] }
+  const twoRuns = { version: 1, blocks: [{ kind: 'paragraph', runs: [{ text: 'Hello ', color: '#FF0000' }, { text: 'world' }] }] }
+
+  // the command layer is required for any of this to happen (old behaviour: handled === false)
+  const noLayer = await runFmt(para, 'bold', () => $select($textKey(), 0, $textKey(), 11), false)
+  ok(noLayer.handled === false, 'without registerRichText: FORMAT_TEXT_COMMAND is unhandled (returns false) — the reported root cause')
+  eq(noLayer.out.blocks[0].runs, [{ text: 'Hello world' }], 'without registerRichText: model unchanged')
+
+  // (a) whole-paragraph selection
+  const a = await runFmt(para, 'bold', () => $select($textKey(), 0, $textKey(), 11), true)
+  ok(a.handled === true, '(a) whole-paragraph bold: command handled')
+  eq(a.out.blocks[0].runs, [{ text: 'Hello world', bold: true }], '(a) whole-paragraph bold survives into DocModel')
+
+  // (b) partial selection inside one run
+  const b = await runFmt(para, 'italic', () => $select($textKey(), 0, $textKey(), 5), true)
+  eq(b.out.blocks[0].runs, [{ text: 'Hello', italic: true }, { text: ' world' }], '(b) partial-run italic splits the run and keeps the format')
+
+  // (c) selection spanning two runs (attrs preserved on both sides of the split)
+  const c = await runFmt(twoRuns, 'underline', () => $select($textKey('Hello '), 2, $textKey('world'), 3), true)
+  eq(
+    c.out.blocks[0].runs,
+    [
+      { text: 'He', color: '#FF0000' },
+      { text: 'llo ', underline: true, color: '#FF0000' },
+      { text: 'wor', underline: true },
+      { text: 'ld' },
+    ],
+    '(c) two-run underline keeps colour + underline per run',
+  )
+
+  // (d) collapsed caret: no model change, but the pending format must apply to what is typed next
+  const edD = freshEditor()
+  registerRichText(edD)
+  docModelToLexicalState(para, edD)
+  await new Promise((r) => setTimeout(r, 60))
+  let pendingBold = false
+  edD.update(() => $select($textKey(), 3, $textKey(), 3), { discrete: true })
+  await new Promise((r) => setTimeout(r, 60))
+  ok(edD.dispatchCommand(FORMAT_TEXT_COMMAND, 'bold') === true, '(d) collapsed-caret bold: command handled')
+  edD.update(() => {
+    const s = $getSelection()
+    if ($isRangeSelection(s)) { pendingBold = s.hasFormat('bold'); s.insertText('B') }
+  }, { discrete: true })
+  await new Promise((r) => setTimeout(r, 60))
+  ok(pendingBold === true, '(d) collapsed-caret bold is stored as a pending selection format')
+  const dOut = lexicalStateToDocModel(edD.getEditorState())
+  eq(
+    dOut.blocks[0].runs,
+    [{ text: 'Hel' }, { text: 'B', bold: true }, { text: 'lo world' }],
+    '(d) the character typed after a collapsed-caret bold is bold (no retroactive formatting)',
+  )
+
+  // (e) same formatting path inside a table cell
+  const tableModel = {
+    version: 1,
+    blocks: [{ kind: 'table', rows: [[[{ text: 'a1' }], [{ text: 'b1' }]], [[{ text: 'a2' }], [{ text: 'b2' }]]] }],
+  }
+  const e = await runFmt(tableModel, 'bold', () => $select($textKey('a1'), 0, $textKey('a1'), 2), true)
+  eq(e.out.blocks[0].rows[0][0], [{ text: 'a1', bold: true }], '(e) bold inside a table cell survives into DocModel')
+  eq(e.out.blocks[0].rows[1][0], [{ text: 'a2' }], '(e) sibling cell untouched')
+
+  // (f) table row delete: the toolbar op runs only when the selection resolves into a table,
+  // and the deleted row must be gone from the exported model ("cannot delete a row").
+  const edF = freshEditor()
+  registerRichText(edF)
+  docModelToLexicalState(tableModel, edF)
+  await new Promise((r) => setTimeout(r, 60))
+  let inTable = false
+  let earlyReturned = false
+  edF.update(() => {
+    $select($textKey('a1'), 0, $textKey('a1'), 1)
+    const s = $getSelection()
+    inTable = $isRangeSelection(s) && [s.anchor, s.focus].some((p) => $findTableNode(p.getNode()) != null)
+  }, { discrete: true })
+  ok(inTable === true, '(f) a caret inside a table cell resolves as "in table" (table toolbar enables)')
+  edF.update(() => {
+    const s = $getSelection()
+    if (!$isRangeSelection(s) || !$findTableNode(s.anchor.getNode())) { earlyReturned = true; return }
+    $deleteTableRowAtSelection()
+    const t = $getRoot().getChildren().find((c) => $isTableNode(c))
+    if (t) ok(t.getChildren().length === 1, '(f) row removed from the Lexical table (2 → 1)')
+  }, { discrete: true })
+  await new Promise((r) => setTimeout(r, 60))
+  ok(earlyReturned === false, '(f) row delete did not early-return')
+  eq(lexicalStateToDocModel(edF.getEditorState()).blocks[0].rows, [[[{ text: 'a2' }], [{ text: 'b2' }]]], '(f) row delete survives into DocModel')
+}
+
 console.log(`\nAll ${pass} assertions passed`)

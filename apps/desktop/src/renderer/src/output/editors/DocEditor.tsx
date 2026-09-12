@@ -16,7 +16,7 @@ import type { RegisterEngineHistory } from './ArtifactEditorShell'
 import type { DraftKind } from './draftStore'
 // UNDO_COMMAND / REDO_COMMAND verified present on lexical@0.50.0: dist/LexicalCommands.d.ts:87/91.
 import { FORMAT_TEXT_COMMAND, REDO_COMMAND, UNDO_COMMAND, $createParagraphNode, $getSelection, $isRangeSelection } from 'lexical'
-import { $createHeadingNode, $isHeadingNode } from '@lexical/rich-text'
+import { $createHeadingNode, $isHeadingNode, registerRichText } from '@lexical/rich-text'
 import { $createListItemNode, $createListNode, $isListItemNode, $isListNode } from '@lexical/list'
 import {
   $deleteTableColumnAtSelection,
@@ -152,6 +152,16 @@ function LexicalInner({
     historyState.redoStack.length = 0
     historyState.current = null
   }, [historyState])
+
+  // The rich-text command layer (FORMAT_TEXT_COMMAND, SET_TEXT_FORMAT_COMMAND, REMOVE_TEXT_COMMAND,
+  // INSERT_PARAGRAPH_COMMAND, INDENT/OUTDENT, DELETE_*, CLICK/KEY handlers) is registered by
+  // registerRichText(), which @lexical/react only runs inside <RichTextPlugin>. This editor mounts
+  // <ContentEditable> directly, so that layer was never installed: every command the toolbar
+  // dispatches (bold/italic/underline via dispatchCommand) hit no listener, returned false and
+  // did nothing, while selection-based edits (REMOVE_TEXT_COMMAND) and Enter were unhandled too.
+  // Registered here instead of mounting <RichTextPlugin> so the editable surface, its class and its
+  // absolutely-positioned placeholder keep the exact same DOM — do not do both (double registration).
+  useEffect(() => registerRichText(editor), [editor])
 
   const doFlush = useCallback(() => {
     const pending = pendingSaveRef.current

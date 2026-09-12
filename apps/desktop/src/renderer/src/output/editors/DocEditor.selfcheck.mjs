@@ -403,4 +403,30 @@ ok(/\$getSelectionStyleValueForProperty\(sel, 'color'/.test(src) && /'font-size'
   ok(!/Both histories coexist/.test(src), 'stale "both histories coexist" claim removed')
 }
 
+// 22. rich-text command layer installed (regression: toolbar B/I/U silently did nothing).
+// Lexical registers FORMAT_TEXT_COMMAND / REMOVE_TEXT_COMMAND / INSERT_PARAGRAPH_COMMAND only inside
+// registerRichText(); @lexical/react runs it from <RichTextPlugin>. The old file mounted
+// <ContentEditable> directly and never installed it, so every dispatchCommand() returned false and
+// was a no-op — this block fails on that wiring.
+{
+  ok(
+    /import \{[^}]*\bregisterRichText\b[^}]*\} from '@lexical\/rich-text'/.test(src),
+    'imports registerRichText from @lexical/rich-text',
+  )
+  ok(
+    /useEffect\(\(\) => registerRichText\(editor\), \[editor\]\)/.test(src),
+    'installs the rich-text command layer once the editor exists (effect cleanup unregisters)',
+  )
+  const calls = (src.match(/registerRichText\(editor\)/g) ?? []).length
+  ok(calls === 1, `registerRichText(editor) registered exactly once (found ${calls})`)
+  // comment mentions the plugin name; assert it is not imported/mounted (a JSX mount needs the import)
+  ok(!/import[^\n]*RichTextPlugin/.test(src), 'does not also mount <RichTextPlugin> (would double-register the layer)')
+  // the layer is what makes the toolbar's dispatch effective — both halves must stay together
+  const dispatch = src.match(/const dispatchFormat = useCallback\([\s\S]*?\}, \[editor\]\)/)?.[0] ?? ''
+  ok(/dispatchCommand\(FORMAT_TEXT_COMMAND, fmt\)/.test(dispatch), 'toolbar still dispatches FORMAT_TEXT_COMMAND')
+  for (const fmt of ['bold', 'italic', 'underline']) {
+    ok(src.includes(`dispatchFormat('${fmt}')`), `toolbar button ${fmt} routes through dispatchFormat`)
+  }
+}
+
 console.log('DocEditor.selfcheck: all passed')
