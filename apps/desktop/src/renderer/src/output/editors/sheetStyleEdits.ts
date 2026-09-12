@@ -70,8 +70,11 @@ export function formatCellDisplay(
 ): string {
   if (value == null) return ''
   const t = (value as CellValue).t
-  if (t === 'e') return '#REF!'
   const v: unknown = (value as unknown as { v?: unknown }).v
+  // Error cells: Excel writes the error text in <v> ("#DIV/0!", "#N/A", …). Show the real text when the
+  // model kept it — the model only gained that field recently, so legacy imports have none; '#REF!' was
+  // the old blanket placeholder and stays only as that fallback.
+  if (t === 'e') return typeof v === 'string' && v !== '' ? v : '#REF!'
   if (t === 's') return String(v ?? '')
   if (t === 'b') return v ? 'TRUE' : 'FALSE'
   if (t !== 'n') {

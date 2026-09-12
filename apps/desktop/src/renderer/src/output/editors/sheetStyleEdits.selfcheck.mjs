@@ -281,6 +281,11 @@ function hasNoIndices(s) {
   eq(formatCellDisplay({ t: 'b', v: true }, nFmt('0.00')), 'TRUE', 'boolean true')
   eq(formatCellDisplay({ t: 'b', v: false }, nFmt('0.00')), 'FALSE', 'boolean false')
   eq(formatCellDisplay({ t: 'e' }, nFmt('0.00')), '#REF!', 'error type')
+  // Error text: the model keeps Excel's own error string when the import saw one (#DIV/0!, #N/A…) —
+  // showing a blanket '#REF!' for every error made distinct failures indistinguishable.
+  eq(formatCellDisplay({ t: 'e', v: '#DIV/0!' }, undefined), '#DIV/0!', 'error cell shows its own text')
+  eq(formatCellDisplay({ t: 'e', v: '#N/A' }, undefined), '#N/A', 'error cell keeps #N/A distinct')
+  eq(formatCellDisplay({ t: 'e', v: '' }, undefined), '#REF!', 'empty error text falls back to #REF!')
   eq(formatCellDisplay(null, nFmt('0.00')), '', 'null value empty')
   eq(formatCellDisplay(undefined, nFmt('0.00')), '', 'undefined value empty')
   let threw = false
