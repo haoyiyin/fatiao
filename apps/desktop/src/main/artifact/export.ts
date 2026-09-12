@@ -265,6 +265,28 @@ function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetMode
   return { version: 1, sheets: [{ name: 'Sheet1', cells, maxRow, maxCol }] }
 }
 
+// ── Package shape normalizer for third-party writers ──
+// `Packer.toBuffer` from the `docx` library is jszip-backed with `createFolders` left at its default:
+// it synthesizes `dir/` entries and stores parts uncompressed, neither of which our own writers emit
+// (see apps/desktop/scripts/opcPackageConventions.selfcheck.mjs, which pins both). Re-packing the same
+// members through jszip with folders dropped is a shape change only — no content is touched.
+async function repackOoxmlConventionally(buf: Buffer): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip')
+  const src = await JSZip.loadAsync(buf)
+  const out = new JSZip()
+  // Copy FILE members only into a fresh container. Do NOT `src.remove('word/')` — jszip's remove()
+  // delete a folder together with everything under it, which silently emptied the package the first
+  // time this was written (the gate's XSD check still "passed" because the one remaining member,
+  // [Content_Types].xml, is itself valid).
+  for (const [name, entry] of Object.entries(src.files)) {
+    if ((entry as { dir?: boolean }).dir) continue
+    out.file(name, await (entry as { async(t: 'nodebuffer'): Promise<Buffer> }).async('nodebuffer'), {
+      createFolders: false,
+    })
+  }
+  return out.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+}
+
 // ── Main export ──
 
 export async function exportArtifactFile(
@@ -316,8 +338,8 @@ export async function exportArtifactFile(
           },
         ],
       })
-      const buf = await Packer.toBuffer(docxDoc)
-      return { filename: `${safeName}.docx`, ext: 'docx', buffer: Buffer.from(buf) }
+      const buf = await repackOoxmlConventionally(Buffer.from(await Packer.toBuffer(docxDoc)))
+      return { filename: `${safeName}.docx`, ext: 'docx', buffer: buf }
     }
 
     // ── XLSX ──
