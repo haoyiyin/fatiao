@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel, SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
 export type { DocRun, DocBlock, DocModel, CellValue, SheetCell, SheetTab, SheetModel, SheetMerge, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from '@fatiao/shared'
-export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles, SheetMerge } from '@fatiao/shared'
+export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from '@fatiao/shared'
 import { normalizeDeck as sharedNormalizeDeck, deckBlockLines as sharedDeckBlockLines } from '@fatiao/shared'
 
 import { CURRENT_PIPELINE_VERSION } from '@fatiao/shared'

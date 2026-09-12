@@ -207,7 +207,10 @@ async function sheetScenario(win: BrowserWindow): Promise<void> {
   record('sheet.cellTextOnLightFill', fillTextDark, `text colour on the #FFEB3B fill = ${fillTextColor} (must be dark)`)
 
   const unfilledInline = await js<string>(win, `(function(){
-    const inp = document.querySelector('#sheet-pane input[data-bp-row="4"][data-bp-col="3"]');
+    // B1 (row 0, col 1) — the harness grid is 3×3 (maxRow/maxCol = 3) with only A1 populated,
+    // so this cell exists and is unfilled. The old probe pointed at row 4, which the 3-row
+    // harness never renders (data-bp-row is displayRow = row index + 1, so 1..3 only) → "missing".
+    const inp = document.querySelector('#sheet-pane input[data-bp-row="1"][data-bp-col="2"]');
     return inp ? (inp.style.color || '') : 'missing';
   })()`)
   record('sheet.noForcedColorWithoutFill', unfilledInline === '', `unfilled cell inline color = ${JSON.stringify(unfilledInline)} (empty = the theme decides)`)

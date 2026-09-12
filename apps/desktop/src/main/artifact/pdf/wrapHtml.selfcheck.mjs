@@ -22,6 +22,11 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert(out.includes('Microsoft YaHei'), '1 has Microsoft YaHei')
   assert(out.includes('PingFang SC'), '1 has PingFang SC')
   assert(out.includes('Noto Sans SC'), '1 has Noto Sans SC')
+  // emoji faces were added to the CJK stack (see wrapHtml.ts FRAGMENT_STYLE) so emoji never
+  // fall into a CJK font that lacks the glyphs (tofu boxes). Assert the new stack explicitly.
+  assert(out.includes('Segoe UI Emoji'), '1 has Segoe UI Emoji')
+  assert(out.includes('Apple Color Emoji'), '1 has Apple Color Emoji')
+  assert(out.includes('Noto Color Emoji'), '1 has Noto Color Emoji')
   assert(out.includes('max-width:100%'), '1 has img max-width')
   assert(out.includes(FRAG), '1 fragment bytes unchanged inside body (CJK mojibake regression)')
   assert(out.includes('测试'), '1 CJK chars present verbatim')
@@ -178,6 +183,7 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   assert(out.includes('body{font-family:-apple-system, BlinkMacSystemFont'), '9 author Latin stack preserved')
   // our CJK fallback chain appended — check family names
   assert(out.includes('Microsoft YaHei') && out.includes('PingFang SC') && out.includes('Noto Sans SC'), '9 CJK fallback families present')
+  assert(out.includes('Segoe UI Emoji') && out.includes('Apple Color Emoji') && out.includes('Noto Color Emoji'), '9 emoji fallback families present in complete-doc injection')
   assert(out.includes('data-fatiao-wrap'), '9 marker present with Latin doc')
 }
 
@@ -239,9 +245,9 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
 
 // 13 regression: fragment path output byte-identical to previous version
 {
-  const FRAG_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
+  const FRAG_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
   assert(wrapHtmlDocument(FRAG) === FRAG_FIXTURE, '13 fragment regression fixture identical')
-  const EMPTY_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body></body></html>'
+  const EMPTY_FIXTURE = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body></body></html>'
   assert(wrapHtmlDocument('') === EMPTY_FIXTURE, '13 empty regression identical')
 }
 
@@ -293,6 +299,7 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
     assert(out.includes('Microsoft YaHei'), `15 ${fmt} has Microsoft YaHei`)
     assert(out.includes('PingFang SC'), `15 ${fmt} has PingFang SC`)
     assert(out.includes('Noto Sans SC'), `15 ${fmt} has Noto Sans SC`)
+    assert(out.includes('Segoe UI Emoji') && out.includes('Apple Color Emoji') && out.includes('Noto Color Emoji'), `15 ${fmt} has emoji fallback families`)
     // page-break rules present for all three
     for (const rule of PAGE_BREAK_RULES) {
       assert(out.includes(rule), `15 ${fmt} has page-break rule ${rule}`)
@@ -306,7 +313,7 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   }
 
   // no format → byte-identical to pre-profile captured expectation (old output shape)
-  const expectedNoFormat = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
+  const expectedNoFormat = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{font-family:-apple-system,"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans SC","Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif;margin:0;padding:0}img{max-width:100%}</style></head><body><div class="bp-doc"><p>测试</p></div></body></html>'
   assert(wrapHtmlDocument(FRAG) === expectedNoFormat, '15 no-format fragment byte-identical to captured expectation')
   assert(!wrapHtmlDocument(FRAG).includes('@page'), '15 no-format injects no @page profile')
   assert(!wrapHtmlDocument(FRAG).includes('data-fatiao-format'), '15 no-format injects no profile marker')

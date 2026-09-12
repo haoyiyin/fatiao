@@ -75,7 +75,7 @@ function blockXml(block: DocBlock): string {
 
 export async function docToDocx(model: DocModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
-  const zip = new (JSZip as unknown as new () => import('jszip'))()
+  const zip = new JSZip()
   // jszip 3.x synthesizes a `dir/` entry for every nested path; OPC writers (Microsoft,
   // openpyxl) emit no directory entries and some phone/web viewers are picky — opt out per part.
   const noFolders = { createFolders: false }
@@ -119,6 +119,6 @@ export async function docToDocx(model: DocModel): Promise<Buffer> {
     noFolders,
   )
 
-  const buf = await (zip as unknown as { generateAsync(o: { type: 'nodebuffer' }): Promise<Buffer> }).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   return Buffer.from(buf)
 }
