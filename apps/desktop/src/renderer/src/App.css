@@ -2711,13 +2711,14 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   color: var(--ft-text);
   background: var(--ft-bg-surface);
 }
+/* Grid lines for cells, row/column gutters and frozen-pane edges come from the theme token so
+   they stay visible on dark surfaces: the old hardcoded rgba(255, 255, 255, 0.08) line vanished
+   over --ft-bg-elevated #171717 / --ft-bg-surface #1a1a1a. --ft-border-strong is the existing
+   theme-driven border (0.12 white in dark / 0.12 black in light), so the [data-theme="light"]
+   override is no longer needed here. */
 .bp-sheet-table th,
 .bp-sheet-table td {
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-[data-theme="light"] .bp-sheet-table th,
-[data-theme="light"] .bp-sheet-table td {
-  border-color: rgba(0, 0, 0, 0.08);
+  border: var(--ft-border-strong);
 }
 .bp-sheet-col-head {
   position: sticky;

@@ -222,6 +222,10 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
       const idx = activeIdxRef.current
       const curTab = getActiveSheet(draft.sheet, idx)
       if (!curTab) return
+      // Deleting the row/column the sticky focus points at takes the target with it (cells
+      // below/right shift into its place): clear the active cell instead of formatting whatever
+      // moved in. Only deletes invalidate it — inserts keep the same address.
+      if (op === 'deleteRow' || op === 'deleteCol') setFocusedKey(null)
       const { row, col } = activeRef.current
       const nextTab =
         op === 'insertRow' ? insertRowAt(curTab, row)
@@ -287,11 +291,25 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
   const lastPushedRef = useRef<Record<string, string | undefined>>({})
   const pushedRawRef = useRef<Record<string, string>>({})
   const activeRef = useRef<{ row: number; col: number }>({ row: 0, col: 0 })
+  // Active cell (sticky focus): set on cell focus and NOT cleared on plain blur — a toolbar click
+  // must not lose the target cell. It resets only when the target stops existing: sheet switch /
+  // add / delete go through flushPendingForSwitch, deleting the target row or column clears it in
+  // runStructural, and the range guard below covers model changes that shrink the grid (undo,
+  // agent edits).
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const activeStyle = useMemo(() => {
     if (!focusedKey) return undefined
     return cellIndex.get(focusedKey)?.cell.style
   }, [cellIndex, focusedKey])
+
+  // Sticky focus survives only while the cell it names is inside the rendered grid.
+  useEffect(() => {
+    if (focusedKey == null) return
+    const [r, c] = focusedKey.split('-').map(Number)
+    if (!Number.isFinite(r) || !Number.isFinite(c) || r < 0 || c < 0 || r >= effectiveRows || c >= effectiveCols) {
+      setFocusedKey(null)
+    }
+  }, [focusedKey, effectiveRows, effectiveCols])
 
   const applyStyle = useCallback((updater: (cell: SheetCell) => SheetCell) => {
     if (!isSheetEditorContent(draft)) return
@@ -325,6 +343,14 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
     const nextTab: SheetTab = { ...curTab, cells: nextCells }
     commitTab(nextTab, 'structural')
   }, [draft, cellIndex, commitTab])
+
+  // Sticky focus (bug fix): clicking a toolbar control used to blur the cell input, which cleared
+  // focusedKey and re-rendered every style control as disabled — so only the structural buttons
+  // (which have no disabled gate) worked. Style buttons now preventDefault on mousedown, so the
+  // click lands while the cell keeps DOM focus. The number-format dropdown is deliberately NOT
+  // wired: a native dropdown needs the default mousedown to open, and it stays usable because
+  // focusedKey is sticky (blur no longer clears it).
+  const keepCellFocus = (e: React.MouseEvent) => e.preventDefault()
 
   useEffect(() => { rawEditsRef.current = rawEdits }, [rawEdits])
   useEffect(() => { applyCellsRef.current = applyCells }, [applyCells])
@@ -630,20 +656,20 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
           </button>
         ))}
         <span style={{ width: 8 }} />
-        <button type="button" className="bp-sheet-style-btn" aria-label="Bold" data-active={activeStyle?.font?.bold ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setBold(c, !c.style?.font?.bold))} style={{ fontWeight: 700 }}>B</button>
-        <button type="button" className="bp-sheet-style-btn" aria-label="Italic" data-active={activeStyle?.font?.italic ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setItalic(c, !c.style?.font?.italic))} style={{ fontStyle: 'italic' }}>I</button>
-        <button type="button" className="bp-sheet-style-btn" aria-label="Underline" data-active={activeStyle?.font?.underline ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setUnderline(c, !c.style?.font?.underline))} style={{ textDecoration: 'underline' }}>U</button>
+        <button type="button" className="bp-sheet-style-btn" aria-label="Bold" data-active={activeStyle?.font?.bold ? 'true' : 'false'} disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setBold(c, !c.style?.font?.bold))} style={{ fontWeight: 700 }}>B</button>
+        <button type="button" className="bp-sheet-style-btn" aria-label="Italic" data-active={activeStyle?.font?.italic ? 'true' : 'false'} disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setItalic(c, !c.style?.font?.italic))} style={{ fontStyle: 'italic' }}>I</button>
+        <button type="button" className="bp-sheet-style-btn" aria-label="Underline" data-active={activeStyle?.font?.underline ? 'true' : 'false'} disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setUnderline(c, !c.style?.font?.underline))} style={{ textDecoration: 'underline' }}>U</button>
         <span style={{ width: 4 }} />
         <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }} aria-label="Fill color">
           {(['#FFEB3B', '#FFCDD2', '#C8E6C9', '#BBDEFB', '#FFE0B2', '#E1BEE7'] as const).map(col => (
-            <button key={col} type="button" aria-label={`Fill ${col}`} data-active={activeStyle?.fill?.fgColor === col ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setFillColor(c, c.style?.fill?.fgColor === col ? null : col))} style={{ width: 18, height: 18, background: col, border: '1px solid #999', borderRadius: 2 }} />
+            <button key={col} type="button" aria-label={`Fill ${col}`} data-active={activeStyle?.fill?.fgColor === col ? 'true' : 'false'} disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setFillColor(c, c.style?.fill?.fgColor === col ? null : col))} style={{ width: 18, height: 18, background: col, border: '1px solid #999', borderRadius: 2 }} />
           ))}
-          <button type="button" aria-label="Clear fill" disabled={focusedKey == null} onClick={() => applyStyle(c => setFillColor(c, null))} style={{ fontSize: 11, padding: '2px 4px' }}>✕</button>
+          <button type="button" aria-label="Clear fill" disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setFillColor(c, null))} style={{ fontSize: 11, padding: '2px 4px' }}>✕</button>
         </span>
         <span style={{ width: 4 }} />
         <span style={{ display: 'inline-flex', gap: 2 }} aria-label="Alignment">
           {(['left', 'center', 'right'] as const).map(a => (
-            <button key={a} type="button" aria-label={`Align ${a}`} data-active={activeStyle?.alignment?.horizontal === a ? 'true' : 'false'} disabled={focusedKey == null} onClick={() => applyStyle(c => setHorizontalAlignment(c, c.style?.alignment?.horizontal === a ? null : a))} style={{ fontSize: 11, padding: '2px 6px' }}>{a === 'left' ? '⟵' : a === 'center' ? '⟷' : '⟶'}</button>
+            <button key={a} type="button" aria-label={`Align ${a}`} data-active={activeStyle?.alignment?.horizontal === a ? 'true' : 'false'} disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => setHorizontalAlignment(c, c.style?.alignment?.horizontal === a ? null : a))} style={{ fontSize: 11, padding: '2px 6px' }}>{a === 'left' ? '⟵' : a === 'center' ? '⟷' : '⟶'}</button>
           ))}
         </span>
         <select aria-label="Number format" disabled={focusedKey == null} value={activeStyle?.numFmt ?? 'General'} onChange={e => { const v = e.target.value; applyStyle(c => setNumberFormat(c, v === 'General' ? null : v)) }} style={{ fontSize: 12, padding: '2px 4px' }}>
@@ -651,7 +677,7 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
             <option key={pr.code} value={pr.code}>{pr.label}</option>
           ))}
         </select>
-        <button type="button" aria-label="Clear formatting" disabled={focusedKey == null} onClick={() => applyStyle(c => clearFormatting(c))} style={{ fontSize: 11, padding: '2px 6px' }}>Clear</button>
+        <button type="button" aria-label="Clear formatting" disabled={focusedKey == null} onMouseDown={keepCellFocus} onClick={() => applyStyle(c => clearFormatting(c))} style={{ fontSize: 11, padding: '2px 6px' }}>Clear</button>
       </div>
       <div className="bp-sheet-grid" ref={gridRef} style={{ overflow: 'auto' }}>
         <table className="bp-sheet-table" style={{ borderCollapse: 'collapse', tableLayout: 'fixed' }}>
@@ -762,7 +788,8 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                           const nextRaw = e.target.value
                           if (editingKeyRef.current === key) editingKeyRef.current = null
                           editOriginRawRef.current = null
-                          setFocusedKey(k => k === key ? null : k)
+                          // Sticky focus: blur does not clear focusedKey (toolbar clicks blur the cell);
+                          // only sheet switch / row-column delete / grid shrink reset it.
                           delete lastPushedRef.current[key]
                           delete pushedRawRef.current[key]
                           setRawEdits((prev) => {
@@ -804,7 +831,9 @@ export default function SheetEditor({ draft, savedDraft, setDraft, locale }: She
                         style={{
                           width: '100%',
                           boxSizing: 'border-box',
-                          border: '1px solid #ddd',
+                          // border comes from .bp-sheet-input CSS (transparent idle, focus ring on
+                          // focus); the grid line is the theme-driven td border, so no hardcoded
+                          // light-mode #ddd here (it was the only grid line visible in dark mode).
                           padding: '4px 6px',
                           fontWeight: st?.font?.bold ? 700 : undefined,
                           fontStyle: st?.font?.italic ? 'italic' : undefined,

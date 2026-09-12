@@ -478,7 +478,28 @@ ok(existsSync(file), 'SheetEditor.tsx exists')
   // (f) toolbar state reflects focused cell, disabled when none focused
   ok(/activeStyle/.test(src) && /focusedKey/.test(src), 'toolbar reads from focused cell (activeStyle + focusedKey)')
   ok(/data-active/.test(src), 'toggle buttons expose pressed state via data-active')
-  ok(/disabled=\{focusedKey == null\}/.test(src), 'controls disabled when no cell focused')
+  ok(/disabled=\{focusedKey == null\}/.test(src), 'controls disabled when no active cell (gate unchanged)')
+  // (f2) sticky-focus contract — bug fix: a toolbar click must not lose the target cell.
+  //  - every style control preventDefaults mousedown so the click does not move focus off the cell
+  //  - blur no longer clears focusedKey (it used to, which re-rendered the controls as disabled)
+  //  - sheet switch / deleted row-column / grid shrink still clear it
+  ok(/const keepCellFocus = \(e: React\.MouseEvent\) => e\.preventDefault\(\)/.test(src), 'keepCellFocus helper (preventDefault on mousedown) defined')
+  {
+    const wired = [...src.matchAll(/onMouseDown=\{keepCellFocus\}/g)].length
+    ok(wired >= 7, 'all 7 style-control source sites wire onMouseDown={keepCellFocus} (= 14 rendered controls: B/I/U + 6 swatches + clear fill + 3 align + clear formatting), found ' + wired)
+    const selectTag = src.slice(src.indexOf('<select aria-label="Number format"'), src.indexOf('</select>'))
+    ok(selectTag.length > 0 && !/onMouseDown/.test(selectTag), 'number-format select keeps native mousedown (no preventDefault)')
+  }
+  ok(!/setFocusedKey\(k => k === key \? null : k\)/.test(src), 'blur no longer clears focusedKey (sticky focus)')
+  ok(/Sticky focus/.test(src), 'sticky-focus rationale documented in source')
+  {
+    const flushBody = src.slice(src.indexOf('const flushPendingForSwitch'), src.indexOf('// Dirty: per-tab'))
+    ok(flushBody.includes('setFocusedKey(null)'), 'sheet switch / add / delete still clear sticky focus')
+    const structuralBody = src.slice(src.indexOf('const runStructural'), src.indexOf('const commitResize'))
+    ok(structuralBody.includes('setFocusedKey(null)'), 'deleting the focused row/column clears sticky focus')
+    ok(/op === 'deleteRow' \|\| op === 'deleteCol'/.test(structuralBody), 'clear happens on the delete ops only')
+  }
+  ok(/r >= effectiveRows \|\| c >= effectiveCols/.test(src), 'range guard clears focus when the target cell leaves the grid')
   ok(/activeStyle\?\.font\?\.bold/.test(src) && /activeStyle\?\.font\?\.italic/.test(src) && /activeStyle\?\.font\?\.underline/.test(src), 'bold/italic/underline pressed state from activeStyle')
   ok(/activeStyle\?\.fill\?\.fgColor/.test(src), 'fill pressed state from activeStyle')
   ok(/activeStyle\?\.alignment/.test(src), 'alignment pressed state from activeStyle')
