@@ -155,11 +155,11 @@ assert(cf.format === 'file', 'corrupt → file (fail-open)')
   const preload = readFileSync(new URL('../../preload/index.ts', import.meta.url), 'utf8')
   assert(preload.includes('artifactReingest'), 'preload exposes artifactReingest')
   const av = readFileSync(new URL('../../renderer/src/output/ArtifactView.tsx', import.meta.url), 'utf8')
-  assert(av.includes('从源文件刷新'), 'ArtifactView has refresh label')
-  assert(av.includes('CURRENT_PIPELINE_VERSION'), 'ArtifactView checks version')
-  assert(av.includes('window.confirm'), 'ArtifactView confirms')
-  assert(av.includes('丢弃'), 'confirm says edits discarded')
-  assert(av.includes('不会修改'), 'confirm says source untouched')
+  // "refresh from source" button removed by request: the renderer must no longer
+  // expose or call it; the host channel above stays available for future use.
+  assert(!av.includes('从源文件刷新'), 'ArtifactView has no refresh-from-source button')
+  assert(!av.includes('artifactReingest'), 'ArtifactView does not call artifact:reingest')
+  assert(av.includes('window.confirm'), 'ArtifactView still confirms destructive actions')
 }
 // runtime re-ingest-ish: prove ingest + stamp preserves id/title and bumps version
 {

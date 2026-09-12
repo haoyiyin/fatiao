@@ -51,6 +51,11 @@
   overflow: auto;
   display: flex;
   justify-content: center;
+  /* Do not let the flex line stretch the canvas wrapper to the viewport height:
+     with `overflow: hidden` on the wrapper, a taller page canvas gets clipped and
+     the scroll container sees no overflow, so the lower part of the page becomes
+     unreachable. `flex-start` sizes the wrapper to its content instead. */
+  align-items: flex-start;
   padding: 16px;
   width: 100%;
   background: var(--ft-bg-canvas);

@@ -6,7 +6,6 @@ import { Markdown } from '../chat/Markdown'
 import type { ArtifactFormat } from '../types/session'
 import { toEditorContent, type EditorContent } from './artifactContent'
 import { PdfViewer } from './pdf/PdfViewer'
-import { CURRENT_PIPELINE_VERSION } from '@fatiao/shared'
 
 const { Text } = Typography
 
@@ -341,34 +340,10 @@ export default function ArtifactView({ artifactId, sessionId }: ArtifactViewProp
       const t = toEditorContent(data.content).type
       return t === 'html' || t === 'pdf' || t === 'image' || t === 'file'
     })()
-  const needsRefresh = data != null && (data.pipelineVersion == null || data.pipelineVersion < CURRENT_PIPELINE_VERSION)
-  const canReingest = needsRefresh && (() => {
-    const c = data?.content as unknown as Record<string, unknown> | undefined
-    const sp = typeof data?.sourcePath === 'string' ? data.sourcePath : ''
-    const cp = c && typeof c['path'] === 'string' ? (c['path'] as string) : ''
-    return !!(sp || cp)
-  })()
-  const handleReingest = async (): Promise<void> => {
-    const msg = locale === 'zh'
-      ? '从源文件刷新将丢弃编辑器中的修改，但不会修改磁盘上的源文件。是否继续？'
-      : 'Refresh from source will discard edits made in the editor. The original file on disk will not be modified. Continue?'
-    if (!window.confirm(msg)) return
-    const res = (await (window.api as unknown as { artifactReingest: (p: { id: string }) => Promise<{ ok?: boolean; message?: string }> }).artifactReingest({ id: artifactId })) as { ok?: boolean; message?: string }
-    if (res?.ok) {
-      load()
-    } else {
-      window.alert(res?.message ?? (locale === 'zh' ? '刷新失败' : 'Refresh failed'))
-    }
-  }
+  // The "refresh from source" control was removed by request; the host-side
+  // `artifact:reingest` channel is intentionally kept (see ipc.ts / preload).
   return (
     <div className={isPreview ? 'ft-artifact-view ft-artifact-view--preview' : 'ft-artifact-view'}>
-      {canReingest && (
-        <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 0' }}>
-          <Button size="small" onClick={handleReingest}>
-            {locale === 'zh' ? '从源文件刷新' : 'Refresh from source'}
-          </Button>
-        </div>
-      )}
       {renderContent()}
     </div>
   )
