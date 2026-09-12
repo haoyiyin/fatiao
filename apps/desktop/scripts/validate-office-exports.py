@@ -13,6 +13,8 @@ if len(sys.argv) < 4:
     skip("missing args (need docx pptx xlsx paths)")
 
 docx_path, pptx_path, xlsx_path = sys.argv[1], sys.argv[2], sys.argv[3]
+# optional 4th: legacy `spreadsheet` export (header-first values must survive; must NOT be ExcelJS)
+legacy_path = sys.argv[4] if len(sys.argv) > 4 else None
 
 try:
     import docx
@@ -191,5 +193,51 @@ try:
         fail(f"xlsx B2 fill fgColor expected FFEEAA got {repr(hexv)}")
 except Exception as e:
     fail(f"xlsx B2 fill check failed: {e}")
+
+# ---- legacy `spreadsheet` export checks ----
+if legacy_path:
+    import zipfile
+
+    expected_columns = ["Name", "Qty", "Price", "Empty", "Note"]
+    expected_rows = [
+        ["widget", "2", "3.5", "", "ok"],
+        ["", "", "", "", ""],
+        ["\u4e2d\u6587\u884c CJK", "10", "0", "", "\u5c3e"],
+        ["-5", "1", "1", "", "number-ish"],
+    ]
+
+    # (1) structural: the legacy branch must be written by our writer, not ExcelJS.
+    #     ExcelJS emits xl/sharedStrings.xml and an empty <ext/> inside styles.xml <extLst>;
+    #     that empty <ext/> is what strict ISO-IEC29500 validation rejects.
+    try:
+        with zipfile.ZipFile(legacy_path) as z:
+            names = z.namelist()
+            styles = z.read("xl/styles.xml").decode("utf-8", "replace")
+    except Exception as e:
+        fail(f"legacy xlsx unreadable as zip: {e}")
+    if "xl/sharedStrings.xml" in names:
+        fail("legacy xlsx contains sharedStrings.xml (ExcelJS writer signature)")
+    if "<extLst" in styles or "<ext " in styles or "/><ext" in styles:
+        fail("legacy xlsx styles.xml contains extLst/ext (the strict-validation failure)")
+
+    # (2) values: header first, data rows follow, empty row preserved.
+    try:
+        wl = openpyxl.load_workbook(legacy_path, data_only=False)
+    except Exception as e:
+        fail(f"legacy xlsx open failed: {e}")
+    if wl.sheetnames != ["Sheet1"]:
+        fail(f"legacy xlsx expected one sheet named Sheet1, got {wl.sheetnames}")
+    wl_ws = wl.active
+    got_header = [wl_ws.cell(row=1, column=c + 1).value for c in range(len(expected_columns))]
+    if got_header != expected_columns:
+        fail(f"legacy xlsx header row mismatch: {got_header}")
+    for ri, row in enumerate(expected_rows):
+        for ci, want in enumerate(row):
+            got = wl_ws.cell(row=ri + 2, column=ci + 1).value
+            got_s = "" if got is None else str(got)
+            if got_s != want:
+                fail(f"legacy xlsx cell r{ri + 2}c{ci + 1} expected {want!r} got {got!r}")
+    if wl_ws.max_row != len(expected_rows) + 1:
+        fail(f"legacy xlsx max_row expected {len(expected_rows) + 1} got {wl_ws.max_row} (empty row lost)")
 
 print("EXPORT VALIDATION PASS (docx/pptx/xlsx via third-party readers)")

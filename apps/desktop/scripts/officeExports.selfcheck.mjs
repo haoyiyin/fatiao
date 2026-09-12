@@ -10,6 +10,11 @@
  *
  * Note: plain `node` may not resolve .ts + path aliases (@fatiao/shared). If the
  * initial import fails, this script re-executes itself under `node --import tsx`.
+ *
+ * The 4th artifact below is the legacy `spreadsheet` export (export.ts), which used to be written
+ * by ExcelJS: its styles.xml carried an empty <ext/> inside <extLst>, rejected by strict
+ * ISO-IEC29500 validation. It must now be the same writer as `sheet` content and still round-trip
+ * header-first values through a third-party reader (openpyxl).
  */
 
 import { spawnSync } from 'node:child_process';
@@ -26,11 +31,13 @@ async function runWithWriters() {
   const { docToDocx } = await import('../src/main/artifact/docxOoxml.ts');
   const { deckToPptx } = await import('../src/main/artifact/pptxOoxml.ts');
   const { sheetToXlsx } = await import('../src/main/artifact/xlsxOoxml.ts');
+  const { exportArtifactFile } = await import('../src/main/artifact/export.ts');
 
   const dir = mkdtempSync(join(tmpdir(), 'fatiao-validate-'));
   const docxPath = join(dir, 'test.docx');
   const pptxPath = join(dir, 'test.pptx');
   const xlsxPath = join(dir, 'test.xlsx');
+  const legacyPath = join(dir, 'legacy.xlsx');
 
   // docx: heading; paragraph mixing plain/bold/italic runs with CJK; bullet list; 2x2 table
   const docModel = {
@@ -78,20 +85,45 @@ async function runWithWriters() {
     }],
   };
 
-  const [docxBuf, pptxBuf, xlsxBuf] = await Promise.all([
+  // Legacy `spreadsheet` content: exported through the product path (export.ts), which now routes
+  // it to sheetToXlsx instead of ExcelJS. ExcelJS's styles.xml carried an empty <ext/> in <extLst>
+  // that strict ISO-IEC29500 validation rejects.
+  const legacyDoc = {
+    id: 'selfcheck-legacy-spreadsheet',
+    title: 'legacy-spreadsheet',
+    content: {
+      format: 'spreadsheet',
+      columns: ['Name', 'Qty', 'Price', 'Empty', 'Note'],
+      rows: [
+        ['widget', '2', '3.5', '', 'ok'],
+        ['', '', '', '', ''],
+        ['\u4e2d\u6587\u884c CJK', '10', '0', '', '\u5c3e'],
+        ['-5', '1', '1', '', 'number-ish'],
+      ],
+    },
+  };
+
+  const [docxBuf, pptxBuf, xlsxBuf, legacyRes] = await Promise.all([
     docToDocx(docModel),
     deckToPptx(deckModel),
     sheetToXlsx(sheetModel),
+    exportArtifactFile(legacyDoc, { binary: true }),
   ]);
   writeFileSync(docxPath, docxBuf);
   writeFileSync(pptxPath, pptxBuf);
   writeFileSync(xlsxPath, xlsxBuf);
+  if (legacyRes.ext !== 'xlsx') {
+    console.error(`FAIL legacy spreadsheet resolved to .${legacyRes.ext}, expected .xlsx`);
+    process.exit(1);
+  }
+  writeFileSync(legacyPath, legacyRes.buffer);
 
   const pyScript = join(here, 'validate-office-exports.py');
+  const pyArgs = [pyScript, docxPath, pptxPath, xlsxPath, legacyPath];
   // Try python then python3
-  let res = spawnSync('python', [pyScript, docxPath, pptxPath, xlsxPath], { stdio: 'inherit' });
+  let res = spawnSync('python', pyArgs, { stdio: 'inherit' });
   if (res.error && res.error.code === 'ENOENT') {
-    res = spawnSync('python3', [pyScript, docxPath, pptxPath, xlsxPath], { stdio: 'inherit' });
+    res = spawnSync('python3', pyArgs, { stdio: 'inherit' });
   }
   if (res.error && res.error.code === 'ENOENT') {
     console.log('SKIPPED: python not available');

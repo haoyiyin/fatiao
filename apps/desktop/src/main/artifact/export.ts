@@ -1,6 +1,6 @@
 import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
-import ExcelJS from 'exceljs'
 import type { ArtifactDocumentType } from './schema'
+import type { SheetCell, SheetModel } from './officeModel'
 import { resolveArtifactPath } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -236,6 +236,35 @@ function csvQuote(value: string): string {
   return `"${safe.replace(/"/g, '""')}"`
 }
 
+// ── Legacy `spreadsheet` content → SheetModel ──
+// The legacy shape ({ columns, rows }) has no cell/coordinate model, so map it positionally:
+// header row is row 1, data rows follow. Every cell (including empty strings) is emitted so row
+// structure — and therefore the sheet's dimensions — survives the round trip instead of collapsing.
+
+function colLetterOf(index: number): string {
+  let n = index
+  let s = ''
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s
+    n = Math.floor(n / 26) - 1
+  } while (n >= 0)
+  return s
+}
+
+function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetModel {
+  const cells: SheetCell[] = []
+  let maxRow = 0
+  let maxCol = 0
+  const put = (row: number, col: number, v: string): void => {
+    cells.push({ ref: `${colLetterOf(col)}${row + 1}`, row, col, value: { t: 's', v } })
+    if (row > maxRow) maxRow = row
+    if (col > maxCol) maxCol = col
+  }
+  columns.forEach((header, c) => put(0, c, header))
+  rows.forEach((dataRow, ri) => dataRow.forEach((v, c) => put(ri + 1, c, v)))
+  return { version: 1, sheets: [{ name: 'Sheet1', cells, maxRow, maxCol }] }
+}
+
 // ── Main export ──
 
 export async function exportArtifactFile(
@@ -301,16 +330,13 @@ export async function exportArtifactFile(
       if (doc.content.format !== 'spreadsheet') {
         throw new Error('Content format mismatch for xlsx export')
       }
-      const wb = new ExcelJS.Workbook()
-      const ws = wb.addWorksheet('Sheet1')
-      // Header row
-      ws.addRow(doc.content.columns)
-      // Data rows
-      for (const row of doc.content.rows) {
-        ws.addRow(row)
-      }
-      const buf = await wb.xlsx.writeBuffer()
-      return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: Buffer.from(buf) }
+      // Legacy `spreadsheet` content goes through the same validated writer as `sheet` content.
+      // ExcelJS's styles.xml puts an empty <ext/> inside <extLst>, which Excel tolerates but strict
+      // ISO-IEC29500 validation (and picky third-party consumers) rejects — so it is not used to
+      // write xlsx here any more. CSV (`officeHtmlSanitize.ts`) is unaffected.
+      const { sheetToXlsx } = await import('./xlsxOoxml')
+      const buf = await sheetToXlsx(spreadsheetToSheetModel(doc.content.columns, doc.content.rows))
+      return { filename: `${safeName}.xlsx`, ext: 'xlsx', buffer: buf }
     }
 
     // ── MD / TXT / JSON (document markdown bytes, original ext) ──
