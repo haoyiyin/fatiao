@@ -194,29 +194,33 @@ for (const p of pkgs) {
 }
 
 // ── Part C: official XSD validation (optional) ─────────────────────────────────
-// The upstream validator covers docx/pptx only and explicitly refuses xlsx-family files,
-// so xlsx goes through the xl-family driver written for it (tmp_stubs/xlsx-validate.py).
-const validatorDir = process.env.OFFICE_XSD_DIR ?? join(here, '..', '..', '..', 'tmp_stubs', 'office-validator', 'office')
-const validator = join(validatorDir, 'validate.py')
-const xlsxValidator = join(here, '..', '..', '..', 'tmp_stubs', 'xlsx-validate.py')
+// Uses tmp_stubs/xsd-validate.py — a part-level driver over the official ISO-IEC29500-4 schemas.
+// The upstream validator it replaced was measured to skip parts whose schema it could not map or
+// compile (xl/worksheets/*, ppt masters/layouts), which made "passes XSD" vacuously true for exactly
+// the parts most likely to be wrong. This driver maps by part name, resolves the flat schema set with
+// a custom loader, and separates failures from KNOWN-NOISE (xml:space, which the schema omits but
+// Excel/PowerPoint emit themselves). Set OFFICE_XSD_DIR to point at another schema/validator checkout.
+const xsdDriver = process.env.OFFICE_XSD_DRIVER
+  ?? [join(here, 'validate-office-xsd.py'), join(here, '..', '..', '..', 'tmp_stubs', 'xsd-validate.py')]
+       .find((candidate) => existsSync(candidate))
+  ?? join(here, 'validate-office-xsd.py')
 const dir = mkdtempSync(join(tmpdir(), 'opc-xsd-'))
+if (!existsSync(xsdDriver)) {
+  console.log(`SKIP xsd: no part-level driver at ${xsdDriver} (set OFFICE_XSD_DIR to enable; parts A and B above still run)`)
+}
 for (const p of pkgs) {
-  const isXlsx = p.label === 'xlsx'
-  const tool = isXlsx ? xlsxValidator : validator
-  if (!existsSync(tool)) {
-    console.log(`SKIP xsd: ${p.label} — no validator at ${tool} (set OFFICE_XSD_DIR to enable; parts A and B above still run)`)
-    continue
-  }
+  if (!existsSync(xsdDriver)) break
   const f = join(dir, `smoke.${p.label}`)
   writeFileSync(f, p.buf)
   let out = ''
   try {
-    out = execFileSync('python', [tool, f], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
+    out = execFileSync('python', [xsdDriver, f], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
   } catch (err) {
     out = String(err.stdout ?? '') + String(err.stderr ?? '')
   }
-  const ok = /PASSED/.test(out) && !/FAILED|RESULT: FAILED/.test(out)
-  check(ok, `xsd: ${p.label} passes the official ISO-IEC29500 schema validation${ok ? '' : ` — ${out.split('\n').filter((l) => l.includes('error') || l.includes('FAILED')).slice(0, 2).join(' | ').slice(0, 200)}`}`)
+  const line = out.split('\n').find((l) => l.startsWith('PASS ') || l.startsWith('FAIL ')) ?? ''
+  const ok = line.startsWith('PASS ') && !/^FAIL /m.test(out)
+  check(ok, `xsd: ${p.label} every part validates against the ISO-IEC29500 schemas${ok ? ` — ${line.replace(/\s+—\s+/, ' — ').trim()}` : ` — ${out.split('\n').filter((l) => l.includes('error') || l.startsWith('FAIL') || l.includes('- ')).slice(0, 2).join(' | ').slice(0, 220)}`}`)
 }
 
 if (failures > 0) {
