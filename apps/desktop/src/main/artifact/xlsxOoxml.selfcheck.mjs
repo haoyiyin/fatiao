@@ -837,4 +837,70 @@ async function stylesOf(buf){
   assert(mutProblems.length > 0 && mutProblems.some((p) => p.includes('missing <dimension ref>')), `25 mutation (strip dimension) turns gate red: ${mutProblems.join('; ')}`)
 }
 
+// 26. FILLED-CELL CONTRAST: a cell with a fill but no explicit font colour gets a contrast font colour
+// on export (dark fill → light text #F9FAFB, light fill → dark text #111827), mirroring the renderer's
+// `readableTextColor` (WCAG relative luminance, threshold lum > 0.5). Explicit font colours are never
+// overridden; cells with no resolvable fill colour (no fill / theme / gradient) are left untouched.
+{
+  const JSZip = (await import('jszip')).default
+  const mk = (ref, row, col, v, style) => ({ ref, row, col, value: { t: 's', v }, style })
+  const model26 = {
+    version: 1,
+    sheets: [{
+      name: 'C',
+      cells: [
+        mk('A1', 0, 0, 'dark', { fill: { pattern: 'solid', fgColor: '#0F1729', bgColor: '#0F1729' }, font: { size: 11, name: 'Arial' } }),
+        mk('B1', 0, 1, 'light', { fill: { pattern: 'solid', fgColor: '#F4F7FB', bgColor: '#F4F7FB' }, font: { size: 11, name: 'Arial' } }),
+        mk('C1', 0, 2, 'explicit', { fill: { pattern: 'solid', fgColor: '#0F1729' }, font: { size: 11, name: 'Arial', color: '#D32F2F' } }),
+        mk('D1', 0, 3, 'nofill', { font: { size: 11, name: 'Arial' } }),
+      ],
+      maxRow: 0, maxCol: 3,
+    }],
+  }
+  const buf26 = await sheetToXlsx(model26)
+  const p26 = tmpXlsx(buf26, 'contrast.xlsx')
+  const m26 = await parseSheet(p26)
+  const byRef26 = Object.fromEntries(m26.sheets[0].cells.map(c => [c.ref, c]))
+  assert(byRef26['A1'] && byRef26['A1'].style && byRef26['A1'].style.font && byRef26['A1'].style.font.color === '#F9FAFB', '26 dark fill → light text #F9FAFB')
+  assert(byRef26['B1'] && byRef26['B1'].style && byRef26['B1'].style.font && byRef26['B1'].style.font.color === '#111827', '26 light fill → dark text #111827')
+  assert(byRef26['C1'] && byRef26['C1'].style && byRef26['C1'].style.font && byRef26['C1'].style.font.color === '#D32F2F', '26 explicit font colour preserved (not overridden)')
+  assert(!byRef26['D1'].style || !byRef26['D1'].style.font || byRef26['D1'].style.font.color === undefined, '26 no-fill cell left untouched')
+  // XML-level: the contrast colours appear as AARRGGBB in the exported styles.xml
+  const sx26 = await stylesOf(buf26)
+  assert(/<color rgb="FFF9FAFB"\/>/.test(sx26), '26 styles.xml carries light font colour FFF9FAFB')
+  assert(/<color rgb="FF111827"\/>/.test(sx26), '26 styles.xml carries dark font colour FF111827')
+  assert(/<color rgb="FFD32F2F"\/>/.test(sx26), '26 styles.xml carries the author\'s explicit D32F2F unchanged')
+
+  // Mutation test: strip the contrast <color> from styles.xml (as if the fix were absent) → the gate
+  // that asserts the dark cell reads back light must turn red (font.color falls back to undefined).
+  const zip26 = await JSZip.loadAsync(buf26)
+  const stripped26 = (await zip26.file('xl/styles.xml').async('string'))
+    .replace(/<color rgb="FFF9FAFB"\/>/g, '')
+    .replace(/<color rgb="FF111827"\/>/g, '')
+  zip26.file('xl/styles.xml', stripped26)
+  const broken26 = Buffer.from(await zip26.generateAsync({ type: 'nodebuffer' }))
+  const mBroken26 = await parseSheet(tmpXlsx(broken26, 'contrast-broken.xlsx'))
+  const byRefBroken26 = Object.fromEntries(mBroken26.sheets[0].cells.map(c => [c.ref, c]))
+  assert(!(byRefBroken26['A1'] && byRefBroken26['A1'].style && byRefBroken26['A1'].style.font && byRefBroken26['A1'].style.font.color === '#F9FAFB'), '26 mutation (strip contrast colour) turns the gate red: dark cell no longer light text')
+}
+
+// 27. MULTI-SHEET STYLE ISOLATION: cells at the same (row,col) in different sheets keep their own
+// style (round9-C: the styleIdxOf key was row:col-only, so a cell in one sheet stole the style of the
+// same-position cell in another sheet).
+{
+  const model27 = {
+    version: 1,
+    sheets: [
+      { name: 'S1', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'red' }, style: { font: { color: '#FF0000' } } }], maxRow: 0, maxCol: 0 },
+      { name: 'S2', cells: [{ ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'blue' }, style: { font: { color: '#0000FF' } } }], maxRow: 0, maxCol: 0 },
+    ],
+  }
+  const buf27 = await sheetToXlsx(model27)
+  const m27 = await parseSheet(tmpXlsx(buf27, 'multi-style.xlsx'))
+  const s1 = Object.fromEntries(m27.sheets[0].cells.map(c => [c.ref, c]))
+  const s2 = Object.fromEntries(m27.sheets[1].cells.map(c => [c.ref, c]))
+  assert(s1['A1'] && s1['A1'].style && s1['A1'].style.font && s1['A1'].style.font.color === '#FF0000', '27 sheet1 A1 keeps its red font')
+  assert(s2['A1'] && s2['A1'].style && s2['A1'].style.font && s2['A1'].style.font.color === '#0000FF', '27 sheet2 A1 keeps its blue font (no cross-sheet contamination)')
+}
+
 console.log('xlsxOoxml.selfcheck: all passed')

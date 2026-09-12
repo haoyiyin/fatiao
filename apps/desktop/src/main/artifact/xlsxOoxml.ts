@@ -115,6 +115,48 @@ function cellXml(ref: string, value: CellValue, formula?: string, sIdx?: number 
 }
 
 
+// ── filled-cell text contrast (export side) ─────────────────────────────────────────────
+// A cell that carries a fill but no explicit font colour exports with the viewer's default text
+// colour (black), which is unreadable on a dark fill (black-on-dark) — and light fills show
+// white-on-white in dark-themed previews. The renderer already fixes the *display* case via
+// `readableTextColor` in apps/desktop/src/renderer/src/output/editors/sheetStyleEdits.ts; the
+// export path mirrors that rule so the written xlsx reads the same in Excel / other viewers.
+// Rule (identical to sheetStyleEdits.readableTextColor): WCAG relative luminance of the fill's
+// fgColor; lum > 0.5 → light fill → dark text (#111827), else → light text (#F9FAFB).
+// Only solid fgColor is ever stored on SheetFill (theme/indexed fills are resolved to hex — or
+// dropped — at ingest; gradients carry no fgColor), so a non-hex fgColor means "no resolvable
+// fill colour" and is left untouched. An explicit font colour always wins (author intent).
+// numFmt has no interaction: number formats never set a text colour.
+const CELL_TEXT_ON_LIGHT_FILL = '#111827'
+const CELL_TEXT_ON_DARK_FILL = '#F9FAFB'
+
+function readableTextColorForFill(fill: string | null | undefined): string | undefined {
+  const m = /^#?([0-9A-Fa-f]{6})$/.exec(String(fill ?? '').trim())
+  if (!m) return undefined
+  const n = parseInt(m[1], 16)
+  const channel = (v: number): number => {
+    const c = v / 255
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  }
+  const lum =
+    0.2126 * channel((n >> 16) & 255) + 0.7152 * channel((n >> 8) & 255) + 0.0722 * channel(n & 255)
+  return lum > 0.5 ? CELL_TEXT_ON_LIGHT_FILL : CELL_TEXT_ON_DARK_FILL
+}
+
+// Return the style a cell is exported with: if it has a resolvable fill colour and no explicit
+// font colour, clone the style with a contrast font colour. The clone is deliberate — `style.font`
+// may be a shared instance (several cells resolve to the same styles.fonts[i]), and mutating it
+// would leak the contrast colour onto every other cell using that font.
+function withFillContrast(style: SheetCellStyle | undefined): SheetCellStyle | undefined {
+  if (!style) return style
+  if (style.font?.color) return style
+  const fg = style.fill?.fgColor
+  if (!fg) return style
+  const contrast = readableTextColorForFill(fg)
+  if (!contrast) return style
+  return { ...style, font: { ...(style.font ?? {}), color: contrast } }
+}
+
 export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
@@ -188,10 +230,14 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
   // ponytail: fonts/fills/borders/numFmts/cellXfs are emitted; cellStyleXfs, cellStyles (named styles),
   // dxfs (conditional formats), tableStyles and protections are not modelled, so they are never written.
   const stylesWriter = createStylesWriter(model.styles)
+  // Keyed by sheetIndex:row:col — row/col are per-sheet (0-based), so a row:col-only key would let
+  // cells at the same position in different sheets steal each other's style (round9-C: multi-sheet
+  // workbooks cross-contaminated styles, e.g. 概览 B9 and 能力矩阵 B9).
   const styleIdxOf = new Map<string, number | null>()
-  for (const sh of sheets) {
+  for (let si = 0; si < sheets.length; si++) {
+    const sh = sheets[si]
     for (const c of sh.cells) {
-      styleIdxOf.set(`${c.row}:${c.col}`, stylesWriter.xfFor((c as { style?: SheetCellStyle }).style))
+      styleIdxOf.set(`${si}:${c.row}:${c.col}`, stylesWriter.xfFor(withFillContrast((c as { style?: SheetCellStyle }).style)))
     }
   }
   zip.file('xl/styles.xml', stylesWriter.toXml(), noFolders)
@@ -227,7 +273,7 @@ export async function sheetToXlsx(model: SheetModel): Promise<Buffer> {
         // Error cells: still emit t=e (no value), but skip? emit to preserve but parseSheet maps to t=e
         // We emit them; parseSheet will roundtrip.
       }
-      const xml = cellXml(outRef, c.value, c.formula, styleIdxOf.get(`${effRow}:${effCol}`) ?? null)
+      const xml = cellXml(outRef, c.value, c.formula, styleIdxOf.get(`${si}:${effRow}:${effCol}`) ?? null)
       const arr = byRow.get(effRow)
       if (arr) arr.push(xml)
       else byRow.set(effRow, [xml])
