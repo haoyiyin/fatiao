@@ -8,6 +8,7 @@ import { buildClrMap, parseSlideSize, loadSlideDom, shapesOf, shapeBox, readShap
 import type { DeckCtx } from './deckXml'
 import { readGraphicFrames, flattenGroups } from './deckFrame'
 import { buildThemeColors, readLayoutText, resolvePlaceholderBox } from './deckInherit'
+import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: orchestrator caps — per-slide blocks and total slides. Truncation preserves head, drops tail.
 // Upgrade when real decks exceed 200 blocks/slide or 500 slides (rare; virtualize or paginate).
@@ -684,10 +685,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
           let tm: RegExpExecArray | null
           const lines: string[] = []
           while ((tm = tRe.exec(slideXml))) {
-            const raw = tm[1]
-              .replace(/&#x([0-9a-fA-F]+);/g, (_: string, h: string) => String.fromCharCode(parseInt(h, 16)))
-              .replace(/&#(\d+);/g, (_: string, d: string) => String.fromCharCode(parseInt(d, 10)))
-              .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+            const raw = decodeXmlCharRefs(tm[1])
             if (raw.trim() !== '') lines.push(raw.trim())
           }
           if (lines.length > 0) {
@@ -698,7 +696,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         // resolve bg picture via same machinery as shape blipFill (r:embed -> rel target -> bytes -> refForBytes)
         let bgMediaRef;
         if (bgEmbed && imgRelMap.has(bgEmbed)) {
-          const tgt = imgRelMap.get(bgEmbed);
+          const tgt = imgRelMap.get(bgEmbed)!
           const full = resolveZipTarget(tgt, target.slice(0, target.lastIndexOf('/')));
           const fe = zip.file(full);
           if (fe) { try { const bytes = await fe.async('nodebuffer'); const buf = Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes); const ref=refForBytes(buf, full); if (ref) bgMediaRef=ref; } catch {} }

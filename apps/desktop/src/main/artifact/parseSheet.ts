@@ -2,6 +2,7 @@ import { readFileSync } from 'fs'
 import type { CellValue, SheetCell, SheetModel, SheetStyles, SheetTab, SheetMerge } from './officeModel'
 import { SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
 import { parseStylesXml, resolveCellStyle } from './sheetStyles'
+import { decodeXmlCharRefs } from './xmlCharRefs'
 
 // ponytail: minimal OOXML sheet parser — jszip + regex for the sheet part, real XML DOM (linkedom) for xl/styles.xml, no exceljs.
 // Drawings/charts/defaultColWidth/hidden ignored. Merged cells are parsed (display-only, no authoring/unmerge; outer border beyond the merged area not specially rendered) via XML DOM on the sheet part; widths/heights via regex; styling via sheetStyles.ts.
@@ -31,15 +32,11 @@ async function loadZip(abs: string, signal?: AbortSignal): Promise<import('jszip
   })
 }
 
+// ponytail: shared decoder — decodeXmlCharRefs (xmlCharRefs.ts) fixes non-BMP numeric char refs
+// (String.fromCharCode truncated &#128421; -> U+F5A5). Keep xmlDecode as a thin alias so the
+// many call sites below stay stable.
 function xmlDecode(s: string): string {
-  return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d: string) => String.fromCharCode(parseInt(d, 10)))
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&')
+  return decodeXmlCharRefs(s)
 }
 
 function colToIndex(col: string): number {

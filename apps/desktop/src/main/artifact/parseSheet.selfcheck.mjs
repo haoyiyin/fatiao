@@ -727,4 +727,21 @@ async function buildPaneXlsx(paneXml) {
   assert(byRef.C1?.t === 's' && byRef.C1?.v === 'ok', '32 sibling cell unaffected')
 }
 
+{
+  // 33. numeric char ref decoding + round-trip: astral emoji (&#128421;&#65039;) survives
+  // parseSheet -> sheetToXlsx -> parseSheet. This is the regression guard for the old
+  // String.fromCharCode(parseInt(...)) bug which truncated U+1F5A5 to U+F5A5 (private-use).
+  const { sheetToXlsx } = await jiti.import('./xlsxOoxml.ts')
+  const p = await buildRawXlsx(`<row r="1"><c r="A1" t="inlineStr"><is><t>&#128421;&#65039;</t></is></c></row>`)
+  const m1 = await parseSheet(p)
+  const a1 = m1.sheets[0].cells.find(c => c.ref === 'A1')
+  assert(a1 !== undefined && a1.value.t === 's', '33 A1 inlineStr parsed')
+  assert(a1.value.v === '🖥️', `33 A1 astral emoji decoded (got ${JSON.stringify(a1.value.v)}, codepoints ${Array.from(a1.value.v).map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase()).join(' ')})`)
+  const buf2 = await sheetToXlsx(m1)
+  const p2 = tmpFile('rt-emoji.xlsx', buf2)
+  const m2 = await parseSheet(p2)
+  const a2 = m2.sheets[0].cells.find(c => c.ref === 'A1')
+  assert(a2 !== undefined && a2.value.v === '🖥️', `33 round-trip preserves astral emoji (got ${JSON.stringify(a2?.value.v)}, codepoints ${Array.from(a2?.value.v ?? '').map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase()).join(' ')})`)
+}
+
 console.log('parseSheet.selfcheck: all passed')

@@ -418,4 +418,18 @@ function hexLum(hex) {
   assert(order === 'AAA/BBB', `16 attribute-order slide order AAA/BBB got ${order}`)
 }
 
+// ── 17. fallback a:t extraction decodes non-BMP numeric char refs (no blocks path) ──
+{
+  // Empty spTree (no sp/pic/graphicFrame) → main path yields zero blocks → legacy generic
+  // <a:t> regex fallback runs. A stray <a:t> carrying an astral emoji numeric char ref must
+  // decode to the real codepoint, not String.fromCharCode-truncated U+F5A5.
+  const slide = `<?xml version="1.0"?><p:sld xmlns:a="${A}" xmlns:r="${R}" xmlns:p="${P}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><mc:AlternateContent><mc:Choice Requires="a"><a:t>&#128421;&#65039;</a:t></mc:Choice></mc:AlternateContent></p:sld>`
+  const p = await buildPptxAdvanced({ slides: [slide] })
+  const m = await parseDeck(p)
+  assert(m !== null, '17a fallback slide parses')
+  const allLines = m.slides[0].blocks.flatMap(b => b.lines)
+  assert(allLines.length === 1, `17b fallback extracted exactly 1 line got ${JSON.stringify(allLines)}`)
+  assert(allLines[0] === '🖥️', `17c fallback astral emoji decoded (got ${JSON.stringify(allLines[0])}, codepoints ${Array.from(allLines[0]).map(c => 'U+' + c.codePointAt(0).toString(16).toUpperCase()).join(' ')})`)
+}
+
 console.log('ALL PASS')
