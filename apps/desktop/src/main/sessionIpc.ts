@@ -14,7 +14,6 @@ import {
   listIndexEntries,
   listDeletedIds,
   sessionStagingRootAbs,
-  deleteSessionStaging,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
@@ -314,7 +313,6 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       }
       clearTodoSession(sessionId)
       clearSubagentSession(sessionId)
-      deleteSessionStaging(sessionId)
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       try {

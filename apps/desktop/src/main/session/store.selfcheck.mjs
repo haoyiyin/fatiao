@@ -7,7 +7,7 @@
  * delete-by-relativeDir fallback (folder really removed), delete is final.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -31,6 +31,7 @@ const {
   listIndexEntries,
   pruneEmptySessions,
   pruneStagingDirs,
+  pruneOrphanSessionDirs,
   sessionTitleFrom,
   ensureSessionStagingUploadsDir,
   sessionStagingRootAbs,
@@ -214,6 +215,33 @@ try {
   writeFileSync(join(ensureSessionStagingUploadsDir(delDraft), 'y.txt'), 'y', 'utf8')
   deleteSessionStaging(delDraft)
   check('delete drops the staging dir', !existsSync(sessionStagingRootAbs(delDraft)))
+
+  // ── 12. orphan folder hygiene (folder on disk, index does not know it) ──
+  const past = new Date(Date.now() - 60 * 60 * 1000)
+  const age = (p) => utimesSync(p, past, past)
+
+  // (a) empty legacy shell → pruned
+  mkdirSync(join(sessionsDir, '20260102', '101010', 'pi-sessions'), { recursive: true })
+  age(join(sessionsDir, '20260102'))
+  // (b) young orphan → kept (may be a session being created right now)
+  mkdirSync(join(sessionsDir, '20260103', 'pi-sessions'), { recursive: true })
+  // (c) orphan with real content → kept
+  mkdirSync(join(sessionsDir, '20260104', 'uploads'), { recursive: true })
+  writeFileSync(join(sessionsDir, '20260104', 'uploads', 'keep.txt'), 'x', 'utf8')
+  age(join(sessionsDir, '20260104'))
+  // (d) legacy parent whose child is indexed → kept
+  mkdirSync(join(sessionsDir, '20260105', '120000', 'pi-sessions'), { recursive: true })
+  const idxNow = readIndex()
+  idxNow.items.push({ sessionId: 'sess-nested-1', relativeDir: '20260105/120000', createdDate: '20260105', folderName: '120000', createdAt: Date.now(), title: '嵌套会话' })
+  writeIndex(idxNow)
+  age(join(sessionsDir, '20260105'))
+
+  const orphanPruned = pruneOrphanSessionDirs()
+  check('orphan empty shell is pruned', orphanPruned.includes('20260102') && !existsSync(join(sessionsDir, '20260102')))
+  check('young orphan survives', existsSync(join(sessionsDir, '20260103')))
+  check('orphan with user content survives', existsSync(join(sessionsDir, '20260104', 'uploads', 'keep.txt')))
+  check('indexed nested session keeps its parent', existsSync(join(sessionsDir, '20260105', '120000')))
+  check('indexed nested session is still listed', listIndexEntries().some((it) => it.sessionId === 'sess-nested-1'))
 } finally {
   try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }
 }

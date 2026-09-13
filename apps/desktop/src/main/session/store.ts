@@ -84,6 +84,7 @@ export function setSessionsDataRoot(root: string): string[] {
   // rows) must not survive a restart as history entries.
   const pruned = pruneEmptySessions().pruned
   pruneStagingDirs()
+  pruneOrphanSessionDirs()
   return [...dropped, ...pruned]
 }
 
@@ -329,8 +330,7 @@ export function deleteSessionStaging(sessionId: string): void {
  * has staged files (crash between ensureDir and the move) is healed; a staging
  * dir without an index entry is an abandoned draft and is dropped after the
  * grace window (a draft attached seconds before a restart survives it).
- */
-export function pruneStagingDirs(now: number = Date.now()): string[] {
+ */export function pruneStagingDirs(now: number = Date.now()): string[] {
   const root = join(sessionsDir(), STAGING_DIRNAME)
   if (!existsSync(root)) return []
   const pruned: string[] = []
@@ -359,6 +359,59 @@ export function pruneStagingDirs(now: number = Date.now()): string[] {
   return pruned
 }
 
+/** True when a folder holds nothing but empty-session remnants (recursively). */
+function isEmptySessionShell(dir: string): boolean {
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return false
+  }
+  for (const e of entries) {
+    if (EMPTY_SESSION_ALLOWED.has(e)) continue
+    // any other entry must itself be an empty shell (legacy date/`<HHmmss>` nesting)
+    const p = join(dir, e)
+    try {
+      if (!statSync(p).isDirectory()) return false
+    } catch {
+      return false
+    }
+    if (!isEmptySessionShell(p)) return false
+  }
+  return true
+}
+
+/**
+ * Boot hygiene for orphan folders: a session folder the index does not know and
+ * that holds nothing but empty-session remnants is a leftover (crash during
+ * create, folder from an older build, emptied legacy layout). Real content —
+ * uploads, work files, transcripts — always keeps the folder.
+ */
+export function pruneOrphanSessionDirs(now: number = Date.now()): string[] {
+  const root = sessionsDir()
+  if (!existsSync(root)) return []
+  const indexed = new Set(loadIndex().items.map((it) => it.relativeDir.replace(/\\/g, '/')))
+  const pruned: string[] = []
+  for (const name of readdirSync(root)) {
+    if (name === 'index.json' || name === STAGING_DIRNAME || name === 'steam_autocloud.vdf') continue
+    if (indexed.has(name)) continue
+    const abs = join(root, name)
+    try {
+      if (!statSync(abs).isDirectory()) continue
+      if (now - statSync(abs).mtimeMs <= PRUNE_MIN_AGE_MS) continue
+      // legacy two-level layout: keep the parent while a child is indexed
+      const children = readdirSync(abs).map((n) => `${name}/${n}`)
+      if (children.some((c) => indexed.has(c))) continue
+      if (!isEmptySessionShell(abs)) continue
+      rmSync(abs, { recursive: true, force: true })
+      pruned.push(name)
+    } catch {
+      // unsafe name / fs error → leave it alone
+    }
+  }
+  return pruned
+}
+
 export function pruneEmptySessions(now: number = Date.now()): { pruned: string[] } {
   const idx = loadIndex()
   if (idx.items.length === 0) return { pruned: [] }
@@ -377,6 +430,12 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
           const uiEmpty = !existsSync(uiEvents) || readFileSync(uiEvents, 'utf-8').trim().length === 0
           if (onlyKnown && !sessionHasTranscript(it.relativeDir) && uiEmpty) {
             rmSync(abs, { recursive: true, force: true })
+            // A legacy two-level layout leaves an empty date parent behind —
+            // drop it too when it just became empty (never touch a non-empty one).
+            try {
+              const parent = resolve(abs, '..')
+              if (parent !== resolve(sessionsDir()) && readdirSync(parent).length === 0) rmSync(parent, { recursive: true, force: true })
+            } catch { /* parent busy / not inside root → keep */ }
             drop = true
           }
         }
@@ -589,7 +648,8 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
 }
 
 /**
- * Delete a session folder (recursive) and remove its index entry.
+ * Delete a session folder (recursive) and remove its index entry, plus its
+ * attach-before-send staging dir (if any) so nothing is left behind.
  * `relativeDir` is an optional fallback for sessions the renderer shows but the
  * index no longer knows (legacy rows deleted before index-delete existed) — the
  * folder still gets removed, otherwise the delete would leave files behind.
@@ -620,6 +680,7 @@ export function deleteSessionDir(
     } catch {
       // poisoned path or fs error — still drop index entry + tombstone
     }
+    deleteSessionStaging(safe)
     markDeleted(safe)
     return { removed: true, relativeDir: target }
   }
@@ -631,6 +692,7 @@ export function deleteSessionDir(
     idx.deleted = [...(idx.deleted ?? []), safe]
     saveIndex(idx)
   }
+  deleteSessionStaging(safe)
   return { removed: false }
 }
 
