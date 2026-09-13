@@ -11,9 +11,9 @@
  */
 import { createRoot } from 'react-dom/client'
 import { useCallback, useRef, useState } from 'react'
-import DocEditor from './output/editors/DocEditor'
-import SheetEditor from './output/editors/SheetEditor'
-import DeckEditor from './output/editors/DeckEditor'
+import MarkdownEditor from './output/editors/MarkdownEditor'
+import CsvEditor from './output/editors/CsvEditor'
+import WebDeckEditor from './output/editors/WebDeckEditor'
 import { PdfViewer } from './output/pdf/PdfViewer'
 import { SettingsProvider } from './state/SettingsContext'
 import type { EditorContent } from './output/artifactContent'
@@ -32,6 +32,9 @@ declare global {
       deckModel?: DeckModel
       deckStageEl?: Element | null
       deckStageEpoch?: number
+      markdownText?: string
+      csvCell?: string
+      webdeckPages?: number
     }
     __renderDeck?: () => void
     __renderPdf?: (dataUrl: string) => void
@@ -76,87 +79,59 @@ const initialDeck: DeckModel = {
   ],
 }
 
-function DocPane(): JSX.Element {
-  const [draft, setDraft] = useState<EditorContent>({ type: 'doc', doc: initialDoc })
+function MarkdownPane(): JSX.Element {
+  const [draft, setDraft] = useState<EditorContent>({ type: 'document', markdown: 'Hello *world*' })
   const onDraft = useCallback((next: EditorContent) => {
     setDraft(next)
-    if (next.type === 'doc') {
+    if (next.type === 'document') {
       ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
         ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-        docModel: next.doc,
+        markdownText: next.markdown,
       }
     }
   }, [])
-  return <DocEditor draft={draft} setDraft={onDraft} locale="en" />
-}
-
-function SheetPane(): JSX.Element {
-  const [draft, setDraft] = useState<EditorContent>({ type: 'sheet', sheet: initialSheet })
-  const onDraft = useCallback((next: EditorContent) => {
-    setDraft(next)
-    if (next.type === 'sheet') {
-      ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
-        ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-        sheetModel: next.sheet,
-      }
-    }
-  }, [])
-  return <SheetEditor draft={draft} setDraft={onDraft} locale="en" />
-}
-
-function DeckPane(): JSX.Element {
-  const [draft, setDraft] = useState<EditorContent>({ type: 'deck', deck: initialDeck })
-  const draftRef = useRef<EditorContent>({ type: 'deck', deck: initialDeck })
-  const stageElRef = useRef<Element | null>(null)
-  const onDraft = useCallback((next: EditorContent) => {
-    draftRef.current = next
-    setDraft(next)
-    if (next.type === 'deck') {
-      ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
-        ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-        deckModel: next.deck,
-      }
-    }
-  }, [])
-  if (!(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState?.deckModel) {
+  if (!(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState?.markdownText) {
     ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
       ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-      deckModel: initialDeck,
+      markdownText: 'Hello *world*',
     }
   }
-  ;(window as unknown as { __renderDeck?: Window['__renderDeck'] }).__renderDeck = () => {
-    const cur = draftRef.current as { deck: DeckModel }
-    const deck = cur.deck
-    const next: DeckModel = {
-      ...deck,
-      slides: deck.slides.map((s, i) =>
-        i === 0
-          ? { ...s, blocks: s.blocks.map((b, j) => (j === 0 ? { ...b, lines: ['edited once'] } : b)) }
-          : s,
-      ),
+  return <MarkdownEditor draft={draft} setDraft={onDraft} locale="en" showCode={true} />
+}
+
+function CsvPane(): JSX.Element {
+  const [draft, setDraft] = useState<EditorContent>({ type: 'spreadsheet', columns: ['A', 'B'], rows: [['1', '2'], ['3', '4']] })
+  const onDraft = useCallback((next: EditorContent) => {
+    setDraft(next)
+    if (next.type === 'spreadsheet') {
+      const cell = (next as { rows?: string[][] }).rows?.[0]?.[0] ?? (next as { columns?: string[] }).columns?.[0] ?? ''
+      ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
+        ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
+        csvCell: cell,
+      }
     }
-    onDraft({ type: 'deck', deck: next })
-  }
-  return (
-    <div
-      id="deck-pane"
-      ref={(el) => {
-        if (el) {
-          const iframe = el.querySelector('.bp-deck-stage-iframe') as Element | null
-          if (iframe) {
-            stageElRef.current = iframe
-            ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
-              ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
-              deckStageEl: iframe,
-              deckStageEpoch: Date.now(),
-            }
-          }
+  }, [])
+  return <CsvEditor draft={draft} setDraft={onDraft} locale="en" />
+}
+
+function WebDeckPane(): JSX.Element {
+  const initialHtml = '<!DOCTYPE html><html><head></head><body><section data-page="p1"><h2>Page One</h2><p>one</p></section><section data-page="p2"><h2>Page Two</h2><p>two</p></section><section class="page"><h2>Page Three</h2></section></body></html>'
+  const [draft, setDraft] = useState<EditorContent>({ type: 'html', html: initialHtml })
+  const onDraft = useCallback((next: EditorContent) => {
+    setDraft(next)
+    if (next.type === 'html') {
+      try {
+        const doc = new DOMParser().parseFromString(next.html, 'text/html')
+        const secs = Array.from(doc.body.querySelectorAll('section')).filter((el) => el.hasAttribute('data-page') || el.classList.contains('page') || el.classList.contains('slide'))
+        const n = secs.length || 1
+        ;(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState = {
+          ...(window as unknown as { __harnessState?: Window['__harnessState'] }).__harnessState,
+          webdeckPages: n,
         }
-      }}
-    >
-      <DeckEditor draft={draft} setDraft={onDraft} locale="en" />
-    </div>
-  )
+      } catch { /* ignore */ }
+    }
+  }, [])
+  return <WebDeckEditor draft={draft} setDraft={onDraft} locale="en" />
 }
 
 function PdfPane(): JSX.Element {
@@ -174,14 +149,14 @@ function Root(): JSX.Element {
   return (
     <SettingsProvider>
       <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-        <div id="doc-pane" style={{ height: 300, border: '1px solid var(--ft-border-strong)' }}>
-          <DocPane />
+        <div id="markdown-pane" style={{ height: 260, border: '1px solid var(--ft-border-strong)' }}>
+          <MarkdownPane />
         </div>
-        <div id="sheet-pane" style={{ height: 320, border: '1px solid var(--ft-border-strong)' }}>
-          <SheetPane />
+        <div id="csv-pane" style={{ height: 260, border: '1px solid var(--ft-border-strong)' }}>
+          <CsvPane />
         </div>
-        <div id="deck-pane" style={{ height: 320, border: '1px solid var(--ft-border-strong)' }}>
-          <DeckPane />
+        <div id="webdeck-pane" style={{ height: 340, border: '1px solid var(--ft-border-strong)' }}>
+          <WebDeckPane />
         </div>
         <div id="pdf-pane" style={{ flex: 1, minHeight: 200, border: '1px solid var(--ft-border-strong)' }}>
           <PdfPane />

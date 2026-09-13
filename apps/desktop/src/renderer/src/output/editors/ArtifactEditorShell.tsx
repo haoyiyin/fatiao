@@ -8,13 +8,8 @@ import ArtifactView from '../ArtifactView'
 import { getFormatIcon } from '../FormatGlyph'
 import { useArtifactDraft } from './useArtifactDraft'
 import MarkdownEditor from './MarkdownEditor'
-import WordEditor from './WordEditor'
-import HtmlEditor from './HtmlEditor'
-import PresentationEditor from './PresentationEditor'
-import SheetEditor from './SheetEditor'
-import SpreadsheetEditor from './SpreadsheetEditor'
-import DeckEditor from './DeckEditor'
-import DocEditor from './DocEditor'
+import CsvEditor from './CsvEditor'
+import WebDeckEditor from './WebDeckEditor'
 import type { ArtifactFormat } from '../../types/session'
 import type { ArtifactContent } from './useArtifactDraft'
 import { exportMenuItemsFor, type ExportItemKind } from './exportMenu'
@@ -161,12 +156,8 @@ function EditableEditor({
   const exportMenu = exportMenuItemsFor({ format, sourcePath })
   const downloadable = exportMenu.mode !== 'hidden'
 
-  const fromDocx =
-    typeof sourcePath === 'string' && /\.(docx|doc)$/i.test(sourcePath)
-  const htmlFromPptx = format === 'html' && typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)
   const showCodeToggle =
-    (format === 'document' && !isPlainTextSource(sourcePath)) ||
-    (format === 'html' && !fromDocx && !htmlFromPptx)
+    format === 'document' && !isPlainTextSource(sourcePath)
 
   const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
     if (exportState === 'exporting') return
@@ -362,8 +353,15 @@ function EditorBody({
   applyEpoch: number
   onEngineHistory: RegisterEngineHistory
 }): JSX.Element {
+  // Retired legacy types (doc/word/sheet/office) lazy-convert or read-only fallback
+  // parse*/render*/*Ooxml/officeIngest retained; only UI retired.
+  void lastSaved
+  void applyEpoch
+  void onEngineHistory
   switch (format) {
     case 'document':
+    case 'word':
+    case 'doc':
       return (
         <MarkdownEditor
           draft={draft}
@@ -373,75 +371,40 @@ function EditorBody({
           plainText={isPlainTextSource(sourcePath)}
         />
       )
-    case 'word':
-      return (
-        <WordEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} />
-      )
-    case 'html':
-      if (typeof sourcePath === 'string' && /\.pptx?$/i.test(sourcePath)) {
-        return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
-      }
-      return (
-        <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={showCode} applyEpoch={applyEpoch} />
-      )
-    case 'doc':
-      return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
-    case 'deck':
-      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} applyEpoch={applyEpoch} />
-    case 'sheet':
-      return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
     case 'spreadsheet':
-      return (
-        <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
-      )
-    case 'office':
-    case 'app':
-      // App format stays read-only
-      return (
-        <ArtifactView
-          artifactId={artifactId}
-          sessionId=""
-        />
-      )
-    case 'pdf':
-      // PDF stays read-only
-      return (
-        <ArtifactView
-          artifactId={artifactId}
-          sessionId=""
-        />
-      )
-    case 'image':
-      // Image stays read-only (chat + output preview only, no edit)
-      return (
-        <ArtifactView
-          artifactId={artifactId}
-          sessionId=""
-        />
-      )
+    case 'sheet':
+      return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
+    case 'html':
+    case 'deck':
+      return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} />
     case 'file': {
-      // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
-      if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
-      if (draft?.type === 'sheet') return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
-      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} applyEpoch={applyEpoch} />
-      const extPath =
-        sourcePath || (draft && draft.type === 'file' ? draft.path : '') || ''
-      if (/\.xlsx$/i.test(extPath) && draft?.type === 'spreadsheet')
-        return <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
-      if (/\.csv$/i.test(extPath) && draft?.type === 'spreadsheet')
-        return <SpreadsheetEditor draft={draft} setDraft={setDraft} locale={locale} />
-      if (/\.pptx?$/i.test(extPath) && draft?.type === 'html')
-        return <PresentationEditor draft={draft} setDraft={setDraft} locale={locale} />
-      if (/\.(docx|doc)$/i.test(extPath) && draft?.type === 'html')
+      const extPath = sourcePath || (draft && (draft as unknown as { path?: string }).path) || ''
+      if (/\.(docx|doc)$/i.test(extPath)) {
         return (
-          <HtmlEditor draft={draft} setDraft={setDraft} locale={locale} showCode={false} applyEpoch={applyEpoch} />
+          <MarkdownEditor
+            draft={draft}
+            setDraft={setDraft}
+            locale={locale}
+            showCode={showCode}
+            plainText={isPlainTextSource(sourcePath)}
+          />
         )
-      // file+office doc with previewHtml already mapped to type html above; if
-      // draft is still file (3b not yet done), keep read-only until hydrated.
+      }
+      if (/\.xlsx$/i.test(extPath) || /\.csv$/i.test(extPath)) {
+        return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
+      }
+      if (/\.pptx?$/i.test(extPath) || /\.html?$/i.test(extPath)) {
+        return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+      }
+      // legacy model hydrate early: draft.type doc/sheet/deck/html still routed above via format; for file fallback keep read-only
       return <ArtifactView artifactId={artifactId} sessionId="" />
     }
+    case 'office':
+    case 'app':
+    case 'pdf':
+    case 'image':
     default:
-      return <></>
+      return <ArtifactView artifactId={artifactId} sessionId="" />
   }
 }
 

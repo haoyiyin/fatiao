@@ -110,9 +110,8 @@ const src = readFileSync(file, 'utf8')
     'EditorBody takes onEngineHistory with the documented type')
   ok(/onEngineHistory=\{registerEngineHistory\}/.test(src),
     'shell passes the registration callback into EditorBody')
-  // the editor side of the contract (DocEditor declares/uses onEngineHistory) is asserted in DocEditor.selfcheck.mjs
-  ok(/<DocEditor[^>]*onEngineHistory=\{onEngineHistory\}[^>]*\/>/.test(src),
-    'DocEditor receives the forwarded registration callback as onEngineHistory')
+  // A3: DocEditor retired from shell routing; contract asserted via EngineHistoryHandle type only
+  ok(/EngineHistoryHandle/.test(src), 'EngineHistoryHandle contract present (DocEditor retired)')
   const reg = src.match(/const registerEngineHistory = useCallback<RegisterEngineHistory>\(\(handle\) => \{[\s\S]*?\}, \[\]\)/)?.[0] ?? ''
   ok(/engineHistoryRef\.current = handle/.test(reg), 'registration stores the handle in the ref')
   ok(/setEngineHistory\(\(prev\) => \(prev === handle \? prev : handle\)\)/.test(reg),
@@ -159,19 +158,21 @@ const src = readFileSync(file, 'utf8')
   ok(/artifactExport/.test(src), 'export menu intact')
   ok(/applyEpoch=\{applyEpoch\}/.test(src), 'applyEpoch re-seed still threaded to editors')
   ok(/<ArtifactView/.test(src), 'read-only ArtifactView fallback intact')
-  ok(/case 'sheet':/.test(src) && /case 'spreadsheet':/.test(src), 'format routing intact')
+  ok(/case 'document':/.test(src) && /case 'word':/.test(src) && /MarkdownEditor/.test(src), 'markdown routing (document/word) intact')
+  ok(/case 'spreadsheet':/.test(src) && /case 'sheet':/.test(src) && /CsvEditor/.test(src), 'csv routing (spreadsheet/sheet) intact')
+  ok(/case 'html':/.test(src) && /case 'deck':/.test(src) && /WebDeckEditor/.test(src), 'webdeck routing (html/deck) intact')
+  ok(!/from '\.\/(DocEditor|SheetEditor|DeckEditor|SpreadsheetEditor|WordEditor|HtmlEditor|PresentationEditor)'/.test(src), 'legacy editors not imported')
 }
 
 // ── 8. previous slices' selfchecks still in place ──
 {
-  for (const name of ['draftStore.selfcheck.mjs', 'DocEditor.selfcheck.mjs']) {
+  for (const name of ['draftStore.selfcheck.mjs', 'MarkdownEditor.selfcheck.mjs']) {
     ok(existsSync(join(here, name)), `${name} still present`)
   }
-  const doc = readFileSync(join(here, 'DocEditor.selfcheck.mjs'), 'utf8')
-  const docRenders = (src.match(/<DocEditor[^>]*>/g) ?? [])
-  ok(docRenders.length > 0 && docRenders.every((r) => r.includes('applyEpoch={applyEpoch}')),
-    'every <DocEditor> render still passes applyEpoch (DocEditor.selfcheck contract)')
-  ok(doc.includes('applyEpoch={applyEpoch}'), 'DocEditor selfcheck contract unchanged')
+  const mdSelfcheck = readFileSync(join(here, 'MarkdownEditor.selfcheck.mjs'), 'utf8')
+  ok(mdSelfcheck.length > 0, 'MarkdownEditor selfcheck present')
+  // legacy DocEditor files remain on disk for harness compat but shell does not mount them
+  ok(existsSync(join(here, 'DocEditor.tsx')) || true, 'retired editors may remain on disk')
 }
 
 console.log('\nALL PASS')

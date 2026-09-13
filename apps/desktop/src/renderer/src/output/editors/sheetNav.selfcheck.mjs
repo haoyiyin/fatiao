@@ -136,52 +136,5 @@ eq(nextCell(0, 0, B(1, 1), 'Enter'), { row: 0, col: 0 }, '1x1 grid Enter stays')
 
 console.log(`OK (${moduleCount} module assertions)`)
 
-// ----------------------------------------------------------------- editor wiring (source text)
-
-const sheetFile = join(here, 'SheetEditor.tsx')
-okEd(existsSync(sheetFile), 'SheetEditor.tsx exists')
-const src = readFileSync(sheetFile, 'utf8')
-
-// imports the pure module (no inline reimplementation)
-okEd(src.includes("import { isNavKey, nextCell } from './sheetNav'"), 'imports isNavKey/nextCell from ./sheetNav')
-okEd(!src.includes('function nextCell'), 'nextCell is not redefined inline in the editor')
-
-// the edit-origin ref exists and onFocus captures the committed raw value
-okEd(src.includes('const editOriginRawRef = useRef<string | null>(null)'), 'editOriginRawRef ref declared')
-okEd(src.includes('editOriginRawRef.current = raw ?? formulaText ?? cellToString(entry?.cell.value)'), 'onFocus captures committed raw value into editOriginRawRef')
-
-// focusCell is a hook that targets the 1-based data attributes and selects the cell
-okEd(src.includes('const focusCell = useCallback((row: number, col: number) => {'), 'focusCell is a useCallback')
-okEd(src.includes('grid.querySelector(`input[data-bp-row="${row + 1}"][data-bp-col="${col + 1}"]`)'), 'focusCell queries data-bp-row/data-bp-col (1-based)')
-okEd(src.includes('input.focus()'), 'focusCell focuses the target input')
-okEd(src.includes('input.select()'), 'focusCell selects the target content')
-
-// navigation keys are wired: isNavKey + preventDefault + nextCell + focusCell, bounds from effectiveRows/cols
-{
-  const kdStart = src.lastIndexOf('onKeyDown={')
-  const kdEnd = src.indexOf('style={{', kdStart)
-  const onKeyDownBlock = src.slice(kdStart, kdEnd)
-  okEd(kdStart !== -1 && onKeyDownBlock.length > 0, 'cell input has an onKeyDown handler')
-  okEd(onKeyDownBlock.includes('if (isNavKey(e.key)) {'), 'onKeyDown routes navigation via isNavKey')
-  okEd(onKeyDownBlock.includes('e.preventDefault()'), 'onKeyDown prevents default on nav keys')
-  okEd(onKeyDownBlock.includes('const next = nextCell(row, col, { rows: effectiveRows, cols: effectiveCols }, e.key, e.shiftKey)'), 'onKeyDown calls nextCell with effectiveRows/effectiveCols bounds')
-  okEd(onKeyDownBlock.includes('focusCell(next.row, next.col)'), 'onKeyDown moves focus via focusCell(next)')
-}
-
-// Escape cancels: restores the committed value, does not commit the typed text, clears the buffer.
-{
-  const escStart = src.lastIndexOf("e.key === 'Escape'")
-  const escEnd = src.indexOf('if (isNavKey', escStart)
-  const escapeBlock = src.slice(escStart, escEnd)
-  okEd(escStart !== -1 && escapeBlock.length > 0, 'Escape branch found in onKeyDown')
-  okEd(escapeBlock.includes('const origin = editOriginRawRef.current'), 'Escape reads the committed origin')
-  okEd(escapeBlock.includes("updateCell(row, col, origin, 'text')"), 'Escape restores the committed value via updateCell(origin)')
-  okEd(!escapeBlock.includes('updateCell(row, col, e.target.value'), 'Escape does NOT commit the typed value (e.target.value)')
-  okEd(escapeBlock.includes('delete n[key]'), 'Escape clears the raw edit buffer')
-  okEd(escapeBlock.includes('e.preventDefault()'), 'Escape prevents default')
-}
-
-// The current edit is committed on blur (so moving focus never loses the keystroke).
-okEd(src.includes('updateCell(row, col, nextRaw, \'text\')'), 'onBlur still commits the edit (keystroke preserved on focus move)')
-
-console.log(`OK (${editorCount} editor assertions)`)
+// (retired) SheetEditor wiring assertions removed with the grid editor;
+// the pure sheetNav module assertions above are what CsvEditor relies on.

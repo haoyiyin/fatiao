@@ -1,0 +1,73 @@
+// importRouting.ts — pure decision table for Office → native SoR
+// No fs / no electron import. Keep table exhaustive + mutation-testable.
+
+export type ImportTarget = 'markdown' | 'csv' | 'html' | 'passthrough'
+
+export type ImportRoute = {
+  ext: string          // normalized lower ext with dot, e.g. ".docx"
+  target: ImportTarget // native artifact intent
+  office: boolean      // true => source is Office file (delete after successful convert when jailed)
+  lossy: boolean       // true => conversion degrades layout/styles
+  via: string | null   // converter module hint
+  deleteSource: boolean // office && inSession
+}
+
+const TABLE: Record<string, { target: ImportTarget; office: boolean; via: string | null }> = {
+  '.docx': { target: 'markdown', office: true, via: 'convertToMd' },
+  '.doc':  { target: 'markdown', office: true, via: 'convertToMd' },
+  '.xlsx': { target: 'csv', office: true, via: 'convertSpreadsheet' },
+  '.xls':  { target: 'csv', office: true, via: 'convertSpreadsheet' },
+  '.csv':  { target: 'csv', office: false, via: null },
+  '.pptx': { target: 'html', office: true, via: 'convertDeck' },
+  '.ppt':  { target: 'html', office: true, via: 'convertDeck' },
+  '.html': { target: 'html', office: false, via: null },
+  '.htm':  { target: 'html', office: false, via: null },
+  '.md':   { target: 'markdown', office: false, via: null },
+  '.mdx':  { target: 'markdown', office: false, via: null },
+}
+
+export function normalizeExt(ext: string): string {
+  if (!ext) return ''
+  return ext.trim().toLowerCase()
+}
+
+export function isOfficeExt(ext: string): boolean {
+  const r = TABLE[normalizeExt(ext)]
+  return !!r?.office
+}
+
+export function getImportRoute(ext: string, inSession: boolean): ImportRoute {
+  const n = normalizeExt(ext)
+  const hit = TABLE[n]
+  if (hit) {
+    return {
+      ext: n,
+      target: hit.target,
+      office: hit.office,
+      lossy: hit.office, // only Office conversions are lossy; natives are lossless
+      via: hit.via,
+      deleteSource: hit.office && !!inSession,
+    }
+  }
+  return { ext: n, target: 'passthrough', office: false, lossy: false, via: null, deleteSource: false }
+}
+
+// Human-readable structured import result for renderer toast/i18n (A3 consumes keys).
+export type ImportResultInfo = {
+  converted: boolean
+  convertedFrom?: string
+  convertedTo?: ImportTarget
+  deletedOriginal: boolean
+  lossy: boolean
+  warnings: string[]
+  reason?: string
+}
+
+export function importResultMessage(info: ImportResultInfo): string {
+  if (!info.converted) return info.reason ?? ''
+  const map: Record<string, string> = { markdown: 'Markdown', csv: 'CSV', html: 'HTML' }
+  const to = info.convertedTo ? (map[info.convertedTo] ?? info.convertedTo) : ''
+  const del = info.deletedOriginal ? '原件已删除' : '原件保留'
+  const loss = info.lossy ? '转换有损（样式与版式会降级）' : ''
+  return `已转换为 ${to}、${del}${loss ? '、' + loss : ''}`
+}

@@ -1,0 +1,559 @@
+// exportFormats.ts — orchestration md→DocModel, csv→SheetModel, html→DeckModel
+// Reuses docxOoxml / xlsxOoxml / pptxOoxml + pdf pipeline; does not invent OOXML.
+// Image budget: single raw ≤4MB, card total ≤24MB (base64 data URL → bytes).
+
+import type { DocBlock, DocModel, DocRun, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
+
+const SINGLE_LIMIT = 4 * 1024 * 1024
+const TOTAL_LIMIT = 24 * 1024 * 1024
+
+// ── data URL helpers (exported for mutation test) ───────────────────────────
+
+export function parseDataUrl(url: string): { mime: string; bytes: Buffer } | null {
+  const m = /^data:([^;,]+)(;base64)?,(.*)$/i.exec(url.trim())
+  if (!m) return null
+  const mime = m[1].toLowerCase()
+  const isB64 = !!m[2]
+  const data = m[3]
+  try {
+    const bytes = isB64 ? Buffer.from(data, 'base64') : Buffer.from(decodeURIComponent(data), 'utf-8')
+    return { mime, bytes }
+  } catch { return null }
+}
+
+function mimeToExt(mime: string): string {
+  switch (mime.toLowerCase().split(';')[0].trim()) {
+    case 'image/png': return 'png'
+    case 'image/jpeg': case 'image/jpg': return 'jpg'
+    case 'image/gif': return 'gif'
+    case 'image/bmp': return 'bmp'
+    case 'image/webp': return 'webp'
+    case 'image/svg+xml': return 'svg'
+    default: return 'png'
+  }
+}
+
+export interface DecodedImage { alt: string; mime: string; ext: string; bytes: Buffer; dataUrl: string }
+
+export function collectDataUrlImages(mdOrHtml: string, opts?: { singleLimit?: number; totalLimit?: number }): { images: DecodedImage[]; warnings: string[] } {
+  const singleLimit = opts?.singleLimit ?? SINGLE_LIMIT
+  const totalLimit = opts?.totalLimit ?? TOTAL_LIMIT
+  const warnings: string[] = []
+  const images: DecodedImage[] = []
+  // markdown: ![alt](data:...)  and html: <img src="data:..."> or src='data...'
+  const mdRe = /!\[([^\]]*)\]\((data:[^)]+)\)/g
+  const htmlRe = /<img[^>]*\ssrc\s*=\s*["'](data:[^"']+)["'][^>]*>/gi
+  let total = 0
+  const seen = new Set<string>()
+  const push = (alt: string, dataUrl: string) => {
+    if (seen.has(dataUrl)) return
+    seen.add(dataUrl)
+    const parsed = parseDataUrl(dataUrl)
+    if (!parsed) { warnings.push(`skip invalid data URL alt="${alt.slice(0,40)}"`); return }
+    if (parsed.bytes.length > singleLimit) { warnings.push(`skip image alt="${alt.slice(0,40)}" ${parsed.bytes.length} > single ${singleLimit}`); return }
+    if (total + parsed.bytes.length > totalLimit) { warnings.push(`skip image alt="${alt.slice(0,40)}" total budget exceeded`); return }
+    total += parsed.bytes.length
+    images.push({ alt: alt || 'image', mime: parsed.mime, ext: mimeToExt(parsed.mime), bytes: parsed.bytes, dataUrl })
+  }
+  let m: RegExpExecArray | null
+  while ((m = mdRe.exec(mdOrHtml))) push(m[1], m[2])
+  while ((m = htmlRe.exec(mdOrHtml))) {
+    const src = m[1]
+    // try alt attr from same tag
+    const altM = /alt\s*=\s*["']([^"']*)["']/i.exec(m[0])
+    push(altM ? altM[1] : 'image', src)
+  }
+  if (warnings.length) for (const w of warnings) console.warn('[exportFormats] ' + w)
+  return { images, warnings }
+}
+
+// ── markdown → DocModel ─────────────────────────────────────────────────────
+
+function mdInlineToRuns(text: string): DocRun[] {
+  // keep **bold** and *italic* as separate runs; strip markers rather than emit styled html
+  // ponytail: inline image syntax not emitted as runs — extracted separately. Upgrade when DocModel gets image block.
+  const runs: DocRun[] = []
+  // strip image markers already handled upstream? leave them as alt text
+  text = text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_m, alt) => alt || '')
+  // tokenize **b** and *i*
+  const re = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    if (m.index > last) {
+      const t = text.slice(last, m.index)
+      if (t) runs.push({ text: t })
+    }
+    const tok = m[0]
+    if (tok.startsWith('**')) runs.push({ text: tok.slice(2, -2), bold: true })
+    else if (tok.startsWith('*')) runs.push({ text: tok.slice(1, -1), italic: true })
+    else if (tok.startsWith('`')) runs.push({ text: tok.slice(1, -1) })
+    last = m.index + tok.length
+  }
+  if (last < text.length) runs.push({ text: text.slice(last) })
+  if (runs.length === 0) runs.push({ text })
+  return runs.filter(r => r.text.length > 0)
+}
+
+function parseGfmTable(headerLine: string, sepLine: string, bodyLines: string[]): { header: string[]; rows: string[][] } | null {
+  if (!headerLine.includes('|') || !sepLine.includes('|')) return null
+  const sepCells = sepLine.split('|').map(s => s.trim()).filter(Boolean)
+  if (sepCells.length === 0 || !sepCells.every(c => /^:?-{1,}:?$/.test(c))) return null
+  const header = headerLine.split('|').map(s => s.trim()).filter(s => s !== '' || headerLine.trim().startsWith('|'))
+  // actually split and drop empty edges
+  const h2 = headerLine.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim())
+  const rows: string[][] = []
+  for (const l of bodyLines) {
+    if (!l.includes('|')) break
+    if (l.trim() === '') break
+    const cells = l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim())
+    rows.push(cells)
+  }
+  return { header: h2, rows }
+}
+
+export function markdownToDocModel(markdown: string): DocModel {
+  const blocks: DocBlock[] = []
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n')
+  let i = 0
+  let inCode = false
+  let codeBuf: string[] = []
+  const flushCode = () => {
+    if (codeBuf.length) {
+      // code block → paragraphs per line (DocModel has no code block kind; degrade to paragraph)
+      for (const l of codeBuf) blocks.push({ kind: 'paragraph', runs: [{ text: l || ' ' }] })
+      codeBuf = []
+    }
+  }
+  while (i < lines.length) {
+    const raw = lines[i]
+    const line = raw.trimEnd()
+    if (line.startsWith('```')) {
+      if (inCode) { flushCode(); inCode = false; } else { inCode = true }
+      i++; continue
+    }
+    if (inCode) { codeBuf.push(line); i++; continue }
+    if (line.trim() === '') { i++; continue }
+    // heading
+    const hm = /^(#{1,3})\s+(.*)$/.exec(line.trimStart())
+    if (hm) {
+      flushCode()
+      const lvl = hm[1].length as 1|2|3
+      const t = hm[2].trim()
+      if (t) blocks.push({ kind: 'heading', level: lvl, runs: mdInlineToRuns(t) })
+      i++; continue
+    }
+    // image-only line: ![alt](data:...)
+    const imgOnly = /^\s*!\[([^\]]*)\]\((data:[^)]+)\)\s*$/.exec(line)
+    if (imgOnly) {
+      // emit paragraph carrying alt (DocModel has no image kind)
+      const alt = imgOnly[1] || 'image'
+      blocks.push({ kind: 'paragraph', runs: [{ text: alt }] })
+      i++; continue
+    }
+    // GFM table: header + sep + body
+    if (line.includes('|') && i + 1 < lines.length && lines[i+1].includes('|') && /^[\s|:|-]+$/.test(lines[i+1])) {
+      const sep = lines[i+1]
+      const headerTrim = line.trim()
+      const sepTrim = sep.trim()
+      // quick sep validation
+      if (/^[\s|:-]+$/.test(sepTrim)) {
+        const body: string[] = []
+        let j = i + 2
+        while (j < lines.length && lines[j].includes('|') && lines[j].trim() !== '') { body.push(lines[j]); j++ }
+        const parsed = parseGfmTable(line, sep, body)
+        if (parsed) {
+          const allRows: DocRun[][][] = []
+          allRows.push(parsed.header.map(c => [{ text: c }]))
+          for (const r of parsed.rows) {
+            // pad/truncate to header width
+            const w = parsed.header.length
+            const cells: DocRun[][] = []
+            for (let k = 0; k < w; k++) cells.push([{ text: r[k] ?? '' }])
+            allRows.push(cells)
+          }
+          blocks.push({ kind: 'table', rows: allRows })
+          i = i + 2 + body.length
+          continue
+        }
+      }
+    }
+    // ordered list
+    const om = /^\s*\d+\.\s+(.*)$/.exec(line)
+    if (om) {
+      blocks.push({ kind: 'listItem', ordered: true, level: 0, runs: mdInlineToRuns(om[1]) })
+      i++; continue
+    }
+    // unordered list
+    const um = /^\s*[-*]\s+(.*)$/.exec(line)
+    if (um) {
+      blocks.push({ kind: 'listItem', ordered: false, level: 0, runs: mdInlineToRuns(um[1]) })
+      i++; continue
+    }
+    // paragraph (collect consecutive non-blank non-special lines)
+    let para = line.trim()
+    i++
+    while (i < lines.length) {
+      const nxt = lines[i]
+      if (nxt.trim() === '' || /^(#{1,3})\s+/.test(nxt.trimStart()) || /^\s*[-*]\s+/.test(nxt) || /^\s*\d+\.\s+/.test(nxt) || nxt.trimStart().startsWith('```') || /^\s*!\[.*\]\(data:/.test(nxt) || (nxt.includes('|') && i+1<lines.length && /^[\s|:|-]+$/.test(lines[i+1]))) break
+      para += ' ' + nxt.trim()
+      i++
+    }
+    if (para) blocks.push({ kind: 'paragraph', runs: mdInlineToRuns(para) })
+  }
+  flushCode()
+  return { version: 1, blocks }
+}
+
+// ── CSV → SheetModel (RFC4180) ──────────────────────────────────────────────
+
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let cur = ''
+  let inQuotes = false
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i+1] === '"') { cur += '"'; i += 2; continue }
+        inQuotes = false; i++; continue
+      }
+      cur += ch; i++; continue
+    } else {
+      if (ch === '"') { inQuotes = true; i++; continue }
+      if (ch === ',') { row.push(cur); cur = ''; i++; continue }
+      if (ch === '\r' && text[i+1] === '\n') { row.push(cur); rows.push(row); row=[]; cur=''; i+=2; continue }
+      if (ch === '\n' || ch === '\r') { row.push(cur); rows.push(row); row=[]; cur=''; i++; continue }
+      cur += ch; i++; continue
+    }
+  }
+  // trailing
+  if (inQuotes) { row.push(cur); rows.push(row) }
+  else if (cur !== '' || row.length > 0) { row.push(cur); rows.push(row) }
+  // drop single empty trailing row produced by final newline?
+  // keep as is — caller may trim
+  if (rows.length===1 && rows[0].length===1 && rows[0][0]==='') return []
+  // remove final empty row if text ended with newline
+  if (rows.length && rows[rows.length-1].length===1 && rows[rows.length-1][0]==='' && text.endsWith('\n')) {
+    // if last row is single empty due to trailing newline, drop it if previous row non-empty
+    rows.pop()
+  }
+  return rows
+}
+
+function colLetter(idx: number): string {
+  let n = idx, s=''
+  do { s = String.fromCharCode(65 + (n%26)) + s; n = Math.floor(n/26)-1 } while(n>=0)
+  return s
+}
+
+export function csvToSheetModel(csvText: string, opts?: { sheetName?: string }): SheetModel {
+  const grid = parseCsv(csvText)
+  if (grid.length === 0) return { version:1, sheets: [{ name: opts?.sheetName ?? 'Sheet1', cells: [], maxRow:0, maxCol:0 }] }
+  // RFC4180: no header assumption — treat all rows as data; max bounds same as SheetModel caps (but csv single sheet lossless)
+  const cells: SheetCell[] = []
+  let maxRow = grid.length - 1
+  let maxCol = 0
+  for (let r=0; r<grid.length; r++) {
+    const cols = grid[r]
+    if (cols.length -1 > maxCol) maxCol = cols.length -1
+    for (let c=0; c<cols.length; c++) {
+      const v = cols[c]
+      // empty string still emitted to preserve structure (sparse but need dimensions)
+      cells.push({ ref: `${colLetter(c)}${r+1}`, row:r, col:c, value:{ t:'s', v } })
+    }
+  }
+  const tab: SheetTab = { name: opts?.sheetName ?? 'Sheet1', cells, maxRow, maxCol }
+  return { version:1, sheets:[tab] }
+}
+
+// ── HTML pagination → DeckModel ─────────────────────────────────────────────
+
+export function htmlPaginationSections(html: string): string[] {
+  // returns outerHTML of each page section; no marker → single page (whole bodynode)
+  // Uses linkedom sync parse; falls back to single.
+  try {
+    // lazy import to avoid top-level side effects in tests
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { parseHTML } = require('linkedom')
+    const wrapped = html.trimStart().startsWith('<html') || html.trimStart().startsWith('<!doctype') ? html : `<html><body>${html}</body></html>`
+    const { document } = parseHTML(wrapped)
+    const nodes = document.querySelectorAll('section[data-page], section.page, section.slide')
+    if (nodes.length > 0) return Array.from(nodes).map((el: unknown)=> (el as Element).outerHTML)
+    // no marker → whole body as one page
+    const body = document.body
+    if (body) {
+      const inner = body.innerHTML.trim()
+      return [inner ? `<section data-page="1">${inner}</section>` : '<section data-page="1"></section>']
+    }
+    return [`<section data-page="1">${html}</section>`]
+  } catch {
+    return [`<section data-page="1">${html}</section>`]
+  }
+}
+
+function textFromHtml(html: string): string {
+  try {
+    const { parseHTML } = require('linkedom')
+    const { document } = parseHTML(`<body>${html}</body>`)
+    return (document.body.textContent ?? '').replace(/\s+/g,' ').trim()
+  } catch { return html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim() }
+}
+
+export function htmlToDeckModel(html: string): DeckModel {
+  const sections = htmlPaginationSections(html)
+  const slides: DeckModel['slides'] = []
+  for (let si=0; si<sections.length; si++) {
+    const sec = sections[si]
+    let doc: Document
+    try {
+      const { parseHTML } = require('linkedom')
+      const parsed = parseHTML(`<body>${sec}</body>`)
+      doc = parsed.document
+    } catch {
+      slides.push({ bg:'#FFFFFF', fg:'#111111', blocks:[{ x:5,y:5,w:90,h:90, lines:[textFromHtml(sec)], kind:'text' }] })
+      continue
+    }
+    const blocks: DeckBlock[] = []
+    const secEl = doc.querySelector('section') ?? doc.body
+    // Collect images
+    const imgs = Array.from(secEl.querySelectorAll('img')) as unknown as Element[]
+    // Collect tables
+    const tables = Array.from(secEl.querySelectorAll('table')) as unknown as Element[]
+    // Collect headings/paragraphs outside tables (in order)
+    // Simplified vertical layout: y cursor 5%, each block 14% height, full width 90%
+    let y = 5
+    const addTextBlock = (text: string) => {
+      if (!text) return
+      blocks.push({ x:5, y, w:90, h:12, lines:[text], kind:'text' })
+      y += 14
+      if (y>88) y=88
+    }
+    // title: first h1/h2/h3
+    const titleEl = secEl.querySelector('h1,h2,h3') as unknown as Element | null
+    if (titleEl) {
+      const t = (titleEl.textContent ?? '').replace(/\s+/g,' ').trim()
+      if (t) addTextBlock(t)
+    }
+    // paragraphs / li (skip those inside tables)
+    const walker = secEl.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6') as unknown as NodeListOf<Element>
+    for (const el of Array.from(walker)) {
+      if (el === titleEl) continue
+      // skip if inside table
+      let p: Element | null = el as Element
+      let insideTable = false
+      while (p) { if (p.tagName?.toLowerCase()==='table') { insideTable=true; break } p = p.parentElement as Element | null }
+      if (insideTable) continue
+      const t = (el.textContent ?? '').replace(/\s+/g,' ').trim()
+      // skip empty or duplicate of title already consumed
+      if (!t) continue
+      // avoid duplicate title text if already emitted (h1 case)
+      if (titleEl && t === (titleEl.textContent ?? '').trim()) continue
+      // skip if contains only image alt already handled
+      addTextBlock(t)
+    }
+    // tables → DeckBlock kind table
+    for (const tEl of tables) {
+      const rows = Array.from(tEl.querySelectorAll('tr')) as unknown as Element[]
+      const cells: (string|null)[][] = []
+      let maxCols=0
+      for (const tr of rows) {
+        const tds = Array.from(tr.querySelectorAll('td,th')) as unknown as Element[]
+        const row2: string[] = tds.map(td=> (td.textContent ?? '').replace(/\s+/g,' ').trim())
+        maxCols = Math.max(maxCols, row2.length)
+        cells.push(row2 as unknown as (string|null)[])
+      }
+      if (cells.length===0) continue
+      // normalize width
+      for (const r of cells) while (r.length < maxCols) r.push('')
+      blocks.push({ x:5, y, w:90, h: Math.min(30, 8 + cells.length*6), lines: cells.flat().filter((v:unknown): v is string => typeof v==='string' && v.length>0).slice(0,3), kind:'table', table:{ rows:cells.length, cols:maxCols, cells } })
+      y += 20
+    }
+    // images: each data-url becomes an image block; non-data urls degraded to text with alt
+    for (const img of imgs) {
+      const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
+      const alt = img.getAttribute('alt') ?? 'image'
+      if (src.startsWith('data:')) {
+        // keep as image block; DeckModel expects mediaRef sidecar — but for html→deck we use alt+dataUrl pattern
+        // Store dataUrl in alt for selfcheck? Actually store mediaRef as synthetic sha; for now keep alt with marker
+        // ponytail: html image data URL kept as image block with alt; pptx writer will need bytes via readMedia — caller can resolve via collectDataUrlImages.
+        blocks.push({ x:5, y, w:60, h:30, lines:[alt], kind:'image', alt, mediaRef: src.slice(0, 80) })
+        y += 32
+      } else if (src) {
+        addTextBlock(`[image: ${alt}]`)
+      }
+    }
+    // Degrade: if no blocks, add placeholder from raw text
+    if (blocks.length===0) {
+      const t = textFromHtml(sec)
+      blocks.push({ x:5, y:5, w:90, h:90, lines:[t || '(empty)'], kind:'text' })
+    }
+    // clamp y/h so not overflow 100%
+    slides.push({ bg:'#FFFFFF', fg:'#111111', blocks })
+  }
+  return { version:2, width:1280, height:720, slides }
+}
+
+// ── High-level buffers (reuse existing writers) ──────────────────────────────
+
+function imageDrawingXml(rId: string, alt: string, cxEmu: number, cyEmu: number): string {
+  const esc = alt.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+  return `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cxEmu}" cy="${cyEmu}"/><wp:docPr id="2" name="${esc}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="${esc}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+}
+
+export async function markdownToDocxBuffer(markdown: string): Promise<Buffer> {
+  const model = markdownToDocModel(markdown)
+  const { images } = collectDataUrlImages(markdown)
+  const { docToDocx } = await import('./docxOoxml')
+  // No images: straight through
+  if (images.length === 0) return docToDocx(model)
+  // Deduplicate by sha, assign rIds sequentially
+  const { createHash } = await import('crypto')
+  const seen = new Map<string, { img: DecodedImage; sha: string; rId: string }>()
+  // preserve first occurrence order for dedup
+  let ridCounter = 3 // rId1=styles, rId2=numbering already used by docToDocx
+  for (const img of images) {
+    const sha = createHash('sha1').update(img.bytes).digest('hex')
+    const key = `${sha}.${img.ext}`
+    if (!seen.has(key)) {
+      const rId = `rId${ridCounter++}`
+      seen.set(key, { img, sha, rId })
+    }
+  }
+  // Build dataUrl -> rId map (for para replacement & total dedup)
+  const urlToRid = new Map<string, string>()
+  for (const [key, v] of seen) {
+    // exact dataUrl -> rId
+    urlToRid.set(v.img.dataUrl, v.rId)
+  }
+  // Also dedup by dataUrl first-seen: if input has duplicate data URLs, collectDataUrlImages already dedups.
+  // Build drawing paragraphs for each unique image (in original order)
+  // We will inject drawings by replacing image-only paragraphs in document.xml.
+  // markdownToDocModel emits image-only line as <w:p> with alt text — replace that <w:p> with drawing.
+  // Simpler: patch docx after generation by string replacement.
+  const base = await docToDocx(model)
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(base)
+  // Add media parts deduped
+  for (const [key, v] of seen) {
+    const name = `word/media/${v.sha}.${v.img.ext}`
+    if (!zip.file(name)) zip.file(name, v.img.bytes, { createFolders: false } as any)
+  }
+  // Patch [Content_Types].xml
+  const ctFile = zip.file('[Content_Types].xml')
+  if (ctFile) {
+    let ct = await ctFile.async('string')
+    for (const [, v] of seen) {
+      const ext = v.img.ext.toLowerCase()
+      const mime = v.img.mime
+      if (!ct.includes(`Extension="${ext}"`)) ct = ct.replace('</Types>', `<Default Extension="${ext}" ContentType="${mime}"/></Types>`)
+    }
+    zip.file('[Content_Types].xml', ct, { createFolders: false } as any)
+  }
+  // Patch word/_rels/document.xml.rels
+  const relsFile = zip.file('word/_rels/document.xml.rels')
+  if (relsFile) {
+    let rels = await relsFile.async('string')
+    for (const [, v] of seen) {
+      const rId = v.rId
+      if (!rels.includes(`Id="${rId}"`)) {
+        rels = rels.replace('</Relationships>', `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${v.sha}.${v.img.ext}"/></Relationships>`)
+      }
+    }
+    zip.file('word/_rels/document.xml.rels', rels, { createFolders: false } as any)
+  }
+  // Replace image-alt paragraphs with drawings.
+  // markdownToDocModel emits for image-only line: <w:p><w:r><w:t>alt</w:t></w:r></w:p>
+  // But alt text may be stripped per image; we match paragraohs whose text equals an image alt.
+  // More robust: we know images in order; find paras whose run text equals alt of any image and replace sequentially.
+  let docXml = await (zip.file('word/document.xml')!.async('string') as Promise<string>)
+  // Collect alt -> rId order (images preserve markdown appearance order)
+  const ordered = [...seen.values()] // insertion order = appearance order
+  // Build alt set deduped: if two images have same alt, we still map by position
+  // So iterate paras and replace up to ordered.length paras that contain alt matching an image
+  // Strategy: for each unique image, replace first matching paragraph whose inner text === alt
+  let cursor = 0
+  for (const entry of ordered) {
+    const alt = entry.img.alt || 'image'
+    const escAlt = alt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') // not used for regex; we search literal string in xml
+    // Find paragraph containing this alt as runs text
+    // Pattern: <w:p>...<w:t ...>alt</w:t>...</w:p>  (single run)
+    // alt is xmlEscaped in doc? docToDocx xmlEscape does &amp; etc. So search escaped form too.
+    const xmlEsc = alt.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;')
+    // Try to locate paragraph segment
+    // Find first <w:p> block that contains <w:t...>xmlEsc</w:t> after cursor
+    const searchFrom = docXml.indexOf('<w:p>', cursor)
+    // brute: scan paragraphs sequentially
+    let replaced = false
+    let pos = cursor
+    while (true) {
+      const pOpen = docXml.indexOf('<w:p>', pos)
+      if (pOpen === -1) break
+      const pClose = docXml.indexOf('</w:p>', pOpen)
+      if (pClose === -1) break
+      const pBlock = docXml.slice(pOpen, pClose + 6)
+      // check if this block text contains the alt (compare trimmed text extraction)
+      // simple: does block contain >xmlEsc< inside w:t
+      if (pBlock.includes(`>${xmlEsc}<`) || pBlock.includes(`>${alt}<`)) {
+        const cxEmu = 4572000 // ~5cm, const;
+        const cyEmu = 3429000
+        const drawing = imageDrawingXml(entry.rId, alt, cxEmu, cyEmu)
+        docXml = docXml.slice(0, pOpen) + drawing + docXml.slice(pClose + 6)
+        cursor = pOpen + drawing.length
+        replaced = true
+        break
+      }
+      pos = pClose + 6
+    }
+    if (!replaced) {
+      // fallback: inject drawing just before </w:body> (append)
+      const cxEmu = 4572000, cyEmu = 3429000
+      const drawing = imageDrawingXml(entry.rId, alt, cxEmu, cyEmu)
+      docXml = docXml.replace('</w:body>', drawing + '</w:body>')
+    }
+  }
+  // Ensure document xml declares needed namespaces for drawing (drawingml + wp + pic)
+  if (!docXml.includes('xmlns:wp=')) {
+    docXml = docXml.replace('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+  } else if (!docXml.includes('xmlns:r=')) {
+    docXml = docXml.replace('xmlns:wp=', 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp=')
+  }
+  zip.file('word/document.xml', docXml, { createFolders: false } as any)
+  const out = await zip.generateAsync({ type:'nodebuffer', compression:'DEFLATE' })
+  return Buffer.from(out)
+}
+
+export async function csvToXlsxBuffer(csvText: string): Promise<Buffer> {
+  const model = csvToSheetModel(csvText)
+  const { sheetToXlsx } = await import('./xlsxOoxml')
+  return sheetToXlsx(model)
+}
+
+export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
+  const model = htmlToDeckModel(html)
+  const { deckToPptx } = await import('./pptxOoxml')
+  const { images } = collectDataUrlImages(html)
+  if (images.length === 0) return deckToPptx(model)
+  // Map synthetic mediaRef (slice) → bytes for pptxOoxml readMedia callback
+  // htmlToDeckModel stored truncated data URL as mediaRef; resolve by matching prefix
+  const byPrefix = new Map<string, Buffer>()
+  for (const img of images) byPrefix.set(img.dataUrl.slice(0,80), img.bytes)
+  // Also need real sha refs: pptx writer expects refs like <sha>.ext — we provide synthetic by overriding model refs to sha
+  const { createHash } = await import('crypto')
+  for (const slide of model.slides) {
+    for (const b of slide.blocks) if (b.kind==='image' && typeof (b as any).mediaRef==='string') {
+      const pref = (b as any).mediaRef as string
+      const buf = byPrefix.get(pref)
+      if (buf) {
+        const sha = createHash('sha1').update(buf).digest('hex')
+        const ext = images.find(im=>im.dataUrl.startsWith(pref.slice(0,20)))?.ext ?? 'png'
+        ;(b as any).mediaRef = `${sha}.${ext}`
+        // store for readMedia map keyed by sha.ext
+        byPrefix.set((b as any).mediaRef, buf)
+      }
+    }
+  }
+  return deckToPptx(model, { readMedia: async (ref:string)=> byPrefix.get(ref) ?? null })
+}

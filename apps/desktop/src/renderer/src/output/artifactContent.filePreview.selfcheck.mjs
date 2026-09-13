@@ -126,15 +126,15 @@ function ok(cond, label) {
   ok(back.format === 'html' && back.html === '<p>plain</p>', 'fix: plain html roundtrips as html (not file)')
 }
 
-// 9. EditorBody file branch dispatches new editors by draft.type (hydrate keeps format='file')
+// 9. EditorBody file branch dispatches retired→new mapping (A3: CsvEditor/MarkdownEditor/WebDeckEditor)
 {
   const shell = readFileSync(join(here, 'editors', 'ArtifactEditorShell.tsx'), 'utf8')
-  const fileBlock = shell.slice(shell.indexOf("case 'file'"), shell.indexOf("case 'file'") + 3000)
-  ok(fileBlock.includes("draft?.type === 'doc'") && fileBlock.includes('<DocEditor'), "file branch dispatches DocEditor for draft.type==='doc'")
-  ok(fileBlock.includes("draft?.type === 'sheet'") && fileBlock.includes('<SheetEditor'), "file branch dispatches SheetEditor for draft.type==='sheet'")
-  ok(fileBlock.includes("draft?.type === 'deck'") && fileBlock.includes('<DeckEditor'), "file branch dispatches DeckEditor for draft.type==='deck'")
-  // new model before legacy spreadsheet/html
-  ok(fileBlock.indexOf("draft?.type === 'doc'") < fileBlock.indexOf("draft?.type === 'spreadsheet'") || fileBlock.indexOf("draft?.type === 'spreadsheet'") === -1, "new-model branches precede legacy spreadsheet/html")
+  const fileBlock = shell.slice(shell.indexOf("case 'file'"), shell.indexOf("case 'file'") + 4000)
+  // A3 routes by extension/sourcePath, not legacy draft.type doc/sheet/deck
+  ok(fileBlock.includes('CsvEditor') || fileBlock.includes('MarkdownEditor'), "file branch routes to CsvEditor/MarkdownEditor (retired doc/sheet replaced)")
+  ok(fileBlock.includes('WebDeckEditor'), "file branch routes to WebDeckEditor for html/pptx")
+  // retired editors still exist on disk for harness but shell does not import them
+  ok(!/from '\.\/(DocEditor|SheetEditor|DeckEditor)'/.test(shell), "shell does not import retired DocEditor/SheetEditor/DeckEditor")
 }
 
 console.log('artifactContent.filePreview.selfcheck: all passed')

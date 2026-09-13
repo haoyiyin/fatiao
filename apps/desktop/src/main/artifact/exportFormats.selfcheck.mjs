@@ -1,0 +1,199 @@
+#!/usr/bin/env node
+// run: node --import tsx apps/desktop/src/main/artifact/exportFormats.selfcheck.mjs
+import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+const here = dirname(fileURLToPath(import.meta.url))
+const { createJiti } = require('jiti')
+const jiti = createJiti(here)
+const ef = await jiti.import('./exportFormats.ts')
+const { parseDoc } = await jiti.import('./parseDoc.ts')
+const { parseSheet } = await jiti.import('./parseSheet.ts')
+const { parseDeck } = await jiti.import('./parseDeck.ts')
+
+let n=0
+function ok(c,l){ assert.ok(c,l); n++; console.log('PASS',l) }
+
+function tmpFile(buf, name){
+  const dir = mkdtempSync(join(tmpdir(),'fatiao-x1-'))
+  const p = join(dir,name)
+  writeFileSync(p, buf)
+  return p
+}
+
+// 1. md -> docx roundtrip via parseDoc (assert content not just zip shape)
+{
+  const md = `# Title\n\nHello **bold** world\n\n- item one\n- item two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n`
+  const buf = await ef.markdownToDocxBuffer(md)
+  ok(Buffer.isBuffer(buf) && buf.length>500, 'md->docx buffer')
+  const p = tmpFile(buf,'md.docx')
+  const model = await parseDoc(p)
+  ok(model && model.blocks.length>=4, 'md->docx parseDoc blocks>=4')
+  const texts = model.blocks.map(b=> b.kind==='table' ? b.rows.flat(2).map(r=>r.text).join(',') : (b.runs||[]).map(r=>r.text).join('')).join(' | ')
+  ok(texts.includes('Title'), 'md->docx heading Title')
+  ok(texts.includes('Hello'), 'md->docx paragraph Hello')
+  ok(texts.includes('item one'), 'md->docx list item one')
+  ok(model.blocks.some(b=>b.kind==='table'), 'md->docx table present')
+}
+
+// 2. csv -> xlsx roundtrip via parseSheet
+{
+  const csv = `a,b,c\n1,2,3\n"hello, world","a""b",\n`
+  const buf = await ef.csvToXlsxBuffer(csv)
+  ok(Buffer.isBuffer(buf) && buf.length>500, 'csv->xlsx buffer')
+  const p = tmpFile(buf,'csv.xlsx')
+  const model = await parseSheet(p)
+  ok(model && model.sheets.length===1, 'csv->xlsx single sheet')
+  const sheet = model.sheets[0]
+  ok(sheet.cells.length>=6, 'csv->xlsx cells>=6')
+  // check header values
+  const byRef = new Map(sheet.cells.map(c=>[c.ref, c.value.v]))
+  ok(byRef.get('A1')==='a' && byRef.get('B1')==='b' && byRef.get('C1')==='c', 'csv->xlsx header a,b,c')
+  ok(byRef.get('A2')==='1', 'csv->xlsx A2=1')
+  ok(byRef.get('A3')==='hello, world', 'csv->xlsx quoted comma')
+  ok(byRef.get('B3')==='a"b', 'csv->xlsx escaped quote')
+}
+
+// 3. html -> pptx pagination consistency: 3 sections => 3 slides, texts present
+{
+  const html = `<section data-page="1"><h1>Page one</h1><p>hello one</p></section><section data-page="2"><h1>Page two</h1><table><tr><td>x</td><td>y</td></tr></table></section><section class="slide"><h1>Page three</h1><p>bye</p></section>`
+  const secs = ef.htmlPaginationSections(html)
+  ok(secs.length===3, 'html pagination 3 sections')
+  const buf = await ef.htmlToPptxBuffer(html)
+  ok(Buffer.isBuffer(buf) && buf.length>500, 'html->pptx buffer')
+  const p = tmpFile(buf,'deck.pptx')
+  const deck = await parseDeck(p)
+  ok(deck && deck.slides.length===3, `html->pptx deck slides 3 got ${deck?.slides.length}`)
+  const allText = deck.slides.flatMap(s=> s.blocks.flatMap(b=> b.lines)).join(' ')
+  ok(allText.includes('Page one'), 'html->pptx slide1 text')
+  ok(allText.includes('Page two'), 'html->pptx slide2 text')
+  ok(allText.includes('Page three'), 'html->pptx slide3 text')
+  // table cells in slide2
+  const s2 = deck.slides[1]
+  ok(s2.blocks.some(b=> b.kind==='table' && b.table?.cells?.flat().includes('x')), 'html->pptx table x present')
+}
+
+// 3b. no marker => 1 page
+{
+  const html = `<p>just a webpage</p><p>second para</p>`
+  const secs = ef.htmlPaginationSections(html)
+  ok(secs.length===1, 'html no marker -> 1 section')
+  const buf = await ef.htmlToPptxBuffer(html)
+  const p = tmpFile(buf,'single.pptx')
+  const deck = await parseDeck(p)
+  ok(deck && deck.slides.length===1, 'html no marker -> 1 slide')
+}
+
+// 4. image decode + drawing wiring (mutation: removing decode/drawing must fail)
+{
+  const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
+  const md = `# T\n\n![alt](data:image/png;base64,${tinyPngB64})\n\nhello`
+  const buf = await ef.markdownToDocxBuffer(md)
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(buf)
+  const hasMedia = Object.keys(zip.files).some(k=>k.startsWith('word/media/'))
+  ok(hasMedia, 'md image decoded -> word/media part present (mutation: removing decode must fail)')
+  const docXml = await zip.file('word/document.xml').async('string')
+  ok(docXml.includes('w:drawing'), 'md image -> word/document.xml has w:drawing (remove wiring must fail)')
+  ok(docXml.includes('a:blip'), 'md image -> word/document.xml has a:blip')
+  ok(docXml.includes('r:embed'), 'md image -> word/document.xml has r:embed')
+  ok(docXml.includes('wp:extent'), 'md image -> word/document.xml has wp:extent')
+  // rels points to media file
+  const rels = await zip.file('word/_rels/document.xml.rels').async('string')
+  const mediaName = Object.keys(zip.files).find(k=>k.startsWith('word/media/'))
+  const mediaBase = mediaName ? mediaName.replace('word/media/','media/') : ''
+  ok(rels.includes(mediaBase) && rels.includes('r:embed')===false || rels.includes(mediaBase), `md image -> rels points to ${mediaBase}`)
+  ok(rels.includes('Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'), 'md image -> rels has image relationship Type')
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  ok(ct.includes('Extension="png"'), 'md image -> [Content_Types] has png Extension')
+  // r:embed value matches an rId declared in rels
+  const embedIds = [...docXml.matchAll(/r:embed="([^"]+)"/g)].map(m=>m[1])
+  ok(embedIds.length>=1 && embedIds.some(id=> rels.includes(`Id="${id}"`)), `md image -> r:embed ${embedIds[0]} has matching rels Id`)
+  // html image
+  const html = `<section data-page="1"><img src="data:image/png;base64,${tinyPngB64}" alt="tiny" /></section>`
+  const buf2 = await ef.htmlToPptxBuffer(html)
+  const zip2 = await JSZip.loadAsync(buf2)
+  const hasPptMedia = Object.keys(zip2.files).some(k=>k.startsWith('ppt/media/'))
+  ok(hasPptMedia, 'html image decoded -> ppt/media part present')
+  // collectDataUrlImages directly
+  const { images } = ef.collectDataUrlImages(md)
+  ok(images.length===1 && images[0].bytes.length>0, 'collectDataUrlImages finds 1')
+  // dedup: same data URL twice -> single media part
+  const dupMd = `# T\n\n![a](data:image/png;base64,${tinyPngB64})\n\n![a2](data:image/png;base64,${tinyPngB64})\n`
+  const dupBuf = await ef.markdownToDocxBuffer(dupMd)
+  const dupZip = await JSZip.loadAsync(dupBuf)
+  const dupMedias = Object.keys(dupZip.files).filter(k=>k.startsWith('word/media/'))
+  ok(dupMedias.length===1, `dedup sha: duplicate data URL -> single media part got ${dupMedias.length}`)
+  // 2MB large image still fits budget and produces reasonable size
+  const bigBytes = Buffer.alloc(2*1024*1024, 0x89) // 2 MiB
+  const bigB64 = bigBytes.toString('base64')
+  const bigMd = `# Big\n\n![big](data:image/png;base64,${bigB64})\n`
+  const bigBuf = await ef.markdownToDocxBuffer(bigMd)
+  const bigZip = await JSZip.loadAsync(bigBuf)
+  const bigDoc = await bigZip.file('word/document.xml').async('string')
+  ok(bigDoc.includes('w:drawing') && bigDoc.includes('a:blip'), '2MB image -> drawing still present')
+  const bigMedia = Object.keys(bigZip.files).find(k=>k.startsWith('word/media/'))
+  ok(!!bigMedia, '2MB image -> media part present')
+  const bigEntry = bigZip.file(bigMedia)
+  const bigRaw = await bigEntry.async('nodebuffer')
+  ok(bigRaw.length === 2*1024*1024, `2MB image -> media bytes 2MiB got ${bigRaw.length}`)
+  // zero-filled image compresses heavily: docx zip ~ a few KB, not ~2 MB. Just ensure it is non-trivial and media survived.
+  ok(bigBuf.length > 2000 && bigBuf.length < 10*1024*1024, `2MB image -> docx total size reasonable ${bigBuf.length}`)
+  // image docx still DEFLATE + no dir entries (OPC gate)
+  const hasDir = Object.values(bigZip.files).some(e=>e.dir)
+  ok(!hasDir, 'image docx opc: no dir entries')
+  // budget: single >4MiB skipped -> no drawing/media for that image (still valid docx)
+  const overBytes = Buffer.alloc(4*1024*1024+1, 0x00)
+  const overB64 = overBytes.toString('base64')
+  const overMd = `# Over\n\n![over](data:image/png;base64,${overB64})\n\nhello after`
+  const overBuf = await ef.markdownToDocxBuffer(overMd)
+  const overZip = await JSZip.loadAsync(overBuf)
+  const overMedias = Object.keys(overZip.files).filter(k=>k.startsWith('word/media/'))
+  ok(overMedias.length===0, `4MB+1 image skipped -> no media got ${overMedias.length}`)
+}
+
+// 5. opc conventions + real export files to tmp_stubs/exports
+{
+  const dir = join(process.cwd(), 'tmp_stubs','exports')
+  if (!existsSync(dir)) mkdirSync(dir, { recursive:true })
+  const md = `# ExportTitle\n\nBody line with **bold**\n\n- a\n- b\n`
+  const mdBuf = await ef.markdownToDocxBuffer(md)
+  writeFileSync(join(dir,'x1-sample.docx'), mdBuf)
+  const csvBuf = await ef.csvToXlsxBuffer(`h1,h2\nv1,v2\n`)
+  writeFileSync(join(dir,'x1-sample.xlsx'), csvBuf)
+  const htmlPptx = await ef.htmlToPptxBuffer(`<section data-page="1"><h1>H1</h1><p>para</p></section><section data-page="2"><p>page2</p></section>`)
+  writeFileSync(join(dir,'x1-sample.pptx'), htmlPptx)
+  ok(existsSync(join(dir,'x1-sample.docx')), 'export file docx written')
+  ok(existsSync(join(dir,'x1-sample.xlsx')), 'export file xlsx written')
+  ok(existsSync(join(dir,'x1-sample.pptx')), 'export file pptx written')
+  // opc part B shape: no dirs, DEFLATE only (cheap check)
+  const { default: JSZip2 } = await import('jszip')
+  for (const name of ['x1-sample.docx','x1-sample.pptx','x1-sample.xlsx']) {
+    const p = join(dir,name)
+    const { readFileSync } = await import('node:fs')
+    const b = readFileSync(p)
+    const z = await JSZip2.loadAsync(b)
+    const hasDir = Object.values(z.files).some((e)=> (e).dir)
+    ok(!hasDir, `opc no dir entries in ${name}`)
+  }
+}
+
+// 6. exportMenu ordering per spec
+{
+  const em = await jiti.import('./exportMenu.ts')
+  const docMenu = em.exportMenuItemsFor({ format:'document' })
+  ok(docMenu.mode==='menu' && docMenu.items[0]==='md' && docMenu.items[1]==='docx', 'exportMenu document md>docx')
+  const sheetMenu = em.exportMenuItemsFor({ format:'sheet' })
+  ok(sheetMenu.mode==='menu' && sheetMenu.items[0]==='csv' && sheetMenu.items[1]==='xlsx', 'exportMenu sheet csv>xlsx')
+  const deckMenu = em.exportMenuItemsFor({ format:'deck' })
+  ok(deckMenu.mode==='menu' && deckMenu.items[0]==='pdf' && deckMenu.items[1]==='pptx', 'exportMenu deck pdf>pptx')
+  const htmlMenu = em.exportMenuItemsFor({ format:'html' })
+  ok(htmlMenu.mode==='menu' && htmlMenu.items[0]==='pdf', 'exportMenu html pdf first')
+}
+
+console.log(`\nALL PASS (${n} assertions)`)

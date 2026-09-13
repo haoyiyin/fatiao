@@ -272,44 +272,7 @@ const { toEditorContent, toDiskContent } = await jiti.import('../../renderer/src
   assert(!DeckModelSchema.safeParse(zeroWidth).success, 'zero width rejected')
 }
 
-// 12. cross-layer guard — editor styles must be writable to the SoR, otherwise the artifact is quarantined on next load
-{
-  const edits = await jiti.import('../../renderer/src/output/editors/sheetStyleEdits.ts')
-  function cellSkeleton(overrides) {
-    return { ref: 'A1', row: 0, col: 0, value: { t: 's', v: 'hi' }, ...overrides }
-  }
-  function sheetWithCell(cell) {
-    return { version: 1, sheets: [{ name: 'Sheet1', cells: [cell], maxRow: 0, maxCol: 0 }] }
-  }
-  function mustPass(cell, label) {
-    const sheet = sheetWithCell(cell)
-    const r = ArtifactContentSchema.safeParse({ format: 'sheet', sheet })
-    if (!r.success) {
-      console.error('FAIL:', label, '-', 'a style the editor can produce must be writable to the SoR, otherwise the artifact is quarantined on the next load')
-      console.error(JSON.stringify(r.error.issues, null, 2))
-      process.exit(1)
-    }
-    console.log('PASS:', label)
-  }
-  const importedStyle = {
-    xf: 2, numFmtId: 0, fontId: 1, fillId: 2, borderId: 0,
-    font: { bold: false, name: 'Calibri', size: 11 },
-    fill: { pattern: 'solid', fgColor: '#FF0000' },
-    border: { top: { style: 'thin', color: '#000000' } },
-    alignment: { horizontal: 'center' },
-    numFmt: 'General',
-  }
-  mustPass(cellSkeleton({ style: importedStyle }), 'cross-layer: untouched imported style (with xf) is writable')
-  const baseCell = cellSkeleton({ style: { ...importedStyle } })
-  mustPass(edits.setBold(baseCell, true), 'cross-layer: after bold is writable — a style the editor can produce must be writable to the SoR, otherwise the artifact is quarantined on the next load')
-  mustPass(edits.setFillColor(baseCell, '#00FF00'), 'cross-layer: after fill colour is writable — a style the editor can produce must be writable to the SoR, otherwise the artifact is quarantined on the next load')
-  mustPass(edits.setNumberFormat(baseCell, '0.00%'), 'cross-layer: after number-format change is writable — a style the editor can produce must be writable to the SoR, otherwise the artifact is quarantined on the next load')
-  const cleared = edits.clearFormatting(baseCell)
-  // cleared cell has no style — also must be writable
-  mustPass(cleared, 'cross-layer: after clearFormatting is writable — a style the editor can produce must be writable to the SoR, otherwise the artifact is quarantined on the next load')
-  // edited style must have no stale xf (sentinel contract)
-  const bolded = edits.setBold(baseCell, true)
-  assert(bolded.style != null && bolded.style.xf == null, 'cross-layer: edited style has no xf (writer must allocate fresh slot)')
-}
+// (retired) cross-layer guard removed with the Sheet grid editor (sheetStyleEdits)
+
 
 console.log('officeModel.selfcheck: all passed')

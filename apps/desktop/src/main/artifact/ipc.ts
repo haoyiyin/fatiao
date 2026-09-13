@@ -250,6 +250,55 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
           FatiaoErrorCode.ARTIFACT_NOT_FOUND,
         )
       }
+      // Legacy cards: doc/sheet/deck/office → md/csv/html (idempotent, persisted). Fail → read-only fallback (original content).
+      if (doc.content.format === 'doc' || doc.content.format === 'sheet' || doc.content.format === 'deck') {
+        try {
+          let converted: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] } | null = null
+          if (doc.content.format === 'doc') {
+            const dm = (doc.content as { doc?: unknown }).doc as { blocks?: unknown[] } | undefined
+            if (dm && Array.isArray(dm.blocks)) {
+              const { renderDoc } = await import('./renderDoc')
+              // md via convert? doc already parsed — render to html then html→? Actually SoR wants markdown for docs
+              // Reuse renderDoc html as markdown-ish fallback if mdModel not available: emit html for now, A1/A3 will normalize
+              // Minimal: render to markdown-like text via blocks join
+              const blocks = dm.blocks as Array<{ kind: string; runs?: Array<{ text: string }> }>
+              const lines = blocks.map(b => (b.runs ?? []).map(r => r.text).join('')).join('\n\n')
+              converted = { format: 'document' as const, content: { format: 'document' as const, markdown: lines } as ArtifactDocumentType['content'] }
+            }
+          } else if (doc.content.format === 'sheet') {
+            const sm = (doc.content as { sheet?: unknown }).sheet as { sheets?: Array<{ cells?: unknown[] }> } | undefined
+            if (sm) {
+              const { renderSheet } = await import('./renderSheet')
+              void renderSheet
+              // sheet→csv via sheetToCsv-ish: flatten first sheet cells to csv string via exportFormats parse? Use simple join
+              const first = (sm.sheets ?? [])[0] as { cells?: Array<{ row: number; col: number; value: { v: string | number } }> } | undefined
+              if (first) {
+                const grid: Record<string, string> = {}
+                let maxR = 0, maxC = 0
+                for (const c of first.cells ?? []) { grid[`${c.row},${c.col}`]= String((c.value as { v: unknown }).v ?? ''); maxR=Math.max(maxR,c.row); maxC=Math.max(maxC,c.col) }
+                const rows: string[][] = []
+                for (let r=0;r<=maxR;r++){ const row:string[]=[]; for(let c2=0;c2<=maxC;c2++) row.push(grid[`${r},${c2}`]??''); rows.push(row) }
+                const cols = rows[0] ?? []
+                const rest = rows.slice(1)
+                converted = { format: 'spreadsheet' as const, content: { format: 'spreadsheet' as const, columns: cols, rows: rest } as unknown as ArtifactDocumentType['content'] }
+              }
+            }
+          } else if (doc.content.format === 'deck') {
+            const deck = (doc.content as { deck?: unknown }).deck as unknown
+            if (deck) {
+              const { renderDeck } = await import('./renderDeck')
+              const html = renderDeck(deck as Parameters<typeof renderDeck>[0])
+              converted = { format: 'html' as const, content: { format: 'html' as const, html } as ArtifactDocumentType['content'] }
+            }
+          }
+          if (converted) {
+            const next: ArtifactDocumentType = { ...doc, format: converted.format, content: converted.content, updatedAt: Date.now(), pipelineVersion: CURRENT_PIPELINE_VERSION }
+            const parsed = ArtifactDocument.safeParse(next)
+            if (parsed.success) { await saveArtifact(parsed.data); const n = getArtifactChangeNotifier(); if(n) n({artifactId: parsed.data.id, sessionId: parsed.data.sessionId}); return success(parsed.data) }
+          }
+        } catch {}
+        // fail-open: return original with read-only hint (no white screen)
+      }
       if (doc.content.format === 'office') {
         const persist = async (ingested: { format: ArtifactDocumentType['format']; content: ArtifactDocumentType['content'] }) => {
           const next: ArtifactDocumentType = {

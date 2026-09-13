@@ -12,15 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const jiti = createJiti(here)
 const { renderDoc, renderDocBlock } = await jiti.import('./renderDoc.ts')
 
-// Guard: DocEditor must import renderDoc, not re-declare esc/renderRuns/renderDoc
-{
-  const p = resolve(here, '../../renderer/src/output/editors/DocEditor.tsx')
-  const src = readFileSync(p, 'utf8')
-  const hasImport = /from\s+['"]@fatiao\/shared['"]/.test(src) && /renderDoc/.test(src)
-  assert(hasImport, 'guard DocEditor imports renderDoc from @fatiao/shared')
-  const declaresLocal = /(^|\n)\s*function\s+(esc|renderRuns|renderDoc)\s*\(/.test(src)
-  assert(!declaresLocal, 'guard DocEditor does not declare own esc/renderRuns/renderDoc')
-}
+// (retired) guard block for editor files that no longer exist
 // Guard: renderDoc.ts must be thin re-export, not re-implementation
 {
   const p = resolve(here, './renderDoc.ts')

@@ -1,0 +1,416 @@
+import { readFileSync } from 'fs'
+
+const SINGLE_IMAGE_LIMIT = 4 * 1024 * 1024 // 4MB
+const TOTAL_INLINE_LIMIT = 24 * 1024 * 1024 // 24MB
+
+const MIME_FOR_EXT: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+}
+
+function mimeForExt(ext: string): string | null {
+  return MIME_FOR_EXT[ext.toLowerCase()] ?? null
+}
+
+export type ConvertToMdResult = {
+  ok: boolean
+  content: string // markdown
+  warnings: string[]
+  droppedCount: number // unsupported structures discarded
+  droppedSheets?: string[] // always []
+  imagesInlined: number
+  imagesSkipped: number
+  reason?: string
+}
+
+function xmlEscapeMd(text: string): string {
+  // minimal; markdown itself not escaped here — raw text preserved
+  return text
+}
+
+function headingLevel(styleVal: string): 1 | 2 | 3 | null {
+  const low = styleVal.toLowerCase().trim()
+  if (/(?:^|\s|heading|title|标题)h?\s*1\s*$/.test(low) || low === '1' || low === 'h1') return 1
+  if (/(?:^|\s|heading|title|标题)h?\s*2\s*$/.test(low) || low === '2' || low === 'h2') return 2
+  if (/(?:^|\s|heading|title|标题)h?\s*3\s*$/.test(low) || low === '3' || low === 'h3') return 3
+  if (low.includes('heading1') || low.includes('heading 1')) return 1
+  if (low.includes('heading2') || low.includes('heading 2')) return 2
+  if (low.includes('heading3') || low.includes('heading 3')) return 3
+  if (low.includes('标题1') || low.includes('标题 1')) return 1
+  if (low.includes('标题2') || low.includes('标题 2')) return 2
+  if (low.includes('标题3') || low.includes('标题 3')) return 3
+  return null
+}
+
+function isOn(val: string | null): boolean {
+  if (val == null || val.trim() === '') return true
+  const v = val.trim().toLowerCase()
+  return v === '1' || v === 'true' || v === 'on'
+}
+
+function formatRun(text: string, bold: boolean, italic: boolean, strike: boolean, code: boolean, underline: boolean): string {
+  // ponytail: underline has no standard md; keep as plain (not __ to avoid confusion with bold). Upgrade when underline needs <u> in md+html.
+  let t = text
+  // escape markdown special chars inside code?
+  if (code) return `\`${t.replace(/`/g, '\\`')}\``
+  if (bold && italic) t = `***${t}***`
+  else if (bold) t = `**${t}**`
+  else if (italic) t = `*${t}*`
+  if (strike) t = `~~${t}~~`
+  // underline dropped intentionally (no md equiv)
+  void underline
+  return t
+}
+
+function mdTable(rows: string[][]): string {
+  if (rows.length === 0) return ''
+  // escape pipe and normalize
+  const esc = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ')
+  const header = rows[0] ?? []
+  const lines: string[] = []
+  lines.push(`| ${header.map(esc).join(' | ')} |`)
+  lines.push(`| ${header.map(() => '---').join(' | ')} |`)
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i]
+    // pad to header width
+    const padded = header.map((_, idx) => esc(r[idx] ?? ''))
+    lines.push(`| ${padded.join(' | ')} |`)
+  }
+  return lines.join('\n')
+}
+
+async function loadZip(abs: string): Promise<import('jszip')> {
+  const buf = readFileSync(abs)
+  const { default: JSZipCtor } = await import('jszip')
+  return (JSZipCtor as unknown as { loadAsync(b: Buffer): Promise<import('jszip')> }).loadAsync(buf) as unknown as Promise<import('jszip')>
+}
+
+function localName(el: Element): string {
+  const t = ((el as unknown as { localName?: string }).localName ?? (el as unknown as { tagName?: string }).tagName ?? '') as string
+  const idx = t.indexOf(':')
+  return idx >= 0 ? t.slice(idx + 1) : t
+}
+function getAttr(el: Element, name: string): string | null {
+  // linkedom keeps prefix in attr names, so check both
+  const attrs = (el as unknown as { attributes?: ArrayLike<{ name?: string; value?: string | null } | null> }).attributes
+  if (attrs) {
+    for (let i = 0; i < attrs.length; i++) {
+      const a = attrs[i]
+      if (!a) continue
+      const qn = a.name ?? ''
+      if (qn === name || qn.endsWith(':' + name)) return a.value ?? null
+    }
+  }
+  return el.getAttribute(name)
+}
+
+export async function convertDocxToMarkdown(abs: string): Promise<ConvertToMdResult> {
+  try {
+    const zip = await loadZip(abs)
+    const file = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string | Buffer> } | null }).file('word/document.xml')
+    if (!file) return { ok: false, content: '', warnings: ['word/document.xml 缺失'], droppedCount: 0, droppedSheets: [], imagesInlined: 0, imagesSkipped: 0, reason: 'word/document.xml 缺失' }
+    const xml = await file.async('string') as string
+    const { DOMParser } = await import('linkedom')
+    const doc = new DOMParser().parseFromString(xml, 'text/xml') as unknown as Document
+
+    // rels for images
+    const relMap = new Map<string, string>()
+    const relsFile = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<string> } | null }).file('word/_rels/document.xml.rels')
+    if (relsFile) {
+      try {
+        const relsXml = await relsFile.async('string') as string
+        const rDoc = new DOMParser().parseFromString(relsXml, 'text/xml') as unknown as Document
+        const rels = rDoc.getElementsByTagName('Relationship')
+        for (let i = 0; i < rels.length; i++) {
+          const el = rels[i] as unknown as Element
+          const id = el.getAttribute('Id') ?? getAttr(el, 'Id')
+          const target = el.getAttribute('Target') ?? getAttr(el, 'Target')
+          if (id && target) relMap.set(id, target)
+        }
+      } catch {}
+    }
+
+    // collect word/media entries bytes map for inline
+    const mediaBytes = new Map<string, { bytes: Buffer; ext: string }>()
+    // enumerate files
+    const files: Record<string, unknown> = (zip as unknown as { files: Record<string, unknown> }).files ?? {}
+    for (const name of Object.keys(files)) {
+      if (!name.startsWith('word/media/')) continue
+      const ext = name.split('.').pop()?.toLowerCase() ?? ''
+      if (!MIME_FOR_EXT[ext]) continue
+      const entry = (zip as unknown as { file: (n: string) => { async: (t: string) => Promise<Buffer> } | null }).file(name)
+      if (!entry) continue
+      try {
+        const b = await entry.async('nodebuffer') as Buffer
+        const buf = Buffer.isBuffer(b) ? b : Buffer.from(b as unknown as Uint8Array)
+        mediaBytes.set(name, { bytes: buf, ext })
+      } catch {}
+    }
+
+    // helper to resolve rId -> data URI with limits
+    let totalInline = 0
+    let imagesInlined = 0
+    let imagesSkipped = 0
+    const warnings: string[] = []
+    let droppedCount = 0
+
+    function resolveImageDataUri(embed: string): string | null {
+      const target = relMap.get(embed)
+      if (!target) return null
+      // target like "media/image1.png" relative to word/
+      let full = target.trim()
+      if (!full.startsWith('word/')) full = 'word/' + full.replace(/^\//, '')
+      // normalize ../ ?
+      full = full.replace(/\\/g, '/')
+      const entry = mediaBytes.get(full)
+      if (!entry) {
+        // try alternative: if target already word/media/...
+        const alt = target.startsWith('word/media/') ? target : 'word/' + target
+        const e2 = mediaBytes.get(alt)
+        if (!e2) return null
+        if (e2.bytes.length > SINGLE_IMAGE_LIMIT) { imagesSkipped++; warnings.push(`单图超 4MB 跳过 ${alt}`); return null }
+        if (totalInline + e2.bytes.length > TOTAL_INLINE_LIMIT) { imagesSkipped++; warnings.push(`总量超 24MB 跳过 ${alt}`); return null }
+        const mime = mimeForExt(e2.ext)
+        if (!mime) return null
+        totalInline += e2.bytes.length
+        imagesInlined++
+        return `data:${mime};base64,${e2.bytes.toString('base64')}`
+      }
+      if (entry.bytes.length > SINGLE_IMAGE_LIMIT) { imagesSkipped++; warnings.push(`单图超 4MB 跳过 ${full}`); return null }
+      if (totalInline + entry.bytes.length > TOTAL_INLINE_LIMIT) { imagesSkipped++; warnings.push(`总量超 24MB 跳过 ${full}`); return null }
+      const mime = mimeForExt(entry.ext)
+      if (!mime) return null
+      totalInline += entry.bytes.length
+      imagesInlined++
+      return `data:${mime};base64,${entry.bytes.toString('base64')}`
+    }
+
+    const bodies = doc.getElementsByTagName('w:body')
+    const body = bodies[0] as unknown as Element | undefined
+    if (!body) return { ok: true, content: '', warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
+
+    const mdLines: string[] = []
+    let listBuffer: { ordered: boolean; lines: string[] } | null = null
+    const flushList = () => {
+      if (!listBuffer) return
+      for (let i = 0; i < listBuffer.lines.length; i++) {
+        const prefix = listBuffer.ordered ? `${i + 1}. ` : '- '
+        mdLines.push(prefix + listBuffer.lines[i])
+      }
+      mdLines.push('') // blank line after list
+      listBuffer = null
+    }
+
+    for (const child of Array.from(body.children) as Element[]) {
+      const tag = localName(child)
+      if (tag === 'sectPr' || tag === 'bookmarkStart' || tag === 'bookmarkEnd' || tag === 'sdt') {
+        droppedCount++
+        warnings.push(`丢弃 ${tag}`)
+        continue
+      }
+      if (tag === 'tbl') {
+        flushList()
+        // parse table rows
+        const rows: string[][] = []
+        for (const tr of Array.from(child.children) as Element[]) {
+          if (localName(tr) !== 'tr') continue
+          const row: string[] = []
+          for (const tc of Array.from(tr.children) as Element[]) {
+            if (localName(tc) !== 'tc') continue
+            // collect all w:t inside tc
+            const texts: string[] = []
+            // images inside table cell?
+            const cellImages: string[] = []
+            // walk descendants for drawings
+            const drawings = tc.getElementsByTagName('w:drawing')
+            for (let di = 0; di < drawings.length; di++) {
+              const dEl = drawings[di] as unknown as Element
+              const blips = dEl.getElementsByTagName('a:blip')
+              for (let bi = 0; bi < blips.length; bi++) {
+                const blip = blips[bi] as unknown as Element
+                const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
+                if (embed) {
+                  const uri = resolveImageDataUri(embed)
+                  if (uri) cellImages.push(`![image](${uri})`)
+                  else { /* already counted skip */ }
+                }
+              }
+            }
+            const tEls = tc.getElementsByTagName('w:t')
+            for (let ti = 0; ti < tEls.length; ti++) texts.push((tEls[ti] as unknown as Element).textContent ?? '')
+            let cellText = texts.join('').replace(/\s+/g, ' ').trim()
+            if (cellImages.length) cellText = [cellText, ...cellImages].filter(Boolean).join(' ')
+            row.push(cellText)
+          }
+          if (row.length) rows.push(row)
+        }
+        if (rows.length) {
+          mdLines.push(mdTable(rows))
+          mdLines.push('')
+        }
+        continue
+      }
+      if (tag === 'p') {
+        // Check for horizontal rule: w:pBdr with w:bottom? treat as --- if paragraph empty with pBdr
+        const pPr = Array.from(child.children).find(c => localName(c as Element) === 'pPr') as Element | undefined
+        let isHr = false
+        if (pPr) {
+          const pBdr = Array.from(pPr.children).find(c => localName(c as Element) === 'pBdr') as Element | undefined
+          if (pBdr) {
+            const hasBorder = pBdr.getElementsByTagName('w:bottom').length > 0 || pBdr.innerHTML?.includes('w:bottom')
+            // empty paragraph with border = hr
+            const hasText = child.getElementsByTagName('w:t').length > 0
+            if (hasBorder && !hasText) isHr = true
+          }
+        }
+        // collect runs
+        const runs: string[] = []
+        // detect heading / list
+        const pStyleEl = pPr?.getElementsByTagName('w:pStyle')[0] as unknown as Element | undefined
+        const styleVal = pStyleEl ? (getAttr(pStyleEl, 'val') ?? pStyleEl.getAttribute('w:val') ?? pStyleEl.getAttribute('val') ?? '') : ''
+        const lvl = styleVal ? headingLevel(styleVal) : null
+        const numPr = pPr?.getElementsByTagName('w:numPr')[0] as unknown as Element | undefined
+        const isList = !!numPr
+
+        // detect quote: style contains Quote?
+        const isQuote = styleVal.toLowerCase().includes('quote')
+        // detect code block: style contains code?
+        const isCodeBlock = styleVal.toLowerCase().includes('code')
+
+        // walk child nodes in order: w:r and w:drawing interleaved
+        let paraText = ''
+        let hasRuns = false
+        for (const node of Array.from(child.children) as Element[]) {
+          const ln = localName(node)
+          if (ln === 'r') {
+            // images inside r: w:drawing -> a:blip
+            const rBlips = node.getElementsByTagName('a:blip')
+            if (rBlips.length > 0) {
+              for (let bi = 0; bi < rBlips.length; bi++) {
+                const blip = rBlips[bi] as unknown as Element
+                const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
+                if (!embed) continue
+                const uri = resolveImageDataUri(embed)
+                const altEl = node.getElementsByTagName('cNvPr')[0] as unknown as Element | undefined
+                const alt = altEl ? (getAttr(altEl, 'descr') ?? altEl.getAttribute('descr') ?? 'image') : 'image'
+                if (uri) { runs.push(`![${alt}](${uri})`); paraText += `![${alt}](${uri})`; hasRuns = true }
+              }
+            }
+            const rPr = node.getElementsByTagName('w:rPr')[0] as unknown as Element | undefined
+            const bold = !!(rPr?.getElementsByTagName('w:b')[0])
+            const italic = !!(rPr?.getElementsByTagName('w:i')[0])
+            const strike = !!(rPr?.getElementsByTagName('w:strike')[0] ?? rPr?.getElementsByTagName('w:dstrike')[0])
+            const codeRun = !!(rPr?.getElementsByTagName('w:vertAlign')[0]) // not accurate; treat rStyle Code?
+            // also check explicit val off
+            let boldOff = false, italicOff = false
+            if (rPr) {
+              const bEl = rPr.getElementsByTagName('w:b')[0] as unknown as Element | undefined
+              if (bEl) { const v = getAttr(bEl, 'val') ?? bEl.getAttribute('w:val') ?? bEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) boldOff = true }
+              const iEl = rPr.getElementsByTagName('w:i')[0] as unknown as Element | undefined
+              if (iEl) { const v = getAttr(iEl, 'val') ?? iEl.getAttribute('w:val') ?? iEl.getAttribute('val'); if (v && (v === '0' || v.toLowerCase() === 'false')) italicOff = true }
+            }
+            const tEls = node.getElementsByTagName('w:t')
+            if (tEls.length === 0) continue
+            for (let ti = 0; ti < tEls.length; ti++) {
+              const tEl = tEls[ti] as unknown as Element
+              const raw = tEl.textContent ?? ''
+              if (raw === '') continue
+              hasRuns = true
+              const fmtBold = bold && !boldOff
+              const fmtItalic = italic && !italicOff
+              // code inline: check rStyle val contains CodeChar?
+              const rStyle = rPr?.getElementsByTagName('w:rStyle')[0] as unknown as Element | undefined
+              const rStyleVal = rStyle ? (getAttr(rStyle, 'val') ?? '') : ''
+              const isInlineCode = rStyleVal.toLowerCase().includes('code') || codeRun && raw.includes('`')
+              const formatted = formatRun(raw, fmtBold, fmtItalic, strike, isInlineCode, false)
+              runs.push(formatted)
+              paraText += formatted
+            }
+          } else if (ln === 'drawing' || ln === 'pict') {
+            // image
+            const blips = node.getElementsByTagName('a:blip')
+            for (let bi = 0; bi < blips.length; bi++) {
+              const blip = blips[bi] as unknown as Element
+              const embed = getAttr(blip, 'embed') ?? blip.getAttribute('r:embed') ?? blip.getAttribute('embed')
+              if (!embed) continue
+              const uri = resolveImageDataUri(embed)
+              const altEl = node.getElementsByTagName('cNvPr')[0] as unknown as Element | undefined
+              const alt = altEl ? (getAttr(altEl, 'descr') ?? altEl.getAttribute('descr') ?? 'image') : 'image'
+              if (uri) {
+                runs.push(`![${alt}](${uri})`)
+                paraText += `![${alt}](${uri})`
+                hasRuns = true
+              } else {
+                // skipped already warned
+              }
+            }
+          }
+        }
+
+        if (isHr) {
+          flushList()
+          mdLines.push('---')
+          mdLines.push('')
+          continue
+        }
+        if (!hasRuns) {
+          // empty paragraph -> blank line
+          flushList()
+          // if pPr has spacing/indent but no text, count dropped? no
+          continue
+        }
+
+        const textJoined = runs.join('')
+        if (isCodeBlock) {
+          flushList()
+          mdLines.push('```')
+          mdLines.push(textJoined)
+          mdLines.push('```')
+          mdLines.push('')
+          continue
+        }
+        if (lvl) {
+          flushList()
+          mdLines.push(`${'#'.repeat(lvl)} ${textJoined}`)
+          mdLines.push('')
+          continue
+        }
+        if (isList) {
+          // task list? check for checkbox? w:checkBox?
+          const ordered = false // ponytail: ordered detection needs numbering.xml; treat as unordered
+          if (!listBuffer || listBuffer.ordered !== ordered) {
+            flushList()
+            listBuffer = { ordered, lines: [] }
+          }
+          listBuffer.lines.push(textJoined)
+          continue
+        }
+        flushList()
+        if (isQuote) {
+          mdLines.push(`> ${textJoined}`)
+          mdLines.push('')
+        } else {
+          mdLines.push(textJoined)
+          mdLines.push('')
+        }
+        continue
+      }
+      // other tags: altContent, etc.
+      droppedCount++
+      warnings.push(`丢弃 ${tag}`)
+    }
+    flushList()
+    // trim trailing empty lines
+    while (mdLines.length && mdLines[mdLines.length - 1] === '') mdLines.pop()
+    const content = mdLines.join('\n')
+    return { ok: true, content, warnings, droppedCount, droppedSheets: [], imagesInlined, imagesSkipped }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return { ok: false, content: '', warnings: [msg], droppedCount: 0, droppedSheets: [], imagesInlined: 0, imagesSkipped: 0, reason: msg }
+  }
+}

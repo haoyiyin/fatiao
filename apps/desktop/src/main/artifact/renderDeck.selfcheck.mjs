@@ -282,33 +282,7 @@ function countTag(html, tag) {
   assert(html.includes('overflow:visible') || h2.includes('overflow:visible'), '16 overflow:visible on text block')
 }
 
-// duplication guard: deckLayout.ts must not redeclare slide rendering bodies
-{
-  const layoutPath = new URL('../../renderer/src/output/editors/deckLayout.ts', import.meta.url)
-  const layoutSrc = readFileSync(layoutPath, 'utf8')
-  const dupes = [
-    { pat: /function\s+esc\s*\(/, label: 'deckLayout must not declare esc body (use shared)' },
-    { pat: /function\s+normHex\s*\(/, label: 'deckLayout must not declare normHex body' },
-    { pat: /function\s+renderRun\s*\(/, label: 'deckLayout must not declare renderRun body' },
-    { pat: /function\s+renderPara\s*\(/, label: 'deckLayout must not declare renderPara body' },
-    { pat: /function\s+renderBlockInner\s*\(/, label: 'deckLayout must not declare renderBlockInner body' },
-  ]
-  for (const { pat, label } of dupes) {
-    const has = pat.test(layoutSrc)
-    assert(!has, label)
-  }
-  // buildSlideHtml may exist only as a thin wrapper delegating to shared — not a full body duplicate
-  {
-    const hasFn = /function\s+buildSlideHtml\s*\(/.test(layoutSrc)
-    const isWrapper = layoutSrc.includes('sharedBuildSlideHtml')
-    // wrapper is allowed; standalone body is not
-    if (hasFn) assert(isWrapper, 'deckLayout must not declare buildSlideHtml body (use shared)')
-  }
-  // but it must import/re-export them from shared
-  assert(layoutSrc.includes('@fatiao/shared') || layoutSrc.includes('from \'@fatiao/shared\'') || layoutSrc.includes('from "@fatiao/shared"'), 'deckLayout imports from @fatiao/shared')
-  assert(layoutSrc.includes('esc') && layoutSrc.includes('renderRun'), 'deckLayout re-exports/uses esc/renderRun')
-}
-
+// (retired) guard block for editor files that no longer exist
 // 17) shape layer: fill/line/geom/transform/regression guards
 function blockStyle(html, idx) {
   const re = new RegExp('data-bp-block="' + idx + '"[^>]*style="([^"]*)"')

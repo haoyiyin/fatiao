@@ -8,6 +8,7 @@ import {
 import type { ArtifactContent, ArtifactFormatType, ArtifactDocumentType, ArtifactMetaType } from './schema'
 import { ingestOfficeHtml, persistDeckMedia, type OfficeExt } from './officeIngest'
 import { parseCsvSheet, SHEET_MAX_COLS, SHEET_MAX_ROWS } from './officeHtmlSanitize'
+import { getImportRoute } from './importRouting'
 import { createHash } from 'crypto'
 import { existsSync, readFileSync, statSync, copyFileSync, mkdirSync, writeFileSync, unlinkSync } from 'fs'
 import { extname, basename, dirname, resolve, relative, isAbsolute, sep, join } from 'path'
@@ -249,25 +250,53 @@ async function buildImportedContent(
       format: 'spreadsheet',
     }
   }
-  if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx') {
-    let stamped
-    try {
-      stamped = validateFileContent({ path: relFromCwd }, sessionId)
-    } catch {
-      return null
+  // Office → native SoR via importRouting: .docx/.doc→md, .xlsx/.xls→csv, .pptx/.ppt→html
+  {
+    const route = getImportRoute(ext, true)
+    if (route.office) {
+      // try native conversion; on failure fall through to file preview
+      let converted: { content: ArtifactContent; format: ArtifactFormatType } | null = null
+      try {
+        if (route.target === 'markdown') {
+          const { convertDocxToMarkdown } = await import('./convertToMd')
+          const r = await convertDocxToMarkdown(abs)
+          if (r.ok && r.content) converted = { content: { format: 'document', markdown: r.content }, format: 'document' }
+        } else if (route.target === 'csv') {
+          const { convertXlsxToCsv } = await import('./convertSpreadsheet')
+          const r = await convertXlsxToCsv(abs)
+          if (r.ok) {
+            // csv → spreadsheet model via parseCsvSheet on temp? reuse convert result content directly by parsing csv string
+            const { parseCsvSheet: pcs } = await import('./officeHtmlSanitize')
+            // write temp csv parse via inline parseCsv from exportFormats? use parseCsvSheet on a temp file trick: materialize csv string via rows
+            // Simpler: parse r.content via exportFormats parseCsv
+            const { parseCsv } = await import('./exportFormats')
+            const grid = parseCsv(r.content)
+            if (grid.length > 0) {
+              const cols = grid[0] ?? []
+              const rows = grid.slice(1)
+              converted = { content: { format: 'spreadsheet', columns: cols, rows }, format: 'spreadsheet' }
+              if (grid.length === 1 && cols.length === 0) converted = null
+            } else if (r.content === '') {
+              converted = { content: { format: 'spreadsheet', columns: [], rows: [] }, format: 'spreadsheet' }
+            }
+          }
+        } else if (route.target === 'html') {
+          const { convertPptxToHtml } = await import('./convertDeck')
+          const r = await convertPptxToHtml(abs)
+          if (r.ok && r.content) converted = { content: { format: 'html', html: r.content }, format: 'html' }
+        }
+      } catch {}
+      if (converted) return converted
+      // conversion failed → file card with preview as before
+      let stamped
+      try { stamped = validateFileContent({ path: relFromCwd }, sessionId) } catch { return null }
+      if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
+      signal?.throwIfAborted?.()
+      let preview: string | null = null
+      try { preview = await ingestOfficeHtml({ abs, ext: (ext === '.doc' ? '.docx' : ext === '.xls' ? '.xlsx' : ext === '.ppt' ? '.pptx' : ext) as OfficeExt, signal }) } catch (e) { if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e; preview = null }
+      signal?.throwIfAborted?.()
+      return buildFileCardWithPreview(stamped, artifactId, preview)
     }
-    if (!stamped.size || stamped.size > FILE_IMPORT_MAX) return null
-    // default is file card for .docx/.xlsx/.pptx; .doc/.ppt left to fileFallback (no ingestOffice)
-    signal?.throwIfAborted?.()
-    let preview: string | null = null
-    try {
-      preview = await ingestOfficeHtml({ abs, ext: ext as OfficeExt, signal })
-    } catch (e) {
-      if ((e as DOMException)?.name === 'AbortError' || signal?.aborted) throw e
-      preview = null
-    }
-    signal?.throwIfAborted?.()
-    return buildFileCardWithPreview(stamped, artifactId, preview)
   }
   if (preferFile) {
     // Non-office preferFile: file card (preview only for office types above)
@@ -433,6 +462,14 @@ export async function importSessionCwdFile(opts: {
     }
     const meta = await saveArtifact(doc)
     tSaveDone = performance.now()
+    // Office conversion succeeded → delete source (jail: only inside sessionCwd, fail-open on unlink error)
+    try {
+      const r = getImportRoute(extLocal, true)
+      const isConvertedNative = r.office && (built.format === 'document' || built.format === 'spreadsheet' || built.format === 'html')
+      if (isConvertedNative && abs.startsWith(cwd + sep)) {
+        try { unlinkSync(abs) } catch (e) { console.warn('[importSessionCwdFile] delete original failed:', e instanceof Error ? e.message : String(e)) }
+      }
+    } catch {}
     // ponytail: single impl via persistDeckMedia (re-opens zip, content-addressed, non-fatal). Upgrade when buildImportedContent carries entries.
     if (extLocal === '.pptx' && !opts.signal?.aborted) {
       try { await persistDeckMedia(artifactId, abs, opts.signal) } catch {}
