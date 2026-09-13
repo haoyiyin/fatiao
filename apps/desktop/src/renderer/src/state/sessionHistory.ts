@@ -1,7 +1,87 @@
-import type { Message } from '../types/session'
+import type { Message, Artifact } from '../types/session'
 export const DISPLAY_MESSAGE_CAP = 200
+// Disk SoR is pi-sessions transcript; localStorage is display cache only.
+// capForDisplay trims memory view, not disk. See storage.ts.
 export interface TranscriptMessage { id: string; role: 'user' | 'assistant'; content: string; createdAt: number; thinking?: string; thinkingCollapsed?: boolean }
-export function needsTranscriptRehydrate(localCount: number, transcriptCount: number): boolean { if (transcriptCount === 0) return false; if (localCount === 0 && transcriptCount > 0) return true; return transcriptCount > localCount }
+/** Content-aware: true when local is missing any transcript chat id, or transcript head/tail absent in local. Count alone not enough (cap trims tail, not content). */
+export function needsTranscriptRehydrate(localMessages: Message[] | number, transcriptOrCount: TranscriptMessage[] | Message[] | number): boolean {
+  // Back-compat: old call site passed counts (number, number). Keep it working.
+  if (typeof localMessages === 'number' && typeof transcriptOrCount === 'number') {
+    if (transcriptOrCount === 0) return false
+    if (localMessages === 0 && transcriptOrCount > 0) return true
+    return transcriptOrCount > localMessages
+  }
+  const local = Array.isArray(localMessages) ? localMessages : []
+  const transcript: TranscriptMessage[] = Array.isArray(transcriptOrCount) ? transcriptOrCount as TranscriptMessage[] : []
+  if (!transcript.length) return false
+  if (!local.length) return true
+  // transcript longer -> definitely missing
+  const localChat = local.filter(m=>m&&typeof m==='object'&&(m as any).role==='user'||(m as any).role==='assistant')
+  if (transcript.length > localChat.length) return true
+  const localIds = new Set(localChat.map(m=>String((m as any).id)))
+  // any transcript id absent -> need rehydrate (covers head/tail/both trimmed)
+  for (const t of transcript) { const id=String((t as any).id??''); if(id && !localIds.has(id)) return true }
+  // Fallback when ids not comparable (transcript used synthetic hist-* ids): check head/tail content divergence at same length
+  // If counts equal and all ids overlap but first/last content differs -> cap trimmed different window -> rehydrate
+  if (localChat.length === transcript.length) {
+    const firstLocal = String((localChat[0] as any).content??'').slice(0,120)
+    const firstT = String((transcript[0] as any).content??'').slice(0,120)
+    const lastLocal = String((localChat[localChat.length-1] as any).content??'').slice(0,120)
+    const lastT = String((transcript[transcript.length-1] as any).content??'').slice(0,120)
+    if (firstLocal !== firstT || lastLocal !== lastT) return true
+  }
+  return false
+}
 export function transcriptToMessages(transcript: TranscriptMessage[]): Message[] { if (!Array.isArray(transcript) || transcript.length===0) return []; const out: Message[]=[]; for(const t of transcript){ if(!t||typeof t!=="object") continue; const role=(t as any).role; if(role!=="user"&&role!=="assistant") continue; const id=typeof (t as any).id==="string"?(t as any).id:"hist-"+out.length; const content=typeof (t as any).content==="string"?(t as any).content:""; const createdAt=typeof (t as any).createdAt==="number"?(t as any).createdAt:Date.now(); const thinking=typeof (t as any).thinking==="string"?(t as any).thinking:undefined; const thinkingCollapsed=typeof (t as any).thinkingCollapsed==="boolean"?(t as any).thinkingCollapsed: thinking!==undefined?true:undefined; out.push({id, role, content, createdAt, ...(thinking!==undefined?{thinking}:{}), ...(thinkingCollapsed!==undefined?{thinkingCollapsed}:{})}) } return out }
 export function capForDisplay<T>(arr: T[], cap=DISPLAY_MESSAGE_CAP): T[] { if(!Array.isArray(arr)) return arr as T[]; return arr.length>cap?arr.slice(-cap):arr }
-export function mergeForRehydrate(localMessages: Message[], transcriptMessages: Message[]): Message[] { const nonChat=(Array.isArray(localMessages)?localMessages:[]).filter(m=>m&&typeof m==="object"&&(m as any).role!=="user"&&(m as any).role!=="assistant") as Message[]; const chat=Array.isArray(transcriptMessages)?transcriptMessages:[]; if(nonChat.length===0) return [...chat]; const merged=[...nonChat, ...chat]; merged.sort((a,b)=>(a.createdAt??0)-(b.createdAt??0)); return merged }
+/** Merge: local fields win (attachments/artifactIds/etc), missing transcript ids inserted, sorted by createdAt. Non-chat rows always kept. */
+export function mergeForRehydrate(localMessages: Message[], transcriptMessages: Message[]): Message[] {
+  const local = Array.isArray(localMessages)?localMessages:[]
+  const hyd = Array.isArray(transcriptMessages)?transcriptMessages:[]
+  // index local by id
+  const byId = new Map<string, Message>()
+  for(const m of local){ if(m&&typeof m==='object'&&typeof (m as any).id==='string') byId.set(String((m as any).id), m as Message) }
+  const out: Message[] = []
+  const seen = new Set<string>()
+  // keep all local rows first (preserves rich fields)
+  for(const m of local){ const id=String((m as any)?.id??''); if(id) seen.add(id); out.push(m as Message) }
+  // add missing transcript rows (dedup by id, fallback by createdAt+role+content prefix)
+  const localSigs = new Set(local.map(m=>`${(m as any).role}:${(m as any).createdAt}:${String((m as any).content??'').slice(0,80)}`))
+  for(const h of hyd as Message[]){
+    const id=String((h as any).id??'')
+    if(id && seen.has(id)) continue
+    const sig=`${(h as any).role}:${(h as any).createdAt}:${String((h as any).content??'').slice(0,80)}`
+    if(localSigs.has(sig)) continue
+    seen.add(id); localSigs.add(sig)
+    out.push(h as Message)
+  }
+  out.sort((a,b)=>(a.createdAt??0)-(b.createdAt??0))
+  return out
+}
+/** Best-effort: attach orphan artifacts to nearest preceding assistant message. Heuristic only — not SoR. */
+export function attachArtifactsHeuristic(messages: Message[], artifacts: Artifact[]): Message[] {
+  if(!Array.isArray(artifacts)||!artifacts.length) return messages
+  const bound = new Set<string>()
+  for(const m of messages){ for(const id of (m as any).artifactIds??[]) bound.add(String(id)) }
+  const orphans = artifacts.filter(a=>a&&typeof (a as any).id==='string' && !bound.has(String((a as any).id)))
+  if(!orphans.length) return messages
+  // sort assistants by createdAt
+  const assistants = messages.filter(m=>m.role==='assistant').sort((a,b)=>(a.createdAt??0)-(b.createdAt??0))
+  if(!assistants.length) return messages
+  const byId = new Map(messages.map(m=>[String(m.id), m] as const))
+  // For each orphan, attach to nearest assistant with createdAt <= artifact.createdAt, else last assistant
+  for(const art of orphans){
+    const ac = (art as any).createdAt ?? 0
+    let target: Message | undefined
+    for(let i=assistants.length-1;i>=0;i--){ if((assistants[i].createdAt??0) <= ac){ target=assistants[i]; break } }
+    if(!target) target=assistants[assistants.length-1]
+    const orig = byId.get(String(target.id))!
+    const idx = messages.indexOf(orig)
+    const ids = [...(orig.artifactIds??[]), String((art as any).id)]
+    messages[idx] = { ...orig, artifactIds: ids }
+    // update assistants ref as well
+    const ai = assistants.indexOf(orig); if(ai>=0) assistants[ai]=messages[idx]
+    byId.set(String(target.id), messages[idx])
+  }
+  return messages
+}

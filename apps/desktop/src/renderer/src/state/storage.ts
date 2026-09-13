@@ -6,7 +6,6 @@ import { capSessions } from './sessionCap'
 const STORAGE_KEY_SESSIONS = 'fatiao.sessions.v1'
 const STORAGE_KEY_LAYOUT = 'fatiao.layout.v1'
 const STORAGE_KEY_SETTINGS = 'fatiao.settings.v1'
-const MAX_MESSAGES = 200
 const MAX_ARTIFACTS = 100
 
 /**
@@ -30,17 +29,18 @@ export function migratePermissionMode(
   return pm
 }
 
-/** Display/memory guard, not the unique store: disk transcript (pi-sessions/*.jsonl)
- * is the history SoR. A head trimmed here is recoverable via session:loadTranscript
- * rehydrate (see state/sessionHistory.ts). */
+/** Disk SoR is pi-sessions/*.jsonl; localStorage is display cache but P2 keeps
+ * full chat here so history survives rehydrate. Only artifacts capped (100) for
+ * size; messages NOT truncated on save — capForDisplay trims view only.
+ * Tradeoff: large sessions grow localStorage (~5-10 MB quota). If quota hit,
+ * save fails soft (warn) and transcript remains on disk; next rehydrate
+ * restores. If size becomes issue, raise quota handling or cap display only. */
 function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {
   return {
     ...store,
     sessions: store.sessions.map((s) => ({
       ...s,
-      messages: s.messages.length > MAX_MESSAGES ? s.messages.slice(-MAX_MESSAGES) : s.messages,
       artifacts: s.artifacts.length > MAX_ARTIFACTS ? s.artifacts.slice(-MAX_ARTIFACTS) : s.artifacts
-      // NOTE: content lives main-side; index trimming never deletes main files
     }))
   }
 }

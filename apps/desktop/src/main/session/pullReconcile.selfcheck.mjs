@@ -160,5 +160,74 @@ function check(name, cond) {
   check('broadcastSessionChanged marks deleted:true', /deleted: true/.test(sessionIpcSrc))
 }
 
+// 5. P1 empty-session exempt — renderer only reconciles sessions with messages
+{
+  function rendererCandidateIds(sessions) {
+    return sessions.filter(s => Array.isArray(s.messages) && s.messages.length > 0).map(s => s.id)
+  }
+  const sessions = [
+    { id: 'empty-new', messages: [] },
+    { id: 'live-with-msg', messages: [{ id: 'm1', role: 'user', content: 'hi' }] },
+    { id: 'ghost-with-msg', messages: [{ id: 'm2', role: 'user', content: 'hi' }] },
+  ]
+  const candidateIds = rendererCandidateIds(sessions)
+  check('P1 empty session excluded from candidates', !candidateIds.includes('empty-new'))
+  check('P1 non-empty sessions included', candidateIds.includes('live-with-msg') && candidateIds.includes('ghost-with-msg'))
+  const existing = new Set(['live-with-msg'])
+  const { missingIds } = computeSessionPrune(candidateIds, null, existing)
+  check('P1 empty not pruned (not in candidates)', !missingIds.includes('empty-new'))
+  check('P1 ghost-with-msg still pruned', missingIds.includes('ghost-with-msg') && missingIds.length === 1)
+  check('P1 live-with-msg not pruned', !missingIds.includes('live-with-msg'))
+  const sessions2 = [{ id: 'empty-active', messages: [] }]
+  const c2 = rendererCandidateIds(sessions2)
+  check('P1 active empty not in reconcile list', c2.length === 0)
+  const sessions3 = [{ id: 'to-prune', messages: [{ id:'m', role:'user', content:'hi'}] }]
+  const c3 = rendererCandidateIds(sessions3)
+  const { missingIds: m3 } = computeSessionPrune(c3, null, new Set())
+  check('P1 non-empty ghost still pruned', m3.includes('to-prune'))
+  const sessions4 = [
+    { id: 'ghost-active', messages: [{ id:'m', role:'user', content:'x'}] },
+    { id: 'survivor', messages: [{ id:'m', role:'user', content:'y'}] },
+    { id: 'auto_sess_1', messages: [{ id:'m', role:'user', content:'z'}] },
+  ]
+  const c4 = rendererCandidateIds(sessions4)
+  const r4 = computeSessionPrune(c4, 'ghost-active', new Set(['survivor', 'auto_sess_1']))
+  check('P1 handoff when active pruned', r4.missingIds.includes('ghost-active') && r4.nextActiveSessionId === 'survivor')
+  const root2 = mkdtempSync(join(tmpdir(), 'fatiao-pullreconcile-tomb-'))
+  try {
+    setSessionsDataRoot(root2)
+    ensureSessionDir('tomb-sess')
+    deleteSessionDir('tomb-sess')
+    const ex2 = listExistingSessionIds()
+    const c5 = ['tomb-sess']
+    const { missingIds: m5 } = computeSessionPrune(c5, null, ex2)
+    check('P1 tombstoned id still reported missing', m5.includes('tomb-sess'))
+  } finally { rmSync(root2, { recursive: true, force: true }) }
+  const ctxSrc = readFileSync(new URL('../../renderer/src/state/SessionContext.tsx', import.meta.url), 'utf8')
+  check('P1 SessionContext filters by messages.length', ctxSrc.includes('messages.length > 0'))
+}
+// 6. P1 mutation: remove empty exempt -> must go red
+{
+  function rendererCandidateIds_correct(sessions) {
+    return sessions.filter(s => s.messages.length > 0).map(s => s.id)
+  }
+  function rendererCandidateIds_mutated(sessions) {
+    return sessions.map(s => s.id)
+  }
+  const sessions = [
+    { id: 'empty-new', messages: [] },
+    { id: 'live-with-msg', messages: [{ id: 'm1', role: 'user', content: 'hi' }] },
+  ]
+  const existing = new Set(['live-with-msg'])
+  const correctIds = rendererCandidateIds_correct(sessions)
+  const mutatedIds = rendererCandidateIds_mutated(sessions)
+  const correctMissing = computeSessionPrune(correctIds, null, existing).missingIds
+  const mutatedMissing = computeSessionPrune(mutatedIds, null, existing).missingIds
+  check('P1 mutation empty in mutated candidates', mutatedIds.includes('empty-new'))
+  check('P1 mutation would prune empty (red)', mutatedMissing.includes('empty-new'))
+  check('P1 mutation correct does NOT prune empty (green)', !correctMissing.includes('empty-new'))
+  check('P1 mutation load-bearing', mutatedMissing.length > correctMissing.length && mutatedMissing.includes('empty-new') && !correctMissing.includes('empty-new'))
+}
+
 console.log(`\npullReconcile.selfcheck: ${failed === 0 ? 'all passed' : failed + ' FAILED'}`)
 if (failed) process.exitCode = 1

@@ -1,7 +1,7 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
-import { needsTranscriptRehydrate, transcriptToMessages, mergeForRehydrate } from './sessionHistory'
+import { needsTranscriptRehydrate, transcriptToMessages, mergeForRehydrate, attachArtifactsHeuristic } from './sessionHistory'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -868,7 +868,17 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   useEffect(() => {
     if (pullReconciledRef.current) return
     pullReconciledRef.current = true
-    const ids = storeRef.current.sessions.map((s) => s.id)
+    // P1 fix (a): only reconcile sessions that have messages. Empty sessions
+    // (user just created, never sent) have no folder/index yet — they look
+    // "missing" to listExistingSessionIds but are just UI placeholders.
+    // Pruning them makes a newly created session vanish on next reload.
+    // Reason for (a) over (b): single renderer guard, zero main/index risk;
+    // (b) would need to expose tombstone set and distinguish unknown vs ghost,
+    // more surface for reconcileIndex/tombstone regression. Empty exempt is
+    // harmless: a placeholder with 0 messages costs nothing and will be
+    // correctly created on first send via ensureSessionDir.
+    // Tombstone still wins for non-empty sessions (main reports missing).
+    const ids = storeRef.current.sessions.filter((s) => s.messages.length > 0).map((s) => s.id)
     if (ids.length === 0) return
     void (async () => {
       try {
@@ -946,16 +956,18 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     void (async () => {
       try {
         const cur = storeRef.current.sessions.find((x) => x.id === sid)
-        const localCount = cur?.messages?.length ?? 0
+        const local = cur?.messages ?? []
         const res = (await (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid })) as unknown as
           | { ok: true; value: { messages?: { id: string; role: string; content: string; createdAt: number }[] } }
           | { messages?: unknown[] }
           | null
         const transcript: unknown[] = Array.isArray(res) ? (res as unknown[]) : ((res as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (res as { messages?: unknown[] })?.messages ?? [])
-        const tCount = Array.isArray(transcript) ? transcript.length : 0
-        if (!needsTranscriptRehydrate(localCount, tCount)) return
+        if (!needsTranscriptRehydrate(local as never, transcript as never)) return
         const hydrated = transcriptToMessages(transcript as never)
-        const merged = mergeForRehydrate(cur?.messages ?? [], hydrated)
+        let merged = mergeForRehydrate(local, hydrated)
+        // best-effort artifact re-attach: transcript has no artifactIds; use session.artifacts (may itself be capped, see report)
+        // heuristic: attach orphan artifacts to nearest preceding assistant (time-based), does not mutate disk.
+        if (cur?.artifacts?.length) merged = attachArtifactsHeuristic(merged, cur.artifacts as never)
         rawDispatch({ type: 'session/open', sessionId: sid, messages: merged })
       } catch {}
     })()
