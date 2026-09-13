@@ -45,8 +45,13 @@ check('save serializes no messages', () => {
   for (const sess of parsed.sessions) {
     assert.deepEqual(sess.messages, [], `session ${sess.id} must persist with empty messages`)
   }
-  // String-level guard: content must not leak
-  assert.equal(raw.includes('hello world'), false, 'raw JSON must not contain message content')
+  // S1/F4: sessions[].messages is always [] ; but F4 stores _lastPages tail (≤50) which may contain content.
+  // String-level guard: sessions messages empty, tail allowed only via _lastPages.
+  // raw may contain 'hello world' inside _lastPages — that is expected F4 cache.
+  assert.equal(parsed.sessions[0].messages.length, 0, 'sessions[].messages must be [] even when _lastPages present')
+  if (raw.includes('hello world')) {
+    assert.ok(parsed._lastPages != null, 'content leak must be via _lastPages only')
+  }
   // But identity/artifact/mounts survive
   assert.equal(parsed.sessions[0].title, 'title-s1')
   assert.deepEqual(parsed.sessions[0].mounts, { kb: ['kb1'] })

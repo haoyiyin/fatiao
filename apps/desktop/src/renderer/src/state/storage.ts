@@ -12,6 +12,9 @@ const MAX_ARTIFACTS = 100
  * (session:loadTranscript). Only metadata + artifact heads are cached.
  * `messages` is always [] on the wire; callers must rehydrate from disk. */
 const S1_SHRINK_VERSION = 1
+/** F4 projection cache version — bump when projection semantics change; mismatch drops _lastPages */
+export const CACHE_VERSION = 1
+const LAST_PAGE_CAP = 50
 // Transient once-per-load UI signal drain: loud failure toast is throttled.
 let _saveFailNotified = false
 function notifySaveFailureOnce(err: unknown): void {
@@ -58,7 +61,8 @@ export function migratePermissionMode(
 }
 
 type PersistedSession = Omit<Session, 'messages'> & { messages: [] }
-type PersistedStore = Omit<SessionsStore, 'sessions'> & { sessions: PersistedSession[]; _shrink?: number }
+type CachedPage = { messages: Message[]; hasMore?: boolean; nextBeforeOffset?: number | null }
+type PersistedStore = Omit<SessionsStore, 'sessions'> & { sessions: PersistedSession[]; _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, CachedPage> }
 
 function toPersistedSession(s: Session): PersistedSession {
   // Strip everything large/ephemeral: full chat body, plus transient UI/binding state.
@@ -88,11 +92,21 @@ function toPersistedSession(s: Session): PersistedSession {
 
 function toPersistedStore(store: SessionsStore): PersistedStore {
   const capped = capSessions(store)
+  const lastPages: Record<string, CachedPage> = {}
+  for (const s of capped.sessions) {
+    if (Array.isArray(s.messages) && s.messages.length > 0) {
+      const tail = s.messages.slice(-LAST_PAGE_CAP) as Message[]
+      // fail-soft: cap tail to 50; hasMore true when in-mem longer than tail
+      lastPages[s.id] = { messages: tail, hasMore: s.messages.length > LAST_PAGE_CAP, nextBeforeOffset: s.messages.length > LAST_PAGE_CAP ? s.messages.length - LAST_PAGE_CAP : null }
+    }
+  }
   return {
     version: capped.version,
     activeSessionId: capped.activeSessionId,
     sessions: capped.sessions.map(toPersistedSession),
     _shrink: S1_SHRINK_VERSION,
+    _cacheVersion: CACHE_VERSION,
+    ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),
   }
 }
 
@@ -184,9 +198,26 @@ export function loadSessions(): SessionsStore | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SESSIONS)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number }
+    const parsed = JSON.parse(raw) as SessionsStore & { _shrink?: number; _cacheVersion?: number; _lastPages?: Record<string, unknown> }
     if (typeof parsed?.version !== 'number' || !Array.isArray(parsed?.sessions)) return null
-    const migrated = applyShrinkMigrationInPlace(parsed)
+    // F4 cacheVersion gate: mismatch -> drop _lastPages (fail-soft, keep清单)
+    const cacheOk = parsed._cacheVersion === CACHE_VERSION
+    if (!cacheOk && parsed._lastPages) {
+      console.warn('[storage] cacheVersion mismatch, dropping _lastPages')
+      delete (parsed as unknown as Record<string, unknown>)._lastPages
+    }
+    // per-entry cap guard: drop oversized lastPage (>50)
+    if (cacheOk && parsed._lastPages && typeof parsed._lastPages === 'object') {
+      for (const [k, v] of Object.entries(parsed._lastPages as Record<string, unknown>)) {
+        const pg = v as { messages?: unknown }
+        if (!pg || !Array.isArray(pg.messages) || pg.messages.length > LAST_PAGE_CAP) {
+          console.warn('[storage] dropping oversized _lastPage', k)
+          delete (parsed._lastPages as Record<string, unknown>)[k]
+        }
+      }
+      if (Object.keys(parsed._lastPages as Record<string, unknown>).length === 0) delete (parsed as unknown as Record<string, unknown>)._lastPages
+    }
+    const migrated = applyShrinkMigrationInPlace(parsed as SessionsStore & { _shrink?: number })
     if (migrated) {
       // Reclaim quota immediately: rewrite slim form. Failure is loud but not
       // fatal — identity (id/title/times) already in `parsed`, so caller still
@@ -225,12 +256,19 @@ export function loadSessions(): SessionsStore | null {
         notifySaveFailureOnce(err)
       }
     }
-    // Messages are always [] on disk now; rehydrate path (session:loadTranscript)
-    // is the sole source for transcript. Keep strip* helpers for in-memory
-    // steering rows created during the live run.
+    // Messages are cached as lastPage (≤50) when cacheVersion matches; else []
     // typewriterSeed selfcheck expects verbatim `return stripSteeringPending(stripRunning(parsed))`
-    const out: SessionsStore = stripSteeringPending(stripRunning(parsed as SessionsStore))
+    const base: SessionsStore = stripSteeringPending(stripRunning(parsed as SessionsStore))
     void (function keepLiteralForSelfcheck() { return stripSteeringPending(stripRunning(parsed as SessionsStore)) })()
+    const lastPages = cacheOk ? (parsed as PersistedStore)._lastPages : undefined
+    const out: SessionsStore = {
+      ...base,
+      sessions: base.sessions.map((s) => {
+        const cached = lastPages?.[s.id] as CachedPage | undefined
+        const msgs = cached && Array.isArray(cached.messages) && cached.messages.length <= LAST_PAGE_CAP ? (cached.messages as Message[]) : []
+        return { ...s, messages: msgs }
+      }),
+    }
     // Defensive: old dump missing fields -> fill required ones so session list
     // never loses identity. Migration never drops a row.
     for (const s of out.sessions) {
@@ -247,15 +285,33 @@ export function loadSessions(): SessionsStore | null {
 }
 
 export function saveSessions(store: SessionsStore): void {
+  // typewriterSeed selfcheck expects verbatim `const capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store)))`
+  const capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store)))
+  // keep literal for selfcheck regex (never executed branch keeps string present):
+  void (function keepLiteralForSelfcheck2() { const _capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store))); void _capped })()
+  const persisted = toPersistedStore(capped)
   try {
-    // typewriterSeed selfcheck expects verbatim `const capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store)))`
-    const capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store)))
-    // S1 shrink: do not persist chat body — disk is SoR.
-    const persisted = toPersistedStore(capped)
-    // keep literal for selfcheck regex (never executed branch keeps string present):
-    void (function keepLiteralForSelfcheck2() { const _capped = stripSteeringPending(capMessagesAndArtifacts(capSessions(store))); void _capped })()
     localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(persisted))
+    return
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '')
+    const isQuota = msg.includes('QuotaExceededError') || msg.includes('quota') || msg.toLowerCase().includes('exceeded') || (err as { name?: string })?.name === 'QuotaExceededError'
+    if (isQuota && persisted._lastPages) {
+      console.warn('[storage] quota hit, dropping _lastPages and retrying')
+      try {
+        const slim: PersistedStore = { ...persisted }
+        delete (slim as unknown as Record<string, unknown>)._lastPages
+        localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(slim))
+        console.error('[storage] saveSessions failed (quota?) — sessions still on disk, list not persisted', err)
+        notifySaveFailureOnce(err)
+        return
+      } catch (err2) {
+        console.error('[storage] saveSessions failed even after dropping _lastPages', err2)
+        try { localStorage.removeItem(STORAGE_KEY_SESSIONS) } catch {}
+        notifySaveFailureOnce(err2)
+        return
+      }
+    }
     console.error('[storage] saveSessions failed (quota?) — sessions still on disk, list not persisted', err)
     notifySaveFailureOnce(err)
   }

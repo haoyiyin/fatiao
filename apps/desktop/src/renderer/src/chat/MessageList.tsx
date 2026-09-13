@@ -168,6 +168,43 @@ export default function MessageList({
   const paintMessages = displayMessages.filter((m) => !nestedToolIds.has(m.id))
   const lastAssistantDisplayIdx = paintMessages.findLastIndex((m) => m.role === 'assistant')
 
+  // F4 pagination: scroll-top → load older page via window.__fatiaoLoadOlder, keep scroll position
+  const loadingOlderRef = useRef(false)
+  const atTopHintRef = useRef(false)
+  const [atTopReached, setAtTopReached] = useState(false)
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || isPreview) return
+    const onScroll = async (): Promise<void> => {
+      if (el.scrollTop > 40) return
+      if (loadingOlderRef.current) return
+      const sid = active?.id
+      if (!sid) return
+      const loader = (window as unknown as { __fatiaoLoadOlder?: (sid: string) => Promise<boolean> }).__fatiaoLoadOlder
+      if (!loader) return
+      loadingOlderRef.current = true
+      const prevH = el.scrollHeight
+      const ok = await loader(sid).catch(() => false)
+      loadingOlderRef.current = false
+      if (ok) {
+        // keep viewport anchored: new content prepended grows scrollHeight
+        const nextH = el.scrollHeight
+        el.scrollTop = nextH - prevH + el.scrollTop
+      } else {
+        // no more → light hint once
+        if (!atTopHintRef.current) {
+          atTopHintRef.current = true
+          setAtTopReached(true)
+          window.setTimeout(() => setAtTopReached(false), 2500)
+        }
+      }
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [active?.id, isPreview])
+  // reset hint on session switch
+  useEffect(() => { atTopHintRef.current = false; setAtTopReached(false) }, [active?.id])
+
   // Pin bottom after send / status / stream. rAF once per dep change — avoid double-rAF+80ms thrash on every token.
   useEffect(() => {
     const el = listRef.current
@@ -222,6 +259,7 @@ export default function MessageList({
 
   return (
     <div className="ft-chat-messages" ref={listRef}>
+      {atTopReached && <div className="ft-load-hint" role="status" aria-live="polite">{locale.startsWith('zh') ? '已到顶部' : 'Top reached'}</div>}
       {pluginCards.map((c) => (
         <Alert
           key={c.id}

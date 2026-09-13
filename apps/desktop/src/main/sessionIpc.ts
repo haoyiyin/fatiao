@@ -42,56 +42,163 @@ function failure(message: string, fatiaoCode?: string): Err {
 // ── Transcript message shape (main-side, never imports renderer types) ──
 interface TranscriptMessage {
   id: string
-  role: 'user' | 'assistant'
+  role: 'user' | 'assistant' | 'tool-call' | 'tool-result'
   content: string
   createdAt: number
   thinking?: string
   thinkingCollapsed?: boolean
+  toolName?: string
+  toolArgs?: unknown
+  toolOk?: boolean
+  toolValue?: unknown
+  toolQuestion?: string
+  toolRunning?: boolean
+  toolCallId?: string
+  toolRequestId?: string
 }
 
-function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
+function joinTextBlocks(blocks: unknown[]): string {
+  if (!Array.isArray(blocks)) return ''
+  return blocks
+    .filter((b) => (b as Record<string, unknown>).type === 'text')
+    .map((b) => (typeof (b as Record<string, unknown>).text === 'string' ? String((b as Record<string, unknown>).text) : ''))
+    .join('')
+}
+function joinThinkingBlocks(blocks: unknown[]): string | undefined {
+  if (!Array.isArray(blocks)) return undefined
+  const parts = blocks
+    .filter((b) => (b as Record<string, unknown>).type === 'thinking')
+    .map((b) => (typeof (b as Record<string, unknown>).thinking === 'string' ? String((b as Record<string, unknown>).thinking) : ''))
+  return parts.length ? parts.join('') : undefined
+}
+function toolValueFromToolResult(m: Record<string, unknown>): unknown {
+  // pi ToolResultMessage: content is (Text|Image)[] + optional details + isError
+  if (Array.isArray(m.content)) {
+    const text = joinTextBlocks(m.content as unknown[])
+    if (text) return text
+  }
+  if (m.details !== undefined) {
+    if (typeof m.details === 'string') return m.details
+    try {
+      return JSON.stringify(m.details)
+    } catch {
+      return String(m.details)
+    }
+  }
+  if (typeof m.content === 'string') return m.content
+  return ''
+}
+
+export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
   const out: TranscriptMessage[] = []
+  // toolCallId -> index in out for merge of toolResult into tool-call row
+  const toolIndexByCallId = new Map<string, number>()
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i] as Record<string, unknown>
     const role = m.role as string | undefined
-    if (role !== 'user' && role !== 'assistant') continue
-
-    const ts = typeof m.timestamp === 'number' ? m.timestamp : Date.now()
-    const id =
-      typeof m.id === 'string'
-        ? m.id
-        : `hist-${i}-${ts}`
-
-    // Flatten content: if string use it; if array join text blocks.
-    // Strip trailing attachment suffix — transcript shows typed text only.
-    let content = ''
-    if (typeof m.content === 'string') {
-      content = m.content
-    } else if (Array.isArray(m.content)) {
-      content = m.content
-        .filter((b: Record<string, unknown>) => b.type === 'text')
-        .map((b: Record<string, unknown>) => (typeof b.text === 'string' ? b.text : ''))
-        .join('')
+    const ts = typeof m.timestamp === 'number' ? (m.timestamp as number) : Date.now()
+    const synthId = `hist-${i}-${ts}`
+    if (role === 'user') {
+      const id = typeof m.id === 'string' ? (m.id as string) : synthId
+      let content = ''
+      if (typeof m.content === 'string') content = m.content as string
+      else if (Array.isArray(m.content)) content = joinTextBlocks(m.content as unknown[])
+      content = stripDisplayAttachmentSuffix(content)
+      out.push({ id, role: 'user', content, createdAt: ts })
+      continue
     }
-    if (role === 'user') content = stripDisplayAttachmentSuffix(content)
-
-    // Assistant thinking — join thinking blocks
-    let thinking: string | undefined
-    if (role === 'assistant' && Array.isArray(m.content)) {
-      const parts = m.content
-        .filter((b: Record<string, unknown>) => b.type === 'thinking')
-        .map((b: Record<string, unknown>) => (typeof b.thinking === 'string' ? b.thinking : ''))
-      if (parts.length > 0) thinking = parts.join('')
+    if (role === 'assistant') {
+      const id = typeof m.id === 'string' ? (m.id as string) : synthId
+      const contentArr = Array.isArray(m.content) ? (m.content as unknown[]) : []
+      const text = Array.isArray(m.content) ? joinTextBlocks(contentArr) : (typeof m.content === 'string' ? String(m.content) : '')
+      const thinking = Array.isArray(m.content) ? joinThinkingBlocks(contentArr) : undefined
+      // Emit assistant row if it has visible text/thinking (avoid blank bubble when only toolCalls)
+      const hasVisible = (text && text.trim().length > 0) || (thinking && thinking.length > 0)
+      // If assistant has no visible text/thinking but has toolCalls, skip empty bubble — tool rows carry the turn.
+      const hasToolCalls = Array.isArray(m.content) && (m.content as Record<string, unknown>[]).some((b) => b.type === 'toolCall')
+      if (hasVisible || !hasToolCalls) {
+        out.push({
+          id,
+          role: 'assistant',
+          content: text || '',
+          createdAt: ts,
+          ...(thinking !== undefined ? { thinking } : {}),
+          thinkingCollapsed: thinking !== undefined ? true : undefined,
+        })
+      }
+      // Each toolCall block becomes a tool-call row (running until toolResult merges)
+      if (Array.isArray(m.content)) {
+        for (const b of m.content as Record<string, unknown>[]) {
+          if (b.type !== 'toolCall') continue
+          const tcId = typeof b.id === 'string' ? (b.id as string) : `${id}-tc-${out.length}`
+          const rawName = typeof b.name === 'string' ? (b.name as string) : 'unknown'
+          const toolName = rawName.replace(/_/g, '.')
+          const toolArgs = (b.arguments as unknown) ?? undefined
+          const row: TranscriptMessage = {
+            id: tcId,
+            role: 'tool-call',
+            content: '',
+            createdAt: ts,
+            toolName,
+            toolArgs,
+            toolCallId: tcId,
+            toolRunning: true,
+          }
+          // ask_user_question: surface question for UI
+          if (toolName === 'ask.user.question' || toolName === 'ask_user_question') {
+            const q = (toolArgs as Record<string, unknown> | null)?.question
+            if (typeof q === 'string') (row as TranscriptMessage).toolQuestion = q
+          }
+          toolIndexByCallId.set(tcId, out.length)
+          out.push(row)
+        }
+      }
+      continue
     }
-
-    out.push({
-      id,
-      role: role as 'user' | 'assistant',
-      content,
-      createdAt: ts,
-      ...(thinking !== undefined ? { thinking } : {}),
-      thinkingCollapsed: thinking !== undefined ? true : undefined,
-    })
+    if (role === 'toolResult') {
+      const toolCallId = typeof m.toolCallId === 'string' ? (m.toolCallId as string) : ''
+      const rawName = typeof m.toolName === 'string' ? (m.toolName as string) : 'unknown'
+      const toolName = rawName.replace(/_/g, '.')
+      const isError = m.isError === true
+      const value = toolValueFromToolResult(m)
+      const idx = toolCallId ? toolIndexByCallId.get(toolCallId) : undefined
+      if (idx !== undefined) {
+        // Merge into existing tool-call row (live finalization semantics)
+        const row = out[idx]
+        row.toolOk = !isError
+        row.toolValue = value
+        row.toolRunning = false
+        // preserve original toolName/args; ensure toolCallId present
+        if (!row.toolName) row.toolName = toolName
+        if (!row.toolCallId) row.toolCallId = toolCallId
+        // ask answer passthrough: store answer in toolValue already, also keep toolQuestion if present
+        continue
+      }
+      // Orphan toolResult (no preceding toolCall, e.g. compacted) — emit standalone row
+      const id = toolCallId || (typeof m.toolCallId === 'string' ? String(m.toolCallId) : synthId)
+      const row: TranscriptMessage = {
+        id,
+        role: 'tool-call',
+        content: '',
+        createdAt: ts,
+        toolName,
+        toolCallId: toolCallId || undefined,
+        toolOk: !isError,
+        toolValue: value,
+        toolRunning: false,
+      }
+      if (toolCallId) toolIndexByCallId.set(toolCallId, out.length)
+      out.push(row)
+      continue
+    }
+    // ignore other roles (e.g. custom) for transcript
+  }
+  // Any remaining running tool rows that never got a result → mark failed closed (no infinite spinner)
+  for (const row of out) {
+    if (row.role === 'tool-call' && row.toolRunning === true && row.toolOk === undefined) {
+      row.toolRunning = false
+      row.toolOk = false
+    }
   }
   return out
 }
@@ -359,29 +466,121 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
     }
   })
 
-  ipcMain.handle('session:loadTranscript', async (_e, params: unknown): Promise<Result<{ messages: TranscriptMessage[] }>> => {
+  // Contract C pagination
+  const TranscriptPaginationSchema = z.object({
+    limit: z.number().int().min(1).max(500).optional(),
+    beforeOffset: z.number().int().min(0).optional(),
+  }).passthrough()
+  // Accept both legacy {sessionId} bare object and new {sessionId, limit, beforeOffset}
+  const LoadTranscriptSchema = SessionIdSchema.merge(TranscriptPaginationSchema)
+  function paginate<T>(all: T[], limit: number, beforeOffset?: number): { messages: T[]; hasMore: boolean; nextBeforeOffset: number | null } {
+    const total = all.length
+    if (total === 0) return { messages: [], hasMore: false, nextBeforeOffset: null }
+    const lim = Math.min(Math.max(1, limit), 500)
+    if (beforeOffset === undefined || beforeOffset === null) {
+      if (total <= lim) return { messages: all.slice(), hasMore: false, nextBeforeOffset: null }
+      const start = total - lim
+      return { messages: all.slice(start), hasMore: true, nextBeforeOffset: start }
+    }
+    const upto = Math.min(Math.max(0, beforeOffset), total)
+    if (upto <= 0) return { messages: [], hasMore: false, nextBeforeOffset: null }
+    if (upto <= lim) return { messages: all.slice(0, upto), hasMore: false, nextBeforeOffset: null }
+    const start = upto - lim
+    return { messages: all.slice(start, upto), hasMore: true, nextBeforeOffset: start }
+  }
+  ipcMain.handle('session:loadTranscript', async (_e, params: unknown): Promise<Result<{ messages: TranscriptMessage[]; hasMore: boolean; nextBeforeOffset: number | null }>> => {
     try {
-      const parsed = SessionIdSchema.safeParse(params)
+      // Legacy callers send {sessionId}; new callers send {sessionId, limit, beforeOffset}. Single schema covers both.
+      const parsed = LoadTranscriptSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
-
-      const { sessionId } = parsed.data
+      const { sessionId, limit: reqLimit, beforeOffset } = parsed.data
+      const limit = reqLimit ?? 50
       const abs = resolveSessionAbsolutePath(sessionId)
-      if (!abs) return success({ messages: [] })
-
+      if (!abs) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       const piDir = resolvePiSessionDir(abs)
-      // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
       const { SessionManager, buildSessionContext } = await import('@earendil-works/pi-coding-agent')
       const infos = await SessionManager.list(abs, piDir)
-      if (!infos.length) return success({ messages: [] })
-
+      if (!infos.length) return success({ messages: [], hasMore: false, nextBeforeOffset: null })
       infos.sort((a, b) => b.modified.getTime() - a.modified.getTime())
       const sm = SessionManager.open(infos[0].path, piDir, abs)
       const ctx = buildSessionContext(sm.getEntries())
-      const messages = mapAgentMessages(ctx.messages)
-      return success({ messages })
+      const all = mapAgentMessages(ctx.messages)
+      const { messages, hasMore, nextBeforeOffset } = paginate(all, limit, beforeOffset)
+      return success({ messages, hasMore, nextBeforeOffset })
     } catch (err) {
       console.warn('[session:loadTranscript] failed:', err)
-      return success({ messages: [] })
+      return success({ messages: [], hasMore: false, nextBeforeOffset: null })
+    }
+  })
+
+  // ── ui-events (F1) ──
+  const UI_EVENT_KINDS = ['msg', 'ask', 'title', 'meta'] as const
+  // Small, strict patch schema — each field optional; whole patch capped 64KB json.
+  // msg: attachments/artifactIds/thinkingCollapsed; ask: question/answer; title/meta: generic.
+  const UiEventPatchSchema = z
+    .object({
+      attachments: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(256),
+            name: z.string().min(1).max(512),
+            relPath: z.string().min(1).max(1024),
+            size: z.number().min(0).max(1024 * 1024 * 1024),
+            artifactId: z.string().min(1).max(256).optional(),
+          }),
+        )
+        .max(20)
+        .optional(),
+      artifactIds: z.array(z.string().min(1).max(256)).max(100).optional(),
+      thinkingCollapsed: z.boolean().optional(),
+      question: z.string().max(4096).optional(),
+      answer: z.union([z.string().max(4096), z.boolean(), z.null()]).optional(),
+      title: z.string().min(1).max(500).optional(),
+      meta: z.record(z.string().max(128), z.unknown()).optional(),
+    })
+    .passthrough()
+  const AppendUiEventSchema = z.object({
+    sessionId: z.string().min(1).max(128),
+    kind: z.enum(UI_EVENT_KINDS),
+    id: z.string().min(1).max(256),
+    patch: UiEventPatchSchema,
+  })
+  ipcMain.handle('session:appendUiEvent', async (e, params: unknown) => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = AppendUiEventSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const { sessionId, kind, id, patch } = parsed.data
+      // 64KB gate (mirror uiEvents.ts limit) — cheap pre-check before disk.
+      const patchJson = JSON.stringify(patch ?? {})
+      if (Buffer.byteLength(patchJson, 'utf8') > 64 * 1024) {
+        return failure('patch too large (64KB limit)')
+      }
+      const { appendUiEvent } = await import('./session/uiEvents')
+      const res = appendUiEvent(sessionId, kind, id, patch as Record<string, unknown>)
+      if (!res.ok) return failure(res.message ?? 'append failed')
+      return success({ seq: res.seq })
+    } catch (err) {
+      console.warn('[session:appendUiEvent] failed:', err)
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+  ipcMain.handle('session:readUiEvents', async (e, params: unknown) => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = SessionIdSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const { sessionId } = parsed.data
+      const { readUiEvents } = await import('./session/uiEvents')
+      const { events, diagnostics } = readUiEvents(sessionId)
+      return success({ events, diagnostics })
+    } catch (err) {
+      console.warn('[session:readUiEvents] failed:', err)
+      return failure(err instanceof Error ? err.message : String(err))
     }
   })
 }

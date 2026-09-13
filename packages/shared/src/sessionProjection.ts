@@ -1,0 +1,182 @@
+/**
+ * sessionProjection — pure fold: transcript + uiEvents → UI messages.
+ * No I/O, no Date.now(), no global.
+ * Contract B: projectSessionView({ transcript, uiEvents }) → { messages, diagnostics }
+ */
+
+// ── Types (mirror renderer Message shape without importing renderer) ─────────
+export type ProjectionRole = 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'system'
+
+export interface ProjectionAttachment {
+  id: string
+  name: string
+  relPath: string
+  size: number
+  artifactId?: string
+}
+
+export interface ProjectionMessage {
+  id: string
+  role: ProjectionRole
+  content: string
+  createdAt: number
+  runId?: string
+  turnId?: string
+  thinking?: string
+  thinkingCollapsed?: boolean
+  toolName?: string
+  toolArgs?: unknown
+  toolOk?: boolean
+  toolValue?: unknown
+  toolQuestion?: string
+  toolRunning?: boolean
+  toolCallId?: string
+  toolRequestId?: string
+  artifactIds?: string[]
+  attachments?: ProjectionAttachment[]
+  // pass-through unknowns kept verbatim
+  [k: string]: unknown
+}
+
+export type UiEventKind = 'msg' | 'ask' | 'title' | 'meta'
+
+export interface UiEvent {
+  v: number
+  seq: number
+  ts: number
+  k: UiEventKind
+  id: string
+  d: Record<string, unknown>
+}
+
+export interface ProjectInput {
+  transcript: unknown
+  uiEvents: unknown
+}
+
+export interface ProjectDiagnostics {
+  ignoredMissingId: number
+  ignoredBadShape: number
+  ignoredUnsupportedVersion: number
+}
+
+export interface ProjectResult {
+  messages: ProjectionMessage[]
+  diagnostics: ProjectDiagnostics
+  /** Last title patch (k==='title') if any, else undefined */
+  title?: string
+}
+
+// allowed patch keys that may be applied onto a message (everything in d is
+// allowed except internal envelope keys; this keeps future fields forward-compat)
+const ENVELOPE_KEYS = new Set(['v', 'seq', 'ts', 'k', 'id', 'd'])
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function cloneMessage(m: Record<string, unknown>): ProjectionMessage {
+  // shallow clone, preserve unknown pass-throughs
+  return { ...(m as ProjectionMessage) }
+}
+
+export function projectSessionView(input: ProjectInput): ProjectResult {
+  const diagnostics: ProjectDiagnostics = { ignoredMissingId: 0, ignoredBadShape: 0, ignoredUnsupportedVersion: 0 }
+
+  // ── normalize transcript ───────────────────────────────────────────────
+  let transcript: Record<string, unknown>[] = []
+  if (Array.isArray(input.transcript)) {
+    for (const e of input.transcript) {
+      if (!isRecord(e)) { diagnostics.ignoredBadShape++; continue }
+      if (typeof e.id !== 'string' || e.id.length === 0) { diagnostics.ignoredMissingId++; continue }
+      // require role at least; keep entry otherwise — bad role still preserved but counted?
+      transcript.push(e)
+    }
+  } else if (input.transcript != null) {
+    diagnostics.ignoredBadShape++
+  }
+
+  // de-dupe transcript by id (first wins for ordering, last content wins is NOT applied here;
+  // transcript is considered source of truth order; duplicate ids keep first occurrence)
+  const seenTranscriptIds = new Set<string>()
+  const dedupedTranscript: Record<string, unknown>[] = []
+  for (const m of transcript) {
+    const id = m.id as string
+    if (seenTranscriptIds.has(id)) continue
+    seenTranscriptIds.add(id)
+    dedupedTranscript.push(m)
+  }
+
+  // ── normalize uiEvents ─────────────────────────────────────────────────
+  let rawEvents: unknown[] = []
+  if (Array.isArray(input.uiEvents)) rawEvents = input.uiEvents
+  else if (input.uiEvents != null) diagnostics.ignoredBadShape++
+
+  const validEvents: UiEvent[] = []
+  for (const e of rawEvents) {
+    if (!isRecord(e)) { diagnostics.ignoredBadShape++; continue }
+    const v = e.v
+    if (v !== 1) { diagnostics.ignoredUnsupportedVersion++; continue }
+    const id = e.id
+    if (typeof id !== 'string' || id.length === 0) { diagnostics.ignoredMissingId++; continue }
+    const seq = e.seq
+    const ts = e.ts
+    const k = e.k
+    if (typeof seq !== 'number' || typeof ts !== 'number' || typeof k !== 'string') { diagnostics.ignoredBadShape++; continue }
+    if (k !== 'msg' && k !== 'ask' && k !== 'title' && k !== 'meta') { diagnostics.ignoredBadShape++; continue }
+    const d = e.d
+    if (!isRecord(d)) { diagnostics.ignoredBadShape++; continue }
+    validEvents.push({ v: 1, seq, ts, k: k as UiEventKind, id, d })
+  }
+
+  // stable sort by (ts, seq, id) — ensures out-of-order delivery converges
+  validEvents.sort((a, b) => {
+    if (a.ts !== b.ts) return a.ts - b.ts
+    if (a.seq !== b.seq) return a.seq - b.seq
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
+
+  // ── fold patches per id: later overwrites earlier field ─────────────────
+  const patchesById = new Map<string, Record<string, unknown>>()
+  let lastTitle: string | undefined
+  for (const ev of validEvents) {
+    if (ev.k === 'title') {
+      // title: d.title or d.value or d.text — support common shapes; last wins
+      const t = ev.d.title ?? ev.d.value ?? ev.d.text
+      if (typeof t === 'string') lastTitle = t
+      // title events don't patch messages; still track as patch-free
+      continue
+    }
+    if (ev.k === 'meta') continue
+    // msg / ask: fold d onto per-id patch
+    const prev = patchesById.get(ev.id) ?? {}
+    const next: Record<string, unknown> = { ...prev }
+    for (const [kk, vv] of Object.entries(ev.d)) {
+      if (ENVELOPE_KEYS.has(kk)) continue
+      next[kk] = vv
+    }
+    patchesById.set(ev.id, next)
+  }
+
+  // ── apply patches to transcript clones (preserve transcript order) ──────
+  const messages: ProjectionMessage[] = []
+  for (const raw of dedupedTranscript) {
+    const id = raw.id as string
+    const base = cloneMessage(raw)
+    const patch = patchesById.get(id)
+    if (patch) {
+      for (const [kk, vv] of Object.entries(patch)) {
+        // undefined patch value deletes? No — treat undefined as explicit clear (set to undefined)
+        // but keep key for diagnostics; assign directly
+        ;(base as Record<string, unknown>)[kk] = vv
+      }
+    }
+    // ensure required fields have sane defaults (pure, no Date.now())
+    if (typeof base.content !== 'string') base.content = String((base as Record<string, unknown>).content ?? '')
+    if (typeof base.createdAt !== 'number') base.createdAt = 0
+    if (typeof base.role !== 'string') (base as Record<string, unknown>).role = 'assistant'
+    messages.push(base as ProjectionMessage)
+  }
+
+  return { messages, diagnostics, ...(lastTitle !== undefined ? { title: lastTitle } : {}) }
+}

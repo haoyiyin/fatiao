@@ -5,6 +5,8 @@ export { ApprovalPolicySchema, PermissionConfigSchema } from './permissionSchema
 export type { ApprovalPolicy, PermissionConfig } from './permissionSchemas'
 export { computeSessionPrune } from './sessionPrune'
 export type { SessionPruneResult } from './sessionPrune'
+export { projectSessionView } from './sessionProjection'
+export type { ProjectionMessage, ProjectionAttachment, ProjectionRole, UiEvent, UiEventKind, ProjectInput, ProjectResult, ProjectDiagnostics } from './sessionProjection'
 export type { CellValue, SheetCell, SheetMerge, SheetTab, SheetModel, DocRun, DocBlock, DocModel, DeckRun, DeckPara, DeckBlockKind, DeckTable, DeckBlock, DeckFill, DeckLine, DeckSlide, DeckModel } from './office/model'
 export type { SheetFont, SheetFill, SheetBorderSide, SheetBorder, SheetAlignment, SheetXf, SheetCellStyle, SheetStyles } from './office/model'
 export { CURRENT_PIPELINE_VERSION, normalizeDeck, deckBlockLines, pickFg } from './office/model'

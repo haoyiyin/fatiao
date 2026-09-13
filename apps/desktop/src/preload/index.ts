@@ -251,6 +251,10 @@ const api = {
     ipcRenderer.invoke('session:getDir', payload),
   sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:loadTranscript', payload),
+  sessionAppendUiEvent: (payload: { sessionId: string; kind: 'msg' | 'ask' | 'title' | 'meta'; id: string; patch: Record<string, unknown> }): Promise<unknown> =>
+    ipcRenderer.invoke('session:appendUiEvent', payload),
+  sessionReadUiEvents: (payload: { sessionId: string }): Promise<unknown> =>
+    ipcRenderer.invoke('session:readUiEvents', payload),
   uploadFiles: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:uploadFiles', payload),
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>

@@ -235,4 +235,5 @@ export type SessionAction =
   | { type: 'ui/closeBrowserTab'; sessionId: string; tabId: string }
   | { type: 'ui/updateBrowserTab'; sessionId: string; tabId: string; title?: string; url?: string }
   | { type: 'session/clearActive' }
+  | { type: 'message/prependOlder'; sessionId: string; messages: Message[] }
   | { type: 'hydrate'; store: SessionsStore }

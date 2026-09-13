@@ -1,7 +1,8 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
-import { needsTranscriptRehydrate, transcriptToMessages, mergeForRehydrate, attachArtifactsHeuristic } from './sessionHistory'
+import { projectSessionView } from '@fatiao/shared'
+import { attachArtifactsHeuristic } from './sessionHistory'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -737,6 +738,19 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             : s
         )
       }
+    case 'message/prependOlder': {
+      const sid = action.sessionId
+      return {
+        ...state,
+        sessions: state.sessions.map((s) => {
+          if (s.id !== sid) return s
+          const seen = new Set(s.messages.map((m) => String(m.id)))
+          const older = action.messages.filter((m) => !seen.has(String(m.id)))
+          if (!older.length) return s
+          return { ...s, messages: [...older, ...s.messages] }
+        }),
+      }
+    }
     case 'hydrate':
       return {
         ...action.store,
@@ -759,12 +773,81 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   const storeRef = useRef(store)
   storeRef.current = store
 
+  // F4 ui-events append queue — 200ms merge, fail-warn, never blocks render
+  const uiQueueRef = useRef<Map<string, { id: string; patch: Record<string, unknown>; kind: 'msg' | 'ask' | 'title' | 'meta' }[]>>(new Map())
+  const uiTimerRef = useRef<number | null>(null)
+  const flushUiQueue = (): void => {
+    const q = uiQueueRef.current
+    if (!q.size) return
+    const snapshot = new Map(q)
+    q.clear()
+    for (const [sessionId, items] of snapshot) {
+      // merge by (kind,id): later patch overwrites earlier keys
+      const merged = new Map<string, Record<string, unknown>>()
+      const kinds = new Map<string, 'msg' | 'ask' | 'title' | 'meta'>()
+      for (const it of items) {
+        const key = `${it.kind}:${it.id}`
+        const prev = merged.get(key) ?? {}
+        merged.set(key, { ...prev, ...it.patch })
+        kinds.set(key, it.kind)
+      }
+      for (const [key, patch] of merged) {
+        const sep = key.indexOf(':')
+        const kind = kinds.get(key)!
+        const id = key.slice(sep + 1)
+        void (window.api as unknown as { sessionAppendUiEvent: (p: unknown) => Promise<unknown> }).sessionAppendUiEvent({ sessionId, kind, id, patch }).then((r: unknown) => {
+          const ok = (r as { ok?: boolean })?.ok
+          if (ok === false) console.warn('[ui-events] append rejected', sessionId, kind, id, (r as { message?: string }).message)
+        }).catch((err) => console.warn('[ui-events] append failed', err))
+      }
+    }
+  }
+  const queueUiEvent = (sessionId: string, kind: 'msg' | 'ask' | 'title' | 'meta', id: string, patch: Record<string, unknown>): void => {
+    if (!sessionId || !id) return
+    const q = uiQueueRef.current
+    const arr = q.get(sessionId) ?? []
+    arr.push({ id, kind, patch })
+    q.set(sessionId, arr)
+    if (uiTimerRef.current == null) {
+      uiTimerRef.current = window.setTimeout(() => {
+        uiTimerRef.current = null
+        flushUiQueue()
+      }, 200) as unknown as number
+    }
+  }
+  // flush on unmount/hide
+  useEffect(() => {
+    const onHide = (): void => { if (document.visibilityState === 'hidden') flushUiQueue() }
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      if (uiTimerRef.current != null) window.clearTimeout(uiTimerRef.current)
+      flushUiQueue()
+    }
+  }, [])
+
   const dispatch: Dispatch<SessionAction> = (action) => {
     if (action.type === 'session/delete') {
       const sess = store.sessions.find((s) => s.id === action.sessionId)
       for (const tab of sess?.openedBrowserTabs ?? []) {
         void window.api.browser.close({ tabId: tab.id })
       }
+    }
+    // F4 ui-events: mirror user-visible patches (attachments/artifactIds/thinkingCollapsed) to disk
+    // keep dispatch pure — side effect after rawDispatch would double-fire on re-render, so do before
+    if (action.type === 'message/append') {
+      const m = action.message as Message
+      if (m.attachments?.length) queueUiEvent(action.sessionId, 'msg', m.id, { attachments: m.attachments })
+      if (m.artifactIds?.length) queueUiEvent(action.sessionId, 'msg', m.id, { artifactIds: m.artifactIds })
+      if (typeof m.thinkingCollapsed === 'boolean') queueUiEvent(action.sessionId, 'msg', m.id, { thinkingCollapsed: m.thinkingCollapsed })
+    } else if (action.type === 'message/update') {
+      const patch: Record<string, unknown> = {}
+      // message/update has no artifactIds shape (see types/session.ts); only thinkingCollapsed is ui-event relevant here
+      if ((action as unknown as { thinkingCollapsed?: boolean }).thinkingCollapsed !== undefined) patch.thinkingCollapsed = (action as unknown as { thinkingCollapsed: boolean }).thinkingCollapsed
+      if (Object.keys(patch).length) queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+    } else if (action.type === 'artifact/append' && action.artifact) {
+      const mid = (action as unknown as { messageId?: string }).messageId
+      if (mid) queueUiEvent(action.artifact.sessionId, 'msg', mid, { artifactIds: [action.artifact.id] })
     }
     rawDispatch(action)
   }
@@ -1018,37 +1101,108 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     })()
   }, [store.activeSessionId])
 
-  // F3: transcript rehydrate — cut long history back from pi-sessions/*.jsonl
-  // useRef can't be conditional after hooks; use a module-level Set via closure
-  // Safer: reuse healInFlightRef pattern but for transcript
-  // Actually inject proper ref above: we already have useRef, so use it
+  // F4: projection rehydrate — transcript + ui-events → messages (纯投影)
+  // active 切换时：先用 lastPage 首屏(≤50 cache) → 再拉末页分页覆盖
+  // 标记: rehydrateDone + pagination cursor per session
   const _rehydrateIds = useRef<Set<string>>(new Set())
+  const paginationRef = useRef<Map<string, { hasMore: boolean; nextBeforeOffset: number | null; loading: boolean }>>(new Map())
+  // expose loader for MessageList scroll-top pagination
+  const loadOlderRef = useRef<((sid: string) => Promise<boolean>) | null>(null)
   useEffect(() => {
     const sid = store.activeSessionId
     if (!sid) return
-    // S1: localStorage carries no messages — "local is empty" is the normal
-    // state after every reload. Re-run rehydrate exactly once per session.
     if (_rehydrateIds.current.has(sid)) return
     _rehydrateIds.current.add(sid)
     void (async () => {
       try {
         const cur = storeRef.current.sessions.find((x) => x.id === sid)
-        const local = cur?.messages ?? []
-        const res = (await (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid })) as unknown as
-          | { ok: true; value: { messages?: { id: string; role: string; content: string; createdAt: number }[] } }
-          | { messages?: unknown[] }
-          | null
-        const transcript: unknown[] = Array.isArray(res) ? (res as unknown[]) : ((res as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (res as { messages?: unknown[] })?.messages ?? [])
-        if (!needsTranscriptRehydrate(local as never, transcript as never)) return
-        const hydrated = transcriptToMessages(transcript as never)
-        let merged = mergeForRehydrate(local, hydrated)
-        // best-effort artifact re-attach: transcript has no artifactIds; use session.artifacts (may itself be capped, see report)
-        // heuristic: attach orphan artifacts to nearest preceding assistant (time-based), does not mutate disk.
-        if (cur?.artifacts?.length) merged = attachArtifactsHeuristic(merged, cur.artifacts as never)
-        rawDispatch({ type: 'session/open', sessionId: sid, messages: merged })
+        // lastPage already in cur.messages (storage cache), keep it as首屏
+        // parallel fetch transcript tail + ui-events, then project
+        const [tRes, uRes] = await Promise.all([
+          (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid, limit: 50 }) as Promise<unknown>,
+          (window.api as unknown as { sessionReadUiEvents?: (a: unknown) => Promise<unknown> }).sessionReadUiEvents?.({ sessionId: sid }) as Promise<unknown>,
+        ])
+        const transcript: unknown[] = Array.isArray(tRes) ? (tRes as unknown[]) : ((tRes as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (tRes as { messages?: unknown[] })?.messages ?? (tRes as { value?: unknown[] })?.value ?? [])
+        const uiEvents: unknown[] = Array.isArray(uRes) ? (uRes as unknown[]) : ((uRes as { ok?: boolean; value?: { events?: unknown[] } })?.value?.events ?? (uRes as { events?: unknown[] })?.events ?? [])
+        // pagination meta from tail fetch
+        const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
+        if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
+        const arr = Array.isArray(transcript) ? transcript : []
+        const evs = Array.isArray(uiEvents) ? uiEvents : []
+        if (!arr.length && !evs.length) return
+        const projected = projectSessionView({ transcript: arr, uiEvents: evs })
+        let msgs = projected.messages as unknown as Message[]
+        // artifact heuristic still needed (transcript has no artifactIds shape)
+        const latest = storeRef.current.sessions.find((x) => x.id === sid)
+        if (latest?.artifacts?.length) msgs = attachArtifactsHeuristic(msgs as Message[], latest.artifacts as never) as unknown as typeof msgs
+        // title from projection
+        if (projected.title && typeof projected.title === 'string') {
+          const curTitle = storeRef.current.sessions.find((x) => x.id === sid)?.title
+          if (curTitle !== projected.title) rawDispatch({ type: 'session/rename', sessionId: sid, title: projected.title })
+        }
+        // 仅当投影与当前不同才覆盖（避免抖动）
+        const curMsgs = storeRef.current.sessions.find((x) => x.id === sid)?.messages ?? []
+        const sameLen = curMsgs.length === msgs.length && curMsgs.every((m, i) => m.id === (msgs[i] as Message).id)
+        if (!sameLen || msgs.length > curMsgs.length) rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[] })
       } catch {}
     })()
   }, [store.activeSessionId])
+  // attach loadOlder to window for MessageList
+  useEffect(() => {
+    loadOlderRef.current = async (sid: string): Promise<boolean> => {
+      const cur = paginationRef.current.get(sid)
+      if (!cur || !cur.hasMore || cur.loading || cur.nextBeforeOffset == null) return false
+      paginationRef.current.set(sid, { ...cur, loading: true })
+      try {
+        const [tRes, uRes] = await Promise.all([
+          (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid, limit: 50, beforeOffset: cur.nextBeforeOffset }) as Promise<unknown>,
+          (window.api as unknown as { sessionReadUiEvents?: (a: unknown) => Promise<unknown> }).sessionReadUiEvents?.({ sessionId: sid }) as Promise<unknown>,
+        ])
+        const transcript: unknown[] = Array.isArray(tRes) ? (tRes as unknown[]) : ((tRes as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? [])
+        const uiEvents: unknown[] = Array.isArray(uRes) ? (uRes as unknown[]) : ((uRes as { ok?: boolean; value?: { events?: unknown[] } })?.value?.events ?? [])
+        const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
+        if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
+        else paginationRef.current.set(sid, { ...cur, loading: false })
+        const arr = Array.isArray(transcript) ? transcript : []
+        if (!arr.length) return false
+        // project only the page slice vs full ui-events — old pages need same ui patch
+        const evs = Array.isArray(uiEvents) ? uiEvents : []
+        const projected = projectSessionView({ transcript: arr, uiEvents: evs })
+        const older = projected.messages as unknown as Message[]
+        if (!older.length) return false
+        rawDispatch({ type: 'message/prependOlder', sessionId: sid, messages: older })
+        return true
+      } catch {
+        paginationRef.current.set(sid, { ...cur, loading: false })
+        return false
+      }
+    }
+    ;(window as unknown as { __fatiaoLoadOlder?: (sid: string) => Promise<boolean> }).__fatiaoLoadOlder = (sid: string) => loadOlderRef.current!(sid)
+    return () => { delete (window as unknown as { __fatiaoLoadOlder?: unknown }).__fatiaoLoadOlder }
+  }, [])
+  // F4 migration: once per mount, rescue old localStorage fat messages → ui-events (幂等)
+  const migratedRef = useRef(false)
+  useEffect(() => {
+    if (migratedRef.current) return
+    migratedRef.current = true
+    void (async () => {
+      try {
+        // check if any session needs rescue: has attachments/artifactIds/thinkingCollapsed not yet in ui-events
+        // also try offline dump tmp_stubs/rescued-fatiao.sessions.json is not available at runtime — skip
+        // best-effort: iterate current store sessions and push their rich fields
+        for (const s of storeRef.current.sessions) {
+          for (const m of s.messages) {
+            const patch: Record<string, unknown> = {}
+            if (m.attachments?.length) patch.attachments = m.attachments
+            if (m.artifactIds?.length) patch.artifactIds = m.artifactIds
+            if (typeof m.thinkingCollapsed === 'boolean') patch.thinkingCollapsed = m.thinkingCollapsed
+            if (!Object.keys(patch).length) continue
+            queueUiEvent(s.id, 'msg', m.id, patch)
+          }
+        }
+      } catch {}
+    })()
+  }, [])
 
   return <SessionContext.Provider value={{ store, dispatch }}>{children}</SessionContext.Provider>
 }

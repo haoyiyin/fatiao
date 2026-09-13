@@ -15,6 +15,7 @@ const TIMEOUT_MS = 180_000;
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const srcRoot = join(repoRoot, 'apps/desktop/src');
 const scriptsDir = join(repoRoot, 'apps/desktop/scripts');
+const sharedSrcRoot = join(repoRoot, 'packages/shared/src');
 
 function walk(dir, out) {
   let entries;
@@ -29,6 +30,7 @@ function walk(dir, out) {
 
 const files = [];
 walk(srcRoot, files);
+walk(sharedSrcRoot, files);
 if (existsSync(scriptsDir)) {
   for (const e of readdirSync(scriptsDir, { withFileTypes: true })) {
     if (e.isFile() && e.name.endsWith('.selfcheck.mjs')) files.push(join(scriptsDir, e.name));
