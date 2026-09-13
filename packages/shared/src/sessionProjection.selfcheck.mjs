@@ -176,4 +176,48 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS no Date.now')
 }
 
+// 11. synthesize a message pi never logged (send died at model preflight)
+{
+  const transcript = [{ id: 'm1', role: 'user', content: 'hi', createdAt: 100 }, { id: 'm2', role: 'assistant', content: 'ok', createdAt: 101 }]
+  const uiEvents = [
+    { v: 1, seq: 1, ts: 300, k: 'msg', id: 'failed-1', d: { role: 'user', content: '这是什么', createdAt: 300, attachments: [{ id: 'a1', name: 'y.mp3', relPath: 'uploads/y.mp3', size: 5 }] } },
+    { v: 1, seq: 2, ts: 301, k: 'msg', id: 'm2', d: { role: 'user', content: '不应重复', createdAt: 301 } },
+    { v: 1, seq: 3, ts: 302, k: 'msg', id: 'only-attach', d: { attachments: [{ id: 'a2', name: 'z.txt', relPath: 'uploads/z.txt', size: 1 }] } },
+  ]
+  const r = projectSessionView({ transcript, uiEvents })
+  eq(r.messages.length, 3, 'transcript 2 + synthesized 1 (no duplicate for m2, no content → no synth)')
+  eq(r.messages[2].id, 'failed-1')
+  eq(r.messages[2].content, '这是什么')
+  eq(r.messages[2].role, 'user')
+  eq(r.messages[2].createdAt, 300)
+  eq(r.messages[2].attachments, [{ id: 'a1', name: 'y.mp3', relPath: 'uploads/y.mp3', size: 5 }])
+  ok(r.messages.filter((m) => m.id === 'm2').length === 1, 'transcript message is never duplicated by a synth patch')
+  eq(r.messages[1].content, '不应重复', 'a content patch still applies to a transcript message (renderer text wins)')
+  ok(!r.messages.some((m) => m.id === 'only-attach'), 'an event without content is not synthesized')
+  eq(r.diagnostics.synthesized, 1)
+  console.log('PASS synthesize ui-only message')
+}
+
+// 12. synthesized messages come after the transcript, ordered by createdAt
+{
+  const uiEvents = [
+    { v: 1, seq: 2, ts: 410, k: 'msg', id: 'later', d: { role: 'user', content: 'later', createdAt: 410 } },
+    { v: 1, seq: 1, ts: 400, k: 'msg', id: 'earlier', d: { role: 'user', content: 'earlier', createdAt: 400 } },
+  ]
+  const r = projectSessionView({ transcript: [{ id: 't1', role: 'user', content: 'x', createdAt: 1 }], uiEvents })
+  eq(r.messages.map((m) => m.id), ['t1', 'earlier', 'later'])
+  eq(r.diagnostics.synthesized, 2)
+  console.log('PASS synthesized ordering')
+}
+
+// 13. mutation guard: synthesis is load-bearing (dropping role/content would lose the message)
+{
+  const uiEvents = [{ v: 1, seq: 1, ts: 500, k: 'msg', id: 'failed-2', d: { role: 'user', content: '活着', createdAt: 500 } }]
+  const withSynth = projectSessionView({ transcript: [], uiEvents })
+  const withoutSynth = projectSessionView({ transcript: [], uiEvents: uiEvents.map((e) => ({ ...e, d: { ...e.d, content: '' } })) })
+  eq(withSynth.messages.length, 1, 'content present → recovered')
+  eq(withoutSynth.messages.length, 0, 'content gone → nothing to recover')
+  console.log('PASS mutation: synthesis load-bearing')
+}
+
 console.log('sessionProjection.selfcheck: all passed')

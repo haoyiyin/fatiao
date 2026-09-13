@@ -21,6 +21,33 @@ export interface AdoptOpen {
 }
 
 /**
+ * History row = a session the user actually sent something in (disk identity
+ * from the first send, or at least one message). A pristine "新建任务"
+ * placeholder — attach-only, never sent — must not appear in the list.
+ */
+export function isHistoryRow(s: { sessionDir?: string | null; folderName?: string | null; messages?: readonly unknown[] } | null | undefined): boolean {
+  if (!s || typeof s !== 'object') return false
+  if (s.sessionDir || s.folderName) return true
+  return Array.isArray(s.messages) ? s.messages.length > 0 : false
+}
+
+/**
+ * Rehydrate decision: disk projection vs the already-loaded cache page.
+ * `keep` when disk has nothing to say (empty projection) or when it would
+ * SHRINK the loaded window — a transcript that lags behind the cache (send that
+ * died before pi wrote one) must never wipe what the user can see.
+ */
+export function rehydrateAction(
+  cachedIds: readonly string[],
+  projectedIds: readonly string[],
+): 'replace' | 'keep' {
+  if (projectedIds.length === 0) return 'keep'
+  if (projectedIds.length < cachedIds.length) return 'keep'
+  const same = cachedIds.length === projectedIds.length && cachedIds.every((id, i) => id === projectedIds[i])
+  return same ? 'keep' : 'replace'
+}
+
+/**
  * Map an index entry onto the session the renderer opens.
  * Title comes from the index (stamped on the first send); a bare folder name
  * (raw digits like 20260913224422) is never used unless it is the legacy short

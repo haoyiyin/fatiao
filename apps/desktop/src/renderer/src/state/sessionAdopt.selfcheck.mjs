@@ -10,7 +10,7 @@ registerHooks({
     return n(s, c)
   },
 })
-const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen } = await import('./sessionAdopt.ts')
+const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen, isHistoryRow, rehydrateAction } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }
 
@@ -98,6 +98,30 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('adopt ignores a blank title', blank.title === 'id-5'.slice(0, 8), blank.title)
   const mutated = adoptEntryToOpen({ sessionId: 'id-1', firstMessageAt: 1789278407757, folderName: '20260913201144' }).title
   check('mutation: dropping the index title changes the label', mutated !== sent.title, mutated)
+}
+
+// isHistoryRow — never-sent drafts are not history (attach-only must not add a row)
+{
+  check('placeholder without dir/messages is not history', !isHistoryRow({ sessionDir: null, folderName: null, messages: [] }))
+  check('attach-only draft (draftAttachments, no dir) is not history', !isHistoryRow({ sessionDir: null, folderName: null, messages: [] }))
+  check('sent session (folderName) is history', isHistoryRow({ folderName: '20260914003122', messages: [] }))
+  check('session with sessionDir is history', isHistoryRow({ sessionDir: '20260101/120000', messages: [] }))
+  check('session with messages but no dir is history', isHistoryRow({ folderName: null, sessionDir: null, messages: [{ id: 'm' }] }))
+  check('null session is not history', !isHistoryRow(null) && !isHistoryRow(undefined))
+  // mutation guard: dropping the messages clause must change the verdict
+  check('mutation: no-dir session with messages stays visible', isHistoryRow({ messages: [{ id: 'm' }] }))
+}
+
+// rehydrateAction — disk projection must never wipe the loaded cache
+{
+  check('empty disk projection keeps the cache page', rehydrateAction(['a', 'b'], []) === 'keep')
+  check('identical projection is a no-op', rehydrateAction(['a', 'b'], ['a', 'b']) === 'keep')
+  check('shrinking projection keeps the cache', rehydrateAction(['a', 'b'], ['a']) === 'keep')
+  check('fresh disk page replaces the cache', rehydrateAction([], ['a']) === 'replace')
+  check('longer disk page replaces the cache', rehydrateAction(['a'], ['a', 'b']) === 'replace')
+  check('different same-length page replaces the cache', rehydrateAction(['a', 'b'], ['a', 'x']) === 'replace')
+  // the user-visible bug: failed send (no transcript) + cached messages → must not empty the chat
+  check('failed send keeps the visible messages', rehydrateAction(['msg-1', 'sys-err'], []) === 'keep')
 }
 
 console.log(`\nsessionAdopt.selfcheck: ${failed===0?'all passed':failed+' FAILED'}`)

@@ -15,6 +15,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import { requestComposerFocus } from '../chat/composerFocus'
+import { isHistoryRow } from '../state/sessionAdopt'
 import logo from '../assets/logo.png'
 import { HostSlotOutlet } from '../slots/SlotHost'
 
@@ -32,9 +33,11 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
-  // Automation history sessions live under automation→history, not task list
+  // Automation history sessions live under automation→history, not task list.
+  // Never-sent drafts (no disk identity, no messages) are not history either:
+  // attaching a file must not add a "新建任务" row.
   const sessions = store.sessions
-    .filter((s) => !s.id.startsWith('auto_sess_'))
+    .filter((s) => !s.id.startsWith('auto_sess_') && isHistoryRow(s))
     .sort((a, b) => b.updatedAt - a.updatedAt)
 
   const handleNewTask = () => {

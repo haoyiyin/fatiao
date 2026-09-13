@@ -849,6 +849,12 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       if (m.attachments?.length) queueUiEvent(action.sessionId, 'msg', m.id, { attachments: m.attachments })
       if (m.artifactIds?.length) queueUiEvent(action.sessionId, 'msg', m.id, { artifactIds: m.artifactIds })
       if (typeof m.thinkingCollapsed === 'boolean') queueUiEvent(action.sessionId, 'msg', m.id, { thinkingCollapsed: m.thinkingCollapsed })
+      // Persist the user's own text: when a send dies before pi logs it (model
+      // preflight failure) the transcript stays empty, so this is the only disk
+      // copy — the projection synthesizes the message from it on restart.
+      if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
+        queueUiEvent(action.sessionId, 'msg', m.id, { role: 'user', content: m.content, createdAt: m.createdAt })
+      }
     } else if (action.type === 'message/update') {
       const patch: Record<string, unknown> = {}
       // message/update has no artifactIds shape (see types/session.ts); only thinkingCollapsed is ui-event relevant here
@@ -1130,6 +1136,22 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         const arr = Array.isArray(transcript) ? transcript : []
         const evs = Array.isArray(uiEvents) ? uiEvents : []
         if (!arr.length && !evs.length) return
+        const curMsgs0 = storeRef.current.sessions.find((x) => x.id === sid)?.messages ?? []
+        // Disk has no transcript yet — a send that died before pi wrote one (model
+        // failure, abort). Never wipe the cached page: project the cache itself
+        // (which may reattach ui-events, including a synthesized user message).
+        if (!arr.length) {
+          if (evs.length || curMsgs0.length) {
+            const patched = projectSessionView({ transcript: curMsgs0 as unknown[], uiEvents: evs })
+              .messages as unknown as Message[]
+            if (patched.length) {
+              const { rehydrateAction } = await import('./sessionAdopt')
+              const act = rehydrateAction(curMsgs0.map((m) => String(m.id)), patched.map((m) => String(m.id)))
+              if (act === 'replace') rawDispatch({ type: 'session/open', sessionId: sid, messages: patched })
+            }
+          }
+          return
+        }
         const projected = projectSessionView({ transcript: arr, uiEvents: evs })
         let msgs = projected.messages as unknown as Message[]
         // artifact heuristic still needed (transcript has no artifactIds shape)
@@ -1140,10 +1162,11 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           const curTitle = storeRef.current.sessions.find((x) => x.id === sid)?.title
           if (curTitle !== projected.title) rawDispatch({ type: 'session/rename', sessionId: sid, title: projected.title })
         }
-        // 仅当投影与当前不同才覆盖（避免抖动）
+        // 仅当投影与当前不同、且不会让已加载窗口缩水时覆盖（避免抖动与丢内容）
         const curMsgs = storeRef.current.sessions.find((x) => x.id === sid)?.messages ?? []
-        const sameLen = curMsgs.length === msgs.length && curMsgs.every((m, i) => m.id === (msgs[i] as Message).id)
-        if (!sameLen || msgs.length > curMsgs.length) rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[] })
+        const { rehydrateAction } = await import('./sessionAdopt')
+        const action = rehydrateAction(curMsgs.map((m) => String(m.id)), msgs.map((m) => String((m as Message).id)))
+        if (action === 'replace') rawDispatch({ type: 'session/open', sessionId: sid, messages: msgs as Message[] })
       } catch {}
     })()
   }, [store.activeSessionId])

@@ -58,6 +58,8 @@ export interface ProjectDiagnostics {
   ignoredMissingId: number
   ignoredBadShape: number
   ignoredUnsupportedVersion: number
+  /** Messages recovered from ui-events only (a send pi never logged). */
+  synthesized: number
 }
 
 export interface ProjectResult {
@@ -71,6 +73,9 @@ export interface ProjectResult {
 // allowed except internal envelope keys; this keeps future fields forward-compat)
 const ENVELOPE_KEYS = new Set(['v', 'seq', 'ts', 'k', 'id', 'd'])
 
+/** Roles a ui-event alone may synthesize (message the user really saw). */
+const ALLOWED_SYNTH_ROLES = new Set<string>(['user', 'assistant', 'system'])
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
@@ -81,7 +86,7 @@ function cloneMessage(m: Record<string, unknown>): ProjectionMessage {
 }
 
 export function projectSessionView(input: ProjectInput): ProjectResult {
-  const diagnostics: ProjectDiagnostics = { ignoredMissingId: 0, ignoredBadShape: 0, ignoredUnsupportedVersion: 0 }
+  const diagnostics: ProjectDiagnostics = { ignoredMissingId: 0, ignoredBadShape: 0, ignoredUnsupportedVersion: 0, synthesized: 0 }
 
   // ── normalize transcript ───────────────────────────────────────────────
   let transcript: Record<string, unknown>[] = []
@@ -138,6 +143,7 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
 
   // ── fold patches per id: later overwrites earlier field ─────────────────
   const patchesById = new Map<string, Record<string, unknown>>()
+  const firstTsById = new Map<string, number>()
   let lastTitle: string | undefined
   for (const ev of validEvents) {
     if (ev.k === 'title') {
@@ -148,6 +154,7 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
       continue
     }
     if (ev.k === 'meta') continue
+    if (!firstTsById.has(ev.id)) firstTsById.set(ev.id, ev.ts)
     // msg / ask: fold d onto per-id patch
     const prev = patchesById.get(ev.id) ?? {}
     const next: Record<string, unknown> = { ...prev }
@@ -176,6 +183,33 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     if (typeof base.createdAt !== 'number') base.createdAt = 0
     if (typeof base.role !== 'string') (base as Record<string, unknown>).role = 'assistant'
     messages.push(base as ProjectionMessage)
+  }
+
+  // ── synthesize UI-only messages ────────────────────────────────────────
+  // A `msg` event that carries message content (role/content written by the
+  // renderer when the user sends) whose id is missing from the transcript is a
+  // message the user saw but pi never logged — the send died before the agent
+  // loop (model preflight failure). Recovering it here keeps the conversation
+  // readable after a restart without touching pi's own log format.
+  const synthesized: ProjectionMessage[] = []
+  for (const [id, patch] of patchesById) {
+    if (seenTranscriptIds.has(id)) continue
+    const role = typeof patch.role === 'string' ? patch.role : ''
+    if (!ALLOWED_SYNTH_ROLES.has(role)) continue
+    const content = typeof patch.content === 'string' ? patch.content : ''
+    if (!content) continue
+    synthesized.push({
+      ...(patch as Record<string, unknown>),
+      id,
+      role: role as ProjectionRole,
+      content,
+      createdAt: typeof patch.createdAt === 'number' ? patch.createdAt : (firstTsById.get(id) ?? 0),
+    } as ProjectionMessage)
+  }
+  if (synthesized.length) {
+    synthesized.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    diagnostics.synthesized = synthesized.length
+    messages.push(...synthesized)
   }
 
   return { messages, diagnostics, ...(lastTitle !== undefined ? { title: lastTitle } : {}) }
