@@ -32,6 +32,7 @@ const {
   pruneEmptySessions,
   pruneStagingDirs,
   pruneOrphanSessionDirs,
+  scheduleSessionDirCleanup,
   sessionTitleFrom,
   ensureSessionStagingUploadsDir,
   sessionStagingRootAbs,
@@ -253,6 +254,15 @@ try {
   check('delete reports no folder left behind', dGone.dirLeftBehind !== true, JSON.stringify(dGone))
   check('delete removed the folder itself', !folderExists(gone.relativeDir))
 
+  // ── 15. background cleanup for a folder that survived the fast path ──
+  {
+    const lateId = 'sess-late-del-1'
+    const late = ensureSessionDir(lateId, '后台清理')
+    scheduleSessionDirCleanup(lateId, late.relativeDir, [5, 20])
+    await new Promise((r) => setTimeout(r, 60))
+    check('scheduled cleanup eventually removes the folder', !folderExists(late.relativeDir), late.relativeDir)
+  }
+
   // ── 14. source guard: the delete IPC must release the resident pi session
   // BEFORE removing the folder (an open transcript handle left empty folders).
   {
@@ -267,6 +277,7 @@ try {
       iDispose > -1 && iDelete > -1 && iDispose < iDelete,
       `dispose@${iDispose} delete@${iDelete}`,
     )
+    check('delete IPC schedules a background retry when the folder survives', body.includes('scheduleSessionDirCleanup'))
   }
 } finally {
   try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }

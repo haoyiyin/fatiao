@@ -647,34 +647,71 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
   return legacy
 }
 
-/** Result of a delete: `dirLeftBehind` means an open handle blocked the rmdir. */
+/** Result of a delete: `dirLeftBehind` means an external holder blocked the rmdir. */
 export interface DeleteSessionResult {
   removed: boolean
   relativeDir?: string
   dirLeftBehind?: boolean
+  /** fs error code from the failed remove (EPERM / EBUSY / ENOTEMPTY …) */
+  removeError?: string
 }
 
 /**
- * Remove a session folder for real. On Windows an open handle (e.g. a pi session
- * file) makes the final rmdir fail after its children were already deleted,
- * which used to leave an empty folder behind. Retry, verify, and report.
+ * Remove a session folder for real. On Windows an external holder (Defender
+ * scan, Steam Auto-Cloud, a process still exiting) makes the final rmdir fail
+ * after its children were already deleted, which used to leave an empty folder
+ * behind. Retry, verify, and report the error code instead of swallowing it.
  */
-function removeSessionFolder(absPath: string): boolean {
+function removeSessionFolder(absPath: string): { gone: boolean; error?: string } {
   const opts = { recursive: true, force: true, maxRetries: 8, retryDelay: 120 } as const
-  if (!existsSync(absPath)) return true
+  if (!existsSync(absPath)) return { gone: true }
+  let lastError: string | undefined
   try {
     rmSync(absPath, opts)
-  } catch {
-    /* fall through to verification */
+  } catch (err) {
+    lastError = (err as { code?: string })?.code ?? 'unknown'
   }
-  if (!existsSync(absPath)) return true
+  if (!existsSync(absPath)) return { gone: true }
   // One more pass: a just-disposed session releases its handles a beat later.
   try {
     rmSync(absPath, opts)
-  } catch {
-    /* verified below */
+  } catch (err) {
+    lastError = (err as { code?: string })?.code ?? 'unknown'
   }
-  return !existsSync(absPath)
+  return existsSync(absPath) ? { gone: false, ...(lastError ? { error: lastError } : {}) } : { gone: true }
+}
+
+/**
+ * Background re-attempts for a folder that survived the fast delete path.
+ * The blocker is usually outside our process (Defender scan, Steam Auto-Cloud
+ * syncing the folder, a child process still exiting), so a few seconds later the
+ * remove simply works. The directory is already logically gone (index entry +
+ * tombstone), so this only frees bytes; the boot sweep is the last resort.
+ */
+const pendingDirRemovals = new Map<string, NodeJS.Timeout[]>()
+
+export function scheduleSessionDirCleanup(sessionId: string, relativeDir: string, delaysMs: number[] = [3000, 30000]): void {
+  let abs: string
+  try {
+    abs = resolveSessionDirAbs(relativeDir)
+  } catch {
+    return
+  }
+  const existing = pendingDirRemovals.get(sessionId)
+  if (existing) for (const t of existing) clearTimeout(t)
+  const timers: NodeJS.Timeout[] = []
+  for (const delay of delaysMs) {
+    const t = setTimeout(() => {
+      if (removeSessionFolder(abs).gone) {
+        for (const other of timers) clearTimeout(other)
+        pendingDirRemovals.delete(sessionId)
+      }
+    }, delay)
+    // Never keep the process alive for cleanup work.
+    ;(t as { unref?: () => void }).unref?.()
+    timers.push(t)
+  }
+  pendingDirRemovals.set(sessionId, timers)
 }
 
 /**
@@ -705,15 +742,23 @@ export function deleteSessionDir(
 
   if (target) {
     let dirLeftBehind = false
+    let removeError: string | undefined
     try {
-      dirLeftBehind = !removeSessionFolder(resolveSessionDirAbs(target))
+      const r = removeSessionFolder(resolveSessionDirAbs(target))
+      dirLeftBehind = !r.gone
+      removeError = r.error
     } catch {
       // poisoned path → nothing we can remove (keep the entry drop + tombstone)
       dirLeftBehind = true
     }
     deleteSessionStaging(safe)
     markDeleted(safe)
-    return { removed: true, relativeDir: target, ...(dirLeftBehind ? { dirLeftBehind: true } : {}) }
+    return {
+      removed: true,
+      relativeDir: target,
+      ...(dirLeftBehind ? { dirLeftBehind: true } : {}),
+      ...(removeError ? { removeError } : {}),
+    }
   }
 
   // No entry — still tombstone so a future ensureSessionDir can't resurrect an

@@ -14,6 +14,7 @@ import {
   listIndexEntries,
   listDeletedIds,
   sessionStagingRootAbs,
+  scheduleSessionDirCleanup,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
@@ -338,7 +339,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (result.removed) {
         broadcastSessionChanged(sessionId, true)
         if (result.dirLeftBehind) {
-          console.warn('[session:deleteDir] folder survived remove (handle held?):', result.relativeDir)
+          console.warn('[session:deleteDir] folder survived remove (external handle?):', result.relativeDir)
+          // Defender / Steam Cloud / a child still exiting holds it for a beat.
+          if (result.relativeDir) scheduleSessionDirCleanup(sessionId, result.relativeDir)
         }
       }
       return success(result)
