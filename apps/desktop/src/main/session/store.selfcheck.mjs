@@ -30,7 +30,11 @@ const {
   deleteSessionDir,
   listIndexEntries,
   pruneEmptySessions,
+  pruneStagingDirs,
   sessionTitleFrom,
+  ensureSessionStagingUploadsDir,
+  sessionStagingRootAbs,
+  deleteSessionStaging,
 } = await import('./store.ts')
 
 let failed = 0
@@ -171,6 +175,45 @@ try {
   check('title caps at 60 chars', sessionTitleFrom('x'.repeat(120))?.length === 60)
   check('title collapses newlines', sessionTitleFrom('第一行\n第二行') === '第一行 第二行')
   check('empty text yields undefined', sessionTitleFrom('  \n ') === undefined)
+
+  // ── 10. attach-before-send staging ──
+  const draft = 'sess-draft-1'
+  const stagedDir = ensureSessionStagingUploadsDir(draft)
+  writeFileSync(join(stagedDir, 'deck.pptx'), 'bytes', 'utf8')
+  check('staging leaves no session folder', !entryOf(draft), JSON.stringify(entryOf(draft)))
+  check('staging hides the draft from history', !listIndexEntries().some((it) => it.sessionId === draft))
+  check('staged file sits under .staging', existsSync(join(sessionStagingRootAbs(draft), 'uploads', 'deck.pptx')))
+
+  const sentDraft = ensureSessionDir(draft, '用这个 PPT 继续')
+  check('first send creates the folder', folderExists(sentDraft.relativeDir))
+  check('first send moves the staged file (same relative path)', existsSync(join(sentDraft.absolutePath, 'uploads', 'deck.pptx')))
+  check('staging dir is gone after the move', !existsSync(sessionStagingRootAbs(draft)))
+  check('first send stamps the title', entryOf(draft)?.title === '用这个 PPT 继续')
+
+  // name collision on move → renamed, never overwritten
+  const draft2 = 'sess-draft-2'
+  const sent2 = ensureSessionDir(draft2, '第一条')
+  mkdirSync(join(sent2.absolutePath, 'uploads'), { recursive: true })
+  writeFileSync(join(sent2.absolutePath, 'uploads', 'a.txt'), 'in-session', 'utf8')
+  const staged2 = ensureSessionStagingUploadsDir(draft2)
+  writeFileSync(join(staged2, 'a.txt'), 'staged', 'utf8')
+  ensureSessionDir(draft2)
+  check('move never overwrites an existing upload', readFileSync(join(ensureSessionDir(draft2).absolutePath, 'uploads', 'a.txt'), 'utf8') === 'in-session')
+  check('collision produced a suffixed copy', existsSync(join(ensureSessionDir(draft2).absolutePath, 'uploads', 'a_1.txt')))
+
+  // ── 11. staging hygiene ──
+  const abandoned = 'sess-draft-3'
+  const abDir = ensureSessionStagingUploadsDir(abandoned)
+  writeFileSync(join(abDir, 'x.txt'), 'x', 'utf8')
+  check('young abandoned staging survives boot prune', pruneStagingDirs().length === 0 && existsSync(sessionStagingRootAbs(abandoned)))
+  const old = Date.now() + 60 * 60 * 1000 // simulate an hour later
+  const prunedStg = pruneStagingDirs(old)
+  check('old abandoned staging is pruned', prunedStg.includes(abandoned) && !existsSync(sessionStagingRootAbs(abandoned)))
+
+  const delDraft = 'sess-draft-4'
+  writeFileSync(join(ensureSessionStagingUploadsDir(delDraft), 'y.txt'), 'y', 'utf8')
+  deleteSessionStaging(delDraft)
+  check('delete drops the staging dir', !existsSync(sessionStagingRootAbs(delDraft)))
 } finally {
   try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }
 }

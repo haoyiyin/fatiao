@@ -211,14 +211,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       sid = crypto.randomUUID()
       dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
       dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
-      const dirRes = (await window.api.sessionEnsureDir({ sessionId: sid, firstMessage: '' })) as {
-        ok?: boolean
-        message?: string
-      }
-      if (!dirRes?.ok) {
-        msg.error(dirRes?.message ?? t(locale, 'chat.failed'))
-        return
-      }
+      // No ensureSessionDir here on purpose: an unsent draft must not create a
+      // session folder (or a history row). Uploads stage under
+      // sessions/.staging/<id>/uploads/ and the first send moves them in.
     }
     const currentCount = chipInputRef.current?.getAttachments()?.length ?? pendingAttachments.length
     const remaining = ATTACHMENT_MAX - currentCount

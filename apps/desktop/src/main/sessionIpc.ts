@@ -13,6 +13,8 @@ import {
   listExistingSessionIds,
   listIndexEntries,
   listDeletedIds,
+  sessionStagingRootAbs,
+  deleteSessionStaging,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
@@ -312,6 +314,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       }
       clearTodoSession(sessionId)
       clearSubagentSession(sessionId)
+      deleteSessionStaging(sessionId)
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       try {
@@ -404,8 +407,13 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
       const { sessionId } = parsed.data
-      const { absolutePath: abs } = ensureSessionDir(sessionId)
-      const uploadsDir = join(abs, 'uploads')
+      // Attach before send: a session without an index entry has no folder yet,
+      // so uploads go to `sessions/.staging/<id>/uploads/`. The first send
+      // (ensureSessionDir) moves them into the real folder — same relative
+      // layout, so uploads/<name> stays valid and no empty session is created.
+      const entry = getSessionEntry(sessionId)
+      const cwdForUploads = entry ? ensureSessionDir(sessionId).absolutePath : sessionStagingRootAbs(sessionId)
+      const uploadsDir = join(cwdForUploads, 'uploads')
       mkdirSync(uploadsDir, { recursive: true })
 
       const r = await dialog.showOpenDialog({
@@ -440,7 +448,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         copyFileSync(p, dest)
         let artifactId: string | undefined
         try {
-          const meta = await importSessionCwdFile({ absPath: dest, sessionCwd: abs, sessionId })
+          const meta = await importSessionCwdFile({ absPath: dest, sessionCwd: cwdForUploads, sessionId })
           if (meta?.id) artifactId = meta.id
         } catch {
           // preview artifact is best-effort; upload still succeeds

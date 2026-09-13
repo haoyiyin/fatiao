@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
-import { join, resolve, relative, isAbsolute } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync } from 'fs'
+import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, unlinkSync } from 'fs'
 import {
   dateStampLocal,
   sessionFolderName,
@@ -83,6 +83,7 @@ export function setSessionsDataRoot(root: string): string[] {
   // Empty-session hygiene: never-sent sessions (attach-only placeholders, legacy
   // rows) must not survive a restart as history entries.
   const pruned = pruneEmptySessions().pruned
+  pruneStagingDirs()
   return [...dropped, ...pruned]
 }
 
@@ -261,6 +262,103 @@ function firstUserMessageTitle(relativeDir: string): { title: string; ts?: numbe
  * title (first message) AND no transcript, its folder holds only known-empty
  * entries, and it is older than PRUNE_MIN_AGE_MS.
  */
+// ── Attach-before-send staging (.staging/<sessionId>/uploads/<name>) ──
+
+/**
+ * Files attached before the first message live here, NOT in a session folder —
+ * the session folder (and its history row) only comes into being on the first
+ * send. The layout mirrors the real session folder (`uploads/<name>`), so the
+ * move preserves every artifact path. Staging dirs are never user-visible
+ * history: they are pruned on boot once abandoned.
+ */
+const STAGING_DIRNAME = '.staging'
+
+export function sessionStagingRootAbs(sessionId: string): string {
+  return join(sessionsDir(), STAGING_DIRNAME, assertSafeSessionId(sessionId))
+}
+
+/** Ensure `<staging>/uploads` exists and return the absolute dir for new files. */
+export function ensureSessionStagingUploadsDir(sessionId: string): string {
+  const dir = join(sessionStagingRootAbs(sessionId), 'uploads')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+/**
+ * Move staged uploads into the real session folder. Names keep their
+ * `uploads/<name>` relative path; a collision (only possible when the same name
+ * is already in the session folder) renames the moved file.
+ */
+export function moveStagedUploads(sessionId: string, sessionDirAbs: string): { moved: string[] } {
+  const root = sessionStagingRootAbs(sessionId)
+  const staged = join(root, 'uploads')
+  if (!existsSync(staged)) {
+    try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+    return { moved: [] }
+  }
+  const dest = join(sessionDirAbs, 'uploads')
+  mkdirSync(dest, { recursive: true })
+  const moved: string[] = []
+  for (const name of readdirSync(staged)) {
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') continue
+    const from = join(staged, name)
+    try { if (!statSync(from).isFile()) continue } catch { continue }
+    let target = join(dest, name)
+    if (existsSync(target)) {
+      const dot = name.lastIndexOf('.')
+      const stem = dot > 0 ? name.slice(0, dot) : name
+      const ext = dot > 0 ? name.slice(dot) : ''
+      let n = 1
+      while (existsSync(join(dest, `${stem}_${n}${ext}`))) n += 1
+      target = join(dest, `${stem}_${n}${ext}`)
+    }
+    try { renameSync(from, target) } catch { copyFileSync(from, target); unlinkSync(from) }
+    moved.push(basename(target))
+  }
+  try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+  return { moved }
+}
+
+/** Drop a session's staging dir (delete). */
+export function deleteSessionStaging(sessionId: string): void {
+  try { rmSync(sessionStagingRootAbs(sessionId), { recursive: true, force: true }) } catch { /* ignore */ }
+}
+
+/**
+ * Boot hygiene for staging dirs: a session that now has an index entry but still
+ * has staged files (crash between ensureDir and the move) is healed; a staging
+ * dir without an index entry is an abandoned draft and is dropped after the
+ * grace window (a draft attached seconds before a restart survives it).
+ */
+export function pruneStagingDirs(now: number = Date.now()): string[] {
+  const root = join(sessionsDir(), STAGING_DIRNAME)
+  if (!existsSync(root)) return []
+  const pruned: string[] = []
+  for (const id of readdirSync(root)) {
+    const dir = join(root, id)
+    try {
+      const isDir = statSync(dir).isDirectory()
+      if (!isDir) {
+        if (now - statSync(dir).mtimeMs > PRUNE_MIN_AGE_MS) rmSync(dir, { recursive: true, force: true })
+        continue
+      }
+      const indexed = getSessionEntry(id)
+      if (indexed) {
+        // Folder exists but the move never ran → heal now.
+        try { moveStagedUploads(id, resolveSessionDirAbs(indexed.relativeDir)) } catch { /* ignore */ }
+        continue
+      }
+      if (now - statSync(dir).mtimeMs > PRUNE_MIN_AGE_MS) {
+        rmSync(dir, { recursive: true, force: true })
+        pruned.push(id)
+      }
+    } catch {
+      // unsafe dir name / fs error → leave it alone
+    }
+  }
+  return pruned
+}
+
 export function pruneEmptySessions(now: number = Date.now()): { pruned: string[] } {
   const idx = loadIndex()
   if (idx.items.length === 0) return { pruned: [] }
@@ -413,6 +511,8 @@ export function ensureSessionDir(
     const absPath = resolveSessionDirAbs(existing.relativeDir)
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
     backfillIndexTitle(safe, firstMessage)
+    // Attach-before-send: staged uploads land in the folder by the same relative paths.
+    try { moveStagedUploads(safe, absPath) } catch { /* staging is best-effort */ }
     return {
       sessionId: existing.sessionId,
       relativeDir: existing.relativeDir,
@@ -450,6 +550,10 @@ export function ensureSessionDir(
     ...titleFields(firstMessage),
   }
   appendIndexEntry(entry)
+
+  // Attach-before-send: staged uploads land in the fresh folder by the same
+  // relative paths (`uploads/<name>`) so no artifact path needs rewriting.
+  try { moveStagedUploads(safe, sessionDirAbs) } catch { /* staging is best-effort */ }
 
   return {
     sessionId: safe,
