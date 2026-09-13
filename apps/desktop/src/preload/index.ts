@@ -243,6 +243,8 @@ const api = {
   },
   sessionDeleteDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:deleteDir', payload),
+  sessionReconcile: (payload: { sessionIds: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('session:reconcile', payload),
   sessionGetDir: (payload: { sessionId: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:getDir', payload),
   sessionLoadTranscript: (payload: { sessionId: string }): Promise<unknown> =>

@@ -2,12 +2,15 @@ import { ipcMain, dialog, type BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join } from 'node:path'
 import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
+import { computeSessionPrune } from '@fatiao/shared'
+import { isTrustedSender } from './ipcSender'
 import { importSessionCwdFile } from './artifact/tools'
 import {
   ensureSessionDir,
   deleteSessionDir,
   getSessionEntry,
   resolveSessionAbsolutePath,
+  listExistingSessionIds,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
@@ -103,6 +106,10 @@ const EnsureDirSchema = z.object({
 
 const SessionIdSchema = z.object({
   sessionId: z.string().min(1),
+})
+
+const ReconcileSchema = z.object({
+  sessionIds: z.array(z.string().min(1)).max(2000),
 })
 
 const UploadFilesSchema = z.object({
@@ -235,6 +242,30 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         folderName: entry.folderName,
         absolutePath,
       })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Mount-time pull reconcile: the renderer sends its localStorage session id
+  // list, main answers with the ids that NO LONGER have a folder on disk
+  // (deleted, tombstoned, or ghost). The renderer prunes those from its list.
+  // This is the deterministic complement to the push broadcast: it does not
+  // depend on webContents.send arriving after the renderer subscribed, so a
+  // slow mount / lost broadcast cannot leave a ghost session stuck in the UI.
+  // Read-only — never touches disk. Trusted-sender gated + zod validated.
+  ipcMain.handle('session:reconcile', async (e, params: unknown): Promise<Result<{ missingIds: string[] }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = ReconcileSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+
+      const { sessionIds } = parsed.data
+      const existing = listExistingSessionIds()
+      const { missingIds } = computeSessionPrune(sessionIds, null, existing)
+      return success({ missingIds })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

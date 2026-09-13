@@ -207,7 +207,7 @@ function parseBorder(el: AnyEl): SheetBorder {
   return out
 }
 
-function parseAlignment(el: AnyEl): SheetAlignment | undefined {
+function parseAlignment(el: AnyEl | undefined): SheetAlignment | undefined {
   const out: SheetAlignment = {}
   const h = attr(el, 'horizontal')
   if (h && (h === 'general' || h === 'left' || h === 'center' || h === 'right' || h === 'justify' || h === 'fill' || h === 'centerContinuous' || h === 'distributed')) out.horizontal = h

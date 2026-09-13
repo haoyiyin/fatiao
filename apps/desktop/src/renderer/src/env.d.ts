@@ -159,6 +159,7 @@ automationPing: () => Promise<unknown>
     sessionCreate: (payload: { sessionId: string; firstMessage?: string }) => Promise<unknown>
     onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
     sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
+    sessionReconcile: (payload: { sessionIds: string[] }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>
     uploadFiles: (payload: { sessionId: string }) => Promise<unknown>

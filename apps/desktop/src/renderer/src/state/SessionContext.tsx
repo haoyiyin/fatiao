@@ -843,6 +843,34 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return unsub
   }, [])
 
+  // P (round12): mount-time pull reconciliation — deterministically prune
+  // sessions whose folders no longer exist on disk, independent of push
+  // broadcast timing (a slow renderer mount can miss `session:changed`). Runs
+  // once per mount; idempotent; failures only warn (never block the UI).
+  // Active-session handoff is delegated to the existing `session/delete`
+  // reducer (prefer first non-auto_sess_, else null). Read-only on disk.
+  const pullReconciledRef = useRef(false)
+  useEffect(() => {
+    if (pullReconciledRef.current) return
+    pullReconciledRef.current = true
+    const ids = storeRef.current.sessions.map((s) => s.id)
+    if (ids.length === 0) return
+    void (async () => {
+      try {
+        const res = (await window.api.sessionReconcile({ sessionIds: ids })) as unknown as
+          | { ok: true; value?: { missingIds?: string[] } }
+          | { ok: false; message?: string }
+        const missing = res?.ok ? (res.value?.missingIds ?? []) : []
+        if (!missing.length) return
+        for (const id of missing) {
+          rawDispatch({ type: 'session/delete', sessionId: id })
+        }
+      } catch (err) {
+        console.warn('[session] mount pull reconcile failed:', err)
+      }
+    })()
+  }, [])
+
   // B: pull-based self-heal — even if webContents.send was lost (renderer
   // not yet mounted), rehydrate missed artifacts on mount + session switch.
   const healInFlightRef = useRef<Set<string>>(new Set())

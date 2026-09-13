@@ -7,6 +7,7 @@ import type { PermissionConfig } from '@fatiao/shared'
 import { MountsSchema, normalizeMounts } from './agent/mounts'
 import { run } from './agent/host'
 import type { AgentStepResult, AgentEvent, AgentEventKind } from './agent/types'
+import { isTrustedSender } from './ipcSender'
 import { runRegistry, type RunMode, MAX_SESSION_QUEUE } from './agent/runRegistry'
 import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
@@ -173,45 +174,7 @@ export function resolveRunPath(
   return agentSandbox ? 'sandboxed-worker' : 'inproc'
 }
 
-/**
- * Pure sender check (exported for plain-node selfcheck).
- * Accepts a WebContents (event.sender) or a WebFrameMain (event.senderFrame).
- * - WebContents: trusted iff its id equals the main window's webContents id.
- * - WebFrameMain: trusted iff its top frame is the main window's main frame
- *   (same frameTreeNodeId, falling back to processId+routingId).
- */
-export function isTrustedSender(sender: unknown, mainWebContents: unknown): boolean {
-  if (!sender || !mainWebContents) return false
-  const s = sender as { id?: unknown; top?: unknown }
-  const main = mainWebContents as { id?: unknown; mainFrame?: unknown }
-
-  const mainId = main.id
-  if (typeof s.id === 'number' && typeof mainId === 'number') {
-    return s.id === mainId
-  }
-
-  const top = s.top
-  const mainFrame = main.mainFrame
-  if (top && mainFrame) return frameIdsEqual(top, mainFrame)
-  return false
-}
-
-function frameIdsEqual(a: unknown, b: unknown): boolean {
-  const fa = a as { frameTreeNodeId?: unknown; processId?: unknown; routingId?: unknown }
-  const fb = b as { frameTreeNodeId?: unknown; processId?: unknown; routingId?: unknown }
-  if (typeof fa.frameTreeNodeId === 'number' && typeof fb.frameTreeNodeId === 'number') {
-    return fa.frameTreeNodeId === fb.frameTreeNodeId
-  }
-  if (
-    typeof fa.processId === 'number' &&
-    typeof fa.routingId === 'number' &&
-    typeof fb.processId === 'number' &&
-    typeof fb.routingId === 'number'
-  ) {
-    return fa.processId === fb.processId && fa.routingId === fb.routingId
-  }
-  return false
-}
+export { isTrustedSender }
 
 async function pickMode(steps: unknown[] | undefined, modelOverride?: { providerId: string; modelId: string }): Promise<RunMode> {
   if (steps && steps.length > 0) return 'steps'

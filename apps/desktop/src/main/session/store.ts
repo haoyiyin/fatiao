@@ -158,6 +158,30 @@ export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
   return idx.items.find((it) => it.sessionId === safe) ?? null
 }
 
+/** True when a relativeDir resolves to an existing folder (ghost-safe). */
+function sessionFolderExists(relativeDir: string): boolean {
+  try {
+    return existsSync(resolveSessionDirAbs(relativeDir))
+  } catch {
+    return false // poisoned/invalid relativeDir → treated as missing
+  }
+}
+
+/**
+ * Read-only set of session ids whose index entry still has a folder on disk.
+ * Used by the mount-time pull reconcile (`session:reconcile`): the renderer
+ * sends its list, main answers with the ids from this set so the renderer can
+ * prune ghosts without relying on push-broadcast timing. Never mutates disk.
+ */
+export function listExistingSessionIds(): Set<string> {
+  const idx = loadIndex()
+  const existing = new Set<string>()
+  for (const item of idx.items) {
+    if (sessionFolderExists(item.relativeDir)) existing.add(item.sessionId)
+  }
+  return existing
+}
+
 /** True when the sessionId has been tombstoned by a previous delete. */
 export function isSessionDeleted(sessionId: string): boolean {
   const safe = assertSafeSessionId(sessionId)
@@ -318,13 +342,7 @@ export function reconcileIndex(): ReconcileResult {
   const kept: SessionIndexEntry[] = []
   const droppedIds: string[] = []
   for (const item of idx.items) {
-    let exists = false
-    try {
-      exists = existsSync(resolveSessionDirAbs(item.relativeDir))
-    } catch {
-      exists = false // poisoned/invalid relativeDir → ghost
-    }
-    if (exists) kept.push(item)
+    if (sessionFolderExists(item.relativeDir)) kept.push(item)
     else droppedIds.push(item.sessionId)
   }
 
