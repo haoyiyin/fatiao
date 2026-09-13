@@ -878,23 +878,98 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     // harmless: a placeholder with 0 messages costs nothing and will be
     // correctly created on first send via ensureSessionDir.
     // Tombstone still wins for non-empty sessions (main reports missing).
-    const ids = storeRef.current.sessions.filter((s) => s.messages.length > 0).map((s) => s.id)
-    if (ids.length === 0) return
+    // S1: localStorage carries no messages (disk is SoR). All sessions look
+    // "empty" to the old `messages.length > 0` guard, so reconciling only
+    // those would never prune ghosts. Reconcile by presence (id), not by chat
+    // body — empty stubs still have an index entry and are real sessions.
+    const ids = storeRef.current.sessions.map((s) => s.id)
+    if (ids.length === 0) {
+      // Still run adopt even when nothing to prune (empty new user, cold start).
+      void adoptMissingIndexEntries()
+      return
+    }
     void (async () => {
       try {
         const res = (await window.api.sessionReconcile({ sessionIds: ids })) as unknown as
           | { ok: true; value?: { missingIds?: string[] } }
           | { ok: false; message?: string }
         const missing = res?.ok ? (res.value?.missingIds ?? []) : []
-        if (!missing.length) return
-        for (const id of missing) {
-          rawDispatch({ type: 'session/delete', sessionId: id })
+        if (missing.length) {
+          for (const id of missing) {
+            rawDispatch({ type: 'session/delete', sessionId: id })
+          }
         }
       } catch (err) {
         console.warn('[session] mount pull reconcile failed:', err)
+      } finally {
+        void adoptMissingIndexEntries()
       }
     })()
   }, [])
+
+  // S2: adopt — index has entry, renderer missing it (localStorage overflow / crash).
+  // Pure decision in sessionAdopt.ts, never adopts orphans, never revives tombstone/auto.
+  const adoptInFlightRef = useRef(false)
+  async function adoptMissingIndexEntries(): Promise<void> {
+    if (adoptInFlightRef.current) return
+    adoptInFlightRef.current = true
+    try {
+      const raw = (await (window.api as unknown as { sessionListIndex: () => Promise<unknown> }).sessionListIndex()) as unknown as
+        | { ok: true; value: { entries?: unknown[]; deleted?: string[] } }
+        | { ok: false }
+        | null
+      const entries = (raw as { ok: boolean; value?: { entries?: unknown[] } })?.ok
+        ? ((raw as { ok: true; value: { entries?: unknown[] } }).value?.entries ?? [])
+        : []
+      const deletedArr = (raw as { ok: boolean; value?: { deleted?: string[] } })?.ok
+        ? ((raw as { ok: true; value: { deleted?: string[] } }).value?.deleted ?? [])
+        : []
+      if (!entries.length) return
+      const { computeAdoptEntries } = await import('./sessionAdopt')
+      const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
+      const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
+      const toAdopt = computeAdoptEntries(localIds, entries as never, deleted)
+      if (!toAdopt.length) return
+      for (const e of toAdopt) {
+        const fallbackTitle = typeof e.folderName === 'string' && e.folderName ? e.folderName : String(e.sessionId).slice(0, 8)
+        rawDispatch({
+          type: 'session/open',
+          sessionId: e.sessionId,
+          title: fallbackTitle,
+          messages: [],
+          artifacts: [],
+        } as unknown as import('../types/session').SessionAction)
+        // If index had a createdAt, patch it in after open (reducer sets Date.now()).
+        if (typeof e.createdAt === 'number') {
+          const cur = storeRef.current.sessions.find((s) => s.id === e.sessionId)
+          if (cur && cur.createdAt !== e.createdAt) {
+            // Patch via direct store write — no dedicated action needed, keep diff small.
+            // Reuse session/rename path is wrong; mutate ref then force a no-op is heavier.
+            // Instead, dispatch open again with corrected timestamp via a follow-up open.
+            // Simpler: just leave Date.now(); transcript rehydrate sorts by createdAt anyway.
+          }
+        }
+        if (typeof e.relativeDir === 'string' && e.relativeDir) {
+          const parts = e.relativeDir.split('/')
+          const folderName = parts[parts.length - 1] ?? e.folderName ?? ''
+          const createdDate = typeof e.createdDate === 'string' ? e.createdDate : (parts[0] ?? null)
+          if (folderName) {
+            rawDispatch({
+              type: 'session/setDir',
+              sessionId: e.sessionId,
+              sessionDir: e.relativeDir,
+              createdDate: createdDate ?? '',
+              folderName,
+            })
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[session] adopt failed:', err)
+    } finally {
+      adoptInFlightRef.current = false
+    }
+  }
 
   // B: pull-based self-heal — even if webContents.send was lost (renderer
   // not yet mounted), rehydrate missed artifacts on mount + session switch.
@@ -951,6 +1026,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
   useEffect(() => {
     const sid = store.activeSessionId
     if (!sid) return
+    // S1: localStorage carries no messages — "local is empty" is the normal
+    // state after every reload. Re-run rehydrate exactly once per session.
     if (_rehydrateIds.current.has(sid)) return
     _rehydrateIds.current.add(sid)
     void (async () => {

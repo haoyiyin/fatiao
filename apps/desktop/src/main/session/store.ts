@@ -182,6 +182,14 @@ export function listExistingSessionIds(): Set<string> {
   return existing
 }
 
+export function listIndexEntries(): SessionIndexEntry[] {
+  return [...loadIndex().items]
+}
+
+export function listDeletedIds(): Set<string> {
+  return new Set(loadIndex().deleted ?? [])
+}
+
 /** True when the sessionId has been tombstoned by a previous delete. */
 export function isSessionDeleted(sessionId: string): boolean {
   const safe = assertSafeSessionId(sessionId)

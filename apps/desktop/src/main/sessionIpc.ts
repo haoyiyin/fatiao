@@ -11,6 +11,8 @@ import {
   getSessionEntry,
   resolveSessionAbsolutePath,
   listExistingSessionIds,
+  listIndexEntries,
+  listDeletedIds,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
 import { clearSubagentSession } from './agent/subagent/subagentStore'
@@ -266,6 +268,18 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const existing = listExistingSessionIds()
       const { missingIds } = computeSessionPrune(sessionIds, null, existing)
       return success({ missingIds })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Adopt: index entries the renderer is missing. Read-only, never adopts orphans.
+  ipcMain.handle('session:listIndex', async (e): Promise<Result<{ entries: unknown[]; deleted: string[] }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      return success({ entries: listIndexEntries(), deleted: [...listDeletedIds()] })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }
