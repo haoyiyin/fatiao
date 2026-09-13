@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { join, resolve, relative, isAbsolute } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync } from 'fs'
 import {
   dateStampLocal,
   sessionFolderName,
@@ -46,6 +46,14 @@ export interface SessionIndexEntry {
   createdDate: string
   folderName: string
   createdAt: number
+  /**
+   * First user message excerpt — the session's history title. Written on the
+   * first send (`ensureSessionDir(sessionId, firstMessage)`); absent means the
+   * session never received a message (attach-only / abandoned placeholder).
+   */
+  title?: string
+  /** When the first user message was sent. Display time; falls back to createdAt. */
+  firstMessageAt?: number
 }
 
 // ── Index ──
@@ -71,7 +79,11 @@ let dataRoot: string | null = null
  */
 export function setSessionsDataRoot(root: string): string[] {
   dataRoot = root
-  return reconcileIndex().droppedIds
+  const dropped = reconcileIndex().droppedIds
+  // Empty-session hygiene: never-sent sessions (attach-only placeholders, legacy
+  // rows) must not survive a restart as history entries.
+  const pruned = pruneEmptySessions().pruned
+  return [...dropped, ...pruned]
 }
 
 export function getSessionsDataRoot(): string {
@@ -138,6 +150,153 @@ function markDeleted(sessionId: string): void {
   saveIndex(idx)
 }
 
+// ── Empty-session hygiene (title / transcript probes + prune) ──
+
+/** Files that may sit in a never-sent session folder without making it "contentful". */
+const EMPTY_SESSION_ALLOWED = new Set([
+  'pi-sessions',
+  'pi-subagents-state.json',
+  'todo-state.json',
+  'ui-events.jsonl',
+])
+/** Never prune a folder younger than this — a first run may still be starting. */
+const PRUNE_MIN_AGE_MS = 10 * 60 * 1000
+
+/** Title excerpt from user text: single line, trimmed, 60 chars max (was: folderName digits). */
+export function sessionTitleFrom(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined
+  const t = text.replace(/\s+/g, ' ').trim()
+  if (!t) return undefined
+  return t.slice(0, 60)
+}
+
+/** Index fields stamped on the first send: title + display time (no-op when empty). */
+function titleFields(firstMessage?: string): { title?: string; firstMessageAt?: number } {
+  const title = sessionTitleFrom(firstMessage)
+  if (!title) return {}
+  return { title, firstMessageAt: Date.now() }
+}
+
+/**
+ * Record the title once, when the first real user message arrives.
+ * Attach-only flows call ensureSessionDir with an empty firstMessage — they must
+ * not stamp a title (that would make an unsent session look like history).
+ */
+function backfillIndexTitle(sessionId: string, firstMessage?: string): void {
+  const title = sessionTitleFrom(firstMessage)
+  if (!title) return
+  try {
+    const idx = loadIndex()
+    const item = idx.items.find((it) => it.sessionId === sessionId)
+    if (!item || item.title) return
+    item.title = title
+    item.firstMessageAt = Date.now()
+    saveIndex(idx)
+  } catch {
+    // best-effort cache write; listIndexEntries also derives titles from transcripts
+  }
+}
+
+function transcriptDir(relativeDir: string): string {
+  return join(resolveSessionDirAbs(relativeDir), 'pi-sessions')
+}
+
+function transcriptFiles(relativeDir: string): string[] {
+  try {
+    const dir = transcriptDir(relativeDir)
+    if (!existsSync(dir)) return []
+    return readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()
+  } catch {
+    return []
+  }
+}
+
+/** True when the session folder holds at least one pi transcript (= it ran). */
+function sessionHasTranscript(relativeDir: string): boolean {
+  return transcriptFiles(relativeDir).length > 0
+}
+
+/** First user message in the pi transcript → { title, ts }, or null. */
+function firstUserMessageTitle(relativeDir: string): { title: string; ts?: number } | null {
+  try {
+    const ps = transcriptDir(relativeDir)
+    for (const f of transcriptFiles(relativeDir)) {
+      const lines = readFileSync(join(ps, f), 'utf-8').split('\n')
+      for (const line of lines) {
+        if (!line.trim()) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(line)
+        } catch {
+          continue
+        }
+        const rec = parsed as { message?: { role?: string; content?: unknown }; role?: string; content?: unknown; timestamp?: unknown }
+        const msg = (rec.message ?? rec) as { role?: string; content?: unknown }
+        if (!msg || msg.role !== 'user') continue
+        const raw = msg.content
+        const text =
+          typeof raw === 'string'
+            ? raw
+            : Array.isArray(raw)
+              ? raw
+                  .filter((c) => (c as { type?: string })?.type === 'text')
+                  .map((c) => String((c as { text?: string }).text ?? ''))
+                  .join(' ')
+              : ''
+        const title = sessionTitleFrom(text)
+        if (!title) continue
+        const parsedTs = typeof rec.timestamp === 'string' ? Date.parse(rec.timestamp) : NaN
+        return { title, ts: Number.isFinite(parsedTs) ? parsedTs : undefined }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Drop never-sent sessions from the index (folder deleted too) and tombstone
+ * them so nothing can resurrect them. A session is "never sent" when it has no
+ * title (first message) AND no transcript, its folder holds only known-empty
+ * entries, and it is older than PRUNE_MIN_AGE_MS.
+ */
+export function pruneEmptySessions(now: number = Date.now()): { pruned: string[] } {
+  const idx = loadIndex()
+  if (idx.items.length === 0) return { pruned: [] }
+  const pruned: string[] = []
+  const keep: SessionIndexEntry[] = []
+  for (const it of idx.items) {
+    let drop = false
+    try {
+      const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
+      if (!it.title && !tooYoung) {
+        const abs = resolveSessionDirAbs(it.relativeDir)
+        if (existsSync(abs)) {
+          const entries = readdirSync(abs)
+          const onlyKnown = entries.every((e) => EMPTY_SESSION_ALLOWED.has(e))
+          const uiEvents = join(abs, 'ui-events.jsonl')
+          const uiEmpty = !existsSync(uiEvents) || readFileSync(uiEvents, 'utf-8').trim().length === 0
+          if (onlyKnown && !sessionHasTranscript(it.relativeDir) && uiEmpty) {
+            rmSync(abs, { recursive: true, force: true })
+            drop = true
+          }
+        }
+      }
+    } catch {
+      // poisoned path / fs error → leave it to reconcileIndex
+    }
+    if (drop) pruned.push(it.sessionId)
+    else keep.push(it)
+  }
+  if (pruned.length) {
+    const deleted = new Set(idx.deleted ?? [])
+    for (const id of pruned) deleted.add(id)
+    saveIndex({ version: idx.version, items: keep, deleted: [...deleted] })
+  }
+  return { pruned }
+}
+
 // ── Public API ──
 
 /** Look up an existing session by id. */
@@ -183,7 +342,30 @@ export function listExistingSessionIds(): Set<string> {
 }
 
 export function listIndexEntries(): SessionIndexEntry[] {
-  return [...loadIndex().items]
+  const idx = loadIndex()
+  let changed = false
+  const items = idx.items.map((it) => {
+    if (it.title) return it
+    // Lazy title backfill for sessions written before titles were indexed:
+    // derive from the transcript's first user message and cache it in the index.
+    const derived = firstUserMessageTitle(it.relativeDir)
+    if (!derived) return it
+    changed = true
+    return {
+      ...it,
+      title: derived.title,
+      ...(derived.ts !== undefined ? { firstMessageAt: derived.ts } : {}),
+    }
+  })
+  if (changed) {
+    try {
+      saveIndex({ ...idx, items })
+    } catch {
+      // best-effort cache write; entries below are still correct
+    }
+  }
+  // Hide never-sent sessions (no title AND no transcript) — they are not history.
+  return items.filter((it) => Boolean(it.title) || sessionHasTranscript(it.relativeDir))
 }
 
 export function listDeletedIds(): Set<string> {
@@ -205,7 +387,8 @@ export function isSessionDeleted(sessionId: string): boolean {
  *   falling back to the legacy workspace.
  * - Otherwise → sessionFolderName (YYYYMMDDHHmmss) → allocateFolder at
  *   sessionsDir() → mkdir → append index → return
- * firstMessage kept for IPC back-compat; ignored for naming.
+ * firstMessage → session title (history label) + firstMessageAt, stamped once
+ * on the first send; an empty firstMessage (attach-only flow) stamps nothing.
  */
 export interface EnsureSessionResult {
   sessionId: string
@@ -219,15 +402,17 @@ export interface EnsureSessionResult {
 
 export function ensureSessionDir(
   sessionId: string,
-  _firstMessage?: string,
+  firstMessage?: string,
 ): EnsureSessionResult {
   const safe = assertSafeSessionId(sessionId)
 
-  // Existing entry → idempotent
+  // Existing entry → idempotent. A later call with the real first message
+  // backfills the title (first ensureDir from an attach-only flow has none).
   const existing = getSessionEntry(safe)
   if (existing) {
     const absPath = resolveSessionDirAbs(existing.relativeDir)
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
+    backfillIndexTitle(safe, firstMessage)
     return {
       sessionId: existing.sessionId,
       relativeDir: existing.relativeDir,
@@ -242,7 +427,7 @@ export function ensureSessionDir(
   // still gets a real, visible session (no legacy-workspace fallback).
   if (isSessionDeleted(safe)) {
     const fresh = randomUUID()
-    const result = ensureSessionDir(fresh)
+    const result = ensureSessionDir(fresh, firstMessage)
     return { ...result, recreated: true }
   }
 
@@ -262,6 +447,7 @@ export function ensureSessionDir(
     createdDate,
     folderName: allocated,
     createdAt: Date.now(),
+    ...titleFields(firstMessage),
   }
   appendIndexEntry(entry)
 
@@ -300,21 +486,38 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
 
 /**
  * Delete a session folder (recursive) and remove its index entry.
+ * `relativeDir` is an optional fallback for sessions the renderer shows but the
+ * index no longer knows (legacy rows deleted before index-delete existed) — the
+ * folder still gets removed, otherwise the delete would leave files behind.
  * Returns { removed: true } if anything was deleted, { removed: false } otherwise.
  */
-export function deleteSessionDir(sessionId: string): { removed: boolean; relativeDir?: string } {
+export function deleteSessionDir(
+  sessionId: string,
+  relativeDir?: string,
+): { removed: boolean; relativeDir?: string } {
   const safe = assertSafeSessionId(sessionId)
   const existing = getSessionEntry(safe)
 
-  if (existing) {
+  // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied one.
+  let target: string | undefined = existing?.relativeDir
+  if (!target && typeof relativeDir === 'string' && relativeDir) {
     try {
-      const absPath = resolveSessionDirAbs(existing.relativeDir)
+      resolveSessionDirAbs(relativeDir)
+      target = relativeDir
+    } catch {
+      target = undefined
+    }
+  }
+
+  if (target) {
+    try {
+      const absPath = resolveSessionDirAbs(target)
       if (existsSync(absPath)) rmSync(absPath, { recursive: true, force: true })
     } catch {
       // poisoned path or fs error — still drop index entry + tombstone
     }
     markDeleted(safe)
-    return { removed: true, relativeDir: existing.relativeDir }
+    return { removed: true, relativeDir: target }
   }
 
   // No entry — still tombstone so a future ensureSessionDir can't resurrect an

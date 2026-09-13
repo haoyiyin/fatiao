@@ -177,6 +177,8 @@ export type SessionAction =
       title?: string
       messages?: Message[]
       artifacts?: Artifact[]
+      /** Adopt: authoritative first-message time from the index (beats Date.now()). */
+      createdAt?: number
     }
   | { type: 'session/delete'; sessionId: string }
   | {

@@ -4,10 +4,40 @@ export interface AdoptIndexEntry {
   createdAt?: number
   folderName?: string
   createdDate?: string
+  /** First user message excerpt (index title) — the history label. */
+  title?: string
+  /** When the first user message was sent (display/sort time). */
+  firstMessageAt?: number
 }
 
 export function isAutoSessionId(id: string): boolean {
   return typeof id === 'string' && id.startsWith('auto_sess_')
+}
+
+/** Title/time an adopted index entry contributes to the renderer session. */
+export interface AdoptOpen {
+  title: string
+  createdAt?: number
+}
+
+/**
+ * Map an index entry onto the session the renderer opens.
+ * Title comes from the index (stamped on the first send); a bare folder name
+ * (raw digits like 20260913224422) is never used unless it is the legacy short
+ * form. Time is the first-message time, so the sidebar does not show the
+ * restart moment.
+ */
+export function adoptEntryToOpen(e: AdoptIndexEntry): AdoptOpen {
+  const idxTitle = typeof e.title === 'string' ? e.title.trim() : ''
+  const folder = typeof e.folderName === 'string' ? e.folderName : ''
+  const title = idxTitle || (folder && folder.length <= 8 ? folder : String(e.sessionId ?? '').slice(0, 8))
+  const createdAt =
+    typeof e.firstMessageAt === 'number'
+      ? e.firstMessageAt
+      : typeof e.createdAt === 'number'
+        ? e.createdAt
+        : undefined
+  return createdAt !== undefined ? { title, createdAt } : { title }
 }
 
 /**

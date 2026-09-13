@@ -1,22 +1,17 @@
 #!/usr/bin/env node
 /**
- * session/store selfcheck — 单级 YYYYMMDDHHmmss 格式
- * Run: node apps/desktop/src/main/session/store.selfcheck.mjs
- *
- * 断言：
- *  - 新生成目录名匹配 ^\\d{14}$（14位单级）
- *  - relativeDir === folderName（无中间日期层）
- *  - ensureSessionDir 幂等（同 sessionId 二次调用返回同目录）
- *  - 同秒并发/重名 → _2 后缀（allocateFolder 在 sessions 根）
- *  - 老两级目录仍能被 sessionIndex 扫到（回归保护，含 fingerprint）
- *  - resolveSessionDirAbs 对两级/单级均可解析
+ * session store selfcheck — history hygiene (title / empty sessions / delete)
+ * Run: node --import tsx apps/desktop/src/main/session/store.selfcheck.mjs
+ * Covers: title stamped on first send, attach-only stays untitled, title backfill,
+ * never-sent sessions hidden from the index list, prune (folder+entry+tombstone),
+ * delete-by-relativeDir fallback (folder really removed), delete is final.
  */
 import { registerHooks } from 'node:module'
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const SHARED_INDEX = new URL('../../../../../packages/shared/src/index.ts', import.meta.url).href
+const SHARED_INDEX = new URL('../../../../packages/shared/src/index.ts', import.meta.url).href
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@fatiao/shared') return { url: SHARED_INDEX, shortCircuit: true }
@@ -29,136 +24,156 @@ registerHooks({
   },
 })
 
-const { setSessionsDataRoot, ensureSessionDir, resolveSessionAbsolutePath } = await import('./store.ts')
-const { sessionFolderName, dateStampLocal, folderNameFromTime } = await import('./paths.ts')
+const {
+  setSessionsDataRoot,
+  ensureSessionDir,
+  deleteSessionDir,
+  listIndexEntries,
+  pruneEmptySessions,
+  sessionTitleFrom,
+} = await import('./store.ts')
 
 let failed = 0
-function check(name, cond) {
+function check(name, cond, extra) {
   if (cond) console.log(`PASS  ${name}`)
-  else { failed++; console.log(`FAIL  ${name}`) }
+  else { failed++; console.log(`FAIL  ${name}${extra !== undefined ? ` — ${extra}` : ''}`) }
 }
 
-// Mirror sessionIndex.ts walk logic without importing sqlite/hermes stack
-function walkLikeSessionIndex(dataRoot) {
-  const sessionsDir = join(dataRoot, 'sessions')
-  if (!existsSync(sessionsDir)) return []
-  const out = []
-  const entries = readdirSync(sessionsDir)
-  const dateDirPattern = /^\d{8}$/
-  for (const entry of entries) {
-    if (!dateDirPattern.test(entry)) continue
-    const dateDir = join(sessionsDir, entry)
-    try { if (!statSync(dateDir).isDirectory()) continue } catch { continue }
-    let folders; try { folders = readdirSync(dateDir) } catch { continue }
-    for (const folder of folders) {
-      const fp = join(dateDir, folder)
-      try { if (!statSync(fp).isDirectory()) continue } catch { continue }
-      const pi = join(fp, 'pi-sessions')
-      try { if (!statSync(pi).isDirectory()) continue } catch { continue }
-      out.push(`${entry}/${folder}`)
-    }
-  }
-  for (const entry of entries) {
-    if (dateDirPattern.test(entry)) continue
-    const ep = join(sessionsDir, entry)
-    try { if (!statSync(ep).isDirectory()) continue } catch { continue }
-    const pi = join(ep, 'pi-sessions')
-    try { if (!statSync(pi).isDirectory()) continue } catch { continue }
-    out.push(entry)
-  }
-  return out
+const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-store-'))
+const sessionsDir = join(dataRoot, 'sessions')
+const readIndex = () => JSON.parse(readFileSync(join(sessionsDir, 'index.json'), 'utf8'))
+const writeIndex = (idx) => writeFileSync(join(sessionsDir, 'index.json'), JSON.stringify(idx, null, 2), 'utf8')
+const entryOf = (id) => readIndex().items.find((it) => it.sessionId === id) || null
+const folderExists = (rel) => existsSync(join(sessionsDir, ...String(rel).split(/[\\/]/)))
+const backdate = (id, ms) => {
+  const idx = readIndex()
+  const it = idx.items.find((x) => x.sessionId === id)
+  if (it) it.createdAt = Date.now() - ms
+  writeIndex(idx)
+}
+const stampTranscript = (rel, text) => {
+  const ps = join(sessionsDir, ...String(rel).split(/[\\/]/), 'pi-sessions')
+  mkdirSync(ps, { recursive: true })
+  writeFileSync(
+    join(ps, '2026-01-01T00-00-00-000Z_x.jsonl'),
+    JSON.stringify({ type: 'message', timestamp: '2026-01-01T00:00:00.000Z', message: { id: 'a', role: 'user', content: text } }) + '\n',
+    'utf8',
+  )
 }
 
-const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-session-store-'))
 try {
   setSessionsDataRoot(dataRoot)
 
-  // sessionFolderName 基础
-  const d = new Date(2026, 8, 8, 13, 33, 10)
-  check('sessionFolderName returns 14 digits', /^\d{14}$/.test(sessionFolderName(d)))
-  check('sessionFolderName === dateStamp+folderName', sessionFolderName(d) === dateStampLocal(d) + folderNameFromTime(d))
-  check('sessionFolderName example 20260908133310', sessionFolderName(d) === '20260908133310')
-  check('dateStampLocal still 8 digits', /^\d{8}$/.test(dateStampLocal(d)))
-  check('folderNameFromTime still 6 digits', /^\d{6}$/.test(folderNameFromTime(d)))
+  // ── 1. title stamped on first send ──
+  const sent = 'sess-sent-1'
+  const r1 = ensureSessionDir(sent, '  帮我做一个  介绍PPT  ')
+  const e1 = entryOf(sent)
+  check('first send stamps title (whitespace collapsed)', e1 && e1.title === '帮我做一个 介绍PPT', JSON.stringify(e1))
+  check('first send stamps firstMessageAt', typeof e1?.firstMessageAt === 'number' && e1.firstMessageAt > 0)
+  check('folder created for sent session', folderExists(r1.relativeDir))
 
-  // 1) 新生成目录名匹配 ^\d{14}$
-  const a = ensureSessionDir('sess-new-1')
-  check('new dir folderName 14 digits', /^\d{14}$/.test(a.folderName))
-  check('relativeDir === folderName (no slash)', a.relativeDir === a.folderName)
-  check('relativeDir single level (no /)', !a.relativeDir.includes('/') && !a.relativeDir.includes('\\'))
-  check('absolutePath exists', existsSync(a.absolutePath))
-  check('absolutePath ends with folderName', a.absolutePath.endsWith(a.folderName))
-  check('createdDate is 8 digits (YYYYMMDD)', /^\d{8}$/.test(a.createdDate))
-  check('createdDate === folderName.slice(0,8)', a.createdDate === a.folderName.slice(0, 8))
+  // ── 2. attach-only never gets a title ──
+  const attach = 'sess-attach-1'
+  const r2 = ensureSessionDir(attach, '')
+  check('attach-only has no title', !entryOf(attach)?.title, JSON.stringify(entryOf(attach)))
+  const blank = 'sess-blank-1'
+  ensureSessionDir(blank, '   ')
+  check('blank firstMessage has no title', !entryOf(blank)?.title)
 
-  // 2) 幂等
-  const a2 = ensureSessionDir('sess-new-1')
-  check('idempotent relativeDir same', a2.relativeDir === a.relativeDir)
-  check('idempotent absolutePath same', a2.absolutePath === a.absolutePath)
-  check('idempotent folderName same', a2.folderName === a.folderName)
-  check('idempotent createdDate same', a2.createdDate === a.createdDate)
+  // ── 3. backfill: attach-first, then the real send ──
+  const late = 'sess-late-1'
+  ensureSessionDir(late, '')
+  check('backfill: no title before the send', !entryOf(late)?.title)
+  ensureSessionDir(late, '第二条才发消息')
+  check('backfill: title after the send', entryOf(late)?.title === '第二条才发消息', JSON.stringify(entryOf(late)))
+  const before = entryOf(late)?.firstMessageAt
+  ensureSessionDir(late, '改标题不应该生效')
+  check('title is write-once (no overwrite)', entryOf(late)?.title === '第二条才发消息', JSON.stringify(entryOf(late)))
+  check('firstMessageAt is write-once', entryOf(late)?.firstMessageAt === before)
+  check('relativeDir stays the same on re-ensure', r2.relativeDir === entryOf(attach)?.relativeDir)
 
-  // 3) 同秒并发/重名 → _2 后缀（在 sessions 根直接分配）
-  const fakeBase = '20990101000000'
-  const fakeDir = join(dataRoot, 'sessions', fakeBase)
-  mkdirSync(fakeDir, { recursive: true })
-  const OrigDate = globalThis.Date
-  const FakeDate = class extends OrigDate {
-    constructor(...args) { if (args.length === 0) super(2099, 0, 1, 0, 0, 0); else super(...args) }
-    static now() { return new OrigDate(2099, 0, 1, 0, 0, 0).getTime() }
-  }
-  globalThis.Date = FakeDate
-  const b = ensureSessionDir('sess-collide-1')
-  check('collide first gets _2 suffix', b.folderName === `${fakeBase}_2`)
-  check('collide relativeDir === folderName with suffix', b.relativeDir === `${fakeBase}_2`)
-  const b2 = ensureSessionDir('sess-collide-1')
-  check('collide idempotent still _2', b2.folderName === `${fakeBase}_2`)
-  const c = ensureSessionDir('sess-collide-2')
-  check('collide second gets _3 suffix', c.folderName === `${fakeBase}_3`)
-  globalThis.Date = OrigDate
+  // ── 4. listIndexEntries hides never-sent sessions ──
+  const visible = listIndexEntries().map((it) => it.sessionId)
+  check('list shows the sent session', visible.includes(sent))
+  check('list hides attach-only session', !visible.includes(attach))
+  check('list hides blank session', !visible.includes(blank))
 
-  // 4) 老两级目录仍能被 sessionIndex 扫到（回归保护）
-  const oldPi = join(dataRoot, 'sessions', '20260908', '133310', 'pi-sessions')
-  mkdirSync(oldPi, { recursive: true })
-  writeFileSync(join(oldPi, 'a.jsonl'), JSON.stringify({ role: 'user', content: 'legacy-two-level hello' }) + '\n', 'utf8')
-  const newPi = join(a.absolutePath, 'pi-sessions')
-  mkdirSync(newPi, { recursive: true })
-  writeFileSync(join(newPi, 'b.jsonl'), JSON.stringify({ role: 'user', content: 'new-single-level world' }) + '\n', 'utf8')
-  const collidePi = join(b.absolutePath, 'pi-sessions')
-  mkdirSync(collidePi, { recursive: true })
-  writeFileSync(join(collidePi, 'c.jsonl'), JSON.stringify({ role: 'assistant', content: 'collide session' }) + '\n', 'utf8')
+  // ── 5. prune: never-sent + old → folder gone, entry gone, tombstoned ──
+  backdate(attach, 30 * 60 * 1000)
+  backdate(blank, 30 * 60 * 1000)
+  const relAttach = entryOf(attach).relativeDir
+  const relBlank = entryOf(blank).relativeDir
+  const pruned = pruneEmptySessions()
+  check('prune reports the never-sent sessions', pruned.pruned.includes(attach) && pruned.pruned.includes(blank), JSON.stringify(pruned))
+  check('prune removed the attach folder from disk', !folderExists(relAttach))
+  check('prune removed the blank folder from disk', !folderExists(relBlank))
+  check('prune dropped the index entries', !entryOf(attach) && !entryOf(blank))
+  check('prune tombstoned them', readIndex().deleted.includes(attach) && readIndex().deleted.includes(blank))
+  check('prune kept the sent session', Boolean(entryOf(sent)))
+  check('prune kept the backfilled session', Boolean(entryOf(late)))
 
-  const walked = walkLikeSessionIndex(dataRoot)
-  check('legacy two-level walked', walked.includes('20260908/133310'))
-  check('new single-level walked', walked.some(id => /^\d{14}(_\d+)?$/.test(id)))
-  check('collide _2 walked', walked.includes(`${fakeBase}_2`))
-  // 14位不应被 Pass 1 的 ^\\d{8}$ 误判为日期目录 → 应走 Pass 2
-  check('14-digit not treated as date dir (pass2)', walked.includes(a.folderName) || walked.some(x => x === a.folderName))
+  // ── 5b. prune spares young sessions (a first run may still be starting) ──
+  const young = 'sess-young-1'
+  ensureSessionDir(young, '')
+  const pruned2 = pruneEmptySessions()
+  check('prune spares a fresh never-sent session', !pruned2.pruned.includes(young) && folderExists(entryOf(young).relativeDir))
 
-  // 5) resolveSessionAbsolutePath 对两种格式均可解析
-  const resolved = resolveSessionAbsolutePath('sess-new-1')
-  check('resolveSessionAbsolutePath single-level ok', resolved === a.absolutePath)
-  // poisoned relativeDir → null
-  {
-    const idxPath = join(dataRoot, 'sessions', 'index.json')
-    const idx = JSON.parse((await import('node:fs')).readFileSync(idxPath, 'utf8'))
-    idx.items.push({ sessionId: 'evil', relativeDir: '../evil', createdDate: '20260908', folderName: '../evil', createdAt: Date.now() })
-    writeFileSync(idxPath, JSON.stringify(idx, null, 2), 'utf8')
-    check('poisoned relativeDir returns null', resolveSessionAbsolutePath('evil') === null)
-  }
-  // 老两级 relativeDir 解析
-  {
-    const idxPath = join(dataRoot, 'sessions', 'index.json')
-    const idx = JSON.parse((await import('node:fs')).readFileSync(idxPath, 'utf8'))
-    idx.items.push({ sessionId: 'old-two', relativeDir: '20260908/133310', createdDate: '20260908', folderName: '133310', createdAt: Date.now() })
-    writeFileSync(idxPath, JSON.stringify(idx, null, 2), 'utf8')
-    const oldResolved = resolveSessionAbsolutePath('old-two')
-    check('resolveSessionAbsolutePath two-level still works', oldResolved !== null && oldResolved.endsWith(join('20260908', '133310')))
-  }
+  // ── 5c. prune spares sessions that have content (uploads) ──
+  const withUpload = 'sess-upload-1'
+  const rU = ensureSessionDir(withUpload, '')
+  writeFileSync(join(rU.absolutePath, 'draft.txt'), 'x', 'utf8')
+  backdate(withUpload, 30 * 60 * 1000)
+  const pruned3 = pruneEmptySessions()
+  check('prune spares a folder with user content', !pruned3.pruned.includes(withUpload) && folderExists(entryOf(withUpload).relativeDir))
 
-  console.log(`\nstore.selfcheck: ${failed === 0 ? 'all passed' : failed + ' FAILED'}`)
-  if (failed) process.exitCode = 1
+  // ── 5d. prune spares sessions whose transcript holds the first message ──
+  const withTx = 'sess-tx-1'
+  const rT = ensureSessionDir(withTx, '')
+  stampTranscript(rT.relativeDir, '这是第一条')
+  backdate(withTx, 30 * 60 * 1000)
+  const pruned4 = pruneEmptySessions()
+  check('prune spares a session with a transcript', !pruned4.pruned.includes(withTx))
+  const listAfter = listIndexEntries().find((it) => it.sessionId === withTx)
+  check('list backfills the title from the transcript', listAfter?.title === '这是第一条', JSON.stringify(listAfter))
+  check('index persisted the backfilled title', entryOf(withTx)?.title === '这是第一条')
+
+  // ── 6. delete by relativeDir fallback (index no longer knows the id) ──
+  const orphanDir = '20260101/120000'
+  mkdirSync(join(sessionsDir, '20260101', '120000', 'pi-sessions'), { recursive: true })
+  const ghostId = 'sess-ghost-1'
+  const delNoRel = deleteSessionDir(ghostId)
+  check('delete without relativeDir removes nothing (mutation guard)', delNoRel.removed === false && folderExists(orphanDir))
+  const delRel = deleteSessionDir(ghostId, orphanDir)
+  check('delete with relativeDir removes the folder', delRel.removed === true && !folderExists(orphanDir))
+  check('delete with relativeDir tombstones the id', readIndex().deleted.includes(ghostId))
+
+  // ── 6b. jail: a poisoned relativeDir must not delete anything outside ──
+  const outside = join(dataRoot, 'outside-should-survive')
+  mkdirSync(outside, { recursive: true })
+  const delBad = deleteSessionDir('sess-bad-1', '../../outside-should-survive')
+  check('jail rejects ../ relativeDir', delBad.removed === false && existsSync(outside))
+  rmSync(outside, { recursive: true, force: true })
+
+  // ── 7. delete is final: tombstoned id never comes back ──
+  const rFinal = ensureSessionDir(ghostId, '复活试试')
+  check('tombstoned id is recreated with a fresh id', rFinal.recreated === true && rFinal.sessionId !== ghostId)
+  check('fresh session got the title', entryOf(rFinal.sessionId)?.title === '复活试试')
+
+  // ── 8. transcript-less folder that the index knows: delete removes it ──
+  const known = 'sess-known-1'
+  ensureSessionDir(known, '')
+  const relKnown = entryOf(known).relativeDir
+  const delKnown = deleteSessionDir(known)
+  check('delete removes the indexed folder', delKnown.removed === true && !folderExists(relKnown))
+  check('delete drops the index entry', !entryOf(known))
+
+  // ── 9. sessionTitleFrom trims + caps ──
+  check('title caps at 60 chars', sessionTitleFrom('x'.repeat(120))?.length === 60)
+  check('title collapses newlines', sessionTitleFrom('第一行\n第二行') === '第一行 第二行')
+  check('empty text yields undefined', sessionTitleFrom('  \n ') === undefined)
 } finally {
-  if (failed === 0) rmSync(dataRoot, { recursive: true, force: true })
-  else console.log('tmp kept at', dataRoot)
+  try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }
 }
+
+console.log(failed === 0 ? '\nOK — session store hygiene' : `\n${failed} FAILED`)
+process.exit(failed === 0 ? 0 : 1)

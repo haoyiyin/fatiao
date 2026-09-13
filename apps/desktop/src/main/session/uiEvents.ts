@@ -175,7 +175,7 @@ export function readUiEvents(sessionId: string): ReadUiEventsResult {
         diagnostics.badLines++
         continue
       }
-      events.push(o as UiEvent)
+      events.push(o as unknown as UiEvent)
     }
     // stable order: seq asc (append order), but file already seq-ordered; sort to be safe
     events.sort((a, b) => a.seq - b.seq)

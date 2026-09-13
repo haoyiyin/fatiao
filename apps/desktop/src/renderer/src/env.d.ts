@@ -158,7 +158,7 @@ automationPing: () => Promise<unknown>
     sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
     sessionCreate: (payload: { sessionId: string; firstMessage?: string }) => Promise<unknown>
     onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
-    sessionDeleteDir: (payload: { sessionId: string }) => Promise<unknown>
+    sessionDeleteDir: (payload: { sessionId: string; relativeDir?: string }) => Promise<unknown>
     sessionReconcile: (payload: { sessionIds: string[] }) => Promise<unknown>
     sessionGetDir: (payload: { sessionId: string }) => Promise<unknown>
     sessionLoadTranscript: (payload: { sessionId: string }) => Promise<unknown>

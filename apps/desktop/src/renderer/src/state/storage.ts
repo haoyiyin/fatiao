@@ -92,8 +92,12 @@ function toPersistedSession(s: Session): PersistedSession {
 
 function toPersistedStore(store: SessionsStore): PersistedStore {
   const capped = capSessions(store)
+  // Never-sent placeholders (no disk identity yet) are not history: persisting
+  // them made empty sessions reappear in the list after a restart. They gain a
+  // folder + title at first send (ensureSessionDir) and persist from then on.
+  const persistable = capped.sessions.filter((s) => Boolean(s.sessionDir || s.folderName))
   const lastPages: Record<string, CachedPage> = {}
-  for (const s of capped.sessions) {
+  for (const s of persistable) {
     if (Array.isArray(s.messages) && s.messages.length > 0) {
       const tail = s.messages.slice(-LAST_PAGE_CAP) as Message[]
       // fail-soft: cap tail to 50; hasMore true when in-mem longer than tail
@@ -102,8 +106,8 @@ function toPersistedStore(store: SessionsStore): PersistedStore {
   }
   return {
     version: capped.version,
-    activeSessionId: capped.activeSessionId,
-    sessions: capped.sessions.map(toPersistedSession),
+    activeSessionId: persistable.some((s) => s.id === capped.activeSessionId) ? capped.activeSessionId : null,
+    sessions: persistable.map(toPersistedSession),
     _shrink: S1_SHRINK_VERSION,
     _cacheVersion: CACHE_VERSION,
     ...(Object.keys(lastPages).length ? { _lastPages: lastPages } : {}),

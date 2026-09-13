@@ -148,6 +148,12 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.messages !== undefined) created.messages = action.messages
       if (action.artifacts !== undefined) created.artifacts = action.artifacts
       created.updatedAt = now
+      // Adopt: the index owns the real first-message time (display + sort key).
+      // Without it the sidebar showed the restart time / folder digits.
+      if (typeof action.createdAt === 'number') {
+        created.createdAt = action.createdAt
+        created.updatedAt = action.createdAt
+      }
       return {
         ...state,
         activeSessionId: created.id,
@@ -1008,30 +1014,21 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         ? ((raw as { ok: true; value: { deleted?: string[] } }).value?.deleted ?? [])
         : []
       if (!entries.length) return
-      const { computeAdoptEntries } = await import('./sessionAdopt')
+      const { computeAdoptEntries, adoptEntryToOpen } = await import('./sessionAdopt')
       const localIds = new Set(storeRef.current.sessions.map((s) => s.id))
       const deleted = new Set(Array.isArray(deletedArr) ? deletedArr.filter((x): x is string => typeof x === 'string') : [])
       const toAdopt = computeAdoptEntries(localIds, entries as never, deleted)
       if (!toAdopt.length) return
       for (const e of toAdopt) {
-        const fallbackTitle = typeof e.folderName === 'string' && e.folderName ? e.folderName : String(e.sessionId).slice(0, 8)
+        const opened = adoptEntryToOpen(e)
         rawDispatch({
           type: 'session/open',
           sessionId: e.sessionId,
-          title: fallbackTitle,
+          title: opened.title,
           messages: [],
           artifacts: [],
+          ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
         } as unknown as import('../types/session').SessionAction)
-        // If index had a createdAt, patch it in after open (reducer sets Date.now()).
-        if (typeof e.createdAt === 'number') {
-          const cur = storeRef.current.sessions.find((s) => s.id === e.sessionId)
-          if (cur && cur.createdAt !== e.createdAt) {
-            // Patch via direct store write — no dedicated action needed, keep diff small.
-            // Reuse session/rename path is wrong; mutate ref then force a no-op is heavier.
-            // Instead, dispatch open again with corrected timestamp via a follow-up open.
-            // Simpler: just leave Date.now(); transcript rehydrate sorts by createdAt anyway.
-          }
-        }
         if (typeof e.relativeDir === 'string' && e.relativeDir) {
           const parts = e.relativeDir.split('/')
           const folderName = parts[parts.length - 1] ?? e.folderName ?? ''

@@ -217,6 +217,12 @@ const SessionIdSchema = z.object({
   sessionId: z.string().min(1),
 })
 
+/** Delete: optional relativeDir fallback so folder cleanup also works when the
+ * index no longer holds the entry (legacy rows deleted before index-delete). */
+const DeleteDirSchema = SessionIdSchema.extend({
+  relativeDir: z.string().max(200).optional(),
+})
+
 const ReconcileSchema = z.object({
   sessionIds: z.array(z.string().min(1)).max(2000),
 })
@@ -296,10 +302,10 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
 
   ipcMain.handle('session:deleteDir', async (_e, params: unknown): Promise<Result<{ removed: boolean; relativeDir?: string }>> => {
     try {
-      const parsed = SessionIdSchema.safeParse(params)
+      const parsed = DeleteDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId } = parsed.data
+      const { sessionId, relativeDir } = parsed.data
       // 双挡：运行中或队列非空 → 拒绝删除（renderer 已挡，此处防竞态/绕过）
       if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
@@ -317,7 +323,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
       }
-      const result = deleteSessionDir(sessionId)
+      const result = deleteSessionDir(sessionId, relativeDir)
       if (result.removed) {
         broadcastSessionChanged(sessionId, true)
         // Drop the resident pi session (if any) so a same-id orphan can't respawn

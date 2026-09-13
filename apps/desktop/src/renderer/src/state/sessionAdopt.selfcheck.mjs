@@ -10,7 +10,7 @@ registerHooks({
     return n(s, c)
   },
 })
-const { computeAdoptEntries, isAutoSessionId } = await import('./sessionAdopt.ts')
+const { computeAdoptEntries, isAutoSessionId, adoptEntryToOpen } = await import('./sessionAdopt.ts')
 let failed = 0
 function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { failed++; console.log(`FAIL  ${name}`) } }
 
@@ -80,6 +80,24 @@ function check(name, cond) { if (cond) console.log(`PASS  ${name}`); else { fail
   check('mutation tombstone removed -> mutated includes dead', mutated.some(x=>x.sessionId==='dead'))
   check('mutation real excludes dead', !real.some(x=>x.sessionId==='dead'))
   check('mutation load-bearing (real vs mutated differ on tombstone)', real.length===1 && mutated.length===2 && !real.some(x=>x.sessionId==='dead') && mutated.some(x=>x.sessionId==='dead'))
+}
+
+// adoptEntryToOpen — title/time mapping (user bug: digits title + restart-time clock)
+{
+  const sent = adoptEntryToOpen({ sessionId: 'id-1', title: '做个 PPT 介绍你自己', firstMessageAt: 1789278407757, createdAt: 1789278300000, folderName: '20260913201144' })
+  check('adopt uses the index title', sent.title === '做个 PPT 介绍你自己', sent.title)
+  check('adopt prefers firstMessageAt over createdAt', sent.createdAt === 1789278407757, String(sent.createdAt))
+  const legacy = adoptEntryToOpen({ sessionId: 'id-2', createdAt: 1234, folderName: '20260913224422' })
+  check('adopt never shows a long folder name as the title', legacy.title === 'id-2'.slice(0, 8), legacy.title)
+  check('adopt falls back to createdAt when no firstMessageAt', legacy.createdAt === 1234)
+  const short = adoptEntryToOpen({ sessionId: 'id-3', folderName: '114659' })
+  check('adopt keeps a legacy short folder name', short.title === '114659', short.title)
+  const bare = adoptEntryToOpen({ sessionId: 'id-4' })
+  check('adopt without title/time yields no createdAt', bare.createdAt === undefined && bare.title === 'id-4'.slice(0, 8), bare.title)
+  const blank = adoptEntryToOpen({ sessionId: 'id-5', title: '   ', firstMessageAt: 9 })
+  check('adopt ignores a blank title', blank.title === 'id-5'.slice(0, 8), blank.title)
+  const mutated = adoptEntryToOpen({ sessionId: 'id-1', firstMessageAt: 1789278407757, folderName: '20260913201144' }).title
+  check('mutation: dropping the index title changes the label', mutated !== sent.title, mutated)
 }
 
 console.log(`\nsessionAdopt.selfcheck: ${failed===0?'all passed':failed+' FAILED'}`)

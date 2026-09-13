@@ -81,7 +81,10 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
       onOk: async () => {
         let raw: unknown
         try {
-          raw = await window.api.sessionDeleteDir({ sessionId })
+          raw = await window.api.sessionDeleteDir({
+            sessionId,
+            ...(target?.sessionDir ? { relativeDir: target.sessionDir } : {}),
+          })
         } catch {
           message.error(t(locale, 'automation.deleteFail'))
           return

@@ -31,7 +31,7 @@ function check(name, fn) {
 const KEY = 'fatiao.sessions.v1'
 const mkMsg = (id, content = 'hello world') => ({ id, role: 'user', content, createdAt: Date.now() })
 const mkArt = (id) => ({ id, sessionId: 's1', createdAt: Date.now(), kind: 'tool-result', title: 't', summary: '', format: 'file' })
-const mkSession = (id, msgs, arts = []) => ({ id, title: `title-${id}`, createdAt: 1000, updatedAt: 2000, messages: msgs, artifacts: arts, mounts: { kb: ['kb1'] }, draftAttachments: [] })
+const mkSession = (id, msgs, arts = []) => ({ id, title: `title-${id}`, createdAt: 1000, updatedAt: 2000, messages: msgs, artifacts: arts, mounts: { kb: ['kb1'] }, draftAttachments: [], sessionDir: `20260101/${id}`, folderName: id })
 const mkStore = (sessions, active = sessions[0]?.id ?? null) => ({ version: 1, activeSessionId: active, sessions })
 
 // 1. Serialization never contains messages
@@ -108,7 +108,7 @@ check('empty and corrupt JSON not crash', () => {
 check('save caps artifacts and strips ephermerals', () => {
   localStorage.clear()
   const arts = Array.from({ length: 150 }, (_, i) => mkArt(`a${i}`))
-  const s = { id: 's1', title: 't', createdAt: 1, updatedAt: 2, messages: [mkMsg('m1')], artifacts: arts, mounts: {}, draftAttachments: [], activeArtifactId: 'a1', openedArtifactIds: ['a1'], pendingArtifactBinds: [{ ids: ['a1'] }] }
+  const s = { id: 's1', title: 't', createdAt: 1, updatedAt: 2, messages: [mkMsg('m1')], artifacts: arts, mounts: {}, draftAttachments: [], sessionDir: '20260101/s1', folderName: 's1', activeArtifactId: 'a1', openedArtifactIds: ['a1'], pendingArtifactBinds: [{ ids: ['a1'] }] }
   mod.saveSessions({ version: 1, activeSessionId: 's1', sessions: [s] })
   const p = JSON.parse(localStorage.getItem(KEY))
   assert.equal(p.sessions[0].artifacts.length, 100, 'capped to 100')
@@ -144,6 +144,21 @@ check('save failure is loud (console.error)', () => {
   // saveSessions catch must contain console.error
   const saveBlock = src.slice(src.indexOf('export function saveSessions'))
   assert.ok(saveBlock.includes('console.error'), 'saveSessions failure must use console.error (not only warn)')
+})
+
+// 8. Never-sent placeholders (no disk identity) are not history → not persisted
+check('never-sent placeholder is not persisted', () => {
+  localStorage.clear()
+  const placeholder = { id: 'p1', title: '新任务', createdAt: 1, updatedAt: 2, messages: [], artifacts: [], mounts: {}, draftAttachments: [] }
+  const real = mkSession('s1', [], [])
+  mod.saveSessions({ version: 1, activeSessionId: 'p1', sessions: [placeholder, real] })
+  const p = JSON.parse(localStorage.getItem(KEY))
+  assert.deepEqual(
+    p.sessions.map((s) => s.id),
+    ['s1'],
+    'a session without sessionDir/folderName must not survive a restart',
+  )
+  assert.equal(p.activeSessionId, null, 'active pointing at a dropped placeholder falls back to null')
 })
 
 if (failures) { console.error(`\n${failures} failed`); process.exit(1) }
