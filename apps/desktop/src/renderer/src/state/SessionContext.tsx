@@ -133,7 +133,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
             if (s.id !== action.sessionId) return s
             let out: Session = {
               ...s,
-              updatedAt: now,
+              // updatedAt is deliberately NOT bumped here: opening (or
+              // rehydrating) a session is not activity. The sidebar shows
+              // updatedAt, so bumping it rewrote every history row to "now"
+              // the moment it was clicked.
               ...(action.title !== undefined ? { title: action.title } : {}),
               ...(action.messages !== undefined ? { messages: action.messages } : {}),
               ...(action.artifacts !== undefined ? { artifacts: action.artifacts } : {}),
