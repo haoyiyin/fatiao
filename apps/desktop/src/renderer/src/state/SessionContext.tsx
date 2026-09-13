@@ -106,6 +106,9 @@ function createInitialState(): SessionsStore {
   if (!loaded) return defaultState
   return {
     ...loaded,
+    // Boot always lands on the "new task" hero — never on whatever session was
+    // last open. The list keeps the history; only the selection is cleared.
+    activeSessionId: null,
     sessions: loaded.sessions.map((s) => {
       let out = s.permissionMode == null ? s : { ...s, permissionMode: migratePermissionMode(s.permissionMode) }
       out = drainPendingToExistingAssistants(out)

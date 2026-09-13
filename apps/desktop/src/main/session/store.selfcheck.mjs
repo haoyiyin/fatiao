@@ -242,6 +242,32 @@ try {
   check('orphan with user content survives', existsSync(join(sessionsDir, '20260104', 'uploads', 'keep.txt')))
   check('indexed nested session keeps its parent', existsSync(join(sessionsDir, '20260105', '120000')))
   check('indexed nested session is still listed', listIndexEntries().some((it) => it.sessionId === 'sess-nested-1'))
+
+  // ── 13. delete really removes the folder (no empty shell left behind) ──
+  const goneId = 'sess-gone-1'
+  const gone = ensureSessionDir(goneId, '删除测试')
+  mkdirSync(join(gone.absolutePath, 'uploads'), { recursive: true })
+  writeFileSync(join(gone.absolutePath, 'uploads', 'x.txt'), 'x', 'utf8')
+  const dGone = deleteSessionDir(goneId)
+  check('delete reports removed', dGone.removed === true, JSON.stringify(dGone))
+  check('delete reports no folder left behind', dGone.dirLeftBehind !== true, JSON.stringify(dGone))
+  check('delete removed the folder itself', !folderExists(gone.relativeDir))
+
+  // ── 14. source guard: the delete IPC must release the resident pi session
+  // BEFORE removing the folder (an open transcript handle left empty folders).
+  {
+    const src = readFileSync(new URL('../sessionIpc.ts', import.meta.url), 'utf8')
+    const from = src.indexOf("ipcMain.handle('session:deleteDir'")
+    const rest = src.slice(from + 20)
+    const body = rest.slice(0, rest.indexOf('ipcMain.handle('))
+    const iDispose = body.indexOf('disposeResidentSession')
+    const iDelete = body.indexOf('deleteSessionDir(')
+    check(
+      'delete IPC releases the resident session before the folder remove',
+      iDispose > -1 && iDelete > -1 && iDispose < iDelete,
+      `dispose@${iDispose} delete@${iDelete}`,
+    )
+  }
 } finally {
   try { rmSync(dataRoot, { recursive: true, force: true }) } catch { /* ignore */ }
 }

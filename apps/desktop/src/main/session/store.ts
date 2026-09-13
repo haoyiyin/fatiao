@@ -647,6 +647,36 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
   return legacy
 }
 
+/** Result of a delete: `dirLeftBehind` means an open handle blocked the rmdir. */
+export interface DeleteSessionResult {
+  removed: boolean
+  relativeDir?: string
+  dirLeftBehind?: boolean
+}
+
+/**
+ * Remove a session folder for real. On Windows an open handle (e.g. a pi session
+ * file) makes the final rmdir fail after its children were already deleted,
+ * which used to leave an empty folder behind. Retry, verify, and report.
+ */
+function removeSessionFolder(absPath: string): boolean {
+  const opts = { recursive: true, force: true, maxRetries: 8, retryDelay: 120 } as const
+  if (!existsSync(absPath)) return true
+  try {
+    rmSync(absPath, opts)
+  } catch {
+    /* fall through to verification */
+  }
+  if (!existsSync(absPath)) return true
+  // One more pass: a just-disposed session releases its handles a beat later.
+  try {
+    rmSync(absPath, opts)
+  } catch {
+    /* verified below */
+  }
+  return !existsSync(absPath)
+}
+
 /**
  * Delete a session folder (recursive) and remove its index entry, plus its
  * attach-before-send staging dir (if any) so nothing is left behind.
@@ -658,7 +688,7 @@ export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
 export function deleteSessionDir(
   sessionId: string,
   relativeDir?: string,
-): { removed: boolean; relativeDir?: string } {
+): DeleteSessionResult {
   const safe = assertSafeSessionId(sessionId)
   const existing = getSessionEntry(safe)
 
@@ -674,15 +704,16 @@ export function deleteSessionDir(
   }
 
   if (target) {
+    let dirLeftBehind = false
     try {
-      const absPath = resolveSessionDirAbs(target)
-      if (existsSync(absPath)) rmSync(absPath, { recursive: true, force: true })
+      dirLeftBehind = !removeSessionFolder(resolveSessionDirAbs(target))
     } catch {
-      // poisoned path or fs error — still drop index entry + tombstone
+      // poisoned path → nothing we can remove (keep the entry drop + tombstone)
+      dirLeftBehind = true
     }
     deleteSessionStaging(safe)
     markDeleted(safe)
-    return { removed: true, relativeDir: target }
+    return { removed: true, relativeDir: target, ...(dirLeftBehind ? { dirLeftBehind: true } : {}) }
   }
 
   // No entry — still tombstone so a future ensureSessionDir can't resurrect an

@@ -192,12 +192,22 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   // loop (model preflight failure). Recovering it here keeps the conversation
   // readable after a restart without touching pi's own log format.
   const synthesized: ProjectionMessage[] = []
+  // Never re-synthesize a message the transcript already carries: after a retry
+  // pi logs the same text under its own id, and a second bubble would be a
+  // duplicate of the same send (user-visible bug).
+  const transcriptKeys = new Set<string>()
+  for (const m of messages) {
+    const r = typeof m.role === 'string' ? m.role : ''
+    const t = typeof m.content === 'string' ? m.content.trim() : ''
+    if (r && t) transcriptKeys.add(`${r}\u0000${t}`)
+  }
   for (const [id, patch] of patchesById) {
     if (seenTranscriptIds.has(id)) continue
     const role = typeof patch.role === 'string' ? patch.role : ''
     if (!ALLOWED_SYNTH_ROLES.has(role)) continue
     const content = typeof patch.content === 'string' ? patch.content : ''
     if (!content) continue
+    if (transcriptKeys.has(`${role}\u0000${content.trim()}`)) continue
     synthesized.push({
       ...(patch as Record<string, unknown>),
       id,

@@ -324,15 +324,22 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
       }
+      // Drop the resident pi session BEFORE removing the folder: on Windows an
+      // open transcript handle makes the final rmdir fail and leaves an empty
+      // session folder behind (user-visible bug). Dynamic import keeps the heavy
+      // piSession graph out of the static selfcheck load graph.
+      try {
+        const { disposeResidentSession } = await import('./agent/residentSessions')
+        disposeResidentSession(sessionId)
+      } catch {
+        // resident cache miss — nothing to release
+      }
       const result = deleteSessionDir(sessionId, relativeDir)
       if (result.removed) {
         broadcastSessionChanged(sessionId, true)
-        // Drop the resident pi session (if any) so a same-id orphan can't respawn
-        // on the deleted directory. Safe no-op when no resident session exists.
-        // Dynamic import: keeps the heavy piSession graph (llmConfig → pluginsStore →
-        // pluginsIpc) out of the static selfcheck load graph.
-        const { disposeResidentSession } = await import('./agent/residentSessions')
-        disposeResidentSession(sessionId)
+        if (result.dirLeftBehind) {
+          console.warn('[session:deleteDir] folder survived remove (handle held?):', result.relativeDir)
+        }
       }
       return success(result)
     } catch (err) {

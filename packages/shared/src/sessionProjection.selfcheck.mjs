@@ -220,4 +220,24 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS mutation: synthesis load-bearing')
 }
 
+// 14. a retried send must not duplicate the bubble (transcript already has the text)
+{
+  const transcript = [
+    { id: 'pi-user-1', role: 'user', content: '这是什么', createdAt: 900 },
+    { id: 'pi-asst-1', role: 'assistant', content: 'ok', createdAt: 901 },
+  ]
+  const uiEvents = [{ v: 1, seq: 1, ts: 899, k: 'msg', id: 'renderer-user-1', d: { role: 'user', content: '这是什么', createdAt: 899 } }]
+  const r = projectSessionView({ transcript, uiEvents })
+  eq(r.messages.map((m) => m.id), ['pi-user-1', 'pi-asst-1'], 'same text already in the transcript → no synthetic duplicate')
+  eq(r.diagnostics.synthesized, 0)
+  // different text → still recovered
+  const r2 = projectSessionView({
+    transcript,
+    uiEvents: [{ v: 1, seq: 2, ts: 950, k: 'msg', id: 'renderer-user-2', d: { role: 'user', content: '另一条没送达的', createdAt: 950 } }],
+  })
+  eq(r2.messages.length, 3, 'a genuinely missing message is still synthesized')
+  eq(r2.diagnostics.synthesized, 1)
+  console.log('PASS no duplicate after retry')
+}
+
 console.log('sessionProjection.selfcheck: all passed')
