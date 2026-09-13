@@ -401,7 +401,9 @@ if (import.meta.env?.DEV) {
   const test: SessionsStore = {
     version: 1,
     activeSessionId: 'test',
-    sessions: [{ id: 'test', title: 't', createdAt: 0, updatedAt: 0, messages: [], artifacts: [] }]
+    // Disk identity (sessionDir/folderName) is required for persistence — a
+    // placeholder without it is dropped by toPersistedStore (never-sent).
+    sessions: [{ id: 'test', title: 't', createdAt: 0, updatedAt: 0, messages: [], artifacts: [], sessionDir: 'devcheck/test', folderName: 'test' }]
   }
   const TEMP_KEY = 'fatiao.sessions.devcheck'
   try {
@@ -444,10 +446,10 @@ if (import.meta.env?.DEV) {
     const fat: SessionsStore = {
       version: 1,
       activeSessionId: 'test',
-      sessions: [{ id: 'test', title: 't', createdAt: 0, updatedAt: 0, messages: [{ id: 'm1', role: 'user', content: 'x', createdAt: 1 } as Message], artifacts: [] }],
+      sessions: [{ id: 'test', title: 't', createdAt: 0, updatedAt: 0, messages: [{ id: 'm1', role: 'user', content: 'x', createdAt: 1 } as Message], artifacts: [], sessionDir: 'devcheck/test', folderName: 'test' }],
     }
     const slim = toPersistedStore(fat)
-    if (slim.sessions[0].messages.length !== 0) console.warn('[storage] S1 slim must have empty messages')
+    if (slim.sessions[0]?.messages.length !== 0) console.warn('[storage] S1 slim must have empty messages')
   } finally {
     localStorage.removeItem(TEMP_KEY)
   }
