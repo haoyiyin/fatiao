@@ -18,6 +18,23 @@ export interface ExportFormat {
   binary: boolean
 }
 
+// ── Image helpers (F2) ──
+const IMAGE_ALLOWED_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'])
+
+function mimeToImageExt(mime: string): string | null {
+  const m = mime.toLowerCase().split(';')[0].trim()
+  switch (m) {
+    case 'image/png': return 'png'
+    case 'image/jpeg':
+    case 'image/jpg': return 'jpg'
+    case 'image/gif': return 'gif'
+    case 'image/bmp': return 'bmp'
+    case 'image/webp': return 'webp'
+    case 'image/svg+xml': return 'svg'
+    default: return null
+  }
+}
+
 // ── Filename sanitizer ──
 
 const ILLEGAL_CHARS_RE = /[\\/:*?"<>|\x00-\x1f]/g
@@ -94,6 +111,23 @@ export function resolveExportFormat(
     case 'file': {
       const e = extname(doc.content.path).replace(/^\./, '').toLowerCase() || 'bin'
       return { ext: e, binary: true }
+    }
+    case 'image': {
+      const c = doc.content as { format: 'image'; path?: string; dataUrl?: string }
+      if (typeof c.path === 'string' && c.path) {
+        const e = extname(c.path).replace(/^\./, '').toLowerCase()
+        if (e && IMAGE_ALLOWED_EXTS.has(e)) return { ext: e, binary: true }
+        return { ext: 'bin', binary: true }
+      }
+      if (typeof c.dataUrl === 'string' && c.dataUrl) {
+        const comma = c.dataUrl.indexOf(',')
+        const header = comma === -1 ? c.dataUrl : c.dataUrl.slice(0, comma)
+        const mimeMatch = /^data:([^;,]+)/i.exec(header)
+        const mime = mimeMatch ? mimeMatch[1] : ''
+        const mapped = mime ? mimeToImageExt(mime) : null
+        return { ext: mapped ?? 'bin', binary: true }
+      }
+      throw new Error('Image artifact has no source')
     }
     default:
       throw new Error(`Unsupported artifact format: ${(doc.content as { format: string }).format}`)
@@ -304,6 +338,24 @@ export async function exportArtifactFile(
     const buffer = readFileSync(abs)
     const e = extname(abs).replace(/^\./, '') || 'bin'
     return { filename: `${safeName}.${e}`, ext: e, buffer }
+  }
+
+  if (doc.content.format === 'image') {
+    const c = doc.content as { format: 'image'; path?: string; dataUrl?: string }
+    if (typeof c.path === 'string' && c.path) {
+      const abs = resolveArtifactPath(c.path)
+      if (!existsSync(abs)) throw new Error('File not found')
+      const buffer = readFileSync(abs)
+      return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer }
+    }
+    if (typeof c.dataUrl === 'string' && c.dataUrl) {
+      const comma = c.dataUrl.indexOf(',')
+      if (comma === -1) throw new Error('Image artifact has no source')
+      const b64 = c.dataUrl.slice(comma + 1)
+      const buffer = Buffer.from(b64, 'base64')
+      return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer }
+    }
+    throw new Error('Image artifact has no source')
   }
 
   switch (format.ext) {

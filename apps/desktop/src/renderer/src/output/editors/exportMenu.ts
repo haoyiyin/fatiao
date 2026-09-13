@@ -17,7 +17,7 @@ import type { ArtifactFormat } from '../../types/session'
 export type ExportItemKind = 'html' | 'pdf' | 'pptx' | 'docx'
 
 export type ExportMenuSpec =
-  | { mode: 'hidden' } // app / image — no export control at all
+  | { mode: 'hidden' } // app — no export control
   | { mode: 'single' } // one native download button (no sub-menu)
   | { mode: 'menu'; items: ExportItemKind[] }
 
@@ -35,7 +35,8 @@ const PPTX_RE = /\.pptx?$/i
 const OFFICE_FILE_RE = /\.(docx|xlsx|pptx)$/i
 
 export function exportMenuItemsFor({ format, sourcePath }: ExportMenuInput): ExportMenuSpec {
-  if (format === 'app' || format === 'image') return { mode: 'hidden' }
+  if (format === 'app') return { mode: 'hidden' }
+  if (format === 'image') return { mode: 'single' }
 
   const sp = sourcePath ?? ''
   const officeFile = format === 'file' && OFFICE_FILE_RE.test(sp)
@@ -50,8 +51,8 @@ export function exportMenuItemsFor({ format, sourcePath }: ExportMenuInput): Exp
 
   if (officeFile || format === 'html') {
     if (officeFile) {
-      // Word office file (hydrated DocEditor) — user C: no PDF.
-      if (isDocx) return { mode: 'menu', items: ['docx'] }
+      // Word office file (hydrated DocEditor) — user C: no PDF. Single item → collapse to single.
+      if (isDocx) return { mode: 'single' }
       // Presentation office file — PDF stays (same as deck).
       if (isPptx) return { mode: 'menu', items: ['pptx', 'pdf'] }
     }

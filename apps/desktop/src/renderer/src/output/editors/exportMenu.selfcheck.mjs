@@ -42,7 +42,7 @@ function hidden(input, label) {
 
 // ── non-exportable ──
 hidden({ format: 'app' }, 'app → no export control')
-hidden({ format: 'image' }, 'image → no export control')
+single({ format: 'image' }, 'image → single (direct save)')
 
 // ── single native download (no sub-menu) ──
 single({ format: 'word' }, 'word → single (docx download, no PDF)')
@@ -61,7 +61,7 @@ menuEq({ format: 'deck' }, ['pptx', 'pdf'], 'deck → [pptx, pdf]')
 menuEq({ format: 'file', sourcePath: 'a.pptx' }, ['pptx', 'pdf'], 'file(pptx) → [pptx, pdf]')
 
 // ── requirement C: Word menus have no PDF ──
-menuEq({ format: 'file', sourcePath: 'a.docx' }, ['docx'], 'file(docx) → [docx] only (no PDF)')
+single({ format: 'file', sourcePath: 'a.docx' }, 'file(docx) → single (collapsed from [docx], no PDF)')
 menuEq({ format: 'html', sourcePath: 'a.docx' }, ['html', 'docx'], 'html(docx-lineage) → [html, docx] (no PDF, Word kept)')
 menuEq({ format: 'html', sourcePath: 'a.doc' }, ['html', 'docx'], 'html(.doc-lineage) → [html, docx] (no PDF, Word kept)')
 

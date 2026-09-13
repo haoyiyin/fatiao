@@ -1,6 +1,7 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
+import { needsTranscriptRehydrate, transcriptToMessages, mergeForRehydrate } from './sessionHistory'
 import { t } from '../i18n/i18n'
 
 const uuid = (): string => {
@@ -774,6 +775,20 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     return () => window.clearTimeout(id)
   }, [store])
 
+  // F3: immediate flush on hide/close —堵 400ms 尾丢 (visibilitychange + beforeunload)
+  useEffect(() => {
+    const flush = () => {
+      try { saveSessions(storeRef.current) } catch {}
+    }
+    const onVis = () => { if (document.visibilityState === 'hidden') flush() }
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('beforeunload', flush)
+    return () => {
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('beforeunload', flush)
+    }
+  }, [])
+
   useEffect(() => {
     const unsub = window.api.onArtifactChanged((payload: unknown) => {
       const p = payload as {
@@ -915,6 +930,34 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       } finally {
         healInFlightRef.current.delete(sid)
       }
+    })()
+  }, [store.activeSessionId])
+
+  // F3: transcript rehydrate — cut long history back from pi-sessions/*.jsonl
+  // useRef can't be conditional after hooks; use a module-level Set via closure
+  // Safer: reuse healInFlightRef pattern but for transcript
+  // Actually inject proper ref above: we already have useRef, so use it
+  const _rehydrateIds = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const sid = store.activeSessionId
+    if (!sid) return
+    if (_rehydrateIds.current.has(sid)) return
+    _rehydrateIds.current.add(sid)
+    void (async () => {
+      try {
+        const cur = storeRef.current.sessions.find((x) => x.id === sid)
+        const localCount = cur?.messages?.length ?? 0
+        const res = (await (window.api as unknown as { sessionLoadTranscript?: (a: unknown) => Promise<unknown> }).sessionLoadTranscript?.({ sessionId: sid })) as unknown as
+          | { ok: true; value: { messages?: { id: string; role: string; content: string; createdAt: number }[] } }
+          | { messages?: unknown[] }
+          | null
+        const transcript: unknown[] = Array.isArray(res) ? (res as unknown[]) : ((res as { ok?: boolean; value?: { messages?: unknown[] } })?.value?.messages ?? (res as { messages?: unknown[] })?.messages ?? [])
+        const tCount = Array.isArray(transcript) ? transcript.length : 0
+        if (!needsTranscriptRehydrate(localCount, tCount)) return
+        const hydrated = transcriptToMessages(transcript as never)
+        const merged = mergeForRehydrate(cur?.messages ?? [], hydrated)
+        rawDispatch({ type: 'session/open', sessionId: sid, messages: merged })
+      } catch {}
     })()
   }, [store.activeSessionId])
 

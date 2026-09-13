@@ -30,6 +30,9 @@ export function migratePermissionMode(
   return pm
 }
 
+/** Display/memory guard, not the unique store: disk transcript (pi-sessions/*.jsonl)
+ * is the history SoR. A head trimmed here is recoverable via session:loadTranscript
+ * rehydrate (see state/sessionHistory.ts). */
 function capMessagesAndArtifacts(store: SessionsStore): SessionsStore {
   return {
     ...store,

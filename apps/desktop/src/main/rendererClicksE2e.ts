@@ -367,6 +367,28 @@ async function docSelectScenario(win: BrowserWindow): Promise<void> {
   record('doc.select.valueKept', valueKept === '24', `select value after apply = ${JSON.stringify(valueKept)}`)
 }
 
+async function deckScenario(win: BrowserWindow): Promise<void> {
+  const mounted = await waitFor(win, `!!document.querySelector('#deck-pane .bp-deck-stage-iframe')`)
+  record('deck.render', mounted, 'deck stage iframe mounted in real renderer')
+  if (!mounted) return
+  const snapshot = await js<{ srcdoc: string }>(win, `(function(){
+    const el = document.querySelector('#deck-pane .bp-deck-stage-iframe');
+    window.__deckBeforeEl = el;
+    return { srcdoc: el ? el.getAttribute('srcdoc') || '' : '' };
+  })()`)
+  record('deck.snapshot', !!snapshot, `stage srcdoc len=${(snapshot?.srcdoc ?? '').length}`)
+  await js(win, `(function(){ if (typeof window.__renderDeck === 'function') window.__renderDeck(); })()`)
+  await sleep(600)
+  const after = await js<{ sameEl: boolean; modelLine: string; srcdocLen: number }>(win, `(function(){
+    const el = document.querySelector('#deck-pane .bp-deck-stage-iframe');
+    const m = window.__harnessState && window.__harnessState.deckModel;
+    const line = m && m.slides && m.slides[0] && m.slides[0].blocks && m.slides[0].blocks[0] && m.slides[0].blocks[0].lines && m.slides[0].blocks[0].lines[0] || '';
+    return { sameEl: el === window.__deckBeforeEl, modelLine: String(line), srcdocLen: el ? (el.getAttribute('srcdoc') || '').length : 0 };
+  })()`)
+  record('deck.noRemountOnEdit', after.sameEl === true, `sameEl=${after.sameEl} modelLine=${JSON.stringify(after.modelLine)}`)
+  record('deck.modelUpdated', after.modelLine === 'edited once', `modelLine=${JSON.stringify(after.modelLine)} (proves edit actually fired)`)
+}
+
 async function main(): Promise<number> {
   const win = new BrowserWindow({
     show: true,
@@ -395,6 +417,7 @@ async function main(): Promise<number> {
     await docSelectScenario(win)
     await docScenario(win)
     await sheetScenario(win)
+    await deckScenario(win)
     await pdfScenario(win)
   } catch (e) {
     record('harness.crash', false, e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e))

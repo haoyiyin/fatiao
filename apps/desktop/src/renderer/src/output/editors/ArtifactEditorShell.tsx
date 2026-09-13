@@ -387,7 +387,7 @@ function EditorBody({
     case 'doc':
       return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
     case 'deck':
-      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
+      return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} applyEpoch={applyEpoch} />
     case 'sheet':
       return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
     case 'spreadsheet':
@@ -423,7 +423,7 @@ function EditorBody({
       // ponytail: hydrate sets draft.type to doc/sheet/deck while document.format stays 'file'
       if (draft?.type === 'doc') return <DocEditor draft={draft} setDraft={setDraft} locale={locale} applyEpoch={applyEpoch} onEngineHistory={onEngineHistory} />
       if (draft?.type === 'sheet') return <SheetEditor draft={draft} savedDraft={lastSaved} setDraft={setDraft} locale={locale} />
-      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} />
+      if (draft?.type === 'deck') return <DeckEditor draft={draft} setDraft={setDraft} locale={locale} artifactId={artifactId} applyEpoch={applyEpoch} />
       const extPath =
         sourcePath || (draft && draft.type === 'file' ? draft.path : '') || ''
       if (/\.xlsx$/i.test(extPath) && draft?.type === 'spreadsheet')

@@ -79,11 +79,16 @@ function preds(buf) {
   const master = part(buf, entries, MASTER) ?? ''
   const masterRels = part(buf, entries, MASTER_RELS) ?? ''
   const layout = part(buf, entries, LAYOUT) ?? ''
+  const placeholderSpPrs = [...master.matchAll(/<p:sp>[\s\S]*?<p:ph\b[^>]*\/>[\s\S]*?<p:spPr>([\s\S]*?)<\/p:spPr>/g)].map((m) => m[1])
+  const masterPlaceholderNoFill =
+    placeholderSpPrs.length >= 1 &&
+    placeholderSpPrs.every((spr) => spr.includes('<a:noFill/>') && spr.includes('<a:ln><a:noFill/></a:ln>'))
   return {
     masterPh: (master.match(/<p:ph\b/g) ?? []).length >= 1,
     masterRelsTheme: /relationships\/theme" Target="\.\.\/theme\/theme1\.xml"/.test(masterRels),
     masterTxStyles: /<p:txStyles>/.test(master),
     layoutShape: (layout.match(/<p:sp\b/g) ?? []).length >= 1,
+    masterPlaceholderNoFill,
   }
 }
 
@@ -97,6 +102,7 @@ async function repackWith(srcBuf, partName, transform) {
 const stripPh = (xml) => xml.replace(/<p:ph\b[^>]*\/>/g, '')
 const stripSp = (xml) => xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, '')
 const stripThemeRel = (xml) => xml.replace(/<Relationship[^>]*relationships\/theme[^>]*\/>/g, '')
+const stripNoFill = (xml) => xml.replace(/<a:noFill\/>/g, '').replace(/<a:ln><a:noFill\/><\/a:ln>/g, '')
 
 const fixture = {
   version: 2,
@@ -113,6 +119,7 @@ const buf = Buffer.from(await deckToPptx(fixture))
   check(p.masterRelsTheme, 'positive: master rels link the theme part')
   check(p.masterTxStyles, 'positive: master carries <p:txStyles>')
   check(p.layoutShape, 'positive: layout spTree has >=1 shape (decor or fallback)')
+  check(p.masterPlaceholderNoFill, 'positive: every master placeholder spPr has explicit noFill fill + noFill stroke')
 }
 
 // ── mutation: each structural must-have, when stripped, must flip its gate ────
@@ -125,6 +132,9 @@ const buf = Buffer.from(await deckToPptx(fixture))
 
   const strippedTheme = await repackWith(buf, MASTER_RELS, stripThemeRel)
   check(preds(strippedTheme).masterRelsTheme === false, 'mutation: stripping master theme relationship flips masterRelsTheme to FAIL')
+
+  const strippedNoFill = await repackWith(buf, MASTER, stripNoFill)
+  check(preds(strippedNoFill).masterPlaceholderNoFill === false, 'mutation: stripping noFill from master placeholders flips masterPlaceholderNoFill to FAIL')
 }
 
 if (failures > 0) {

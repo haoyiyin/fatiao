@@ -280,8 +280,8 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   // shape ids at 2, so there is no cross-part collision.
   function phShape(id: number, name: string, phXml: string, geom: { x: number; y: number; cx: number; cy: number } | null): string {
     const spPr = geom
-      ? `<p:spPr><a:xfrm><a:off x="${geom.x}" y="${geom.y}"/><a:ext cx="${geom.cx}" cy="${geom.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>`
-      : `<p:spPr/>`
+      ? `<p:spPr><a:xfrm><a:off x="${geom.x}" y="${geom.y}"/><a:ext cx="${geom.cx}" cy="${geom.cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>`
+      : `<p:spPr><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr>`
     return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${phXml}</p:nvPr></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>`
   }
   const M = 457200 // 0.5" slide margin, mirrors the PowerPoint/python-pptx default skeleton
