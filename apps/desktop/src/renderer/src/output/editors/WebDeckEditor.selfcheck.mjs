@@ -19,6 +19,12 @@ assert(/allow-scripts/.test(src), 'live sandbox includes allow-scripts')
 assert(!/allow-same-origin/.test((/const LIVE_SANDBOX = '([^']*)'/.exec(src) || [, ''])[1]), 'live sandbox must NOT include allow-same-origin')
 assert(/isLiveDeckHtml/.test(src), 'live vs static detector present')
 assert(/function isLiveDeckHtml/.test(src) && /stripScripts\(doc\)/.test(src), 'stripScripts still used on static path')
+// LIVE must mean the html-ppt runtime is really present (its own token), not just any <script>.
+assert(/initCanvasFit|__hpxReinit|html-ppt :: runtime/.test(src), 'live detector keys on runtime tokens')
+// STATIC stage must force the single page visible + canvas-sized, or a deck whose CSS hides
+// .slide (opacity:0 until .is-active) renders blank.
+assert(/buildStageSrcDocForPage\(curPageHtml, headHtml, canvas\.w, canvas\.h\)/.test(src), 'stage srcDoc receives the canvas')
+assert(/opacity:1!important/.test(src) && /position:relative!important/.test(src), 'stage chrome forces page visible and in flow')
 // live path: no contentDocument access, sync over the injected postMessage bridge
 assert(/injectDeckBridge/.test(src), 'bridge injection exists')
 assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')

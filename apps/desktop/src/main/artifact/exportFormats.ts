@@ -500,6 +500,10 @@ export function htmlToDeckModel(html: string): DeckModel {
     } else if (isFlowDeck && deckCtx) {
       // ponytail: no flexbox engine, no shadows, no per-line wrapping. Ceiling: full CSS cascade/layout.
       const styleForSec = styleFor(secEl as unknown as Element, deckCtx)
+      // Deck canvas: px-based font sizes are authored for it, while the emitted model is 1280x720.
+      const canvasHMatch = /data-h=["'](\d+)["']/.exec(html) || /\.deck\s*\{[^}]*height\s*:\s*(\d+)px/i.exec(html)
+      const canvasH = canvasHMatch ? Number(canvasHMatch[1]) : 720
+      const sizeScale = canvasH > 720 ? 720 / canvasH : 1
       // 1) background
       let flowBg = '#FFFFFF'
       let flowGrad: { color: string; color2: string; angle: number } | null = null
@@ -550,7 +554,11 @@ export function htmlToDeckModel(html: string): DeckModel {
       const parseFontSize = (v: string | undefined): number | undefined => {
         if (!v) return undefined
         const m = /(\d+(?:\.\d+)?)px/.exec(v.trim())
-        return m ? Number(m[1]) : undefined
+        if (!m) return undefined
+        // Font sizes are authored against the deck canvas (1920x1080 here); the
+        // emitted model is a 1280x720 slide, so a raw 54px would land as 54pt
+        // (1.5x too large). Percent geometry needs no scaling, px sizes do.
+        return Math.round(Number(m[1]) * sizeScale * 10) / 10
       }
       const estimateH = (text: string, size: number | undefined, lineHeightRaw: string | undefined): number => {
         const sz = size ?? 18
@@ -577,8 +585,21 @@ export function htmlToDeckModel(html: string): DeckModel {
         blocks.push(b)
         y = Math.min(92, b.y + b.h + 2)
       }
-      // collect direct children
-      const children = Array.from(secEl.children) as unknown as Element[]
+      // collect direct children (one level of flattening: a plain wrapper div that only
+      // groups real text blocks should not become one merged block — the cover used to
+      // collapse title+subtitle+chips into a single shape).
+      const rawChildren = Array.from(secEl.children) as unknown as Element[]
+      const children: Element[] = []
+      for (const ch of rawChildren) {
+        const cs0 = styleFor(ch as unknown as Element, deckCtx!)
+        const plain = !cs0['background'] && !cs0['background-color'] && !cs0['border'] && !cs0['border-radius']
+        const holdsBlocks = ch.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > p') != null
+        if (plain && holdsBlocks && !((cs0['display'] ?? '').includes('grid'))) {
+          for (const g of Array.from(ch.children)) children.push(g as unknown as Element)
+        } else {
+          children.push(ch)
+        }
+      }
       for (const ch of children) {
         if (skipTag(ch)) continue
         const cs = styleFor(ch as unknown as Element, deckCtx!)

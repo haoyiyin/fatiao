@@ -167,10 +167,24 @@ export function parseDeckStyles(html: string): DeckStyles {
       let css = (el.textContent ?? '') as string
       css = css.replace(/\/\*[\s\S]*?\*\//g, '')
       css = stripAtBlocks(css, ['@media', '@keyframes'])
+      // Statement at-rules carry no block. Leave them in and the brace scan glues
+      // '@import url(...);' onto the NEXT selector, so ':root' fell into the
+      // startsWith('@') skip and the entire theme variable table was lost
+      // (measured: 49 rules, 0 vars, deck exported white with default text colours).
+      // Quote-aware: the Google Fonts URL itself contains ';' (wght@300;400;500),
+      // so a plain [^;]* stops inside the URL and the leftover tail eats ':root'.
+      css = css.replace(/@(?:import|charset|namespace|use|layer)\s+(?:[^;"'{}]|"[^"]*"|'[^']*')*;/gi, '')
       const re = /([^{}]+)\{([^{}]*)\}/g
       let m: RegExpExecArray | null
       while ((m = re.exec(css))) {
-        const selectorPart = m[1].trim()
+        let selectorPart = m[1].trim()
+        // Second layer of the same guard: if a statement at-rule still precedes the
+        // selector (e.g. a form the strip above does not know), keep only the part
+        // after its final ';' instead of discarding the whole block.
+        if (selectorPart.startsWith('@')) {
+          const semi = selectorPart.lastIndexOf(';')
+          selectorPart = semi === -1 ? '' : selectorPart.slice(semi + 1).trim()
+        }
         const body = m[2].trim()
         if (!selectorPart || !body) continue
         if (selectorPart.trim().startsWith('@')) continue

@@ -30,11 +30,12 @@ const THUMB_W = 160
 const LIVE_SANDBOX = 'allow-scripts allow-modals allow-downloads'
 
 function isLiveDeckHtml(html: string): boolean {
-  const hasScript = /<script/i.test(html)
-  if (/runtime\.js/i.test(html)) return hasScript
-  const hasDeck = /<div[^>]*class=["'][^"']*\bdeck\b/i.test(html)
-  const hasSlide = /<section[^>]*class=["'][^"']*\bslide\b/i.test(html)
-  return hasDeck && hasSlide && hasScript
+  // LIVE means the html-ppt runtime is really present: it owns .slide.is-active and reacts to
+  // the hash the injected bridge sets. A deck carrying some other ad-hoc <script> (measured:
+  // an agent hand-rolled its own pager, no runtime) must stay STATIC — otherwise the whole
+  // document renders at once in the stage and filmstrip clicks move nothing.
+  if (!/<script/i.test(html)) return false
+  return /initCanvasFit|__hpxReinit|html-ppt :: runtime/.test(html)
 }
 
 function detectCanvas(html: string): { w: number; h: number } {
@@ -113,7 +114,7 @@ section,.slide,.deck{box-sizing:border-box!important;width:${canvasW}px!importan
   return `<!DOCTYPE html>\n<html><head>${headHtml}${thumbChrome}</head><body>${d.body.innerHTML}</body></html>`
 }
 
-function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string): string {
+function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
   const d = new DOMParser().parseFromString(`<!DOCTYPE html><html><head>${headHtml}</head><body>${pageOuterHtml}</body></html>`, 'text/html')
   stripUnsafeOfficeHtml(d)
   stripScripts(d)
@@ -121,7 +122,11 @@ function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string): strin
   if (!d.getElementById('ft-webdeck-stage-style')) {
     const st = d.createElement('style')
     st.id = 'ft-webdeck-stage-style'
-    st.textContent = 'body{margin:0;background:#fff} section{box-sizing:border-box}'
+    // A deck stylesheet hides .slide (opacity:0, only .is-active visible) and positions it
+    // absolutely. For a one-page canvas that leaves the stage blank, so force the single
+    // page visible, sized to the canvas and in flow.
+    st.textContent = 'html,body{margin:0!important;padding:0!important;background:var(--bg,#fff)!important;overflow:hidden!important}'
+      + `section,.slide{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important;top:auto!important;left:auto!important;pointer-events:auto!important}`
     d.head.appendChild(st)
   }
   return serializeIframeDocument(d)
@@ -214,8 +219,15 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     const host = stageHostRef.current
     if (!host) return
     const measure = () => {
-      const w = host.clientWidth
-      const h = host.clientHeight
+      // clientWidth/clientHeight INCLUDE the host padding (16px each side). Using them raw made
+      // the scaled stage 32px wider/taller than the content box - measured in a headless render:
+      // scrollWidth 624 vs clientWidth 592, so the slide's right edge was clipped and the panel
+      // showed scrollbars on both axes.
+      const cs = getComputedStyle(host)
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+      const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+      const w = host.clientWidth - padX
+      const h = host.clientHeight - padY
       if (w > 0 && h > 0) setStageScale(Math.min(w / canvas.w, h / canvas.h, 1))
       else if (w > 0) setStageScale(Math.min(w / canvas.w, 1))
     }
@@ -249,7 +261,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
   // stage srcDoc: from current page
   const headHtml = isHtmlContent(draft) ? extractHeadInnerHtml(draft.html) : ''
   const curPageHtml = pages[safeIdx]?.outerHtml ?? ''
-  const liveStageSrcDoc = buildStageSrcDocForPage(curPageHtml, headHtml)
+  const liveStageSrcDoc = buildStageSrcDocForPage(curPageHtml, headHtml, canvas.w, canvas.h)
   if (editingRef.current && frozenSrcDocRef.current === null) {
     frozenSrcDocRef.current = renderedSrcDocRef.current || liveStageSrcDoc
   }
