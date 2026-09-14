@@ -5,6 +5,7 @@
  * Thumbs always static (no scripts). Canvas default 1920×1080; imported slides may still be 1280×720.
  */
 import { createPortal } from 'react-dom'
+import { ColorPicker } from 'antd'
 import { useCallback, useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import type { DraftKind } from './draftStore'
@@ -518,7 +519,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
 
   return (
     <div className="ft-webdeck-editor" ref={rootRef} style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: thumbW + 48, display: 'flex', overflowY: 'auto', overflowX: 'hidden', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
+      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: thumbW + 48, display: 'flex', alignItems: 'center', overflowY: 'auto', overflowX: 'hidden', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
@@ -530,7 +531,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
             onDrop={() => { const from = dragFromRef.current; dragFromRef.current = null; if (from != null && from !== i) handleMove(from, i) }}
             onDragEnd={() => { dragFromRef.current = null }}
             onClick={() => selectPage(i)}
-            style={{ border: i === safeIdx ? '2px solid #1677ff' : '1px solid #ddd', borderRadius: 6, padding: 3, cursor: 'pointer', background: i === safeIdx ? '#e6f4ff' : '#fff' }}
+            style={{ boxSizing: 'border-box', width: thumbW + 10, border: i === safeIdx ? '2px solid #1677ff' : '1px solid #ddd', borderRadius: 6, padding: 3, cursor: 'pointer', background: i === safeIdx ? '#e6f4ff' : '#fff' }}
             title={p.title || `Page ${i + 1}`}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4 }}>
@@ -591,6 +592,28 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
             <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} aria-pressed={active} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={active ? { background: '#111827', color: '#fff' } : undefined}>{label}</button>
           )
           const FONT_SIZES = [14, 18, 24, 32, 40, 48, 56, 72]
+          const FONT_FAMILIES: Array<{ label: string; value: string }> = [
+            { label: isZh ? '默认字体' : 'Default', value: '' },
+            { label: '微软雅黑', value: "'Microsoft YaHei', sans-serif" },
+            { label: '宋体', value: 'SimSun, serif' },
+            { label: '黑体', value: 'SimHei, sans-serif' },
+            { label: '楷体', value: 'KaiTi, serif' },
+            { label: 'Arial', value: 'Arial, sans-serif' },
+            { label: 'Times New Roman', value: "'Times New Roman', serif" },
+            { label: 'Georgia', value: 'Georgia, serif' },
+            { label: 'Courier New', value: "'Courier New', monospace" },
+          ]
+          /** Word-ish palette: the standard Office grid, so the picker is a colour list rather
+           *  than a wheel. */
+          const COLOR_PRESETS = [{
+            label: isZh ? '标准颜色' : 'Standard colours',
+            colors: [
+              '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#d9d9d9', '#efefef', '#ffffff',
+              '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff',
+              '#9900ff', '#ff00ff', '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#c9daf8',
+              '#1c4587', '#0b5394', '#38761d', '#bf9000', '#b45f06', '#a61c00', '#85200c', '#38761d',
+            ],
+          }]
           /** Font size / colour. Live decks go through the bridge (cross-origin); the static path
            *  edits the same-origin document and then persists through the page-commit path. */
           const runStyle = (style: Record<string, string>) => {
@@ -627,6 +650,16 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
               <span className="ft-word-toolbar-sep" />
               <select
                 className="ft-word-toolbar-select"
+                title={isZh ? '字体' : 'Font'}
+                aria-label={isZh ? '字体' : 'Font'}
+                value=""
+                style={{ maxWidth: 110 }}
+                onChange={(e) => { if (e.target.value) runStyle({ fontFamily: e.target.value }) }}
+              >
+                {FONT_FAMILIES.map((ff) => <option key={ff.label} value={ff.value}>{ff.label}</option>)}
+              </select>
+              <select
+                className="ft-word-toolbar-select"
                 title={isZh ? '字号' : 'Font size'}
                 aria-label={isZh ? '字号' : 'Font size'}
                 value=""
@@ -635,13 +668,21 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
                 <option value="">{isZh ? '字号' : 'Size'}</option>
                 {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
-              <input
-                type="color"
-                className="ft-word-toolbar-color"
-                title={isZh ? '文字颜色' : 'Text colour'}
-                aria-label={isZh ? '文字颜色' : 'Text colour'}
-                onChange={(e) => runStyle({ color: e.target.value })}
-              />
+              <ColorPicker
+                size="small"
+                presets={COLOR_PRESETS}
+                disabledAlpha
+                onChangeComplete={(c) => runStyle({ color: c.toHexString() })}
+              >
+                <button
+                  type="button"
+                  className="ft-word-toolbar-btn"
+                  title={isZh ? '文字颜色' : 'Text colour'}
+                  aria-label={isZh ? '文字颜色' : 'Text colour'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  style={{ fontWeight: 700, borderBottom: '3px solid #c00', lineHeight: '14px' }}
+                >A</button>
+              </ColorPicker>
               {isLive && tBtn(liveEditing ? '✓' : '✎', isZh ? (liveEditing ? '完成编辑' : '编辑') : (liveEditing ? 'Done' : 'Edit'), toggleLiveEdit, liveEditing)}
             </div>
           )

@@ -50,10 +50,19 @@ assert(!/accept = 'image\/\*'/.test(src) && !/handleImageStage/.test(src), 'imag
 assert(!/<table><thead>/.test(src), 'table button removed')
 assert(!/插入页/.test(src), 'insert-page button removed')
 assert(!/第 \$\{safeIdx \+ 1\}/.test(src), 'page counter removed from the toolbar')
-assert(/FONT_SIZES/.test(src) && /runStyle/.test(src) && /type="color"/.test(src), 'font size + colour controls present')
+assert(/FONT_SIZES/.test(src) && /FONT_FAMILIES/.test(src) && /runStyle/.test(src), 'font family + size controls present')
+// Word-style palette, not a raw colour wheel input.
+assert(/COLOR_PRESETS/.test(src) && /ColorPicker/.test(src) && /onChangeComplete/.test(src), 'palette colour picker present')
+assert(!/type="color"/.test(src), 'no raw colour input')
 assert(/styleRuns/.test(src) && /function applyStyle/.test(src), 'bridge applies font size/colour to the selection')
 // The filmstrip must fit its own padding + card chrome, else the thumbs bleed right.
 assert(/width: thumbW \+ 48/.test(src) && /overflowX: 'hidden'/.test(src), 'filmstrip sized to its content')
+// Cards must not stretch (a stretched card left-aligns the thumb: 11px left vs ~28px right).
+assert(/alignItems: 'center'/.test(src), 'filmstrip centres its cards')
+assert(/boxSizing: 'border-box', width: thumbW \+ 10/.test(src), 'card is exactly thumb + chrome wide')
+// Any canvas ratio: the stage letterboxes with min() and the thumb height is derived from the ratio.
+assert(/thumbH = Math\.round\(\(thumbW \* canvas\.h\) \/ canvas\.w\)/.test(src), 'thumb height follows the canvas ratio')
+assert(/Math\.min\(w \/ canvas\.w, h \/ canvas\.h, 1\)/.test(src), 'stage scale letterboxes any ratio')
 // The bridge must move the deck by itself, not only via the runtime hash handler.
 assert(/classList\.toggle\('is-active',\s*i\s*===\s*n\s*-\s*1\)/.test(src), 'bridge toggles is-active directly')
 assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridge also sets is-prev')
