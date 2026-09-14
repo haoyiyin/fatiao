@@ -234,6 +234,34 @@ export function deleteColAt(grid: CsvGrid, at: number): CsvGrid | null {
   })
 }
 
+export function moveRowAt(grid: CsvGrid, from: number, to: number): CsvGrid {
+  const n = grid.length
+  if (n === 0) return []
+  const copy = grid.map(r => [...r])
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return copy
+  if (from < 0 || from >= n) return copy
+  const clampedTo = Math.max(0, Math.min(to, n - 1))
+  if (from === clampedTo) return copy
+  const [row] = copy.splice(from, 1)
+  copy.splice(clampedTo, 0, row)
+  return copy
+}
+
+export function moveColAt(grid: CsvGrid, from: number, to: number): CsvGrid {
+  const w = maxCols(grid)
+  if (w === 0) return grid.map(r => [...r])
+  if (!Number.isInteger(from) || !Number.isInteger(to)) return grid.map(r => [...r])
+  if (from < 0 || from >= w) return grid.map(r => [...r])
+  const clampedTo = Math.max(0, Math.min(to, w - 1))
+  if (from === clampedTo) return grid.map(r => [...r])
+  const padded = grid.map(r => padRow([...r], w))
+  for (const row of padded) {
+    const [cell] = row.splice(from, 1)
+    row.splice(clampedTo, 0, cell)
+  }
+  return padded
+}
+
 /* convert between spreadsheet draft shape and grid */
 export function gridFromDraft(columns: string[], rows: string[][]): CsvGrid {
   if (columns.length === 0 && rows.length === 0) return [['']]

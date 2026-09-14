@@ -1,5 +1,5 @@
 import { Typography, Button, Dropdown } from 'antd'
-import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined, CodeOutlined, EyeOutlined } from '@ant-design/icons'
+import { DownloadOutlined, ArrowLeftOutlined, ArrowRightOutlined } from '@ant-design/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSettings } from '../../state/SettingsContext'
 import { t } from '../../i18n/i18n'
@@ -82,8 +82,6 @@ function EditableEditor({
   const { draft, lastSaved, title, format, sourcePath, dirty, saving, saveError, setDraft, canUndo, canRedo, undo, redo, applyEpoch } =
     useArtifactDraft(artifactId)
 
-  const [showCode, setShowCode] = useState(false)
-
   // Engine history of the *active* editor, registered via `onEngineHistory`.
   // null => the shell's draft-store undo/redo is authoritative.
   const [engineHistory, setEngineHistory] = useState<EngineHistoryHandle | null>(null)
@@ -156,14 +154,12 @@ function EditableEditor({
   const exportMenu = exportMenuItemsFor({ format, sourcePath })
   const downloadable = exportMenu.mode !== 'hidden'
 
-  const showCodeToggle =
-    format === 'document' && !isPlainTextSource(sourcePath)
-
-  const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx') => {
+  const handleExport = async (ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx') => {
     if (exportState === 'exporting') return
     try {
       setExportState('exporting')
-      const result: any = await window.api.artifactExport({ id: artifactId, ext })
+      const binary = ext === 'md' || ext === 'csv' ? false : true
+      const result: any = await window.api.artifactExport({ id: artifactId, ext: ext as any, binary })
       if (!result.ok) {
         setExportState({ error: result.message || t(locale, 'chat.unknownError') })
         return
@@ -178,23 +174,26 @@ function EditableEditor({
     }
   }
 
-  /** Label for an export menu item (docx is inline; the rest are i18n keys). */
   const exportLabel = (kind: ExportItemKind): string => {
     switch (kind) {
-      case 'html':
-        return t(locale, 'output.exportHtml')
+      case 'md':
+        return locale === 'zh' ? '导出 Markdown' : 'Export Markdown'
+      case 'csv':
+        return locale === 'zh' ? '导出 CSV' : 'Export CSV'
+      case 'xlsx':
+        return locale === 'zh' ? '导出 Excel' : 'Export Excel'
       case 'pdf':
         return t(locale, 'output.exportPdf')
       case 'pptx':
         return t(locale, 'output.exportPptx')
       case 'docx':
         return locale === 'zh' ? '导出 Word' : 'Export Word'
+      case 'html':
+        return t(locale, 'output.exportHtml')
     }
   }
 
-  /** html → native download (ext undefined); the rest map 1:1. */
-  const exportExtOf = (kind: ExportItemKind): 'pdf' | 'pptx' | 'docx' | undefined =>
-    kind === 'html' ? undefined : kind
+  const exportExtOf = (kind: ExportItemKind): 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx' | undefined => kind as any
 
   return (
     <div className="ft-artifact-editor">
@@ -229,17 +228,6 @@ function EditableEditor({
           )}
         </span>
         <span className="ft-artifact-editor-actions">
-          {showCodeToggle && (
-            <Button
-              size="small"
-              type="text"
-              icon={showCode ? <EyeOutlined /> : <CodeOutlined />}
-              onClick={() => setShowCode((v) => !v)}
-              title={t(locale, showCode ? 'output.showPreview' : 'output.showCode')}
-              aria-label={t(locale, showCode ? 'output.showPreview' : 'output.showCode')}
-              aria-pressed={showCode}
-            />
-          )}
           <Button
             size="small"
             type="text"
@@ -321,7 +309,7 @@ function EditableEditor({
           draft={draft}
           lastSaved={lastSaved}
           setDraft={setDraft}
-          showCode={showCode}
+          showCode={false}
           sourcePath={sourcePath}
           applyEpoch={applyEpoch}
         />
@@ -367,7 +355,7 @@ function EditorBody({
           draft={draft}
           setDraft={setDraft}
           locale={locale}
-          showCode={showCode}
+          showCode={false}
           plainText={isPlainTextSource(sourcePath)}
         />
       )
@@ -385,7 +373,7 @@ function EditorBody({
             draft={draft}
             setDraft={setDraft}
             locale={locale}
-            showCode={showCode}
+            showCode={false}
             plainText={isPlainTextSource(sourcePath)}
           />
         )

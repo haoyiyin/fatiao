@@ -693,7 +693,7 @@ export function registerArtifactIpc(getWin: () => BrowserWindow | null): void {
   const ExportParams = z.object({
     id: z.string().min(1),
     binary: z.boolean().optional(),
-    ext: z.enum(['pdf', 'pptx', 'docx']).optional(),
+    ext: z.enum(['pdf', 'pptx', 'docx', 'md', 'csv', 'xlsx']).optional(),
   })
 
   ipcMain.handle('artifact:export', async (_e, params: unknown): Promise<Result<unknown>> => {

@@ -470,7 +470,7 @@ const api = {
     ipcRenderer.invoke('artifact:create', params),
   artifactDelete: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:delete', params),
-  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' }): Promise<unknown> =>
+  artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx' }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:export', params),
   artifactGetImage: (params: { id: string }): Promise<unknown> =>
     ipcRenderer.invoke('artifact:getImage', params),

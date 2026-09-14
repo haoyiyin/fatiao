@@ -62,6 +62,24 @@ const sheet = resolveExportFormat(
 )
 assert(sheet.ext === 'csv', `spreadsheet non-binary → csv (got ${sheet.ext})`)
 
+const wordMd = resolveExportFormat(
+  doc({ format: 'word', content: { format: 'word', markdown: '# w' } }),
+  true,
+  'md',
+)
+assert(wordMd.ext === 'md' && wordMd.binary === false, `word+ext md → md (got ${wordMd.ext})`)
+const wordDocx = resolveExportFormat(
+  doc({ format: 'word', content: { format: 'word', markdown: '# w' } }),
+  true,
+  'docx',
+)
+assert(wordDocx.ext === 'docx', `word+ext docx → docx (got ${wordDocx.ext})`)
+const wordMdFile = await exportArtifactFile(
+  doc({ format: 'word', content: { format: 'word', markdown: '# w' } }),
+  { ext: 'md' },
+)
+assert(wordMdFile.ext === 'md' && wordMdFile.buffer.toString('utf8') === '# w', 'word export md writes markdown bytes')
+
 const exported = await exportArtifactFile(
   doc({ content: { format: 'document', markdown: 'hello' }, sourcePath: 'notes.txt' }),
 )
@@ -69,32 +87,20 @@ assert(exported.ext === 'txt', `export ext txt (got ${exported.ext})`)
 assert(exported.filename.endsWith('.txt'), `filename ${exported.filename}`)
 assert(exported.buffer.toString('utf8') === 'hello', 'buffer is markdown bytes')
 
-// html content + sourcePath defaults (resolveExportFormat sourcePath hydrate)
-const docxFromHtml = resolveExportFormat(
-  doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'foo.docx' }),
-  true,
-)
-assert(docxFromHtml.ext === 'docx', `html+sourcePath foo.docx+binary → docx (got ${docxFromHtml.ext})`)
-assert(docxFromHtml.binary === true, 'docx binary true')
-
-const pptxFromHtml = resolveExportFormat(
-  doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'deck.pptx' }),
-  true,
-)
-assert(pptxFromHtml.ext === 'pptx', `html+sourcePath deck.pptx+binary → pptx (got ${pptxFromHtml.ext})`)
-assert(pptxFromHtml.binary === true, 'pptx binary true')
-
+// html defaults to pdf (never html file)
 const nativeHtml = resolveExportFormat(
   doc({ content: { format: 'html', html: '<p>x</p>' } }),
   true,
 )
-assert(nativeHtml.ext === 'html', `html no sourcePath+binary → html (got ${nativeHtml.ext})`)
+assert(nativeHtml.ext === 'pdf', `html no sourcePath+binary → pdf (got ${nativeHtml.ext})`)
+assert(nativeHtml.binary === true, 'html pdf binary true')
 
 const pageHtml = resolveExportFormat(
   doc({ content: { format: 'html', html: '<p>x</p>' }, sourcePath: 'page.html' }),
   false,
 )
-assert(pageHtml.ext === 'html', `html+sourcePath page.html → html (got ${pageHtml.ext})`)
+assert(pageHtml.ext === 'pdf', `html+sourcePath page.html → pdf (got ${pageHtml.ext})`)
+assert(pageHtml.binary === true, 'html page pdf binary true')
 
 const xlsxBin = resolveExportFormat(
   doc({ format: 'spreadsheet', content: { format: 'spreadsheet', columns: ['A'], rows: [['1']] } }),
@@ -102,6 +108,39 @@ const xlsxBin = resolveExportFormat(
 )
 assert(xlsxBin.ext === 'xlsx', `spreadsheet binary → xlsx (got ${xlsxBin.ext})`)
 assert(xlsxBin.binary === true, 'xlsx binary true')
+
+// ── new ext overrides ──
+const docDocx = resolveExportFormat(doc({ content: { format: 'document', markdown: '# x' } }), false, 'docx')
+assert(docDocx.ext === 'docx', `document+ext docx → docx (got ${docDocx.ext})`)
+assert(docDocx.binary === true, 'document docx binary true')
+
+const docMd = resolveExportFormat(doc({ content: { format: 'document', markdown: '# x' } }), true, 'md')
+assert(docMd.ext === 'md', `document+ext md → md (got ${docMd.ext})`)
+assert(docMd.binary === false, 'document md binary false')
+
+const spreadCsvOverride = resolveExportFormat(
+  doc({ format: 'spreadsheet', content: { format: 'spreadsheet', columns: ['A'], rows: [['1']] } }),
+  true,
+  'csv',
+)
+assert(spreadCsvOverride.ext === 'csv', `spreadsheet+ext csv even binary true → csv (got ${spreadCsvOverride.ext})`)
+assert(spreadCsvOverride.binary === false, 'spreadsheet csv binary false')
+
+const spreadXlsxOverride = resolveExportFormat(
+  doc({ format: 'spreadsheet', content: { format: 'spreadsheet', columns: ['A'], rows: [['1']] } }),
+  false,
+  'xlsx',
+)
+assert(spreadXlsxOverride.ext === 'xlsx', `spreadsheet+ext xlsx → xlsx (got ${spreadXlsxOverride.ext})`)
+assert(spreadXlsxOverride.binary === true, 'spreadsheet xlsx binary true')
+
+const htmlPptx = resolveExportFormat(doc({ content: { format: 'html', html: '<p>x</p>' } }), false, 'pptx')
+assert(htmlPptx.ext === 'pptx', `html+ext pptx → pptx (got ${htmlPptx.ext})`)
+assert(htmlPptx.binary === true, 'html pptx binary true')
+
+const htmlNoExt = resolveExportFormat(doc({ content: { format: 'html', html: '<p>x</p>' } }), false)
+assert(htmlNoExt.ext === 'pdf', `html no ext → pdf (got ${htmlNoExt.ext})`)
+assert(htmlNoExt.binary === true, 'html default pdf binary true')
 
 // ── csvQuote: CSV injection defence must not corrupt plain numbers ──
 const csvDoc = doc({
@@ -174,7 +213,6 @@ const deckPptxFile = await exportArtifactFile(deckDoc(), { binary: true, ext: 'p
 assert(deckPptxFile.ext === 'pptx', `deck export pptx ext (got ${deckPptxFile.ext})`)
 assert(deckPptxFile.filename.endsWith('.pptx'), `deck pptx filename ${deckPptxFile.filename}`)
 console.log('NOTE: deck→pdf dispatch verified via resolveExportFormat; actual PDF bytes need Electron BrowserWindow — not asserted headless.')
-
 
 // deck→pdf passes preferCssPageSize:true; other paths do not
 {

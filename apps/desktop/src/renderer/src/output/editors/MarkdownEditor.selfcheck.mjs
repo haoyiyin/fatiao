@@ -45,7 +45,7 @@ const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map(l => l.replace
   // shell passes same 5 props — check shell file still does
   const shell = readFileSync(join(here, 'ArtifactEditorShell.tsx'), 'utf8')
   ok(shell.includes('MarkdownEditor'), 'shell imports MarkdownEditor')
-  ok(shell.includes('showCode={showCode}'), 'shell passes showCode')
+  ok(/showCode=\{(showCode|false)\}/.test(shell), 'shell still passes showCode prop (always false after eye toggle removed)')
   ok(shell.includes('plainText={isPlainTextSource'), 'shell passes plainText')
 }
 

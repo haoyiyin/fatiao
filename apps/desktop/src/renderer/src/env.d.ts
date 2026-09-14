@@ -295,7 +295,7 @@ automationPing: () => Promise<unknown>
       status?: 'draft' | 'final'
     }) => Promise<unknown>
     artifactDelete: (params: { id: string }) => Promise<unknown>
-    artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' }) => Promise<unknown>
+    artifactExport: (params: { id: string; binary?: boolean; ext?: 'pdf' | 'pptx' | 'docx' | 'md' | 'csv' | 'xlsx' }) => Promise<unknown>
     artifactGetImage: (params: { id: string }) => Promise<unknown>
     artifactGetPdf: (params: { id: string }) => Promise<unknown>
     artifactOpenFile: (params: { id: string }) => Promise<unknown>

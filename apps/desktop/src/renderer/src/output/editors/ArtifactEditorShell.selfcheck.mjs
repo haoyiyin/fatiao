@@ -154,7 +154,7 @@ const src = readFileSync(file, 'utf8')
   ok(/native textarea\/iframe undo can step\s*\n\s*\/\/ back past a re-seed/.test(src) ||
     /native undo\/redo in a controlled textarea\/iframe can step back past a re-seed/.test(src),
     'comment explains why preventDefault is unconditional')
-  ok(/showCodeToggle/.test(src) && /setShowCode/.test(src), 'source/preview toggle intact')
+  ok(!/CodeOutlined/.test(src) && !/EyeOutlined/.test(src) && !/showCodeToggle/.test(src), 'CodeOutlined/EyeOutlined/showCodeToggle ABSENT (toggle removed)')
   ok(/artifactExport/.test(src), 'export menu intact')
   ok(/applyEpoch=\{applyEpoch\}/.test(src), 'applyEpoch re-seed still threaded to editors')
   ok(/<ArtifactView/.test(src), 'read-only ArtifactView fallback intact')

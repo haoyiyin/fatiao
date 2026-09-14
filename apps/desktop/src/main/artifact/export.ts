@@ -76,35 +76,41 @@ export function resolveExportFormat(
 ): ExportFormat {
   switch (doc.content.format) {
     case 'document': {
+      // ponytail: ext overrides sourcePath; keeps txt/json/js md routing simple. Add more exts when menus need them.
+      if (ext === 'docx') return { ext: 'docx', binary: true }
+      if (ext === 'md') return { ext: 'md', binary: false }
       const src = typeof doc.sourcePath === 'string' ? extname(doc.sourcePath).replace(/^\./, '').toLowerCase() : ''
       if (src === 'txt' || src === 'json' || src === 'js') return { ext: src, binary: false }
       return { ext: 'md', binary: false }
     }
     case 'word':
-      // Word 文档 → 导出 .docx（所见即所得编辑，内容内部存 markdown）
+      if (ext === 'md') return { ext: 'md', binary: false }
+      if (ext === 'docx') return { ext: 'docx', binary: true }
       return { ext: 'docx', binary: true }
     case 'deck':
       if (ext === 'pdf') return { ext: 'pdf', binary: true }
       if (ext === 'pptx') return { ext: 'pptx', binary: true }
       return { ext: 'pptx', binary: true }
     case 'doc':
-      return { ext: 'docx', binary: true }
-    case 'sheet':
-      return { ext: 'xlsx', binary: true }
-    case 'spreadsheet':
-      return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
-    case 'html': {
-      // HTML artifacts: deck → pptx/pdf/html; converted Word → docx/pdf/html
-      if (ext === 'pdf') return { ext: 'pdf', binary: true }
-      if (ext === 'pptx') return { ext: 'pptx', binary: true }
+      if (ext === 'md') return { ext: 'md', binary: false }
       if (ext === 'docx') return { ext: 'docx', binary: true }
-      // Hydrated office: document.format stays 'file' but content is html.
-      // Default ext from sourcePath so Save As / download writes native bytes
-      // from current edits, not .html. Native html files fall through to html.
-      const sp = typeof doc.sourcePath === 'string' ? extname(doc.sourcePath).toLowerCase() : ''
-      if (sp === '.docx' || sp === '.doc') return { ext: 'docx', binary: true }
-      if (sp === '.pptx' || sp === '.ppt') return { ext: 'pptx', binary: true }
-      return { ext: 'html', binary: false }
+      return { ext: 'docx', binary: true }
+    case 'sheet': {
+      // ponytail: sheet single ext override; binary flag fallback kept simple.
+      if (ext === 'csv') return { ext: 'csv', binary: false }
+      if (ext === 'xlsx') return { ext: 'xlsx', binary: true }
+      return { ext: 'xlsx', binary: true }
+    }
+    case 'spreadsheet': {
+      if (ext === 'csv') return { ext: 'csv', binary: false }
+      if (ext === 'xlsx') return { ext: 'xlsx', binary: true }
+      return binary ? { ext: 'xlsx', binary: true } : { ext: 'csv', binary: false }
+    }
+    case 'html': {
+      // ponytail: html never exports as html file; pdf default. Add html ext when menu needs it.
+      if (ext === 'pptx') return { ext: 'pptx', binary: true }
+      if (ext === 'pdf') return { ext: 'pdf', binary: true }
+      return { ext: 'pdf', binary: true }
     }
     case 'pdf':
       return { ext: 'pdf', binary: true }
@@ -417,10 +423,11 @@ export async function exportArtifactFile(
     case 'md':
     case 'txt':
     case 'json': {
-      if (doc.content.format !== 'document') {
+      const fmt = doc.content.format
+      if (fmt !== 'document' && fmt !== 'word') {
         throw new Error(`Content format mismatch for ${format.ext} export`)
       }
-      const buf = Buffer.from(doc.content.markdown, 'utf-8')
+      const buf = Buffer.from((doc.content as { markdown: string }).markdown, 'utf-8')
       return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer: buf }
     }
 
@@ -449,7 +456,7 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.html`, ext: 'html', buffer: buf }
     }
 
-    // ── PPTX (deck → pptxOoxml) ──
+    // ── PPTX (deck → pptxOoxml, html → htmlToPptxBuffer) ──
     case 'pptx': {
       if ((doc.content as { format: string }).format === 'deck') {
         const { deckToPptx } = await import('./pptxOoxml')
@@ -462,6 +469,11 @@ export async function exportArtifactFile(
         } catch {
           pptxBuf = await deckToPptx(deck)
         }
+        return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
+      }
+      if (doc.content.format === 'html') {
+        const { htmlToPptxBuffer } = await import('./exportFormats')
+        const pptxBuf = await htmlToPptxBuffer(doc.content.html)
         return { filename: `${safeName}.pptx`, ext: 'pptx', buffer: pptxBuf }
       }
       throw new Error('Content format mismatch for pptx export')

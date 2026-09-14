@@ -9,6 +9,8 @@ import {
   deleteRowAt,
   insertColAt,
   deleteColAt,
+  moveRowAt,
+  moveColAt,
   gridFromDraft,
   draftFromGrid,
   type CsvGrid,
@@ -38,6 +40,10 @@ export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Eleme
   const [editVal, setEditVal] = useState('')
   const gridRef = useRef<HTMLDivElement|null>(null)
   const inputRef = useRef<HTMLInputElement|null>(null)
+  const dragRowRef = useRef<number|null>(null)
+  const dragColRef = useRef<number|null>(null)
+  const [dragRow, setDragRow] = useState<number|null>(null)
+  const [dragCol, setDragCol] = useState<number|null>(null)
 
   // keep sel in bounds when grid shrinks
   useLayoutEffect(() => {
@@ -159,7 +165,7 @@ export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Eleme
             <tr>
               <th className="ft-editor-sheet-gutter ft-editor-sheet-gutter-h" />
               {Array.from({length: cols}, (_, ci) => (
-                <th key={ci} className="ft-editor-sheet-col-h" onClick={()=> focusCell(0, ci)}>
+                <th key={ci} className="ft-editor-sheet-col-h" draggable={!editing} onDragStart={()=>{ dragColRef.current=ci; setDragCol(ci) }} onDragEnd={()=>{ dragColRef.current=null; setDragCol(null) }} onDragOver={e=>{ if(!editing) e.preventDefault() }} onDrop={e=>{ e.preventDefault(); const from=dragColRef.current; dragColRef.current=null; setDragCol(null); if(from==null||editing) return; const next=moveColAt(grid, from, ci); pushGrid(next); setSel({ r: sel.r, c: ci, r1: sel.r, c1: ci }) }} onClick={()=> focusCell(0, ci)} style={{ cursor: editing?'default':dragCol===ci?'grabbing':'grab', opacity: dragCol===ci?0.5:1 }}>
                   {colLetter(ci)}
                 </th>
               ))}
@@ -168,7 +174,7 @@ export default function CsvEditor({ draft, setDraft, locale }: Props): JSX.Eleme
           <tbody>
             {grid.map((row, ri) => (
               <tr key={ri}>
-                <td className="ft-editor-sheet-gutter">{ri+1}</td>
+                <td className="ft-editor-sheet-gutter" draggable={!editing} onDragStart={()=>{ dragRowRef.current=ri; setDragRow(ri) }} onDragEnd={()=>{ dragRowRef.current=null; setDragRow(null) }} onDragOver={e=>{ if(!editing) e.preventDefault() }} onDrop={e=>{ e.preventDefault(); const from=dragRowRef.current; dragRowRef.current=null; setDragRow(null); if(from==null||editing) return; const next=moveRowAt(grid, from, ri); pushGrid(next); setSel({ r: ri, c: sel.c, r1: ri, c1: sel.c }) }} style={{ cursor: editing?'default':dragRow===ri?'grabbing':'grab', opacity: dragRow===ri?0.5:1 }}>{ri+1}</td>
                 {row.map((cell, ci) => {
                   const selR0 = Math.min(sel.r, sel.r1), selR1 = Math.max(sel.r, sel.r1)
                   const selC0 = Math.min(sel.c, sel.c1), selC1 = Math.max(sel.c, sel.c1)

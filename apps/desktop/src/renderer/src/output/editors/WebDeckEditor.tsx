@@ -29,8 +29,8 @@ import {
   buildSlideThumbSrcDoc,
 } from './deckHtml'
 
-const DESIGN_W = 960
-const DESIGN_H = 540
+const DESIGN_W = 1280
+const DESIGN_H = 720
 const THUMB_W = 112
 const THUMB_H = Math.round((THUMB_W * DESIGN_H) / DESIGN_W)
 const THUMB_SCALE = THUMB_W / DESIGN_W
@@ -126,13 +126,15 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     if (n > 0 && selectedIndex >= n) setSelectedIndex(Math.max(0, n - 1))
   }, [n, selectedIndex])
 
-  // scale
+  // scale: fit both dimensions (letterbox ok)
   useEffect(() => {
     const host = stageHostRef.current
     if (!host) return
     const measure = () => {
       const w = host.clientWidth
-      if (w > 0) setStageScale(w / DESIGN_W)
+      const h = host.clientHeight
+      if (w > 0 && h > 0) setStageScale(Math.min(w / DESIGN_W, h / DESIGN_H, 1))
+      else if (w > 0) setStageScale(Math.min(w / DESIGN_W, 1))
     }
     measure()
     const ro = new ResizeObserver(measure)
@@ -337,12 +339,75 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
         ))}
       </div>
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: '1px solid #eee' }}>
-          <span style={{ fontSize: 12, color: '#666' }}>{locale === 'zh' ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
-          <span style={{ flex: 1 }} />
-          <button onClick={handleInsert} style={{ fontSize: 12, padding: '2px 8px' }}>{locale === 'zh' ? '插入页' : 'Add page'}</button>
-          <button onClick={handleDelete} disabled={n <= 1} style={{ fontSize: 12, padding: '2px 8px', opacity: n <= 1 ? 0.5 : 1 }}>{locale === 'zh' ? '删除页' : 'Delete'}</button>
-        </div>
+        {(() => {
+          const execOnStage = (cmd: string, value?: string) => {
+            const doc = stageRef.current?.contentDocument
+            if (!doc) return
+            doc.defaultView?.focus()
+            // focus body/section so selection exists
+            const body = doc.body as HTMLElement | null
+            body?.focus?.()
+            try { (doc as unknown as { execCommand: (c: string, _u: boolean, v?: string) => boolean }).execCommand(cmd, false, value) } catch {}
+          }
+          const insertHtmlOnStage = (html: string) => {
+            const doc = stageRef.current?.contentDocument
+            if (!doc) return
+            doc.defaultView?.focus()
+            const body = doc.body as HTMLElement | null
+            body?.focus?.()
+            try { (doc as unknown as { execCommand: (c: string, _u: boolean, v?: string) => boolean }).execCommand('insertHTML', false, html) } catch {}
+          }
+          const isZh = locale === 'zh'
+          const tBtn = (label: string, title: string, onClick: () => void): JSX.Element => (
+            <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} onMouseDown={(e) => e.preventDefault()} onClick={onClick}>{label}</button>
+          )
+          const handleLinkStage = () => {
+            const doc = stageRef.current?.contentDocument
+            const sel = doc?.getSelection?.()?.toString() ?? ''
+            const url = window.prompt(isZh ? '输入链接地址' : 'Enter URL', 'https://')
+            if (!url) return
+            const esc = url.replace(/"/g, '&quot;')
+            if (sel) insertHtmlOnStage(`<a href="${esc}">${sel.replace(/</g, '&lt;')}</a>`)
+            else insertHtmlOnStage(`<a href="${esc}">${esc.replace(/</g, '&lt;')}</a>`)
+          }
+          const handleImageStage = () => {
+            const input = document.createElement('input')
+            input.type = 'file'
+            input.accept = 'image/*'
+            input.onchange = () => {
+              const file = input.files?.[0]
+              if (!file) return
+              const reader = new FileReader()
+              reader.onload = () => {
+                const dataUrl = String(reader.result)
+                insertHtmlOnStage(`<img src="${dataUrl}" alt="${file.name.replace(/"/g, '&quot;')}" style="max-width:100%" />`)
+              }
+              reader.readAsDataURL(file)
+            }
+            input.click()
+          }
+          return (
+            <div className="ft-word-toolbar" role="toolbar" aria-label={isZh ? '格式工具栏' : 'Formatting toolbar'}>
+              {tBtn('H1', 'H1', () => execOnStage('formatBlock', '<h1>'))}
+              {tBtn('H2', 'H2', () => execOnStage('formatBlock', '<h2>'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('B', isZh ? '加粗' : 'Bold', () => execOnStage('bold'))}
+              {tBtn('I', isZh ? '斜体' : 'Italic', () => execOnStage('italic'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('•', isZh ? '无序列表' : 'Bullet list', () => execOnStage('insertUnorderedList'))}
+              {tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => execOnStage('insertOrderedList'))}
+              {tBtn('❝', isZh ? '引用' : 'Quote', () => execOnStage('formatBlock', '<blockquote>'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
+              {tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
+              {tBtn('⊞', isZh ? '表格' : 'Table', () => insertHtmlOnStage('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+              <span className="ft-word-toolbar-sep" />
+              <span style={{ fontSize: 12, color: '#666', marginRight: 4 }}>{isZh ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
+              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>
+              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>
+            </div>
+          )
+        })()}
         <div ref={stageHostRef} style={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', overflow: 'auto', background: '#f5f5f5', padding: 16 }}>
           <div style={{ position: 'relative', width: DESIGN_W * stageScale, height: DESIGN_H * stageScale, flexShrink: 0, background: '#fff', boxShadow: '0 2px 8px rgba(0,0,0,0.12)' }}>
             <iframe

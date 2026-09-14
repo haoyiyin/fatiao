@@ -3,6 +3,7 @@ import {
   parseCsv, serializeCsv, csvEscapeCell, detectLineEnding,
   parseTsv, serializeTsv, getRegion, setRegion,
   insertRowAt, deleteRowAt, insertColAt, deleteColAt,
+  moveRowAt, moveColAt,
   gridFromDraft, draftFromGrid, normalizeGrid,
 } from './csvModel.ts'
 
@@ -147,6 +148,13 @@ ok('perf 1000x20 serialize+parse',()=>{
   assert.equal(g2.length, 1000); assert.equal(g2[0].length, 20)
   assert.ok(dt < 1000, `too slow ${dt}ms`)
 })
+
+ok('moveRowAt middle',()=>{ const g=[['a'],['b'],['c']]; assert.deepEqual(moveRowAt(g,0,1), [['b'],['a'],['c']]) })
+ok('moveRowAt to end',()=>{ const g=[['a'],['b'],['c']]; assert.deepEqual(moveRowAt(g,0,2), [['b'],['c'],['a']]) })
+ok('moveRowAt no-op same index',()=>{ const g=[['a'],['b']]; const n=moveRowAt(g,1,1); assert.deepEqual(n,g); assert.notEqual(n,g); assert.notEqual(n[0],g[0]) })
+ok('moveRowAt out-of-range returns equal grid',()=>{ const g=[['a'],['b']]; assert.deepEqual(moveRowAt(g,5,0), g); assert.deepEqual(moveRowAt(g,-1,0), g); const n=moveRowAt(g,5,0); assert.notEqual(n,g) })
+ok('moveColAt middle',()=>{ const g=[['a','b','c'],['d','e','f']]; assert.deepEqual(moveColAt(g,0,1), [['b','a','c'],['e','d','f']]) })
+ok('mutation: swapping two distinct rows changes order',()=>{ const g=[['a'],['b'],['c']]; const n=moveRowAt(g,0,2); assert.deepEqual(n, [['b'],['c'],['a']]); assert.deepEqual(g, [['a'],['b'],['c']]) })
 
 // mutation: missing quote escaping must fail this check
 ok('mutation: doubled quote required',()=>{

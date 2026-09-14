@@ -1,107 +1,84 @@
-/**
- * exportMenu selfcheck — run:
- *   node --import tsx apps/desktop/src/renderer/src/output/editors/exportMenu.selfcheck.mjs
- *
- * Covers the export-menu matrix for the artifact editor shell (user round-9
- * requirements C & D):
- *   C. Word (docx/word) and spreadsheet (xlsx/sheet/spreadsheet) menus contain
- *      NO PDF item.
- *   D. Pure web artifacts (format 'html', no office source) contain NEITHER
- *      Word (docx) NOR PPTX; office-lineage html KEEPS its native re-export.
- */
 import assert from 'node:assert/strict'
 import { exportMenuItemsFor } from './exportMenu.ts'
 
 let n = 0
-function ok(cond, label) {
-  assert.ok(cond, label)
-  n++
-  console.log('PASS', label)
-}
-
 function menuEq(input, expected, label) {
   const m = exportMenuItemsFor(input)
   assert.deepEqual(m, { mode: 'menu', items: expected }, label)
-  n++
-  console.log('PASS', label)
+  n++; console.log('PASS', label)
 }
-
 function single(input, label) {
   const m = exportMenuItemsFor(input)
   assert.equal(m.mode, 'single', label)
-  n++
-  console.log('PASS', label)
+  n++; console.log('PASS', label)
 }
-
 function hidden(input, label) {
   const m = exportMenuItemsFor(input)
   assert.equal(m.mode, 'hidden', label)
-  n++
-  console.log('PASS', label)
+  n++; console.log('PASS', label)
+}
+function ok(cond, label) { assert.ok(cond, label); n++; console.log('PASS', label) }
+
+hidden({ format: 'app' }, 'app → hidden')
+single({ format: 'image' }, 'image → single')
+
+// document/word/doc → menu [md, docx] (md first, docx second, not single)
+menuEq({ format: 'document' }, ['md', 'docx'], 'document → [md, docx]')
+menuEq({ format: 'word' }, ['md', 'docx'], 'word → [md, docx]')
+menuEq({ format: 'doc' }, ['md', 'docx'], 'doc → [md, docx]')
+
+// spreadsheet/sheet → menu [csv, xlsx]
+menuEq({ format: 'spreadsheet' }, ['csv', 'xlsx'], 'spreadsheet → [csv, xlsx]')
+menuEq({ format: 'sheet' }, ['csv', 'xlsx'], 'sheet → [csv, xlsx]')
+
+// deck → [pdf, pptx] (pdf first)
+menuEq({ format: 'deck' }, ['pdf', 'pptx'], 'deck → [pdf, pptx]')
+
+// html (all variants) → [pdf, pptx] — no html item
+menuEq({ format: 'html' }, ['pdf', 'pptx'], 'html pure → [pdf, pptx]')
+menuEq({ format: 'html', sourcePath: 'a.html' }, ['pdf', 'pptx'], 'html(.html) → [pdf, pptx]')
+menuEq({ format: 'html', sourcePath: 'a.pptx' }, ['pdf', 'pptx'], 'html(pptx-lineage) → [pdf, pptx]')
+menuEq({ format: 'html', sourcePath: 'a.docx' }, ['pdf', 'pptx'], 'html(docx-lineage) → [pdf, pptx]')
+menuEq({ format: 'html', sourcePath: 'a.doc' }, ['pdf', 'pptx'], 'html(.doc-lineage) → [pdf, pptx]')
+
+// file fallback same as main
+menuEq({ format: 'file', sourcePath: 'a.pptx' }, ['pdf', 'pptx'], 'file(pptx) → [pdf, pptx]')
+menuEq({ format: 'file', sourcePath: 'a.docx' }, ['md', 'docx'], 'file(docx) → [md, docx]')
+menuEq({ format: 'file', sourcePath: 'a.doc' }, ['md', 'docx'], 'file(.doc) → [md, docx]')
+menuEq({ format: 'file', sourcePath: 'a.xlsx' }, ['csv', 'xlsx'], 'file(xlsx) → [csv, xlsx]')
+menuEq({ format: 'file', sourcePath: 'a.csv' }, ['csv', 'xlsx'], 'file(csv) → [csv, xlsx]')
+single({ format: 'file', sourcePath: 'a.zip' }, 'file(zip) → single')
+single({ format: 'file' }, 'file(no ext) → single')
+single({ format: 'file', sourcePath: 'a.pdf' }, 'file(pdf) → single')
+
+// html never appears in any menu
+{
+  const cases = [
+    { format: 'document' }, { format: 'word' }, { format: 'spreadsheet' },
+    { format: 'sheet' }, { format: 'deck' },
+    { format: 'html' }, { format: 'html', sourcePath: 'a.pptx' }, { format: 'html', sourcePath: 'a.docx' },
+    { format: 'file', sourcePath: 'a.pptx' }, { format: 'file', sourcePath: 'a.docx' }, { format: 'file', sourcePath: 'a.xlsx' },
+  ]
+  for (const c of cases) {
+    const m = exportMenuItemsFor(c)
+    if (m.mode === 'menu') ok(!m.items.includes('html'), `no html in menu for ${JSON.stringify(c)}`)
+  }
 }
 
-// ── non-exportable ──
-hidden({ format: 'app' }, 'app → no export control')
-single({ format: 'image' }, 'image → single (direct save)')
-
-// ── single native download (no sub-menu) ──
-single({ format: 'word' }, 'word → single (docx download, no PDF)')
-single({ format: 'document' }, 'document → single')
-single({ format: 'spreadsheet' }, 'spreadsheet → single (xlsx download, no PDF)')
-single({ format: 'sheet' }, 'sheet → single (xlsx download, no PDF)')
-single({ format: 'doc' }, 'doc → single (docx download, no PDF)')
-single({ format: 'pdf' }, 'pdf → single')
-single({ format: 'office' }, 'office → single')
-single({ format: 'file', sourcePath: 'a.zip' }, 'file(zip) → single')
-single({ format: 'file', sourcePath: 'a.doc' }, 'file(.doc legacy) → single native download')
-single({ format: 'file', sourcePath: 'a.xlsx' }, 'file(xlsx) → single (spreadsheet: no PDF)')
-
-// ── menu (dropdown) ──
-menuEq({ format: 'deck' }, ['pptx', 'pdf'], 'deck → [pptx, pdf]')
-menuEq({ format: 'file', sourcePath: 'a.pptx' }, ['pptx', 'pdf'], 'file(pptx) → [pptx, pdf]')
-
-// ── requirement C: Word menus have no PDF ──
-single({ format: 'file', sourcePath: 'a.docx' }, 'file(docx) → single (collapsed from [docx], no PDF)')
-menuEq({ format: 'html', sourcePath: 'a.docx' }, ['html', 'docx'], 'html(docx-lineage) → [html, docx] (no PDF, Word kept)')
-menuEq({ format: 'html', sourcePath: 'a.doc' }, ['html', 'docx'], 'html(.doc-lineage) → [html, docx] (no PDF, Word kept)')
-
-// ── requirement D: pure web html has no Word/PPTX ──
-menuEq({ format: 'html' }, ['html', 'pdf'], 'pure html → [html, pdf] (no Word/PPTX)')
-menuEq({ format: 'html', sourcePath: 'a.html' }, ['html', 'pdf'], 'html(.html) → [html, pdf] (no Word/PPTX)')
-
-// ── office-lineage html keeps its native re-export ──
-menuEq({ format: 'html', sourcePath: 'a.pptx' }, ['html', 'pdf', 'pptx'], 'html(pptx-lineage) → keeps PPTX + PDF')
-menuEq({ format: 'html', sourcePath: 'a.ppt' }, ['html', 'pdf', 'pptx'], 'html(.ppt-lineage) → keeps PPTX + PDF')
-
-// ── negative invariants across the whole matrix ──
+// document is menu md then docx not single
 {
-  const wordForms = [
-    { format: 'word' },
-    { format: 'doc' },
-    { format: 'file', sourcePath: 'x.docx' },
-    { format: 'html', sourcePath: 'x.docx' },
-  ]
-  for (const f of wordForms) {
-    const m = exportMenuItemsFor(f)
-    if (m.mode === 'menu') ok(!m.items.includes('pdf'), `no PDF in Word form ${JSON.stringify(f)}`)
-    else ok(m.mode === 'single', `Word form ${JSON.stringify(f)} is single-download (no PDF)`)
-  }
-  const sheetForms = [
-    { format: 'spreadsheet' },
-    { format: 'sheet' },
-    { format: 'file', sourcePath: 'x.xlsx' },
-  ]
-  for (const f of sheetForms) {
-    const m = exportMenuItemsFor(f)
-    if (m.mode === 'menu') ok(!m.items.includes('pdf'), `no PDF in sheet form ${JSON.stringify(f)}`)
-    else ok(m.mode === 'single', `sheet form ${JSON.stringify(f)} is single-download (no PDF)`)
-  }
-  const pureHtmlForms = [{ format: 'html' }, { format: 'html', sourcePath: 'x.html' }]
-  for (const f of pureHtmlForms) {
-    const m = exportMenuItemsFor(f)
-    ok(m.mode === 'menu' && !m.items.includes('docx') && !m.items.includes('pptx'),
-      `pure html ${JSON.stringify(f)} has no Word/PPTX`)
-  }
+  const m = exportMenuItemsFor({ format: 'document' })
+  ok(m.mode === 'menu' && m.items[0] === 'md' && m.items[1] === 'docx', 'document is menu md then docx not single')
+}
+// spreadsheet is menu csv then xlsx not single
+{
+  const m = exportMenuItemsFor({ format: 'spreadsheet' })
+  ok(m.mode === 'menu' && m.items[0] === 'csv' && m.items[1] === 'xlsx', 'spreadsheet is menu csv then xlsx not single')
+}
+// deck pdf then pptx
+{
+  const m = exportMenuItemsFor({ format: 'deck' })
+  ok(m.mode === 'menu' && m.items[0] === 'pdf' && m.items[1] === 'pptx', 'deck pdf then pptx')
 }
 
 console.log(`\nALL PASS (${n} assertions)`)
