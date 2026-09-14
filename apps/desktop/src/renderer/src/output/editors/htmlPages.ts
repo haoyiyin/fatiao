@@ -152,6 +152,43 @@ export function moveHtmlPage(html: string, from: number, to: number): string {
   return rebuildHtml(html, next)
 }
 
+/**
+ * In-place page surgery (delete / move).
+ *
+ * rebuildHtml() keeps the `<head>` plus the page sections only, so it DROPS everything else
+ * living in the body: a live deck's inlined runtime `<script>` and its `.deck` wrapper. A page
+ * delete therefore used to kill the deck (no runtime, no wrapper, and the editor fell back to
+ * the static path). These two functions touch only the section elements and leave the rest of
+ * the document byte-identical.
+ */
+function pageSections(doc: Document): Element[] {
+  return Array.from(doc.body.querySelectorAll('section')).filter(isPageSection)
+}
+
+export function removePageInPlace(html: string, index: number): string {
+  const doc = safeParse(html)
+  if (!doc) return html
+  const sections = pageSections(doc)
+  if (sections.length <= 1 || index < 0 || index >= sections.length) return html
+  sections[index].remove()
+  return serializeDoc(doc)
+}
+
+export function movePageInPlace(html: string, from: number, to: number): string {
+  const doc = safeParse(html)
+  if (!doc) return html
+  const sections = pageSections(doc)
+  const n = sections.length
+  if (from < 0 || from >= n || to < 0 || to >= n || from === to) return html
+  const el = sections[from]
+  const target = sections[to]
+  const parent = target.parentElement
+  if (!parent) return html
+  el.remove()
+  parent.insertBefore(el, from < to ? target.nextSibling : target)
+  return serializeDoc(doc)
+}
+
 // re-export helper for WebDeckEditor thumbnail: head extraction
 export function extractHeadInnerHtmlForPages(html: string): string {
   const doc = safeParse(html)

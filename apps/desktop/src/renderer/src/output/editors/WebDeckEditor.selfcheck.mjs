@@ -38,6 +38,22 @@ assert(!/Reset zoom/.test(src), 'no reset-zoom button')
 // The deck toolbar belongs on the header row (beside export), and each thumbnail can delete its page.
 assert(/createPortal/.test(src) && /toolbarHost \? createPortal\(toolbarEl, toolbarHost\)/.test(src), 'toolbar is portalled into the header slot')
 assert(/deletePageAt/.test(src) && /delete this page|Delete this page/.test(src), 'per-thumbnail delete present')
+// Deleting a page must not rebuild the document (that drops a live deck's runtime + .deck wrapper)
+// and must clear the in-flight edit freeze, or the stage keeps showing the removed page.
+assert(/removePageInPlace\(liveHtml, idx\)/.test(src) && /movePageInPlace\(liveHtml, from, to\)/.test(src), 'page delete/move are in-place')
+assert(/const resetStageEdit = useCallback/.test(src) && /resetStageEdit\(\)/.test(src), 'structural ops reset the stage edit freeze')
+assert(!/insertHtmlPage/.test(src), 'insert-page removed')
+// Toolbar: text editing only - no quote/link/image/table/insert, no page counter.
+assert(!/formatBlock', '<blockquote>'/.test(src), 'quote button removed')
+assert(!/'createLink'/.test(src) && !/handleLinkStage/.test(src), 'link button removed')
+assert(!/accept = 'image\/\*'/.test(src) && !/handleImageStage/.test(src), 'image button removed')
+assert(!/<table><thead>/.test(src), 'table button removed')
+assert(!/插入页/.test(src), 'insert-page button removed')
+assert(!/第 \$\{safeIdx \+ 1\}/.test(src), 'page counter removed from the toolbar')
+assert(/FONT_SIZES/.test(src) && /runStyle/.test(src) && /type="color"/.test(src), 'font size + colour controls present')
+assert(/styleRuns/.test(src) && /function applyStyle/.test(src), 'bridge applies font size/colour to the selection')
+// The filmstrip must fit its own padding + card chrome, else the thumbs bleed right.
+assert(/width: thumbW \+ 48/.test(src) && /overflowX: 'hidden'/.test(src), 'filmstrip sized to its content')
 // The bridge must move the deck by itself, not only via the runtime hash handler.
 assert(/classList\.toggle\('is-active',\s*i\s*===\s*n\s*-\s*1\)/.test(src), 'bridge toggles is-active directly')
 assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridge also sets is-prev')

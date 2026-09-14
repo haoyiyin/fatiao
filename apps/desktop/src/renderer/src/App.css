@@ -2292,6 +2292,30 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   background: var(--ft-border);
   margin: 0 4px;
 }
+.ft-word-toolbar-select {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ft-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.ft-word-toolbar-select:hover {
+  background: var(--ft-bg-hover);
+  color: var(--ft-text);
+}
+.ft-word-toolbar-color {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--ft-border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
 .ft-word-canvas {
   flex: 1;
   min-height: 0;

@@ -11,9 +11,8 @@ import type { DraftKind } from './draftStore'
 import {
   splitHtmlPages,
   rebuildHtml,
-  insertHtmlPage,
-  deleteHtmlPage,
-  moveHtmlPage,
+  removePageInPlace,
+  movePageInPlace,
   extractPageTitle,
   type HtmlPage,
 } from './htmlPages'
@@ -104,14 +103,29 @@ function snapshot(){
   var ce = c.querySelectorAll('[contenteditable]');
   for (var k = 0; k < ce.length; k++) ce[k].removeAttribute('contenteditable');
   return '<!DOCTYPE html>\n' + c.outerHTML } 
+function sendContent(editEnd){ try { parent.postMessage({ __fatiaoContent: snapshot(), __fatiaoEditEnd: !!editEnd }, '*') } catch (_) {} }
+/* Font size / colour: wrap the selection in a styled span. execCommand has no px font size and
+   its fontSize command emits legacy <font>, which is why this is hand-rolled. */
+function applyStyle(style){
+  if (!style) return;
+  var sel = getSelection(); if (!sel || !sel.rangeCount) return;
+  var r = sel.getRangeAt(0); if (r.collapsed) return;
+  var span = document.createElement('span');
+  for (var k in style) if (Object.prototype.hasOwnProperty.call(style, k)) span.style[k] = style[k];
+  try { r.surroundContents(span) } catch (e) { var frag = r.extractContents(); span.appendChild(frag); r.insertNode(span) }
+}
 addEventListener('hashchange', post); addEventListener('load', post); setTimeout(post, 0); setTimeout(post, 400);
 addEventListener('message', function(e){
   var d = e.data; if (!d) return;
-  if (d.__fatiaoCmd) { try { document.execCommand(d.__fatiaoCmd, false, d.value) } catch (_) {} }
+  if (d.__fatiaoCmd) {
+    if (d.__fatiaoCmd === 'styleRuns') applyStyle(d.value)
+    else { try { document.execCommand(d.__fatiaoCmd, false, d.value) } catch (_) {} }
+  }
+  if (d.__fatiaoSnapshot) sendContent(false)
   if (typeof d.__fatiaoEdit === 'boolean') {
     editing = !!d.__fatiaoEdit;
     try { document.body.contentEditable = editing ? 'true' : 'false' } catch (_) {}
-    if (!editing) { try { parent.postMessage({ __fatiaoContent: snapshot() }, '*') } catch (_) {} }
+    if (!editing) sendContent(true)
   }
   if (typeof d.__fatiaoGoto === 'number') {
     var n = d.__fatiaoGoto + 1;
@@ -266,15 +280,16 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     const onMessage = (e: MessageEvent) => {
       const frame = stageRef.current
       if (!frame || e.source !== frame.contentWindow) return
-      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoContent?: unknown } | null
+      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoContent?: unknown; __fatiaoEditEnd?: unknown } | null
       if (!d) return
       if (typeof d.__fatiaoDeck === 'number') {
         const next = d.__fatiaoDeck
         if (next >= 0 && next < pagesRef.current.length) setSelectedIndex((prev) => (prev === next ? prev : next))
       }
-      // Edit mode ended inside the deck: persist the snapshot (chrome stripped by the bridge).
+      // Snapshot from the bridge: persist it. `__fatiaoEditEnd` separates "left edit mode" from a
+      // style-only snapshot, so a restyle does not close the edit session.
       if (typeof d.__fatiaoContent === 'string' && d.__fatiaoContent.length > 0) {
-        setLiveEditing(false)
+        if (d.__fatiaoEditEnd) setLiveEditing(false)
         setDraftRef.current({ type: 'html', html: d.__fatiaoContent }, 'text')
       }
     }
@@ -324,6 +339,20 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   const flushPendingEdit = useCallback(() => {
     if (!editingRef.current || !dirtyRef.current) return
     commitRef.current('text')
+  }, [])
+
+  /**
+   * Drop every trace of an in-flight static edit before a structural change.
+   * `frozenSrcDocRef` alone is not enough: the render pass re-freezes from
+   * `renderedSrcDocRef` whenever `editingRef` is still true, so a page delete left the stage
+   * showing the removed page and thumbnail clicks stopped switching (reported live).
+   */
+  const resetStageEdit = useCallback(() => {
+    editingRef.current = false
+    dirtyRef.current = false
+    frozenSrcDocRef.current = null
+    renderedSrcDocRef.current = ''
+    commitRef.current = () => {}
   }, [])
 
   useLayoutEffect(() => {
@@ -451,26 +480,19 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
 
   const selectPage = (i: number) => {
     flushPendingEdit()
-    frozenSrcDocRef.current = null
+    resetStageEdit()
     setSelectedIndex(i)
     if (isLiveRef.current) {
       try { stageRef.current?.contentWindow?.postMessage({ __fatiaoGoto: i }, '*') } catch { /* frame gone */ }
     }
   }
 
-  const handleInsert = () => {
-    flushPendingEdit()
-    frozenSrcDocRef.current = null
-    const newHtml = insertHtmlPage(liveHtml, safeIdx + 1)
-    setDraftRef.current({ type: 'html', html: newHtml }, 'structural')
-    setSelectedIndex(safeIdx + 1)
-  }
-
   const deletePageAt = (idx: number) => {
     if (n <= 1) return
     flushPendingEdit()
-    frozenSrcDocRef.current = null
-    const newHtml = deleteHtmlPage(liveHtml, idx)
+    resetStageEdit()
+    // In-place removal: rebuilding the document would drop a live deck's runtime and .deck wrapper.
+    const newHtml = removePageInPlace(liveHtml, idx)
     setDraftRef.current({ type: 'html', html: newHtml }, 'structural')
     setSelectedIndex(Math.max(0, Math.min(idx, n - 2)))
   }
@@ -478,10 +500,10 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   const handleDelete = () => deletePageAt(safeIdx)
 
   const handleMove = (from: number, to: number) => {
-    const newHtml = moveHtmlPage(liveHtml, from, to)
+    const newHtml = movePageInPlace(liveHtml, from, to)
     if (newHtml === liveHtml) return
     flushPendingEdit()
-    frozenSrcDocRef.current = null
+    resetStageEdit()
     setDraftRef.current({ type: 'html', html: newHtml }, 'structural')
     setSelectedIndex(to)
   }
@@ -496,7 +518,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
 
   return (
     <div className="ft-webdeck-editor" ref={rootRef} style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: narrow ? 116 : 184, display: 'flex', overflowY: 'auto', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
+      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: thumbW + 48, display: 'flex', overflowY: 'auto', overflowX: 'hidden', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
@@ -508,7 +530,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
             onDrop={() => { const from = dragFromRef.current; dragFromRef.current = null; if (from != null && from !== i) handleMove(from, i) }}
             onDragEnd={() => { dragFromRef.current = null }}
             onClick={() => selectPage(i)}
-            style={{ border: i === safeIdx ? '2px solid #1677ff' : '1px solid #ddd', borderRadius: 6, padding: 4, cursor: 'pointer', background: i === safeIdx ? '#e6f4ff' : '#fff' }}
+            style={{ border: i === safeIdx ? '2px solid #1677ff' : '1px solid #ddd', borderRadius: 6, padding: 3, cursor: 'pointer', background: i === safeIdx ? '#e6f4ff' : '#fff' }}
             title={p.title || `Page ${i + 1}`}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4 }}>
@@ -550,25 +572,14 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
             body?.focus?.()
             try { (doc as unknown as { execCommand: (c: string, _u: boolean, v?: string) => boolean }).execCommand(cmd, false, value) } catch {}
           }
-          const insertHtmlOnStage = (html: string) => {
-            const doc = stageRef.current?.contentDocument
-            if (!doc) return
-            doc.defaultView?.focus()
-            const body = doc.body as HTMLElement | null
-            body?.focus?.()
-            try { (doc as unknown as { execCommand: (c: string, _u: boolean, v?: string) => boolean }).execCommand('insertHTML', false, html) } catch {}
-          }
           const isZh = locale === 'zh'
           // Live decks are cross-origin: commands travel over the bridge instead of execCommand
           // on a contentDocument we cannot touch.
-          const stageCmd = (cmd: string, value?: string) => {
+          const stageCmd = (cmd: string, value?: unknown) => {
             try { stageRef.current?.contentWindow?.postMessage({ __fatiaoCmd: cmd, value }, '*') } catch { /* frame gone */ }
           }
           const runCmd = (cmd: string, value?: string) => {
             if (isLiveRef.current) { stageRef.current?.focus(); stageCmd(cmd, value) } else execOnStage(cmd, value)
-          }
-          const runInsert = (html: string) => {
-            if (isLiveRef.current) { stageRef.current?.focus(); stageCmd('insertHTML', html) } else insertHtmlOnStage(html)
           }
           const toggleLiveEdit = () => {
             const next = !liveEditing
@@ -579,31 +590,29 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
           const tBtn = (label: string, title: string, onClick: () => void, active?: boolean): JSX.Element => (
             <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} aria-pressed={active} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={active ? { background: '#111827', color: '#fff' } : undefined}>{label}</button>
           )
-          const handleLinkStage = () => {
-            const url = window.prompt(isZh ? '输入链接地址' : 'Enter URL', 'https://')
-            if (!url) return
-            const esc = url.replace(/"/g, '&quot;')
-            if (isLiveRef.current) { runCmd('createLink', url); return }
-            const doc = stageRef.current?.contentDocument
-            const sel = doc?.getSelection?.()?.toString() ?? ''
-            if (sel) insertHtmlOnStage(`<a href="${esc}">${sel.replace(/</g, '&lt;')}</a>`)
-            else insertHtmlOnStage(`<a href="${esc}">${esc.replace(/</g, '&lt;')}</a>`)
-          }
-          const handleImageStage = () => {
-            const input = document.createElement('input')
-            input.type = 'file'
-            input.accept = 'image/*'
-            input.onchange = () => {
-              const file = input.files?.[0]
-              if (!file) return
-              const reader = new FileReader()
-              reader.onload = () => {
-                const dataUrl = String(reader.result)
-                runInsert(`<img src="${dataUrl}" alt="${file.name.replace(/"/g, '&quot;')}" style="max-width:100%" />`)
-              }
-              reader.readAsDataURL(file)
+          const FONT_SIZES = [14, 18, 24, 32, 40, 48, 56, 72]
+          /** Font size / colour. Live decks go through the bridge (cross-origin); the static path
+           *  edits the same-origin document and then persists through the page-commit path. */
+          const runStyle = (style: Record<string, string>) => {
+            if (isLiveRef.current) {
+              stageRef.current?.focus()
+              stageCmd('styleRuns', style)
+              try { stageRef.current?.contentWindow?.postMessage({ __fatiaoSnapshot: true }, '*') } catch { /* frame gone */ }
+              return
             }
-            input.click()
+            const doc = stageRef.current?.contentDocument
+            if (!doc) return
+            const sel = doc.getSelection()
+            if (!sel || sel.rangeCount === 0) return
+            const range = sel.getRangeAt(0)
+            if (range.collapsed) return
+            const span = doc.createElement('span')
+            for (const [k, v] of Object.entries(style)) (span.style as unknown as Record<string, string>)[k] = v
+            try { range.surroundContents(span) } catch { const frag = range.extractContents(); span.appendChild(frag); range.insertNode(span) }
+            const outer = persistEditedPageFromDoc(doc)
+            const idx = selectedIndexRef.current
+            const nextPages = pagesRef.current.map((p, i) => (i === idx ? { ...p, outerHtml: outer, title: extractPageTitle(outer) } : p))
+            setDraftRef.current({ type: 'html', html: rebuildHtml(liveHtmlRef.current, nextPages) }, 'text')
           }
           const toolbarEl = (
             <div className="ft-word-toolbar" role="toolbar" aria-label={isZh ? '格式工具栏' : 'Formatting toolbar'}>
@@ -615,17 +624,25 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
               <span className="ft-word-toolbar-sep" />
               {tBtn('•', isZh ? '无序列表' : 'Bullet list', () => runCmd('insertUnorderedList'))}
               {tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => runCmd('insertOrderedList'))}
-              {tBtn('❝', isZh ? '引用' : 'Quote', () => runCmd('formatBlock', '<blockquote>'))}
               <span className="ft-word-toolbar-sep" />
-              {tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
-              {tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
-              {tBtn('⊞', isZh ? '表格' : 'Table', () => runInsert('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+              <select
+                className="ft-word-toolbar-select"
+                title={isZh ? '字号' : 'Font size'}
+                aria-label={isZh ? '字号' : 'Font size'}
+                value=""
+                onChange={(e) => { if (e.target.value) runStyle({ fontSize: `${e.target.value}px` }) }}
+              >
+                <option value="">{isZh ? '字号' : 'Size'}</option>
+                {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <input
+                type="color"
+                className="ft-word-toolbar-color"
+                title={isZh ? '文字颜色' : 'Text colour'}
+                aria-label={isZh ? '文字颜色' : 'Text colour'}
+                onChange={(e) => runStyle({ color: e.target.value })}
+              />
               {isLive && tBtn(liveEditing ? '✓' : '✎', isZh ? (liveEditing ? '完成编辑' : '编辑') : (liveEditing ? 'Done' : 'Edit'), toggleLiveEdit, liveEditing)}
-              <span className="ft-word-toolbar-sep" />
-              <span style={{ fontSize: 12, color: '#666', marginRight: 4 }}>{isZh ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
-              {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
-              {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>}
-              {isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
             </div>
           )
           // The toolbar belongs on the header row next to the export icon when the shell
