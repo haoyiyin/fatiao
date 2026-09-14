@@ -3,6 +3,7 @@
 // Image budget: single raw ≤4MB, card total ≤24MB (base64 data URL → bytes).
 
 import type { DocBlock, DocModel, DocRun, SheetCell, SheetModel, SheetTab, DeckBlock, DeckModel } from './officeModel'
+import { parseDeckStyles, styleFor } from './deckCss'
 
 const SINGLE_LIMIT = 4 * 1024 * 1024
 const TOTAL_LIMIT = 24 * 1024 * 1024
@@ -455,6 +456,20 @@ export function htmlToDeckModel(html: string): DeckModel {
   const cssMaps = collectCssMaps(html)
   const sections = htmlPaginationSections(html)
   const slides: DeckModel['slides'] = []
+  // flow detection: check full doc for .deck section.slide
+  let isFlowDeck = false
+  const hasStyleTag = /<style[\s>]/i.test(html)
+  let deckCtx: ReturnType<typeof parseDeckStyles> | null = null
+  try {
+    if (hasStyleTag) {
+      deckCtx = parseDeckStyles(html)
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { parseHTML } = require('linkedom')
+      const wrappedFull = /<html[\s>]|<style[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
+      const { document: fullDoc } = parseHTML(wrappedFull)
+      if (fullDoc.querySelector('.deck section.slide')) isFlowDeck = true
+    }
+  } catch { /* ignore */ }
   for (let si = 0; si < sections.length; si++) {
     const sec = sections[si]
     let doc: Document
@@ -482,6 +497,245 @@ export function htmlToDeckModel(html: string): DeckModel {
         const b = blockFromPositioned(el)
         if (b) blocks.push(b)
       }
+    } else if (isFlowDeck && deckCtx) {
+      // ponytail: no flexbox engine, no shadows, no per-line wrapping. Ceiling: full CSS cascade/layout.
+      const styleForSec = styleFor(secEl as unknown as Element, deckCtx)
+      // 1) background
+      let flowBg = '#FFFFFF'
+      let flowGrad: { color: string; color2: string; angle: number } | null = null
+      const rawBg = styleForSec['background'] || styleForSec['background-color'] || ''
+      if (rawBg) {
+        const g = parseLinearGradient(rawBg)
+        if (g) { flowGrad = g; flowBg = g.color } else {
+          const hex = /#([0-9a-fA-F]{3,6})\b/.exec(rawBg)
+          if (hex) flowBg = colorOf('#' + hex[1], '#FFFFFF')
+          else {
+            const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(rawBg)
+            if (rgb) flowBg = colorOf(rgb[0], '#FFFFFF')
+          }
+        }
+      } else if (deckCtx.vars['--bg']) {
+        const v = deckCtx.vars['--bg']
+        const hex = /#([0-9a-fA-F]{3,6})\b/.exec(v)
+        if (hex) flowBg = colorOf('#' + hex[1], '#FFFFFF')
+      }
+      let flowFg = '#111111'
+      const rawColor = styleForSec['color'] || ''
+      if (rawColor) {
+        const hex = /#([0-9a-fA-F]{3,6})\b/.exec(rawColor)
+        if (hex) flowFg = colorOf('#' + hex[1], '#111111')
+        else {
+          const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(rawColor)
+          if (rgb) flowFg = colorOf(rgb[0], '#111111')
+        }
+      } else if (deckCtx.vars['--text-1']) {
+        const v = deckCtx.vars['--text-1']
+        const hex = /#([0-9a-fA-F]{3,6})\b/.exec(v)
+        if (hex) flowFg = colorOf('#' + hex[1], '#111111')
+      }
+      // override bg/fg for this slide (will be applied below, but capture for blocks)
+      // we will push corrected bg/fg after building blocks; stash for use
+      const slideBg = flowBg
+      const slideFg = flowFg
+      if (flowGrad) {
+        blocks.push({ x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'text', fill: { kind: 'gradient', color: flowGrad.color, color2: flowGrad.color2, angle: flowGrad.angle } })
+      }
+      // helpers for flow children
+      const skipTag = (el: Element) => {
+        const tn = el.tagName?.toLowerCase()
+        if (tn === 'script' || tn === 'style') return true
+        const cls = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean)
+        return cls.includes('notes') || cls.includes('deck-header') || cls.includes('deck-footer') || cls.includes('progress-bar')
+      }
+      const parseFontSize = (v: string | undefined): number | undefined => {
+        if (!v) return undefined
+        const m = /(\d+(?:\.\d+)?)px/.exec(v.trim())
+        return m ? Number(m[1]) : undefined
+      }
+      const estimateH = (text: string, size: number | undefined, lineHeightRaw: string | undefined): number => {
+        const sz = size ?? 18
+        const lh = lineHeightRaw ? (parseFloat(lineHeightRaw) || 1.4) : (sz >= 32 ? 1.1 : 1.4)
+        const effectiveLh = Number.isFinite(lh) && lh > 0 ? (lh < 4 ? lh * sz : lh) : sz * 1.4
+        const lines = Math.max(1, Math.ceil(text.length / 70))
+        const pxH = lines * effectiveLh + 8
+        const pct = (pxH / 720) * 100
+        return Math.max(4, Math.min(24, pct))
+      }
+      const resolveSolid = (v: string | undefined, fallback: string): string => {
+        if (!v) return fallback
+        const hex = /#([0-9a-fA-F]{3,6})\b/.exec(v)
+        if (hex) return colorOf('#' + hex[1], fallback)
+        const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(v)
+        if (rgb) return colorOf(rgb[0], fallback)
+        return fallback
+      }
+      let y = 5
+      const addBlock = (b: DeckBlock) => {
+        if (y > 92) return
+        if (b.y > 92) b.y = 92
+        if (b.y + b.h > 96) b.h = Math.max(4, 96 - b.y)
+        blocks.push(b)
+        y = Math.min(92, b.y + b.h + 2)
+      }
+      // collect direct children
+      const children = Array.from(secEl.children) as unknown as Element[]
+      for (const ch of children) {
+        if (skipTag(ch)) continue
+        const cs = styleFor(ch as unknown as Element, deckCtx!)
+        // images with data: URL
+        const imgEl = ch.tagName?.toLowerCase() === 'img' ? ch as unknown as Element : (ch.querySelector('img') as unknown as Element | null)
+        // grid detection
+        const disp = (cs['display'] ?? '').trim().toLowerCase()
+        let gridCols = 0
+        if (disp === 'grid' || disp.includes('grid')) {
+          const gtc = cs['grid-template-columns'] ?? ''
+          const rep = /repeat\s*\(\s*(\d+)\s*,/.exec(gtc)
+          if (rep) gridCols = Number(rep[1])
+          else if (gtc) {
+            const tracks = gtc.trim().split(/\s+/).filter(Boolean)
+            // count 1fr or px tracks
+            gridCols = tracks.length
+            if (gridCols === 1 && tracks[0] === 'none') gridCols = 0
+          }
+        }
+        // also check class g3/g2/g4 via gridCols fallback (if display not set but g3)
+        if (!gridCols) {
+          const cl = ch.getAttribute('class') ?? ''
+          if (/\bg4\b/.test(cl)) gridCols = 4
+          else if (/\bg3\b/.test(cl)) gridCols = 3
+          else if (/\bg2\b/.test(cl)) gridCols = 2
+        }
+        // if gridCols and has card children -> card path (spec: container split into N columns)
+        const isGrid = gridCols >= 2
+        if (isGrid) {
+          const cardChildren = Array.from(ch.children).filter((c) => (c as Element).classList?.contains('card')) as unknown as Element[]
+          const items = cardChildren.length ? cardChildren : Array.from(ch.children) as unknown as Element[]
+          const cols = cardChildren.length ? cardChildren.length : gridCols
+          const cardW = (90 - (cols - 1) * 2) / cols
+          const curY = y
+          let maxH = 6
+          for (let ci = 0; ci < items.length && ci < cols; ci++) {
+            const card = items[ci] as unknown as Element
+            const cardStyle = styleFor(card as unknown as Element, deckCtx!)
+            const bgVal = cardStyle['background'] || cardStyle['background-color'] || deckCtx!.vars['--surface'] || '#FFFFFF'
+            const fillColor = resolveSolid(bgVal, '#FFFFFF')
+            const borderRaw = cardStyle['border'] || cardStyle['border-top'] || ''
+            const borderHex = /#([0-9a-fA-F]{3,6})\b/.exec(borderRaw)
+            const borderColor = borderHex ? colorOf('#' + borderHex[1], '') : ''
+            // radius
+            const radRaw = cardStyle['border-radius'] || cardStyle['--radius'] || ''
+            const radM = /(\d+(?:\.\d+)?)px/.exec(radRaw)
+            const hasRadius = !!radM && Number(radM[1]) > 0
+            const hEl = card.querySelector('h1,h2,h3,h4,b,strong') as unknown as Element | null
+            const pEl = card.querySelector('p') as unknown as Element | null
+            const hText = hEl ? (hEl.textContent ?? '').replace(/\s+/g, ' ').trim() : ''
+            const pText = pEl ? (pEl.textContent ?? '').replace(/\s+/g, ' ').trim() : (card.textContent ?? '').replace(/\s+/g, ' ').trim()
+            // heading block inside card box
+            const cx = 5 + ci * (cardW + 2)
+            // card container block
+            // emit card background shape (fill) -> separate card box
+            // card heading
+            const cardHText = hText || ''
+            const cardPText = cardHText && pText === cardHText ? '' : pText
+            // estimate inner heights
+            const headStyle = hEl ? styleFor(hEl as unknown as Element, deckCtx!) : {}
+            const headColor = resolveSolid(headStyle['color'] || cardStyle['color'] || '', slideFg)
+            const headSize = parseFontSize(headStyle['font-size'] || cardStyle['font-size']) ?? 20
+            const headBold = (headStyle['font-weight'] ?? '').includes('600') || (headStyle['font-weight'] ?? '').includes('700') || (headStyle['font-weight'] ?? '').includes('800') || hEl?.tagName?.toLowerCase() === 'b' || hEl?.tagName?.toLowerCase() === 'strong'
+            // card fill/border/geom
+            const fill: DeckBlock['fill'] = { kind: 'solid', color: fillColor }
+            const line = borderColor ? { color: borderColor, width: 1 } : undefined
+            // emit heading block inside card area (inset)
+            // Instead of nested, emit as separate text blocks positioned inside card columns + card background
+            // card background shape
+            const cardH = 22
+            // clamp y
+            const cy = Math.min(curY, 92 - cardH)
+            // background fill block (the card itself)
+            const bgBlock: DeckBlock = { x: cx, y: cy, w: cardW, h: cardH, lines: [], kind: 'text', fill, ...(line ? { line } : {}), ...(hasRadius ? { geom: 'roundRect' } : {}) }
+            blocks.push(bgBlock)
+            // heading text inside card
+            if (cardHText) {
+              const hb: DeckBlock = { x: cx + 1, y: cy + 1.5, w: cardW - 2, h: 6, lines: [cardHText], kind: 'text', color: headColor, size: headSize, ...(headBold ? { } : {}) }
+              // bold flag not a DeckBlock field separately, but we can pass via color/size; bold encoded as weight not needed per block? keep via paras? use size+color, bold via text style not block — emit as text block with color/size
+              // for bold, we set size already; pptx will render bold via run if paras present. For now add as block with color/size.
+              // inject bold by using paras with run bold when available
+              const runBold = headBold || !!hEl
+              if (runBold) {
+                hb.lines = [cardHText]
+                // store bold via not-standard but pptx can read paras; we add paras for bold
+                ;(hb as unknown as { paras?: unknown }).paras = [{ runs: [{ text: cardHText, bold: true, color: headColor, size: headSize }] }]
+              }
+              blocks.push(hb)
+            }
+            if (cardPText) {
+              // check if cardPText already equals heading, skip duplicate
+              const isDup = cardPText === cardHText
+              if (!isDup) {
+                const bodyStyle = pEl ? styleFor(pEl as unknown as Element, deckCtx!) : {}
+                const bodyColor = resolveSolid(bodyStyle['color'] || '', '#55596A')
+                // dim / kicker use declared colour already captured
+                const pb: DeckBlock = { x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardPText], kind: 'text', color: bodyColor }
+                blocks.push(pb)
+              }
+            }
+            // images inside card?
+            const cardImg = card.querySelector('img') as unknown as Element | null
+            if (cardImg) {
+              const src = cardImg.getAttribute('src') ?? ''
+              if (src.startsWith('data:')) {
+                blocks.push({ x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardImg.getAttribute('alt') ?? 'image'], kind: 'image', alt: cardImg.getAttribute('alt') ?? 'image', mediaRef: src.slice(0, 80) })
+              }
+            }
+            maxH = Math.max(maxH, cardH)
+          }
+          y = Math.min(92, curY + maxH + 2)
+          continue
+        }
+        // image child (non-grid)
+        if (imgEl && (imgEl.getAttribute('src') ?? '').startsWith('data:')) {
+          const src = imgEl.getAttribute('src') ?? ''
+          const alt = imgEl.getAttribute('alt') ?? 'image'
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          continue
+        }
+        if (ch.tagName?.toLowerCase() === 'img' && (ch.getAttribute('src') ?? '').startsWith('data:')) {
+          const src = ch.getAttribute('src') ?? ''
+          const alt = ch.getAttribute('alt') ?? 'image'
+          addBlock({ x: 5, y, w: 90, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          continue
+        }
+        // text block
+        const tag = ch.tagName?.toLowerCase()
+        let text = (ch.textContent ?? '').replace(/\s+/g, ' ').trim()
+        // if container has nested structure but not grid, use its text
+        if (!text) continue
+        let color = resolveSolid(cs['color'], slideFg)
+        // .dim / .kicker use declared colour already via cs
+        let size = parseFontSize(cs['font-size'])
+        // fallback per tag if no size
+        if (!size) {
+          if (tag === 'h1') size = 76
+          else if (tag === 'h2') size = 48
+          else if (tag === 'h3') size = 32
+        }
+        const bold = (cs['font-weight'] ?? '').includes('600') || (cs['font-weight'] ?? '').includes('700') || (cs['font-weight'] ?? '').includes('800') || ch.querySelector('strong,b') != null
+        const lineH = cs['line-height']
+        const h = estimateH(text, size, lineH)
+        const blk: DeckBlock = { x: 5, y, w: 90, h, lines: [text], kind: 'text', color, ...(size ? { size } : {}) }
+        // bold via paras if needed for pptx fidelity
+        if (bold) {
+          ;(blk as unknown as { paras?: unknown }).paras = [{ runs: [{ text, bold: true, color, size }] }]
+        }
+        addBlock(blk)
+      }
+      // override bg/fg for slide (instead of old crude)
+      // we already have slideBg/slideFg; patch after loop by replacing the slide push logic below
+      // store on a hidden property via closure var -> apply after blocks built
+      // we need to communicate to outer slides.push; use a per-slide override map
+      ;(blocks as unknown as { __flowBg?: string; __flowFg?: string; __flowGrad?: unknown }).__flowBg = slideBg
+      ;(blocks as unknown as { __flowFg?: string }).__flowFg = slideFg
+      ;(blocks as unknown as { __flowGrad?: unknown }).__flowGrad = flowGrad
     } else {
       let y = 5
       const addTextBlock = (text: string, size?: number) => {
@@ -530,14 +784,25 @@ export function htmlToDeckModel(html: string): DeckModel {
       const t = textFromHtml(sec)
       blocks.push({ x: 5, y: 5, w: 90, h: 90, lines: [t || '(empty)'], kind: 'text' })
     }
-    if (fg && fg !== '#111111') {
-      for (const b of blocks) if (!b.color) b.color = fg
+    const flowBg = (blocks as unknown as { __flowBg?: string }).__flowBg
+    const flowFg = (blocks as unknown as { __flowFg?: string }).__flowFg
+    if (flowBg !== undefined) {
+      delete (blocks as unknown as { __flowBg?: string }).__flowBg
+      delete (blocks as unknown as { __flowFg?: string }).__flowFg
+      delete (blocks as unknown as { __flowGrad?: unknown }).__flowGrad
+      const finalBg = flowBg
+      const finalFg = flowFg ?? '#111111'
+      slides.push({ bg: finalBg, fg: finalFg, blocks })
+    } else {
+      if (fg && fg !== '#111111') {
+        for (const b of blocks) if (!b.color) b.color = fg
+      }
+      if (grad) {
+        const fill = { kind: 'gradient' as const, color: grad.color, color2: grad.color2, angle: grad.angle }
+        blocks.unshift({ x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'text', fill })
+      }
+      slides.push({ bg, fg, blocks })
     }
-    if (grad) {
-      const fill = { kind: 'gradient' as const, color: grad.color, color2: grad.color2, angle: grad.angle }
-      blocks.unshift({ x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'text', fill })
-    }
-    slides.push({ bg, fg, blocks })
   }
   return { version: 2, width: 1280, height: 720, slides }
 }

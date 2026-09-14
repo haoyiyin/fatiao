@@ -124,6 +124,66 @@ function tmpFile(buf, name){
   ok((model.slides[1].bg||'').toUpperCase()==='#FFFFFF', `inner page stays white got ${model.slides[1].bg}`)
 }
 
+// 3f. flow deck (html-deck skill) — dark bg, styled h1, cards with surface fill at distinct x
+{
+  const html = `<!doctype html><html><head><style>
+:root{--bg:#1a1b26;--text-1:#c0caf5;--accent:#7aa2f7;--surface:#24283b;--grad:linear-gradient(135deg,#7aa2f7 0%,#bb9af7 100%);--radius:12px}
+section{background:var(--bg);color:var(--text-1)}
+.kicker{font-size:14px;color:var(--accent)}
+h1{font-size:76px;color:var(--text-1)}
+.grid.g3{display:grid;grid-template-columns:repeat(3,1fr)}
+.card{background:var(--surface);border-radius:12px;border:1px solid rgba(0,0,0,.1)}
+</style></head><body>
+<div class="deck">
+  <section class="slide" data-page="1">
+    <p class="kicker">KICK</p>
+    <h1>Big Title</h1>
+    <div class="grid g3">
+      <div class="card"><h3>A</h3><p>desc a</p></div>
+      <div class="card"><h3>B</h3><p>desc b</p></div>
+      <div class="card"><h3>C</h3><p>desc c</p></div>
+    </div>
+  </section>
+  <section class="slide" data-page="2"><h2>Second</h2><p>hello</p></section>
+</div>
+</body></html>`
+  const model = ef.htmlToDeckModel(html)
+  ok(model.slides.length===2, `flow deck 2 slides got ${model.slides.length}`)
+  const s0 = model.slides[0]
+  ok((s0.bg||'').toUpperCase()==='#1A1B26', `flow deck slide bg dark navy got ${s0.bg}`)
+  ok((s0.bg||'').toUpperCase()!=='#FFFFFF', 'flow deck bg not FFFFFF')
+  const h1block = s0.blocks.find(b=> b.lines?.some(l=> l.includes('Big Title')))
+  ok(!!h1block, 'flow deck h1 block present')
+  ok(h1block.size===76, `flow deck h1 size 76 got ${h1block.size}`)
+  ok((h1block.color||'').toUpperCase()==='#C0CAF5', `flow deck h1 color light got ${h1block.color}`)
+  const fillBlocks = s0.blocks.filter(b=> b.fill && b.fill.kind==='solid' && (b.fill.color||'').toUpperCase()==='#24283B')
+  ok(fillBlocks.length===3, `flow deck 3 card fills surface got ${fillBlocks.length} ${fillBlocks.map(b=>b.fill.color).join(',')}`)
+  const xs = fillBlocks.map(b=>b.x).sort((a,b)=>a-b)
+  ok(xs.length===3 && xs[0]<xs[1] && xs[1]<xs[2] && (xs[2]-xs[0])>10, `flow deck 3 distinct x ${xs.join(',')}`)
+  for (const fb of fillBlocks) ok(fb.geom==='roundRect', `flow deck card geom roundRect got ${fb.geom}`)
+}
+
+// 3g. flow deck gradient cover asserts gradient fill block with two colours and non-zero angle
+{
+  const html = `<!doctype html><html><head><style>
+:root{--bg:#1a1b26;--text-1:#c0caf5;--grad:linear-gradient(135deg,#7aa2f7 0%,#bb9af7 100%)}
+section.cover{background:linear-gradient(135deg,#7aa2f7 0%,#bb9af7 100%);color:#fff}
+section{background:var(--bg);color:var(--text-1)}
+</style></head><body>
+<div class="deck">
+  <section class="slide cover" data-page="1"><h1>Cover</h1></section>
+  <section class="slide" data-page="2"><h1>Next</h1></section>
+</div></body></html>`
+  const model = ef.htmlToDeckModel(html)
+  ok(model.slides.length===2, 'flow gradient deck 2 slides')
+  const cover = model.slides[0]
+  const g = cover.blocks.find(b=> b.fill && b.fill.kind==='gradient')
+  ok(!!g, 'flow gradient cover has gradient fill block')
+  ok((g.fill.color||'').toUpperCase()==='#7AA2F7' && (g.fill.color2||'').toUpperCase()==='#BB9AF7', `flow gradient colours got ${g.fill.color}/${g.fill.color2}`)
+  ok(typeof g.fill.angle==='number' && g.fill.angle!==0, `flow gradient angle non-zero got ${g.fill.angle}`)
+  ok(g.x===0 && g.y===0 && g.w===100 && g.h===100, `flow gradient full-bleed 0,0,100,100 got ${g.x},${g.y},${g.w},${g.h}`)
+}
+
 // 3b. no marker => 1 page
 {
   const html = `<p>just a webpage</p><p>second para</p>`

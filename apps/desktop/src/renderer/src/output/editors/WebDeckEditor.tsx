@@ -27,13 +27,14 @@ import {
 const DESIGN_W = 1920
 const DESIGN_H = 1080
 const THUMB_W = 160
-const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads'
+const LIVE_SANDBOX = 'allow-scripts allow-modals allow-downloads'
 
 function isLiveDeckHtml(html: string): boolean {
-  if (/runtime\.js/i.test(html)) return true
+  const hasScript = /<script/i.test(html)
+  if (/runtime\.js/i.test(html)) return hasScript
   const hasDeck = /<div[^>]*class=["'][^"']*\bdeck\b/i.test(html)
   const hasSlide = /<section[^>]*class=["'][^"']*\bslide\b/i.test(html)
-  return hasDeck && hasSlide
+  return hasDeck && hasSlide && hasScript
 }
 
 function detectCanvas(html: string): { w: number; h: number } {
@@ -54,6 +55,35 @@ function notesFromPage(outerHtml: string): string {
   } catch { return '' }
 }
 
+/**
+ * Bridge prepended into the live deck blob.
+ *
+ * The deck runs in an OPAQUE origin (no allow-same-origin) so its scripts cannot
+ * reach window.parent.api - that bridge exposes agentRun with permissionMode
+ * 'full', which a downloaded deck must never be able to call. Cost of the opaque
+ * origin: the editor can no longer read contentWindow.location, so slide sync
+ * and the presenter key travel over postMessage instead.
+ *
+ * Also swallows S/S in the capture phase: runtime.js would otherwise window.open
+ * its own presenter window, which Electron's setWindowOpenHandler denies (the user
+ * would get a blocked-popup alert). The editor overlay opens instead.
+ */
+const DECK_BRIDGE_SCRIPT = `<script>(function(){
+function idx(){var m=/^#\\/(\\d+)/.exec(location.hash||'');return m?parseInt(m[1],10)-1:-1}
+function post(){try{parent.postMessage({__fatiaoDeck:idx(),__fatiaoCount:document.querySelectorAll('.slide').length},'*')}catch(e){}}
+addEventListener('hashchange',post);addEventListener('load',post);setTimeout(post,0);setTimeout(post,400);
+addEventListener('message',function(e){var d=e.data;if(d&&typeof d.__fatiaoGoto==='number'){var n=d.__fatiaoGoto+1;if(location.hash!=='#/'+n)location.hash='#/'+n}});
+addEventListener('keydown',function(e){if((e.key==='s'||e.key==='S')&&!e.metaKey&&!e.ctrlKey){e.preventDefault();e.stopImmediatePropagation();try{parent.postMessage({__fatiaoPresenter:true},'*')}catch(_){}}},true);
+})()</script>`
+
+/** Insert the bridge before the deck's own scripts (they sit at the end of body). */
+function injectDeckBridge(html: string): string {
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, DECK_BRIDGE_SCRIPT + '</head>')
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + DECK_BRIDGE_SCRIPT)
+  if (/<script/i.test(html)) return html.replace(/<script/i, DECK_BRIDGE_SCRIPT + '<script')
+  return DECK_BRIDGE_SCRIPT + html
+}
+
 interface WebDeckEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent, kind?: DraftKind) => void
@@ -65,11 +95,10 @@ function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
 }
 
 function thumbSrcDocFromPage(pageHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
-  const thumbH = Math.round((THUMB_W * canvasH) / canvasW)
   const scale = THUMB_W / canvasW
   const thumbChrome = `<style id="ft-webdeck-thumb-style">
-html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${THUMB_W}px!important;height:${thumbH}px!important;background:transparent!important}
-body>*{transform:scale(${scale});transform-origin:top left;}
+html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${canvasW}px!important;height:${canvasH}px!important}
+body{transform:scale(${scale});transform-origin:top left;width:${canvasW}px!important;height:${canvasH}px!important}
 section,.slide,.deck{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important}
 </style>`
   // sanitize page html alone
@@ -156,11 +185,30 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
       setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null })
       return
     }
-    const blob = new Blob([liveHtml], { type: 'text/html;charset=utf-8' })
+    const blob = new Blob([injectDeckBridge(liveHtml)], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return url })
     return () => URL.revokeObjectURL(url)
   }, [isLive, liveHtml])
+
+  // Slide + presenter messages from the live deck. The deck runs in an opaque origin,
+  // so e.source must be checked; the origin itself cannot be inspected.
+  useEffect(() => {
+    if (!isLive) return
+    const onMessage = (e: MessageEvent) => {
+      const frame = stageRef.current
+      if (!frame || e.source !== frame.contentWindow) return
+      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoPresenter?: unknown } | null
+      if (!d) return
+      if (typeof d.__fatiaoDeck === 'number') {
+        const next = d.__fatiaoDeck
+        if (next >= 0 && next < pagesRef.current.length) setSelectedIndex((prev) => (prev === next ? prev : next))
+      }
+      if (d.__fatiaoPresenter) setPresenter((v) => !v)
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [isLive])
 
   useEffect(() => {
     const host = stageHostRef.current
@@ -212,9 +260,14 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
   const handleStageLoad = useCallback(() => {
     const iframe = stageRef.current
     if (!iframe) return
+    // LIVE decks run cross-origin (opaque sandbox) on purpose: there is nothing to
+    // strip and no contentDocument to reach. Slide sync + the presenter key travel
+    // over the postMessage bridge injected into the blob (see DECK_BRIDGE_SCRIPT).
+    if (isLiveRef.current) return
     const doc = iframe.contentDocument
     if (!doc) return
-    if (isLiveRef.current) return
+    stripScripts(doc)
+    stripUnsafeOfficeHtml(doc)
     stripScripts(doc)
     stripUnsafeOfficeHtml(doc)
     // make body contenteditable
@@ -306,10 +359,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     frozenSrcDocRef.current = null
     setSelectedIndex(i)
     if (isLiveRef.current) {
-      const win = stageRef.current?.contentWindow
-      if (win) {
-        try { win.location.hash = `#/${i + 1}` } catch { /* blob hash */ }
-      }
+      try { stageRef.current?.contentWindow?.postMessage({ __fatiaoGoto: i }, '*') } catch { /* frame gone */ }
     }
   }
 
@@ -460,6 +510,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
                 sandbox={LIVE_SANDBOX}
                 src={liveBlobUrl ?? undefined}
                 title="Live deck"
+                onLoad={handleStageLoad}
                 style={{ width: canvas.w, height: canvas.h, transform: `scale(${stageScale})`, transformOrigin: 'top left', border: 0, position: 'absolute', top: 0, left: 0, background: '#fff' }}
               />
             ) : (

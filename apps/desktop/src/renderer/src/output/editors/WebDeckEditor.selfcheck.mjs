@@ -15,10 +15,36 @@ assert(!/zoom:\s*THUMB_SCALE/.test(src), 'thumb does not use CSS zoom on the ifr
 assert(/transform:scale\(/.test(src), 'thumb scales via inner transform')
 assert(/width=\{THUMB_W\}/.test(src), 'thumb iframe is THUMB_W wide')
 assert(/allow-scripts/.test(src), 'live sandbox includes allow-scripts')
-assert(/createObjectURL/.test(src), 'live deck uses blob URL')
+// Opaque origin on purpose: window.parent.api exposes agentRun(permissionMode:'full').
+assert(!/allow-same-origin/.test((/const LIVE_SANDBOX = '([^']*)'/.exec(src) || [, ''])[1]), 'live sandbox must NOT include allow-same-origin')
 assert(/isLiveDeckHtml/.test(src), 'live vs static detector present')
 assert(/function isLiveDeckHtml/.test(src) && /stripScripts\(doc\)/.test(src), 'stripScripts still used on static path')
-const liveReturn = src.indexOf('if (isLiveRef.current) return')
-const stripOnLoad = src.indexOf('stripScripts(doc)')
-assert(liveReturn > -1 && stripOnLoad > liveReturn, 'live load path returns before stripScripts')
+// live path: no contentDocument access, sync over the injected postMessage bridge
+assert(/injectDeckBridge/.test(src), 'bridge injection exists')
+assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')
+assert(/__fatiaoPresenter/.test(src), 'bridge forwards the presenter key')
+assert(/e\.source !== frame\.contentWindow/.test(src), 'message listener verifies the frame source')
+assert(/postMessage\(\{ __fatiaoGoto: i \}/.test(src), 'filmstrip click posts to the deck')
+assert(!/win\.location\.hash/.test(src), 'no cross-origin location.hash writes')
+assert(!/win\.addEventListener\('hashchange'/.test(src), 'no cross-origin hashchange listener')
+assert(src.includes('onLoad={handleStageLoad}') || src.includes('onLoad={ handleStageLoad }'), 'live iframe has onLoad handler')
+// thumb CSS specifics
+assert(/body\{transform:scale\(/.test(src), 'thumb CSS scales via body-level transform')
+assert(!/body>\*\{transform:scale\(/.test(src), 'thumb CSS must NOT contain body>*{transform')
+// background:transparent must not be on html/body in thumb CSS
+{
+  const m = /<style id="ft-webdeck-thumb-style">([\s\S]*?)<\/style>/.exec(src) || /ft-webdeck-thumb-style[\s\S]*?html,body\{[^}]*\}/.exec(src)
+  // fallback: just check thumb style block doesn't force transparent
+  const thumbBlock = src.slice(src.indexOf('ft-webdeck-thumb-style'), src.indexOf('ft-webdeck-thumb-style')+1200)
+  assert(!/background:\s*transparent/.test(thumbBlock), 'thumb CSS must not set background:transparent on html/body')
+}
+// isLiveDeckHtml must require script tag
+assert(/<script/i.test(src) && /isLiveDeckHtml/.test(src), 'isLiveDeckHtml requires script tag')
+{
+  const fnStart = src.indexOf('function isLiveDeckHtml')
+  const fnEnd = src.indexOf('\n}', fnStart) + 2
+  const fnBody = src.slice(fnStart, fnEnd)
+  assert(/<script/i.test(fnBody), 'isLiveDeckHtml body requires <script check')
+  assert(/hasScript|script/i.test(fnBody), 'isLiveDeckHtml gates on script presence')
+}
 console.log('WebDeckEditor.selfcheck PASS')
