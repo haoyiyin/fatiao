@@ -51,7 +51,7 @@ import { clearRun } from './toolCircuitBreaker'
 import { assistantMessageText } from './followUps'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
-import { abortKeepQueue } from './queueOps'
+import { installStopKeepsQueue } from './queueOps'
 import {
   attachResidentForwarder,
   computeSkillFingerprint,
@@ -387,6 +387,7 @@ export async function runPiGoal(
       settingsManager,
     })
     session = created.session
+    installStopKeepsQueue(session)
     setResident(sessionId, {
       session,
       manager: sessionManager,
@@ -612,14 +613,13 @@ export async function runPiGoal(
 
   const onAbort = () => {
     cancelAllSubagents(sessionId, 'parent_abort')
-    // clearQueue first — agent-loop drains followUp after a tool turn even on abort.
-    void abortKeepQueue(session).catch(() => {})
+    void session.abort().catch(() => {})
   }
 
   if (signal.aborted) {
     unsubscribe()
     await cancelAndDrainSubagents(sessionId, 'parent_abort')
-    void abortKeepQueue(session).catch(() => {})
+    void session.abort().catch(() => {})
     try {
       await finishLearn()
     } finally {

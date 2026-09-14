@@ -26,7 +26,7 @@ export interface QueueHost {
 }
 
 // Re-add a cleared native queue (best-effort) so a failed op loses nothing.
-export async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Promise<void> {
+async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Promise<void> {
   for (const s of cleared.steering) {
     try { await host.steer(s) } catch { /* best-effort */ }
   }
@@ -35,14 +35,50 @@ export async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost
   }
 }
 
-/** Abort the live turn without letting the agent-loop drain followUp into a new prompt. */
-export async function abortKeepQueue(
-  session: QueueHost & { abort(): Promise<void> },
-): Promise<QueueSnapshot> {
-  const snap = session.clearQueue()
-  try { await session.abort() } catch { /* settling */ }
-  await restoreNativeQueue(snap, session)
-  return snap
+type TurnHook = (ctx: unknown, signal?: AbortSignal) => boolean | Promise<boolean>
+
+/**
+ * Stop must not eat the queued follow-ups.
+ *
+ * pi drains followUp at a turn boundary and `abort()` does NOT gate that drain:
+ * a queued message is injected as a fresh (already-aborting) turn right after
+ * Stop — it vanishes from the queue and shows up as a stray user turn.
+ * (`stopKeepsQueue.selfcheck.mjs` proves it against the real pi Agent.)
+ *
+ * The loop's own escape hatch is `config.shouldStopAfterTurn` (checked right
+ * before the drain): bailing there ends the run BEFORE the queue is touched, so
+ * the queue and its UI mirror stay as-is — no clear/restore, no flicker.
+ *
+ * Version note: pi 0.84 wires `agent.shouldStopAfterTurn` into that config;
+ * 0.80.x (what this app runs) only honours the config field, so we patch the
+ * per-run config too. Hooks set by pi are chained, never clobbered.
+ */
+export function installStopKeepsQueue(agent: object): void {
+  const a = agent as {
+    signal?: AbortSignal
+    shouldStopAfterTurn?: TurnHook
+    createLoopConfig?: (options?: unknown) => Record<string, unknown> | undefined
+  }
+  const prev = a.shouldStopAfterTurn
+  const stopHook: TurnHook = async (ctx, signal) => {
+    // 0.80.x does not pass the signal; fall back to the live run's.
+    if ((signal ?? a.signal)?.aborted) return true
+    return prev ? (await prev(ctx, signal)) === true : false
+  }
+  a.shouldStopAfterTurn = stopHook
+  const orig = a.createLoopConfig
+  if (typeof orig === 'function') {
+    a.createLoopConfig = function (this: unknown, options?: unknown) {
+      const cfg = orig.call(this, options)
+      // Dispatch through the field so the per-run semantics match 0.84.x
+      // (there the config is rebuilt from the current field at each run start).
+      if (cfg && cfg.shouldStopAfterTurn === undefined) {
+        cfg.shouldStopAfterTurn = (ctx: unknown, signal?: AbortSignal) =>
+          a.shouldStopAfterTurn ? a.shouldStopAfterTurn(ctx, signal) : false
+      }
+      return cfg
+    }
+  }
 }
 
 function isQueueLocator(v: unknown): v is QueueLocator {

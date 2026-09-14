@@ -18,22 +18,15 @@ assert.ok(src.includes('export async function editInQueue'), 'must export editIn
 assert.ok(src.includes('export async function removeAt'), 'must export removeAt')
 assert.ok(src.includes('export async function removeFromQueue'), 'must export removeFromQueue')
 assert.ok(src.includes('export async function promoteQueue'), 'must export promoteQueue')
-assert.ok(src.includes('export async function abortKeepQueue'), 'must export abortKeepQueue')
-assert.ok(src.includes('export async function restoreNativeQueue'), 'must export restoreNativeQueue')
+assert.ok(src.includes('export function installStopKeepsQueue'), 'must export installStopKeepsQueue')
+assert.ok(!src.includes('abortKeepQueue'), 'clear/restore abort dance must stay deleted (UI flicker)')
 {
-  const fn = src.indexOf('export async function abortKeepQueue')
-  const clearAt = src.indexOf('session.clearQueue()', fn)
-  const abortAt = src.indexOf('session.abort()', fn)
-  const restoreAt = src.indexOf('restoreNativeQueue(snap, session)', fn)
-  assert.ok(fn >= 0 && clearAt > fn && abortAt > clearAt && restoreAt > abortAt, 'abortKeepQueue order: clear → abort → restore')
-}
-{
-  const pi = read('piSession.ts')
-  const worker = read('sandbox/agentWorker.ts')
-  assert.ok(pi.includes('abortKeepQueue(session)'), 'inproc abort uses abortKeepQueue')
-  assert.ok(!/void session\.abort\(\)/.test(pi), 'inproc abort must not call session.abort() directly')
-  assert.ok(worker.includes('abortKeepQueue(session)'), 'worker abort uses abortKeepQueue')
-  assert.ok(!/activeSession\?\.abort\(\)/.test(worker), 'worker abort must not call session.abort() directly')
+  const fn = src.indexOf('export function installStopKeepsQueue')
+  const body = src.slice(fn, fn + 1400)
+  assert.ok(/if \(\(signal \?\? a\.signal\)\?\.aborted\) return true/.test(body), 'guard bails on the aborted signal (0.80.x passes none)')
+  assert.ok(body.includes('shouldStopAfterTurn'), 'guard uses the loop config escape hatch')
+  assert.ok(body.includes('createLoopConfig'), 'guard patches the per-run loop config (0.80.x did not wire the field)')
+  assert.ok(body.includes('prev'), 'existing hook is chained, not clobbered')
 }
 assert.ok(/function clearAndSplit/.test(src), 'clearAndSplit must exist')
 // unchanged string branch literals
@@ -297,7 +290,7 @@ async function removeFromQueue(host, text) {
   assert.equal(h.calls[0].op, 'clearQueue')
   assert.equal(h.calls[1].op, 'abort')
   assert.deepEqual(h.queue, { steering: ['S'], followUp: ['A', 'B'] })
-  console.log('PASS abortKeepQueue order: clear then abort then restore')
+  console.log('PASS clear→abort→restore replica still loses nothing')
 }
 
 // Also try real TS import via --experimental-strip-types when available (best-effort)

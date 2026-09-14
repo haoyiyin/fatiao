@@ -6,7 +6,7 @@ import {
   useLayoutEffect,
   useRef,
 } from 'react'
-import type { ClipboardEvent, KeyboardEvent } from 'react'
+import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react'
 
 import type { Attachment, RefSegment } from '../types/session'
 
@@ -593,11 +593,16 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       [focusRoot, insertChip, removeChip, insertAttachment, removeAttachment, setText, clear],
     )
 
-    const handleInput = useCallback((e: { nativeEvent: InputEvent }) => {
+    const handleInput = useCallback((e: FormEvent<HTMLDivElement>) => {
       const root = rootRef.current
       if (!root) return
-      const itype = e.nativeEvent.inputType
-      if (isComposing(e) || itype === 'insertCompositionText' || itype === 'insertFromComposition') {
+      const ne = e.nativeEvent as InputEvent
+      if (
+        composingRef.current ||
+        ne.isComposing === true ||
+        ne.inputType === 'insertCompositionText' ||
+        ne.inputType === 'insertFromComposition'
+      ) {
         composingRef.current = true
         syncEmptyAttr(root, true)
         return
