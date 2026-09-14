@@ -18,15 +18,14 @@ assert.ok(src.includes('export async function editInQueue'), 'must export editIn
 assert.ok(src.includes('export async function removeAt'), 'must export removeAt')
 assert.ok(src.includes('export async function removeFromQueue'), 'must export removeFromQueue')
 assert.ok(src.includes('export async function promoteQueue'), 'must export promoteQueue')
-assert.ok(src.includes('export function installStopKeepsQueue'), 'must export installStopKeepsQueue')
-assert.ok(!src.includes('abortKeepQueue'), 'clear/restore abort dance must stay deleted (UI flicker)')
+assert.ok(src.includes('export async function abortKeepingQueue'), 'must export abortKeepingQueue')
+assert.ok(!src.includes('installStopKeepsQueue'), 'loop-config hook must stay deleted (it cannot stop the session-level continue)')
 {
-  const fn = src.indexOf('export function installStopKeepsQueue')
+  const fn = src.indexOf('export async function abortKeepingQueue')
   const body = src.slice(fn, fn + 1400)
-  assert.ok(/if \(\(signal \?\? a\.signal\)\?\.aborted\) return true/.test(body), 'guard bails on the aborted signal (0.80.x passes none)')
-  assert.ok(body.includes('shouldStopAfterTurn'), 'guard uses the loop config escape hatch')
-  assert.ok(body.includes('createLoopConfig'), 'guard patches the per-run loop config (0.80.x did not wire the field)')
-  assert.ok(body.includes('prev'), 'existing hook is chained, not clobbered')
+  assert.ok(body.includes('messages.splice(0)'), 'queue messages are lifted out during the abort')
+  assert.ok(body.includes('await session.abort()'), 'abort runs inside the hold')
+  assert.ok(body.includes('splice(0, 0, ...h.items)'), 'items go back in order afterwards')
 }
 assert.ok(/function clearAndSplit/.test(src), 'clearAndSplit must exist')
 // unchanged string branch literals

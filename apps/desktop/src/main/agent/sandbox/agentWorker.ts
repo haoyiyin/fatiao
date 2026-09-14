@@ -14,7 +14,7 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
-import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, installStopKeepsQueue } from '../queueOps'
+import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -611,7 +611,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       settingsManager,
     })
     session = created.session
-    installStopKeepsQueue(session.agent)
     // Attach the resident forwarder once; it survives the run (session is resident).
     attachResidentForwarder(session)
     activeSession = session
@@ -1023,7 +1022,8 @@ function main(): void {
       aborted = true
       if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
       activeParentAbort?.abort()
-      void activeSession?.abort().catch(() => {})
+      // Hold the queue across the abort so pi's post-run auto-continue can't send it.
+      if (activeSession) void abortKeepingQueue(activeSession).catch(() => {})
       return
     }
 

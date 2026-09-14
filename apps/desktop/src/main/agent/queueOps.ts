@@ -35,58 +35,48 @@ async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Prom
   }
 }
 
-type TurnHook = (ctx: unknown, signal?: AbortSignal) => boolean | Promise<boolean>
+// ── Stop must leave the queue alone (KEEP 2026-09-14) ─────────────────────
+//
+// pi's AgentSession auto-continues after a run:
+//   _runAgentPrompt:  while (await this._handlePostAgentRun()) await this.agent.continue()
+//   _handlePostAgentRun -> return this.agent.hasQueuedMessages()
+// and Agent.continue() drains steering/followUp into a FRESH run (new abort
+// controller → not aborted → the model actually answers it). So on Stop the
+// queued message is sent anyway and the queue looks empty afterwards. The loop
+// config (`shouldStopAfterTurn`) can NOT prevent it — the trigger is outside the
+// loop (proved: tmp probe + stopKeepsQueue.selfcheck.mjs).
+//
+// Fix: lift the Agent-level queues out for the duration of the abort. The session
+// mirror (the UI's source) is untouched, so the strip keeps showing the queue and
+// no queue_update fires; `hasQueuedMessages()` is false for the whole window (no
+// auto-continue), and the items go back in order once the run settles. Delivery
+// semantics afterwards are unchanged (the next run's end drains them).
+interface QueueLike {
+  messages: unknown[]
+}
 
-/**
- * Stop must not eat the queued follow-ups.
- *
- * pi drains followUp at a turn boundary and `abort()` does NOT gate that drain:
- * a queued message is injected as a fresh (already-aborting) turn right after
- * Stop — it vanishes from the queue and shows up as a stray user turn.
- * (`stopKeepsQueue.selfcheck.mjs` proves it against the real pi Agent.)
- *
- * The loop's own escape hatch is `config.shouldStopAfterTurn` (checked right
- * before the drain): bailing there ends the run BEFORE the queue is touched, so
- * the queue and its UI mirror stay as-is — no clear/restore, no flicker.
- *
- * Version note: pi 0.84 wires `agent.shouldStopAfterTurn` into that config;
- * 0.80.x (what this app runs) only honours the config field, so we patch the
- * per-run config too. Hooks set by pi are chained, never clobbered.
- */
-export function installStopKeepsQueue(agent: object): void {
-  // A pi AgentSession wrapper is easy to pass by mistake — it has no
-  // createLoopConfig, so the guard would silently no-op. Resolve to the Agent.
-  const wrapper = agent as { agent?: object; createLoopConfig?: unknown }
-  const a = (typeof wrapper.createLoopConfig === 'function' ? agent : wrapper.agent) as
-    | {
-        signal?: AbortSignal
-        shouldStopAfterTurn?: TurnHook
-        createLoopConfig?: (options?: unknown) => Record<string, unknown> | undefined
-      }
-    | undefined
-  if (!a || typeof a.createLoopConfig !== 'function') {
-    console.warn('[fatiao] installStopKeepsQueue: unexpected pi agent shape — stop guard NOT installed')
-    return
+function piQueues(agent: object | undefined): QueueLike[] {
+  if (!agent) return []
+  const a = agent as { steeringQueue?: QueueLike; followUpQueue?: QueueLike }
+  return [a.steeringQueue, a.followUpQueue].filter(
+    (q): q is QueueLike => !!q && Array.isArray(q.messages),
+  )
+}
+
+/** Abort without letting pi's post-run auto-continue eat the queued messages. */
+export async function abortKeepingQueue(session: {
+  agent?: object
+  abort(): Promise<void>
+}): Promise<void> {
+  const queues = piQueues(session.agent)
+  if (queues.length === 0) {
+    console.warn('[fatiao] abortKeepingQueue: unexpected pi agent shape — queue not held during stop')
   }
-  const prev = a.shouldStopAfterTurn
-  const stopHook: TurnHook = async (ctx, signal) => {
-    // 0.80.x does not pass the signal; fall back to the live run's.
-    if ((signal ?? a.signal)?.aborted) return true
-    return prev ? (await prev(ctx, signal)) === true : false
-  }
-  a.shouldStopAfterTurn = stopHook
-  const orig = a.createLoopConfig
-  if (typeof orig === 'function') {
-    a.createLoopConfig = function (this: unknown, options?: unknown) {
-      const cfg = orig.call(this, options)
-      // Dispatch through the field so the per-run semantics match 0.84.x
-      // (there the config is rebuilt from the current field at each run start).
-      if (cfg && cfg.shouldStopAfterTurn === undefined) {
-        cfg.shouldStopAfterTurn = (ctx: unknown, signal?: AbortSignal) =>
-          a.shouldStopAfterTurn ? a.shouldStopAfterTurn(ctx, signal) : false
-      }
-      return cfg
-    }
+  const held = queues.map((q) => ({ q, items: q.messages.splice(0) }))
+  try {
+    await session.abort()
+  } finally {
+    for (const h of held) if (h.items.length) h.q.messages.splice(0, 0, ...h.items)
   }
 }
 
