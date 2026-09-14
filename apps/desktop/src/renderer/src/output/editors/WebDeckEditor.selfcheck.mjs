@@ -25,6 +25,15 @@ assert(/initCanvasFit|__hpxReinit|html-ppt :: runtime/.test(src), 'live detector
 // .slide (opacity:0 until .is-active) renders blank.
 assert(/buildStageSrcDocForPage\(curPageHtml, headHtml, canvas\.w, canvas\.h\)/.test(src), 'stage srcDoc receives the canvas')
 assert(/opacity:1!important/.test(src) && /position:relative!important/.test(src), 'stage chrome forces page visible and in flow')
+// Never leave a stale scale when the panel collapses (measured live: 32px host, scale stayed 1).
+assert(/Math\.max\(1, host\.clientWidth - padX\)/.test(src), 'scale guard clamps the available box to >=1px')
+// Narrow panels hide the filmstrip instead of squeezing the stage to 32px.
+assert(/setNarrow\(el\.clientWidth > 0 && el\.clientWidth < 460\)/.test(src), 'narrow detection present')
+assert(/display: narrow \? 'none'/.test(src), 'filmstrip collapses when narrow')
+assert(/safeIdx > 0 && selectPage\(safeIdx - 1\)/.test(src) && /safeIdx < n - 1 && selectPage\(safeIdx \+ 1\)/.test(src), 'toolbar has prev/next paging')
+// The bridge must move the deck by itself, not only via the runtime hash handler.
+assert(/classList\.toggle\('is-active',\s*i\s*===\s*n\s*-\s*1\)/.test(src), 'bridge toggles is-active directly')
+assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridge also sets is-prev')
 // live path: no contentDocument access, sync over the injected postMessage bridge
 assert(/injectDeckBridge/.test(src), 'bridge injection exists')
 assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')

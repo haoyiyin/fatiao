@@ -73,7 +73,10 @@ const DECK_BRIDGE_SCRIPT = `<script>(function(){
 function idx(){var m=/^#\\/(\\d+)/.exec(location.hash||'');return m?parseInt(m[1],10)-1:-1}
 function post(){try{parent.postMessage({__fatiaoDeck:idx(),__fatiaoCount:document.querySelectorAll('.slide').length},'*')}catch(e){}}
 addEventListener('hashchange',post);addEventListener('load',post);setTimeout(post,0);setTimeout(post,400);
-addEventListener('message',function(e){var d=e.data;if(d&&typeof d.__fatiaoGoto==='number'){var n=d.__fatiaoGoto+1;if(location.hash!=='#/'+n)location.hash='#/'+n}});
+addEventListener('message',function(e){var d=e.data;if(d&&typeof d.__fatiaoGoto==='number'){var n=d.__fatiaoGoto+1;
+try{if(location.hash!=='#/'+n)location.hash='#/'+n}catch(_){}
+var ss=document.querySelectorAll('.slide');
+if(ss.length){for(var i=0;i<ss.length;i++){ss[i].classList.toggle('is-active',i===n-1);ss[i].classList.toggle('is-prev',i===n-2)}post()}}});
 addEventListener('keydown',function(e){if((e.key==='s'||e.key==='S')&&!e.metaKey&&!e.ctrlKey){e.preventDefault();e.stopImmediatePropagation();try{parent.postMessage({__fatiaoPresenter:true},'*')}catch(_){}}},true);
 })()</script>`
 
@@ -160,6 +163,8 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
   const [stageScale, setStageScale] = useState(1)
   const [stageKey, setStageKey] = useState(0)
   const [presenter, setPresenter] = useState(false)
+  const [narrow, setNarrow] = useState(false)
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const [liveBlobUrl, setLiveBlobUrl] = useState<string | null>(null)
 
   const stageRef = useRef<HTMLIFrameElement | null>(null)
@@ -215,6 +220,18 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     return () => window.removeEventListener('message', onMessage)
   }, [isLive])
 
+  // A 184px filmstrip inside a ~197px panel leaves the stage 32px (measured live in a 900px window),
+  // so below this width the strip collapses and the toolbar arrows take over paging.
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el) return
+    const m = () => setNarrow(el.clientWidth > 0 && el.clientWidth < 460)
+    m()
+    const ro = new ResizeObserver(m)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
   useEffect(() => {
     const host = stageHostRef.current
     if (!host) return
@@ -226,9 +243,13 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
       const cs = getComputedStyle(host)
       const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
       const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
-      const w = host.clientWidth - padX
-      const h = host.clientHeight - padY
-      if (w > 0 && h > 0) setStageScale(Math.min(w / canvas.w, h / canvas.h, 1))
+      const w = Math.max(1, host.clientWidth - padX)
+      const h = Math.max(1, host.clientHeight - padY)
+      // Never leave a stale scale: a collapsed panel reports a 0px content box, and guarding with
+      // `if (w > 0)` kept the previous scale (1) so the deck rendered at full canvas size inside a
+      // 32px column — measured live: clientW 32, scrollW 572, overflow on both axes.
+      setStageScale(Math.min(w / canvas.w, h / canvas.h, 1))
+      if (w > 0) void 0
       else if (w > 0) setStageScale(Math.min(w / canvas.w, 1))
     }
     measure()
@@ -410,8 +431,8 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
   }
 
   return (
-    <div className="ft-webdeck-editor" style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: 184, overflowY: 'auto', borderRight: '1px solid #eee', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="ft-webdeck-editor" ref={rootRef} style={{ display: 'flex', height: '100%' }}>
+      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: narrow ? 0 : 184, display: narrow ? 'none' : 'flex', overflowY: 'auto', borderRight: narrow ? 'none' : '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
@@ -507,6 +528,8 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
               {!isLive && tBtn('⊞', isZh ? '表格' : 'Table', () => insertHtmlOnStage('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
               {!isLive && <span className="ft-word-toolbar-sep" />}
               <span style={{ fontSize: 12, color: '#666', marginRight: 4 }}>{isZh ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
+              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '上一页' : 'Previous page'} aria-label="Previous page" onMouseDown={(e) => e.preventDefault()} onClick={() => safeIdx > 0 && selectPage(safeIdx - 1)} disabled={safeIdx <= 0} style={safeIdx <= 0 ? { opacity: 0.5 } : undefined}>‹</button>
+              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '下一页' : 'Next page'} aria-label="Next page" onMouseDown={(e) => e.preventDefault()} onClick={() => safeIdx < n - 1 && selectPage(safeIdx + 1)} disabled={safeIdx >= n - 1} style={safeIdx >= n - 1 ? { opacity: 0.5 } : undefined}>›</button>
               {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
               {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>}
               {isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '演讲者' : 'Presenter'} aria-label="Presenter" onMouseDown={(e) => e.preventDefault()} onClick={() => setPresenter((v) => !v)}>S</button>}
