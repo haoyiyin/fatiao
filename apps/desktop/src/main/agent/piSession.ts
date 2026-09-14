@@ -387,7 +387,7 @@ export async function runPiGoal(
       settingsManager,
     })
     session = created.session
-    installStopKeepsQueue(session)
+    installStopKeepsQueue(session.agent)
     setResident(sessionId, {
       session,
       manager: sessionManager,

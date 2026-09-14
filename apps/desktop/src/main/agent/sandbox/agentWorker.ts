@@ -611,7 +611,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       settingsManager,
     })
     session = created.session
-    installStopKeepsQueue(session)
+    installStopKeepsQueue(session.agent)
     // Attach the resident forwarder once; it survives the run (session is resident).
     attachResidentForwarder(session)
     activeSession = session

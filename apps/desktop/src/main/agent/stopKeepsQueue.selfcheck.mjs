@@ -56,6 +56,13 @@ const delivered = (agent, needle) =>
   installStopKeepsQueue(agent)
   const cfg = agent.createLoopConfig?.({})
   assert.ok(cfg && typeof cfg.shouldStopAfterTurn === 'function', 'loop config carries the stop guard')
+  // A pi AgentSession wrapper has no createLoopConfig — passing one by mistake must
+  // resolve to `.agent`, not silently no-op (shipped bug 2026-09-14: queue got sent).
+  const inner = new Agent({ streamFn: makeStreamFn('fast'), initialState: { model: MODEL, systemPrompt: 's', tools: [], messages: [] } })
+  installStopKeepsQueue({ agent: inner })
+  const cfg2 = inner.createLoopConfig?.({})
+  assert.ok(cfg2 && typeof cfg2.shouldStopAfterTurn === 'function', 'session wrapper resolves to the real Agent')
+  installStopKeepsQueue({}) // hostile shape: warn, never throw
   console.log('PASS loop config carries the guard')
 }
 
@@ -116,11 +123,13 @@ const delivered = (agent, needle) =>
   const inproc = readFileSync(join(dir, 'piSession.ts'), 'utf8')
   const worker = readFileSync(join(dir, 'sandbox/agentWorker.ts'), 'utf8')
   const after = (src, marker) => {
-    const at = src.indexOf('installStopKeepsQueue(session)')
+    const at = src.indexOf('installStopKeepsQueue(session.agent)')
     return at > 0 && src.indexOf(marker) < at
   }
   assert.ok(after(inproc, 'createAgentSession'), 'inproc session installs the guard after createAgentSession')
   assert.ok(after(worker, 'createAgentSession'), 'sandbox worker session installs the guard after createAgentSession')
+  assert.ok(inproc.includes('installStopKeepsQueue(session.agent)'), 'inproc installs it on the pi Agent (session.agent), not the wrapper')
+  assert.ok(worker.includes('installStopKeepsQueue(session.agent)'), 'worker installs it on the pi Agent (session.agent), not the wrapper')
   assert.ok(!inproc.includes('clearQueue()') && !worker.includes('abortKeepQueue'), 'no clear/restore dance left (that flickered the UI)')
   console.log('PASS production wiring')
 }

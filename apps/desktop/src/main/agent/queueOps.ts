@@ -54,10 +54,19 @@ type TurnHook = (ctx: unknown, signal?: AbortSignal) => boolean | Promise<boolea
  * per-run config too. Hooks set by pi are chained, never clobbered.
  */
 export function installStopKeepsQueue(agent: object): void {
-  const a = agent as {
-    signal?: AbortSignal
-    shouldStopAfterTurn?: TurnHook
-    createLoopConfig?: (options?: unknown) => Record<string, unknown> | undefined
+  // A pi AgentSession wrapper is easy to pass by mistake — it has no
+  // createLoopConfig, so the guard would silently no-op. Resolve to the Agent.
+  const wrapper = agent as { agent?: object; createLoopConfig?: unknown }
+  const a = (typeof wrapper.createLoopConfig === 'function' ? agent : wrapper.agent) as
+    | {
+        signal?: AbortSignal
+        shouldStopAfterTurn?: TurnHook
+        createLoopConfig?: (options?: unknown) => Record<string, unknown> | undefined
+      }
+    | undefined
+  if (!a || typeof a.createLoopConfig !== 'function') {
+    console.warn('[fatiao] installStopKeepsQueue: unexpected pi agent shape — stop guard NOT installed')
+    return
   }
   const prev = a.shouldStopAfterTurn
   const stopHook: TurnHook = async (ctx, signal) => {
