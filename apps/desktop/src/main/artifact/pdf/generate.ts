@@ -180,7 +180,7 @@ html {
 
 body {
   font-family: -apple-system, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC',
-    'Noto Sans SC', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
+    'Noto Sans SC', 'SimSun', 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif;
   font-size: 14px;
   line-height: 1.7;
   color: #1a1a1a;

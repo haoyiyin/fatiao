@@ -87,6 +87,24 @@ assert(exported.ext === 'txt', `export ext txt (got ${exported.ext})`)
 assert(exported.filename.endsWith('.txt'), `filename ${exported.filename}`)
 assert(exported.buffer.toString('utf8') === 'hello', 'buffer is markdown bytes')
 
+const docxFromMd = await exportArtifactFile(
+  doc({ content: { format: 'document', markdown: `# Title
+
+Hello **bold** world` } }),
+  { ext: 'docx' },
+)
+assert(docxFromMd.ext === 'docx', `document+ext docx (got ${docxFromMd.ext})`)
+{
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(docxFromMd.buffer)
+  const xml = await zip.file('word/document.xml').async('string')
+  assert(xml.includes('Title') && xml.includes('Hello'), 'docx export has rendered text')
+  assert(!xml.includes('**bold**'), 'docx export does not leak markdown markers')
+  assert(xml.includes('<w:b') || xml.includes('<w:b/>'), 'docx export has bold run')
+  const styles = await zip.file('word/styles.xml').async('string')
+  assert(styles.includes('Microsoft YaHei'), 'docx styles eastAsia YaHei')
+}
+
 // html defaults to pdf (never html file)
 const nativeHtml = resolveExportFormat(
   doc({ content: { format: 'html', html: '<p>x</p>' } }),

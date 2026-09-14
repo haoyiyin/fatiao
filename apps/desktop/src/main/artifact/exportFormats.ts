@@ -302,10 +302,95 @@ function textFromHtml(html: string): string {
   } catch { return html.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim() }
 }
 
+function parseStyleMap(style: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const part of style.split(';')) {
+    const i = part.indexOf(':')
+    if (i < 0) continue
+    const k = part.slice(0, i).trim().toLowerCase()
+    const v = part.slice(i + 1).trim()
+    if (k) out[k] = v
+  }
+  return out
+}
+
+function pctOf(v: string | undefined): number | null {
+  if (!v) return null
+  const m = /^(-?\d+(?:\.\d+)?)%$/.exec(v.trim())
+  if (!m) return null
+  const n = Number(m[1])
+  return Number.isFinite(n) ? n : null
+}
+
+function colorOf(v: string | undefined, fallback: string): string {
+  if (!v) return fallback
+  const t = v.trim()
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(t)) {
+    if (t.length === 4) return ('#' + t[1] + t[1] + t[2] + t[2] + t[3] + t[3]).toUpperCase()
+    return t.toUpperCase()
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(t)
+  if (rgb) {
+    const hex = (n: string) => Number(n).toString(16).padStart(2, '0')
+    return ('#' + hex(rgb[1]) + hex(rgb[2]) + hex(rgb[3])).toUpperCase()
+  }
+  return fallback
+}
+
+function tableFromEl(tEl: Element): DeckBlock['table'] | null {
+  const rows = Array.from(tEl.querySelectorAll('tr')) as unknown as Element[]
+  const cells: (string | null)[][] = []
+  let maxCols = 0
+  for (const tr of rows) {
+    const tds = Array.from(tr.querySelectorAll('td,th')) as unknown as Element[]
+    const row2 = tds.map((td) => (td.textContent ?? '').replace(/\s+/g, ' ').trim())
+    maxCols = Math.max(maxCols, row2.length)
+    cells.push(row2)
+  }
+  if (cells.length === 0) return null
+  for (const r of cells) while (r.length < maxCols) r.push('')
+  return { rows: cells.length, cols: maxCols, cells }
+}
+
+function blockFromPositioned(el: Element): DeckBlock | null {
+  const st = parseStyleMap(el.getAttribute('style') ?? '')
+  const x = pctOf(st.left)
+  const y = pctOf(st.top)
+  const w = pctOf(st.width)
+  const h = pctOf(st.height)
+  if (x == null || y == null || w == null || h == null) return null
+  const geom = { x: Math.max(0, Math.min(100, x)), y: Math.max(0, Math.min(100, y)), w: Math.max(1, Math.min(100, w)), h: Math.max(1, Math.min(100, h)) }
+  const color = st.color ? colorOf(st.color, '') : ''
+  const sizeRaw = st['font-size']
+  const sizeM = sizeRaw ? /^(\d+(?:\.\d+)?)px$/.exec(sizeRaw) : null
+  const size = sizeM ? Number(sizeM[1]) : undefined
+  const bg = st.background || st['background-color']
+  const fill = bg && bg !== 'transparent' && !bg.startsWith('url') ? { kind: 'solid' as const, color: colorOf(bg, '#FFFFFF') } : undefined
+  const img = el.querySelector('img') as unknown as Element | null
+  if (img) {
+    const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
+    const alt = img.getAttribute('alt') ?? 'image'
+    if (src.startsWith('data:')) {
+      return { ...geom, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80), ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
+    }
+  }
+  const tableEl = el.querySelector('table') as unknown as Element | null
+  if (tableEl) {
+    const table = tableFromEl(tableEl)
+    if (table) {
+      const lines = table.cells.flat().filter((v): v is string => typeof v === 'string' && v.length > 0).slice(0, 3)
+      return { ...geom, lines, kind: 'table', table, ...(color ? { color } : {}), ...(fill ? { fill } : {}) }
+    }
+  }
+  const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+  const lines = text ? [text] : []
+  return { ...geom, lines, kind: 'text', ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
+}
+
 export function htmlToDeckModel(html: string): DeckModel {
   const sections = htmlPaginationSections(html)
   const slides: DeckModel['slides'] = []
-  for (let si=0; si<sections.length; si++) {
+  for (let si = 0; si < sections.length; si++) {
     const sec = sections[si]
     let doc: Document
     try {
@@ -313,87 +398,75 @@ export function htmlToDeckModel(html: string): DeckModel {
       const parsed = parseHTML(`<body>${sec}</body>`)
       doc = parsed.document
     } catch {
-      slides.push({ bg:'#FFFFFF', fg:'#111111', blocks:[{ x:5,y:5,w:90,h:90, lines:[textFromHtml(sec)], kind:'text' }] })
+      slides.push({ bg: '#FFFFFF', fg: '#111111', blocks: [{ x: 5, y: 5, w: 90, h: 90, lines: [textFromHtml(sec)], kind: 'text' }] })
       continue
     }
+    const secEl = (doc.querySelector('section') ?? doc.body) as unknown as Element
+    const secStyle = parseStyleMap(secEl.getAttribute?.('style') ?? '')
+    const bg = colorOf(secStyle.background || secStyle['background-color'] || secStyle['background-image'] && '' || '', '#FFFFFF')
+    const fg = colorOf(secStyle.color, '#111111')
+    const positioned = Array.from(secEl.querySelectorAll('[style]')).filter((el) => {
+      const st = parseStyleMap((el as Element).getAttribute('style') ?? '')
+      return (st.position === 'absolute' || st.position === 'relative') && pctOf(st.left) != null && pctOf(st.top) != null
+    }) as Element[]
     const blocks: DeckBlock[] = []
-    const secEl = doc.querySelector('section') ?? doc.body
-    // Collect images
-    const imgs = Array.from(secEl.querySelectorAll('img')) as unknown as Element[]
-    // Collect tables
-    const tables = Array.from(secEl.querySelectorAll('table')) as unknown as Element[]
-    // Collect headings/paragraphs outside tables (in order)
-    // Simplified vertical layout: y cursor 5%, each block 14% height, full width 90%
-    let y = 5
-    const addTextBlock = (text: string) => {
-      if (!text) return
-      blocks.push({ x:5, y, w:90, h:12, lines:[text], kind:'text' })
-      y += 14
-      if (y>88) y=88
-    }
-    // title: first h1/h2/h3
-    const titleEl = secEl.querySelector('h1,h2,h3') as unknown as Element | null
-    if (titleEl) {
-      const t = (titleEl.textContent ?? '').replace(/\s+/g,' ').trim()
-      if (t) addTextBlock(t)
-    }
-    // paragraphs / li (skip those inside tables)
-    const walker = secEl.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6') as unknown as NodeListOf<Element>
-    for (const el of Array.from(walker)) {
-      if (el === titleEl) continue
-      // skip if inside table
-      let p: Element | null = el as Element
-      let insideTable = false
-      while (p) { if (p.tagName?.toLowerCase()==='table') { insideTable=true; break } p = p.parentElement as Element | null }
-      if (insideTable) continue
-      const t = (el.textContent ?? '').replace(/\s+/g,' ').trim()
-      // skip empty or duplicate of title already consumed
-      if (!t) continue
-      // avoid duplicate title text if already emitted (h1 case)
-      if (titleEl && t === (titleEl.textContent ?? '').trim()) continue
-      // skip if contains only image alt already handled
-      addTextBlock(t)
-    }
-    // tables → DeckBlock kind table
-    for (const tEl of tables) {
-      const rows = Array.from(tEl.querySelectorAll('tr')) as unknown as Element[]
-      const cells: (string|null)[][] = []
-      let maxCols=0
-      for (const tr of rows) {
-        const tds = Array.from(tr.querySelectorAll('td,th')) as unknown as Element[]
-        const row2: string[] = tds.map(td=> (td.textContent ?? '').replace(/\s+/g,' ').trim())
-        maxCols = Math.max(maxCols, row2.length)
-        cells.push(row2 as unknown as (string|null)[])
+    if (positioned.length > 0) {
+      for (const el of positioned) {
+        const b = blockFromPositioned(el)
+        if (b) blocks.push(b)
       }
-      if (cells.length===0) continue
-      // normalize width
-      for (const r of cells) while (r.length < maxCols) r.push('')
-      blocks.push({ x:5, y, w:90, h: Math.min(30, 8 + cells.length*6), lines: cells.flat().filter((v:unknown): v is string => typeof v==='string' && v.length>0).slice(0,3), kind:'table', table:{ rows:cells.length, cols:maxCols, cells } })
-      y += 20
-    }
-    // images: each data-url becomes an image block; non-data urls degraded to text with alt
-    for (const img of imgs) {
-      const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
-      const alt = img.getAttribute('alt') ?? 'image'
-      if (src.startsWith('data:')) {
-        // keep as image block; DeckModel expects mediaRef sidecar — but for html→deck we use alt+dataUrl pattern
-        // Store dataUrl in alt for selfcheck? Actually store mediaRef as synthetic sha; for now keep alt with marker
-        // ponytail: html image data URL kept as image block with alt; pptx writer will need bytes via readMedia — caller can resolve via collectDataUrlImages.
-        blocks.push({ x:5, y, w:60, h:30, lines:[alt], kind:'image', alt, mediaRef: src.slice(0, 80) })
-        y += 32
-      } else if (src) {
-        addTextBlock(`[image: ${alt}]`)
+    } else {
+      let y = 5
+      const addTextBlock = (text: string) => {
+        if (!text) return
+        blocks.push({ x: 5, y, w: 90, h: 12, lines: [text], kind: 'text' })
+        y += 14
+        if (y > 88) y = 88
+      }
+      const titleEl = secEl.querySelector('h1,h2,h3') as unknown as Element | null
+      if (titleEl) {
+        const t = (titleEl.textContent ?? '').replace(/\s+/g, ' ').trim()
+        if (t) addTextBlock(t)
+      }
+      const walker = secEl.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6') as unknown as NodeListOf<Element>
+      for (const el of Array.from(walker)) {
+        if (el === titleEl) continue
+        let p: Element | null = el as Element
+        let insideTable = false
+        while (p) { if (p.tagName?.toLowerCase() === 'table') { insideTable = true; break } p = p.parentElement as Element | null }
+        if (insideTable) continue
+        const t = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+        if (!t) continue
+        if (titleEl && t === (titleEl.textContent ?? '').trim()) continue
+        addTextBlock(t)
+      }
+      const tables = Array.from(secEl.querySelectorAll('table')) as unknown as Element[]
+      for (const tEl of tables) {
+        const table = tableFromEl(tEl)
+        if (!table) continue
+        blocks.push({ x: 5, y, w: 90, h: Math.min(30, 8 + table.rows * 6), lines: table.cells.flat().filter((v): v is string => typeof v === 'string' && v.length > 0).slice(0, 3), kind: 'table', table })
+        y += 20
+      }
+      const imgs = Array.from(secEl.querySelectorAll('img')) as unknown as Element[]
+      for (const img of imgs) {
+        const src = img.getAttribute('src') ?? img.getAttribute('data-src') ?? ''
+        const alt = img.getAttribute('alt') ?? 'image'
+        if (src.startsWith('data:')) {
+          blocks.push({ x: 5, y, w: 60, h: 30, lines: [alt], kind: 'image', alt, mediaRef: src.slice(0, 80) })
+          y += 32
+        } else if (src) addTextBlock(`[image: ${alt}]`)
       }
     }
-    // Degrade: if no blocks, add placeholder from raw text
-    if (blocks.length===0) {
+    if (blocks.length === 0) {
       const t = textFromHtml(sec)
-      blocks.push({ x:5, y:5, w:90, h:90, lines:[t || '(empty)'], kind:'text' })
+      blocks.push({ x: 5, y: 5, w: 90, h: 90, lines: [t || '(empty)'], kind: 'text' })
     }
-    // clamp y/h so not overflow 100%
-    slides.push({ bg:'#FFFFFF', fg:'#111111', blocks })
+    if (fg && fg !== '#111111') {
+      for (const b of blocks) if (!b.color) b.color = fg
+    }
+    slides.push({ bg, fg, blocks })
   }
-  return { version:2, width:1280, height:720, slides }
+  return { version: 2, width: 1280, height: 720, slides }
 }
 
 // ── High-level buffers (reuse existing writers) ──────────────────────────────

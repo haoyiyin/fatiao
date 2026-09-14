@@ -78,6 +78,26 @@ function tmpFile(buf, name){
   ok(s2.blocks.some(b=> b.kind==='table' && b.table?.cells?.flat().includes('x')), 'html->pptx table x present')
 }
 
+// 3c. renderDeck-style absolute blocks keep geometry + slide bg (not stacked 5%/14%)
+{
+  const html = `<section data-page="1" class="slide" style="position:relative;width:1280px;height:720px;background:#0D1B3E;color:#fff"><div style="position:absolute;left:6.75%;top:29.3%;width:86%;height:20%"><h1>发条导入验收演示</h1></div><div style="position:absolute;left:6.75%;top:60%;width:86%;height:10%"><p>副标题</p></div></section>`
+  const model = ef.htmlToDeckModel(html)
+  ok(model.slides.length===1, 'positioned html → 1 slide')
+  const s = model.slides[0]
+  ok(s.bg === '#0D1B3E' || s.bg.toUpperCase() === '#0D1B3E', `positioned html keeps slide bg got ${s.bg}`)
+  ok(s.blocks.some(b => (b.color||'').toUpperCase() === '#FFFFFF' || (b.color||'').toUpperCase() === '#FFF'), `positioned html inherits fg onto blocks got ${s.blocks.map(b=>b.color).join(',')}`)
+  ok(s.blocks.length >= 2, `positioned html ≥2 blocks got ${s.blocks.length}`)
+  const xs = s.blocks.map(b=>b.x)
+  ok(xs.some(x => Math.abs(x - 6.75) < 0.2), `positioned x kept got ${xs.join(',')}`)
+  const texts = s.blocks.flatMap(b=>b.lines).join(' ')
+  ok(texts.includes('发条导入验收演示'), 'positioned html keeps CJK title')
+  const buf = await ef.htmlToPptxBuffer(html)
+  const deck = await parseDeck(tmpFile(buf, 'pos.pptx'))
+  ok(deck && deck.slides.length===1, 'positioned html→pptx 1 slide')
+  const all = deck.slides[0].blocks.flatMap(b=>b.lines).join(' ')
+  ok(all.includes('发条导入验收演示'), 'positioned html→pptx keeps CJK')
+}
+
 // 3b. no marker => 1 page
 {
   const html = `<p>just a webpage</p><p>second para</p>`

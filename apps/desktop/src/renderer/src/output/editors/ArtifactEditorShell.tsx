@@ -187,7 +187,7 @@ function EditableEditor({
       case 'pptx':
         return t(locale, 'output.exportPptx')
       case 'docx':
-        return locale === 'zh' ? '导出 Word' : 'Export Word'
+        return locale === 'zh' ? '导出 Docs' : 'Export Docs'
       case 'html':
         return t(locale, 'output.exportHtml')
     }

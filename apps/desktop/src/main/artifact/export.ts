@@ -1,4 +1,3 @@
-import { Document, Packer, Paragraph, TextRun, HeadingLevel } from 'docx'
 import type { ArtifactDocumentType } from './schema'
 import type { SheetCell, SheetModel } from './officeModel'
 import { resolveArtifactPath } from './store'
@@ -140,125 +139,6 @@ export function resolveExportFormat(
   }
 }
 
-// ── v1 Markdown → docx paragraphs ──
-// Simple line-based parser: headers, bullets, fenced code blocks, plain text.
-// No full Markdown engine — kept intentionally small for v1.
-
-function markdownToDocxChildren(
-  markdown: string,
-): Paragraph[] {
-  const lines = markdown.split('\n')
-  const children: Paragraph[] = []
-  let inCodeBlock = false
-  const codeLines: string[] = []
-
-  function flushCodeBlock(): void {
-    if (codeLines.length === 0) return
-    for (const cl of codeLines) {
-      children.push(
-        new Paragraph({
-          spacing: { before: 0, after: 0 },
-          children: [new TextRun({ text: cl || ' ', font: 'Courier New', size: 20 })],
-        }),
-      )
-    }
-    codeLines.length = 0
-  }
-
-  for (const raw of lines) {
-    const line = raw.trimEnd()
-
-    // Fenced code block toggle
-    if (line.startsWith('```')) {
-      if (inCodeBlock) {
-        flushCodeBlock()
-        inCodeBlock = false
-      } else {
-        flushCodeBlock() // flush preceding paragraphs-in-progress isn't needed —
-        // just close any open non-code context
-        inCodeBlock = true
-      }
-      continue
-    }
-
-    if (inCodeBlock) {
-      codeLines.push(line)
-      continue
-    }
-
-    // Empty line → blank paragraph
-    if (line.trim() === '') {
-      children.push(new Paragraph({ spacing: { before: 0, after: 0 }, children: [] }))
-      continue
-    }
-
-    // Heading 1
-    const h1 = /^# (.+)$/.exec(line)
-    if (h1) {
-      children.push(
-        new Paragraph({
-          heading: HeadingLevel.HEADING_1,
-          spacing: { before: 240, after: 120 },
-          children: [new TextRun({ text: h1[1], bold: true, size: 32 })],
-        }),
-      )
-      continue
-    }
-
-    // Heading 2
-    const h2 = /^## (.+)$/.exec(line)
-    if (h2) {
-      children.push(
-        new Paragraph({
-          heading: HeadingLevel.HEADING_2,
-          spacing: { before: 200, after: 100 },
-          children: [new TextRun({ text: h2[1], bold: true, size: 28 })],
-        }),
-      )
-      continue
-    }
-
-    // Heading 3
-    const h3 = /^### (.+)$/.exec(line)
-    if (h3) {
-      children.push(
-        new Paragraph({
-          heading: HeadingLevel.HEADING_3,
-          spacing: { before: 160, after: 80 },
-          children: [new TextRun({ text: h3[1], bold: true, size: 24 })],
-        }),
-      )
-      continue
-    }
-
-    // Bullet: "- " or "* "
-    const bullet = /^[-*] (.+)$/.exec(line)
-    if (bullet) {
-      children.push(
-        new Paragraph({
-          spacing: { before: 0, after: 0 },
-          children: [new TextRun({ text: `• ${bullet[1]}`, size: 22 })],
-          indent: { left: 360 },
-        }),
-      )
-      continue
-    }
-
-    // Plain paragraph
-    children.push(
-      new Paragraph({
-        spacing: { before: 0, after: 60 },
-        children: [new TextRun({ text: line, size: 22 })],
-      }),
-    )
-  }
-
-  // Close any dangling code block
-  flushCodeBlock()
-
-  return children
-}
-
 // ── CSV quoting (RFC4180-ish) ──
 
 function csvQuote(value: string): string {
@@ -303,28 +183,6 @@ function spreadsheetToSheetModel(columns: string[], rows: string[][]): SheetMode
   columns.forEach((header, c) => put(0, c, header))
   rows.forEach((dataRow, ri) => dataRow.forEach((v, c) => put(ri + 1, c, v)))
   return { version: 1, sheets: [{ name: 'Sheet1', cells, maxRow, maxCol }] }
-}
-
-// ── Package shape normalizer for third-party writers ──
-// `Packer.toBuffer` from the `docx` library is jszip-backed with `createFolders` left at its default:
-// it synthesizes `dir/` entries and stores parts uncompressed, neither of which our own writers emit
-// (see apps/desktop/scripts/opcPackageConventions.selfcheck.mjs, which pins both). Re-packing the same
-// members through jszip with folders dropped is a shape change only — no content is touched.
-async function repackOoxmlConventionally(buf: Buffer): Promise<Buffer> {
-  const { default: JSZip } = await import('jszip')
-  const src = await JSZip.loadAsync(buf)
-  const out = new JSZip()
-  // Copy FILE members only into a fresh container. Do NOT `src.remove('word/')` — jszip's remove()
-  // delete a folder together with everything under it, which silently emptied the package the first
-  // time this was written (the gate's XSD check still "passed" because the one remaining member,
-  // [Content_Types].xml, is itself valid).
-  for (const [name, entry] of Object.entries(src.files)) {
-    if ((entry as { dir?: boolean }).dir) continue
-    out.file(name, await (entry as { async(t: 'nodebuffer'): Promise<Buffer> }).async('nodebuffer'), {
-      createFolders: false,
-    })
-  }
-  return out.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
 
 // ── Main export ──
@@ -388,15 +246,8 @@ export async function exportArtifactFile(
       } else {
         throw new Error('Content format mismatch for docx export')
       }
-      const docxDoc = new Document({
-        sections: [
-          {
-            properties: {},
-            children: markdownToDocxChildren(markdown),
-          },
-        ],
-      })
-      const buf = await repackOoxmlConventionally(Buffer.from(await Packer.toBuffer(docxDoc)))
+      const { markdownToDocxBuffer } = await import('./exportFormats')
+      const buf = await markdownToDocxBuffer(markdown)
       return { filename: `${safeName}.docx`, ext: 'docx', buffer: buf }
     }
 

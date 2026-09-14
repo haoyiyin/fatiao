@@ -150,7 +150,7 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
     ? `background-image:url("${esc(bgUri)}");background-size:cover;background-position:center;background-color:${esc(bg)}`
     : `background:${esc(bg)}`
   const blocks = Array.isArray(slide.blocks) ? slide.blocks : []
-  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;${bgStyle};color:${esc(fg)}">`
+  let html = `<section class="slide" data-bp-slide="${index}" style="position:relative;width:${w}px;height:${h}px;box-sizing:border-box;overflow:hidden;${bgStyle};color:${esc(fg)};font-family:-apple-system,'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans SC','SimSun',sans-serif">`
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i] as DeckBlock
     if (!b) continue
