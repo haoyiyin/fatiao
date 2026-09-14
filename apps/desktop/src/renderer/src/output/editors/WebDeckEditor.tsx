@@ -39,12 +39,36 @@ function isLiveDeckHtml(html: string): boolean {
 }
 
 function detectCanvas(html: string): { w: number; h: number } {
-  const dw = /data-w=["'](\d+)["']/.exec(html)
-  const dh = /data-h=["'](\d+)["']/.exec(html)
-  if (dw && dh) return { w: Number(dw[1]), h: Number(dh[1]) }
-  if (/width:\s*1280px/i.test(html) && /height:\s*720px/i.test(html) && !/width:\s*1920px/i.test(html)) {
-    return { w: 1280, h: 720 }
-  }
+  // DOM, not a regex over the text: html-ppt's runtime.js is inlined into the deck and its
+  // documentation comment contains a literal `<div class="deck" data-w="1080" data-h="1440">`
+  // example. A text scan therefore reported a 3:4 canvas for a 16:9 deck, which rendered every
+  // page as a tall rectangle (measured live: thumbs 160x213, stage box 1080x1440).
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const deck = doc.querySelector('.deck')
+    if (deck) {
+      const w = Number(deck.getAttribute('data-w'))
+      const h = Number(deck.getAttribute('data-h'))
+      if (w > 0 && h > 0) return { w, h }
+      const style = deck.getAttribute('style') ?? ''
+      const mw = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
+      const mh = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
+      if (mw && mh) return { w: Number(mw[1]), h: Number(mh[1]) }
+    }
+    // .deck stylesheet rule with literal px only (the default var(--deck-w,1920px) must not match,
+    // it falls through to the 16:9 default below).
+    const css = Array.from(doc.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
+    const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
+    if (rule) {
+      const w = /width\s*:\s*(\d+)px/.exec(rule[1])
+      const h = /height\s*:\s*(\d+)px/.exec(rule[1])
+      if (w && h) return { w: Number(w[1]), h: Number(h[1]) }
+    }
+    // Imported Office slides are authored inline at 1280x720 with no .deck wrapper.
+    if (/width:\s*1280px/i.test(html) && /height:\s*720px/i.test(html) && !/width:\s*1920px/i.test(html)) {
+      return { w: 1280, h: 720 }
+    }
+  } catch { /* fall through to the 16:9 default */ }
   return { w: DESIGN_W, h: DESIGN_H }
 }
 

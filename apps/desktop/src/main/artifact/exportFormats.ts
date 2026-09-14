@@ -501,8 +501,30 @@ export function htmlToDeckModel(html: string): DeckModel {
       // ponytail: no flexbox engine, no shadows, no per-line wrapping. Ceiling: full CSS cascade/layout.
       const styleForSec = styleFor(secEl as unknown as Element, deckCtx)
       // Deck canvas: px-based font sizes are authored for it, while the emitted model is 1280x720.
-      const canvasHMatch = /data-h=["'](\d+)["']/.exec(html) || /\.deck\s*\{[^}]*height\s*:\s*(\d+)px/i.exec(html)
-      const canvasH = canvasHMatch ? Number(canvasHMatch[1]) : 720
+      // Canvas height, read from the real .deck element - NOT from a regex over the text: the
+      // inlined runtime.js documents its own `data-w="1080" data-h="1440"` example in a comment,
+      // so a text scan sized a 16:9 deck as 3:4.
+      const canvasH = (() => {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          const { parseHTML } = require('linkedom')
+          const wrapped = /<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
+          const { document } = parseHTML(wrapped) as { document: Document }
+          const deck = document.querySelector('.deck') as unknown as Element | null
+          const attr = deck?.getAttribute('data-h')
+          if (attr && Number(attr) > 0) return Number(attr)
+          const style = deck?.getAttribute('style') ?? ''
+          const inline = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
+          if (inline) return Number(inline[1])
+          const css = Array.from(document.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
+          const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
+          if (rule) {
+            const m = /height\s*:\s*(\d+)px/.exec(rule[1])
+            if (m) return Number(m[1])
+          }
+        } catch { /* default below */ }
+        return 1080
+      })()
       const sizeScale = canvasH > 720 ? 720 / canvasH : 1
       // 1) background
       let flowBg = '#FFFFFF'

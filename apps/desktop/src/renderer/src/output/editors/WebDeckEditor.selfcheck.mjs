@@ -34,6 +34,15 @@ assert(/safeIdx > 0 && selectPage\(safeIdx - 1\)/.test(src) && /safeIdx < n - 1 
 // The bridge must move the deck by itself, not only via the runtime hash handler.
 assert(/classList\.toggle\('is-active',\s*i\s*===\s*n\s*-\s*1\)/.test(src), 'bridge toggles is-active directly')
 assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridge also sets is-prev')
+// Canvas detection must read the DOM: the inlined runtime.js documents
+// `<div class="deck" data-w="1080" data-h="1440">` in a comment, and a text scan turned a 16:9
+// deck into a 3:4 canvas (measured live: thumbs 160x213, stage 1080x1440).
+{
+  const fn = src.slice(src.indexOf('function detectCanvas'), src.indexOf('function notesFromPage'))
+  assert(/new DOMParser\(\)\.parseFromString/.test(fn), 'detectCanvas parses the DOM')
+  assert(/querySelector\('\.deck'\)/.test(fn), 'detectCanvas reads the real .deck element')
+  assert(!/\/data-w=\[/.test(fn), 'detectCanvas must not scan raw text for data-w')
+}
 // live path: no contentDocument access, sync over the injected postMessage bridge
 assert(/injectDeckBridge/.test(src), 'bridge injection exists')
 assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')

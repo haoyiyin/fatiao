@@ -154,7 +154,7 @@ h1{font-size:76px;color:var(--text-1)}
   ok((s0.bg||'').toUpperCase()!=='#FFFFFF', 'flow deck bg not FFFFFF')
   const h1block = s0.blocks.find(b=> b.lines?.some(l=> l.includes('Big Title')))
   ok(!!h1block, 'flow deck h1 block present')
-  ok(h1block.size===76, `flow deck h1 size 76 got ${h1block.size}`)
+  ok(Math.abs(h1block.size - 50.7) < 0.2, `flow deck h1 size scaled to the 1280x720 model (76 * 720/1080) got ${h1block.size}`)
   ok((h1block.color||'').toUpperCase()==='#C0CAF5', `flow deck h1 color light got ${h1block.color}`)
   const fillBlocks = s0.blocks.filter(b=> b.fill && b.fill.kind==='solid' && (b.fill.color||'').toUpperCase()==='#24283B')
   ok(fillBlocks.length===3, `flow deck 3 card fills surface got ${fillBlocks.length} ${fillBlocks.map(b=>b.fill.color).join(',')}`)
