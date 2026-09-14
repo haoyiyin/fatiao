@@ -64,7 +64,7 @@ const PROFILE_CSS: Record<PdfPrintFormat, string> = {
   // ArtifactContent 'sheet', or an artifact:export PDF path for xlsx cards.
   sheet: '@page{size:A4 landscape;margin:0.6cm}' + PAGE_BREAK_RULES,
   deck:
-    '@page{size:1280px 720px;margin:0}' +
+    '@page{size:1920px 1080px;margin:0}' +
     PAGE_BREAK_RULES +
     '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}',
 }

@@ -63,9 +63,9 @@ export function extractHeadInnerHtml(html: string): string {
   return clone.innerHTML
 }
 
-/** Design surface assumed by agent decks / pptx capture. */
-export const DECK_DESIGN_W = 1280
-export const DECK_DESIGN_H = 720
+/** Design surface assumed by html-ppt / agent decks. Imported Office slides may still be 1280×720 via inline styles. */
+export const DECK_DESIGN_W = 1920
+export const DECK_DESIGN_H = 1080
 
 /**
  * Full `srcDoc` for a filmstrip thumbnail at `index` (0-based).
@@ -219,7 +219,7 @@ export function _selfCheck(): boolean {
   const fixture = `<!DOCTYPE html>
 <html>
 <head>
-  <style>section.slide{width:1280px;height:720px}</style>
+  <style>section.slide{width:1920px;height:1080px}</style>
   <script>console.log('should be stripped')</script>
 </head>
 <body>
@@ -247,7 +247,7 @@ export function _selfCheck(): boolean {
   if (thumb0.includes('S2')) return false
   if (!thumb0.includes('<section class="slide"')) return false
   if (thumb0.includes('console.log')) return false
-  if (!thumb0.includes('width:1280px!important')) return false
+  if (!thumb0.includes('width:1920px!important')) return false
 
   const oob = buildSlideThumbSrcDoc(fixture, 99)
   if (oob !== '') return false

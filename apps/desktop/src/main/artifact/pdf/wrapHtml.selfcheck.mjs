@@ -277,14 +277,14 @@ const FRAG = '<div class="bp-doc"><p>测试</p></div>'
   const PROFILES = {
     doc: {
       own: '@page{size:A4 portrait;margin:2cm 1.5cm}',
-      others: ['@page{size:A4 landscape;margin:0.6cm}', '@page{size:1280px 720px;margin:0}'],
+      others: ['@page{size:A4 landscape;margin:0.6cm}', '@page{size:1920px 1080px;margin:0}'],
     },
     sheet: {
       own: '@page{size:A4 landscape;margin:0.6cm}',
-      others: ['@page{size:A4 portrait;margin:2cm 1.5cm}', '@page{size:1280px 720px;margin:0}'],
+      others: ['@page{size:A4 portrait;margin:2cm 1.5cm}', '@page{size:1920px 1080px;margin:0}'],
     },
     deck: {
-      own: '@page{size:1280px 720px;margin:0}',
+      own: '@page{size:1920px 1080px;margin:0}',
       others: ['@page{size:A4 portrait;margin:2cm 1.5cm}', '@page{size:A4 landscape;margin:0.6cm}'],
     },
   }

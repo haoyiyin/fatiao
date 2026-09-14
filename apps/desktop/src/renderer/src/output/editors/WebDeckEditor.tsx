@@ -1,13 +1,10 @@
 /**
  * WebDeckEditor — unified web/PPT editor
- * Left: filmstrip thumbnails (per section[data-page|.page|.slide]) scaled via CSS zoom
- * Right: large editable canvas for current page (contenteditable in sandboxed iframe)
- * Pagination = explicit marker only; no marker → 1 page.
- * Thumbnail and stage use same sanitize (stripUnsafeOfficeHtml / sandbox="").
- * No remount on edit: iframe srcDoc frozen while editing; dirtyRef tracks unsaved.
- * Key = stable page id (not index).
+ * LIVE (html-ppt: div.deck + section.slide / runtime.js): one blob iframe, scripts kept.
+ * STATIC (imported pptx: data-page + no .deck): per-page srcDoc + contenteditable.
+ * Thumbs always static (no scripts). Canvas default 1920×1080; imported slides may still be 1280×720.
  */
-import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react'
+import { useCallback, useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import type { DraftKind } from './draftStore'
 import {
@@ -20,20 +17,42 @@ import {
   type HtmlPage,
 } from './htmlPages'
 import {
-  prepareOfficeHtmlSrcDoc,
   serializeIframeDocument,
   stripEditorChrome,
   stripScripts,
   stripUnsafeOfficeHtml,
   extractHeadInnerHtml,
-  buildSlideThumbSrcDoc,
 } from './deckHtml'
 
-const DESIGN_W = 1280
-const DESIGN_H = 720
-const THUMB_W = 112
-const THUMB_H = Math.round((THUMB_W * DESIGN_H) / DESIGN_W)
-const THUMB_SCALE = THUMB_W / DESIGN_W
+const DESIGN_W = 1920
+const DESIGN_H = 1080
+const THUMB_W = 160
+const LIVE_SANDBOX = 'allow-scripts allow-same-origin allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads'
+
+function isLiveDeckHtml(html: string): boolean {
+  if (/runtime\.js/i.test(html)) return true
+  const hasDeck = /<div[^>]*class=["'][^"']*\bdeck\b/i.test(html)
+  const hasSlide = /<section[^>]*class=["'][^"']*\bslide\b/i.test(html)
+  return hasDeck && hasSlide
+}
+
+function detectCanvas(html: string): { w: number; h: number } {
+  const dw = /data-w=["'](\d+)["']/.exec(html)
+  const dh = /data-h=["'](\d+)["']/.exec(html)
+  if (dw && dh) return { w: Number(dw[1]), h: Number(dh[1]) }
+  if (/width:\s*1280px/i.test(html) && /height:\s*720px/i.test(html) && !/width:\s*1920px/i.test(html)) {
+    return { w: 1280, h: 720 }
+  }
+  return { w: DESIGN_W, h: DESIGN_H }
+}
+
+function notesFromPage(outerHtml: string): string {
+  try {
+    const d = new DOMParser().parseFromString(outerHtml, 'text/html')
+    const n = d.querySelector('.notes, aside.notes')
+    return (n?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  } catch { return '' }
+}
 
 interface WebDeckEditorProps {
   draft: ArtifactContent | null
@@ -45,13 +64,13 @@ function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
   return c != null && c.type === 'html' && typeof (c as HtmlContent).html === 'string'
 }
 
-function thumbSrcDocFromPage(pageHtml: string, headHtml: string): string {
-  // Scale inside the iframe via transform — CSS zoom does not shrink layout in Electron iframes,
-  // so a 1280 iframe inside a 112px box overflows the filmstrip.
+function thumbSrcDocFromPage(pageHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
+  const thumbH = Math.round((THUMB_W * canvasH) / canvasW)
+  const scale = THUMB_W / canvasW
   const thumbChrome = `<style id="ft-webdeck-thumb-style">
-html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${THUMB_W}px!important;height:${THUMB_H}px!important;background:transparent!important}
-body>*{transform:scale(${THUMB_SCALE});transform-origin:top left;}
-section{box-sizing:border-box!important;width:${DESIGN_W}px!important;height:${DESIGN_H}px!important;min-height:${DESIGN_H}px!important;margin:0!important;overflow:hidden!important}
+html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${THUMB_W}px!important;height:${thumbH}px!important;background:transparent!important}
+body>*{transform:scale(${scale});transform-origin:top left;}
+section,.slide,.deck{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important}
 </style>`
   // sanitize page html alone
   const tmp = new DOMParser().parseFromString(pageHtml, 'text/html')
@@ -97,14 +116,17 @@ function persistEditedPageFromDoc(doc: Document): string {
 
 export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditorProps): JSX.Element {
   const liveHtml = isHtmlContent(draft) ? draft.html : ''
+  const isLive = isLiveDeckHtml(liveHtml)
+  const canvas = useMemo(() => detectCanvas(liveHtml), [liveHtml])
+  const thumbH = Math.round((THUMB_W * canvas.h) / canvas.w)
   const pages: HtmlPage[] = splitHtmlPages(liveHtml)
   const n = pages.length
-  const safeSelectedRef = useRef(0)
   const [selectedIndex, setSelectedIndex] = useState(0)
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
-
   const [stageScale, setStageScale] = useState(1)
   const [stageKey, setStageKey] = useState(0)
+  const [presenter, setPresenter] = useState(false)
+  const [liveBlobUrl, setLiveBlobUrl] = useState<string | null>(null)
 
   const stageRef = useRef<HTMLIFrameElement | null>(null)
   const stageHostRef = useRef<HTMLDivElement | null>(null)
@@ -118,30 +140,42 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
   const pagesRef = useRef(pages)
   const commitRef = useRef<(kind: DraftKind) => void>(() => {})
   const dragFromRef = useRef<number | null>(null)
+  const isLiveRef = useRef(isLive)
 
   useEffect(() => { selectedIndexRef.current = selectedIndex }, [selectedIndex])
   useEffect(() => { setDraftRef.current = setDraft }, [setDraft])
   useEffect(() => { liveHtmlRef.current = liveHtml; pagesRef.current = pages }, [liveHtml, pages])
+  useEffect(() => { isLiveRef.current = isLive }, [isLive])
 
   useEffect(() => {
     if (n > 0 && selectedIndex >= n) setSelectedIndex(Math.max(0, n - 1))
   }, [n, selectedIndex])
 
-  // scale: fit both dimensions (letterbox ok)
+  useEffect(() => {
+    if (!isLive) {
+      setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null })
+      return
+    }
+    const blob = new Blob([liveHtml], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return url })
+    return () => URL.revokeObjectURL(url)
+  }, [isLive, liveHtml])
+
   useEffect(() => {
     const host = stageHostRef.current
     if (!host) return
     const measure = () => {
       const w = host.clientWidth
       const h = host.clientHeight
-      if (w > 0 && h > 0) setStageScale(Math.min(w / DESIGN_W, h / DESIGN_H, 1))
-      else if (w > 0) setStageScale(Math.min(w / DESIGN_W, 1))
+      if (w > 0 && h > 0) setStageScale(Math.min(w / canvas.w, h / canvas.h, 1))
+      else if (w > 0) setStageScale(Math.min(w / canvas.w, 1))
     }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(host)
     return () => ro.disconnect()
-  }, [])
+  }, [canvas.w, canvas.h])
 
   // flush pending edit on blur/hidden/unmount (no remount on edit pattern)
   const flushPendingEdit = useCallback(() => {
@@ -180,6 +214,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     if (!iframe) return
     const doc = iframe.contentDocument
     if (!doc) return
+    if (isLiveRef.current) return
     stripScripts(doc)
     stripUnsafeOfficeHtml(doc)
     // make body contenteditable
@@ -270,6 +305,9 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     flushPendingEdit()
     frozenSrcDocRef.current = null
     setSelectedIndex(i)
+    if (isLiveRef.current) {
+      try { stageRef.current?.contentWindow?.location.hash = `#/${i + 1}` } catch { /* blob hash */ }
+    }
   }
 
   const handleInsert = () => {
@@ -308,7 +346,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
 
   return (
     <div className="ft-webdeck-editor" style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: 140, overflowY: 'auto', borderRight: '1px solid #eee', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: 184, overflowY: 'auto', borderRight: '1px solid #eee', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
@@ -326,14 +364,14 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
             <div style={{ fontSize: 11, color: '#666', marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {i + 1}. {p.title || (locale === 'zh' ? `第 ${i + 1} 页` : `Page ${i + 1}`)}
             </div>
-            <div style={{ width: THUMB_W, height: THUMB_H, overflow: 'hidden', borderRadius: 4, background: '#fff' }}>
+            <div style={{ width: THUMB_W, height: thumbH, overflow: 'hidden', borderRadius: 4, background: '#fff' }}>
               <iframe
                 sandbox=""
-                srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml)}
+                srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml, canvas.w, canvas.h)}
                 title={`Page ${i + 1}`}
                 width={THUMB_W}
-                height={THUMB_H}
-                style={{ width: THUMB_W, height: THUMB_H, border: 0, pointerEvents: 'none', display: 'block' }}
+                height={thumbH}
+                style={{ width: THUMB_W, height: thumbH, border: 0, pointerEvents: 'none', display: 'block' }}
               />
             </div>
           </div>
@@ -389,38 +427,57 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
           }
           return (
             <div className="ft-word-toolbar" role="toolbar" aria-label={isZh ? '格式工具栏' : 'Formatting toolbar'}>
-              {tBtn('H1', 'H1', () => execOnStage('formatBlock', '<h1>'))}
-              {tBtn('H2', 'H2', () => execOnStage('formatBlock', '<h2>'))}
-              <span className="ft-word-toolbar-sep" />
-              {tBtn('B', isZh ? '加粗' : 'Bold', () => execOnStage('bold'))}
-              {tBtn('I', isZh ? '斜体' : 'Italic', () => execOnStage('italic'))}
-              <span className="ft-word-toolbar-sep" />
-              {tBtn('•', isZh ? '无序列表' : 'Bullet list', () => execOnStage('insertUnorderedList'))}
-              {tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => execOnStage('insertOrderedList'))}
-              {tBtn('❝', isZh ? '引用' : 'Quote', () => execOnStage('formatBlock', '<blockquote>'))}
-              <span className="ft-word-toolbar-sep" />
-              {tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
-              {tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
-              {tBtn('⊞', isZh ? '表格' : 'Table', () => insertHtmlOnStage('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
-              <span className="ft-word-toolbar-sep" />
+              {!isLive && tBtn('H1', 'H1', () => execOnStage('formatBlock', '<h1>'))}
+              {!isLive && tBtn('H2', 'H2', () => execOnStage('formatBlock', '<h2>'))}
+              {!isLive && <span className="ft-word-toolbar-sep" />}
+              {!isLive && tBtn('B', isZh ? '加粗' : 'Bold', () => execOnStage('bold'))}
+              {!isLive && tBtn('I', isZh ? '斜体' : 'Italic', () => execOnStage('italic'))}
+              {!isLive && <span className="ft-word-toolbar-sep" />}
+              {!isLive && tBtn('•', isZh ? '无序列表' : 'Bullet list', () => execOnStage('insertUnorderedList'))}
+              {!isLive && tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => execOnStage('insertOrderedList'))}
+              {!isLive && tBtn('❝', isZh ? '引用' : 'Quote', () => execOnStage('formatBlock', '<blockquote>'))}
+              {!isLive && <span className="ft-word-toolbar-sep" />}
+              {!isLive && tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
+              {!isLive && tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
+              {!isLive && tBtn('⊞', isZh ? '表格' : 'Table', () => insertHtmlOnStage('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+              {!isLive && <span className="ft-word-toolbar-sep" />}
               <span style={{ fontSize: 12, color: '#666', marginRight: 4 }}>{isZh ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
-              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>
-              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>
+              {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
+              {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>}
+              {isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '演讲者' : 'Presenter'} aria-label="Presenter" onMouseDown={(e) => e.preventDefault()} onClick={() => setPresenter((v) => !v)}>S</button>}
             </div>
           )
         })()}
-        <div ref={stageHostRef} style={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', overflow: 'auto', background: '#f5f5f5', padding: 16 }}>
-          <div style={{ position: 'relative', width: DESIGN_W * stageScale, height: DESIGN_H * stageScale, flexShrink: 0, background: '#fff', boxShadow: '0 2px 8px rgba(0,0,0,0.12)' }}>
-            <iframe
-              key={`${safeIdx}-${stageKey}`}
-              ref={stageRef}
-              sandbox="allow-same-origin"
-              srcDoc={stageSrcDoc}
-              title="Page stage"
-              onLoad={handleStageLoad}
-              style={{ width: DESIGN_W, height: DESIGN_H, transform: `scale(${stageScale})`, transformOrigin: 'top left', border: 0, position: 'absolute', top: 0, left: 0, background: '#fff' }}
-            />
+        <div ref={stageHostRef} style={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', overflow: 'auto', background: '#f5f5f5', padding: 16, position: 'relative' }}>
+          <div style={{ position: 'relative', width: canvas.w * stageScale, height: canvas.h * stageScale, flexShrink: 0, background: '#fff', boxShadow: '0 2px 8px rgba(0,0,0,0.12)' }}>
+            {isLive ? (
+              <iframe
+                key="live-deck"
+                ref={stageRef}
+                sandbox={LIVE_SANDBOX}
+                src={liveBlobUrl ?? undefined}
+                title="Live deck"
+                style={{ width: canvas.w, height: canvas.h, transform: `scale(${stageScale})`, transformOrigin: 'top left', border: 0, position: 'absolute', top: 0, left: 0, background: '#fff' }}
+              />
+            ) : (
+              <iframe
+                key={`${safeIdx}-${stageKey}`}
+                ref={stageRef}
+                sandbox="allow-same-origin"
+                srcDoc={stageSrcDoc}
+                title="Page stage"
+                onLoad={handleStageLoad}
+                style={{ width: canvas.w, height: canvas.h, transform: `scale(${stageScale})`, transformOrigin: 'top left', border: 0, position: 'absolute', top: 0, left: 0, background: '#fff' }}
+              />
+            )}
           </div>
+          {presenter && isLive && (
+            <div style={{ position: 'absolute', right: 12, bottom: 12, width: 280, maxHeight: '50%', overflow: 'auto', background: '#111', color: '#fff', borderRadius: 8, padding: 12, fontSize: 13, boxShadow: '0 8px 24px rgba(0,0,0,.3)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>{locale === 'zh' ? '演讲者' : 'Presenter'} · {safeIdx + 1}/{n}</div>
+              <div style={{ opacity: 0.85, whiteSpace: 'pre-wrap' }}>{notesFromPage(pages[safeIdx]?.outerHtml ?? '') || (locale === 'zh' ? '本页无备注' : 'No notes')}</div>
+              <div style={{ marginTop: 8, opacity: 0.6 }}>{pages[safeIdx + 1]?.title ? `Next: ${pages[safeIdx + 1].title}` : ''}</div>
+            </div>
+          )}
         </div>
       </div>
     </div>
