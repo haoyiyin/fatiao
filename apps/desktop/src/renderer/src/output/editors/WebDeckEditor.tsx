@@ -148,16 +148,30 @@ addEventListener('message', function(e){
 });
 /* Click-to-edit: no toolbar toggle. The first click inside the deck turns the body editable;
    Escape leaves edit mode and snapshots, and the editor also leaves it when switching pages. */
+/* Click-to-edit: a single click in the slide turns the deck editable - no toolbar button. Runs in the
+   capture phase on purpose: enabling contentEditable and focusing the host BEFORE the click's default
+   action means the click itself drops the caret where the user clicked. Focus matters: setting
+   contentEditable alone leaves the host unfocused and the browser never runs the editing command, so
+   every later keystroke is silently dropped (beforeinput/input never fire). */
 addEventListener('click', function(){
   if (editing) return;
   editing = true;
-  try { document.body.contentEditable = 'true' } catch (_) {}
+  try { document.body.contentEditable = 'true'; document.body.focus() } catch (_) {}
 }, true);
-/* Capture-phase guard: while editing, printable keys belong to the caret, not to the
-   deck's navigation shortcuts. S (presenter) and F (fullscreen) are swallowed: this app
-   presents decks inside its own editor, it does not want the deck opening windows. */
+/* While editing, keep the deck's own document-level shortcuts from firing - but stop the event at
+   BODY (bubble), not at window/capture: stopping it before it reaches the editable element kills
+   Chromium's text insertion, which looked exactly like "clicking a slide cannot edit". */
+function guardEditingKeys(){
+  document.body.addEventListener('keydown', function(e){
+    if (!editing) return;
+    if (e.key === 'Escape') { try { parent.postMessage({ __fatiaoEdit: false }, '*') } catch (_) {} }
+    e.stopPropagation()
+  });
+}
+if (document.body) guardEditingKeys(); else addEventListener('DOMContentLoaded', guardEditingKeys);
+/* Not editing: the deck must not open its own presenter window or go fullscreen from this editor. */
 addEventListener('keydown', function(e){
-  if (editing) { if (e.key === 'Escape') { try { parent.postMessage({ __fatiaoEdit: false }, '*') } catch (_) {} } e.stopImmediatePropagation(); return }
+  if (editing) return;
   var k = e.key;
   if ((k === 's' || k === 'S' || k === 'f' || k === 'F') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation() }
 }, true);

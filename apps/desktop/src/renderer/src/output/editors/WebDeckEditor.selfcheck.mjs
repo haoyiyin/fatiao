@@ -89,6 +89,14 @@ assert(/__fatiaoCmd: cmd/.test(src), 'toolbar commands travel over the bridge')
 // overview grid clones the slides, so page toggling must target .deck > .slide only).
 assert(!/toggleLiveEdit|liveEditing/.test(src), 'no edit toggle in the toolbar')
 assert(/addEventListener\('click', function\(\)\{/.test(src) && /contentEditable = 'true'/.test(src), 'click inside the deck starts editing')
+// Focus the editable host in the same breath: contentEditable without focus silently drops every
+// keystroke (measured: beforeinput/input never fired, real keys inserted nothing).
+assert(/contentEditable = 'true'; document\.body\.focus\(\)/.test(src), 'click-to-edit also focuses the editable host')
+// The editing guard must sit on BODY with bubble, not on window/capture: stopping the key event
+// before it reaches the editable element kills text insertion (measured: insertText worked,
+// real key events did not).
+assert(/function guardEditingKeys\(\)\{/.test(src) && /document\.body\.addEventListener\('keydown'/.test(src), 'editing guard listens on body')
+assert(!/if \(editing\) \{ if \(e\.key === 'Escape'\)/.test(src), 'editing no longer swallows keys at window/capture level')
 assert(/function slides\(\)\{/.test(src) && /closest\('\.overview'\)/.test(src), 'bridge toggles real slides, not overview clones')
 assert(/function activeEl\(\)/.test(src), 'bridge reads the active slide from the filtered list')
 // The injected bridge must PARSE. A stray escape (a template-literal newline inside a JS string
