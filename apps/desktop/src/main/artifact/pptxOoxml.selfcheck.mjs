@@ -70,6 +70,9 @@ function tmpPptx(buf, name = 't.pptx') {
   const presRels = await zip.file('ppt/_rels/presentation.xml.rels').async('string')
   assert(presRels.includes('slides/slide1.xml'), '1 pres rels has slide1')
   assert(presRels.includes('slideMaster'), '1 pres rels has slideMaster')
+  const slide1 = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(slide1.includes('<a:noFill/>'), '1 text shape has noFill so slide bg shows through')
+  assert(slide1.includes('<a:effectLst/>'), '1 p:bgPr has empty effectLst')
 
   // 1a. Schema shapes PowerPoint actually enforces. A package can be structurally readable
   // (python-pptx parses it) yet schema-invalid — that is exactly what PowerPoint/WPS refuse to open.
@@ -624,10 +627,10 @@ function tmpPptx(buf, name = 't.pptx') {
     const buf = await deckToPptx(model)
     const zip = await JSZip.loadAsync(buf)
     const xml = await zip.file('ppt/slides/slide1.xml').async('string')
-    // expected exact spPr fragment for plain block: no rot/flip attrs, rect geom, no fill/ln
+    // expected exact spPr fragment for plain block: no rot/flip attrs, rect geom, explicit noFill (PowerPoint defaults missing fill to white)
     // x=10% -> 1219200, y=10% -> 685800, w=80% -> 9753600, h=20% -> 1371600 at 1280x720
-    const expected = '<p:spPr><a:xfrm><a:off x="1219200" y="685800"/><a:ext cx="9753600" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
-    assert(xml.includes(expected), `17h plain spPr identical got ${xml.match(/<p:spPr>.*?<\/p:spPr>/)?.[0]?.slice(0,120)}`)
+    const expected = '<p:spPr><a:xfrm><a:off x="1219200" y="685800"/><a:ext cx="9753600" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>'
+    assert(xml.includes(expected), `17h plain spPr identical got ${xml.match(/<p:spPr>.*?<\/p:spPr>/)?.[0]?.slice(0,160)}`)
   }
   // 17i text-less decorated block moves to its own layout (round 8 / F1) with an empty txBody
   {
@@ -813,6 +816,7 @@ function tmpPptx(buf, name = 't.pptx') {
   const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
   assert(!slideXml.includes('<a:blipFill>'), '20 no blipFill for unresolved bgMediaRef')
   assert(slideXml.includes('<p:bg><p:bgPr><a:solidFill><a:srgbClr val="112233"/>'), '20 solid fill fallback preserved')
+  assert(slideXml.includes('<a:effectLst/>'), '20 p:bgPr has effectLst')
   const p = tmpPptx(buf, 'bgfallback.pptx')
   const back = await parseDeck(p)
   assert(back !== null && back.slides.length === 1, '20 roundtrip parse')

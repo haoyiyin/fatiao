@@ -113,6 +113,14 @@ function tmpFile(buf, name){
   ok((cover.bg||'').toUpperCase()==='#0D1B3E', `cover bg first stop got ${cover.bg}`)
   ok((cover.fg||'').toUpperCase()==='#FFFFFF' || (cover.fg||'').toUpperCase()==='#FFF', `cover fg white got ${cover.fg}`)
   ok(cover.blocks.some(b => b.fill && b.fill.kind==='gradient' && (b.fill.color||'').toUpperCase()==='#0D1B3E'), 'cover has full-slide gradient fill block')
+  const coverTitle = cover.blocks.find(b => (b.lines||[]).some(l => String(l).includes('封面')))
+  ok(coverTitle && coverTitle.size === 40, `cover h1 size 40 got ${coverTitle?.size}`)
+  const coverBuf = await ef.htmlToPptxBuffer(html)
+  const { default: JSZip } = await import('jszip')
+  const coverZip = await JSZip.loadAsync(coverBuf)
+  const coverSlide = await coverZip.file('ppt/slides/slide1.xml').async('string')
+  ok(coverSlide.includes('<a:noFill/>'), 'class-cover pptx text shape is transparent')
+  ok(coverSlide.includes('0D1B3E') || coverSlide.includes('0d1b3e'), 'class-cover pptx keeps navy')
   ok((model.slides[1].bg||'').toUpperCase()==='#FFFFFF', `inner page stays white got ${model.slides[1].bg}`)
 }
 

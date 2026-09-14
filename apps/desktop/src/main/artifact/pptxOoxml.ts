@@ -306,7 +306,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   // inherited placeholder text, so we stay at the smallest schema-legal form).
   zip.file(
     'ppt/slideMasters/slideMaster1.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${masterPlaceholders}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst>${sldLayoutIdEntries}</p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${masterPlaceholders}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst>${sldLayoutIdEntries}</p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>`,
     noFolders,
   )
   // PowerPoint's master always links the theme (rIdN+1, after the per-slide layout relationships); the
@@ -364,10 +364,11 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       }
     }
     // p:bg picture wins over solid colour (parseDeck precedence: blipFill paints over solidFill); no media available -> keep solid fill
-    let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill></p:bgPr></p:bg>`
+    // ponytail: a:effectLst is empty-but-required on CT_BackgroundProperties; PowerPoint/WPS drop p:bg without it.
+    let bgXml = `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`
     const bgRid = slideBgRef ? slideRefToRid.get(slideBgRef) : undefined
     if (bgRid) {
-      bgXml = `<p:bg><p:bgPr><a:blipFill><a:blip r:embed="${bgRid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:bgPr></p:bg>`
+      bgXml = `<p:bg><p:bgPr><a:blipFill><a:blip r:embed="${bgRid}"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>`
     }
     function buildXfrmXml(xEmu: number, yEmu: number, cxEmu: number, cyEmu: number, src: { rot?: number; flipH?: boolean; flipV?: boolean }): string {
       let attrs = ''
@@ -432,7 +433,9 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       const geom = buildGeomXml(src as { geom?: string }, fallbackGeom)
       const fill = buildFillXml(src as { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } }, ridMap)
       const ln = buildLineXml(src as { line?: { color?: string; width?: number; dash?: string; none?: boolean } })
-      return `<p:spPr>${xfrm}${geom}${fill}${ln}</p:spPr>`
+      // PowerPoint defaults a missing fill to solid white — that paints over p:bg and looks like "only text".
+      const fillXml = fill || '<a:noFill/>'
+      return `<p:spPr>${xfrm}${geom}${fillXml}${ln}</p:spPr>`
     }
     let layoutShapesXml = ''
     let slideShapesXml = ''

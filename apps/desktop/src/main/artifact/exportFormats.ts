@@ -484,16 +484,18 @@ export function htmlToDeckModel(html: string): DeckModel {
       }
     } else {
       let y = 5
-      const addTextBlock = (text: string) => {
+      const addTextBlock = (text: string, size?: number) => {
         if (!text) return
-        blocks.push({ x: 5, y, w: 90, h: 12, lines: [text], kind: 'text' })
-        y += 14
+        blocks.push({ x: 5, y, w: 90, h: size && size >= 40 ? 18 : 12, lines: [text], kind: 'text', ...(size ? { size } : {}) })
+        y += size && size >= 40 ? 20 : 14
         if (y > 88) y = 88
       }
       const titleEl = secEl.querySelector('h1,h2,h3') as unknown as Element | null
       if (titleEl) {
         const t = (titleEl.textContent ?? '').replace(/\s+/g, ' ').trim()
-        if (t) addTextBlock(t)
+        const tag = titleEl.tagName?.toLowerCase()
+        const size = tag === 'h1' ? 40 : tag === 'h2' ? 28 : 22
+        if (t) addTextBlock(t, size)
       }
       const walker = secEl.querySelectorAll('p, li, h1, h2, h3, h4, h5, h6') as unknown as NodeListOf<Element>
       for (const el of Array.from(walker)) {
