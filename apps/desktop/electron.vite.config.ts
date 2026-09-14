@@ -59,6 +59,7 @@ export default defineConfig(({ mode }) => ({
           browserFetchE2e: resolve('src/main/browserFetchE2e.ts'),
           reproEconnE2e: resolve('src/main/reproEconnE2e.ts'),
           rendererClicksE2e: resolve('src/main/rendererClicksE2e.ts'),
+          stopQueueE2e: resolve('src/main/stopQueueE2e.ts'),
           steamHelper: resolve('src/main/workshop/steamHelper/steamHelperEntry.ts'),
         },
         output: {
