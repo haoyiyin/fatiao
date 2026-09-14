@@ -13,7 +13,7 @@ assert(/Math\.min\(/.test(src) && /canvas\.w/.test(src) && /canvas\.h/.test(src)
 assert(/overflow:\s*'hidden'|overflow:\s*"hidden"|overflow.*hidden/.test(src), 'thumb wrapper overflow hidden')
 assert(!/zoom:\s*THUMB_SCALE/.test(src), 'thumb does not use CSS zoom on the iframe')
 assert(/transform:scale\(/.test(src), 'thumb scales via inner transform')
-assert(/width=\{THUMB_W\}/.test(src), 'thumb iframe is THUMB_W wide')
+assert(/width=\{thumbW\}/.test(src) && /height=\{thumbH\}/.test(src), 'thumb iframe is thumbW x thumbH')
 assert(/allow-scripts/.test(src), 'live sandbox includes allow-scripts')
 // Opaque origin on purpose: window.parent.api exposes agentRun(permissionMode:'full').
 assert(!/allow-same-origin/.test((/const LIVE_SANDBOX = '([^']*)'/.exec(src) || [, ''])[1]), 'live sandbox must NOT include allow-same-origin')
@@ -29,8 +29,15 @@ assert(/opacity:1!important/.test(src) && /position:relative!important/.test(src
 assert(/Math\.max\(1, host\.clientWidth - padX\)/.test(src), 'scale guard clamps the available box to >=1px')
 // Narrow panels hide the filmstrip instead of squeezing the stage to 32px.
 assert(/setNarrow\(el\.clientWidth > 0 && el\.clientWidth < 460\)/.test(src), 'narrow detection present')
-assert(/display: narrow \? 'none'/.test(src), 'filmstrip collapses when narrow')
-assert(/safeIdx > 0 && selectPage\(safeIdx - 1\)/.test(src) && /safeIdx < n - 1 && selectPage\(safeIdx \+ 1\)/.test(src), 'toolbar has prev/next paging')
+// Narrow keeps the filmstrip (paging lives there — the toolbar has no prev/next) but shrinks the thumbs.
+assert(/THUMB_W_NARROW\s*=\s*\d+/.test(src), 'narrow thumb width constant present')
+assert(/const thumbW = narrow \? THUMB_W_NARROW : THUMB_W/.test(src), 'thumbs shrink when narrow')
+assert(!/display: narrow \? 'none'/.test(src), 'filmstrip stays visible when narrow')
+assert(!/aria-label="Previous page"/.test(src) && !/aria-label="Next page"/.test(src), 'no paging buttons in the toolbar')
+assert(!/Reset zoom/.test(src), 'no reset-zoom button')
+// The deck toolbar belongs on the header row (beside export), and each thumbnail can delete its page.
+assert(/createPortal/.test(src) && /toolbarHost \? createPortal\(toolbarEl, toolbarHost\)/.test(src), 'toolbar is portalled into the header slot')
+assert(/deletePageAt/.test(src) && /delete this page|Delete this page/.test(src), 'per-thumbnail delete present')
 // The bridge must move the deck by itself, not only via the runtime hash handler.
 assert(/classList\.toggle\('is-active',\s*i\s*===\s*n\s*-\s*1\)/.test(src), 'bridge toggles is-active directly')
 assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridge also sets is-prev')
@@ -46,7 +53,16 @@ assert(/classList\.toggle\('is-prev',\s*i\s*===\s*n\s*-\s*2\)/.test(src), 'bridg
 // live path: no contentDocument access, sync over the injected postMessage bridge
 assert(/injectDeckBridge/.test(src), 'bridge injection exists')
 assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')
-assert(/__fatiaoPresenter/.test(src), 'bridge forwards the presenter key')
+// The deck must not open windows or go fullscreen from inside the editor: S and F are swallowed.
+assert(!/__fatiaoPresenter/.test(src), 'no presenter channel left')
+assert(/k === 's' \|\| k === 'S' \|\| k === 'f' \|\| k === 'F'/.test(src), 'bridge swallows S and F')
+assert(!/setPresenter|const \[presenter/.test(src), 'presenter overlay removed')
+// Live decks keep the formatting toolbar and gain an edit toggle (commands go over the bridge).
+assert(!/\{!isLive && tBtn\('/.test(src), 'toolbar is not gated to the static path')
+assert(/__fatiaoCmd: cmd/.test(src), 'toolbar commands travel over the bridge')
+assert(/toggleLiveEdit/.test(src) && /__fatiaoEdit: next/.test(src), 'live edit toggle present')
+assert(/__fatiaoContent/.test(src) && /function snapshot\(\)/.test(src), 'edit mode returns a snapshot')
+assert(/if \(liveEditing\) return/.test(src), 'blob is not recreated while editing')
 assert(/e\.source !== frame\.contentWindow/.test(src), 'message listener verifies the frame source')
 assert(/postMessage\(\{ __fatiaoGoto: i \}/.test(src), 'filmstrip click posts to the deck')
 assert(!/win\.location\.hash/.test(src), 'no cross-origin location.hash writes')

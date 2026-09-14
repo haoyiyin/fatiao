@@ -4,6 +4,7 @@
  * STATIC (imported pptx: data-page + no .deck): per-page srcDoc + contenteditable.
  * Thumbs always static (no scripts). Canvas default 1920×1080; imported slides may still be 1280×720.
  */
+import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useRef, useState, useLayoutEffect, useMemo } from 'react'
 import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import type { DraftKind } from './draftStore'
@@ -27,6 +28,7 @@ import {
 const DESIGN_W = 1920
 const DESIGN_H = 1080
 const THUMB_W = 160
+const THUMB_W_NARROW = 96
 const LIVE_SANDBOX = 'allow-scripts allow-modals allow-downloads'
 
 function isLiveDeckHtml(html: string): boolean {
@@ -72,13 +74,6 @@ function detectCanvas(html: string): { w: number; h: number } {
   return { w: DESIGN_W, h: DESIGN_H }
 }
 
-function notesFromPage(outerHtml: string): string {
-  try {
-    const d = new DOMParser().parseFromString(outerHtml, 'text/html')
-    const n = d.querySelector('.notes, aside.notes')
-    return (n?.textContent ?? '').replace(/\s+/g, ' ').trim()
-  } catch { return '' }
-}
 
 /**
  * Bridge prepended into the live deck blob.
@@ -93,37 +88,72 @@ function notesFromPage(outerHtml: string): string {
  * its own presenter window, which Electron's setWindowOpenHandler denies (the user
  * would get a blocked-popup alert). The editor overlay opens instead.
  */
-const DECK_BRIDGE_SCRIPT = `<script>(function(){
-function idx(){var m=/^#\\/(\\d+)/.exec(location.hash||'');return m?parseInt(m[1],10)-1:-1}
-function post(){try{parent.postMessage({__fatiaoDeck:idx(),__fatiaoCount:document.querySelectorAll('.slide').length},'*')}catch(e){}}
-addEventListener('hashchange',post);addEventListener('load',post);setTimeout(post,0);setTimeout(post,400);
-addEventListener('message',function(e){var d=e.data;if(d&&typeof d.__fatiaoGoto==='number'){var n=d.__fatiaoGoto+1;
-try{if(location.hash!=='#/'+n)location.hash='#/'+n}catch(_){}
-var ss=document.querySelectorAll('.slide');
-if(ss.length){for(var i=0;i<ss.length;i++){ss[i].classList.toggle('is-active',i===n-1);ss[i].classList.toggle('is-prev',i===n-2)}post()}}});
-addEventListener('keydown',function(e){if((e.key==='s'||e.key==='S')&&!e.metaKey&&!e.ctrlKey){e.preventDefault();e.stopImmediatePropagation();try{parent.postMessage({__fatiaoPresenter:true},'*')}catch(_){}}},true);
+const DECK_BRIDGE_SCRIPT = `<script id="ft-deck-bridge">(function(){
+var editing = false;
+function slides(){ return document.querySelectorAll('.slide') }
+function idx(){ var a = document.querySelector('.slide.is-active'); if (a) { var ss = slides(); for (var i = 0; i < ss.length; i++) if (ss[i] === a) return i }
+  var m = /^#\\/(\\d+)/.exec(location.hash || ''); return m ? parseInt(m[1], 10) - 1 : -1 }
+function post(){ try { parent.postMessage({ __fatiaoDeck: idx(), __fatiaoCount: slides().length }, '*') } catch (e) {} }
+/* Snapshot for saving: strip runtime chrome + editor state so the stored HTML stays the authored deck. */
+function snapshot(){
+  var c = document.documentElement.cloneNode(true);
+  var kill = c.querySelectorAll('#ft-deck-bridge, .progress-bar, .overview, .notes-overlay, .deck-logo');
+  for (var i = 0; i < kill.length; i++) if (kill[i].parentNode) kill[i].parentNode.removeChild(kill[i]);
+  var ss = c.querySelectorAll('.slide');
+  for (var j = 0; j < ss.length; j++) { ss[j].classList.remove('is-active'); ss[j].classList.remove('is-prev') }
+  var ce = c.querySelectorAll('[contenteditable]');
+  for (var k = 0; k < ce.length; k++) ce[k].removeAttribute('contenteditable');
+  return '<!DOCTYPE html>\n' + c.outerHTML } 
+addEventListener('hashchange', post); addEventListener('load', post); setTimeout(post, 0); setTimeout(post, 400);
+addEventListener('message', function(e){
+  var d = e.data; if (!d) return;
+  if (d.__fatiaoCmd) { try { document.execCommand(d.__fatiaoCmd, false, d.value) } catch (_) {} }
+  if (typeof d.__fatiaoEdit === 'boolean') {
+    editing = !!d.__fatiaoEdit;
+    try { document.body.contentEditable = editing ? 'true' : 'false' } catch (_) {}
+    if (!editing) { try { parent.postMessage({ __fatiaoContent: snapshot() }, '*') } catch (_) {} }
+  }
+  if (typeof d.__fatiaoGoto === 'number') {
+    var n = d.__fatiaoGoto + 1;
+    try { if (location.hash !== '#/' + n) location.hash = '#/' + n } catch (_) {}
+    var ss = slides();
+    if (ss.length) { for (var i = 0; i < ss.length; i++) { ss[i].classList.toggle('is-active', i === n - 1); ss[i].classList.toggle('is-prev', i === n - 2) } post() }
+  }
+});
+/* Capture-phase guard: while editing, printable keys belong to the caret, not to the
+   deck's navigation shortcuts. S (presenter) and F (fullscreen) are swallowed: this app
+   presents decks inside its own editor, it does not want the deck opening windows. */
+addEventListener('keydown', function(e){
+  if (editing) { if (e.key === 'Escape') { try { parent.postMessage({ __fatiaoEdit: false }, '*') } catch (_) {} } e.stopImmediatePropagation(); return }
+  var k = e.key;
+  if ((k === 's' || k === 'S' || k === 'f' || k === 'F') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation() }
+}, true);
 })()</script>`
 
-/** Insert the bridge before the deck's own scripts (they sit at the end of body). */
+/** Insert the bridge before the deck's own scripts (they sit at the end of body). Any previous
+ *  bridge is removed first: a snapshot saved from edit mode carries the old one. */
 function injectDeckBridge(html: string): string {
-  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, DECK_BRIDGE_SCRIPT + '</head>')
-  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (m) => m + DECK_BRIDGE_SCRIPT)
-  if (/<script/i.test(html)) return html.replace(/<script/i, DECK_BRIDGE_SCRIPT + '<script')
-  return DECK_BRIDGE_SCRIPT + html
+  const clean = html.replace(/<script id="ft-deck-bridge">[\s\S]*?<\/script>/i, '')
+  if (/<\/head>/i.test(clean)) return clean.replace(/<\/head>/i, DECK_BRIDGE_SCRIPT + '</head>')
+  if (/<head[^>]*>/i.test(clean)) return clean.replace(/<head[^>]*>/i, (m) => m + DECK_BRIDGE_SCRIPT)
+  if (/<script/i.test(clean)) return clean.replace(/<script/i, DECK_BRIDGE_SCRIPT + '<script')
+  return DECK_BRIDGE_SCRIPT + clean
 }
 
 interface WebDeckEditorProps {
   draft: ArtifactContent | null
   setDraft: (next: ArtifactContent, kind?: DraftKind) => void
   locale: string
+  /** Header row slot owned by ArtifactEditorShell (the row that carries the export icon). */
+  toolbarHost?: HTMLElement | null
 }
 
 function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
   return c != null && c.type === 'html' && typeof (c as HtmlContent).html === 'string'
 }
 
-function thumbSrcDocFromPage(pageHtml: string, headHtml: string, canvasW: number, canvasH: number): string {
-  const scale = THUMB_W / canvasW
+function thumbSrcDocFromPage(pageHtml: string, headHtml: string, canvasW: number, canvasH: number, thumbW: number): string {
+  const scale = thumbW / canvasW
   const thumbChrome = `<style id="ft-webdeck-thumb-style">
 html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${canvasW}px!important;height:${canvasH}px!important}
 body{transform:scale(${scale});transform-origin:top left;width:${canvasW}px!important;height:${canvasH}px!important}
@@ -175,19 +205,20 @@ function persistEditedPageFromDoc(doc: Document): string {
   return body.innerHTML
 }
 
-export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditorProps): JSX.Element {
+export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: WebDeckEditorProps): JSX.Element {
   const liveHtml = isHtmlContent(draft) ? draft.html : ''
   const isLive = isLiveDeckHtml(liveHtml)
   const canvas = useMemo(() => detectCanvas(liveHtml), [liveHtml])
-  const thumbH = Math.round((THUMB_W * canvas.h) / canvas.w)
+  const [narrow, setNarrow] = useState(false)
+  const thumbW = narrow ? THUMB_W_NARROW : THUMB_W
+  const thumbH = Math.round((thumbW * canvas.h) / canvas.w)
   const pages: HtmlPage[] = splitHtmlPages(liveHtml)
   const n = pages.length
   const [selectedIndex, setSelectedIndex] = useState(0)
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
   const [stageScale, setStageScale] = useState(1)
   const [stageKey, setStageKey] = useState(0)
-  const [presenter, setPresenter] = useState(false)
-  const [narrow, setNarrow] = useState(false)
+  const [liveEditing, setLiveEditing] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [liveBlobUrl, setLiveBlobUrl] = useState<string | null>(null)
 
@@ -219,26 +250,33 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
       setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null })
       return
     }
+    // While the user is editing, keep the document they are typing into: recreating the
+    // blob on every draft change would reload the iframe and drop the caret.
+    if (liveEditing) return
     const blob = new Blob([injectDeckBridge(liveHtml)], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return url })
     return () => URL.revokeObjectURL(url)
-  }, [isLive, liveHtml])
+  }, [isLive, liveHtml, liveEditing])
 
-  // Slide + presenter messages from the live deck. The deck runs in an opaque origin,
+  // Slide + edit messages from the live deck. The deck runs in an opaque origin,
   // so e.source must be checked; the origin itself cannot be inspected.
   useEffect(() => {
     if (!isLive) return
     const onMessage = (e: MessageEvent) => {
       const frame = stageRef.current
       if (!frame || e.source !== frame.contentWindow) return
-      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoPresenter?: unknown } | null
+      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoContent?: unknown } | null
       if (!d) return
       if (typeof d.__fatiaoDeck === 'number') {
         const next = d.__fatiaoDeck
         if (next >= 0 && next < pagesRef.current.length) setSelectedIndex((prev) => (prev === next ? prev : next))
       }
-      if (d.__fatiaoPresenter) setPresenter((v) => !v)
+      // Edit mode ended inside the deck: persist the snapshot (chrome stripped by the bridge).
+      if (typeof d.__fatiaoContent === 'string' && d.__fatiaoContent.length > 0) {
+        setLiveEditing(false)
+        setDraftRef.current({ type: 'html', html: d.__fatiaoContent }, 'text')
+      }
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
@@ -428,14 +466,16 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     setSelectedIndex(safeIdx + 1)
   }
 
-  const handleDelete = () => {
+  const deletePageAt = (idx: number) => {
     if (n <= 1) return
     flushPendingEdit()
     frozenSrcDocRef.current = null
-    const newHtml = deleteHtmlPage(liveHtml, safeIdx)
+    const newHtml = deleteHtmlPage(liveHtml, idx)
     setDraftRef.current({ type: 'html', html: newHtml }, 'structural')
-    setSelectedIndex(Math.min(safeIdx, n - 2))
+    setSelectedIndex(Math.max(0, Math.min(idx, n - 2)))
   }
+
+  const handleDelete = () => deletePageAt(safeIdx)
 
   const handleMove = (from: number, to: number) => {
     const newHtml = moveHtmlPage(liveHtml, from, to)
@@ -456,7 +496,7 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
 
   return (
     <div className="ft-webdeck-editor" ref={rootRef} style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: narrow ? 0 : 184, display: narrow ? 'none' : 'flex', overflowY: 'auto', borderRight: narrow ? 'none' : '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
+      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: narrow ? 116 : 184, display: 'flex', overflowY: 'auto', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
@@ -471,17 +511,29 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
             style={{ border: i === safeIdx ? '2px solid #1677ff' : '1px solid #ddd', borderRadius: 6, padding: 4, cursor: 'pointer', background: i === safeIdx ? '#e6f4ff' : '#fff' }}
             title={p.title || `Page ${i + 1}`}
           >
-            <div style={{ fontSize: 11, color: '#666', marginBottom: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {i + 1}. {p.title || (locale === 'zh' ? `第 ${i + 1} 页` : `Page ${i + 1}`)}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4 }}>
+              <span style={{ fontSize: 11, color: '#666', flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {i + 1}. {p.title || (locale === 'zh' ? `第 ${i + 1} 页` : `Page ${i + 1}`)}
+              </span>
+              {n > 1 && (
+                <button
+                  type="button"
+                  title={locale === 'zh' ? '删除此页' : 'Delete this page'}
+                  aria-label={locale === 'zh' ? '删除此页' : 'Delete this page'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => { e.stopPropagation(); deletePageAt(i) }}
+                  style={{ border: 0, background: 'transparent', cursor: 'pointer', color: '#999', fontSize: 12, lineHeight: 1, padding: '2px 4px' }}
+                >×</button>
+              )}
             </div>
-            <div style={{ width: THUMB_W, height: thumbH, overflow: 'hidden', borderRadius: 4, background: '#fff' }}>
+            <div style={{ width: thumbW, height: thumbH, overflow: 'hidden', borderRadius: 4, background: '#fff' }}>
               <iframe
                 sandbox=""
-                srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml, canvas.w, canvas.h)}
+                srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml, canvas.w, canvas.h, thumbW)}
                 title={`Page ${i + 1}`}
-                width={THUMB_W}
+                width={thumbW}
                 height={thumbH}
-                style={{ width: THUMB_W, height: thumbH, border: 0, pointerEvents: 'none', display: 'block' }}
+                style={{ width: thumbW, height: thumbH, border: 0, pointerEvents: 'none', display: 'block' }}
               />
             </div>
           </div>
@@ -507,15 +559,33 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
             try { (doc as unknown as { execCommand: (c: string, _u: boolean, v?: string) => boolean }).execCommand('insertHTML', false, html) } catch {}
           }
           const isZh = locale === 'zh'
-          const tBtn = (label: string, title: string, onClick: () => void): JSX.Element => (
-            <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} onMouseDown={(e) => e.preventDefault()} onClick={onClick}>{label}</button>
+          // Live decks are cross-origin: commands travel over the bridge instead of execCommand
+          // on a contentDocument we cannot touch.
+          const stageCmd = (cmd: string, value?: string) => {
+            try { stageRef.current?.contentWindow?.postMessage({ __fatiaoCmd: cmd, value }, '*') } catch { /* frame gone */ }
+          }
+          const runCmd = (cmd: string, value?: string) => {
+            if (isLiveRef.current) { stageRef.current?.focus(); stageCmd(cmd, value) } else execOnStage(cmd, value)
+          }
+          const runInsert = (html: string) => {
+            if (isLiveRef.current) { stageRef.current?.focus(); stageCmd('insertHTML', html) } else insertHtmlOnStage(html)
+          }
+          const toggleLiveEdit = () => {
+            const next = !liveEditing
+            setLiveEditing(next)
+            try { stageRef.current?.contentWindow?.postMessage({ __fatiaoEdit: next }, '*') } catch { /* frame gone */ }
+            if (next) stageRef.current?.focus()
+          }
+          const tBtn = (label: string, title: string, onClick: () => void, active?: boolean): JSX.Element => (
+            <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} aria-pressed={active} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={active ? { background: '#111827', color: '#fff' } : undefined}>{label}</button>
           )
           const handleLinkStage = () => {
-            const doc = stageRef.current?.contentDocument
-            const sel = doc?.getSelection?.()?.toString() ?? ''
             const url = window.prompt(isZh ? '输入链接地址' : 'Enter URL', 'https://')
             if (!url) return
             const esc = url.replace(/"/g, '&quot;')
+            if (isLiveRef.current) { runCmd('createLink', url); return }
+            const doc = stageRef.current?.contentDocument
+            const sel = doc?.getSelection?.()?.toString() ?? ''
             if (sel) insertHtmlOnStage(`<a href="${esc}">${sel.replace(/</g, '&lt;')}</a>`)
             else insertHtmlOnStage(`<a href="${esc}">${esc.replace(/</g, '&lt;')}</a>`)
           }
@@ -529,36 +599,38 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
               const reader = new FileReader()
               reader.onload = () => {
                 const dataUrl = String(reader.result)
-                insertHtmlOnStage(`<img src="${dataUrl}" alt="${file.name.replace(/"/g, '&quot;')}" style="max-width:100%" />`)
+                runInsert(`<img src="${dataUrl}" alt="${file.name.replace(/"/g, '&quot;')}" style="max-width:100%" />`)
               }
               reader.readAsDataURL(file)
             }
             input.click()
           }
-          return (
+          const toolbarEl = (
             <div className="ft-word-toolbar" role="toolbar" aria-label={isZh ? '格式工具栏' : 'Formatting toolbar'}>
-              {!isLive && tBtn('H1', 'H1', () => execOnStage('formatBlock', '<h1>'))}
-              {!isLive && tBtn('H2', 'H2', () => execOnStage('formatBlock', '<h2>'))}
-              {!isLive && <span className="ft-word-toolbar-sep" />}
-              {!isLive && tBtn('B', isZh ? '加粗' : 'Bold', () => execOnStage('bold'))}
-              {!isLive && tBtn('I', isZh ? '斜体' : 'Italic', () => execOnStage('italic'))}
-              {!isLive && <span className="ft-word-toolbar-sep" />}
-              {!isLive && tBtn('•', isZh ? '无序列表' : 'Bullet list', () => execOnStage('insertUnorderedList'))}
-              {!isLive && tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => execOnStage('insertOrderedList'))}
-              {!isLive && tBtn('❝', isZh ? '引用' : 'Quote', () => execOnStage('formatBlock', '<blockquote>'))}
-              {!isLive && <span className="ft-word-toolbar-sep" />}
-              {!isLive && tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
-              {!isLive && tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
-              {!isLive && tBtn('⊞', isZh ? '表格' : 'Table', () => insertHtmlOnStage('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
-              {!isLive && <span className="ft-word-toolbar-sep" />}
+              {tBtn('H1', 'H1', () => runCmd('formatBlock', '<h1>'))}
+              {tBtn('H2', 'H2', () => runCmd('formatBlock', '<h2>'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('B', isZh ? '加粗' : 'Bold', () => runCmd('bold'))}
+              {tBtn('I', isZh ? '斜体' : 'Italic', () => runCmd('italic'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('•', isZh ? '无序列表' : 'Bullet list', () => runCmd('insertUnorderedList'))}
+              {tBtn('1.', isZh ? '有序列表' : 'Numbered list', () => runCmd('insertOrderedList'))}
+              {tBtn('❝', isZh ? '引用' : 'Quote', () => runCmd('formatBlock', '<blockquote>'))}
+              <span className="ft-word-toolbar-sep" />
+              {tBtn('🔗', isZh ? '链接' : 'Link', handleLinkStage)}
+              {tBtn('🖼', isZh ? '图片' : 'Image', handleImageStage)}
+              {tBtn('⊞', isZh ? '表格' : 'Table', () => runInsert('<table><thead><tr><td>Header</td><td>Header</td></tr></thead><tbody><tr><td></td><td></td></tr><tr><td></td><td></td></tr></tbody></table>'))}
+              {isLive && tBtn(liveEditing ? '✓' : '✎', isZh ? (liveEditing ? '完成编辑' : '编辑') : (liveEditing ? 'Done' : 'Edit'), toggleLiveEdit, liveEditing)}
+              <span className="ft-word-toolbar-sep" />
               <span style={{ fontSize: 12, color: '#666', marginRight: 4 }}>{isZh ? `第 ${safeIdx + 1} / ${n} 页` : `Page ${safeIdx + 1} of ${n}`}</span>
-              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '上一页' : 'Previous page'} aria-label="Previous page" onMouseDown={(e) => e.preventDefault()} onClick={() => safeIdx > 0 && selectPage(safeIdx - 1)} disabled={safeIdx <= 0} style={safeIdx <= 0 ? { opacity: 0.5 } : undefined}>‹</button>
-              <button type="button" className="ft-word-toolbar-btn" title={isZh ? '下一页' : 'Next page'} aria-label="Next page" onMouseDown={(e) => e.preventDefault()} onClick={() => safeIdx < n - 1 && selectPage(safeIdx + 1)} disabled={safeIdx >= n - 1} style={safeIdx >= n - 1 ? { opacity: 0.5 } : undefined}>›</button>
               {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
               {!isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '删除页' : 'Delete page'} aria-label={isZh ? '删除页' : 'Delete page'} onMouseDown={(e) => e.preventDefault()} onClick={handleDelete} disabled={n <= 1} style={n <= 1 ? { opacity: 0.5 } : undefined}>🗑</button>}
-              {isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '演讲者' : 'Presenter'} aria-label="Presenter" onMouseDown={(e) => e.preventDefault()} onClick={() => setPresenter((v) => !v)}>S</button>}
+              {isLive && <button type="button" className="ft-word-toolbar-btn" title={isZh ? '插入页' : 'Insert page'} aria-label={isZh ? '插入页' : 'Insert page'} onMouseDown={(e) => e.preventDefault()} onClick={handleInsert}>＋</button>}
             </div>
           )
+          // The toolbar belongs on the header row next to the export icon when the shell
+          // provides a slot; otherwise it falls back to its own row above the canvas.
+          return toolbarHost ? createPortal(toolbarEl, toolbarHost) : toolbarEl
         })()}
         <div ref={stageHostRef} style={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', overflow: 'auto', background: '#f5f5f5', padding: 16, position: 'relative' }}>
           <div style={{ position: 'relative', width: canvas.w * stageScale, height: canvas.h * stageScale, flexShrink: 0, background: '#fff', boxShadow: '0 2px 8px rgba(0,0,0,0.12)' }}>
@@ -584,13 +656,6 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
               />
             )}
           </div>
-          {presenter && isLive && (
-            <div style={{ position: 'absolute', right: 12, bottom: 12, width: 280, maxHeight: '50%', overflow: 'auto', background: '#111', color: '#fff', borderRadius: 8, padding: 12, fontSize: 13, boxShadow: '0 8px 24px rgba(0,0,0,.3)' }}>
-              <div style={{ fontWeight: 700, marginBottom: 8 }}>{locale === 'zh' ? '演讲者' : 'Presenter'} · {safeIdx + 1}/{n}</div>
-              <div style={{ opacity: 0.85, whiteSpace: 'pre-wrap' }}>{notesFromPage(pages[safeIdx]?.outerHtml ?? '') || (locale === 'zh' ? '本页无备注' : 'No notes')}</div>
-              <div style={{ marginTop: 8, opacity: 0.6 }}>{pages[safeIdx + 1]?.title ? `Next: ${pages[safeIdx + 1].title}` : ''}</div>
-            </div>
-          )}
         </div>
       </div>
     </div>

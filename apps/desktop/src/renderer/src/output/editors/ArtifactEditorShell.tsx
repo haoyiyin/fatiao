@@ -85,6 +85,8 @@ function EditableEditor({
   // Engine history of the *active* editor, registered via `onEngineHistory`.
   // null => the shell's draft-store undo/redo is authoritative.
   const [engineHistory, setEngineHistory] = useState<EngineHistoryHandle | null>(null)
+  // Host element for an editor-owned toolbar (ported into the header row, beside export).
+  const [toolbarHost, setToolbarHost] = useState<HTMLSpanElement | null>(null)
   const engineHistoryRef = useRef<EngineHistoryHandle | null>(null)
 
   const registerEngineHistory = useCallback<RegisterEngineHistory>((handle) => {
@@ -228,6 +230,8 @@ function EditableEditor({
           )}
         </span>
         <span className="ft-artifact-editor-actions">
+          {/* Deck (and any future editor) formatting toolbar lives on this row, next to export. */}
+          <span className="ft-artifact-editor-toolbar" ref={setToolbarHost} />
           <Button
             size="small"
             type="text"
@@ -312,6 +316,7 @@ function EditableEditor({
           showCode={false}
           sourcePath={sourcePath}
           applyEpoch={applyEpoch}
+          toolbarHost={toolbarHost}
         />
       </div>
     </div>
@@ -329,6 +334,7 @@ function EditorBody({
   sourcePath,
   applyEpoch,
   onEngineHistory,
+  toolbarHost,
 }: {
   artifactId: string
   format: ArtifactFormat
@@ -340,6 +346,7 @@ function EditorBody({
   sourcePath: string | undefined
   applyEpoch: number
   onEngineHistory: RegisterEngineHistory
+  toolbarHost?: HTMLElement | null
 }): JSX.Element {
   // Retired legacy types (doc/word/sheet/office) lazy-convert or read-only fallback
   // parse*/render*/*Ooxml/officeIngest retained; only UI retired.
@@ -364,7 +371,7 @@ function EditorBody({
       return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
     case 'html':
     case 'deck':
-      return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+      return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
     case 'file': {
       const extPath = sourcePath || (draft && (draft as unknown as { path?: string }).path) || ''
       if (/\.(docx|doc)$/i.test(extPath)) {
@@ -382,7 +389,7 @@ function EditorBody({
         return <CsvEditor draft={draft} setDraft={setDraft} locale={locale} />
       }
       if (/\.pptx?$/i.test(extPath) || /\.html?$/i.test(extPath)) {
-        return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} />
+        return <WebDeckEditor draft={draft} setDraft={setDraft} locale={locale} toolbarHost={toolbarHost} />
       }
       // legacy model hydrate early: draft.type doc/sheet/deck/html still routed above via format; for file fallback keep read-only
       return <ArtifactView artifactId={artifactId} sessionId="" />
