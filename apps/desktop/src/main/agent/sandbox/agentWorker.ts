@@ -14,7 +14,7 @@ import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
 import { wrapFileToolDefinitions } from '../sandboxToolGuards'
 // Slice 3.1: shared native-queue ops (no electron/runRegistry dep — worker is a separate build).
-import { promoteQueue, removeAt, editInQueue, QUEUE_MAX } from '../queueOps'
+import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepQueue } from '../queueOps'
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
@@ -1022,7 +1022,9 @@ function main(): void {
       aborted = true
       if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
       activeParentAbort?.abort()
-      void activeSession?.abort().catch(() => {})
+      const session = activeSession
+      // clearQueue is sync; do not await a lock first or the loop drains followUp.
+      if (session) void abortKeepQueue(session).catch(() => {})
       return
     }
 

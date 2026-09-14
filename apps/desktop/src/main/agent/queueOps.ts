@@ -26,13 +26,23 @@ export interface QueueHost {
 }
 
 // Re-add a cleared native queue (best-effort) so a failed op loses nothing.
-async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Promise<void> {
+export async function restoreNativeQueue(cleared: QueueSnapshot, host: QueueHost): Promise<void> {
   for (const s of cleared.steering) {
     try { await host.steer(s) } catch { /* best-effort */ }
   }
   for (const f of cleared.followUp) {
     try { await host.followUp(f) } catch { /* best-effort */ }
   }
+}
+
+/** Abort the live turn without letting the agent-loop drain followUp into a new prompt. */
+export async function abortKeepQueue(
+  session: QueueHost & { abort(): Promise<void> },
+): Promise<QueueSnapshot> {
+  const snap = session.clearQueue()
+  try { await session.abort() } catch { /* settling */ }
+  await restoreNativeQueue(snap, session)
+  return snap
 }
 
 function isQueueLocator(v: unknown): v is QueueLocator {

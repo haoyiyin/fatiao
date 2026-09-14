@@ -12,13 +12,14 @@ function assert(cond, msg) {
 }
 
 assert(!/ft-composer-chip-input:empty::before/.test(css), 'chip-input must not use :empty::before (Chromium IME)')
-assert(/ft-composer-chip-input\[data-empty="1"\]::before/.test(css), 'placeholder via data-empty=1')
+assert(!/chip-input\[data-empty/.test(css), 'placeholder is sibling overlay, not input ::before')
+assert(/ft-composer-chip-ph\[data-filled="1"\]/.test(css), 'hide placeholder via data-filled')
 assert(src.includes('function syncEmptyAttr'), 'syncEmptyAttr exists')
+assert(src.includes('ft-composer-chip-ph'), 'placeholder sibling exists')
 assert(src.includes('insertCompositionText'), 'skip insertCompositionText')
 assert(src.includes('onCompositionStart'), 'compositionstart')
 assert(src.includes('onCompositionEnd'), 'compositionend')
 assert(src.includes('if (composingRef.current) return'), 'skip rebuild/setText/focus while composing')
 assert(/e\.keyCode === 229/.test(src), 'keydown 229 marks composing')
-assert(src.includes('data-empty="1"'), 'mount starts empty placeholder attr')
 assert(/syncEmptyAttr\(root, true\)/.test(src), 'drop placeholder as soon as composing')
 console.log('All IME checks passed')

@@ -18,6 +18,23 @@ assert.ok(src.includes('export async function editInQueue'), 'must export editIn
 assert.ok(src.includes('export async function removeAt'), 'must export removeAt')
 assert.ok(src.includes('export async function removeFromQueue'), 'must export removeFromQueue')
 assert.ok(src.includes('export async function promoteQueue'), 'must export promoteQueue')
+assert.ok(src.includes('export async function abortKeepQueue'), 'must export abortKeepQueue')
+assert.ok(src.includes('export async function restoreNativeQueue'), 'must export restoreNativeQueue')
+{
+  const fn = src.indexOf('export async function abortKeepQueue')
+  const clearAt = src.indexOf('session.clearQueue()', fn)
+  const abortAt = src.indexOf('session.abort()', fn)
+  const restoreAt = src.indexOf('restoreNativeQueue(snap, session)', fn)
+  assert.ok(fn >= 0 && clearAt > fn && abortAt > clearAt && restoreAt > abortAt, 'abortKeepQueue order: clear → abort → restore')
+}
+{
+  const pi = read('piSession.ts')
+  const worker = read('sandbox/agentWorker.ts')
+  assert.ok(pi.includes('abortKeepQueue(session)'), 'inproc abort uses abortKeepQueue')
+  assert.ok(!/void session\.abort\(\)/.test(pi), 'inproc abort must not call session.abort() directly')
+  assert.ok(worker.includes('abortKeepQueue(session)'), 'worker abort uses abortKeepQueue')
+  assert.ok(!/activeSession\?\.abort\(\)/.test(worker), 'worker abort must not call session.abort() directly')
+}
 assert.ok(/function clearAndSplit/.test(src), 'clearAndSplit must exist')
 // unchanged string branch literals
 assert.ok(/const fIdx = inSteering \? -1 : cleared\.followUp\.indexOf\(text\)/.test(src), 'string branch fIdx literal must stay')
@@ -69,6 +86,11 @@ function makeHost(initial, isStreaming = false) {
     async followUp(text) {
       queue.followUp.push(text)
       calls.push({ op: 'followUp', text })
+    },
+    async abort() {
+      this.isStreaming = false
+      isStreaming = false
+      calls.push({ op: 'abort' })
     },
     isStreaming,
     setStreaming(v) { isStreaming = v; this.isStreaming = v },
@@ -265,6 +287,17 @@ async function removeFromQueue(host, text) {
   // steering wins — only steering D removed
   assert.deepEqual(h.queue, { steering: ['S'], followUp: ['D', 'F'] })
   console.log('PASS string path remove keeps steering precedence')
+}
+
+{
+  const h = makeHost({ steering: ['S'], followUp: ['A', 'B'] }, true)
+  const snap = h.clearQueue()
+  await h.abort()
+  await restoreNativeQueue(snap, h)
+  assert.equal(h.calls[0].op, 'clearQueue')
+  assert.equal(h.calls[1].op, 'abort')
+  assert.deepEqual(h.queue, { steering: ['S'], followUp: ['A', 'B'] })
+  console.log('PASS abortKeepQueue order: clear then abort then restore')
 }
 
 // Also try real TS import via --experimental-strip-types when available (best-effort)

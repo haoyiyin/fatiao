@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
 } from 'react'
 import type { ClipboardEvent, KeyboardEvent } from 'react'
@@ -55,13 +56,15 @@ function arraysEqual(a: string[], b: string[]): boolean {
 }
 
 function syncEmptyAttr(root: HTMLElement, composing: boolean): void {
+  const ph = root.parentElement?.querySelector<HTMLElement>('.ft-composer-chip-ph')
+  if (!ph) return
   const empty =
     !composing &&
     readText(root).trim() === '' &&
     getKbIds(root).length === 0 &&
     getAttachments(root).length === 0
-  if (empty) root.dataset.empty = '1'
-  else delete root.dataset.empty
+  if (empty) delete ph.dataset.filled
+  else ph.dataset.filled = '1'
 }
 
 function isChipElement(el: HTMLElement): boolean {
@@ -185,6 +188,11 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const onAttachmentsChangeRef = useRef(onAttachmentsChange)
     const onSubmitKeyRef = useRef(onSubmitKey)
   const onEscapeRef = useRef(onEscapeKey)
+
+    useLayoutEffect(() => {
+      const root = rootRef.current
+      if (root) syncEmptyAttr(root, composingRef.current)
+    }, [])
 
     useEffect(() => {
       kbOptionsRef.current = kbOptions
@@ -648,6 +656,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     }, [])
 
     return (
+      <div className="ft-composer-chip-wrap">
+      <div className="ft-composer-chip-ph" aria-hidden="true">{placeholder}</div>
       <div
         ref={rootRef}
         className="ft-composer-input ft-composer-chip-input"
@@ -655,8 +665,6 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
-        data-placeholder={placeholder}
-        data-empty="1"
         onBeforeInput={(e) => {
           const ne = e.nativeEvent as InputEvent
           if (ne.isComposing || ne.inputType === 'insertCompositionText' || composingRef.current) {
@@ -684,6 +692,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
           syncEmptyAttr(root, false)
         }}
       />
+      </div>
     )
   },
 )
