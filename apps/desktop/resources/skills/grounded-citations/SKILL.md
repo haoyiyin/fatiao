@@ -23,8 +23,8 @@ quotes are attached to each source (rejected unless they literally appear in
 the fetched page text), claims from model knowledge are flagged `[unverified]`,
 and `verify --evidence` fails any draft whose cited sources carry no evidence.
 
-This skill covers answers in chat, written documents (markdown, PDF, docx,
-slides), and research reports. It does not cover academic BibTeX pipelines —
+This skill covers answers in chat, written documents (Markdown, PDF, exported Word),
+slide decks (HTML pages exported to PDF/PPTX), and research reports. It does not cover academic BibTeX pipelines —
 for conference papers use the `research-paper-writing` skill, which this skill
 feeds (see `references/citation-formats.md`).
 

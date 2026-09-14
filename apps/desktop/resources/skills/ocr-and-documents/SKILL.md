@@ -8,13 +8,13 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [PDF, Documents, Research, Arxiv, Text-Extraction, OCR]
-    related_skills: [pdf, docx, powerpoint]
+    related_skills: [pdf, markdown-docs, csv-tables, html-deck]
 ---
 
 # PDF & Document Extraction
 
-For DOCX: see the `docx` skill (create/edit) or use `python-docx` for structured reads.
-For PPTX: see the `powerpoint` skill (full create/read/edit support).
+For DOCX: see the `markdown-docs` skill (documents are Markdown now; it also owns in-place .docx edits) or use `python-docx` for structured reads.
+For PPTX: see the `html-deck` skill (decks are paged HTML now; it owns .pptx read and in-place edit).
 For PDF manipulation (merge, split, forms, watermarks, creation): see the `pdf` skill.
 This skill covers **text extraction from PDFs and scanned documents**.
 
@@ -172,4 +172,4 @@ No extra dependencies needed — pymupdf covers split, merge, search, and text e
 - Both helper scripts accept `--help` for full usage
 - marker-pdf downloads ~2.5GB of models to `~/.cache/huggingface/` on first use
 - For Word docs: `pip install python-docx` (better than OCR — parses actual structure)
-- For PowerPoint: see the `powerpoint` skill (uses python-pptx)
+- For PowerPoint: see the `html-deck` skill (uses python-pptx for reading)

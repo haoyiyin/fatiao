@@ -11,7 +11,6 @@
     "competitor-news-monitor": "3785740600",
     "design-md": "3785740716",
     "document-to-action-items": "3785740847",
-    "docx": "3785740968",
     "easy-subtitle": "3785741111",
     "email-inbox-triage": "3785741284",
     "excalidraw": "3785741409",
@@ -31,8 +30,6 @@
     "pdf": "3790846929",
     "ponytail": "3790846984",
     "popular-web-designs": "3790847027",
-    "powerpoint": "3790847080",
-    "pptx": "3790847124",
     "pretext": "3790847169",
     "product-price-monitor": "3790847222",
     "qwen3-tts-voice-clone": "3790847262",
@@ -42,7 +39,6 @@
     "songwriting-and-ai-music": "3790847484",
     "teams-meeting-pipeline": "3790847535",
     "weekly-review-planning": "3790847566",
-    "xlsx": "3790847620",
     "youtube-content": "3790847672"
   },
   "plugins": {

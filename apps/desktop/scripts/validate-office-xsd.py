@@ -37,10 +37,10 @@ REPO = HERE.parent.parent.parent                    # repo root
 _SCHEMA_ENV = os.environ.get('OFFICE_XSD_SCHEMAS')
 # An explicit OFFICE_XSD_SCHEMAS is authoritative — silently falling back would hide a typo.
 _candidates = [Path(_SCHEMA_ENV)] if _SCHEMA_ENV else [
-    # In-repo copies shipped with the office skills (tracked in git, so this works on any checkout).
-    REPO / 'resources' / 'skills' / 'pptx' / 'scripts' / 'office' / 'schemas' / 'ISO-IEC29500-4_2016',
-    REPO / 'resources' / 'skills' / 'docx' / 'scripts' / 'office' / 'schemas' / 'ISO-IEC29500-4_2016',
-    REPO / 'resources' / 'skills' / 'xlsx' / 'scripts' / 'office' / 'schemas' / 'ISO-IEC29500-4_2016',
+    # In-repo copy (tracked in git). It used to ship inside the office skills; the
+    # skills were retired in favour of md/csv/html, so the schemas now live beside
+    # the dev tooling that needs them (nothing at runtime reads them).
+    HERE / 'office-schemas' / 'ISO-IEC29500-4_2016',
     # Optional out-of-tree copies (older fetch instructions in the docstring).
     REPO / 'tmp_stubs' / 'office-validator' / 'office' / 'schemas' / 'ISO-IEC29500-4_2016',
     Path('/tmp/skills/skills/pptx/scripts/office/schemas/ISO-IEC29500-4_2016'),
