@@ -306,7 +306,10 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
     frozenSrcDocRef.current = null
     setSelectedIndex(i)
     if (isLiveRef.current) {
-      try { stageRef.current?.contentWindow?.location.hash = `#/${i + 1}` } catch { /* blob hash */ }
+      const win = stageRef.current?.contentWindow
+      if (win) {
+        try { win.location.hash = `#/${i + 1}` } catch { /* blob hash */ }
+      }
     }
   }
 
