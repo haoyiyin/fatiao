@@ -34,6 +34,10 @@ assert(eRunningIdx > beginRunIdx && eRunningIdx < onRunBegunIdx, 'E_SESSION_RUNN
 
 // tryDrainQueue returns when chain pending
 assert(src.includes('if (submitChains.has(sessionId)) return'), 'tryDrainQueue returns when chain pending')
+assert(src.includes('const skipDrain = new Set<string>()'), 'skipDrain set exists')
+assert(src.includes('if (skipDrain.has(sessionId)) return'), 'tryDrainQueue returns after Stop')
+assert(src.includes('skipDrain.add(sessionId)'), 'cancel marks skipDrain')
+assert(src.includes('skipDrain.delete(sessionId)'), 'new send clears skipDrain')
 // must be before drainingSessions.add
 const tdIdx = src.indexOf('async function tryDrainQueue')
 const chainGuardIdx = src.indexOf('if (submitChains.has(sessionId)) return', tdIdx)

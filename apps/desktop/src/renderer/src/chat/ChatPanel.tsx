@@ -87,6 +87,7 @@ export default function ChatPanel({
       <MessageList onSend={(text) => onSend(text)} onEditSave={onEditSave} running={running} />
       <PluginAskHost locale={locale} />
       <ChatComposer
+        key={store.activeSessionId ?? 'none'}
         onSend={onSend}
         onStop={onStop}
         running={running}

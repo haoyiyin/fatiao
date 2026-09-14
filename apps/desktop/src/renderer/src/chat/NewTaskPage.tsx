@@ -296,19 +296,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       })
       chipInputRef.current?.clear()
       if (ok) { setKbIds([]); setPendingAttachments([]) }
-      else {
-        chipInputRef.current?.setText(currentTrimmed)
-        setKbIds(sentIds)
-        setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
-        for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-        msg.warning(t(locale, 'composer.sendRejected'))
-      }
     } catch {
-      chipInputRef.current?.setText(currentTrimmed)
-      setKbIds(sentIds)
-      setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
-      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-      msg.warning(t(locale, 'composer.sendRejected'))
+      /* send already left the box; no restore, no toast */
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false
@@ -360,19 +349,8 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       })
       chipInputRef.current?.clear()
       if (ok) { setKbIds([]); setPendingAttachments([]) }
-      else {
-        chipInputRef.current?.setText(trimmed)
-        setKbIds(sentIds)
-        setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
-        for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-        msg.warning(t(locale, 'composer.sendRejected'))
-      }
     } catch {
-      chipInputRef.current?.setText(trimmed)
-      setKbIds(sentIds)
-      setPendingAttachments((prev) => [...prev, ...atts.filter((a) => !prev.some((p) => p.id === a.id))])
-      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-      msg.warning(t(locale, 'composer.sendRejected'))
+      /* send already left the box; no restore, no toast */
     } finally {
       queueMicrotask(() => {
         submittingRef.current = false

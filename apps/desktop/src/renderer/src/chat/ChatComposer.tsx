@@ -33,6 +33,10 @@ import { warmupOnce } from './composerWarmup'
 
 export const ATTACHMENT_MAX = 10
 
+/** Unsent composer body, per session. Survives ChatComposer remount on session switch. */
+type ComposerStash = { text: string; attachments: Attachment[] }
+const composerStash = new Map<string, ComposerStash>()
+
 const DEFAULT_PERMISSION: PermissionConfig = { approval: 'ask' }
 
 function toPermissionConfig(pm: SessionPermissionMode | undefined | null): PermissionConfig {
@@ -128,16 +132,32 @@ export default function ChatComposer({
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
+  const attachmentsRef = useRef<Attachment[]>([])
+  attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
   const [kbOptions, setKbOptions] = useState<{ id: string; name: string; ingested: boolean }[]>([])
   const [kbFactoryOn, setKbFactoryOn] = useState(true)
 
+  const stashNow = useCallback((text: string, atts: Attachment[]) => {
+    const sid = storeRef.current.activeSessionId
+    if (!sid) return
+    if (text.trim() || atts.length) composerStash.set(sid, { text, attachments: atts })
+    else composerStash.delete(sid)
+  }, [])
+
   const handleTextChange = useCallback((v: string) => {
     textRef.current = v
     setHasText(v.trim().length > 0)
     composerReportDraft(v)
-  }, [store.activeSessionId, dispatch])
+    stashNow(v, attachmentsRef.current)
+  }, [stashNow])
+
+  const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
+    setPendingAttachments(atts)
+    attachmentsRef.current = atts
+    stashNow(textRef.current, atts)
+  }, [stashNow])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 
@@ -328,16 +348,31 @@ export default function ChatComposer({
 
   // Legacy suggestion chip fill (kept for other fillers). New hero chips auto-send via onSend.
 
-  // Consume session-scoped draft attachments handed off from NewTaskPage.
+  // Restore unsent text for THIS session; persist it on unmount so a switch does not leak.
   useEffect(() => {
-    const s = store.sessions.find((x) => x.id === store.activeSessionId)
+    const sid = store.activeSessionId
+    if (!sid) return
+    const stash = composerStash.get(sid)
+    if (stash) {
+      chipInputRef.current?.setText(stash.text)
+      textRef.current = stash.text
+      setHasText(stash.text.trim().length > 0)
+      if (stash.attachments.length) {
+        setPendingAttachments(stash.attachments)
+        for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+      }
+    }
+    const s = storeRef.current.sessions.find((x) => x.id === sid)
     const draft = s?.draftAttachments
-    if (draft && draft.length > 0 && store.activeSessionId) {
+    if (draft && draft.length > 0) {
       setPendingAttachments((prev) => [...prev, ...draft])
       for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-      dispatch({ type: 'session/setDraftAttachments', sessionId: store.activeSessionId, draftAttachments: [] })
+      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [] })
     }
-  }, [store.activeSessionId, store.sessions, dispatch])
+    return () => {
+      stashNow(textRef.current, attachmentsRef.current)
+    }
+  }, [store.activeSessionId, dispatch, stashNow])
 
   // Send needs a model still present in options (or sole fallback).
   const overrideStillValid =
@@ -456,21 +491,7 @@ export default function ChatComposer({
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
-    const restore = () => {
-      chipInputRef.current?.setText(trimmed)
-      for (const a of atts) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-      setPendingAttachments((prev) => {
-        const ids = new Set(prev.map((p) => p.id))
-        return [...prev, ...atts.filter((a) => !ids.has(a.id))]
-      })
-      if (sentIds.length > 0 && store.activeSessionId) {
-        dispatch({
-          type: 'session/setMounts',
-          sessionId: store.activeSessionId,
-          mounts: { kb: sentIds },
-        })
-      }
-    }
+    if (store.activeSessionId) composerStash.delete(store.activeSessionId)
     void Promise.resolve(
       onSend(
         trimmed,
@@ -478,29 +499,14 @@ export default function ChatComposer({
         atts,
       ),
     ).then((ok) => {
-      if (ok === false) {
-        restore()
-        // Run rejected (queue full / ensureDir failure / IPC throw). Main already
-        // appended a system message with the precise reason; this toast only tells
-        // the user the send did not go through and the draft + attachments were
-        // put back (no new host key — 'chat.failed' is already translated).
-        // 发送被拒（队列满 / ensureDir 失败 / IPC 抛错）。主进程已给出系统消息原因，
-        // 此处仅提示本次未发送且草稿与附件已回滚。
-        msg.warning(t(locale, 'composer.sendRejected'))
-      } else {
-        if (kbIds.length > 0) {
-          dispatch({
-            type: 'session/setMounts',
-            sessionId: store.activeSessionId!,
-            mounts: { kb: [] },
-          })
-        }
+      if (ok !== false && kbIds.length > 0 && store.activeSessionId) {
+        dispatch({
+          type: 'session/setMounts',
+          sessionId: store.activeSessionId,
+          mounts: { kb: [] },
+        })
       }
-    }).catch(() => {
-      // onSend reject 时同样恢复，避免乐观清空导致附件丢失
-      restore()
-      msg.warning(t(locale, 'composer.sendRejected'))
-    })
+    }).catch(() => { /* send already left the box; no restore, no toast */ })
   }, [store.activeSessionId, onSend, locale, modelOverride, options, dispatch, lastChatModel, msg, pendingAttachments, kbIds, kbOptions, kbFactoryOn])
 
   const modelTaken = useSlotHasOccupant('conversation.input.model')
@@ -570,7 +576,7 @@ export default function ChatComposer({
             placeholder={t(locale, 'composer.placeholder')}
             onTextChange={handleTextChange}
             onKbIdsChange={handleKbIdsChange}
-            onAttachmentsChange={setPendingAttachments}
+            onAttachmentsChange={handleAttachmentsChange}
             onSubmitKey={send}
           />
         </div>

@@ -550,6 +550,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
                 : result.message === 'cancelled'
                   ? 'cancelled'
                   : 'error'
+            if (kind === 'cancelled') skipDrain.add(sessionId)
             runRegistry.finishRun(sessionId, kind, handle.runId)
             if (result.ok && !handle.controller.signal.aborted) {
               const { scheduleHostFollowUps } = await import('./agent/followUps')
@@ -620,6 +621,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             ok: result.ok,
             message: result.message,
           })
+          if (kind === 'cancelled') skipDrain.add(sessionId)
           runRegistry.finishRun(sessionId, kind, handle.runId)
           if (handle.controller.signal.aborted) {
             return { ok: false, message: result.message || 'cancelled' }
@@ -645,6 +647,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
         message: c.message,
         fatiaoCode: c.code,
       })
+      if (kind === 'cancelled') skipDrain.add(sessionId)
       runRegistry.finishRun(sessionId, kind, handle.runId)
       return { ok: false, message: c.message, fatiaoCode: c.code }
     } finally {
@@ -660,10 +663,13 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
   // wrongly clears running (Stop button) while the next queued goal is about
   // to start.
   const drainingSessions = new Set<string>()
+  /** After Stop, leave the FIFO queued but do not auto-send until the user sends again. */
+  const skipDrain = new Set<string>()
   const submitChains = new Map<string, Promise<void>>()
   // Last sessionId seen by agent:subscribe (reattach) — diff = session switch.
   let lastPluginSessionId: string | null = null
   async function tryDrainQueue(sessionId: string): Promise<void> {
+    if (skipDrain.has(sessionId)) return
     if (drainingSessions.has(sessionId)) return
     if (submitChains.has(sessionId)) return
     drainingSessions.add(sessionId)
@@ -700,6 +706,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     knowledgeBaseIds?: string[],
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
+    skipDrain.delete(sessionId)
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
@@ -1114,6 +1121,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
 
     const { sessionId } = parsed.data
+    skipDrain.add(sessionId)
     const aborted = runRegistry.abortRun(sessionId)
     // Belt-and-suspenders: cancel children even if parent signal listener is late/missing
     // (sandbox race, end-context order). Per-session manager only.
