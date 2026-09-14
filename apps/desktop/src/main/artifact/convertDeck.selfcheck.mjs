@@ -69,26 +69,31 @@ async function tmpPptx(deck) {
   assert(r2.ok===false, '3 non-zip not throw')
 }
 
-// 4. inline image limit: build deck with one image small (1x1 png), second oversized not possible via deckToPptx (skip)
+// 4. native Office names images ppt/media/imageN.ext — convert must hash-match, not look up by sha1 filename
 {
   const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
-  // inject via raw zip to test single image inline
-  const deck = { version:2, width:1280, height:720, slides:[{ bg:'FFFFFF', fg:'#111', blocks:[{x:10,y:10,w:40,h:40, lines:[], kind:'image', mediaRef:'__PLACEHOLDER__', alt:'tiny'}] }] }
-  const buf0 = await deckToPptx(deck)
-  const zip = await JSZip.loadAsync(buf0)
-  const sha = (await import('crypto')).createHash
-  const ref = sha('sha1').update(tinyPng).digest('hex') + '.png'
-  // need to refForBytes api for real ref; use same ext
   const { refForBytes } = await jiti.import('./pptxMedia.ts')
   const realRef = refForBytes(tinyPng, 'a.png')
-  // patch slide to use real mediaRef
-  const slideXml = await zip.file('ppt/slides/slide1.xml').async('string')
-  // deckToPptx with placeholder won't have image part; rebuild with proper deck using readMedia hook
-  // Simpler: just test that tiny imageDeck round-trips via convertPptxToHtml's zip fallback: embed png into zip directly and fake model has ref
-  // Instead we skip this mutation and just assert trivial deck has no crash with zero images.
-  const p = await tmpPptx({ version:2, width:1280, height:720, slides:[{ bg:'FFFFFF', fg:'#111', blocks:[{x:10,y:10,w:20,h:20, lines:['x']}] }] })
+  assert(typeof realRef === 'string' && realRef.endsWith('.png'), '4 refForBytes')
+  const deck = { version:2, width:1280, height:720, slides:[{ bg:'FFFFFF', fg:'#111', blocks:[{x:10,y:10,w:40,h:40, lines:[], kind:'image', mediaRef: realRef, alt:'tiny'}] }] }
+  const buf0 = await deckToPptx(deck, { readMedia: async (ref) => ref === realRef ? tinyPng : null })
+  const zip = await JSZip.loadAsync(buf0)
+  const hashed = zip.file(`ppt/media/${realRef}`)
+  assert(hashed, '4 writer stored hashed media name')
+  const bytes = await hashed.async('nodebuffer')
+  zip.file('ppt/media/image1.png', bytes)
+  zip.remove(`ppt/media/${realRef}`)
+  const relsPath = 'ppt/slides/_rels/slide1.xml.rels'
+  const rels = await zip.file(relsPath).async('string')
+  zip.file(relsPath, rels.replaceAll(`ppt/media/${realRef}`, 'ppt/media/image1.png').replaceAll(`media/${realRef}`, 'media/image1.png'))
+  const renamed = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const dir = mkdtempSync(join(tmpdir(), 'fatiao-deck-office-'))
+  const p = join(dir, 'office-style.pptx')
+  writeFileSync(p, renamed)
   const r = await convertPptxToHtml(p)
-  assert(r.ok, '4 no-image deck ok')
+  assert(r.ok, '4 office-style name convert ok')
+  assert(r.imagesInlined === 1, `4 inlined 1 got ${r.imagesInlined} skipped=${r.imagesSkipped} warn=${r.warnings.join(';')}`)
+  assert(r.content.includes('data:image/png;base64,'), '4 data url present')
 }
 
 // 5. mutation: flip slide color -> html should change (writer break vs parse fidelity)

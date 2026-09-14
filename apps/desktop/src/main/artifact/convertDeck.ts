@@ -66,31 +66,36 @@ export async function convertPptxToHtml(abs: string): Promise<ConvertDeckResult>
       }
     }
 
-    // Inline with limits 4MB per, 24MB total
+    // Inline with limits 4MB per, 24MB total.
+    // parseDeck stores content-addressed refs (sha1.ext). Native Office zips keep
+    // ppt/media/imageN.ext — look up by hash of zip bytes, not by filename.
     const inlineMap = new Map<string, string>()
     let totalInline = 0
     let imagesInlined = 0
     let imagesSkipped = 0
-    for (const ref of refs) {
-      const ext = ref.split('.').pop()?.toLowerCase() ?? ''
-      if (!mimeForExt(ext)) { imagesSkipped++; warnings.push(`不支持的图片格式跳过 ${ref}`); continue }
-      // read via pptxMedia helper (disk cache path variant) — abs is zip path, not artifact cache path, so direct zip media read fallback needed
-      // Try artifact media path first, then zip media
-      let buf: Buffer | null = null
-      try { buf = await readMediaFile('__convertDeck_tmp__', ref) } catch { buf = null }
-      if (!buf) {
-        // fallback: read from zip ppt/media/*
+    let zipMediaByRef: Map<string, Buffer> | null = null
+    async function bytesForRef(ref: string): Promise<Buffer | null> {
+      try {
+        const fromCache = await readMediaFile('__convertDeck_tmp__', ref)
+        if (fromCache && fromCache.length) return fromCache
+      } catch { /* convert path has no artifact cache */ }
+      if (!zipMediaByRef) {
+        zipMediaByRef = new Map()
         try {
           const zipBuf = readFileSync(abs)
           const { default: JSZip } = await import('jszip')
-          const zip = await (JSZip as unknown as { loadAsync(b: Buffer): Promise<{ file(n: string): { async(t: string): Promise<Buffer> } | null }> }).loadAsync(zipBuf)
-          const f = zip.file(`ppt/media/${ref}`)
-          if (f) {
-            const b = await f.async('nodebuffer')
-            buf = Buffer.isBuffer(b) ? b : Buffer.from(b as unknown as Uint8Array)
-          }
-        } catch {}
+          const zip = await JSZip.loadAsync(zipBuf)
+          const { extractPptxMedia } = await import('./pptxMedia')
+          const entries = await extractPptxMedia(zip as unknown as import('jszip'))
+          for (const e of entries) zipMediaByRef.set(e.ref, e.bytes)
+        } catch { /* zip unreadable → every ref stays missing */ }
       }
+      return zipMediaByRef.get(ref) ?? null
+    }
+    for (const ref of refs) {
+      const ext = ref.split('.').pop()?.toLowerCase() ?? ''
+      if (!mimeForExt(ext)) { imagesSkipped++; warnings.push(`不支持的图片格式跳过 ${ref}`); continue }
+      const buf = await bytesForRef(ref)
       if (!buf || buf.length === 0) { imagesSkipped++; warnings.push(`图片缺失跳过 ${ref}`); continue }
       if (buf.length > SINGLE_IMAGE_LIMIT) { imagesSkipped++; warnings.push(`单图超 4MB 跳过 ${ref}`); continue }
       if (totalInline + buf.length > TOTAL_INLINE_LIMIT) { imagesSkipped++; warnings.push(`总量超 24MB 跳过 ${ref}`); continue }
