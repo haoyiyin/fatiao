@@ -85,9 +85,33 @@ assert(!/setPresenter|const \[presenter/.test(src), 'presenter overlay removed')
 // Live decks keep the formatting toolbar and gain an edit toggle (commands go over the bridge).
 assert(!/\{!isLive && tBtn\('/.test(src), 'toolbar is not gated to the static path')
 assert(/__fatiaoCmd: cmd/.test(src), 'toolbar commands travel over the bridge')
-assert(/toggleLiveEdit/.test(src) && /__fatiaoEdit: next/.test(src), 'live edit toggle present')
+// No toolbar edit toggle: the deck turns editable on the first click inside it (its runtime's
+// overview grid clones the slides, so page toggling must target .deck > .slide only).
+assert(!/toggleLiveEdit|liveEditing/.test(src), 'no edit toggle in the toolbar')
+assert(/addEventListener\('click', function\(\)\{/.test(src) && /contentEditable = 'true'/.test(src), 'click inside the deck starts editing')
+assert(/function slides\(\)\{/.test(src) && /closest\('\.overview'\)/.test(src), 'bridge toggles real slides, not overview clones')
+assert(/function activeEl\(\)/.test(src), 'bridge reads the active slide from the filtered list')
+// The injected bridge must PARSE. A stray escape (a template-literal newline inside a JS string
+// literal) once shipped a bridge with a syntax error: the element was in the DOM but the script
+// never ran, so thumbnail clicks silently did nothing.
+{
+  const start = src.indexOf('const DECK_BRIDGE_SCRIPT = ')
+  const open = src.indexOf('`', start)
+  const close = src.indexOf('`', open + 1)
+  assert(open > -1 && close > open, 'bridge template is extractable')
+  // Evaluate the template literal itself: a raw slice keeps the source's escapes (\\/ etc.)
+  // and would report false syntax errors.
+  let emitted = ''
+  try { emitted = new Function('return `' + src.slice(open + 1, close) + '`')() } catch { emitted = '' }
+  assert(emitted.length > 0, 'bridge template evaluates')
+  const code = emitted.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')
+  let parseError = ''
+  try { new Function(code) } catch (e) { parseError = e.message }
+  assert(!parseError, 'bridge parses as JavaScript: ' + parseError)
+}
 assert(/__fatiaoContent/.test(src) && /function snapshot\(\)/.test(src), 'edit mode returns a snapshot')
-assert(/if \(liveEditing\) return/.test(src), 'blob is not recreated while editing')
+assert(/__fatiaoEdit: false/.test(src), 'leaving a page closes the edit session')
+assert(/postMessage\(\{ __fatiaoGoto: selectedIndexRef\.current \}/.test(src), 'a reloaded live deck returns to the current page')
 assert(/e\.source !== frame\.contentWindow/.test(src), 'message listener verifies the frame source')
 assert(/postMessage\(\{ __fatiaoGoto: i \}/.test(src), 'filmstrip click posts to the deck')
 assert(!/win\.location\.hash/.test(src), 'no cross-origin location.hash writes')

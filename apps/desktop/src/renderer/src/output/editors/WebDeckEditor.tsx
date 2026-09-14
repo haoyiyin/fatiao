@@ -90,8 +90,18 @@ function detectCanvas(html: string): { w: number; h: number } {
  */
 const DECK_BRIDGE_SCRIPT = `<script id="ft-deck-bridge">(function(){
 var editing = false;
-function slides(){ return document.querySelectorAll('.slide') }
-function idx(){ var a = document.querySelector('.slide.is-active'); if (a) { var ss = slides(); for (var i = 0; i < ss.length; i++) if (ss[i] === a) return i }
+/* Real slides only: decks come either as body-level sections or wrapped in .deck, and html-ppt's
+   runtime clones every slide into its hidden overview grid. '.deck > .slide' missed the unwrapped
+   shape (0 slides: clicking a thumbnail did nothing) and an unfiltered list hit the clones. */
+function slides(){
+  var all = document.querySelectorAll('.slide'), out = [];
+  for (var i = 0; i < all.length; i++) if (!all[i].closest('.overview')) out.push(all[i]);
+  return out }
+function activeEl(){
+  var all = document.querySelectorAll('.slide.is-active');
+  for (var i = 0; i < all.length; i++) if (!all[i].closest('.overview')) return all[i];
+  return null }
+function idx(){ var a = activeEl(); if (a) { var ss = slides(); for (var i = 0; i < ss.length; i++) if (ss[i] === a) return i }
   var m = /^#\\/(\\d+)/.exec(location.hash || ''); return m ? parseInt(m[1], 10) - 1 : -1 }
 function post(){ try { parent.postMessage({ __fatiaoDeck: idx(), __fatiaoCount: slides().length }, '*') } catch (e) {} }
 /* Snapshot for saving: strip runtime chrome + editor state so the stored HTML stays the authored deck. */
@@ -103,7 +113,7 @@ function snapshot(){
   for (var j = 0; j < ss.length; j++) { ss[j].classList.remove('is-active'); ss[j].classList.remove('is-prev') }
   var ce = c.querySelectorAll('[contenteditable]');
   for (var k = 0; k < ce.length; k++) ce[k].removeAttribute('contenteditable');
-  return '<!DOCTYPE html>\n' + c.outerHTML } 
+  return '<!DOCTYPE html>' + String.fromCharCode(10) + c.outerHTML } 
 function sendContent(editEnd){ try { parent.postMessage({ __fatiaoContent: snapshot(), __fatiaoEditEnd: !!editEnd }, '*') } catch (_) {} }
 /* Font size / colour: wrap the selection in a styled span. execCommand has no px font size and
    its fontSize command emits legacy <font>, which is why this is hand-rolled. */
@@ -124,9 +134,10 @@ addEventListener('message', function(e){
   }
   if (d.__fatiaoSnapshot) sendContent(false)
   if (typeof d.__fatiaoEdit === 'boolean') {
+    var was = editing;
     editing = !!d.__fatiaoEdit;
     try { document.body.contentEditable = editing ? 'true' : 'false' } catch (_) {}
-    if (!editing) sendContent(true)
+    if (was && !editing) sendContent(true)
   }
   if (typeof d.__fatiaoGoto === 'number') {
     var n = d.__fatiaoGoto + 1;
@@ -135,6 +146,13 @@ addEventListener('message', function(e){
     if (ss.length) { for (var i = 0; i < ss.length; i++) { ss[i].classList.toggle('is-active', i === n - 1); ss[i].classList.toggle('is-prev', i === n - 2) } post() }
   }
 });
+/* Click-to-edit: no toolbar toggle. The first click inside the deck turns the body editable;
+   Escape leaves edit mode and snapshots, and the editor also leaves it when switching pages. */
+addEventListener('click', function(){
+  if (editing) return;
+  editing = true;
+  try { document.body.contentEditable = 'true' } catch (_) {}
+}, true);
 /* Capture-phase guard: while editing, printable keys belong to the caret, not to the
    deck's navigation shortcuts. S (presenter) and F (fullscreen) are swallowed: this app
    presents decks inside its own editor, it does not want the deck opening windows. */
@@ -233,7 +251,6 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   const safeIdx = Math.min(selectedIndex, Math.max(0, n - 1))
   const [stageScale, setStageScale] = useState(1)
   const [stageKey, setStageKey] = useState(0)
-  const [liveEditing, setLiveEditing] = useState(false)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [liveBlobUrl, setLiveBlobUrl] = useState<string | null>(null)
 
@@ -265,14 +282,11 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
       setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null })
       return
     }
-    // While the user is editing, keep the document they are typing into: recreating the
-    // blob on every draft change would reload the iframe and drop the caret.
-    if (liveEditing) return
     const blob = new Blob([injectDeckBridge(liveHtml)], { type: 'text/html;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     setLiveBlobUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return url })
     return () => URL.revokeObjectURL(url)
-  }, [isLive, liveHtml, liveEditing])
+  }, [isLive, liveHtml])
 
   // Slide + edit messages from the live deck. The deck runs in an opaque origin,
   // so e.source must be checked; the origin itself cannot be inspected.
@@ -287,10 +301,8 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
         const next = d.__fatiaoDeck
         if (next >= 0 && next < pagesRef.current.length) setSelectedIndex((prev) => (prev === next ? prev : next))
       }
-      // Snapshot from the bridge: persist it. `__fatiaoEditEnd` separates "left edit mode" from a
-      // style-only snapshot, so a restyle does not close the edit session.
+      // Snapshot from the bridge (left edit mode, or a style-only snapshot): persist it.
       if (typeof d.__fatiaoContent === 'string' && d.__fatiaoContent.length > 0) {
-        if (d.__fatiaoEditEnd) setLiveEditing(false)
         setDraftRef.current({ type: 'html', html: d.__fatiaoContent }, 'text')
       }
     }
@@ -385,10 +397,13 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   const handleStageLoad = useCallback(() => {
     const iframe = stageRef.current
     if (!iframe) return
-    // LIVE decks run cross-origin (opaque sandbox) on purpose: there is nothing to
-    // strip and no contentDocument to reach. Slide sync + the presenter key travel
-    // over the postMessage bridge injected into the blob (see DECK_BRIDGE_SCRIPT).
-    if (isLiveRef.current) return
+    // LIVE decks run cross-origin (opaque sandbox) on purpose: there is nothing to strip and no
+    // contentDocument to reach; sync travels over the bridge injected into the blob. After a
+    // snapshot save the blob reloads at page 1, so re-post the page the viewer is on.
+    if (isLiveRef.current) {
+      try { iframe.contentWindow?.postMessage({ __fatiaoGoto: selectedIndexRef.current }, '*') } catch { /* frame gone */ }
+      return
+    }
     const doc = iframe.contentDocument
     if (!doc) return
     stripScripts(doc)
@@ -484,7 +499,9 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     resetStageEdit()
     setSelectedIndex(i)
     if (isLiveRef.current) {
-      try { stageRef.current?.contentWindow?.postMessage({ __fatiaoGoto: i }, '*') } catch { /* frame gone */ }
+      const win = stageRef.current?.contentWindow
+      try { win?.postMessage({ __fatiaoEdit: false }, '*') } catch { /* frame gone */ }
+      try { win?.postMessage({ __fatiaoGoto: i }, '*') } catch { /* frame gone */ }
     }
   }
 
@@ -582,12 +599,6 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
           const runCmd = (cmd: string, value?: string) => {
             if (isLiveRef.current) { stageRef.current?.focus(); stageCmd(cmd, value) } else execOnStage(cmd, value)
           }
-          const toggleLiveEdit = () => {
-            const next = !liveEditing
-            setLiveEditing(next)
-            try { stageRef.current?.contentWindow?.postMessage({ __fatiaoEdit: next }, '*') } catch { /* frame gone */ }
-            if (next) stageRef.current?.focus()
-          }
           const tBtn = (label: string, title: string, onClick: () => void, active?: boolean): JSX.Element => (
             <button type="button" className="ft-word-toolbar-btn" title={title} aria-label={title} aria-pressed={active} onMouseDown={(e) => e.preventDefault()} onClick={onClick} style={active ? { background: '#111827', color: '#fff' } : undefined}>{label}</button>
           )
@@ -683,7 +694,6 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
                   style={{ fontWeight: 700, borderBottom: '3px solid #c00', lineHeight: '14px' }}
                 >A</button>
               </ColorPicker>
-              {isLive && tBtn(liveEditing ? '✓' : '✎', isZh ? (liveEditing ? '完成编辑' : '编辑') : (liveEditing ? 'Done' : 'Edit'), toggleLiveEdit, liveEditing)}
             </div>
           )
           // The toolbar belongs on the header row next to the export icon when the shell

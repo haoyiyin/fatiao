@@ -204,6 +204,31 @@ function EditableEditor({
         <span className="ft-artifact-editor-title">
           {displayArtifactTitle(title, sourcePath) || artifactId}
         </span>
+        <span className="ft-artifact-editor-status">
+          {saving && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {t(locale, 'output.saving')}
+            </Text>
+          )}
+          {!saving && dirty && (
+            <span className="ft-artifact-editor-dirty">
+              <span className="ft-artifact-editor-dirty-dot">●</span>
+              <Text type="secondary" style={{ fontSize: 11 }}>
+                {t(locale, 'output.dirty')}
+              </Text>
+            </span>
+          )}
+          {!saving && !dirty && draft && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              {t(locale, 'output.saved')}
+            </Text>
+          )}
+          {saveError && (
+            <Text type="danger" style={{ fontSize: 11, marginLeft: 8 }}>
+              {saveError}
+            </Text>
+          )}
+        </span>
         <span className="ft-artifact-editor-actions">
           {/* Deck (and any future editor) formatting toolbar lives on this row, next to export. */}
           <span className="ft-artifact-editor-toolbar" ref={setToolbarHost} />
@@ -276,31 +301,6 @@ function EditableEditor({
               />
             )}
           </span>
-          )}
-        </span>
-        <span className="ft-artifact-editor-status">
-          {saving && (
-            <Text type="secondary" style={{ fontSize: 11 }}>
-              {t(locale, 'output.saving')}
-            </Text>
-          )}
-          {!saving && dirty && (
-            <span className="ft-artifact-editor-dirty">
-              <span className="ft-artifact-editor-dirty-dot">●</span>
-              <Text type="secondary" style={{ fontSize: 11 }}>
-                {t(locale, 'output.dirty')}
-              </Text>
-            </span>
-          )}
-          {!saving && !dirty && draft && (
-            <Text type="secondary" style={{ fontSize: 11 }}>
-              {t(locale, 'output.saved')}
-            </Text>
-          )}
-          {saveError && (
-            <Text type="danger" style={{ fontSize: 11, marginLeft: 8 }}>
-              {saveError}
-            </Text>
           )}
         </span>
       </div>
