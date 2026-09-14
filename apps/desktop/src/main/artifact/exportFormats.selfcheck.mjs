@@ -98,6 +98,24 @@ function tmpFile(buf, name){
   ok(all.includes('发条导入验收演示'), 'positioned html→pptx keeps CJK')
 }
 
+// 3d. class + stylesheet gradient (templates/deck.html cover) survives html→deck
+{
+  const html = `<!doctype html><html><head><style>
+    section[data-page]{background:#ffffff;color:#12181f}
+    .cover{background:linear-gradient(135deg,#0d1b3e 0%,#1d4ed8 100%);color:#fff}
+  </style></head><body>
+  <section data-page="1" class="cover"><h1>封面</h1><p>副标题</p></section>
+  <section data-page="2"><h2>内页</h2></section>
+  </body></html>`
+  const model = ef.htmlToDeckModel(html)
+  ok(model.slides.length===2, 'class html → 2 slides')
+  const cover = model.slides[0]
+  ok((cover.bg||'').toUpperCase()==='#0D1B3E', `cover bg first stop got ${cover.bg}`)
+  ok((cover.fg||'').toUpperCase()==='#FFFFFF' || (cover.fg||'').toUpperCase()==='#FFF', `cover fg white got ${cover.fg}`)
+  ok(cover.blocks.some(b => b.fill && b.fill.kind==='gradient' && (b.fill.color||'').toUpperCase()==='#0D1B3E'), 'cover has full-slide gradient fill block')
+  ok((model.slides[1].bg||'').toUpperCase()==='#FFFFFF', `inner page stays white got ${model.slides[1].bg}`)
+}
+
 // 3b. no marker => 1 page
 {
   const html = `<p>just a webpage</p><p>second para</p>`

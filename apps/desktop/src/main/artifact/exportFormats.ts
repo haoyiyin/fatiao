@@ -337,6 +337,70 @@ function colorOf(v: string | undefined, fallback: string): string {
   return fallback
 }
 
+function firstHexIn(v: string, fallback: string): string {
+  const hex = /#([0-9a-fA-F]{3,6})\b/.exec(v)
+  if (hex) return colorOf('#' + hex[1], fallback)
+  const rgb = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(v)
+  if (rgb) return colorOf(rgb[0], fallback)
+  return fallback
+}
+
+function parseLinearGradient(v: string): { color: string; color2: string; angle: number } | null {
+  if (!v || !/linear-gradient/i.test(v)) return null
+  const inner = /linear-gradient\(\s*(.+)\s*\)/i.exec(v)?.[1]
+  if (!inner) return null
+  const colors: string[] = []
+  const hexRe = /#([0-9a-fA-F]{3,6})\b/g
+  let m: RegExpExecArray | null
+  while ((m = hexRe.exec(inner))) colors.push(colorOf('#' + m[1], '#FFFFFF'))
+  if (colors.length === 0) return null
+  const angM = /(-?\d+(?:\.\d+)?)deg/i.exec(inner)
+  return { color: colors[0], color2: colors[1] ?? colors[0], angle: angM ? Number(angM[1]) : 135 }
+}
+
+function collectCssMaps(html: string): { section: Record<string, string>; classes: Map<string, Record<string, string>> } {
+  const section: Record<string, string> = {}
+  const classes = new Map<string, Record<string, string>>()
+  try {
+    const { parseHTML } = require('linkedom')
+    const wrapped = /<html[\s>]|<style[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
+    const { document } = parseHTML(wrapped)
+    for (const el of Array.from(document.querySelectorAll('style')) as Element[]) {
+      const css = el.textContent ?? ''
+      const re = /([^{}]+)\{([^{}]+)\}/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(css))) {
+        const body = parseStyleMap(m[2])
+        for (const raw of m[1].split(',')) {
+          const sel = raw.trim()
+          if (!sel || sel.includes(' ') || sel.includes('>')) continue
+          if (/^section/.test(sel) || sel === '[data-page]') {
+            Object.assign(section, body)
+            continue
+          }
+          const cm = /^\.([A-Za-z0-9_-]+)$/.exec(sel)
+          if (cm) {
+            const prev = classes.get(cm[1]) ?? {}
+            classes.set(cm[1], { ...prev, ...body })
+          }
+        }
+      }
+    }
+  } catch { /* no stylesheet */ }
+  return { section, classes }
+}
+
+function mergedSectionStyle(secEl: Element, maps: { section: Record<string, string>; classes: Map<string, Record<string, string>> }): Record<string, string> {
+  const out: Record<string, string> = { ...maps.section }
+  const cls = (secEl.getAttribute('class') ?? '').split(/\s+/).filter(Boolean)
+  for (const c of cls) {
+    const hit = maps.classes.get(c)
+    if (hit) Object.assign(out, hit)
+  }
+  Object.assign(out, parseStyleMap(secEl.getAttribute('style') ?? ''))
+  return out
+}
+
 function tableFromEl(tEl: Element): DeckBlock['table'] | null {
   const rows = Array.from(tEl.querySelectorAll('tr')) as unknown as Element[]
   const cells: (string | null)[][] = []
@@ -388,6 +452,7 @@ function blockFromPositioned(el: Element): DeckBlock | null {
 }
 
 export function htmlToDeckModel(html: string): DeckModel {
+  const cssMaps = collectCssMaps(html)
   const sections = htmlPaginationSections(html)
   const slides: DeckModel['slides'] = []
   for (let si = 0; si < sections.length; si++) {
@@ -402,9 +467,11 @@ export function htmlToDeckModel(html: string): DeckModel {
       continue
     }
     const secEl = (doc.querySelector('section') ?? doc.body) as unknown as Element
-    const secStyle = parseStyleMap(secEl.getAttribute?.('style') ?? '')
-    const bg = colorOf(secStyle.background || secStyle['background-color'] || secStyle['background-image'] && '' || '', '#FFFFFF')
-    const fg = colorOf(secStyle.color, '#111111')
+    const secStyle = mergedSectionStyle(secEl, cssMaps)
+    const bgRaw = secStyle.background || secStyle['background-color'] || ''
+    const grad = parseLinearGradient(bgRaw)
+    const bg = grad ? grad.color : firstHexIn(bgRaw, colorOf(secStyle['background-color'], '#FFFFFF'))
+    const fg = firstHexIn(secStyle.color || '', '#111111')
     const positioned = Array.from(secEl.querySelectorAll('[style]')).filter((el) => {
       const st = parseStyleMap((el as Element).getAttribute('style') ?? '')
       return (st.position === 'absolute' || st.position === 'relative') && pctOf(st.left) != null && pctOf(st.top) != null
@@ -463,6 +530,10 @@ export function htmlToDeckModel(html: string): DeckModel {
     }
     if (fg && fg !== '#111111') {
       for (const b of blocks) if (!b.color) b.color = fg
+    }
+    if (grad) {
+      const fill = { kind: 'gradient' as const, color: grad.color, color2: grad.color2, angle: grad.angle }
+      blocks.unshift({ x: 0, y: 0, w: 100, h: 100, lines: [], kind: 'text', fill })
     }
     slides.push({ bg, fg, blocks })
   }

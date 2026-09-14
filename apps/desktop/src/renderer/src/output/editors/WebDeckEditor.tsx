@@ -46,11 +46,12 @@ function isHtmlContent(c: ArtifactContent | null): c is HtmlContent {
 }
 
 function thumbSrcDocFromPage(pageHtml: string, headHtml: string): string {
-  // wrap single page section as full doc scaled with CSS zoom; head kept for styles
+  // Scale inside the iframe via transform — CSS zoom does not shrink layout in Electron iframes,
+  // so a 1280 iframe inside a 112px box overflows the filmstrip.
   const thumbChrome = `<style id="ft-webdeck-thumb-style">
-html,body{margin:0!important;padding:0!important;overflow:hidden!important;background:#fff!important}
-html,body{width:${DESIGN_W}px!important;height:${DESIGN_H}px!important}
-section{box-sizing:border-box!important;width:${DESIGN_W}px!important;min-height:${DESIGN_H}px!important;margin:0!important;overflow:hidden!important}
+html,body{margin:0!important;padding:0!important;overflow:hidden!important;width:${THUMB_W}px!important;height:${THUMB_H}px!important;background:transparent!important}
+body>*{transform:scale(${THUMB_SCALE});transform-origin:top left;}
+section{box-sizing:border-box!important;width:${DESIGN_W}px!important;height:${DESIGN_H}px!important;min-height:${DESIGN_H}px!important;margin:0!important;overflow:hidden!important}
 </style>`
   // sanitize page html alone
   const tmp = new DOMParser().parseFromString(pageHtml, 'text/html')
@@ -330,9 +331,9 @@ export default function WebDeckEditor({ draft, setDraft, locale }: WebDeckEditor
                 sandbox=""
                 srcDoc={thumbSrcDocFromPage(p.outerHtml, headHtml)}
                 title={`Page ${i + 1}`}
-                width={DESIGN_W}
-                height={DESIGN_H}
-                style={{ width: DESIGN_W, height: DESIGN_H, border: 0, pointerEvents: 'none', display: 'block', zoom: THUMB_SCALE }}
+                width={THUMB_W}
+                height={THUMB_H}
+                style={{ width: THUMB_W, height: THUMB_H, border: 0, pointerEvents: 'none', display: 'block' }}
               />
             </div>
           </div>
