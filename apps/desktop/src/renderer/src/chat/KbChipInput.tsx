@@ -54,6 +54,16 @@ function arraysEqual(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
+function syncEmptyAttr(root: HTMLElement, composing: boolean): void {
+  const empty =
+    !composing &&
+    readText(root).trim() === '' &&
+    getKbIds(root).length === 0 &&
+    getAttachments(root).length === 0
+  if (empty) root.dataset.empty = '1'
+  else delete root.dataset.empty
+}
+
 function isChipElement(el: HTMLElement): boolean {
   return el.dataset.refId !== undefined || el.dataset.kbId !== undefined || el.dataset.kind !== undefined
 }
@@ -168,6 +178,8 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
     const knownIdsRef = useRef<string[]>(kbIds)
     const builtRef = useRef(false)
     const composingRef = useRef(false)
+    const isComposing = (e?: { nativeEvent?: { isComposing?: boolean }; isComposing?: boolean; keyCode?: number }) =>
+      composingRef.current || e?.nativeEvent?.isComposing === true || e?.isComposing === true || e?.keyCode === 229
     const onTextChangeRef = useRef(onTextChange)
     const onKbIdsChangeRef = useRef(onKbIdsChange)
     const onAttachmentsChangeRef = useRef(onAttachmentsChange)
@@ -301,6 +313,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         }
         appendText(root, text)
         placeCaretEnd(root)
+        syncEmptyAttr(root, composingRef.current)
       },
       [nameOf, makeChip, removeChip, removeAttachment, placeCaretEnd],
     )
@@ -341,6 +354,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       if (!root) return
       const domIds = getKbIds(root)
       const domAttachments = getAttachments(root)
+      if (composingRef.current) return
       if (root.childNodes.length > 0 && arraysEqual(domIds, effKbIds)) {
         knownIdsRef.current = effKbIds
         return
@@ -371,6 +385,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       knownIdsRef.current = effKbIds
       onTextChangeRef.current?.(text)
       builtRef.current = true
+      syncEmptyAttr(root, composingRef.current)
     }, [kbIds, showKbChips, rebuildDom, rebuildFromSegments, initialSegments])
 
     // Sync chip labels once kbOptions finish loading.
@@ -395,6 +410,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const root = rootRef.current
       if (!root) return
       const observer = new MutationObserver(() => {
+        if (composingRef.current) return
         const domIds = getKbIds(root)
         if (arraysEqual(domIds, knownIdsRef.current)) return
         knownIdsRef.current = domIds
@@ -408,12 +424,14 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       const root = rootRef.current
       if (!root) return false
       if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false
+      if (composingRef.current) return document.activeElement === root
       root.focus({ preventScroll: true })
       placeCaretEnd(root)
       return document.activeElement === root
     }, [placeCaretEnd])
 
     const saveSelection = useCallback(() => {
+      if (composingRef.current) return
       const sel = window.getSelection()
       if (!sel || sel.rangeCount === 0) return
       const range = sel.getRangeAt(0)
@@ -486,6 +504,7 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
 
     const setText = useCallback(
       (text: string) => {
+        if (composingRef.current) return
         const root = rootRef.current
         if (!root) return
         rebuildDom(root, getKbIds(root), text, getAttachments(root))
@@ -566,15 +585,23 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       [focusRoot, insertChip, removeChip, insertAttachment, removeAttachment, setText, clear],
     )
 
-    const handleInput = useCallback(() => {
+    const handleInput = useCallback((e: { nativeEvent: InputEvent }) => {
       const root = rootRef.current
       if (!root) return
+      const itype = e.nativeEvent.inputType
+      if (isComposing(e) || itype === 'insertCompositionText' || itype === 'insertFromComposition') {
+        composingRef.current = true
+        syncEmptyAttr(root, true)
+        return
+      }
       onTextChangeRef.current?.(readText(root))
+      syncEmptyAttr(root, false)
     }, [])
 
     const handleKeyDown = useCallback(
       (e: KeyboardEvent<HTMLDivElement>) => {
-        if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
+        if (e.keyCode === 229 || e.nativeEvent.isComposing) composingRef.current = true
+        if (isComposing(e)) return
         if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault()
           onSubmitKeyRef.current?.()
@@ -629,6 +656,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         role="textbox"
         aria-multiline="true"
         data-placeholder={placeholder}
+        data-empty="1"
+        onBeforeInput={(e) => {
+          const ne = e.nativeEvent as InputEvent
+          if (ne.isComposing || ne.inputType === 'insertCompositionText' || composingRef.current) {
+            composingRef.current = true
+            const root = rootRef.current
+            if (root) syncEmptyAttr(root, true)
+          }
+        }}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
         onKeyUp={saveSelection}
@@ -637,9 +673,15 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
         onPaste={handlePaste}
         onCompositionStart={() => {
           composingRef.current = true
+          const root = rootRef.current
+          if (root) syncEmptyAttr(root, true)
         }}
         onCompositionEnd={() => {
           composingRef.current = false
+          const root = rootRef.current
+          if (!root) return
+          onTextChangeRef.current?.(readText(root))
+          syncEmptyAttr(root, false)
         }}
       />
     )

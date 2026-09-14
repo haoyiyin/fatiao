@@ -3204,7 +3204,8 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   resize: none;
 }
 
-.ft-composer-card .ft-composer-chip-input:empty::before {
+/* Chromium IME: :empty::before on contenteditable commits latin before CJK. Hide via data-empty instead. */
+.ft-composer-card .ft-composer-chip-input[data-empty="1"]::before {
   content: attr(data-placeholder);
   color: var(--ft-text-muted);
   pointer-events: none;
