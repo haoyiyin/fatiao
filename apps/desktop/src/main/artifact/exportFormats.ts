@@ -452,7 +452,7 @@ function blockFromPositioned(el: Element): DeckBlock | null {
   return { ...geom, lines, kind: 'text', ...(color ? { color } : {}), ...(size ? { size } : {}), ...(fill ? { fill } : {}) }
 }
 
-export function htmlToDeckModel(html: string): DeckModel {
+export function htmlToDeckModel(html: string, prefer?: Set<string>): DeckModel {
   const cssMaps = collectCssMaps(html)
   const sections = htmlPaginationSections(html)
   const slides: DeckModel['slides'] = []
@@ -632,7 +632,7 @@ export function htmlToDeckModel(html: string): DeckModel {
           // resolve var(--font-sans) ourselves: decks declare their stack in :root, and the var may
           // carry a quoted list (`--f:'Songti SC','Times New Roman',serif`)
           const stack = raw.replace(/var\(\s*--([a-z0-9-]+)\s*(?:,[^)]*)?\)/gi, (_m, name: string) => deckCtx!.vars[name] ?? '')
-          if (stack) return pickFonts(stack)
+          if (stack) return pickFonts(stack, prefer)
           cur = cur.parentElement as Element | null
         }
         return { latin: 'Segoe UI', ea: 'Microsoft YaHei' }
@@ -987,13 +987,19 @@ function deckCanvasSize(html: string): { w: number; h: number } | null {
  */
 const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
 const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
-export const pickFonts = (stack: string): { latin: string; ea: string } => {
-  const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).map((f) => f.toLowerCase())
-  const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !fams.some((f) => /sans/i.test(f))
+export const pickFonts = (stack: string, prefer?: Set<string>): { latin: string; ea: string } => {
+  const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  // When the exporter embeds real webfonts, name the deck's own family instead of a substitute.
+  if (prefer && prefer.size > 0) {
+    const hit = fams.find((f) => prefer.has(f.toLowerCase()))
+    if (hit) return { latin: hit, ea: 'Microsoft YaHei' }
+  }
+  const lower = fams.map((f) => f.toLowerCase())
+  const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !lower.some((f) => /sans/.test(f))
   // Walk by availability preference, not by stack order: a stack that lists Helvetica before Arial
   // should still land on a font the viewer actually has.
-  const latin = LATIN_PREF.find(([, lc]) => fams.includes(lc))
-  const ea = EA_SAFE.find(([, lc]) => fams.includes(lc))
+  const latin = LATIN_PREF.find(([, lc]) => lower.includes(lc))
+  const ea = EA_SAFE.find(([, lc]) => lower.includes(lc))
   return {
     latin: latin ? latin[0] : (serif ? 'Times New Roman' : 'Segoe UI'),
     ea: ea ? ea[0] : (serif ? 'SimSun' : 'Microsoft YaHei'),
@@ -1165,6 +1171,22 @@ export async function csvToXlsxBuffer(csvText: string): Promise<Buffer> {
 }
 
 export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
+  // Embeddable webfont assets first: ttf mode + a size cap keeps the deck's Latin families (≤1 MB
+  // each) and drops CJK (one 10-21 MB file per family), which is exactly the set we can both embed
+  // and name in the pptx. The same assets go to the measurement so every measured box belongs to the
+  // font the viewer will actually render.
+  let assets = null
+  let prefer: Set<string> | undefined
+  try {
+    const { collectDeckWebfonts, embeddedFamilies } = await import('./deckFonts')
+    assets = await collectDeckWebfonts(html, { ttf: true, maxFaceBytes: 1_500_000 })
+    prefer = embeddedFamilies(assets)
+  } catch {
+    assets = null
+  }
+  const fonts = (assets?.faces ?? [])
+    .filter((f) => !f.woff2)
+    .map((f) => ({ family: f.family, bytes: f.bytes, weight: f.weight, style: f.style }))
   // Prefer Chromium's real layout (deckMeasure) over the CSS approximation: the CSS model has no
   // flexbox/grid engine and guesses block positions, which never matched the deck. Falls back when
   // Electron is absent (selfchecks) or measurement fails.
@@ -1174,16 +1196,16 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
       const canvas = deckCanvasSize(html)
       if (canvas) {
         const { measureDeck } = await import('./deckMeasure')
-        model = await measureDeck(html, canvas, pickFonts)
+        model = await measureDeck(html, canvas, (stack) => pickFonts(stack, prefer), assets)
       }
     }
   } catch {
     model = null
   }
-  if (!model) model = htmlToDeckModel(html)
+  if (!model) model = htmlToDeckModel(html, prefer)
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
-  if (images.length === 0) return deckToPptx(model)
+  if (images.length === 0) return deckToPptx(model, { fonts })
   // Map synthetic mediaRef (slice) → bytes for pptxOoxml readMedia callback
   // htmlToDeckModel stored truncated data URL as mediaRef; resolve by matching prefix
   const byPrefix = new Map<string, Buffer>()

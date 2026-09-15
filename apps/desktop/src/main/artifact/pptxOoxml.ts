@@ -108,6 +108,9 @@ const FALLBACK_LAYOUT_SHAPE =
 export type PptxOpts = {
   artifactId?: string
   readMedia?: (ref: string) => Promise<Buffer | null>
+  /** Real font programs to embed (p:embeddedFontLst + fntdata parts). PowerPoint then renders the
+   * deck's own typefaces even where they are not installed. */
+  fonts?: { family: string; bytes: Buffer; weight?: string; style?: string }[]
 }
 
 export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buffer> {
@@ -116,6 +119,9 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   // jszip 3.x synthesizes a `dir/` entry for every nested path; OPC writers (Microsoft,
   // openpyxl) emit no directory entries and some phone/web viewers are picky — opt out per part.
   const noFolders = { createFolders: false }
+
+  // Embedded webfonts (declared in Content_Types, presentation rels and p:embeddedFontLst below).
+  const trimmedFonts = (opts?.fonts ?? []).filter((f) => f.family && f.bytes && f.bytes.length > 512)
 
   const slides = Array.isArray(model.slides) ? model.slides : []
   const { w: EMU_W, h: EMU_H } = getSlideEmu(model as DeckModel)
@@ -208,7 +214,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     .join('')
   zip.file(
     '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${imageDefaults}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>${layoutOverrides}<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${trimmedFonts.length ? '<Default Extension="fntdata" ContentType="application/x-fontdata"/>' : ''}${imageDefaults}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>${layoutOverrides}<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${slideOverrides}<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/><Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/><Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
     noFolders,
   )
 
@@ -255,20 +261,29 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
   const sldIdEntries = slides
     .map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${2 + i}"/>`)
     .join('')
+  const embeddedFontXml = trimmedFonts.length > 0
+    ? `<p:embeddedFontLst>${trimmedFonts.map((f, i) => `<p:embeddedFont><p:font typeface="${xmlEscape(f.family)}" pitchFamily="34" charset="0"/>${/bold/i.test(f.weight ?? '') || Number(f.weight) >= 600 ? `<p:bold r:id="rId${6 + slides.length + i}"/>` : `<p:regular r:id="rId${6 + slides.length + i}"/>`}</p:embeddedFont>`).join('')}</p:embeddedFontLst>`
+    : ''
   zip.file(
     'ppt/presentation.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIdEntries}</p:sldIdLst>${sldSzXml}<p:notesSz cx="${EMU_H}" cy="${EMU_W}"/></p:presentation>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIdEntries}</p:sldIdLst>${sldSzXml}<p:notesSz cx="${EMU_H}" cy="${EMU_W}"/>${embeddedFontXml}</p:presentation>`,
     noFolders,
   )
+  for (let i = 0; i < trimmedFonts.length; i++) {
+    zip.file(`ppt/fonts/embeddedFont${i + 1}.fntdata`, trimmedFonts[i].bytes, noFolders)
+  }
 
   // presentation rels
   const slideRels = slides
     .map((_, i) => `<Relationship Id="rId${2 + i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i + 1}.xml"/>`)
     .join('')
   const n = slides.length
+  const embeddedFontRels = trimmedFonts
+    .map((_, i) => `<Relationship Id="rId${6 + slides.length + i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/embeddedFont${i + 1}.fntdata"/>`)
+    .join('')
   zip.file(
     'ppt/_rels/presentation.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>${slideRels}<Relationship Id="rId${2 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId${3 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/><Relationship Id="rId${4 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/><Relationship Id="rId${5 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/></Relationships>`,
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>${slideRels}<Relationship Id="rId${2 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/><Relationship Id="rId${3 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/><Relationship Id="rId${4 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/><Relationship Id="rId${5 + n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>${embeddedFontRels}</Relationships>`,
     noFolders,
   )
 

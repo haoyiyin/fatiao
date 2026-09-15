@@ -146,7 +146,7 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
 }
 
 /** Lay the deck out at its canvas size in a hidden window and read the boxes. Null on any failure. */
-export async function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }): Promise<DeckModel | null> {
+export async function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string } | null): Promise<DeckModel | null> {
   let win: import('electron').BrowserWindow | null = null
   let tmp = ''
   try {
@@ -168,11 +168,25 @@ export async function measureDeck(html: string, canvas: { w: number; h: number }
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     tmp = join(tmpdir(), `fatiao-measure-${randomBytes(6).toString('hex')}.html`)
+    // Inline the deck's remote webfonts first. The window loads a local file, so a CSS @import to
+    // Google Fonts resolves too late (or not at all) and the measurement would reflect fallback
+    // metrics - which is how a deck authored with Inter got laid out for Segoe UI.
+    let page = html
+    try {
+      if (assets && assets.css) {
+        const { inlineWebfonts } = await import('./deckFonts')
+        page = inlineWebfonts(page, assets as never)
+      } else {
+        const { collectDeckWebfonts, inlineWebfonts } = await import('./deckFonts')
+        page = inlineWebfonts(page, await collectDeckWebfonts(page))
+      }
+    } catch { /* measure with whatever the system has */ }
     // Force the canvas: the deck is authored at canvas.w x canvas.h and scaled by CSS elsewhere.
-    writeFileSync(tmp, html.replace('</head>', `<style data-fatiao-measure>.deck{transform:none!important;width:${canvas.w}px!important;height:${canvas.h}px!important}</style></head>`), 'utf-8')
+    writeFileSync(tmp, page.replace('</head>', `<style data-fatiao-measure>.deck{transform:none!important;width:${canvas.w}px!important;height:${canvas.h}px!important}</style></head>`), 'utf-8')
     await win.loadFile(tmp)
-    // let layout settle (fonts are local: the deck's webfont @imports cannot resolve offline)
-    await new Promise((r) => setTimeout(r, 350))
+    // fonts.ready, not a fixed sleep: inlined data: fonts still have to decode before metrics settle
+    await win.webContents.executeJavaScript('document.fonts.ready.then(function(){ return true })', true).catch(() => null)
+    await new Promise((r) => setTimeout(r, 150))
     const raw = (await win.webContents.executeJavaScript(MEASURE_JS, true)) as string | null
     if (!raw) return null
     const parsed = JSON.parse(raw) as Parameters<typeof measurementsToModel>[0] & { width: number; height: number }

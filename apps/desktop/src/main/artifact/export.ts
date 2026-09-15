@@ -385,6 +385,10 @@ export async function exportArtifactFile(
         // 12192000x6858000 EMU). Declare the page size, then ask printToPDF to prefer it. Arbitrary
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
         const printCss = deckPrintCss(doc.content.html)
+        // NOTE: the deck's fonts are remote @imports (Google Fonts) and this print window runs with
+        // javascript:false; inlining them as data: URLs made the print hang in the app (fetch bounded
+        // and succeeding, print never returning), so the PDF keeps Chromium's fallback stack. The PPTX
+        // export does carry the deck's fonts (see deckFonts + pptx embeddedFontLst).
         const html = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated(

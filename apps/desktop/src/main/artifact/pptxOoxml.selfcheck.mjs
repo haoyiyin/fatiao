@@ -878,4 +878,33 @@ function tmpPptx(buf, name = 't.pptx') {
   assert(ct.includes('/ppt/slideLayouts/slideLayout1.xml') && ct.includes('/ppt/slideLayouts/slideLayout2.xml'), '21 ct has both layout overrides')
 }
 
+// 22. embedded webfonts: parts + rels + content type + a schema-ordered p:embeddedFontLst
+{
+  const JSZip = (await import('jszip')).default
+  const model = parseDeck({
+    version: 2,
+    width: 1280,
+    height: 720,
+    slides: [{ bg: '#FDF7FB', fg: '#3A1F33', blocks: [{ x: 5, y: 5, w: 60, h: 10, lines: ['Inter run'], kind: 'text', latin: 'Inter', ea: 'Microsoft YaHei' }] }],
+  })
+  const fontBytes = Buffer.alloc(2048, 1)
+  const buf = await deckToPptx(model, { fonts: [{ family: 'Inter', bytes: fontBytes, weight: '400', style: 'normal' }] })
+  const zip = await JSZip.loadAsync(buf)
+  const pres = await zip.file('ppt/presentation.xml').async('string')
+  assert(pres.includes('<p:embeddedFontLst>') && pres.includes('<p:font typeface="Inter"'), '22 presentation carries p:embeddedFontLst with the family')
+  // CT_Presentation order: embeddedFontLst comes after notesSz (before custShowLst/defaultTextStyle)
+  assert(pres.indexOf('<p:embeddedFontLst>') > pres.indexOf('<p:notesSz'), '22 embeddedFontLst sits after p:notesSz')
+  const rels = await zip.file('ppt/_rels/presentation.xml.rels').async('string')
+  assert(/relationships\/font" Target="fonts\/embeddedFont1\.fntdata"/.test(rels), '22 presentation rels point at the font part')
+  const ct = await zip.file('[Content_Types].xml').async('string')
+  assert(/<Default Extension="fntdata" ContentType="application\/x-fontdata"\/>/.test(ct), '22 content types declare fntdata')
+  const part = await zip.file('ppt/fonts/embeddedFont1.fntdata').async('nodebuffer')
+  assert(part.length === fontBytes.length, '22 font part carries the bytes')
+  assert(Object.keys(zip.files).every((n) => !n.endsWith('/')), '22 no directory entries with embedded fonts')
+  const noFonts = await deckToPptx(model)
+  const zipNo = await JSZip.loadAsync(noFonts)
+  const presNo = await zipNo.file('ppt/presentation.xml').async('string')
+  assert(!presNo.includes('embeddedFontLst'), '22 no fonts option leaves the presentation unchanged')
+}
+
 console.log('pptxOoxml.selfcheck: all passed')
