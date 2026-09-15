@@ -1,5 +1,6 @@
 import type { ArtifactDocumentType } from './schema'
 import type { SheetCell, SheetModel } from './officeModel'
+import { deckPrintCss, injectHeadStyle } from './exportFormats'
 import { resolveArtifactPath } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -378,16 +379,18 @@ export async function exportArtifactFile(
       }
       if (doc.content.format === 'html') {
         // HTML artifact → PDF via hidden BrowserWindow printToPDF.
-        // Deliberately NO print profile here: this path is arbitrary author HTML (which
-        // may carry its own print CSS, e.g. renderDeck's data-deck-print) and it does not
-                // ask printToPDF to prefer the CSS page size, so a profile @page size/margins
-        // would be ignored while its page-break rules would still re-paginate the document — changing existing
-        // export output without the intended benefit. Keep the neutral default.
+        // A deck (html-ppt: <section class="slide"> on a fixed canvas) states its own canvas as
+        // --deck-w/--deck-h but ships no print CSS, so this path used to land on Chromium's default
+        // A4 portrait sheet (measured 596x843pt) while the PPTX export honoured 16:9 (measured
+        // 12192000x6858000 EMU). Declare the page size, then ask printToPDF to prefer it. Arbitrary
+        // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
+        const printCss = deckPrintCss(doc.content.html)
+        const html = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
-        const result = await ensureHtmlPdfGenerated({
-          id: doc.id,
-          html: doc.content.html,
-        })
+        const result = await ensureHtmlPdfGenerated(
+          { id: doc.id, html },
+          printCss ? { preferCssPageSize: true } : undefined,
+        )
         const abs = resolveArtifactPath(result.pdfFile)
         const buffer = readFileSync(abs)
         return { filename: `${safeName}.pdf`, ext: 'pdf', buffer }

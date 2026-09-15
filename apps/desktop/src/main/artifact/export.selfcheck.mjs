@@ -243,10 +243,14 @@ console.log('NOTE: deck→pdf dispatch verified via resolveExportFormat; actual 
   // PROFILE_CSS.deck never reaches a real export (source-level pin; real coverage
   // needs Electron's print window, which is unavailable headless).
   assert(/ensureHtmlPdfGenerated\([^)]*format:\s*'deck'/.test(src), 'export deck pdf branch passes format:deck')
-  // html artifact branch must NOT pass preferCssPageSize
-  // ensure only the deck branch has the flag
+  // The html artifact branch asks for a CSS page size ONLY when the document is a deck: the deck
+  // states its own canvas (--deck-w/h) and Chromium otherwise falls back to A4 portrait while the
+  // PPTX export honours the canvas (measured 596x843pt vs 16:9). Arbitrary author HTML still gets
+  // the neutral default, so the flag must stay gated on deckPrintCss.
+  assert(/printCss \? \{ preferCssPageSize: true \} : undefined/.test(src), 'html pdf branch prefers the CSS page size only for decks')
+  assert(/const printCss = deckPrintCss\(doc\.content\.html\)/.test(src), 'html pdf branch decides via deckPrintCss')
   const hits = (src.match(/preferCssPageSize/g) || []).length
-  assert(hits === 1, 'export: exactly one preferCssPageSize occurrence (deck only) got '+hits)
+  assert(hits === 2, 'export: preferCssPageSize only in the deck branch and the gated html branch, got ' + hits)
   const genSrc = readFileSync('apps/desktop/src/main/artifact/pdf/generate.ts', 'utf8')
   assert(genSrc.includes('preferCssPageSize'), 'generate has preferCssPageSize param')
   assert(genSrc.includes('preferCSSPageSize'), 'generate maps to Electron preferCSSPageSize')

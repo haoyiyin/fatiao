@@ -599,6 +599,60 @@ export function htmlToDeckModel(html: string): DeckModel {
         if (rgb) return colorOf(rgb[0], fallback)
         return fallback
       }
+      // CSS colour inherits, but styleFor() only returns rules matching the element itself, so a child
+      // of a coloured ancestor fell back to the slide default: a heading coloured by a parent class
+      // exported as plain body text (measured on a real deck: only 3 of the theme's 13 colours ever
+      // reached a block). Walk the ancestor chain and take the first declared colour.
+      const colorFromChain = (el: Element | null, fallback: string): string => {
+        let cur: Element | null = el
+        while (cur) {
+          if (cur.tagName?.toLowerCase() === 'section') break
+          const st = styleFor(cur as unknown as Element, deckCtx!)
+          const raw = st['color'] ?? ''
+          // Gradient-painted text: `color:transparent` + background-clip:text, so the visible colour is
+          // the gradient itself. Without this the emphasised word exported as plain body text.
+          const clipped = /text/i.test(st['-webkit-background-clip'] ?? st['background-clip'] ?? '')
+          if (clipped) {
+            const grad = parseLinearGradient(st['background'] || st['background-image'] || '')
+            if (grad) return grad.color
+          }
+          const solid = resolveSolid(raw, '')
+          if (solid) return solid
+          cur = cur.parentElement as Element | null
+        }
+        return fallback
+      }
+      // Split a block into runs wherever an inline child changes colour, weight or size.
+      const inlineRuns = (el: Element, base: { color: string; size?: number; bold: boolean }) => {
+        const runs: { text: string; color?: string; size?: number; bold?: boolean }[] = []
+        const walk = (node: Element, inherit: { color: string; size?: number; bold: boolean }) => {
+          for (const child of Array.from(node.childNodes)) {
+            if (child.nodeType === 3) {
+              const t = (child.textContent ?? '').replace(/\s+/g, ' ')
+              if (t) runs.push({ text: t, color: inherit.color, size: inherit.size, bold: inherit.bold })
+              continue
+            }
+            if (child.nodeType !== 1) continue
+            const c = child as unknown as Element
+            const tn = c.tagName?.toLowerCase()
+            if (tn === 'script' || tn === 'style') continue
+            const st = styleFor(c, deckCtx!)
+            walk(c, {
+              color: colorFromChain(c, '') || inherit.color,
+              size: parseFontSize(st['font-size']) ?? inherit.size,
+              bold: inherit.bold || /[6-9]00/.test(st['font-weight'] ?? '') || tn === 'b' || tn === 'strong',
+            })
+          }
+        }
+        walk(el, base)
+        // only trim the outer edges: spans often carry the spaces between words
+        if (runs.length > 0) {
+          runs[0].text = runs[0].text.replace(/^\s+/, '')
+          runs[runs.length - 1].text = runs[runs.length - 1].text.replace(/\s+$/, '')
+        }
+        const kept = runs.filter((r) => r.text.trim().length > 0)
+        return kept.length > 0 ? kept : null
+      }
       let y = 5
       const addBlock = (b: DeckBlock) => {
         if (y > 92) return
@@ -682,7 +736,7 @@ export function htmlToDeckModel(html: string): DeckModel {
             const cardPText = cardHText && pText === cardHText ? '' : pText
             // estimate inner heights
             const headStyle = hEl ? styleFor(hEl as unknown as Element, deckCtx!) : {}
-            const headColor = resolveSolid(headStyle['color'] || cardStyle['color'] || '', slideFg)
+            const headColor = colorFromChain(hEl, resolveSolid(cardStyle['color'] || '', slideFg))
             const headSize = parseFontSize(headStyle['font-size'] || cardStyle['font-size']) ?? 20
             const headBold = (headStyle['font-weight'] ?? '').includes('600') || (headStyle['font-weight'] ?? '').includes('700') || (headStyle['font-weight'] ?? '').includes('800') || hEl?.tagName?.toLowerCase() === 'b' || hEl?.tagName?.toLowerCase() === 'strong'
             // card fill/border/geom
@@ -697,9 +751,25 @@ export function htmlToDeckModel(html: string): DeckModel {
             // background fill block (the card itself)
             const bgBlock: DeckBlock = { x: cx, y: cy, w: cardW, h: cardH, lines: [], kind: 'text', fill, ...(line ? { line } : {}), ...(hasRadius ? { geom: 'roundRect' } : {}) }
             blocks.push(bgBlock)
+            // Text that is neither the heading nor the paragraph: chiefly the icon slot the deck
+            // templates use (<div style="font-size:40px">🧠</div>) and step numbers. Dropping these
+            // is how every emoji icon and every "01/02/03" step marker disappeared from the PPTX.
+            const cardExtras = (Array.from(card.children) as unknown as Element[]).filter((c) => {
+              if (c === hEl || c === pEl) return false
+              if (c.querySelector('h1,h2,h3,h4,p,img,table')) return false
+              const t = (c.textContent ?? '').replace(/\s+/g, ' ').trim()
+              return t.length > 0 && t.length <= 24
+            })
+            let inner = cy + 1.5
+            for (const ex of cardExtras) {
+              const txt = (ex.textContent ?? '').replace(/\s+/g, ' ').trim()
+              const exSize = parseFontSize(styleFor(ex as unknown as Element, deckCtx!)['font-size'])
+              blocks.push({ x: cx + 1, y: inner, w: cardW - 2, h: 8, lines: [txt], kind: 'text', color: colorFromChain(ex as unknown as Element, slideFg), ...(exSize ? { size: exSize } : {}) })
+              inner += 9
+            }
             // heading text inside card
             if (cardHText) {
-              const hb: DeckBlock = { x: cx + 1, y: cy + 1.5, w: cardW - 2, h: 6, lines: [cardHText], kind: 'text', color: headColor, size: headSize, ...(headBold ? { } : {}) }
+              const hb: DeckBlock = { x: cx + 1, y: inner, w: cardW - 2, h: 6, lines: [cardHText], kind: 'text', color: headColor, size: headSize, ...(headBold ? { } : {}) }
               // bold flag not a DeckBlock field separately, but we can pass via color/size; bold encoded as weight not needed per block? keep via paras? use size+color, bold via text style not block — emit as text block with color/size
               // for bold, we set size already; pptx will render bold via run if paras present. For now add as block with color/size.
               // inject bold by using paras with run bold when available
@@ -716,9 +786,9 @@ export function htmlToDeckModel(html: string): DeckModel {
               const isDup = cardPText === cardHText
               if (!isDup) {
                 const bodyStyle = pEl ? styleFor(pEl as unknown as Element, deckCtx!) : {}
-                const bodyColor = resolveSolid(bodyStyle['color'] || '', '#55596A')
+                const bodyColor = colorFromChain(pEl, '#55596A')
                 // dim / kicker use declared colour already captured
-                const pb: DeckBlock = { x: cx + 1, y: cy + 9, w: cardW - 2, h: 8, lines: [cardPText], kind: 'text', color: bodyColor }
+                const pb: DeckBlock = { x: cx + 1, y: inner + 7.5, w: cardW - 2, h: 8, lines: [cardPText], kind: 'text', color: bodyColor }
                 blocks.push(pb)
               }
             }
@@ -753,7 +823,7 @@ export function htmlToDeckModel(html: string): DeckModel {
         let text = (ch.textContent ?? '').replace(/\s+/g, ' ').trim()
         // if container has nested structure but not grid, use its text
         if (!text) continue
-        let color = resolveSolid(cs['color'], slideFg)
+        let color = colorFromChain(ch as unknown as Element, slideFg)
         // .dim / .kicker use declared colour already via cs
         let size = parseFontSize(cs['font-size'])
         // fallback per tag if no size
@@ -766,8 +836,12 @@ export function htmlToDeckModel(html: string): DeckModel {
         const lineH = cs['line-height']
         const h = estimateH(text, size, lineH)
         const blk: DeckBlock = { x: 5, y, w: 90, h, lines: [text], kind: 'text', color, ...(size ? { size } : {}) }
-        // bold via paras if needed for pptx fidelity
-        if (bold) {
+        // per-run styling when inline children differ; plain single-run blocks keep the simple path
+        const runs = inlineRuns(ch as unknown as Element, { color, size, bold })
+        const differs = !!runs && (runs.length > 1 || runs.some((r) => r.color !== color || r.size !== size || !!r.bold !== bold))
+        if (differs) {
+          ;(blk as unknown as { paras?: unknown }).paras = [{ runs }]
+        } else if (bold) {
           ;(blk as unknown as { paras?: unknown }).paras = [{ runs: [{ text, bold: true, color, size }] }]
         }
         addBlock(blk)
@@ -851,6 +925,61 @@ export function htmlToDeckModel(html: string): DeckModel {
 }
 
 // ── High-level buffers (reuse existing writers) ──────────────────────────────
+
+/** Slide canvas in px, read from the deck container (inline --deck-w/h, data-w/h, inline or CSS size). */
+function deckCanvasSize(html: string): { w: number; h: number } | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { parseHTML } = require('linkedom')
+    const wrapped = /<html[\s>]/i.test(html) ? html : `<html><head></head><body>${html}</body></html>`
+    const { document } = parseHTML(wrapped) as { document: Document }
+    if (!document.querySelector('section.slide, .slide')) return null
+    for (const deck of Array.from(document.querySelectorAll('.deck')) as unknown as Element[]) {
+      const style = deck.getAttribute('style') ?? ''
+      const wv = /--deck-w\s*:\s*(\d+)px/.exec(style)
+      const hv = /--deck-h\s*:\s*(\d+)px/.exec(style)
+      if (wv && hv) return { w: Number(wv[1]), h: Number(hv[1]) }
+      const dw = Number(deck.getAttribute('data-w') ?? '')
+      const dh = Number(deck.getAttribute('data-h') ?? '')
+      if (dw > 0 && dh > 0) return { w: dw, h: dh }
+      const wm = /(?:^|;)\s*width\s*:\s*(\d+)px/.exec(style)
+      const hm = /(?:^|;)\s*height\s*:\s*(\d+)px/.exec(style)
+      if (wm && hm) return { w: Number(wm[1]), h: Number(hm[1]) }
+    }
+    const css = Array.from(document.querySelectorAll('style')).map((s) => s.textContent ?? '').join('\n')
+    const rule = /(?:^|\})\s*\.deck\s*\{([^}]*)\}/.exec(css)
+    if (rule) {
+      const wm = /width\s*:\s*(\d+)px/.exec(rule[1])
+      const hm = /height\s*:\s*(\d+)px/.exec(rule[1])
+      if (wm && hm) return { w: Number(wm[1]), h: Number(hm[1]) }
+    }
+    // Template default (.deck{width:var(--deck-w,1920px);height:var(--deck-h,1080px)})
+    return { w: 1920, h: 1080 }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Print CSS for an HTML deck, or null when the document is not a deck (or already declares a page
+ * size). HTML decks carry their canvas but no print rules, so the PDF export used to land on
+ * Chromium's default A4 portrait sheet (measured: 596x843pt) while the PPTX export honoured 16:9 —
+ * the deck's own page size has to be stated before printToPDF is asked to prefer it.
+ */
+export function deckPrintCss(html: string): string | null {
+  if (/@page[^{]*\{[^}]*size\s*:/i.test(html)) return null
+  const size = deckCanvasSize(html)
+  if (!size) return null
+  return (
+    `<style data-fatiao-deck-print>@page{size:${size.w}px ${size.h}px;margin:0}` +
+    '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}</style>'
+  )
+}
+
+/** Insert a style tag at the end of <head> (or in front of the document when there is no head). */
+export function injectHeadStyle(html: string, tag: string): string {
+  return /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tag}</head>`) : `${tag}${html}`
+}
 
 function imageDrawingXml(rId: string, alt: string, cxEmu: number, cyEmu: number): string {
   const esc = alt.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')

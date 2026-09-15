@@ -302,4 +302,38 @@ section{background:var(--bg);color:var(--text-1)}
   ok(htmlMenu.mode==='menu' && htmlMenu.items[0]==='pdf', 'exportMenu html pdf first')
 }
 
+// 7. deck export fidelity: icon slots, inline gradient words, inherited colour, print page size
+{
+  const deck = `<html><head><style>
+:root{--bg:#1a1b26;--text-1:#c0caf5;--text-2:#a9b1d6;--accent:#7aa2f7}
+.card-accent{color:#bb9af7}
+.gradient-text{background:linear-gradient(90deg,#7aa2f7,#bb9af7);-webkit-background-clip:text;color:transparent}
+</style></head><body><div class="deck" style="--deck-w: 1920px; --deck-h: 1080px;">
+<section class="slide" style="background:#1a1b26;color:#c0caf5">
+<p class="kicker">K</p><h2>hi <span class="gradient-text">Fatiao</span></h2>
+<div class="card card-accent"><div style="font-size:40px">\u{1F9E0}</div><h4>Head</h4><p>body</p></div>
+<div class="grid g3"><div class="card"><div style="font-size:24px;color:var(--accent)">01</div><h4>One</h4><p>first</p></div></div>
+</section></div></body></html>`
+  const model = ef.htmlToDeckModel(deck)
+  const allText = model.slides.flatMap((s) => s.blocks.flatMap((b) => b.lines || [])).join(' ')
+  ok(allText.includes('\u{1F9E0}'), 'icon slot div survives into the deck model')
+  ok(/\b01\b/.test(allText), 'step-number div survives into the deck model')
+  const iconBlock = model.slides[0].blocks.find((b) => (b.lines || []).includes('\u{1F9E0}'))
+  ok(!!iconBlock && iconBlock.size > 20, 'icon block keeps its own scaled font size')
+  const stepBlock = model.slides[0].blocks.find((b) => (b.lines || []).includes('01'))
+  ok(!!stepBlock && stepBlock.color === '#7AA2F7', 'step number keeps its inline var(--accent) colour')
+  // gradient-clipped inline span -> its own run carrying the gradient's first stop
+  const gradBlock = model.slides[0].blocks.find((b) => (b.lines || []).join('').includes('Fatiao'))
+  const gradRuns = gradBlock?.paras?.[0]?.runs ?? []
+  ok(gradRuns.length === 2 && gradRuns[1].text === 'Fatiao' && gradRuns[1].color === '#7AA2F7', 'gradient word becomes an accent-coloured run')
+  // a colour set on an ancestor class must reach the child heading
+  const headBlock = model.slides[0].blocks.find((b) => (b.lines || []).includes('Head'))
+  ok(!!headBlock && headBlock.color === '#BB9AF7', 'ancestor class colour inherits into a child block')
+  // print page size comes from the deck canvas, not from Chromium's A4 default
+  ok(String(ef.deckPrintCss(deck)).includes('@page{size:1920px 1080px'), 'deckPrintCss states the deck canvas as the page size')
+  ok(ef.deckPrintCss('<html><body><section><h1>x</h1></section></body></html>') === null, 'deckPrintCss leaves non-deck html alone')
+  ok(ef.deckPrintCss('<html><head><style>@page{size:A4 portrait}</style></head><body><section class="slide">x</section></body></html>') === null, 'deckPrintCss defers to an author @page size')
+  ok(ef.injectHeadStyle('<html><head></head><body>x</body></html>', '<style>a</style>').includes('<style>a</style></head>'), 'injectHeadStyle puts the print css at the end of head')
+}
+
 console.log(`\nALL PASS (${n} assertions)`)
