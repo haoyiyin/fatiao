@@ -2,7 +2,7 @@
 // Ordered per product spec: md>docx, csv>xlsx, pdf>pptx.
 // Mirrors apps/desktop/src/main/artifact/exportMenu.ts.
 
-export type ExportItemKind = 'md' | 'docx' | 'csv' | 'xlsx' | 'pdf' | 'pptx' | 'html'
+export type ExportItemKind = 'md' | 'docx' | 'csv' | 'xlsx' | 'pdf' | 'pptx'
 
 export type ExportMenuSpec =
   | { mode: 'hidden' }

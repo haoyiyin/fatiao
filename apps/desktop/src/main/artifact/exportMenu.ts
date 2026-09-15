@@ -2,7 +2,7 @@
 // Ordered per product spec: md>docx, csv>xlsx, pdf>pptx.
 // Kept renderer-compatible shape so both sides agree.
 
-export type ExportItemKind = 'md' | 'docx' | 'csv' | 'xlsx' | 'pdf' | 'pptx' | 'html'
+export type ExportItemKind = 'md' | 'docx' | 'csv' | 'xlsx' | 'pdf' | 'pptx'
 
 export type ExportMenuSpec =
   | { mode: 'hidden' }

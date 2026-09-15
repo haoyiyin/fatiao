@@ -299,21 +299,11 @@ export async function exportArtifactFile(
       return { filename: `${safeName}.csv`, ext: 'csv', buffer: buf }
     }
 
-    // ── HTML (non-binary) ──
-    case 'html': {
-      if (doc.content.format !== 'html') {
-        throw new Error('Content format mismatch for html export')
-      }
-      const buf = Buffer.from(doc.content.html, 'utf-8')
-      return { filename: `${safeName}.html`, ext: 'html', buffer: buf }
-    }
+    // HTML is NOT an export target: the menu never offers it and the `artifact:export` allowlist is
+    // ['pdf','pptx','docx','md','csv','xlsx'], so this branch was unreachable (removed 2026-09-16).
 
     // ── PPTX (deck → pptxOoxml, html → htmlToPptxBuffer) ──
     case 'pptx': {
-      // Deck/HTML -> PDF keeps the deck's fonts: the deck's CSS @imports remote families, and the print
-      // window (javascript:false) would fall back to the system stack. Inlining them as data: URLs is
-      // bounded + disk-cached, and measured to work with printBackground (3s, 13 embedded subsets,
-      // Noto Sans SC present). Always on - the user requires exports to keep the editor's fonts.
       if ((doc.content as { format: string }).format === 'deck') {
         const { deckToPptx } = await import('./pptxOoxml')
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
