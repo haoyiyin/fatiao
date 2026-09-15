@@ -349,4 +349,38 @@ section{background:var(--bg);color:var(--text-1)}
   ok(ef.injectHeadStyle('<html><head></head><body>x</body></html>', '<style>a</style>').includes('<style>a</style></head>'), 'injectHeadStyle puts the print css at the end of head')
 }
 
+// 8. measured-layout mapping (deckMeasure's Electron half is skipped here: plain node selfcheck)
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const measured = {
+    width: 1920,
+    height: 1080,
+    slides: [
+      {
+        bg: '#1A1B26',
+        fg: '#C0CAF5',
+        blocks: [
+          { x: 6.25, y: 10.5, w: 40, h: 8, text: '', color: '', size: 0, bold: false, italic: false, align: 'left', fill: { kind: 'solid', color: '#24283B' }, line: { color: '#7AA2F7', width: 1 }, radius: true },
+          { x: 6.25, y: 12, w: 40, h: 4, text: 'Card head', color: '#C0CAF5', size: 24, bold: true, italic: false, align: 'left', fam: "'Inter','Noto Sans SC',Helvetica,Arial,sans-serif" },
+          { x: 50, y: 60, w: 30, h: 6, text: 'centered', color: '#A9B1D6', size: 18, bold: false, italic: false, align: 'ctr', fam: 'Georgia,serif' },
+        ],
+      },
+    ],
+  }
+  const model = dm.measurementsToModel(measured, ef.pickFonts)
+  const bl = model.slides[0].blocks
+  ok(bl.length === 3, 'measured rows map to one block each')
+  // real geometry, not the CSS guess: a card at 6.25% must stay at 6.25%, not collapse to x=5/w=90
+  ok(bl[1].x === 6.25 && bl[1].y === 12 && bl[1].w === 40 && bl[1].h === 4, 'measured box becomes the block geometry')
+  ok(bl[0].fill && bl[0].fill.kind === 'solid' && bl[0].fill.color === '#24283B' && bl[0].geom === 'roundRect', 'measured shape keeps fill and radius')
+  ok(!!bl[0].line && bl[0].line.color === '#7AA2F7', 'measured shape keeps its border colour')
+  ok(bl[1].bold === undefined && Array.isArray(bl[1].paras) && bl[1].paras[0].runs[0].bold === true, 'bold measured run is emitted as a paragraph run')
+  ok(bl[1].latin === 'Arial' && bl[1].ea === 'Microsoft YaHei', 'measured font stack maps to Windows-safe pair')
+  ok(bl[2].paras[0].align === 'ctr' && bl[2].latin === 'Georgia' && bl[2].ea === 'SimSun', 'center alignment and serif stack survive measurement')
+  // the measuring script must be a self-contained expression (no reliance on page globals we do not set)
+  ok(typeof dm.MEASURE_JS === 'string' && dm.MEASURE_JS.startsWith('(function(){') && /section\.slide/.test(dm.MEASURE_JS), 'measure script targets real slides')
+  ok(/getBoundingClientRect\(\)/.test(dm.MEASURE_JS) && /getComputedStyle/.test(dm.MEASURE_JS), 'measure script reads live boxes and computed styles')
+  ok(/flex\|grid/.test(dm.MEASURE_JS), 'measure script descends into flex/grid rows so side-by-side spans stay separate')
+}
+
 console.log(`\nALL PASS (${n} assertions)`)

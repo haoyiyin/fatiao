@@ -625,20 +625,6 @@ export function htmlToDeckModel(html: string): DeckModel {
       // Windows-safe equivalents for the CSS font stack. A deck names webfonts (Inter, Noto Sans SC)
       // that are not installed for whoever opens the pptx, so declaring those names still lands on a
       // substituted default; map onto what the deck would look like on a normal Windows box.
-      const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
-      const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
-      const pickFonts = (stack: string): { latin: string; ea: string } => {
-        const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).map((f) => f.toLowerCase())
-        const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !fams.some((f) => /sans/i.test(f))
-        // Walk by availability preference, not by stack order: a stack that lists Helvetica before
-        // Arial should still land on a font the viewer actually has.
-        const latin = LATIN_PREF.find(([, lc]) => fams.includes(lc))
-        const ea = EA_SAFE.find(([, lc]) => fams.includes(lc))
-        return {
-          latin: latin ? latin[0] : (serif ? 'Times New Roman' : 'Segoe UI'),
-          ea: ea ? ea[0] : (serif ? 'SimSun' : 'Microsoft YaHei'),
-        }
-      }
       const fontFromChain = (el: Element | null): { latin: string; ea: string } => {
         let cur: Element | null = el
         while (cur) {
@@ -995,6 +981,26 @@ function deckCanvasSize(html: string): { w: number; h: number } | null {
 }
 
 /**
+ * Windows-safe equivalents for the CSS font stack. A deck names webfonts (Inter, Noto Sans SC) that
+ * are not installed for whoever opens the pptx, so declaring those names still lands on a substituted
+ * default; map onto what the deck looks like on a normal Windows box. Exported for deckMeasure.
+ */
+const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
+const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
+export const pickFonts = (stack: string): { latin: string; ea: string } => {
+  const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).map((f) => f.toLowerCase())
+  const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !fams.some((f) => /sans/i.test(f))
+  // Walk by availability preference, not by stack order: a stack that lists Helvetica before Arial
+  // should still land on a font the viewer actually has.
+  const latin = LATIN_PREF.find(([, lc]) => fams.includes(lc))
+  const ea = EA_SAFE.find(([, lc]) => fams.includes(lc))
+  return {
+    latin: latin ? latin[0] : (serif ? 'Times New Roman' : 'Segoe UI'),
+    ea: ea ? ea[0] : (serif ? 'SimSun' : 'Microsoft YaHei'),
+  }
+}
+
+/**
  * Print CSS for an HTML deck, or null when the document is not a deck (or already declares a page
  * size). HTML decks carry their canvas but no print rules, so the PDF export used to land on
  * Chromium's default A4 portrait sheet (measured: 596x843pt) while the PPTX export honoured 16:9 —
@@ -1159,7 +1165,22 @@ export async function csvToXlsxBuffer(csvText: string): Promise<Buffer> {
 }
 
 export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
-  const model = htmlToDeckModel(html)
+  // Prefer Chromium's real layout (deckMeasure) over the CSS approximation: the CSS model has no
+  // flexbox/grid engine and guesses block positions, which never matched the deck. Falls back when
+  // Electron is absent (selfchecks) or measurement fails.
+  let model: DeckModel | null = null
+  try {
+    if (typeof process.versions.electron === 'string') {
+      const canvas = deckCanvasSize(html)
+      if (canvas) {
+        const { measureDeck } = await import('./deckMeasure')
+        model = await measureDeck(html, canvas, pickFonts)
+      }
+    }
+  } catch {
+    model = null
+  }
+  if (!model) model = htmlToDeckModel(html)
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
   if (images.length === 0) return deckToPptx(model)
