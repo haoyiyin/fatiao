@@ -6,7 +6,7 @@ import {
   InfoCircleOutlined,
   BgColorsOutlined,
   GlobalOutlined,
-  SafetyCertificateOutlined,
+  SafetyCertificateOutlined
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -101,7 +101,6 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
                 </span>
               )}
             </div>
-
           </>
         ) : tab === 'model' ? (
           <>
