@@ -39,7 +39,10 @@
     "songwriting-and-ai-music": "3790847484",
     "teams-meeting-pipeline": "3790847535",
     "weekly-review-planning": "3790847566",
-    "youtube-content": "3790847672"
+    "youtube-content": "3790847672",
+    "markdown-docs": "3802117786",
+    "csv-tables": "3802117857",
+    "html-deck": "3802117901"
   },
   "plugins": {
     "locale-ko": "3790845424",
@@ -66,6 +69,7 @@
     "voice-input": "3790849087",
     "freeai": "3794954617",
     "computer-use": "3795561172",
+    "locale-ar": "3796972427",
     "deepseek-web": "3797420598",
     "doubao-web": "3797420928"
   }
