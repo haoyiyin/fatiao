@@ -96,6 +96,14 @@ assert(/contentEditable = 'true'; document\.body\.focus\(\)/.test(src), 'click-t
 // before it reaches the editable element kills text insertion (measured: insertText worked,
 // real key events did not).
 assert(/function guardEditingKeys\(\)\{/.test(src) && /document\.body\.addEventListener\('keydown'/.test(src), 'editing guard listens on body')
+// Committing on every keystroke re-rendered the filmstrip (and the shell) per character, which read
+// as a flicker while typing. The static edit path must debounce; blur/Escape flush first.
+assert(/commitTimerRef\.current = setTimeout\(\(\) => \{ commitTimerRef\.current = null; commit\('text'\) \}, 500\)/.test(src), 'typing commits on a debounce')
+assert(!/const onInput = \(\) => \{ dirtyRef\.current = true; commit\('text'\) \}/.test(src), 'static edit no longer commits per keystroke')
+assert(/const clearCommitTimer = useCallback/.test(src) && /clearCommitTimer\(\)\s*\n\s*commit\('text'\)/.test(src), 'blur clears the pending commit before saving')
+// The bridge snapshots only when it observes editing true → false, so the deck's Escape request
+// must be answered by the parent or the edits never reach the artifact.
+assert(/__fatiaoEdit === false[\s\S]{0,260}postMessage\(\{ __fatiaoEdit: false \}/.test(src), 'deck Escape request is acknowledged so the snapshot fires')
 assert(!/if \(editing\) \{ if \(e\.key === 'Escape'\)/.test(src), 'editing no longer swallows keys at window/capture level')
 assert(/function slides\(\)\{/.test(src) && /closest\('\.overview'\)/.test(src), 'bridge toggles real slides, not overview clones')
 assert(/function activeEl\(\)/.test(src), 'bridge reads the active slide from the filtered list')

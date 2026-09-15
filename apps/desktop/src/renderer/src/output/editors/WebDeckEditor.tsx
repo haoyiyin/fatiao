@@ -270,6 +270,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
 
   const stageRef = useRef<HTMLIFrameElement | null>(null)
   const stageHostRef = useRef<HTMLDivElement | null>(null)
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editingRef = useRef(false)
   const dirtyRef = useRef(false)
   const frozenSrcDocRef = useRef<string | null>(null)
@@ -309,11 +310,17 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     const onMessage = (e: MessageEvent) => {
       const frame = stageRef.current
       if (!frame || e.source !== frame.contentWindow) return
-      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoContent?: unknown; __fatiaoEditEnd?: unknown } | null
+      const d = e.data as { __fatiaoDeck?: unknown; __fatiaoContent?: unknown; __fatiaoEditEnd?: unknown; __fatiaoEdit?: unknown } | null
       if (!d) return
       if (typeof d.__fatiaoDeck === 'number') {
         const next = d.__fatiaoDeck
         if (next >= 0 && next < pagesRef.current.length) setSelectedIndex((prev) => (prev === next ? prev : next))
+      }
+      // The deck asked to leave edit mode (Escape inside the slide). The bridge only snapshots when
+      // IT sees editing go true → false, so the request has to be answered - otherwise Escape did
+      // nothing and the edits were never persisted.
+      if (d.__fatiaoEdit === false) {
+        try { frame.contentWindow?.postMessage({ __fatiaoEdit: false }, '*') } catch { /* frame gone */ }
       }
       // Snapshot from the bridge (left edit mode, or a style-only snapshot): persist it.
       if (typeof d.__fatiaoContent === 'string' && d.__fatiaoContent.length > 0) {
@@ -363,10 +370,14 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
   }, [canvas.w, canvas.h])
 
   // flush pending edit on blur/hidden/unmount (no remount on edit pattern)
+  const clearCommitTimer = useCallback(() => {
+    if (commitTimerRef.current) { clearTimeout(commitTimerRef.current); commitTimerRef.current = null }
+  }, [])
   const flushPendingEdit = useCallback(() => {
+    clearCommitTimer()
     if (!editingRef.current || !dirtyRef.current) return
     commitRef.current('text')
-  }, [])
+  }, [clearCommitTimer])
 
   /**
    * Drop every trace of an in-flight static edit before a structural change.
@@ -380,7 +391,8 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     frozenSrcDocRef.current = null
     renderedSrcDocRef.current = ''
     commitRef.current = () => {}
-  }, [])
+    clearCommitTimer()
+  }, [clearCommitTimer])
 
   useLayoutEffect(() => {
     const onWindowBlur = () => flushPendingEdit()
@@ -448,7 +460,14 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
         setDraftRef.current({ type: 'html', html: newHtml }, kind)
       }
       commitRef.current = commit
-      const onInput = () => { dirtyRef.current = true; commit('text') }
+      const onInput = () => {
+        dirtyRef.current = true
+        // Committing per keystroke re-rendered the filmstrip (and the artifact shell) once per
+        // character, which read as a flicker while typing. Persist when typing pauses; blur,
+        // Escape, window blur and structural changes all flush first.
+        clearCommitTimer()
+        commitTimerRef.current = setTimeout(() => { commitTimerRef.current = null; commit('text') }, 500)
+      }
       const onBlur = () => {
         el.removeEventListener('blur', onBlur)
         el.removeEventListener('input', onInput)
@@ -457,6 +476,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
         el.removeAttribute('contenteditable')
         editingRef.current = false
         commitRef.current = () => {}
+        clearCommitTimer()
         commit('text')
       }
       const onKeyDown = (ke: KeyboardEvent) => {
@@ -469,6 +489,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
           editingRef.current = false
           dirtyRef.current = false
           commitRef.current = () => {}
+          clearCommitTimer()
           // discard: re-seed
           frozenSrcDocRef.current = null
           setStageKey((k) => k + 1)

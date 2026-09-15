@@ -622,14 +622,43 @@ export function htmlToDeckModel(html: string): DeckModel {
         }
         return fallback
       }
+      // Windows-safe equivalents for the CSS font stack. A deck names webfonts (Inter, Noto Sans SC)
+      // that are not installed for whoever opens the pptx, so declaring those names still lands on a
+      // substituted default; map onto what the deck would look like on a normal Windows box.
+      const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
+      const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
+      const pickFonts = (stack: string): { latin: string; ea: string } => {
+        const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean).map((f) => f.toLowerCase())
+        const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !fams.some((f) => /sans/i.test(f))
+        // Walk by availability preference, not by stack order: a stack that lists Helvetica before
+        // Arial should still land on a font the viewer actually has.
+        const latin = LATIN_PREF.find(([, lc]) => fams.includes(lc))
+        const ea = EA_SAFE.find(([, lc]) => fams.includes(lc))
+        return {
+          latin: latin ? latin[0] : (serif ? 'Times New Roman' : 'Segoe UI'),
+          ea: ea ? ea[0] : (serif ? 'SimSun' : 'Microsoft YaHei'),
+        }
+      }
+      const fontFromChain = (el: Element | null): { latin: string; ea: string } => {
+        let cur: Element | null = el
+        while (cur) {
+          const raw = styleFor(cur as unknown as Element, deckCtx!)['font-family'] ?? ''
+          // resolve var(--font-sans) ourselves: decks declare their stack in :root, and the var may
+          // carry a quoted list (`--f:'Songti SC','Times New Roman',serif`)
+          const stack = raw.replace(/var\(\s*--([a-z0-9-]+)\s*(?:,[^)]*)?\)/gi, (_m, name: string) => deckCtx!.vars[name] ?? '')
+          if (stack) return pickFonts(stack)
+          cur = cur.parentElement as Element | null
+        }
+        return { latin: 'Segoe UI', ea: 'Microsoft YaHei' }
+      }
       // Split a block into runs wherever an inline child changes colour, weight or size.
-      const inlineRuns = (el: Element, base: { color: string; size?: number; bold: boolean }) => {
-        const runs: { text: string; color?: string; size?: number; bold?: boolean }[] = []
-        const walk = (node: Element, inherit: { color: string; size?: number; bold: boolean }) => {
+      const inlineRuns = (el: Element, base: { color: string; size?: number; bold: boolean; latin?: string; ea?: string }) => {
+        const runs: { text: string; color?: string; size?: number; bold?: boolean; latin?: string; ea?: string }[] = []
+        const walk = (node: Element, inherit: { color: string; size?: number; bold: boolean; latin?: string; ea?: string }) => {
           for (const child of Array.from(node.childNodes)) {
             if (child.nodeType === 3) {
               const t = (child.textContent ?? '').replace(/\s+/g, ' ')
-              if (t) runs.push({ text: t, color: inherit.color, size: inherit.size, bold: inherit.bold })
+              if (t) runs.push({ text: t, color: inherit.color, size: inherit.size, bold: inherit.bold, latin: inherit.latin, ea: inherit.ea })
               continue
             }
             if (child.nodeType !== 1) continue
@@ -637,10 +666,13 @@ export function htmlToDeckModel(html: string): DeckModel {
             const tn = c.tagName?.toLowerCase()
             if (tn === 'script' || tn === 'style') continue
             const st = styleFor(c, deckCtx!)
+            const font = fontFromChain(c)
             walk(c, {
               color: colorFromChain(c, '') || inherit.color,
               size: parseFontSize(st['font-size']) ?? inherit.size,
               bold: inherit.bold || /[6-9]00/.test(st['font-weight'] ?? '') || tn === 'b' || tn === 'strong',
+              latin: st['font-family'] ? font.latin : inherit.latin,
+              ea: st['font-family'] ? font.ea : inherit.ea,
             })
           }
         }
@@ -737,6 +769,7 @@ export function htmlToDeckModel(html: string): DeckModel {
             // estimate inner heights
             const headStyle = hEl ? styleFor(hEl as unknown as Element, deckCtx!) : {}
             const headColor = colorFromChain(hEl, resolveSolid(cardStyle['color'] || '', slideFg))
+            const headFont = fontFromChain(hEl ?? (card as unknown as Element))
             const headSize = parseFontSize(headStyle['font-size'] || cardStyle['font-size']) ?? 20
             const headBold = (headStyle['font-weight'] ?? '').includes('600') || (headStyle['font-weight'] ?? '').includes('700') || (headStyle['font-weight'] ?? '').includes('800') || hEl?.tagName?.toLowerCase() === 'b' || hEl?.tagName?.toLowerCase() === 'strong'
             // card fill/border/geom
@@ -764,12 +797,12 @@ export function htmlToDeckModel(html: string): DeckModel {
             for (const ex of cardExtras) {
               const txt = (ex.textContent ?? '').replace(/\s+/g, ' ').trim()
               const exSize = parseFontSize(styleFor(ex as unknown as Element, deckCtx!)['font-size'])
-              blocks.push({ x: cx + 1, y: inner, w: cardW - 2, h: 8, lines: [txt], kind: 'text', color: colorFromChain(ex as unknown as Element, slideFg), ...(exSize ? { size: exSize } : {}) })
+              blocks.push({ x: cx + 1, y: inner, w: cardW - 2, h: 8, lines: [txt], kind: 'text', color: colorFromChain(ex as unknown as Element, slideFg), ...(exSize ? { size: exSize } : {}), ...fontFromChain(ex as unknown as Element) })
               inner += 9
             }
             // heading text inside card
             if (cardHText) {
-              const hb: DeckBlock = { x: cx + 1, y: inner, w: cardW - 2, h: 6, lines: [cardHText], kind: 'text', color: headColor, size: headSize, ...(headBold ? { } : {}) }
+              const hb: DeckBlock = { x: cx + 1, y: inner, w: cardW - 2, h: 6, lines: [cardHText], kind: 'text', color: headColor, size: headSize, ...headFont, ...(headBold ? { } : {}) }
               // bold flag not a DeckBlock field separately, but we can pass via color/size; bold encoded as weight not needed per block? keep via paras? use size+color, bold via text style not block — emit as text block with color/size
               // for bold, we set size already; pptx will render bold via run if paras present. For now add as block with color/size.
               // inject bold by using paras with run bold when available
@@ -788,7 +821,7 @@ export function htmlToDeckModel(html: string): DeckModel {
                 const bodyStyle = pEl ? styleFor(pEl as unknown as Element, deckCtx!) : {}
                 const bodyColor = colorFromChain(pEl, '#55596A')
                 // dim / kicker use declared colour already captured
-                const pb: DeckBlock = { x: cx + 1, y: inner + 7.5, w: cardW - 2, h: 8, lines: [cardPText], kind: 'text', color: bodyColor }
+                const pb: DeckBlock = { x: cx + 1, y: inner + 7.5, w: cardW - 2, h: 8, lines: [cardPText], kind: 'text', color: bodyColor, ...fontFromChain(pEl ?? (card as unknown as Element)) }
                 blocks.push(pb)
               }
             }
@@ -835,14 +868,15 @@ export function htmlToDeckModel(html: string): DeckModel {
         const bold = (cs['font-weight'] ?? '').includes('600') || (cs['font-weight'] ?? '').includes('700') || (cs['font-weight'] ?? '').includes('800') || ch.querySelector('strong,b') != null
         const lineH = cs['line-height']
         const h = estimateH(text, size, lineH)
-        const blk: DeckBlock = { x: 5, y, w: 90, h, lines: [text], kind: 'text', color, ...(size ? { size } : {}) }
+        const font = fontFromChain(ch as unknown as Element)
+        const blk: DeckBlock = { x: 5, y, w: 90, h, lines: [text], kind: 'text', color, ...(size ? { size } : {}), ...font }
         // per-run styling when inline children differ; plain single-run blocks keep the simple path
-        const runs = inlineRuns(ch as unknown as Element, { color, size, bold })
+        const runs = inlineRuns(ch as unknown as Element, { color, size, bold, ...font })
         const differs = !!runs && (runs.length > 1 || runs.some((r) => r.color !== color || r.size !== size || !!r.bold !== bold))
         if (differs) {
           ;(blk as unknown as { paras?: unknown }).paras = [{ runs }]
         } else if (bold) {
-          ;(blk as unknown as { paras?: unknown }).paras = [{ runs: [{ text, bold: true, color, size }] }]
+          ;(blk as unknown as { paras?: unknown }).paras = [{ runs: [{ text, bold: true, color, size, ...font }] }]
         }
         addBlock(blk)
       }
@@ -970,10 +1004,20 @@ export function deckPrintCss(html: string): string | null {
   if (/@page[^{]*\{[^}]*size\s*:/i.test(html)) return null
   const size = deckCanvasSize(html)
   if (!size) return null
-  return (
-    `<style data-fatiao-deck-print>@page{size:${size.w}px ${size.h}px;margin:0}` +
-    '.slide{break-after:page;break-inside:avoid;overflow:visible}.slide:last-child{break-after:auto}</style>'
-  )
+  // A deck slide is normally `position:absolute; inset:0; opacity:0` with only `.is-active` visible,
+  // and the templates ship no print CSS at all — so printing produced ONE dark page with six
+  // transparent slides stacked on top of each other (measured: /Count 1, 10KB, 3 text ops). The
+  // slides have to be flattened into a normal document flow for print, one canvas per page.
+  const flatten =
+    '@media print{' +
+    'html,body{height:auto!important;overflow:visible!important}' +
+    '.deck{position:static!important;width:auto!important;height:auto!important;overflow:visible!important;transform:none!important}' +
+    `.slide{position:static!important;inset:auto!important;width:auto!important;height:auto!important;min-height:${size.h}px!important;opacity:1!important;visibility:visible!important;pointer-events:auto!important;transition:none!important;transform:none!important;overflow:visible!important;break-after:page;break-inside:avoid}` +
+    '.slide:last-child{break-after:auto}' +
+    // runtime chrome only - deck-header/deck-footer are authored content, keep them
+    '.progress-bar,.overview,.notes-overlay,.hint-bar{display:none!important}' +
+    '}'
+  return `<style data-fatiao-deck-print>@page{size:${size.w}px ${size.h}px;margin:0}${flatten}</style>`
 }
 
 /** Insert a style tag at the end of <head> (or in front of the document when there is no head). */

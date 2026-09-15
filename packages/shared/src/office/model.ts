@@ -110,7 +110,7 @@ export type SheetTab = { name: string; cells: SheetCell[]; maxRow: number; maxCo
 // styles is workbook-wide (it comes from the single xl/styles.xml part).
 export type SheetModel = { version: 1; sheets: SheetTab[]; styles?: SheetStyles }
 
-export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; colorScheme?: string; size?: number }
+export type DeckRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; colorScheme?: string; size?: number; latin?: string; ea?: string }
 export type DeckPara = { runs: DeckRun[]; level?: number; bullet?: boolean; align?: 'l' | 'ctr' | 'r' }
 export type DeckBlockKind = 'text' | 'image' | 'table' | 'chart'
 // ponytail: DeckTable cells are string|null only (no rich runs); upgrade when cell formatting needed.
@@ -124,6 +124,7 @@ export type DeckBlock = {
   x: number; y: number; w: number; h: number // percent of the slide box, unchanged
   lines: string[] // KEEP required; it is the compat/plain-text view
   color?: string; size?: number // KEEP (existing consumers read these)
+  latin?: string; ea?: string // declared typefaces (a:latin / a:ea); omit and PowerPoint picks its own default
   kind?: DeckBlockKind // absent = 'text'
   paras?: DeckPara[] // rich text; `lines` must stay derivable from it
   mediaRef?: string // image sidecar reference (e.g. '<sha1>.png')

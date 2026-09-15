@@ -440,7 +440,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     let layoutShapesXml = ''
     let slideShapesXml = ''
     for (let bi = 0; bi < blocks.length; bi++) {
-      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; kind?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string }; line?: { color?: string; width?: number; dash?: string; none?: boolean }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
+      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; kind?: string; latin?: string; ea?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number; latin?: string; ea?: string }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string }; line?: { color?: string; width?: number; dash?: string; none?: boolean }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
       if (!b || typeof b.x !== 'number' || typeof b.y !== 'number' || typeof b.w !== 'number' || typeof b.h !== 'number') continue
       const xEmu = pctToEmuX(Math.max(0, Math.min(100, b.x)))
       const yEmu = pctToEmuY(Math.max(0, Math.min(100, b.y)))
@@ -524,6 +524,8 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       if (useParas) {
         const blockColorHex = normalizeHex6OrNull(b.color)
         const blockSize = typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0 ? b.size : undefined
+        const blockLatin = typeof b.latin === 'string' && b.latin ? b.latin : undefined
+        const blockEa = typeof b.ea === 'string' && b.ea ? b.ea : undefined
         for (const para of b.paras!) {
           const runs = Array.isArray(para.runs) ? para.runs : []
           let pPr = ''
@@ -553,7 +555,14 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
             const runHex = normalizeHex6OrNull(run.color) ?? blockColorHex
             let colorFill = ''
             if (runHex) colorFill = `<a:solidFill><a:srgbClr val="${runHex}"/></a:solidFill>`
-            runsXml += `<a:r><a:rPr${rPrAttrs}>${colorFill}</a:rPr><a:t xml:space="preserve">${escText}</a:t></a:r>`
+            // Declared typefaces: without them PowerPoint substitutes its own default and a deck's
+            // look shifts (a CJK deck ends up in the Latin body font).
+            const runLatin = run.latin ?? blockLatin
+            const runEa = run.ea ?? blockEa
+            let fontTags = ''
+            if (runLatin) fontTags += `<a:latin typeface="${xmlEscape(runLatin)}"/>`
+            if (runEa) fontTags += `<a:ea typeface="${xmlEscape(runEa)}"/>`
+            runsXml += `<a:r><a:rPr${rPrAttrs}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve">${escText}</a:t></a:r>`
           }
           if (runs.length === 0) {
             paras += `<a:p>${pPr}</a:p>`
@@ -577,12 +586,15 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         if (typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0) {
           sizeAttr = ` sz="${Math.round(b.size * 100)}"`
         }
+        let fontTags = ''
+        if (typeof b.latin === 'string' && b.latin) fontTags += `<a:latin typeface="${xmlEscape(b.latin)}"/>`
+        if (typeof b.ea === 'string' && b.ea) fontTags += `<a:ea typeface="${xmlEscape(b.ea)}"/>`
         if (lines.length === 0) {
-          paras = `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
+          paras = `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
         } else {
           for (const line of lines) {
             const t = xmlEscape(String(line))
-            paras += `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}</a:rPr><a:t xml:space="preserve">${t}</a:t></a:r></a:p>`
+            paras += `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve">${t}</a:t></a:r></a:p>`
           }
         }
       }

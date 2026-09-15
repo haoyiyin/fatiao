@@ -329,8 +329,21 @@ section{background:var(--bg);color:var(--text-1)}
   // a colour set on an ancestor class must reach the child heading
   const headBlock = model.slides[0].blocks.find((b) => (b.lines || []).includes('Head'))
   ok(!!headBlock && headBlock.color === '#BB9AF7', 'ancestor class colour inherits into a child block')
+  // Typefaces: webfont stacks must land on fonts the viewer actually has, and CJK needs an a:ea
+  // entry or PowerPoint renders it in its Latin default.
+  ok(headBlock?.latin === 'Segoe UI' && headBlock?.ea === 'Microsoft YaHei', 'webfont stack maps to Windows-safe latin/ea pair')
+  const serifDeck = `<html><head><style>:root{--f:'Songti SC','Times New Roman',serif}</style></head><body><div class="deck" style="--deck-w: 1920px; --deck-h: 1080px;"><section class="slide" style="background:#fff;color:#111"><h2 style="font-family:var(--f)">Serif title</h2></section></div></body></html>`
+  const serifModel = ef.htmlToDeckModel(serifDeck)
+  const serifBlock = serifModel.slides[0].blocks.find((b) => (b.lines || []).join('').includes('Serif'))
+  ok(serifBlock?.latin === 'Times New Roman' && serifBlock?.ea === 'SimSun', 'serif stack maps to Times/SimSun')
   // print page size comes from the deck canvas, not from Chromium's A4 default
   ok(String(ef.deckPrintCss(deck)).includes('@page{size:1920px 1080px'), 'deckPrintCss states the deck canvas as the page size')
+  // A deck's slides are absolutely positioned with opacity 0 unless active and the templates ship no
+  // print CSS, so without flattening the whole deck printed as ONE dark page (measured /Count 1).
+  const pcss = String(ef.deckPrintCss(deck))
+  ok(pcss.includes('@media print{') && /\.slide\{position:static!important/.test(pcss), 'deck print css flattens slides into flow')
+  ok(pcss.includes('min-height:1080px!important') && /\.slide\{[^}]*opacity:1!important/.test(pcss), 'deck print css makes every slide visible at full canvas height')
+  ok(/\.progress-bar,\.overview,\.notes-overlay,\.hint-bar\{display:none/.test(pcss), 'deck print css hides runtime chrome only')
   ok(ef.deckPrintCss('<html><body><section><h1>x</h1></section></body></html>') === null, 'deckPrintCss leaves non-deck html alone')
   ok(ef.deckPrintCss('<html><head><style>@page{size:A4 portrait}</style></head><body><section class="slide">x</section></body></html>') === null, 'deckPrintCss defers to an author @page size')
   ok(ef.injectHeadStyle('<html><head></head><body>x</body></html>', '<style>a</style>').includes('<style>a</style></head>'), 'injectHeadStyle puts the print css at the end of head')
