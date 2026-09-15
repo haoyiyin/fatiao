@@ -245,7 +245,7 @@ function tmpPptx(buf, name = 't.pptx') {
   // bold+italic run
   assert(xml.includes('b="1"') && xml.includes('i="1"'), '7a bold+italic b/i present')
   // explicitly sized run sz 1800
-  assert(xml.includes('sz="1800"'), '7b sz 1800 present')
+  assert(xml.includes('sz="1350"'), '7b sz 1350 present (18 model px = 13.5pt)')
   // coloured run normalised #ff0000 -> FF0000
   assert(xml.includes('val="FF0000"'), '7c color #ff0000 normalised to FF0000')
   assert(xml.includes('val="00FF00"'), '7c2 color #00FF00 present')
@@ -265,7 +265,7 @@ function tmpPptx(buf, name = 't.pptx') {
   const buf2 = await deckToPptx(model2)
   const zip2 = await JSZip.loadAsync(buf2)
   const xml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
-  assert(xml2.includes('sz="2000"'), '7f inherit block size 20 -> 2000')
+  assert(xml2.includes('sz="1500"'), '7f inherit block size 20 -> 1500 (20 model px = 15pt)')
   assert(xml2.includes('val="112233"'), '7g inherit block color')
   // no size anywhere -> omit sz
   const model3 = {
@@ -349,7 +349,7 @@ function tmpPptx(buf, name = 't.pptx') {
   const buf = await deckToPptx(model)
   const zip = await JSZip.loadAsync(buf)
   const xml = await zip.file('ppt/slides/slide1.xml').async('string')
-  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
+  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1350"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
   assert(paras.length === 2 && paras[0] === 'hello' && paras[1] === 'world', `9 legacy lines paras ${JSON.stringify(paras)}`)
 }
 
@@ -519,7 +519,7 @@ function tmpPptx(buf, name = 't.pptx') {
   const buf = await deckToPptx(model)
   const zip = await JSZip.loadAsync(buf)
   const xml = await zip.file('ppt/slides/slide1.xml').async('string')
-  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1800"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
+  const paras = [...xml.matchAll(/<a:p><a:r><a:rPr lang="en-US" sz="1350"><a:solidFill><a:srgbClr val="112233"\/><\/a:solidFill><\/a:rPr><a:t xml:space="preserve">(.*?)<\/a:t><\/a:r><\/a:p>/g)].map(m => m[1])
   assert(paras.length === 2 && paras[0] === 'hello' && paras[1] === 'world', `16 legacy ${JSON.stringify(paras)}`)
   // also ensure no p:pic/graphicFrame when only text
   assert(!xml.includes('<p:pic>'), '16 no pic')
@@ -881,12 +881,12 @@ function tmpPptx(buf, name = 't.pptx') {
 // 22. embedded webfonts: parts + rels + content type + a schema-ordered p:embeddedFontLst
 {
   const JSZip = (await import('jszip')).default
-  const model = parseDeck({
+  const model = {
     version: 2,
     width: 1280,
     height: 720,
     slides: [{ bg: '#FDF7FB', fg: '#3A1F33', blocks: [{ x: 5, y: 5, w: 60, h: 10, lines: ['Inter run'], kind: 'text', latin: 'Inter', ea: 'Microsoft YaHei' }] }],
-  })
+  }
   const fontBytes = Buffer.alloc(2048, 1)
   const buf = await deckToPptx(model, { fonts: [{ family: 'Inter', bytes: fontBytes, weight: '400', style: 'normal' }] })
   const zip = await JSZip.loadAsync(buf)
@@ -905,6 +905,31 @@ function tmpPptx(buf, name = 't.pptx') {
   const zipNo = await JSZip.loadAsync(noFonts)
   const presNo = await zipNo.file('ppt/presentation.xml').async('string')
   assert(!presNo.includes('embeddedFontLst'), '22 no fonts option leaves the presentation unchanged')
+}
+
+// 23. model px -> pt conversion and measured-box body properties.
+// The deck canvas is authored in px (a 1920x1080 deck uses 72px headings) on a 1280x720 model whose
+// slide is 960x540pt, so 1 model px = 0.75pt. Emitting px as pt made text exactly 2x too large on a
+// 1920px deck and it overflowed every box in PowerPoint and third-party viewers.
+{
+  const JSZip = (await import('jszip')).default
+  // build the model directly (parseDeck reads a real pptx file, not a model object)
+  const mkModel = (size) => ({
+    version: 2, width: 1280, height: 720,
+    slides: [{ bg: '#FFFFFF', fg: '#111111', blocks: [{ x: 0, y: 0, w: 50, h: 10, lines: ['x'], kind: 'text', size }] }],
+  })
+  const szOf = async (size) => {
+    const zip = await JSZip.loadAsync(await deckToPptx(mkModel(size)))
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    return /sz="(\d+)"/.exec(xml)?.[1]
+  }
+  assert(await szOf(72) === '5400', '23 a 72 model px heading is 54pt, not 72pt')
+  assert(await szOf(48) === '3600', '23 a 48 model px heading is 36pt')
+  assert(await szOf(96) === '7200', '23 a 96 model px display line is 72pt')
+  const zip = await JSZip.loadAsync(await deckToPptx(mkModel(20)))
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert(/<a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"\/>/.test(xml),
+    '23 measured text boxes zero the OOXML insets (defaults are 0.1in/0.05in and swallowed tight boxes)')
 }
 
 console.log('pptxOoxml.selfcheck: all passed')

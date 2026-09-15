@@ -365,12 +365,14 @@ export async function exportArtifactFile(
         } catch {
           html = renderDeck(deck)
         }
+        const { inlinePdfWebfonts } = await import('./pdfWebfonts')
+        const inlined = await inlinePdfWebfonts(html)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         // deck → PDF: pass the 'deck' print profile so one slide lands per page at the
         // slide aspect ratio (1280x720, no margin). Preferring the CSS page size makes
         // the profile's @page size/margins actually win over the printToPDF default.
         const result = await ensureHtmlPdfGenerated(
-          { id: doc.id, html },
+          { id: doc.id, html: inlined },
           { preferCssPageSize: true, format: 'deck' },
         )
         const abs = resolveArtifactPath(result.pdfFile)
@@ -385,11 +387,9 @@ export async function exportArtifactFile(
         // 12192000x6858000 EMU). Declare the page size, then ask printToPDF to prefer it. Arbitrary
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
         const printCss = deckPrintCss(doc.content.html)
-        // NOTE: the deck's fonts are remote @imports (Google Fonts) and this print window runs with
-        // javascript:false; inlining them as data: URLs made the print hang in the app (fetch bounded
-        // and succeeding, print never returning), so the PDF keeps Chromium's fallback stack. The PPTX
-        // export does carry the deck's fonts (see deckFonts + pptx embeddedFontLst).
-        const html = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
+        const baseHtml = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
+        const { inlinePdfWebfonts } = await import('./pdfWebfonts')
+        const html = await inlinePdfWebfonts(baseHtml)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html },

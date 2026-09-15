@@ -59,4 +59,39 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   ok(df.embeddedFamilies(assets).has('inter'), 'embedded families are reported lowercased for pickFonts')
 }
 
+// 4. CJK subset URL builder / chunking (no network)
+{
+  const url = df.buildSubsetUrl('Noto Sans SC', '你好')
+  ok(url.startsWith('https://fonts.googleapis.com/css2?family=Noto+Sans+SC&text='), 'subset URL shape')
+  ok(url === 'https://fonts.googleapis.com/css2?family=Noto+Sans+SC&text=' + encodeURIComponent('你好'), 'subset URL encodes chars')
+  ok(df.encodeGoogleFamily('Noto Sans SC') === 'Noto+Sans+SC', 'family encoding uses +')
+  ok(df.isCjkFamily('Noto Sans SC') && df.isCjkFamily('Source Han Sans SC') && !df.isCjkFamily('Inter'), 'isCjkFamily hints')
+  ok(df.isCjkFamily('Noto Serif SC'), 'noto serif sc is cjk')
+  // chunking
+  const chars = '你好世界';
+  const chunks = df.chunkSubsetChars(chars, 'Noto Sans SC', 1800)
+  ok(chunks.join('') === chars, 'chunking lossless for short set')
+  ok(chunks.length === 1, 'short set single chunk')
+  // force multi-chunk by tiny limit
+  const tiny = df.chunkSubsetChars('你好世界', 'Noto Sans SC', 60) // prefix ~62 + budget tiny
+  ok(tiny.join('') === '你好世界', 'tiny-limit chunk lossless')
+  ok(tiny.length > 1, 'tiny limit splits')
+  // family discovery
+  const html2 = '<style>@import url(https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400&display=swap);</style><div style="font-family: \'Noto Sans SC\', sans-serif">你好</div>'
+  const fams = df.deckCjkFamilies(html2)
+  ok(fams.some(f => f.toLowerCase() === 'noto sans sc'), 'deckCjkFamilies finds imported CJK family')
+  const htmlNo = '<div style="font-family: Inter, sans-serif">Hello</div>'
+  ok(df.deckCjkFamilies(htmlNo).length === 0, 'no CJK family when none mentioned')
+  // unique chars
+  const uniq = df.deckSubsetChars('<p>你好你好 世界</p>')
+  ok(uniq === '你好世界', 'deckSubsetChars deduped in order, no spaces')
+  // budget constant
+  ok(df.SUBSET_BUDGET_BYTES === 1_500_000, 'subset budget 1.5M')
+  ok(df.SUBSET_URL_LIMIT === 1800, 'url limit 1800')
+  // URL overflow detection: huge char set -> single URL exceeds limit
+  const huge = '你'.repeat(2000)
+  const hugeUrl = df.buildSubsetUrl('Noto Sans SC', huge)
+  ok(hugeUrl.length > df.SUBSET_URL_LIMIT, 'huge set exceeds URL limit (triggers single-URL fallback)')
+}
+
 console.log(`\nALL PASS (${n} assertions)`)

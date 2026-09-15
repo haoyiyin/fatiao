@@ -531,7 +531,12 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
               geom = fallbackGeom(textSeq++)
             }
 
-            const block: DeckBlock = { x: geom.x, y: geom.y, w: geom.w, h: geom.h, lines: [...lines], ...(color ? { color } : {}), ...(size != null ? { size } : {}), paras: paras.length ? paras : lines.map(t => ({ runs: [{ text: t }] })) }
+            // OOXML sizes are points; the model (and renderDeck's `font-size: Npx`) is px on a
+            // 1280x720 canvas at 96dpi, so 1pt = 4/3 px. Mixing the two made an imported deck render
+            // a third smaller and an exported one a third larger than the file said.
+            const ptToModelPx = (pt: number): number => Math.round(pt * (4 / 3) * 100) / 100
+            const modelParas = paras.map((pa) => ({ ...pa, runs: (pa.runs ?? []).map((ru) => (ru.size != null ? { ...ru, size: ptToModelPx(ru.size) } : ru)) }))
+            const block: DeckBlock = { x: geom.x, y: geom.y, w: geom.w, h: geom.h, lines: [...lines], ...(color ? { color } : {}), ...(size != null ? { size: ptToModelPx(size) } : {}), paras: modelParas.length ? modelParas : lines.map(t => ({ runs: [{ text: t }] })) }
             if (props?.fill) {
               // picture fill mediaRef needs async resolve — handled via pending fills below; store placeholder now
               const f = { ...props.fill } as DeckBlock['fill']

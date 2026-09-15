@@ -24,6 +24,21 @@ function normalizeHex6OrNull(v: string | undefined): string | null {
   return /^[0-9A-F]{6}$/.test(h) ? h : null
 }
 
+/**
+ * Model font sizes are px measured on a 1280x720 canvas, but the slide is 96dpi (960x540pt), so one
+ * model px is 0.75pt. The writer used to emit `size * 100` (px read as pt), which made every deck's
+ * text a third too large - and because measured sizes still carried the authoring canvas scale
+ * (a 1920px deck, +50%), real decks came out at exactly 2x and overflowed every box.
+ */
+const MODEL_PX_TO_PT_100 = 75
+
+/**
+ * Text body properties for measured boxes: no insets, top anchored, wrapping inside the measured
+ * width. bodyPr defaults (0.1in left/right, 0.05in top/bottom) are most of a 0.16in tall heading, so
+ * text spilled out of the box in PowerPoint and every third-party viewer.
+ */
+const TEXT_BODY_PR = '<a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/>'
+
 function pxToEmu(px: number): number {
   return Math.round((px / 96) * 914400)
 }
@@ -566,7 +581,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
             if (run.italic) rPrAttrs += ' i="1"'
             if (run.underline) rPrAttrs += ' u="sng"'
             const runSize = typeof run.size === 'number' && Number.isFinite(run.size) && run.size > 0 ? run.size : blockSize
-            if (runSize != null) rPrAttrs += ` sz="${Math.round(runSize * 100)}"`
+            if (runSize != null) rPrAttrs += ` sz="${Math.round(runSize * MODEL_PX_TO_PT_100)}"`
             const runHex = normalizeHex6OrNull(run.color) ?? blockColorHex
             let colorFill = ''
             if (runHex) colorFill = `<a:solidFill><a:srgbClr val="${runHex}"/></a:solidFill>`
@@ -599,7 +614,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         }
         let sizeAttr = ''
         if (typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0) {
-          sizeAttr = ` sz="${Math.round(b.size * 100)}"`
+          sizeAttr = ` sz="${Math.round(b.size * MODEL_PX_TO_PT_100)}"`
         }
         let fontTags = ''
         if (typeof b.latin === 'string' && b.latin) fontTags += `<a:latin typeface="${xmlEscape(b.latin)}"/>`
@@ -614,7 +629,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         }
       }
       const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'rect', slideRefToRid)
-      const textShape = `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+      const textShape = `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody>${TEXT_BODY_PR}<a:lstStyle/>${paras}</p:txBody></p:sp>`
       if (decorIndices.has(bi)) layoutShapesXml += textShape
       else slideShapesXml += textShape
     }

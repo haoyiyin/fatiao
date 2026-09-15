@@ -116,8 +116,12 @@ export const MEASURE_JS = `(function(){
  * DeckModel from measured rows. Pure so the mapping is testable without a browser:
  * measured boxes are already percentages of the canvas, which is what DeckBlock wants.
  */
-export function measurementsToModel(measured: { slides: { bg: string; fg: string; blocks: (Record<string, unknown> & { text: string; fill?: { kind: string; color?: string; color2?: string; angle?: number } | null; line?: { color: string; width: number } | null; radius?: boolean })[] }[] }, pickFonts: (stack: string) => { latin: string; ea: string }): DeckModel {
+export function measurementsToModel(measured: { slides: { bg: string; fg: string; blocks: (Record<string, unknown> & { text: string; fill?: { kind: string; color?: string; color2?: string; angle?: number } | null; line?: { color: string; width: number } | null; radius?: boolean })[] }[]; width?: number }, pickFonts: (stack: string) => { latin: string; ea: string }): DeckModel {
   const slides: DeckModel['slides'] = []
+  // Measured px are canvas px (the deck is laid out at its own size, e.g. 1920x1080) while the model
+  // is a 1280x720 canvas: without this, a 72px heading became 72 model px instead of 48 and every box
+  // overflowed. Percent geometry needs no scaling.
+  const pxScale = typeof measured.width === 'number' && measured.width > 0 ? 1280 / measured.width : 1
   for (const s of measured.slides) {
     const blocks: DeckBlock[] = []
     for (const b of s.blocks) {
@@ -131,13 +135,14 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
         })
         continue
       }
+      const size = typeof b.size === 'number' && b.size > 0 ? Math.round(b.size * pxScale * 100) / 100 : undefined
       blocks.push({
         x: Number(b.x), y: Number(b.y), w: Number(b.w), h: Number(b.h),
         lines: [b.text], kind: 'text',
         ...(b.color ? { color: String(b.color) } : {}),
-        ...(typeof b.size === 'number' && b.size > 0 ? { size: Number(b.size) } : {}),
+        ...(size ? { size } : {}),
         ...(font ? font : {}),
-        ...(b.bold || b.italic || (b.align && b.align !== 'l') ? { paras: [{ runs: [{ text: b.text, bold: !!b.bold, italic: !!b.italic, color: b.color ? String(b.color) : undefined, size: typeof b.size === 'number' && b.size > 0 ? Number(b.size) : undefined, ...(font ?? {}) }], ...(b.align && b.align !== 'l' ? { align: b.align as 'ctr' | 'r' } : {}) }] } : {}),
+        ...(b.bold || b.italic || (b.align && b.align !== 'l') ? { paras: [{ runs: [{ text: b.text, bold: !!b.bold, italic: !!b.italic, color: b.color ? String(b.color) : undefined, size, ...(font ?? {}) }], ...(b.align && b.align !== 'l' ? { align: b.align as 'ctr' | 'r' } : {}) }] } : {}),
       })
     }
     slides.push({ bg: s.bg, fg: s.fg, blocks })
@@ -146,7 +151,7 @@ export function measurementsToModel(measured: { slides: { bg: string; fg: string
 }
 
 /** Lay the deck out at its canvas size in a hidden window and read the boxes. Null on any failure. */
-export async function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string } | null): Promise<DeckModel | null> {
+export async function measureDeck(html: string, canvas: { w: number; h: number }, pickFonts: (stack: string) => { latin: string; ea: string }, assets?: { css: string; faces?: unknown[] } | null): Promise<DeckModel | null> {
   let win: import('electron').BrowserWindow | null = null
   let tmp = ''
   try {

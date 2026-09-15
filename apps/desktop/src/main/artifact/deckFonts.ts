@@ -262,3 +262,166 @@ export function embeddableFaces(assets: DeckFontAssets | null): { family: string
     .map((f) => ({ family: f.family, bytes: f.bytes, weight: f.weight, style: f.style }))
         .sort((a, b) => a.bytes.length - b.bytes.length)
 }
+
+// ── CJK text-subset (Google Fonts `text=` param) ───────────────────────────
+// Google Fonts `text=` returns a @font-face whose file contains ONLY those glyphs. With UA_TTF it
+// is a ~30-150KB TTF instead of the full 21MB. We only do one URL per family (no merging) and
+// stay under ~1.5MB total; otherwise we fall back to the system YaHei path.
+
+export const CJK_FAMILY_HINTS = ['noto sans sc', 'noto serif sc', 'source han', '思源'] as const
+export const SUBSET_URL_LIMIT = 1800
+export const SUBSET_BUDGET_BYTES = 1_500_000
+
+export function isCjkFamily(family: string): boolean {
+  const low = family.toLowerCase()
+  return CJK_FAMILY_HINTS.some((h) => low.includes(h))
+}
+
+export function encodeGoogleFamily(family: string): string {
+  return encodeURIComponent(family).replace(/%20/g, '+')
+}
+
+export function buildSubsetUrl(family: string, chars: string): string {
+  return `https://fonts.googleapis.com/css2?family=${encodeGoogleFamily(family)}&text=${encodeURIComponent(chars)}`
+}
+
+/** Families the deck mentions that look CJK-capable (from @import family=… and font-family declarations). */
+export function deckCjkFamilies(html: string): string[] {
+  const found = new Map<string, string>() // lower -> canonical
+  // @import URLs: family=Name+With+Plus
+  for (const u of deckWebfontUrls(html)) {
+    const m = /[?&]family=([^&]+)/i.exec(u)
+    if (!m) continue
+    const raw = decodeURIComponent(m[1].replace(/\+/g, ' ')).split(':')[0].split('&')[0].split('wght')[0].trim()
+    // Google API may encode as "Noto+Sans+SC" -> "Noto Sans SC"
+    const fam = raw.replace(/\+/g, ' ').trim()
+    if (fam && isCjkFamily(fam)) {
+      const low = fam.toLowerCase()
+      if (!found.has(low)) found.set(low, fam)
+    }
+  }
+  // font-family declarations anywhere in the html/css
+  for (const m of html.matchAll(/font-family\s*:\s*([^;}\n]+)/gi)) {
+    for (const part of m[1].split(',')) {
+      const fam = part.trim().replace(/^['"]|['"]$/g, '').trim()
+      if (fam && isCjkFamily(fam)) {
+        const low = fam.toLowerCase()
+        if (!found.has(low)) found.set(low, fam)
+      }
+    }
+  }
+  // bare mention fallback (e.g. family not yet in a declaration but named in deck)
+  const lowHtml = html.toLowerCase()
+  for (const hint of CJK_FAMILY_HINTS) {
+    if (!lowHtml.includes(hint)) continue
+    // map hint to a canonical Google family (best guess for bare mentions)
+    let canonical = ''
+    if (hint === 'noto sans sc') canonical = 'Noto Sans SC'
+    else if (hint === 'noto serif sc') canonical = 'Noto Serif SC'
+    else if (hint === 'source han') {
+      // pick Source Han Sans SC as representative; if html mentions serif keep serif
+      canonical = lowHtml.includes('serif') ? 'Source Han Serif SC' : 'Source Han Sans SC'
+    } else if (hint === '思源') canonical = lowHtml.includes('serif') ? 'Source Han Serif SC' : 'Source Han Sans SC'
+    if (canonical) {
+      const low = canonical.toLowerCase()
+      if (!found.has(low)) found.set(low, canonical)
+    }
+  }
+  return [...found.values()]
+}
+
+/** Unique characters in deck order (deduped, entities decoded, tags stripped). */
+export function deckSubsetChars(html: string): string {
+  const text = decodeEntities(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' '))
+  const seen = new Set<string>()
+  let out = ''
+  for (const ch of text) {
+    if (ch.trim() === '') continue // skip whitespace to keep URL short; space glyph already in every font
+    if (seen.has(ch)) continue
+    seen.add(ch)
+    out += ch
+  }
+  return out
+}
+
+/** Chunk chars so each subset URL stays <= limit (measured after encode). Pure, no I/O. */
+export function chunkSubsetChars(chars: string, family: string, limit = SUBSET_URL_LIMIT): string[] {
+  const prefix = `https://fonts.googleapis.com/css2?family=${encodeGoogleFamily(family)}&text=`
+  const budget = limit - prefix.length
+  if (budget <= 0) return []
+  const chunks: string[] = []
+  let cur = ''
+  let curEncLen = 0
+  for (const ch of chars) {
+    const enc = encodeURIComponent(ch).length
+    // +0 for first char in chunk, otherwise enc length
+    if (cur && curEncLen + enc > budget) {
+      chunks.push(cur)
+      cur = ch
+      curEncLen = enc
+    } else {
+      cur += ch
+      curEncLen += enc
+    }
+    // single char alone exceeds budget (very unlikely; 12 bytes max per char)
+    if (curEncLen > budget) {
+      // split unavoidable — emit as its own chunk (will still exceed, caller will treat as overflow)
+      chunks.push(cur)
+      cur = ''
+      curEncLen = 0
+    }
+  }
+  if (cur) chunks.push(cur)
+  return chunks
+}
+
+export type SubsetFace = { family: string; bytes: Buffer; weight: string; style: string }
+export type SubsetResult = { faces: SubsetFace[]; note: string; chars: string; families: string[] }
+
+/**
+ * Fetch one TTF subset per CJK family named by the deck. Only succeeds when the ENTIRE
+ * unique-char set fits in a single `text=` URL (<=~1800 chars) and total bytes stay under
+ * SUBSET_BUDGET_BYTES. Otherwise returns null (fallback to YaHei).
+ */
+export async function collectDeckSubsetFonts(html: string, opts?: { timeoutMs?: number }): Promise<SubsetResult | null> {
+  const families = deckCjkFamilies(html)
+  if (families.length === 0) return null
+  const chars = deckSubsetChars(html)
+  if (!chars) return null
+  const timeoutMs = opts?.timeoutMs ?? 12000
+  const deadline = Date.now() + REQUEST_BUDGET_MS
+  const faces: SubsetFace[] = []
+  let total = 0
+  for (const family of families) {
+    const url = buildSubsetUrl(family, chars)
+    if (url.length > SUBSET_URL_LIMIT) {
+      // spec: only when whole set fits in a single URL; no multi-chunk merging
+      continue
+    }
+    const css = await fetchText(url, UA_TTF, timeoutMs, deadline)
+    if (!css) continue
+    // css contains one @font-face with the subset url
+    const used = new Set<number>()
+    for (const ch of chars) used.add(ch.codePointAt(0) as number)
+    const wanted = parseFontFaces(css, used)
+    // Google's subset css normally has no unicode-range, or a range matching the subset
+    const candidates = wanted.length ? wanted : (() => {
+      const m = /url\(\s*['"]?(https?:[^'\")]+)['"]?\s*\)/i.exec(css)
+      return m ? [{ family, style: 'normal', weight: '400', url: m[1] } as const] : []
+    })()
+    let got: Buffer | null = null
+    for (const c of candidates) {
+      got = await fetchBytes((c as { url: string }).url, UA_TTF, timeoutMs, deadline)
+      if (got) break
+    }
+    if (!got || got.length < 512) continue
+    if (got.length > SUBSET_BUDGET_BYTES) continue
+    if (total + got.length > SUBSET_BUDGET_BYTES) continue
+    total += got.length
+    faces.push({ family, bytes: got, weight: '400', style: 'normal' })
+  }
+  if (faces.length === 0) return null
+  const note = `CJK subset: ${faces.length} face(s), ${chars.length} unique chars, ${total} bytes, families: ${families.join(', ')} (single-URL only, budget ${SUBSET_BUDGET_BYTES})`
+  return { faces, note, chars, families }
+}
+

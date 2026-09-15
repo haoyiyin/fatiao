@@ -987,12 +987,20 @@ function deckCanvasSize(html: string): { w: number; h: number } | null {
  */
 const LATIN_PREF: [string, string][] = [['Segoe UI', 'segoe ui'], ['Arial', 'arial'], ['Calibri', 'calibri'], ['Cambria', 'cambria'], ['Georgia', 'georgia'], ['Times New Roman', 'times new roman'], ['Verdana', 'verdana'], ['Tahoma', 'tahoma'], ['Trebuchet MS', 'trebuchet ms'], ['Consolas', 'consolas'], ['Courier New', 'courier new'], ['Helvetica', 'helvetica']]
 const EA_SAFE: [string, string][] = [['Microsoft YaHei', 'microsoft yahei'], ['Microsoft YaHei', 'msyh'], ['Microsoft JhengHei', 'microsoft jhenghei'], ['SimSun', 'simsun'], ['NSimSun', 'nsimsun'], ['SimHei', 'simhei'], ['KaiTi', 'kaiti'], ['DengXian', 'dengxian'], ['Yu Gothic', 'yu gothic'], ['Meiryo', 'meiryo'], ['Malgun Gothic', 'malgun gothic']]
+const CJK_HINTS = ['noto sans sc', 'noto serif sc', 'source han', '思源']
+function isCjkStackFamily(f: string): boolean { const low=f.toLowerCase(); return CJK_HINTS.some(h=>low.includes(h)) }
 export const pickFonts = (stack: string, prefer?: Set<string>): { latin: string; ea: string } => {
   const fams = stack.split(',').map((f) => f.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
-  // When the exporter embeds real webfonts, name the deck's own family instead of a substitute.
   if (prefer && prefer.size > 0) {
     const hit = fams.find((f) => prefer.has(f.toLowerCase()))
-    if (hit) return { latin: hit, ea: 'Microsoft YaHei' }
+    if (hit) {
+      if (isCjkStackFamily(hit)) {
+        // CJK subset embedded: name it on the EA side (pptx a:ea), keep latin as system fallback
+        const latinSafe = LATIN_PREF.find(([, lc]) => fams.map(x=>x.toLowerCase()).includes(lc))
+        return { latin: latinSafe ? latinSafe[0] : 'Segoe UI', ea: hit }
+      }
+      return { latin: hit, ea: 'Microsoft YaHei' }
+    }
   }
   const lower = fams.map((f) => f.toLowerCase())
   const serif = fams.some((f) => /(serif|times|georgia|cambria|song|sun|\u5b8b)/i.test(f)) && !lower.some((f) => /sans/.test(f))
@@ -1178,15 +1186,39 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
   let assets = null
   let prefer: Set<string> | undefined
   try {
-    const { collectDeckWebfonts, embeddedFamilies } = await import('./deckFonts')
+    const { collectDeckWebfonts, embeddedFamilies, collectDeckSubsetFonts, SUBSET_BUDGET_BYTES } = await import('./deckFonts')
     assets = await collectDeckWebfonts(html, { ttf: true, maxFaceBytes: 1_500_000 })
     prefer = embeddedFamilies(assets)
+    // CJK subset: one TTF per CJK family named by the deck, text= unique chars, single-URL only, budget 1.5MB
+    try {
+      const subset = await collectDeckSubsetFonts(html)
+      if (subset && subset.faces.length) {
+        // merge subset faces into assets so pptx embeds them and pickFonts names them
+        if (!assets) assets = { css: '', faces: [] as any }
+        for (const sf of subset.faces) {
+          assets.faces.push({ family: sf.family, style: sf.style, weight: sf.weight, src: `data:font/ttf;base64,${sf.bytes.toString('base64')}`, bytes: sf.bytes, woff2: false } as any)
+          prefer!.add(sf.family.toLowerCase())
+        }
+      }
+    } catch { /* subset best-effort */ }
   } catch {
     assets = null
   }
   const fonts = (assets?.faces ?? [])
-    .filter((f) => !f.woff2)
-    .map((f) => ({ family: f.family, bytes: f.bytes, weight: f.weight, style: f.style }))
+    .filter((f: any) => !f.woff2)
+    .map((f: any) => ({ family: f.family, bytes: f.bytes, weight: f.weight, style: f.style }))
+  // cap total embedded bytes to ~1.5MB (drop largest subsets first) — spec budget
+  {
+    const BUDGET = 1_500_000
+    let total = fonts.reduce((s: number, f: any) => s + f.bytes.length, 0)
+    if (total > BUDGET) {
+      fonts.sort((a: any, b: any) => a.bytes.length - b.bytes.length)
+      while (fonts.length && total > BUDGET) {
+        const dropped = fonts.pop()!
+        total -= dropped.bytes.length
+      }
+    }
+  }
   // Prefer Chromium's real layout (deckMeasure) over the CSS approximation: the CSS model has no
   // flexbox/grid engine and guesses block positions, which never matched the deck. Falls back when
   // Electron is absent (selfchecks) or measurement fails.
