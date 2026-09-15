@@ -162,7 +162,13 @@ export function wrapHtmlDocument(html: string, opts?: { title?: string; format?:
   // complete document path — inject into existing <head> (or synthesize one)
   const ranges = collectIgnoredRanges(html)
   const metaTag = !hasCharset(html) ? `<meta charset="utf-8" ${MARKER_ATTR}="${MARKER_META_VAL}">` : ''
-  const styleTag = !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
+  // Only documents whose own stack already covers CJK/emoji may keep their typography untouched. An
+  // artifact (a deck) declares its own fonts, and injecting `html{font-family:...}` after it silently WON
+  // the cascade for anything inheriting from `html` - a deck then printed in Segoe UI/YaHei even with its
+  // webfonts inlined, which is exactly the "fonts lost on export" the user reported. A document with a
+  // Latin-only stack still gets the CJK/emoji safety net (that was the original tofu-box fix).
+  const stackCoversCjk = /Noto Sans SC|Noto Serif SC|Source Han|Microsoft YaHei|PingFang|SimSun|Hiragino|Segoe UI Emoji|Apple Color Emoji|Noto Color Emoji/i.test(html)
+  const styleTag = !stackCoversCjk && !hasStyleMarker(html) && !html.includes(FRAGMENT_STYLE)
     ? `<style ${MARKER_ATTR}="${MARKER_STYLE_VAL}">${COMPLETE_CSS}</style>`
     : ''
   const profileTag = format && !hasProfileMarker(html, format) ? profileStyleTag(format) : ''

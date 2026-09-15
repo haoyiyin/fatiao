@@ -110,12 +110,13 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   ok(/getViaWindow/.test(src) && /executeJavaScript/.test(src), 'font fetch runs inside a hidden window')
   ok(/setUserAgent/.test(src), 'the window session carries the UA (old UA = TTF for pptx embedding)')
   ok(/disposeFontWindows/.test(src), 'hidden font windows are destroyed after a collection')
-  ok(!/collectDeckWebfontsBounded/.test(src), 'no bounded wrapper: the pdf path no longer inlines fonts')
-  // pdf path must not inline webfonts: measured to wedge printBackground prints (351s, fonts dropped)
+  // The pdf path MUST inline the deck fonts (user requirement: exports keep the editor's fonts), and it
+  // must do so through the cached+bounded collector, never with an unbounded fetch.
   {
     const exp = readFileSync(new URL('./export.ts', import.meta.url), 'utf8')
-    ok(!/collectDeckWebfonts|inlineWebfonts/.test(exp), 'export.ts does not inline webfonts into the pdf')
+    ok(/withDeckFonts/.test(exp) && /inlineWebfonts\(page, await collectDeckWebfonts\(page\)\)/.test(exp), 'export.ts inlines the deck webfonts for the pdf')
     ok(/deckPrintCss/.test(exp), 'the pdf path still applies the deck print css')
+    ok(!/collectDeckWebfontsBounded/.test(src), 'no wrapper reintroduced: the collector owns the budget')
   }
 }
 

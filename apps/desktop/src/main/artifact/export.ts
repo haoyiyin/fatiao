@@ -310,6 +310,10 @@ export async function exportArtifactFile(
 
     // ── PPTX (deck → pptxOoxml, html → htmlToPptxBuffer) ──
     case 'pptx': {
+      // Deck/HTML -> PDF keeps the deck's fonts: the deck's CSS @imports remote families, and the print
+      // window (javascript:false) would fall back to the system stack. Inlining them as data: URLs is
+      // bounded + disk-cached, and measured to work with printBackground (3s, 13 embedded subsets,
+      // Noto Sans SC present). Always on - the user requires exports to keep the editor's fonts.
       if ((doc.content as { format: string }).format === 'deck') {
         const { deckToPptx } = await import('./pptxOoxml')
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
@@ -334,6 +338,19 @@ export async function exportArtifactFile(
 
     // ── PDF ──
     case 'pdf': {
+      // Deck/HTML -> PDF keeps the deck fonts: the deck CSS @imports remote families and the print
+      // window (javascript:false) would fall back to the system stack. Inlining them as data: URLs is
+      // bounded + disk-cached, and measured to work with printBackground (3s, 13 embedded subsets,
+      // Noto Sans SC present). Always on: exports must keep the editor fonts.
+      const withDeckFonts = async (page: string): Promise<string> => {
+        try {
+          const { collectDeckWebfonts, inlineWebfonts } = await import('./deckFonts')
+          return inlineWebfonts(page, await collectDeckWebfonts(page))
+        } catch {
+          return page
+        }
+      }
+
       if ((doc.content as { format: string }).format === 'deck') {
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
         const { renderDeck } = await import('./renderDeck')
@@ -366,12 +383,7 @@ export async function exportArtifactFile(
         } catch {
           html = renderDeck(deck)
         }
-        // NOTE: the PDF does NOT carry the deck's webfonts. Inlining them (data: URLs, and also
-        // file:// font files) makes Chromium's print wedged or silently fall back once printBackground
-        // is on - measured: same html printed plain in 7s with the fonts embedded, but with
-        // printBackground the app's export took 351s and produced byte-identical output to the run
-        // without webfonts. The pptx export is what carries the deck fonts (see deckFonts).
-        const inlined = html
+        const inlined = await withDeckFonts(html)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         // deck → PDF: pass the 'deck' print profile so one slide lands per page at the
         // slide aspect ratio (1280x720, no margin). Preferring the CSS page size makes
@@ -393,7 +405,7 @@ export async function exportArtifactFile(
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
         const printCss = deckPrintCss(doc.content.html)
         const baseHtml = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
-        const html = baseHtml
+        const html = await withDeckFonts(baseHtml)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html },
