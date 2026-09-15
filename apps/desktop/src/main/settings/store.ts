@@ -27,6 +27,9 @@ const MainSettingsSchema = z.object({
   agentSelfImprove: z.boolean().default(true),
   /** Sandbox network egress: 'locked' = allowlist via main-side proxy; 'open' = unrestricted. */
   sandboxNetwork: z.enum(['locked', 'open']).default('locked'),
+  // Deck -> PDF: inline the deck's webfonts (@import Google Fonts) before printing. Bounded (20s) and
+  // cached, but it is the one export step that touches the network, hence the switch.
+  pdfEmbedWebfonts: z.boolean().default(true),
   /** Worker fs write-path jail: true = writes outside sandbox roots throw E_ACCESS_DENIED. */
   sandboxHardening: z.boolean().default(true),
   /** Default per-session permission config (v2). */
@@ -47,7 +50,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, pdfEmbedWebfonts: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
 
 // ── Internal state ──
 
@@ -131,6 +134,7 @@ export function getMainSettings(): MainSettings {
 export function setMainSettings(partial: {
   agentSandbox?: boolean
   sandboxNetwork?: 'locked' | 'open'
+  pdfEmbedWebfonts?: boolean
   sandboxHardening?: boolean
   defaultPermission?: PermissionConfig
   llmProvider?: string

@@ -363,6 +363,8 @@
     "global.errorReload": "重新載入",
     "browser.history": "歷史",
     "browser.history.empty": "暫無歷史",
-    "browser.history.clear": "清空"
+    "browser.history.clear": "清空",
+    "settings.pdfEmbedWebfonts": "PDF 嵌入網頁字體",
+    "settings.pdfEmbedWebfontsDesc": "匯出 PDF 時把 deck 用到的網頁字體內聯進去（首次需連網抓取，幾秒；關閉則 PDF 用系統字體）。"
   }
 }

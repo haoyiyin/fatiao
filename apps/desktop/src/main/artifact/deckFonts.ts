@@ -1,3 +1,11 @@
+
+/** Optional stage timing (FATIAO_DECK_TIMING=<file>): export speed regressions are invisible otherwise. */
+function stageTiming(stage: string, ms: number, extra?: Record<string, unknown>): void {
+  const file = process.env.FATIAO_DECK_TIMING
+  if (!file) return
+  try { appendFileSync(file, JSON.stringify({ stage, ms, ...(extra ?? {}) }) + '\n') } catch { /* best effort */ }
+}
+
 /**
  * Fetch the webfonts a deck declares (`@import` / `@font-face`) so exports can actually carry them.
  *
@@ -16,7 +24,7 @@
  */
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -40,6 +48,8 @@ const UA_TTF = 'Mozilla/5.0 (Linux; U; Android 2.2; en-us; Nexus One Build/FRF91
 const UA_WOFF2 = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'
 /** Total budget for the whole font step. Past this we export with whatever arrived. */
 const REQUEST_BUDGET_MS = 25_000
+/** A webfont CSS sheet is a few KB; anything bigger is an error page, not a stylesheet. */
+const TEXT_MAX_BYTES = 2_000_000
 
 /** Disk cache: one copy per (ua, url) makes later exports instant and stops hammering the CDN. */
 let cacheDir: string | null | undefined
@@ -67,24 +77,104 @@ function cachePath(kind: string, key: string, dir: string): string {
 }
 
 /**
- * GET through Electron when we are in the app: main-process `fetch` (undici) ignores the system proxy,
- * while a deck rendered in a Chromium window never had that problem. Falls back to global fetch.
+ * Everything is fetched through a hidden Chromium window, because main-process fetch hangs in this app:
+ * a PDF export that fetched fonts with `net.fetch` never returned, while the renderer pulled the same
+ * URL in 946ms with status 200 (undici also ignores the system proxy). One window per User-Agent, kept
+ * for the whole collection and destroyed afterwards - the old user agent is what makes Google serve
+ * TTF rather than woff2, so the UA has to live on the session, not on a request header.
  */
-async function httpGet(url: string, ua: string, timeoutMs: number): Promise<Response | null> {
+type FontWindow = { win: unknown; key: string }
+const fontWindows = new Map<string, FontWindow>()
+
+function uaKey(ua: string): string {
+  return ua.includes('Android') ? 'ttf' : 'woff2'
+}
+
+async function getFontWindow(ua: string): Promise<{ webContents: { executeJavaScript: (js: string, userGesture?: boolean) => Promise<unknown> } } | null> {
+  const key = uaKey(ua)
+  const existing = fontWindows.get(key)
+  if (existing && !(existing.win as { isDestroyed?: () => boolean }).isDestroyed?.()) {
+    return existing.win as { webContents: { executeJavaScript: (js: string, userGesture?: boolean) => Promise<unknown> } }
+  }
+  try {
+    const electron = await import('electron')
+    const { BrowserWindow, session } = electron as unknown as {
+      BrowserWindow: new (o: unknown) => { webContents: { executeJavaScript: (js: string, userGesture?: boolean) => Promise<unknown> }; loadURL: (u: string) => Promise<void>; destroy: () => void; isDestroyed: () => boolean; webContents_: unknown }
+      session: { fromPartition: (p: string) => { setUserAgent: (ua: string) => void } }
+    }
+    const partition = `fatiao-fonts-${key}:memory`
+    session.fromPartition(partition).setUserAgent(ua)
+    const win = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: true, backgroundThrottling: false, partition },
+    })
+    ;(win as unknown as { webContents: { setWindowOpenHandler: (f: () => { action: string }) => void } }).webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    await win.loadURL('about:blank')
+    fontWindows.set(key, { win, key })
+    return win
+  } catch {
+    return null
+  }
+}
+
+/** Body of `url` as base64, or null. Bounded by timeoutMs and never throws.
+ * `maxBytes` is checked against Content-Length BEFORE the body is read: ttf mode asks Google for a
+ * whole family, and a CJK family is a 10-21 MB file that base64 would blow up to 28 MB through
+ * executeJavaScript - filtered later it still cost minutes (measured: pptx export 196s). */
+async function getViaWindow(url: string, ua: string, timeoutMs: number, maxBytes: number): Promise<string | null> {
+  const win = await getFontWindow(ua)
+  if (!win) return null
+  const js = `(async()=>{const u=${JSON.stringify(url)};const cap=${maxBytes};const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(), ${timeoutMs});try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok) return null;const cl=Number(r.headers.get('content-length')||0);if(cap>0&&cl>cap) return '';const b=await r.arrayBuffer();if(cap>0&&b.byteLength>cap) return '';const a=new Uint8Array(b);let s='';for(let i=0;i<a.length;i+=8192) s+=String.fromCharCode.apply(null,a.subarray(i,i+8192));return btoa(s)}catch{return null}finally{clearTimeout(t)}})()`
+  try {
+    const b64 = await Promise.race([
+      win.webContents.executeJavaScript(js, true) as Promise<unknown>,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs + 2000)),
+    ])
+    return typeof b64 === 'string' && b64 ? b64 : null
+  } catch {
+    return null
+  }
+}
+
+/** Drop the hidden fetch windows (called when a collection finishes). */
+export function disposeFontWindows(): void {
+  for (const { win } of fontWindows.values()) {
+    try { (win as { destroy: () => void }).destroy() } catch { /* already gone */ }
+  }
+  fontWindows.clear()
+}
+
+/** Plain-node path (selfchecks): no Electron, so use global fetch. */
+async function getViaFetch(url: string, ua: string, timeoutMs: number, maxBytes: number): Promise<string | null> {
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), timeoutMs)
   try {
-    try {
-      const electron = await import('electron')
-      const netFetch = (electron as { net?: { fetch?: (u: string, o: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response> } }).net?.fetch
-      if (netFetch) return await netFetch(url, { headers: { 'User-Agent': ua }, signal: ctl.signal })
-    } catch { /* not electron (selfcheck / plain node) */ }
-    return await fetch(url, { headers: { 'User-Agent': ua }, signal: ctl.signal })
+    const res = await fetch(url, { headers: { 'User-Agent': ua }, signal: ctl.signal })
+    if (!res.ok) return null
+    const len = Number(res.headers.get('content-length') ?? 0)
+    if (maxBytes > 0 && len > maxBytes) return null
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (maxBytes > 0 && bytes.length > maxBytes) return null
+    return bytes.toString('base64')
   } catch {
     return null
   } finally {
     clearTimeout(timer)
   }
+}
+
+async function getBase64(url: string, ua: string, timeoutMs: number, maxBytes = 0): Promise<string | null> {
+  let electronPresent = false
+  try {
+    await import('electron')
+    electronPresent = true
+  } catch { /* plain node */ }
+  if (electronPresent) {
+    const viaWindow = await getViaWindow(url, ua, timeoutMs, maxBytes)
+    if (viaWindow) return viaWindow
+    return null
+  }
+  return getViaFetch(url, ua, timeoutMs, maxBytes)
 }
 
 async function fetchText(url: string, ua: string, timeoutMs: number, deadline: number): Promise<string | null> {
@@ -95,10 +185,10 @@ async function fetchText(url: string, ua: string, timeoutMs: number, deadline: n
   if (file && existsSync(file)) {
     try { return readFileSync(file, 'utf8') } catch { /* refetch below */ }
   }
-  const res = await httpGet(url, ua, timeoutMs)
-  if (!res || !res.ok) return null
+  const b64 = await getBase64(url, ua, timeoutMs, TEXT_MAX_BYTES)
+  if (!b64) return null
   try {
-    const text = await res.text()
+    const text = Buffer.from(b64, 'base64').toString('utf8')
     if (file) { try { writeFileSync(file, text) } catch { /* best effort */ } }
     return text
   } catch {
@@ -106,7 +196,7 @@ async function fetchText(url: string, ua: string, timeoutMs: number, deadline: n
   }
 }
 
-async function fetchBytes(url: string, ua: string, timeoutMs: number, deadline: number): Promise<Buffer | null> {
+async function fetchBytes(url: string, ua: string, timeoutMs: number, deadline: number, maxBytes = 0): Promise<Buffer | null> {
   if (Date.now() > deadline) return null
   const key = 'bin ' + ua + ' ' + url
   const dir = await fontCacheDir()
@@ -114,10 +204,10 @@ async function fetchBytes(url: string, ua: string, timeoutMs: number, deadline: 
   if (file && existsSync(file)) {
     try { return readFileSync(file) } catch { /* refetch below */ }
   }
-  const res = await httpGet(url, ua, timeoutMs)
-  if (!res || !res.ok) return null
+  const b64 = await getBase64(url, ua, timeoutMs, maxBytes)
+  if (!b64) return null
   try {
-    const bytes = Buffer.from(await res.arrayBuffer())
+    const bytes = Buffer.from(b64, 'base64')
     if (file) { try { writeFileSync(file, bytes) } catch { /* best effort */ } }
     return bytes
   } catch {
@@ -205,7 +295,31 @@ async function mapLimited<T, R>(items: T[], limit: number, fn: (item: T) => Prom
  * budget: a slow or throttled host yields fewer faces and the export degrades to system fonts.
  */
 export async function collectDeckWebfonts(html: string, opts?: { ttf?: boolean; timeoutMs?: number; maxFaceBytes?: number }): Promise<DeckFontAssets | null> {
+  try {
+    return await collectInner(html, opts)
+  } finally {
+    disposeFontWindows()
+  }
+}
+
+/**
+ * Same collection, bounded by a wall-clock budget: an export must degrade to system fonts rather than
+ * wait. The pdf path uses this (the pptx path uses the plain version, whose own budget is 25s).
+ */
+export async function collectDeckWebfontsBounded(html: string, budgetMs: number, opts?: { ttf?: boolean; timeoutMs?: number; maxFaceBytes?: number }): Promise<DeckFontAssets | null> {
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), budgetMs))
+  try {
+    return await Promise.race([collectDeckWebfonts(html, opts), timeout])
+  } catch {
+    return null
+  } finally {
+    disposeFontWindows()
+  }
+}
+
+async function collectInner(html: string, opts?: { ttf?: boolean; timeoutMs?: number; maxFaceBytes?: number }): Promise<DeckFontAssets | null> {
   const urls = deckWebfontUrls(html)
+  const t0 = Date.now()
   if (urls.length === 0) return null
   const ua = opts?.ttf ? UA_TTF : UA_WOFF2
   const timeoutMs = opts?.timeoutMs ?? 12000
@@ -225,7 +339,7 @@ export async function collectDeckWebfonts(html: string, opts?: { ttf?: boolean; 
       seen.add(key)
       return true
     })
-    const fetched = await mapLimited(wanted, 6, async (face) => ({ face, bytes: await fetchBytes(face.url, ua, timeoutMs, deadline) }))
+    const fetched = await mapLimited(wanted, 6, async (face) => ({ face, bytes: await fetchBytes(face.url, ua, timeoutMs, deadline, maxFaceBytes === Number.POSITIVE_INFINITY ? 0 : maxFaceBytes) }))
     for (const { face, bytes } of fetched) {
       if (!bytes || bytes.length < 512 || bytes.length > maxFaceBytes) continue
       const woff2 = /woff2/.test(face.url) || bytes.subarray(0, 4).toString('latin1') === 'wOF2'
@@ -234,6 +348,7 @@ export async function collectDeckWebfonts(html: string, opts?: { ttf?: boolean; 
     }
   }
   if (faces.length === 0) return null
+  stageTiming('fonts', Date.now() - t0, { faces: faces.length, ttf: !!opts?.ttf })
   const css = faces
     .map((f) => `@font-face{font-family:'${f.family}';font-style:${f.style};font-weight:${f.weight};font-display:block;src:url(${f.src}) format('${f.woff2 ? 'woff2' : 'truetype'}')}`)
     .join('\n')
@@ -253,14 +368,6 @@ export function embeddedFamilies(assets: DeckFontAssets | null): Set<string> {
   const set = new Set<string>()
   for (const f of assets?.faces ?? []) set.add(f.family.toLowerCase())
   return set
-}
-
-/** Raw font programs for pptx embedding: TTF-family bytes only, largest last so a cap can drop them. */
-export function embeddableFaces(assets: DeckFontAssets | null): { family: string; bytes: Buffer; weight: string; style: string }[] {
-  return (assets?.faces ?? [])
-    .filter((f) => !f.woff2)
-    .map((f) => ({ family: f.family, bytes: f.bytes, weight: f.weight, style: f.style }))
-        .sort((a, b) => a.bytes.length - b.bytes.length)
 }
 
 // ── CJK text-subset (Google Fonts `text=` param) ───────────────────────────
@@ -411,7 +518,7 @@ export async function collectDeckSubsetFonts(html: string, opts?: { timeoutMs?: 
     })()
     let got: Buffer | null = null
     for (const c of candidates) {
-      got = await fetchBytes((c as { url: string }).url, UA_TTF, timeoutMs, deadline)
+      got = await fetchBytes((c as { url: string }).url, UA_TTF, timeoutMs, deadline, SUBSET_BUDGET_BYTES)
       if (got) break
     }
     if (!got || got.length < 512) continue

@@ -1,6 +1,7 @@
 import type { ArtifactDocumentType } from './schema'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle } from './exportFormats'
+import { getMainSettings } from '../settings/store'
 import { resolveArtifactPath } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -314,6 +315,7 @@ export async function exportArtifactFile(
         const { deckToPptx } = await import('./pptxOoxml')
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
         // ponytail: artifactId available on doc.id; readMediaFile is content-addressed + bounded; non-fatal — placeholders on miss. Upgrade when sidecars grow >64MB (paginate).
+        const tPptx = Date.now()
         let pptxBuf: Buffer
         try {
           const { readMediaFile } = await import('./pptxMedia')
@@ -333,6 +335,8 @@ export async function exportArtifactFile(
 
     // ── PDF ──
     case 'pdf': {
+      // Deck/HTML -> PDF inlines the deck's webfonts unless the user turned that off (settings toggle).
+      const pdfEmbedWebfonts = getMainSettings().pdfEmbedWebfonts !== false
       if ((doc.content as { format: string }).format === 'deck') {
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
         const { renderDeck } = await import('./renderDeck')
@@ -365,8 +369,10 @@ export async function exportArtifactFile(
         } catch {
           html = renderDeck(deck)
         }
-        const { inlinePdfWebfonts } = await import('./pdfWebfonts')
-        const inlined = await inlinePdfWebfonts(html)
+        // Webfonts: decks name Google fonts and the print window runs without JS, so inline them first
+        // (one implementation lives in deckFonts; bounded so an export can never wait).
+        const { collectDeckWebfontsBounded, inlineWebfonts } = await import('./deckFonts')
+        const inlined = inlineWebfonts(html, pdfEmbedWebfonts ? await collectDeckWebfontsBounded(html, 20_000) : null)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         // deck → PDF: pass the 'deck' print profile so one slide lands per page at the
         // slide aspect ratio (1280x720, no margin). Preferring the CSS page size makes
@@ -388,8 +394,8 @@ export async function exportArtifactFile(
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
         const printCss = deckPrintCss(doc.content.html)
         const baseHtml = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
-        const { inlinePdfWebfonts } = await import('./pdfWebfonts')
-        const html = await inlinePdfWebfonts(baseHtml)
+        const { collectDeckWebfontsBounded, inlineWebfonts } = await import('./deckFonts')
+        const html = inlineWebfonts(baseHtml, pdfEmbedWebfonts ? await collectDeckWebfontsBounded(baseHtml, 20_000) : null)
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html },

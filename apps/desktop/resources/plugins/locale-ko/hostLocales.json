@@ -363,6 +363,8 @@
     "global.errorReload": "다시 불러오기",
     "browser.history": "방문 기록",
     "browser.history.empty": "기록 없음",
-    "browser.history.clear": "지우기"
+    "browser.history.clear": "지우기",
+    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
+    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
   }
 }

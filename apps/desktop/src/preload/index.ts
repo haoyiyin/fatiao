@@ -161,7 +161,7 @@ const api = {
 
   // ── Settings ──
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
-  settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
+  settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean; pdfEmbedWebfonts?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
   // fire-and-forget: main only mirrors mode → nativeTheme.themeSource, no result needed
   themeSet: (mode: 'light' | 'dark' | 'system'): void => ipcRenderer.send('theme:set', mode),

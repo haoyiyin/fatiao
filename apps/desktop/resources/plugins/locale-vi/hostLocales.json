@@ -363,6 +363,8 @@
     "global.errorReload": "Tải lại",
     "browser.history": "Lịch sử",
     "browser.history.empty": "Chưa có lịch sử",
-    "browser.history.clear": "Xóa"
+    "browser.history.clear": "Xóa",
+    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
+    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
   }
 }

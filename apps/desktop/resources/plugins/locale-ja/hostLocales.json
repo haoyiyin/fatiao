@@ -363,6 +363,8 @@
     "global.errorReload": "再読み込み",
     "browser.history": "履歴",
     "browser.history.empty": "履歴なし",
-    "browser.history.clear": "クリア"
+    "browser.history.clear": "クリア",
+    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
+    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
   }
 }

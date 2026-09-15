@@ -1179,6 +1179,7 @@ export async function csvToXlsxBuffer(csvText: string): Promise<Buffer> {
 }
 
 export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
+  const t0All = Date.now()
   // Embeddable webfont assets first: ttf mode + a size cap keeps the deck's Latin families (≤1 MB
   // each) and drops CJK (one 10-21 MB file per family), which is exactly the set we can both embed
   // and name in the pptx. The same assets go to the measurement so every measured box belongs to the
@@ -1235,6 +1236,12 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
     model = null
   }
   if (!model) model = htmlToDeckModel(html, prefer)
+  if (process.env.FATIAO_DECK_TIMING) {
+    try {
+      const { appendFileSync } = await import('node:fs')
+      appendFileSync(process.env.FATIAO_DECK_TIMING, JSON.stringify({ stage: 'pptx-model', ms: Date.now() - t0All, measured: !!(model && model.slides && model.slides.length) }) + String.fromCharCode(10))
+    } catch { /* best effort */ }
+  }
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
   if (images.length === 0) return deckToPptx(model, { fonts })

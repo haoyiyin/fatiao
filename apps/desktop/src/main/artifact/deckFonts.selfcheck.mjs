@@ -2,6 +2,7 @@
 // run: node --import tsx apps/desktop/src/main/artifact/deckFonts.selfcheck.mjs
 // Pure parts only: fetching webfonts needs the network, so the parsers/filters are what we pin here.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -92,6 +93,20 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   const huge = '你'.repeat(2000)
   const hugeUrl = df.buildSubsetUrl('Noto Sans SC', huge)
   ok(hugeUrl.length > df.SUBSET_URL_LIMIT, 'huge set exceeds URL limit (triggers single-URL fallback)')
+}
+
+// 5. transport: font fetching must go through the hidden Chromium window, never through the
+// main-process API that hangs on this machine (a pdf export using net.fetch never returned while the
+// renderer pulled the same URL in 946ms), and a collection must stay bounded and clean up its window.
+{
+  const src = readFileSync(new URL('./deckFonts.ts', import.meta.url), 'utf8')
+  // strip comments: the rule is about code, and the file documents why net.fetch must not be used
+  const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n')
+  ok(!code.includes('net.fetch') && !code.includes('net?.fetch'), 'font fetch avoids the hanging main-process net.fetch')
+  ok(/getViaWindow/.test(src) && /executeJavaScript/.test(src), 'font fetch runs inside a hidden window')
+  ok(/setUserAgent/.test(src), 'the window session carries the UA (old UA = TTF for pptx embedding)')
+  ok(/export async function collectDeckWebfontsBounded/.test(src), 'bounded entry point exists for the pdf path')
+  ok(/disposeFontWindows/.test(src), 'hidden font windows are destroyed after a collection')
 }
 
 console.log(`\nALL PASS (${n} assertions)`)

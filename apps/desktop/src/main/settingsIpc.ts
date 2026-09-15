@@ -22,6 +22,7 @@ interface SettingsValue {
   agentSelfImprove: boolean
   sandboxNetwork: 'locked' | 'open'
   sandboxHardening: boolean
+  pdfEmbedWebfonts: boolean
   platform: NodeJS.Platform
   sandboxAvailable: boolean
 }
@@ -34,6 +35,7 @@ function buildSettingsValue(): SettingsValue {
     agentSelfImprove: s.agentSelfImprove,
     sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
+    pdfEmbedWebfonts: s.pdfEmbedWebfonts !== false,
     platform: process.platform,
     sandboxAvailable: process.platform === 'win32',
   }
@@ -42,6 +44,7 @@ function buildSettingsValue(): SettingsValue {
 // ── Zod for set ──
 const SetSettingsSchema = z.object({
   agentSandbox: z.boolean().optional(),
+  pdfEmbedWebfonts: z.boolean().optional(),
   agentSelfImprove: z.boolean().optional(),
   sandboxNetwork: z.enum(['locked', 'open']).optional(),
   sandboxHardening: z.boolean().optional(),
@@ -72,7 +75,7 @@ export function registerSettingsIpc(): void {
       // Only write if there's actually a field to set
       if (Object.keys(parsed.data).length > 0) {
         const prev = getMainSettings()
-        setMainSettings(parsed.data as { agentSandbox?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean })
+        setMainSettings(parsed.data as { agentSandbox?: boolean; agentSelfImprove?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean; pdfEmbedWebfonts?: boolean })
         const next = parsed.data
         const poolAffectingChanged =
           (next.agentSandbox !== undefined && next.agentSandbox !== prev.agentSandbox) ||

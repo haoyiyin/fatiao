@@ -295,6 +295,8 @@ export type MessageKey =
   | 'workshop.agreementHint'
   | 'workshop.agreementRestartHint'
   | 'workshop.agreementOpenFailed'
+  | 'settings.pdfEmbedWebfonts'
+  | 'settings.pdfEmbedWebfontsDesc'
   | 'settings.sandbox'
   | 'settings.sandboxDesc'
   | 'settings.sandboxUnavailable'
@@ -679,6 +681,8 @@ const zh: Record<MessageKey, string> = {
   'workshop.agreementHint': '已在内置浏览器打开协议页，请点击 Agree 后返回重试',
   'workshop.agreementRestartHint': '如刚接受协议仍提示未同意，请重启 Fatiao 后重试（Steam 客户端缓存了状态）',
   'workshop.agreementOpenFailed': '打开协议页失败，请手动访问',
+  'settings.pdfEmbedWebfonts': 'PDF 嵌入网页字体',
+  'settings.pdfEmbedWebfontsDesc': '导出 PDF 时把 deck 用到的网页字体内联进去（首次需联网抓取，几秒；关闭则 PDF 用系统字体）。',
   'settings.sandbox': '沙箱模式',
   'settings.sandboxDesc': '让 fatiao 运行在隔离的沙箱环境中，避免触碰真实的操作系统、重要文件。',
   'settings.sandboxUnavailable': '当前系统不支持',
@@ -1056,6 +1060,8 @@ const en: Record<MessageKey, string> = {
   'workshop.agreementHint': 'Opened in the embedded browser — click Agree, then retry',
   'workshop.agreementRestartHint': 'If you just accepted the agreement but it still says not accepted, restart Fatiao and retry (the Steam client caches the state).',
   'workshop.agreementOpenFailed': 'Failed to open the agreement page',
+  'settings.pdfEmbedWebfonts': 'Embed webfonts in PDF',
+  'settings.pdfEmbedWebfontsDesc': 'Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts).',
   'settings.sandbox': 'Sandbox mode',
   'settings.sandboxDesc': 'Run fatiao in an isolated sandbox so it stays away from the real OS and important files.',
   'settings.sandboxUnavailable': 'Not available on this OS',

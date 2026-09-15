@@ -14,6 +14,7 @@ export interface AppSettings {
   theme: ThemeMode
   locale: AppLocale
   agentSandbox?: boolean
+  pdfEmbedWebfonts?: boolean
   agentMemory?: boolean
   agentSelfImprove?: boolean
   /** Last model used in chat (per-task override memory for NewTask default). */
