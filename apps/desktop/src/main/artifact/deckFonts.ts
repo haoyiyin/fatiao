@@ -124,7 +124,7 @@ async function getFontWindow(ua: string): Promise<{ webContents: { executeJavaSc
 async function getViaWindow(url: string, ua: string, timeoutMs: number, maxBytes: number): Promise<string | null> {
   const win = await getFontWindow(ua)
   if (!win) return null
-  const js = `(async()=>{const u=${JSON.stringify(url)};const cap=${maxBytes};const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(), ${timeoutMs});try{const r=await fetch(u,{signal:ctl.signal});if(!r.ok) return null;const cl=Number(r.headers.get('content-length')||0);if(cap>0&&cl>cap) return '';const b=await r.arrayBuffer();if(cap>0&&b.byteLength>cap) return '';const a=new Uint8Array(b);let s='';for(let i=0;i<a.length;i+=8192) s+=String.fromCharCode.apply(null,a.subarray(i,i+8192));return btoa(s)}catch{return null}finally{clearTimeout(t)}})()`
+  const js = `(async()=>{const u=${JSON.stringify(url)};const cap=${maxBytes};const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(), ${timeoutMs});try{const r=await fetch(u,{cache:'no-store',signal:ctl.signal});if(!r.ok) return null;const cl=Number(r.headers.get('content-length')||0);if(cap>0&&cl>cap) return '';const b=await r.arrayBuffer();if(cap>0&&b.byteLength>cap) return '';const a=new Uint8Array(b);let s='';for(let i=0;i<a.length;i+=8192) s+=String.fromCharCode.apply(null,a.subarray(i,i+8192));return btoa(s)}catch{return null}finally{clearTimeout(t)}})()`
   try {
     const b64 = await Promise.race([
       win.webContents.executeJavaScript(js, true) as Promise<unknown>,
@@ -163,18 +163,59 @@ async function getViaFetch(url: string, ua: string, timeoutMs: number, maxBytes:
   }
 }
 
+/**
+ * Main-process fetch with an explicit User-Agent. This is the only transport where the UA is a request
+ * header and not a session setting, and it is what makes Google serve TTF: a hidden window turns out
+ * NOT to honour its session UA in this app (measured: ttf mode still received the 38-face woff2 CSS,
+ * so every Latin face was filtered out and the pptx shipped without them).
+ * Bounded by AbortSignal + an outer race, so a wedged request costs one timeout, not the export.
+ */
+async function getViaNetFetch(url: string, ua: string, timeoutMs: number, maxBytes: number): Promise<string | null> {
+  const ctl = new AbortController()
+  const timer = setTimeout(() => ctl.abort(), timeoutMs)
+  try {
+    const electron = await import('electron')
+    const netFetch = (electron as { net?: { fetch?: (u: string, o: { headers: Record<string, string>; signal: AbortSignal }) => Promise<Response> } }).net?.fetch
+    if (!netFetch) return null
+    const res = await Promise.race([
+      netFetch(url, { headers: { 'User-Agent': ua, Accept: '*/*' }, signal: ctl.signal, cache: 'no-store' } as never),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs + 1500)),
+    ])
+    if (!res || !res.ok) return null
+    const len = Number(res.headers.get('content-length') ?? 0)
+    if (maxBytes > 0 && len > maxBytes) return null
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (maxBytes > 0 && bytes.length > maxBytes) return null
+    return bytes.toString('base64')
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function getBase64(url: string, ua: string, timeoutMs: number, maxBytes = 0): Promise<string | null> {
   let electronPresent = false
   try {
     await import('electron')
     electronPresent = true
   } catch { /* plain node */ }
-  if (electronPresent) {
-    const viaWindow = await getViaWindow(url, ua, timeoutMs, maxBytes)
-    if (viaWindow) return viaWindow
-    return null
-  }
-  return getViaFetch(url, ua, timeoutMs, maxBytes)
+  if (!electronPresent) return getViaFetch(url, ua, timeoutMs, maxBytes)
+  const viaNet = await getViaNetFetch(url, ua, timeoutMs, maxBytes)
+  if (viaNet) return viaNet
+  return getViaWindow(url, ua, timeoutMs, maxBytes)
+}
+
+
+/**
+ * TTF mode asks for a TTF; woff2 in its place means the UA was not honoured. Caching that under the
+ * TTF key poisons every later export (measured: a poisoned disk cache kept returning the 38-face woff2
+ * CSS no matter which transport ran, so the pptx shipped without its Latin fonts).
+ */
+function wrongFormatForUa(ua: string, payload: Buffer | string): boolean {
+  if (!ua.includes('Android')) return false
+  const head = typeof payload === 'string' ? payload.slice(0, 4000) : payload.subarray(0, 4).toString('latin1')
+  return typeof payload === 'string' ? /\.woff2/.test(head) : head === 'wOF2'
 }
 
 async function fetchText(url: string, ua: string, timeoutMs: number, deadline: number): Promise<string | null> {
@@ -183,12 +224,16 @@ async function fetchText(url: string, ua: string, timeoutMs: number, deadline: n
   const dir = await fontCacheDir()
   const file = dir ? cachePath('css', key, dir) : ''
   if (file && existsSync(file)) {
-    try { return readFileSync(file, 'utf8') } catch { /* refetch below */ }
+    try {
+      const cached = readFileSync(file, 'utf8')
+      if (!wrongFormatForUa(ua, cached)) return cached
+    } catch { /* refetch below */ }
   }
   const b64 = await getBase64(url, ua, timeoutMs, TEXT_MAX_BYTES)
   if (!b64) return null
   try {
     const text = Buffer.from(b64, 'base64').toString('utf8')
+    if (wrongFormatForUa(ua, text)) return null
     if (file) { try { writeFileSync(file, text) } catch { /* best effort */ } }
     return text
   } catch {
@@ -202,12 +247,16 @@ async function fetchBytes(url: string, ua: string, timeoutMs: number, deadline: 
   const dir = await fontCacheDir()
   const file = dir ? cachePath('bin', key, dir) : ''
   if (file && existsSync(file)) {
-    try { return readFileSync(file) } catch { /* refetch below */ }
+    try {
+      const cached = readFileSync(file)
+      if (!wrongFormatForUa(ua, cached)) return cached
+    } catch { /* refetch below */ }
   }
   const b64 = await getBase64(url, ua, timeoutMs, maxBytes)
   if (!b64) return null
   try {
     const bytes = Buffer.from(b64, 'base64')
+    if (wrongFormatForUa(ua, bytes)) return null
     if (file) { try { writeFileSync(file, bytes) } catch { /* best effort */ } }
     return bytes
   } catch {
@@ -302,21 +351,6 @@ export async function collectDeckWebfonts(html: string, opts?: { ttf?: boolean; 
   }
 }
 
-/**
- * Same collection, bounded by a wall-clock budget: an export must degrade to system fonts rather than
- * wait. The pdf path uses this (the pptx path uses the plain version, whose own budget is 25s).
- */
-export async function collectDeckWebfontsBounded(html: string, budgetMs: number, opts?: { ttf?: boolean; timeoutMs?: number; maxFaceBytes?: number }): Promise<DeckFontAssets | null> {
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), budgetMs))
-  try {
-    return await Promise.race([collectDeckWebfonts(html, opts), timeout])
-  } catch {
-    return null
-  } finally {
-    disposeFontWindows()
-  }
-}
-
 async function collectInner(html: string, opts?: { ttf?: boolean; timeoutMs?: number; maxFaceBytes?: number }): Promise<DeckFontAssets | null> {
   const urls = deckWebfontUrls(html)
   const t0 = Date.now()
@@ -330,8 +364,14 @@ async function collectInner(html: string, opts?: { ttf?: boolean; timeoutMs?: nu
   const used = deckUsedCodePoints(html)
   const faces: DeckFontFace[] = []
   const seen = new Set<string>()
-  for (const cssUrl of urls) {
+  const mode = opts?.ttf ? 'ttf' : 'woff2'
+  for (const rawUrl of urls) {
+    // Chromium's HTTP cache happily returns the woff2 stylesheet it stored for this URL earlier, no
+    // matter which UA we send now (measured: ttf mode kept receiving the 38-face woff2 CSS and every
+    // Latin face was dropped). A mode marker makes the two variants distinct cache entries.
+    const cssUrl = rawUrl + (rawUrl.includes('?') ? '&' : '?') + 'ft_format=' + mode
     const css = await fetchText(cssUrl, ua, timeoutMs, deadline)
+
     if (!css) continue
     const wanted = parseFontFaces(css, used).filter((face) => {
       const key = face.family + '|' + face.weight + '|' + face.style + '|' + face.url

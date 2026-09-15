@@ -363,8 +363,6 @@
     "global.errorReload": "Перезагрузить",
     "browser.history": "История",
     "browser.history.empty": "История пуста",
-    "browser.history.clear": "Очистить",
-    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
-    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
+    "browser.history.clear": "Очистить"
   }
 }

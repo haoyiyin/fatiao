@@ -363,8 +363,6 @@
     "global.errorReload": "Recargar",
     "browser.history": "Historial",
     "browser.history.empty": "Sin historial",
-    "browser.history.clear": "Borrar",
-    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
-    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
+    "browser.history.clear": "Borrar"
   }
 }

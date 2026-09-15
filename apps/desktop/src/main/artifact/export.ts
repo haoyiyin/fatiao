@@ -1,7 +1,6 @@
 import type { ArtifactDocumentType } from './schema'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle } from './exportFormats'
-import { getMainSettings } from '../settings/store'
 import { resolveArtifactPath } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
@@ -335,8 +334,6 @@ export async function exportArtifactFile(
 
     // ── PDF ──
     case 'pdf': {
-      // Deck/HTML -> PDF inlines the deck's webfonts unless the user turned that off (settings toggle).
-      const pdfEmbedWebfonts = getMainSettings().pdfEmbedWebfonts !== false
       if ((doc.content as { format: string }).format === 'deck') {
         const deck = (doc.content as { format: 'deck'; deck: import('./officeModel').DeckModel }).deck
         const { renderDeck } = await import('./renderDeck')
@@ -369,10 +366,12 @@ export async function exportArtifactFile(
         } catch {
           html = renderDeck(deck)
         }
-        // Webfonts: decks name Google fonts and the print window runs without JS, so inline them first
-        // (one implementation lives in deckFonts; bounded so an export can never wait).
-        const { collectDeckWebfontsBounded, inlineWebfonts } = await import('./deckFonts')
-        const inlined = inlineWebfonts(html, pdfEmbedWebfonts ? await collectDeckWebfontsBounded(html, 20_000) : null)
+        // NOTE: the PDF does NOT carry the deck's webfonts. Inlining them (data: URLs, and also
+        // file:// font files) makes Chromium's print wedged or silently fall back once printBackground
+        // is on - measured: same html printed plain in 7s with the fonts embedded, but with
+        // printBackground the app's export took 351s and produced byte-identical output to the run
+        // without webfonts. The pptx export is what carries the deck fonts (see deckFonts).
+        const inlined = html
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         // deck → PDF: pass the 'deck' print profile so one slide lands per page at the
         // slide aspect ratio (1280x720, no margin). Preferring the CSS page size makes
@@ -394,8 +393,7 @@ export async function exportArtifactFile(
         // author HTML keeps the neutral default: deckPrintCss returns null unless .slide sections exist.
         const printCss = deckPrintCss(doc.content.html)
         const baseHtml = printCss ? injectHeadStyle(doc.content.html, printCss) : doc.content.html
-        const { collectDeckWebfontsBounded, inlineWebfonts } = await import('./deckFonts')
-        const html = inlineWebfonts(baseHtml, pdfEmbedWebfonts ? await collectDeckWebfontsBounded(baseHtml, 20_000) : null)
+        const html = baseHtml
         const { ensureHtmlPdfGenerated } = await import('./pdf/generate')
         const result = await ensureHtmlPdfGenerated(
           { id: doc.id, html },

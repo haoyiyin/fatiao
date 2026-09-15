@@ -102,11 +102,21 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   const src = readFileSync(new URL('./deckFonts.ts', import.meta.url), 'utf8')
   // strip comments: the rule is about code, and the file documents why net.fetch must not be used
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n')
-  ok(!code.includes('net.fetch') && !code.includes('net?.fetch'), 'font fetch avoids the hanging main-process net.fetch')
+  // The UA must be a request header (session UA is not honoured by the hidden window in this app),
+  // and every transport has to be bounded - an unbounded net.fetch is what once wedged an export.
+  ok(/getViaNetFetch/.test(code) && /'User-Agent': ua/.test(code), 'net.fetch carries the UA header (that is what makes Google serve TTF)')
+  ok(/Promise\.race/.test(code) && /AbortController/.test(code), 'every fetch is bounded by abort + race')
+  ok(/getViaWindow/.test(code) && /getViaFetch/.test(code), 'window and plain-node fallbacks stay in place')
   ok(/getViaWindow/.test(src) && /executeJavaScript/.test(src), 'font fetch runs inside a hidden window')
   ok(/setUserAgent/.test(src), 'the window session carries the UA (old UA = TTF for pptx embedding)')
-  ok(/export async function collectDeckWebfontsBounded/.test(src), 'bounded entry point exists for the pdf path')
   ok(/disposeFontWindows/.test(src), 'hidden font windows are destroyed after a collection')
+  ok(!/collectDeckWebfontsBounded/.test(src), 'no bounded wrapper: the pdf path no longer inlines fonts')
+  // pdf path must not inline webfonts: measured to wedge printBackground prints (351s, fonts dropped)
+  {
+    const exp = readFileSync(new URL('./export.ts', import.meta.url), 'utf8')
+    ok(!/collectDeckWebfonts|inlineWebfonts/.test(exp), 'export.ts does not inline webfonts into the pdf')
+    ok(/deckPrintCss/.test(exp), 'the pdf path still applies the deck print css')
+  }
 }
 
 console.log(`\nALL PASS (${n} assertions)`)

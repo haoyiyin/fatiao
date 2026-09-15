@@ -119,7 +119,7 @@ automationPing: () => Promise<unknown>
     onKbProgress: (cb: (payload: unknown) => void) => (() => void)
     // Settings
     settingsGet: () => Promise<unknown>
-    settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean; pdfEmbedWebfonts?: boolean }) => Promise<unknown>
+    settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }) => Promise<unknown>
     themeSet: (mode: 'light' | 'dark' | 'system') => void
     traySetLocale: (locale: string) => Promise<{ ok: boolean; message?: string }>
     // Window

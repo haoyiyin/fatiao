@@ -7,7 +7,6 @@ import {
   BgColorsOutlined,
   GlobalOutlined,
   SafetyCertificateOutlined,
-  FilePdfOutlined
 } from '@ant-design/icons'
 import { useSettings } from '../state/SettingsContext'
 import { t, listLocales, subscribeLocales, localeDisplayName } from '../i18n/i18n'
@@ -24,7 +23,7 @@ interface SettingsPanelProps {
 }
 
 export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps): JSX.Element {
-  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox, setPdfEmbedWebfonts } = useSettings()
+  const { settings, sandboxAvailable, setTheme, setLocale, setAgentSandbox } = useSettings()
   const { locale } = settings
   const [localeVersion, setLocaleVersion] = useState(0)
   useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
@@ -103,18 +102,6 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
               )}
             </div>
 
-            <div style={{ marginBottom: 24 }}>
-              <div style={{ marginBottom: 8, fontWeight: 500 }}>
-                <FilePdfOutlined /> {t(locale, 'settings.pdfEmbedWebfonts')}
-              </div>
-              <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
-                {t(locale, 'settings.pdfEmbedWebfontsDesc')}
-              </div>
-              <Switch
-                checked={settings.pdfEmbedWebfonts !== false}
-                onChange={setPdfEmbedWebfonts}
-              />
-            </div>
           </>
         ) : tab === 'model' ? (
           <>

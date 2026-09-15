@@ -363,8 +363,6 @@
     "global.errorReload": "إعادة التحميل",
     "browser.history": "السجل",
     "browser.history.empty": "لا يوجد سجل",
-    "browser.history.clear": "مسح",
-    "settings.pdfEmbedWebfonts": "Embed webfonts in PDF",
-    "settings.pdfEmbedWebfontsDesc": "Inline the deck webfonts when exporting a PDF (first export needs network, a few seconds; off means the PDF uses system fonts)."
+    "browser.history.clear": "مسح"
   }
 }

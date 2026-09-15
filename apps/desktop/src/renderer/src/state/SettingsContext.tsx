@@ -12,7 +12,6 @@ interface SettingsContextValue {
   setTheme: (theme: ThemeMode) => void
   setLocale: (locale: AppLocale) => void
   setAgentSandbox: (on: boolean) => void
-  setPdfEmbedWebfonts: (on: boolean) => void
   setLastChatModel: (model: LastChatModel | null) => void
   setLastPermissionMode: (mode: SessionPermissionMode) => void
 }
@@ -47,7 +46,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           ok: boolean
           value?: {
             agentSandbox?: boolean
-            pdfEmbedWebfonts?: boolean
             sandboxAvailable?: boolean
           }
         }
@@ -147,16 +145,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const setPdfEmbedWebfonts = useCallback((on: boolean) => {
-    setSettings((prev) => {
-      const next = { ...prev, pdfEmbedWebfonts: on }
-      saveSettings(next)
-      return next
-    })
-    // best effort: main owns the real value (settings.json)
-    void window.api.settingsSet({ pdfEmbedWebfonts: on }).catch(() => {})
-  }, [])
-
   const setLastChatModel = useCallback((model: LastChatModel | null) => {
     setSettings((prev) => {
       const next = { ...prev, lastChatModel: model }
@@ -182,7 +170,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setTheme,
         setLocale,
         setAgentSandbox,
-        setPdfEmbedWebfonts,
         setLastChatModel,
         setLastPermissionMode,
       }}
