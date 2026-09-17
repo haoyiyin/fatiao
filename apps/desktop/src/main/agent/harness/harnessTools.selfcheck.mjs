@@ -151,7 +151,9 @@ async function run(dataRoot) {
   const subDir = join(evolutionSubagentsRoot(dataRoot), 'code-reviewer')
   const agMd = readFileSync(join(subDir, 'AGENT.md'), 'utf8')
   assert(existsSync(join(subDir, 'AGENT.md')), 'subagent AGENT.md materialized')
-  assert(agMd.includes('name: code-reviewer'), 'AGENT.md frontmatter name = id')
+  // The materializer re-emits a canonical block (single-quoted scalars) so pi's strict YAML parse can
+  // never drop the doc; assert the parsed value, not the quoting style.
+  assert(/^name: '?code-reviewer'?$/m.test(agMd), 'AGENT.md frontmatter name = id')
   assert(agMd.includes('## Instructions'), 'AGENT.md has Instructions body')
   await removeHarnessOp(deps, 'subagent', 'code-reviewer')
   assert(!existsSync(subDir), 'remove subagent → evolution dir gone')

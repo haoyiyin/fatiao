@@ -74,28 +74,109 @@ function subagentDir(root: string, id: string): string {
 }
 
 /**
+ * Single-quoted YAML scalar. pi parses frontmatter with the strict `yaml` package, where a plain
+ * scalar breaks on `: ` and `#` and a double-quoted one breaks on an inner `"` - quoting once here is
+ * what keeps a model-authored description from silently invalidating the whole file.
+ */
+function yamlScalar(value: string): string {
+  const one = value.replace(/\s+/g, ' ').trim()
+  return `'${one.replace(/'/g, "''")}'`
+}
+
+const FM_LINE_RE = /^[ \t]*([A-Za-z][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.*)$/
+
+/**
+ * Tolerant frontmatter split for MODEL-AUTHORED docs.
+ *
+ * Deliberately loose where the input is: ` description:` indented by one space (which YAML reads as a
+ * nested mapping) and unquoted values containing `: ` both occur in real harness entries, and the strict
+ * parser that consumes the result would reject both.
+ */
+export function splitDocFrontmatter(content: string): { keys: Map<string, string>; body: string } {
+  const text = content.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  const lines = text.split('\n')
+  if (lines[0]?.trim() !== '---') return { keys: new Map(), body: text.trim() }
+  let end = 1
+  while (end < lines.length && lines[end].trim() !== '---') end++
+  const keys = new Map<string, string>()
+  if (end < lines.length) {
+    for (const line of lines.slice(1, end)) {
+      const m = FM_LINE_RE.exec(line)
+      if (m) keys.set(m[1], m[2].trim().replace(/^["']|[\"']$/g, '').trim())
+    }
+  }
+  const body = (end < lines.length ? lines.slice(end + 1).join('\n') : '').trim()
+  return { keys, body }
+}
+
+/** Description for a doc that has none: its first heading, else its first real line, else the slug. */
+function synthesizeDescription(body: string, slug: string): string {
+  const heading = /^#{1,6}[ \t]*(.+)$/m.exec(body)?.[1]?.trim()
+  const firstLine = body
+    .split('\n')
+    .map((l) => l.replace(/^[#>\-*\s]+/, '').trim())
+    .find((l) => l.length > 0)
+  const text = heading || firstLine || slug
+  return text.length > 200 ? `${text.slice(0, 197)}…` : text
+}
+
+/**
+ * Canonical SKILL.md for an evolved skill.
+ *
+ * Why not write the model's text verbatim: pi DROPS a skill silently when the frontmatter fails its
+ * strict YAML parse or the description is missing/empty (core/skills.js returns `{ skill: null }` with
+ * a diagnostic nobody consumes). Four evolved skills shipped invisible that way - a ` description:`
+ * indented by one space reads as a nested mapping, and one doc carried no frontmatter at all. Normalizing
+ * on write keeps the skill visible no matter how the model formatted its doc.
+ */
+export function buildEvolutionSkillDoc(slug: string, content: string): string {
+  const { keys, body } = splitDocFrontmatter(content)
+  const name = keys.get('name') ?? ''
+  const safeName = SAFE_SLUG_RE.test(name) ? name : slug
+  const description = keys.get('description')?.trim() || synthesizeDescription(body, safeName)
+  const extra = [...keys.entries()]
+    .filter(([k]) => k !== 'name' && k !== 'description')
+    .map(([k, v]) => `${k}: ${v ? yamlScalar(v) : "''"}`)
+  return [
+    '---',
+    `name: ${yamlScalar(safeName)}`,
+    `description: ${yamlScalar(description)}`,
+    ...extra,
+    '---',
+    '',
+    body || `## ${safeName}`,
+    '',
+  ].join('\n')
+}
+
+/**
  * AGENT.md doc for a harness subagent entry.
  * Format: frontmatter (name/description/when/model/maxTurns) + body instructions.
- * Content already carrying frontmatter is written as-is.
+ * Content already carrying frontmatter keeps its keys (re-emitted safely) and its body.
  * ponytail: model/maxTurns are defaulted here; EvolutionSection UI can edit
  * them later and the doc format already carries them.
  */
 export function buildSubagentDoc(id: string, title: string, content: string): string {
-  if (content.trimStart().startsWith('---')) return content
-  const desc = title.trim() || id
-  const yamlSafe = (s: string): string => s.replace(/'/g, "''")
+  const hasFm = content.trimStart().startsWith('---')
+  const { keys, body } = hasFm
+    ? splitDocFrontmatter(content)
+    : { keys: new Map<string, string>(), body: content.trim() }
+  const desc = keys.get('description')?.trim() || title.trim() || id
+  const known = new Set(['name', 'description', 'when', 'model', 'maxTurns'])
+  const extra = [...keys.entries()]
+    .filter(([k]) => !known.has(k))
+    .map(([k, v]) => `${k}: ${v ? yamlScalar(v) : "''"}`)
   return [
     '---',
-    `name: ${yamlSafe(id)}`,
-    `description: ${yamlSafe(desc)}`,
-    `when: ${yamlSafe(desc)}`,
-    'model: inherit',
-    'maxTurns: 12',
+    `name: ${yamlScalar(keys.get('name') ?? id)}`,
+    `description: ${yamlScalar(desc)}`,
+    `when: ${yamlScalar(keys.get('when') ?? desc)}`,
+    `model: ${yamlScalar(keys.get('model') ?? 'inherit')}`,
+    `maxTurns: ${yamlScalar(keys.get('maxTurns') ?? '12')}`,
+    ...extra,
     '---',
     '',
-    '## Instructions',
-    '',
-    content.trim(),
+    hasFm ? body : `## Instructions\n\n${body}`,
     '',
   ].join('\n')
 }
@@ -107,7 +188,7 @@ export async function writeEvolutionSkill(
 ): Promise<void> {
   const dir = skillDir(evolutionSkillsRoot(dataRoot), slug)
   await mkdir(dir, { recursive: true })
-  await writeFile(join(dir, 'SKILL.md'), content, 'utf8')
+  await writeFile(join(dir, 'SKILL.md'), buildEvolutionSkillDoc(slug, content), 'utf8')
 }
 
 export async function writeEvolutionSubagent(

@@ -11,6 +11,9 @@
 import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
+const require = createRequire(import.meta.url)
+const YAML = require('yaml')
 import { registerHooks } from 'node:module'
 import { emptyState, saveHarnessState, loadHarnessState, sha256Hex } from './harnessStore.ts'
 
@@ -339,10 +342,21 @@ async function run() {
     assert(res.ok === true, 'evo: refine ok')
     const skFile = join(root, 'agent', 'evolution', 'skills', 'evo-skill', 'SKILL.md')
     const suFile = join(root, 'agent', 'evolution', 'subagents', 'evo-sub', 'AGENT.md')
-    assert(
-      existsSync(skFile) && readFileSync(skFile, 'utf8').includes('name: evo-skill'),
-      'evo: skill SKILL.md written to evolution',
-    )
+    {
+      // Normalized on write (single-quoted scalars + guaranteed description): assert the parsed doc.
+      const skDoc = existsSync(skFile) ? readFileSync(skFile, 'utf8') : ''
+      const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skDoc)
+      let parsed = null
+      try {
+        parsed = fm ? YAML.parse(fm[1]) : null
+      } catch {
+        parsed = null
+      }
+      assert(
+        parsed?.name === 'evo-skill' && parsed?.description === 'd' && skDoc.includes('body'),
+        'evo: skill SKILL.md written to evolution (valid frontmatter + body)',
+      )
+    }
     assert(
       existsSync(suFile) && readFileSync(suFile, 'utf8').includes('## Instructions'),
       'evo: subagent AGENT.md written to evolution',
