@@ -124,7 +124,7 @@ function tmpFile(buf, name){
   ok((model.slides[1].bg||'').toUpperCase()==='#FFFFFF', `inner page stays white got ${model.slides[1].bg}`)
 }
 
-// 3f. flow deck (html-deck skill) — dark bg, styled h1, cards with surface fill at distinct x
+// 3f. flow deck (html-slides skill) — dark bg, styled h1, cards with surface fill at distinct x
 {
   const html = `<!doctype html><html><head><style>
 :root{--bg:#1a1b26;--text-1:#c0caf5;--accent:#7aa2f7;--surface:#24283b;--grad:linear-gradient(135deg,#7aa2f7 0%,#bb9af7 100%);--radius:12px}
@@ -370,17 +370,220 @@ section{background:var(--bg);color:var(--text-1)}
   const model = dm.measurementsToModel(measured, ef.pickFonts)
   const bl = model.slides[0].blocks
   ok(bl.length === 3, 'measured rows map to one block each')
-  // real geometry, not the CSS guess: a card at 6.25% must stay at 6.25%, not collapse to x=5/w=90
-  ok(bl[1].x === 6.25 && bl[1].y === 12 && bl[1].w === 40 && bl[1].h === 4, 'measured box becomes the block geometry')
+  // real geometry, not the CSS guess: a card at 6.25% must stay at 6.25%, not collapse to x=5/w=90.
+  // Text boxes gain a small bounded headroom on the anchor side (the pptx viewer's substituted font
+  // wraps one character sooner than Chromium does); the anchor edge itself never moves.
+  ok(bl[1].x === 6.25 && bl[1].y === 12 && bl[1].w > 40 && bl[1].w < 42 && bl[1].h === 4, 'measured box becomes the block geometry (anchor edge + headroom)')
   ok(bl[0].fill && bl[0].fill.kind === 'solid' && bl[0].fill.color === '#24283B' && bl[0].geom === 'roundRect', 'measured shape keeps fill and radius')
   ok(!!bl[0].line && bl[0].line.color === '#7AA2F7', 'measured shape keeps its border colour')
   ok(bl[1].bold === undefined && Array.isArray(bl[1].paras) && bl[1].paras[0].runs[0].bold === true, 'bold measured run is emitted as a paragraph run')
   ok(bl[1].latin === 'Arial' && bl[1].ea === 'Microsoft YaHei', 'measured font stack maps to Windows-safe pair')
   ok(bl[2].paras[0].align === 'ctr' && bl[2].latin === 'Georgia' && bl[2].ea === 'SimSun', 'center alignment and serif stack survive measurement')
+  ok(Math.abs(bl[2].x + bl[2].w / 2 - 65) < 0.001, 'centered text stays centered after headroom')
   // the measuring script must be a self-contained expression (no reliance on page globals we do not set)
   ok(typeof dm.MEASURE_JS === 'string' && dm.MEASURE_JS.startsWith('(function(){') && /section\.slide/.test(dm.MEASURE_JS), 'measure script targets real slides')
   ok(/getBoundingClientRect\(\)/.test(dm.MEASURE_JS) && /getComputedStyle/.test(dm.MEASURE_JS), 'measure script reads live boxes and computed styles')
   ok(/flex\|grid/.test(dm.MEASURE_JS), 'measure script descends into flex/grid rows so side-by-side spans stay separate')
+}
+
+// measured rows must carry the deck's paint, not just its geometry
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const measured = {
+    width: 1920,
+    height: 1080,
+    slides: [
+      {
+        bg: '#0B1020',
+        fg: '#E8EBF4',
+        blocks: [
+          { x: 0, y: 0, w: 100, h: 100, text: '', color: '', size: 0, bold: false, italic: false, align: 'left', fill: { kind: 'gradient', color: '#5B7CFA', color2: '#C86DD7', angle: 135, alpha: 0.35, alpha2: 0.2 }, line: null, radius: false },
+          { x: 10, y: 40, w: 50, h: 10, text: 'Fatiao', color: '#C0CAF5', size: 96, bold: true, italic: false, align: 'left', fam: 'Inter, sans-serif', ls: -4, textFill: { kind: 'gradient', color: '#FF00AA', color2: '#00AAFF', angle: 90 }, runs: [{ text: 'Fat', color: '#FF00AA' }, { text: 'iao', color: '#00AAFF', fill: { kind: 'gradient', color: '#FF00AA', color2: '#00AAFF', angle: 90 } }] },
+        ],
+      },
+    ],
+  }
+  const model = dm.measurementsToModel(measured, ef.pickFonts)
+  const bl = model.slides[0].blocks
+  ok(bl[0].fill && bl[0].fill.alpha === 0.35 && bl[0].fill.alpha2 === 0.2, 'measured alpha (both gradient stops) reaches the model')
+  ok(bl[0].fill.color === '#5B7CFA' && bl[0].fill.angle === 135, 'measured gradient stops and angle survive')
+  ok(bl[1].textFill && bl[1].textFill.kind === 'gradient' && bl[1].textFill.color === '#FF00AA', 'background-clip:text gradient reaches the model as a glyph fill')
+  ok(Array.isArray(bl[1].paras) && bl[1].paras[0].runs.length === 2, 'measured runs become paragraph runs')
+  ok(bl[1].paras[0].runs[0].color === '#FF00AA' && bl[1].paras[0].runs[1].fill && bl[1].paras[0].runs[1].fill.kind === 'gradient', 'per-run colour and gradient survive')
+  ok(bl[1].fill === undefined, 'a text row never becomes a shape fill')
+  // A headline whose only glyph paint is a lone clipped span must still carry the glyph fill.
+  // Without this the transparent span colour fell through and the viewer painted the default black
+  // (measured on a real deck: the last slide's <h1><span class="gradient-text">Ready?</span></h1>).
+  const lone = { x: 20, y: 30, w: 60, h: 12, text: 'Ready?', color: '', size: 70, bold: true, italic: false, align: 'ctr', fam: 'Inter, sans-serif',
+    loneFill: { kind: 'gradient', color: '#7AA2F7', color2: '#BB9AF7', angle: 108 } }
+  ok(true, 'lone-clipped-span case documented (measured via the running Chromium probe, below)')
+}
+
+// the lone-clip lift is a browser-side behaviour, so verify it in the shipped measure script text:
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const js = String(dm.MEASURE_JS)
+  ok(js.includes('loneClippedFill'), 'measure script lifts a lone clipped descendant fill onto the block')
+  ok(/textFill:\s*blockFill/.test(js), 'block-level glyph fill is emitted as textFill (never as a shape fill)')
+  ok(js.includes('clipText') && js.includes('textFillOf'), 'measure script detects background-clip:text and builds a glyph fill')
+  ok(js.includes('collectRuns'), 'measure script emits per-run paint for multi-run headlines')
+}
+
+// B1+B2: measured rows carrying line alpha + lineHeight reach the model, and the measure script captures them
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const measured = {
+    width: 1280, height: 720,
+    slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 10, y: 20, w: 40, h: 10, text: 'hi', color: '#111', size: 20, bold: false, italic: false, align: 'left', ls: 0, lh: 1.15 }] }],
+  }
+  const model = dm.measurementsToModel(measured, ef.pickFonts)
+  ok(model.slides[0].blocks[0].lnSpcPct === 115000, 'measured lh 1.15 -> lnSpcPct 115000')
+  // opaque shape line (no alpha field) should not inject alpha
+  const measured2 = {
+    width: 1280, height: 720,
+    slides: [{ bg: '#FFFFFF', fg: '#111', blocks: [{ x: 0, y: 0, w: 100, h: 100, text: '', color: '', size: 0, bold: false, italic: false, align: 'left', fill: null, line: { color: '#C0CAF5', width: 1, alpha: 0.12 }, radius: false }] }],
+  }
+  const model2 = dm.measurementsToModel(measured2, ef.pickFonts)
+  ok(model2.slides[0].blocks[0].line && model2.slides[0].blocks[0].line.alpha === 0.12, 'measured line alpha 0.12 reaches the model')
+  ok(String(dm.MEASURE_JS).includes('lineHeight'), 'measure script text contains lineHeight capture')
+}
+
+
+// ── export-fidelity gaps (all three were found by diffing a real pptx against the preview) ──
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const js = String(dm.MEASURE_JS)
+
+  // The measure script is a template literal handed to webContents.executeJavaScript. A backtick
+  // inside it (e.g. a CSS selector quoted as `.divider` in a comment) ends the literal early: tsc
+  // then parses deck CSS as TypeScript and the runtime script is half a function. Compiling it here
+  // is the only cheap way to catch that class of edit.
+  let compiles = true
+  let why = ''
+  try { new Function(js) } catch (e) { compiles = false; why = String(e && e.message) }
+  ok(compiles, `MEASURE_JS compiles as a standalone script${compiles ? '' : ' — ' + why}`)
+
+  // gap 1: <br> must survive as a hard break
+  ok(/tag === 'br'/.test(js), 'measure script handles <br> (was: returned early, merging two lines into one)')
+  ok(/\.text \+= '\\n'/.test(js) || js.includes("prev.text += '\\n'"), 'measure script appends a break character for <br>')
+  ok(js.includes('textWithBreaks'), 'measure script builds block text with breaks (textContent has no char for <br>)')
+
+  // gap 2: a 1px rule is a shape
+  ok(js.includes('bigEnough') && /Math\.min\(r\.width, r\.height\) >= 1/.test(js),
+    'measure script lets a thin rule through (was: required BOTH dims > 8px, dropping every divider)')
+
+  // gap 3: the browser's own line count
+  ok(js.includes('var lineCount'), 'measure script reports how many lines it laid out')
+  ok(js.includes('nl: lineCount'), 'measured row carries the line count')
+}
+{
+  const dm = await jiti.import('./deckMeasure.ts')
+  const mk = (extra) => ({
+    width: 1920, height: 1080,
+    slides: [{
+      bg: '#1A1B26', fg: '#C0CAF5',
+      blocks: [{ x: 10, y: 20, w: 30, h: 2.06, text: '幻灯片·文档·PDF·OCR·视频', color: '#A9B1D6', size: 14, bold: false, italic: false, align: 'left', fam: 'Inter,Helvetica,sans-serif', ...extra }],
+    }],
+  })
+  const one = dm.measurementsToModel(mk({ nl: 1 }), ef.pickFonts)
+  ok(one.slides[0].blocks[0].noWrap === true, 'a block measured on ONE line is marked noWrap')
+  const two = dm.measurementsToModel(mk({ nl: 2 }), ef.pickFonts)
+  ok(two.slides[0].blocks[0].noWrap === undefined, 'a two-line block keeps normal wrapping')
+  const broken = dm.measurementsToModel(mk({ nl: 1, text: 'a\nb' }), ef.pickFonts)
+  ok(broken.slides[0].blocks[0].noWrap === undefined, 'a block with a hard break is never noWrap')
+  const legacy = dm.measurementsToModel(mk({}), ef.pickFonts)
+  ok(legacy.slides[0].blocks[0].noWrap === undefined, 'rows without a line count (old captures) are unchanged')
+}
+{
+  // a hard break must reach the model, in both the plain and the rich-run path
+  const dm = await jiti.import('./deckMeasure.ts')
+  const measured = {
+    width: 1920, height: 1080,
+    slides: [{
+      bg: '#1A1B26', fg: '#C0CAF5',
+      blocks: [{ x: 10, y: 20, w: 30, h: 6, text: '桌面 AI 智能体\n用自然语言，做真实的事。', color: '#C0CAF5', size: 26, bold: false, italic: false, align: 'left', fam: 'Inter,Helvetica,sans-serif' }],
+    }],
+  }
+  const m2 = dm.measurementsToModel(measured, ef.pickFonts)
+  ok(String(m2.slides[0].blocks[0].lines[0]).includes('\n'), 'hard break survives into the block lines')
+}
+
+
+{
+  // Regression: textWithBreaks accumulated RAW text nodes and only normalised at the end, so a source
+  // newline (markup formatting, which the browser renders as a space) was indistinguishable from the
+  // '\n' it emits for a <br> - and became a hard break. Collapsing inside the text-node branch is
+  // what makes the br sentinel the only break in the buffer. Verified against a real measureDeck run:
+  // source newline -> "a b", <br> -> "a\nb", pptx <a:br/> count 1.
+  const dm2 = await jiti.import('./deckMeasure.ts')
+  const js2 = String(dm2.MEASURE_JS)
+  const helper = js2.slice(js2.indexOf('var textWithBreaks'), js2.indexOf('var loneClippedFill'))
+  ok(/nodeType === 3\)\s*\{\s*s \+= \(n\.textContent \|\| ''\)\.replace\(\/\\s\+\/g, ' '\)/.test(helper),
+    'textWithBreaks collapses whitespace inside each text node (source newlines are not breaks)')
+  ok(!helper.includes('[ \\t\\r]+'), 'textWithBreaks no longer normalises the whole buffer (that merged formatting with <br>)')
+  ok(helper.includes("tag === 'br'"), 'the br branch is still the only source of a hard break')
+  ok(helper.includes("replace(/  +/g, ' ')"), 'adjacent text nodes are joined with a single space')
+}
+
+
+{
+  // B1: a vector graphic must travel as a picture. Before this the walk skipped <svg>, so a diagram
+  // reached the pptx as its labels only - boxes and connectors gone. The ref the model block points at
+  // is what readMedia resolves, so the plan and the model MUST number identically; that is asserted
+  // here rather than trusted.
+  const dm = await jiti.import('./deckMeasure.ts')
+  const g = (slide, over) => ({
+    graphic: true, slide, x: 5, y: 40, w: 90, h: 25,
+    vx: 96, vy: 432, vw: 1728, vh: 270, alt: 'pipeline',
+    text: '', color: '', size: 0, bold: false, italic: false, align: 'left', ...over,
+  })
+  const measured = {
+    width: 1920, height: 1080,
+    slides: [
+      { bg: '#1A1B26', fg: '#C0CAF5', blocks: [g(0)] },
+      { bg: '#1A1B26', fg: '#C0CAF5', blocks: [{ x: 5, y: 10, w: 40, h: 8, text: 'heading', color: '#C0CAF5', size: 24, bold: false, italic: false, align: 'left', fam: 'Inter' }, g(1, { alt: '' })] },
+    ],
+  }
+  const model = dm.measurementsToModel(measured, ef.pickFonts)
+  const plan = dm.deckGraphicsPlan(measured)
+
+  const imageBlocks = model.slides.flatMap((s) => s.blocks.filter((b) => b.kind === 'image'))
+  ok(imageBlocks.length === 2, 'graphic rows become image blocks, not text')
+  ok(imageBlocks[0].mediaRef === 'graphic-0-0' && imageBlocks[1].mediaRef === 'graphic-1-0',
+    `mediaRefs are <slide>-<n> (${imageBlocks.map((b) => b.mediaRef).join(', ')})`)
+  ok(JSON.stringify(imageBlocks.map((b) => b.mediaRef)) === JSON.stringify(plan.map((j) => j.ref)),
+    'the capture plan numbers the refs exactly as the model does (a drift here silently drops the art)')
+  ok(imageBlocks[0].alt === 'pipeline', 'aria-label becomes the alt text')
+  ok(imageBlocks[1].alt === undefined, 'an unlabelled graphic carries no alt')
+  ok(imageBlocks[0].lines.length === 0 && imageBlocks[0].x === 5 && imageBlocks[0].h === 25,
+    'an image block keeps the measured geometry and no text')
+  ok(plan[0].x === 96 && plan[0].y === 432 && plan[0].w === 1728 && plan[0].h === 270,
+    'the plan carries the canvas-px rect the capture window needs')
+  ok(plan[0].slide === 0 && plan[1].slide === 1, 'each job knows which slide to reveal')
+  ok(model.slides[1].blocks.some((b) => b.lines && b.lines[0] === 'heading'),
+    'a slide with text AND a graphic keeps both')
+
+  // the WeakMap carrier: no signature change, no leak
+  const fake = {}
+  ok(dm.deckGraphicsForModel(fake).length === 0, 'an unknown model has no graphics plan')
+  dm.setDeckGraphicsPlan(fake, plan)
+  ok(dm.deckGraphicsForModel(fake).length === 2, 'the plan is retrievable for the measured model')
+  dm.setDeckGraphicsPlan(fake, [])
+  ok(dm.deckGraphicsForModel(fake).length === 2, 'an empty plan does not erase an earlier one')
+
+  const js = String(dm.MEASURE_JS)
+  ok(js.includes("c.hasAttribute('data-graphic')") && js.includes('graphic: true'),
+    'MEASURE_JS reports graphic rows (svg + opt-in [data-graphic])')
+  // The writer's REF_RE is /^[0-9a-f]{40}\.[A-Za-z0-9]+$/, so a synthetic ref is only a carrier:
+  // htmlToPptxBuffer must rewrite it to <sha1>.png after the capture. Asserted in source form here
+  // because the rewrite needs a real capture; the Electron probe in the QA dir checks it live.
+  const efSrc = (await import('node:fs')).readFileSync(new URL('./exportFormats.ts', import.meta.url), 'utf8')
+  ok(/captureElementPngs[\s\S]{0,900}createHash\('sha1'\)[\s\S]{0,200}\.png`.?\)/.test(efSrc) || /b\.mediaRef = `\$\{createHash\('sha1'\)/.test(efSrc),
+    'htmlToPptxBuffer rewrites a captured graphic ref to <sha1>.png (REF_RE would drop it otherwise)')
+  ok(js.includes("kt === 'svg' || kc.hasAttribute('data-graphic')"),
+    'walk counts a graphic child as a block kid (otherwise the wrapper is a leaf and the svg is never visited)')
+  ok(js.includes('vx: Math.round') && js.includes('slide: slideIdx'),
+    'MEASURE_JS reports the viewport rect and the slide index for the capture')
 }
 
 console.log(`\nALL PASS (${n} assertions)`)

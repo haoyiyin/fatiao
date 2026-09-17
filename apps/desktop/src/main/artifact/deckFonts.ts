@@ -267,8 +267,16 @@ async function fetchBytes(url: string, ua: string, timeoutMs: number, deadline: 
 /** Remote stylesheet urls the deck pulls in (any https host; decks ship Google Fonts, nothing depends on that). */
 export function deckWebfontUrls(html: string): string[] {
   const urls = new Set<string>()
-  for (const m of html.matchAll(/@import\s+(?:url\(\s*)?['"]?(https:\/\/[^'")\s;]+)['"]?\s*\)?/gi)) urls.add(m[1])
-  return [...urls]
+  const add = (...groups: (string | undefined)[]): void => {
+    const url = groups.find((g) => typeof g === 'string' && g.length > 0)
+    if (url) urls.add(url)
+  }
+  // url(...) form first - quoted or bare. The Google Fonts URL carries ';' inside wght@200;300, so
+  // anything that stops at ';' truncates it and we would fetch/lay out a single weight instead of
+  // the declared family. Inside parentheses every character is allowed except the closing one.
+  for (const m of html.matchAll(/@import\s+url\(\s*(?:'([^']*)'|"([^"]*)"|([^)'"]*?))\s*\)/gi)) add(m[1], m[2], m[3])
+  for (const m of html.matchAll(/@import\s+(?:'([^']*)'|"([^"]*)")/gi)) add(m[1], m[2])
+  return [...urls].map((u) => u.trim()).filter(Boolean)
 }
 
 /** Minimal entity decode - the charset only feeds the unicode-range filter, so exactness is cheap. */
@@ -395,12 +403,32 @@ async function collectInner(html: string, opts?: { ttf?: boolean; timeoutMs?: nu
   return { css, faces }
 }
 
+/**
+ * Statement at-rules, removed quote-aware. The Google Fonts URL carries semicolons inside its own
+ * weight list (`family=Inter:wght@200;300;400`), so a plain `[^;]*` strip stops inside the URL,
+ * leaves the tail (`400&display=swap');`) as invalid CSS, and the parser recovery eats the next
+ * block: the deck's `:root` token table. Every colour then falls back to initial (black on white)
+ * while the layout survives, which reads as "the theme was ignored" (measured on a 5-slide deck:
+ * `--bg` empty, all text #000000, slide bg #FFFFFF). Same pattern deckCss.parseDeckStyles fixed.
+ */
+const STATEMENT_AT_RULE = /@(?:import|charset|namespace|use|layer)\s+(?:[^;"'{}()]|\([^)]*\)|"[^"]*"|'[^']*')*;/gi
+
+function countCustomProps(css: string): number {
+  return (css.match(/--[a-zA-Z0-9-]+\s*:/g) || []).length
+}
+
 /** Replace the deck's remote `@import`s with the inlined `@font-face` rules. */
 export function inlineWebfonts(html: string, assets: DeckFontAssets | null): string {
   if (!assets || !assets.css) return html
-  const stripped = html.replace(/@import\s+(?:url\(\s*)?['"]?(https:\/\/[^'")\s;]+)['"]?\s*\)?\s*;/gi, '')
   const tag = `<style data-fatiao-webfonts>${assets.css}</style>`
-  return /<\/head>/i.test(stripped) ? stripped.replace(/<\/head>/i, `${tag}</head>`) : `${tag}${stripped}`
+  const inject = (page: string): string =>
+    /<\/head>/i.test(page) ? page.replace(/<\/head>/i, `${tag}</head>`) : `${tag}${page}`
+  const stripped = html.replace(STATEMENT_AT_RULE, '')
+  // Fail-safe against the class of bug above: a strip that drops author custom properties is
+  // corrupting the stylesheet, so keep the @imports and only add the faces. The fonts still apply
+  // (the injected @font-face rules come later in the cascade); the deck keeps its colours.
+  if (countCustomProps(stripped) < countCustomProps(html)) return inject(html)
+  return inject(stripped)
 }
 
 /** Families that actually got embedded (case-insensitive) - pptx should name these, not a substitute. */

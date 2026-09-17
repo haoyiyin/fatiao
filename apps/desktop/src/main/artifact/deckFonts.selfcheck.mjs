@@ -28,6 +28,10 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   const urls = df.deckWebfontUrls(html)
   ok(urls.length === 3, 'finds every https @import (both spellings)')
   ok(urls.every((u) => u.startsWith('https://')), 'only https stylesheets are fetched')
+  // The Google Fonts URL contains ';' inside its own weight list. Truncating it both fetches the wrong
+  // stylesheet (one weight instead of the declared family) and leaves a CSS tail that eats ':root'.
+  const inter = urls.find((u) => u.includes('family=Inter'))
+  ok(!!inter && inter.includes('wght@400;600') && inter.endsWith('display=swap'), 'a google url keeps the semicolons inside its weight list')
 }
 
 // 2. unicode-range filter: a CJK subset must be dropped when the deck never uses those code points
@@ -58,6 +62,29 @@ function ok(c, l) { assert.ok(c, l); n++; console.log('PASS', l) }
   ok(out.indexOf('data-fatiao-webfonts') < out.indexOf('</head>'), 'injected style lands inside head')
   ok(df.inlineWebfonts(html, null) === html, 'no assets leaves the html untouched')
   ok(df.embeddedFamilies(assets).has('inter'), 'embedded families are reported lowercased for pickFonts')
+
+  // Removing the @import must not damage the author stylesheet. Measured failure: a deck whose
+  // @import carries ';' inside wght@ lost its whole :root token table, so every colour fell back to
+  // initial (white background, black text) while the layout survived - the deck "exported white".
+  const themed = [
+    '<html><head><style>',
+    "@import url('https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600;700;800;900&display=swap');",
+    '@import url(https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@200;300;400;700&display=swap);',
+    ':root{--bg:#1a1b26;--text-1:#c0caf5;--accent:#7aa2f7}',
+    '.deck{background:var(--bg);color:var(--text-1)}',
+    '</style></head><body><div class="deck"><section class="slide">x</section></div></body></html>',
+  ].join('\n')
+  const themedOut = df.inlineWebfonts(themed, assets)
+  ok(themedOut.includes(':root{--bg:#1a1b26'), 'inlining keeps the :root token table')
+  ok((themedOut.match(/--[a-zA-Z0-9-]+\s*:/g) || []).length === (themed.match(/--[a-zA-Z0-9-]+\s*:/g) || []).length, 'inlining drops no custom property')
+  ok(!themedOut.includes('wght@200;300') && themedOut.includes('data-fatiao-webfonts'), 'the whole @import rule goes away, not half of it')
+  ok(!/^\s*(?:[0-9]+;|&display)/m.test(themedOut), 'no CSS debris is left behind after the import')
+  // Fail-safe: if a strip ever did eat author CSS, the imports stay and only the faces are added.
+  const sabotaged = df.inlineWebfonts(
+    '<html><head><style>@import url(https://x/y.css);:root{--bg:#000}</style></head><body><section class="slide">x</section></body></html>',
+    assets,
+  )
+  ok(sabotaged.includes(':root{--bg:#000}') && sabotaged.includes('data-fatiao-webfonts'), 'a strip that would damage the sheet keeps the import and adds faces')
 }
 
 // 4. CJK subset URL builder / chunking (no network)

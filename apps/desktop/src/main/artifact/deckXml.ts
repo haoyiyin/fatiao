@@ -666,6 +666,9 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
     } else if (fillKind === 'gradFill' && fillEl) {
       const gsLst = findDirectChildByLocal(fillEl, 'gsLst') ?? findDescendantByLocal(fillEl, 'gsLst')
       let c1: string|undefined, c2: string|undefined
+      // Per-stop alpha is part of the paint: a 15%/10% cover wash imported as opaque turned a dark slide
+      // into a solid colour block (the import mirror of the export-side alpha gap).
+      const alphas: (number | undefined)[] = []
       if (gsLst) {
         const gsElems: Element[] = []
         for (const cc of Array.from(gsLst.children)) if (local(cc as Element) === 'gs') gsElems.push(cc as Element)
@@ -677,12 +680,21 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
             const srgb = findDirectChildByLocal(gs, 'srgbClr') ?? findDescendantByLocal(gs, 'srgbClr')
             if (srgb) {
               const vv = getAttr(srgb, 'val')
-              if (vv && /^[0-9a-fA-F]{6}$/.test(vv)) colors.push(`#${vv.toUpperCase()}`)
+              if (vv && /^[0-9a-fA-F]{6}$/.test(vv)) {
+                colors.push(`#${vv.toUpperCase()}`)
+                alphas.push(parseAlpha(findDirectChildByLocal(srgb, 'alpha') ?? findDescendantByLocal(srgb, 'alpha')))
+              }
               else {
                 const sc = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
                 if (sc) {
                   const vv2 = getAttr(sc, 'val')
-                  if (vv2) { const { color: c } = resolveSchemeClr(vv2, sc, ctx); if (c) colors.push(c) }
+                  if (vv2) {
+                    const { color: c } = resolveSchemeClr(vv2, sc, ctx)
+                    if (c) {
+                      colors.push(c)
+                      alphas.push(parseAlpha(findDirectChildByLocal(sc, 'alpha') ?? findDescendantByLocal(sc, 'alpha')))
+                    }
+                  }
                 }
               }
               continue
@@ -690,12 +702,18 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
             const sc2 = findDirectChildByLocal(gs, 'schemeClr') ?? findDescendantByLocal(gs, 'schemeClr')
             if (sc2) {
               const vv2 = getAttr(sc2, 'val')
-              if (vv2) { const { color: c } = resolveSchemeClr(vv2, sc2, ctx); if (c) colors.push(c) }
+              if (vv2) {
+                const { color: c } = resolveSchemeClr(vv2, sc2, ctx)
+                if (c) {
+                  colors.push(c)
+                  alphas.push(parseAlpha(findDirectChildByLocal(sc2, 'alpha') ?? findDescendantByLocal(sc2, 'alpha')))
+                }
+              }
             }
             continue
           }
-          const { color } = colorFromSolid(solid, ctx)
-          if (color) colors.push(color)
+          const { color, alpha } = colorFromSolid(solid, ctx)
+          if (color) { colors.push(color); alphas.push(alpha) }
         }
         c1 = colors[0]; c2 = colors[1]
       }
@@ -706,7 +724,7 @@ export function readShapeProps(sp: Element, ctx: DeckCtx): ShapeProps {
           const angStr = getAttr(lin, 'ang')
           if (angStr != null) { const n = parseInt(angStr, 10); if (Number.isFinite(n)) angle = (n / 60000) % 360 }
         }
-        out.fill = { kind: 'gradient', color: c1, ...(c2 ? { color2: c2 } : {}), ...(angle !== undefined ? { angle } : {}) }
+        out.fill = { kind: 'gradient', color: c1, ...(c2 ? { color2: c2 } : {}), ...(angle !== undefined ? { angle } : {}), ...(alphas[0] !== undefined ? { alpha: alphas[0] } : {}), ...(alphas[1] !== undefined ? { alpha2: alphas[1] } : {}) }
       }
     } else if (fillKind === 'blipFill' && fillEl) {
       // blipFill: r:embed -> mediaRef via ctx.rels if available; else leave mediaRef undefined

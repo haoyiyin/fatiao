@@ -320,6 +320,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         let layoutXml: string | null = null
         let masterXml: string | null = null
         let layoutFull: string | null = null
+        let masterFull: string | null = null
         try {
           const slideDir = target.slice(0, target.lastIndexOf('/'))
           const slideBase = target.slice(target.lastIndexOf('/') + 1)
@@ -353,7 +354,7 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
                     let mm: RegExpExecArray | null
                     while ((mm = masterRe.exec(mRelXml))) { masterTarget = mm[1]; break }
                     if (masterTarget) {
-                      const masterFull = resolveZipTarget(masterTarget, layoutDir)
+                      masterFull = resolveZipTarget(masterTarget, layoutDir)
                       const mf = zip.file(masterFull)
                       if (mf) {
                         masterXml = await mf.async('string')
@@ -412,6 +413,147 @@ export async function parseDeck(abs: string, signal?: AbortSignal): Promise<Deck
         } catch { imgRelMap = new Map() }
         // attach rels to ctxSlide for blipFill picture fills (readShapeProps resolves embed->target)
         ;(ctxSlide as DeckCtx).rels = imgRelMap
+
+        // ── layout/master shape merge (z-order: master bottom, layout middle, slide top) ──
+        {
+          const SHAPE_TAGS = new Set(['sp', 'pic', 'graphicFrame', 'grpSp', 'cxnSp'])
+          let synth = 0
+          // helper: check empty placeholder (contains p:ph and no non-whitespace a:t)
+          const isEmptyPlaceholder = (root: Element): boolean => {
+            let hasPh = false
+            let hasText = false
+            const stack: Element[] = [root]
+            while (stack.length) {
+              const cur = stack.pop()!
+              if (localEl(cur) === 'ph') hasPh = true
+              if (localEl(cur) === 't') {
+                const tx = (cur.textContent ?? '').trim()
+                if (tx) { hasText = true }
+              }
+              for (const c of Array.from(cur.children)) stack.push(c as Element)
+            }
+            return hasPh && !hasText
+          }
+          const collectRelsSync = (xml: string): Map<string, string> => {
+            const m = new Map<string, string>()
+            const re = /<Relationship\b[^>]*>/g
+            let mm: RegExpExecArray | null
+            while ((mm = re.exec(xml))) {
+              const tag = mm[0]
+              const id = /Id="([^"]*)"/.exec(tag)?.[1]
+              const tgt = /Target="([^"]*)"/.exec(tag)?.[1]
+              if (id && tgt) m.set(id, tgt)
+            }
+            return m
+          }
+          // peek whether a shape is content-bearing (text or visible fill/line); invisible dummies (noFill+no text) from pptxOoxml layout template are skipped
+          const isInvisibleDummy = (el: Element): boolean => {
+            try {
+              // has any non-whitespace a:t ?
+              let hasText = false
+              const stack: Element[] = [el]
+              while (stack.length) {
+                const cur = stack.pop()!
+                if (localEl(cur) === 't' && (cur.textContent ?? '').trim()) { hasText = true; break }
+                for (const c of Array.from(cur.children)) stack.push(c as Element)
+              }
+              if (hasText) return false
+              // check spPr fill/line — no visible fill/line => dummy
+              const spPr = (() => { for (const c of Array.from(el.children)) if (localEl(c as Element) === 'spPr') return c as Element; return null })()
+              if (!spPr) return true
+              let hasSolid=false, hasGrad=false, hasBlip=false, hasNoFill=false, hasLine=false
+              for (const c of Array.from(spPr.children)) {
+                const ln = localEl(c as Element)
+                if (ln==='solidFill') hasSolid=true
+                if (ln==='gradFill') hasGrad=true
+                if (ln==='blipFill') hasBlip=true
+                if (ln==='noFill') hasNoFill=true
+                if (ln==='ln') {
+                  // ln with solidFill counts as visible line
+                  for (const cc of Array.from((c as Element).children)) {
+                    const l2 = localEl(cc as Element)
+                    if (l2==='solidFill' || l2==='gradFill') hasLine=true
+                  }
+                }
+              }
+              if (hasSolid || hasGrad || hasBlip || hasLine) return false
+              return true
+            } catch { return false }
+          }
+          // We need to async-read the _rels files for layout/master. Use a small async helper inline.
+          // To keep this block synchronous-looking, we do the async work via inline awaits inside an IIFE try.
+          // Instead, handle master and layout sequentially with awaits (block is not async arrow but we are in async for-loop, so await is allowed).
+          let _spTreeForMerge: Element | null = null
+          try {
+            const all = allElementsDom(doc as unknown as ParentNode)
+            for (const e of all) if (localEl(e) === 'spTree') { _spTreeForMerge = e as Element; break }
+            if (!_spTreeForMerge) _spTreeForMerge = doc.documentElement as Element
+          } catch { _spTreeForMerge = doc.documentElement as Element }
+          const spTreeMerge = _spTreeForMerge
+          if (spTreeMerge) {
+            const anchor: ChildNode | null = spTreeMerge.firstChild as ChildNode | null
+            const sources: Array<{ xml: string | null; full: string | null }> = [
+              { xml: masterXml, full: masterFull },
+              { xml: layoutXml, full: layoutFull },
+            ]
+            for (const src of sources) {
+              if (!src.xml || !src.full) continue
+              try {
+                const srcDoc = loadSlideDom(src.xml) as unknown as Document
+                const srcSpTree = (() => {
+                  const all = allElementsDom(srcDoc as unknown as ParentNode)
+                  for (const e of all) if (localEl(e) === 'spTree') return e as Element
+                  return null
+                })()
+                if (!srcSpTree) continue
+                const srcChildren = Array.from(srcSpTree.children) as Element[]
+                // build source rel map for this part
+                let srcRelMap: Map<string, string> | null = null
+                try {
+                  const dir = src.full.slice(0, src.full.lastIndexOf('/'))
+                  const base = src.full.slice(src.full.lastIndexOf('/') + 1)
+                  const relPath = `${dir}/_rels/${base}.rels`
+                  const rf = zip.file(relPath)
+                  if (rf) {
+                    const rxml = await rf.async('string')
+                    srcRelMap = collectRelsSync(rxml)
+                  }
+                } catch { srcRelMap = null }
+                for (const child of srcChildren) {
+                  const ln = localEl(child)
+                  if (!SHAPE_TAGS.has(ln)) continue
+                  if (isEmptyPlaceholder(child)) continue
+                  if (ln === 'sp' && isInvisibleDummy(child)) continue
+                  // remap r:embed inside this subtree
+                  if (srcRelMap) {
+                    const stack2: Element[] = [child]
+                    while (stack2.length) {
+                      const cur = stack2.pop()!
+                      const emb = cur.getAttribute('r:embed') ?? cur.getAttribute('embed')
+                      if (emb) {
+                        const tgt = srcRelMap.get(emb)
+                        if (tgt) {
+                          const nid = `lay${synth++}`
+                          // preserve prefix style of original attr name
+                          if (cur.hasAttribute('r:embed')) cur.setAttribute('r:embed', nid)
+                          else cur.setAttribute('embed', nid)
+                          // also ensure the other form is cleared if both exist (avoid stale)
+                          // do not duplicate; just set the one that existed
+                          imgRelMap.set(nid, tgt)
+                        }
+                      }
+                      for (const c of Array.from(cur.children)) stack2.push(c as Element)
+                    }
+                  }
+                  try {
+                    const imported = doc.importNode(child, true) as unknown as Element
+                    spTreeMerge.insertBefore(imported as unknown as Node, anchor)
+                  } catch { /* skip single child failure */ }
+                }
+              } catch { /* skip whole layout/master on failure */ }
+            }
+          }
+        }
 
         // Build ordering via spTree child order
         const spTree = (() => {

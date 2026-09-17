@@ -557,6 +557,46 @@ function tmpPptx(buf, name = 't.pptx') {
     assert(spPr.includes('<a:lin ang="5400000"'), '17b lin ang 90*60000=5400000')
     assert(spPr.includes('val="FF0000"') && spPr.includes('val="0000FF"'), '17b grad colors')
   }
+  // 17m: a translucent fill stays translucent. Dropping alpha painted a cover wash as an opaque block.
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'solid', color: '#3366CC', alpha: 0.35 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const spPr = firstSpPr(await zip.file('ppt/slides/slide1.xml').async('string'))
+    assert(spPr.includes('<a:srgbClr val="3366CC"><a:alpha val="35000"/></a:srgbClr>'), '17m solid fill keeps alpha')
+  }
+  // 17n: per-stop alpha on a gradient
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], fill: { kind: 'gradient', color: '#FF0000', color2: '#0000FF', angle: 45, alpha: 0.2, alpha2: 0.9 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const spPr = firstSpPr(await zip.file('ppt/slides/slide1.xml').async('string'))
+    assert(spPr.includes('<a:gradFill>') && spPr.includes('<a:alpha val="20000"/>') && spPr.includes('<a:alpha val="90000"/>'), '17n gradient keeps both stop alphas')
+  }
+  // 17o: background-clip:text carries the glyph paint on the run, never as a shape fill
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['Fatiao'], color: '#123456', textFill: { kind: 'gradient', color: '#FF00AA', color2: '#00AAFF', angle: 90 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPr(xml)
+    assert((spPr.match(/<a:gradFill>/g) || []).length === 0, '17o gradient text paints no shape fill')
+    assert(/<a:rPr[^>]*>\s*<a:gradFill>/.test(xml), '17o run carries the gradient fill')
+    assert(xml.includes('val="FF00AA"') && xml.includes('val="00AAFF"'), '17o gradient text colours survive')
+  }
+  // 17p: per-run fills (a coloured/gradient span inside a headline)
+  {
+    const model = {
+      version: 2, width: 1280, height: 720,
+      slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 60, h: 20, lines: ['AB'], paras: [{ runs: [{ text: 'A', color: '#111111' }, { text: 'B', fill: { kind: 'gradient', color: '#FF0000', color2: '#00FF00', angle: 0 } }] }] }] }],
+    }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert(xml.includes('<a:solidFill><a:srgbClr val="111111"/></a:solidFill>'), '17p plain run keeps its colour')
+    assert((xml.match(/<a:gradFill>/g) || []).length === 1, '17p exactly one gradient run')
+    assert(xml.includes('val="FF0000"') && xml.includes('val="00FF00"'), '17p gradient run colours')
+  }
   // 17c line with color/width/dash
   {
     const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], line: { color: '#00FF00', width: 2, dash: 'dash' } }] }] }
@@ -930,6 +970,170 @@ function tmpPptx(buf, name = 't.pptx') {
   const xml = await zip.file('ppt/slides/slide1.xml').async('string')
   assert(/<a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"\/>/.test(xml),
     '23 measured text boxes zero the OOXML insets (defaults are 0.1in/0.05in and swallowed tight boxes)')
+}
+
+// 24. B1 line alpha: line with alpha writes <a:alpha>, without keeps opaque
+{
+  const JSZip = (await import('jszip')).default
+  function firstSpPrLine(xml) {
+    const m = xml.match(/<p:sp>.*?<p:spPr>([\s\S]*?)<\/p:spPr>/)
+    return m ? m[1] : ''
+  }
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], line: { color: '#C0CAF5', width: 1, alpha: 0.12 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPrLine(xml)
+    assert(spPr.includes('<a:solidFill><a:srgbClr val="C0CAF5"><a:alpha val="12000"/></a:srgbClr></a:solidFill>'), '24a line alpha 0.12 -> alpha val 12000')
+  }
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hi'], line: { color: '#C0CAF5', width: 1 } }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    const spPr = firstSpPrLine(xml)
+    assert(spPr.includes('<a:solidFill><a:srgbClr val="C0CAF5"/></a:solidFill>'), '24b line without alpha stays opaque')
+    assert(!spPr.includes('<a:alpha'), '24b no alpha tag for opaque line')
+  }
+}
+
+// 25. B2 line height: text block with lnSpcPct writes a:pPr > a:lnSpc > a:spcPct
+{
+  const JSZip = (await import('jszip')).default
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hello'], lnSpcPct: 115000 }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert(/<a:pPr><a:lnSpc><a:spcPct val="115000"\/><\/a:lnSpc><\/a:pPr>/.test(xml), '25a lnSpcPct 115000 -> a:pPr with lnSpc/spcPct')
+  }
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hello'], paras: [{ runs: [{ text: 'hello' }], align: 'ctr' }] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    // paras with lnSpc: lnSpc must be FIRST child of a:pPr before buChar/algn handling
+    const model2 = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['x'], lnSpcPct: 120000, paras: [{ runs: [{ text: 'x' }], bullet: true }] }] }] }
+    const buf2 = await deckToPptx(model2)
+    const zip2 = await JSZip.loadAsync(buf2)
+    const xml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
+    const pPrMatch = xml2.match(/<a:pPr[^>]*>([\s\S]*?)<\/a:pPr>/)
+    assert(pPrMatch != null, '25b para with lnSpc+bullet has pPr')
+    const inner = pPrMatch[1]
+    assert(inner.indexOf('<a:lnSpc>') < inner.indexOf('<a:buChar'), '25b lnSpc comes before buChar inside a:pPr')
+  }
+  {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111', blocks: [{ x: 10, y: 10, w: 40, h: 20, lines: ['hello'] }] }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert(!xml.includes('<a:lnSpc>'), '25c no lnSpc when lnSpcPct absent')
+  }
+}
+
+
+// 26. export-fidelity gaps: hard breaks become <a:br/>, single-line blocks stop wrapping, thin rules
+// stay. All three were found by rendering a real pptx next to the preview and diffing (a caption's
+// last character dropped to a line of its own; two authored lines merged into one; every divider gone).
+{
+  const JSZip = (await import('jszip')).default
+  const slideOf = async (blocks) => {
+    const model = { version: 2, width: 1280, height: 720, slides: [{ bg: 'FFFFFF', fg: '#111111', blocks }] }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip.loadAsync(buf)
+    return zip.file('ppt/slides/slide1.xml').async('string')
+  }
+
+  // 26a gap 1 — plain lines path
+  {
+    const xml = await slideOf([{ x: 10, y: 10, w: 40, h: 20, lines: ['第一行\n第二行'] }])
+    assert(xml.includes('<a:br>'), '26a a \n in a line becomes <a:br/>')
+    assert(xml.includes('第一行') && xml.includes('第二行'), '26a both halves survive')
+    assert(!xml.includes('第一行\n第二行'), '26a the raw newline is not left inside a:t (viewers collapse it)')
+  }
+  // 26b gap 1 — rich-run (paras) path
+  {
+    const xml = await slideOf([{ x: 10, y: 10, w: 40, h: 20, lines: ['A\nB'], paras: [{ runs: [{ text: 'A\nB', bold: true }] }] }])
+    assert(xml.includes('<a:br>'), '26b paras path also emits <a:br/>')
+    assert(/<a:br><a:rPr[^>]*b="1"/.test(xml), '26b the break carries the run properties')
+  }
+  // 26c gap 3 — noWrap
+  {
+    const off = await slideOf([{ x: 10, y: 10, w: 40, h: 4, lines: ['一行文字'] }])
+    assert(off.includes('wrap="square"'), '26c default body still wraps (wrap="square")')
+    const on = await slideOf([{ x: 10, y: 10, w: 40, h: 4, lines: ['一行文字'], noWrap: true }])
+    assert(on.includes('wrap="none"'), '26c noWrap block writes wrap="none"')
+    assert(!on.includes('wrap="square"'), '26c noWrap block does not also write wrap="square"')
+  }
+  // 26d gap 2 — a hairline rule is a real shape AND keeps its thickness.
+  // Background decorations are emitted into slideLayoutN.xml (they must paint under the text), so both
+  // files have to be searched; the first version of this check read only ppt/slides and "failed" on
+  // perfectly correct output.
+  {
+    const JSZip2 = (await import('jszip')).default
+    const model = {
+      version: 2, width: 1280, height: 720,
+      slides: [{
+        bg: 'FFFFFF', fg: '#111111',
+        blocks: [
+          { x: 5, y: 10, w: 40, h: 8, lines: ['a heading'], size: 24 },
+          { x: 5, y: 50, w: 48, h: 0.09, lines: [], fill: { kind: 'solid', color: '#2A2E3F' } },
+          { x: 5, y: 60, w: 5, h: 0.28, lines: [], fill: { kind: 'solid', color: '#7AA2F7' } },
+        ],
+      }],
+    }
+    const buf = await deckToPptx(model)
+    const zip = await JSZip2.loadAsync(buf)
+    const all =
+      (await zip.file('ppt/slides/slide1.xml').async('string')) +
+      (await zip.file('ppt/slideLayouts/slideLayout1.xml').async('string'))
+    assert(all.includes('2A2E3F') && all.includes('7AA2F7'), '26d thin rules keep their fill (slide or layout)')
+    assert((all.match(/<p:sp>/g) ?? []).length >= 3, '26d both rules and the heading are real shapes')
+
+    const emuH = 720 * 9525
+    const cys = [...all.matchAll(/<a:ext cx="\d+" cy="(\d+)"\/>/g)].map((m) => Number(m[1]))
+    const thin = cys.filter((cy) => cy > 0 && cy < emuH * 0.01)
+    assert(thin.length >= 2, '26d hairlines keep a sub-1% height (a 1% floor inflated them ~11x)')
+    assert(Math.max(...thin) < emuH * 0.006, `26d hairline stays thin (largest ${Math.max(...thin)} EMU of ${emuH})`)
+  }
+}
+
+
+// 27. B1: a measured graphic arrives as kind:'image' + a mediaRef, and the writer embeds it as a
+// picture. Without the media map entry the writer falls back to a placeholder text box, which is why
+// the ref has to be resolvable (see the plan/model agreement check in exportFormats.selfcheck).
+{
+  const JSZip = (await import('jszip')).default
+  const PNG_1x1 = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
+    'base64',
+  )
+  const model = {
+    version: 2, width: 1280, height: 720,
+    slides: [{
+      bg: 'FFFFFF', fg: '#111111',
+      blocks: [
+        { x: 5, y: 10, w: 40, h: 8, lines: ['heading'], size: 24 },
+        { x: 5, y: 40, w: 60, h: 25, lines: [], kind: 'image', mediaRef: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', alt: 'pipeline diagram' },
+      ],
+    }],
+  }
+  const buf = await deckToPptx(model, { readMedia: async (ref) => (ref === 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png' ? PNG_1x1 : null) })
+  const zip = await JSZip.loadAsync(buf)
+  const xml = await zip.file('ppt/slides/slide1.xml').async('string')
+  const media = Object.keys(zip.files).filter((n) => n.startsWith('ppt/media/'))
+  assert((xml.match(/<p:pic>/g) ?? []).length === 1, '27a a graphic with a resolvable ref becomes <p:pic>')
+  assert(media.length === 1, '27a the image part is written (ppt/media)')
+  assert(xml.includes('pipeline diagram'), '27a alt text is carried onto the picture descr')
+  assert(xml.includes('<p:extLst>') === false, '27a no stray extension list')
+
+  // and when the capture failed, the writer degrades to a labelled placeholder instead of nothing
+  const buf2 = await deckToPptx(model, { readMedia: async () => null })
+  const zip2 = await JSZip.loadAsync(buf2)
+  const xml2 = await zip2.file('ppt/slides/slide1.xml').async('string')
+  assert(xml2.includes('pipeline diagram'), '27b an unresolvable graphic degrades to its alt text, not to nothing')
+  assert(!xml2.includes('<p:pic>'), '27b no picture without bytes')
 }
 
 console.log('pptxOoxml.selfcheck: all passed')

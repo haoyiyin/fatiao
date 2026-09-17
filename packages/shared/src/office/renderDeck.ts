@@ -47,12 +47,40 @@ function dashToBorderStyle(dash?: string): string {
   return 'solid'
 }
 
+/** Alpha-aware colour: a translucent stop must stay translucent (rgba), never collapse to opaque. */
+function withAlpha(color: string, alpha?: number): string {
+  if (typeof alpha !== 'number' || !Number.isFinite(alpha) || alpha < 0 || alpha >= 1) return color
+  const rgb = hexToRgb(color)
+  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})` : color
+}
+
+/** CSS gradient for a DeckFill-like value, alpha per stop. */
+function cssGradient(f: { color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number }): string | null {
+  if (!f.color) return null
+  const a2 = typeof f.alpha2 === 'number' ? f.alpha2 : f.alpha
+  const c1 = withAlpha(f.color, f.alpha)
+  const c2 = withAlpha(f.color2 ?? f.color, a2)
+  const angle = typeof f.angle === 'number' && Number.isFinite(f.angle) ? f.angle : 90
+  return `linear-gradient(${angle}deg, ${c1}, ${c2})`
+}
+
+/** background-clip:text so a gradient headline paints into the glyphs, not into a box. */
+function gradientTextCss(fill: { color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number }): string {
+  const grad = cssGradient(fill)
+  return grad ? `background:${grad};-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent` : ''
+}
+
 export function renderRun(r: DeckRun): string {
   let inner = esc(String((r as DeckRun)?.text ?? ''))
   const style: string[] = []
   if (r.color) style.push(`color:${esc(r.color)}`)
   // ponytail: 96dpi points→px 1:1 assumption, upgrade when precise scaling needed.
   if (typeof r.size === 'number' && Number.isFinite(r.size)) style.push(`font-size:${r.size}px`)
+  const runFill = (r as DeckRun).fill
+  if (runFill && runFill.kind === 'gradient') {
+    const css = gradientTextCss(runFill)
+    if (css) style.push(css)
+  }
   if (style.length) inner = `<span style="${style.join(';')}">${inner}</span>`
   if (r.bold) inner = `<strong>${inner}</strong>`
   if (r.italic) inner = `<em>${inner}</em>`
@@ -60,18 +88,21 @@ export function renderRun(r: DeckRun): string {
   return inner
 }
 
-export function renderPara(p: DeckPara): string {
+export function renderPara(p: DeckPara, opts?: { noWrap?: boolean }): string {
+  // `noWrap` comes from a block the measurement saw on ONE line: the pptx refuses to re-wrap it
+  // (viewer font metrics differ), so the html render must agree or a round trip silently re-wraps.
+  const ws = opts?.noWrap ? 'nowrap' : 'pre-wrap'
   const runsHtml = (Array.isArray(p.runs) ? p.runs : []).map(renderRun).join('')
   const align = alignCss(p.align)
   const level = typeof p.level === 'number' && p.level > 0 ? p.level : 0
   if (p.bullet) {
     const padLeft = 20 + level * 16
-    const ulStyle = `margin:0 0 4px ${level * 24}px;padding-left:${padLeft}px;text-align:${align};overflow-wrap:break-word;word-break:break-word;white-space:pre-wrap`
-    const liStyle = `list-style-type:disc;overflow-wrap:break-word;word-break:break-word;white-space:pre-wrap`
+    const ulStyle = `margin:0 0 4px ${level * 24}px;padding-left:${padLeft}px;text-align:${align};overflow-wrap:break-word;word-break:break-word;white-space:${ws}`
+    const liStyle = `list-style-type:disc;overflow-wrap:break-word;word-break:break-word;white-space:${ws}`
     return `<ul style="${ulStyle}"><li style="${liStyle}">${runsHtml}</li></ul>`
   }
   const ml = level * 24
-  const pStyle = `margin:0 0 4px 0;text-align:${align};overflow-wrap:break-word;word-break:break-word;white-space:pre-wrap${ml ? `;margin-left:${ml}px` : ''}`
+  const pStyle = `margin:0 0 4px 0;text-align:${align};overflow-wrap:break-word;word-break:break-word;white-space:${ws}${ml ? `;margin-left:${ml}px` : ''}`
   return `<p style="${pStyle}">${runsHtml}</p>`
 }
 
@@ -129,7 +160,8 @@ export function renderBlockInner(b: DeckBlock, opts?: RenderOpts): string {
   }
   // text kind
   if (Array.isArray((b as DeckBlock).paras) && (b as DeckBlock).paras!.length > 0) {
-    return ((b as DeckBlock).paras as DeckPara[]).map(renderPara).join('')
+    const noWrapBlock = (b as DeckBlock).noWrap === true
+    return ((b as DeckBlock).paras as DeckPara[]).map((p) => renderPara(p, { noWrap: noWrapBlock })).join('')
   }
   // lines fallback: non-array must not blank block
   let lines: string[]
@@ -196,20 +228,20 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
         }
         // ponytail: solid alpha via rgba() only when hex→rgb trivially derivable; otherwise ignored
       } else if (k === 'gradient') {
-        const c1 = (fill as { color?: string }).color
-        const c2 = (fill as { color2?: string }).color2
-        const angRaw = (fill as { angle?: number }).angle
-        const angle = typeof angRaw === 'number' && Number.isFinite(angRaw) ? angRaw : 90
-        if (c1 && c2) blockStyle += `;background:linear-gradient(${angle}deg, ${esc(c1)}, ${esc(c2)})`
-        else if (c1) blockStyle += `;background:${esc(c1)}`
-        else if (c2) blockStyle += `;background:${esc(c2)}`
-        // ponytail: gradient alpha, multi-stop and path gradients not handled; single-stop treated as solid
+        const css = cssGradient(fill as { color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number })
+        if (css) blockStyle += `;background:${css}`
       } else if (k === 'picture') {
         const ref = (fill as { mediaRef?: string }).mediaRef
         const uri = ref && opts?.mediaDataUri ? opts.mediaDataUri(ref) : null
         if (uri) blockStyle += `;background-image:url("${esc(uri)}");background-size:cover;background-position:center`
         else blockStyle += `;background:#E5E7EB`
       }
+    }
+    // --- glyph paint (background-clip:text): the deck paints the gradient into the letters ---
+    const textFill = (b as DeckBlock).textFill
+    if (textFill && textFill.kind === 'gradient') {
+      const css = gradientTextCss(textFill)
+      if (css) blockStyle += `;${css}`
     }
     // --- outline ---
     const line = (b as DeckBlock).line
@@ -219,7 +251,9 @@ export function buildSlideHtml(slide: DeckSlide, index: number, w: number, h: nu
       } else if ((line as { color?: string }).color != null || typeof (line as { width?: number }).width === 'number' || typeof (line as { dash?: string }).dash === 'string') {
         const wd = typeof (line as { width?: number }).width === 'number' && Number.isFinite((line as { width?: number }).width as number) && (line as { width?: number }).width as number >= 0 ? (line as { width?: number }).width as number : 1
         const st = dashToBorderStyle((line as { dash?: string }).dash)
-        const col = (line as { color?: string }).color ? esc((line as { color?: string }).color as string) : '#000000'
+        const rawCol = (line as { color?: string }).color ? esc((line as { color?: string }).color as string) : '#000000'
+        const alpha = (line as { alpha?: number }).alpha
+        const col = typeof alpha === 'number' && Number.isFinite(alpha) && alpha >= 0 && alpha < 1 ? withAlpha(rawCol, alpha) : rawCol
         blockStyle += `;border:${wd}pt ${st} ${col}`
       }
     }

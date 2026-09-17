@@ -1224,9 +1224,9 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
   // flexbox/grid engine and guesses block positions, which never matched the deck. Falls back when
   // Electron is absent (selfchecks) or measurement fails.
   let model: DeckModel | null = null
+  const canvas = deckCanvasSize(html)
   try {
     if (typeof process.versions.electron === 'string') {
-      const canvas = deckCanvasSize(html)
       if (canvas) {
         const { measureDeck } = await import('./deckMeasure')
         model = await measureDeck(html, canvas, (stack) => pickFonts(stack, prefer), assets)
@@ -1244,13 +1244,43 @@ export async function htmlToPptxBuffer(html: string): Promise<Buffer> {
   }
   const { deckToPptx } = await import('./pptxOoxml')
   const { images } = collectDataUrlImages(html)
-  if (images.length === 0) return deckToPptx(model, { fonts })
   // Map synthetic mediaRef (slice) → bytes for pptxOoxml readMedia callback
   // htmlToDeckModel stored truncated data URL as mediaRef; resolve by matching prefix
   const byPrefix = new Map<string, Buffer>()
-  for (const img of images) byPrefix.set(img.dataUrl.slice(0,80), img.bytes)
-  // Also need real sha refs: pptx writer expects refs like <sha>.ext — we provide synthetic by overriding model refs to sha
+  for (const img of images) byPrefix.set(img.dataUrl.slice(0, 80), img.bytes)
+
   const { createHash } = await import('crypto')
+
+  // Vector graphics cannot be expressed as OOXML primitives, so they are rasterized off the live
+  // canvas and embedded as pictures. Before this an inline <svg> was skipped by the walk, so a
+  // diagram arrived as its labels and nothing else.
+  try {
+    const { deckGraphicsForModel } = await import('./deckMeasure')
+    const jobs = deckGraphicsForModel(model)
+    if (jobs.length > 0 && canvas) {
+      const { captureElementPngs } = await import('./pdf/rasterPdf')
+      const shot = await captureElementPngs(
+        html,
+        canvas,
+        jobs.map((j) => ({ ref: j.ref, slide: j.slide, x: j.x, y: j.y, w: j.w, h: j.h })),
+      )
+      // The writer only accepts refs shaped <40-hex-sha1>.<ext> (REF_RE); a synthetic graphic-0-0 ref
+      // would be dropped without a word, leaving an image block nothing can resolve.
+      for (const slide of model.slides) {
+        for (const b of slide.blocks) {
+          if (b.kind !== 'image' || typeof b.mediaRef !== 'string') continue
+          const buf = shot.get(b.mediaRef)
+          if (!buf) continue
+          b.mediaRef = `${createHash('sha1').update(buf).digest('hex')}.png`
+          byPrefix.set(b.mediaRef, buf)
+        }
+      }
+    }
+  } catch {
+    // an uncapturable graphic degrades to the writer's alt-text placeholder, never to a missing shape
+  }
+
+  if (byPrefix.size === 0) return deckToPptx(model, { fonts })
   for (const slide of model.slides) {
     for (const b of slide.blocks) if (b.kind==='image' && typeof (b as any).mediaRef==='string') {
       const pref = (b as any).mediaRef as string

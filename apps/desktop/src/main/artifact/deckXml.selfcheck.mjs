@@ -225,6 +225,11 @@ function ctx16() { return { slideWEmu: EMU_W, slideHEmu: EMU_H } }
   const prG = readShapeProps(spG, {})
   assert(prG.fill && prG.fill.kind==='gradient' && prG.fill.color==='#FF0000' && prG.fill.color2==='#0000FF', `8c grad colors got ${JSON.stringify(prG.fill)}`)
   assert(prG.fill.angle===90, `8c2 grad angle 90 got ${prG.fill.angle}`)
+  // 8c3 per-stop alpha: a 15%/10% wash imported as opaque turned a dark slide into a colour block
+  const gradAlphaXml = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="GA"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="7AA2F7"><a:alpha val="15000"/></a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="BB9AF7"><a:alpha val="10000"/></a:srgbClr></a:gs></a:gsLst><a:lin ang="0" scaled="1"/></a:gradFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
+  const [spGA] = shapesOf(loadSlideDom(slideXml(gradAlphaXml)))
+  const prGA = readShapeProps(spGA, {})
+  assert(prGA.fill && prGA.fill.alpha === 0.15 && prGA.fill.alpha2 === 0.1, `8c3 gradient stop alphas got ${JSON.stringify(prGA.fill)}`)
   // 8d line w + color + dash
   const lnXml = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="L"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:ln w="12700"><a:solidFill><a:srgbClr val="112233"/></a:solidFill><a:prstDash val="dash"/></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>x</a:t></a:r></a:p></p:txBody></p:sp>`
   const docL = loadSlideDom(slideXml(lnXml))

@@ -38,6 +38,25 @@ const MODEL_PX_TO_PT_100 = 75
  * text spilled out of the box in PowerPoint and every third-party viewer.
  */
 const TEXT_BODY_PR = '<a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/>'
+// Same, but the block was measured as a single line: wrap="none" stops the viewer re-wrapping it
+// with its own font metrics. The measured box is a shrink-to-fit element, so it has no slack.
+const TEXT_BODY_PR_NOWRAP = '<a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/>'
+
+/**
+ * One run's text as OOXML. A hard break carried out of the deck (`\n`, from a `<br>`) becomes
+ * `<a:br/>`; writing the `\n` straight into `<a:t>` gets collapsed back into a space by every
+ * viewer, which is how an authored two-line caption silently became one merged line.
+ * `a:br` takes its own rPr so the break keeps the line's size/colour/line-spacing.
+ */
+function textRunXml(text: string, rPrAttrs: string, rPrInner: string): string {
+  const parts = String(text).split('\n')
+  let xml = ''
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) xml += `<a:br><a:rPr${rPrAttrs}>${rPrInner}</a:rPr></a:br>`
+    xml += `<a:r><a:rPr${rPrAttrs}>${rPrInner}</a:rPr><a:t xml:space="preserve">${xmlEscape(parts[i])}</a:t></a:r>`
+  }
+  return xml
+}
 
 function pxToEmu(px: number): number {
   return Math.round((px / 96) * 914400)
@@ -414,13 +433,40 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       const prst = typeof src.geom === 'string' && src.geom.trim() !== '' ? src.geom.trim() : fallbackPrst
       return `<a:prstGeom prst="${xmlEscape(prst)}"><a:avLst/></a:prstGeom>`
     }
-    function buildFillXml(src: { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } }, ridMap: Map<string,string>): string {
-      const f = src.fill as unknown as { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } | undefined
+    function srgbWithAlpha(hex: string, alpha?: number): string {
+      // Fill alpha is part of the deck's paint: dropping it turned a translucent cover wash into an
+      // opaque colour block (a:alpha is 1/1000 of a percent, 100000 = opaque).
+      if (typeof alpha === 'number' && Number.isFinite(alpha) && alpha >= 0 && alpha < 1) {
+        return `<a:srgbClr val="${hex}"><a:alpha val="${Math.round(alpha * 100000)}"/></a:srgbClr>`
+      }
+      return `<a:srgbClr val="${hex}"/>`
+    }
+    /** Glyph paint (a:rPr fill). Gradient headlines live here, not in a shape fill. */
+    function textFillXml(
+      fill: { kind: string; color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number } | undefined,
+      fallbackHex: string | null,
+    ): string {
+      if (fill && fill.kind === 'gradient') {
+        const c1 = normalizeHex6OrNull(fill.color)
+        if (c1) {
+          const c2 = normalizeHex6OrNull(fill.color2) ?? c1
+          const angDeg = typeof fill.angle === 'number' && Number.isFinite(fill.angle) ? fill.angle : 0
+          return `<a:gradFill><a:gsLst><a:gs pos="0">${srgbWithAlpha(c1, fill.alpha)}</a:gs><a:gs pos="100000">${srgbWithAlpha(c2, fill.alpha2 ?? fill.alpha)}</a:gs></a:gsLst><a:lin ang="${Math.round(angDeg * 60000)}" scaled="1"/></a:gradFill>`
+        }
+      }
+      if (fill && fill.kind === 'solid') {
+        const c = normalizeHex6OrNull(fill.color)
+        if (c) return `<a:solidFill>${srgbWithAlpha(c, fill.alpha)}</a:solidFill>`
+      }
+      return fallbackHex ? `<a:solidFill>${srgbWithAlpha(fallbackHex)}</a:solidFill>` : ''
+    }
+    function buildFillXml(src: { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string; alpha?: number; alpha2?: number } }, ridMap: Map<string,string>): string {
+      const f = src.fill as unknown as { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string; alpha?: number; alpha2?: number } | undefined
       if (!f || typeof f.kind !== 'string') return ''
       if (f.kind === 'solid') {
         const hex = normalizeHex6OrNull(f.color)
         if (!hex) return ''
-        return `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`
+        return `<a:solidFill>${srgbWithAlpha(hex, f.alpha)}</a:solidFill>`
       }
       if (f.kind === 'gradient') {
         const hex1 = normalizeHex6OrNull(f.color)
@@ -429,7 +475,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         const c2 = hex2 ?? hex1
         const angDeg = typeof f.angle === 'number' && Number.isFinite(f.angle) ? f.angle : 0
         const ang = Math.round(angDeg * 60000)
-        return `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${hex1}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${c2}"/></a:gs></a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`
+        return `<a:gradFill><a:gsLst><a:gs pos="0">${srgbWithAlpha(hex1, f.alpha)}</a:gs><a:gs pos="100000">${srgbWithAlpha(c2, f.alpha2 ?? f.alpha)}</a:gs></a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`
       }
       if (f.kind === 'picture') {
         const ref = typeof f.mediaRef === 'string' ? f.mediaRef.trim() : ''
@@ -442,19 +488,20 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       }
       return ''
     }
-    function buildLineXml(src: { line?: { color?: string; width?: number; dash?: string; none?: boolean } }): string {
-      const l = src.line as unknown as { color?: string; width?: number; dash?: string; none?: boolean } | undefined
+    function buildLineXml(src: { line?: { color?: string; width?: number; dash?: string; none?: boolean; alpha?: number } }): string {
+      const l = src.line as unknown as { color?: string; width?: number; dash?: string; none?: boolean; alpha?: number } | undefined
       if (!l) return ''
       if (l.none === true) return '<a:ln><a:noFill/></a:ln>'
       const hasColor = normalizeHex6OrNull(l.color) != null
       const hasWidth = typeof l.width === 'number' && Number.isFinite(l.width) && l.width >= 0
       const hasDash = typeof l.dash === 'string' && l.dash.trim() !== ''
-      if (!hasColor && !hasWidth && !hasDash) return ''
+      const hasAlpha = typeof l.alpha === 'number' && Number.isFinite(l.alpha) && l.alpha >= 0 && l.alpha < 1
+      if (!hasColor && !hasWidth && !hasDash && !hasAlpha) return ''
       let attrs = ''
       if (hasWidth) attrs += ` w="${Math.round((l.width as number) * 12700)}"`
       let inner = ''
       const hex = normalizeHex6OrNull(l.color)
-      if (hex) inner += `<a:solidFill><a:srgbClr val="${hex}"/></a:solidFill>`
+      if (hex) inner += `<a:solidFill>${srgbWithAlpha(hex, l.alpha)}</a:solidFill>`
       if (hasDash) inner += `<a:prstDash val="${xmlEscape((l.dash as string).trim())}"/>`
       return `<a:ln${attrs}>${inner}</a:ln>`
     }
@@ -462,7 +509,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       const xfrm = buildXfrmXml(xEmu, yEmu, cxEmu, cyEmu, src)
       const geom = buildGeomXml(src as { geom?: string }, fallbackGeom)
       const fill = buildFillXml(src as { fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string } }, ridMap)
-      const ln = buildLineXml(src as { line?: { color?: string; width?: number; dash?: string; none?: boolean } })
+      const ln = buildLineXml(src as { line?: { color?: string; width?: number; dash?: string; none?: boolean; alpha?: number } })
       // PowerPoint defaults a missing fill to solid white — that paints over p:bg and looks like "only text".
       const fillXml = fill || '<a:noFill/>'
       return `<p:spPr>${xfrm}${geom}${fillXml}${ln}</p:spPr>`
@@ -470,12 +517,15 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
     let layoutShapesXml = ''
     let slideShapesXml = ''
     for (let bi = 0; bi < blocks.length; bi++) {
-      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; kind?: string; latin?: string; ea?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number; latin?: string; ea?: string }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string }; line?: { color?: string; width?: number; dash?: string; none?: boolean }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
+      const b = blocks[bi] as { x: number; y: number; w: number; h: number; lines: string[]; color?: string; size?: number; spc?: number; lnSpcPct?: number; textFill?: { kind: string; color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number }; kind?: string; latin?: string; ea?: string; paras?: { runs: { text: string; bold?: boolean; italic?: boolean; underline?: boolean; color?: string; size?: number; spc?: number; latin?: string; ea?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number } }[]; level?: number; bullet?: boolean; align?: string }[]; mediaRef?: string; alt?: string; table?: { rows: number; cols: number; cells: (string | null)[][] }; chartLabel?: string; fill?: { kind: string; color?: string; color2?: string; angle?: number; mediaRef?: string; alpha?: number; alpha2?: number }; line?: { color?: string; width?: number; dash?: string; none?: boolean; alpha?: number }; geom?: string; rot?: number; flipH?: boolean; flipV?: boolean }
       if (!b || typeof b.x !== 'number' || typeof b.y !== 'number' || typeof b.w !== 'number' || typeof b.h !== 'number') continue
       const xEmu = pctToEmuX(Math.max(0, Math.min(100, b.x)))
       const yEmu = pctToEmuY(Math.max(0, Math.min(100, b.y)))
-      const cxEmu = pctToEmuCx(Math.max(1, Math.min(100, b.w)))
-      const cyEmu = pctToEmuCy(Math.max(1, Math.min(100, b.h)))
+      // Floor at 0.01%, not 1%. Once thin rules stopped being dropped, the 1% floor turned a 1px
+      // divider (.divider on a 1080px canvas = 0.093% of the height) into ~7px - 11x too thick, and
+      // exactly the kind of "close but wrong" a viewer notices. 0.01% still rounds to >=1 EMU.
+      const cxEmu = pctToEmuCx(Math.max(0.01, Math.min(100, b.w)))
+      const cyEmu = pctToEmuCy(Math.max(0.01, Math.min(100, b.h)))
 
       // image blocks
       if (b.kind === 'image') {
@@ -549,11 +599,14 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
       }
 
       // text blocks (default)
+      const blockLnSpc = typeof b.lnSpcPct === 'number' && Number.isFinite(b.lnSpcPct) && b.lnSpcPct > 0 ? Math.round(b.lnSpcPct) : undefined
+      const blockLnSpcXml = blockLnSpc != null ? `<a:lnSpc><a:spcPct val="${blockLnSpc}"/></a:lnSpc>` : ''
       const useParas = (b.kind == null || b.kind === 'text') && Array.isArray(b.paras) && b.paras.length > 0
       let paras = ''
       if (useParas) {
         const blockColorHex = normalizeHex6OrNull(b.color)
         const blockSize = typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0 ? b.size : undefined
+        const blockSpc = typeof b.spc === 'number' && Number.isFinite(b.spc) && b.spc !== 0 ? b.spc : undefined
         const blockLatin = typeof b.latin === 'string' && b.latin ? b.latin : undefined
         const blockEa = typeof b.ea === 'string' && b.ea ? b.ea : undefined
         for (const para of b.paras!) {
@@ -562,29 +615,32 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
           const hasLvl = typeof para.level === 'number' && Number.isInteger(para.level) && para.level >= 0
           const hasAlgn = para.align === 'l' || para.align === 'ctr' || para.align === 'r'
           const hasBullet = typeof para.bullet === 'boolean'
-          if (hasLvl || hasAlgn || hasBullet) {
+          const hasLnSpc = blockLnSpcXml !== ''
+          if (hasLvl || hasAlgn || hasBullet || hasLnSpc) {
             let attrs = ''
             if (hasLvl) attrs += ` lvl="${para.level}"`
             if (hasAlgn) attrs += ` algn="${para.align}"`
-            let bulletInner = ''
-            if (para.bullet === true) bulletInner = '<a:buChar char="•"/>'
-            else if (para.bullet === false) bulletInner = '<a:buNone/>'
-            if (bulletInner) pPr = `<a:pPr${attrs}>${bulletInner}</a:pPr>`
+            let inner = blockLnSpcXml
+            if (para.bullet === true) inner += '<a:buChar char="•"/>'
+            else if (para.bullet === false) inner += '<a:buNone/>'
+            if (inner) pPr = `<a:pPr${attrs}>${inner}</a:pPr>`
             else pPr = `<a:pPr${attrs}/>`
           }
           let runsXml = ''
           for (const run of runs) {
             const text = typeof run.text === 'string' ? run.text : String(run.text ?? '')
-            const escText = xmlEscape(text)
             let rPrAttrs = ' lang="en-US"'
             if (run.bold) rPrAttrs += ' b="1"'
             if (run.italic) rPrAttrs += ' i="1"'
             if (run.underline) rPrAttrs += ' u="sng"'
             const runSize = typeof run.size === 'number' && Number.isFinite(run.size) && run.size > 0 ? run.size : blockSize
             if (runSize != null) rPrAttrs += ` sz="${Math.round(runSize * MODEL_PX_TO_PT_100)}"`
+            const runSpc = typeof run.spc === 'number' && Number.isFinite(run.spc) ? run.spc : blockSpc
+            if (typeof runSpc === 'number' && runSpc !== 0) rPrAttrs += ` spc="${Math.round(runSpc * MODEL_PX_TO_PT_100)}"`
             const runHex = normalizeHex6OrNull(run.color) ?? blockColorHex
-            let colorFill = ''
-            if (runHex) colorFill = `<a:solidFill><a:srgbClr val="${runHex}"/></a:solidFill>`
+            // Glyph paint order: run's own fill > block textFill > solid colour. A gradient run keeps
+            // background-clip:text looking like the deck instead of a filled rectangle.
+            const colorFill = textFillXml((run.fill ?? (b as { textFill?: { kind: string; color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number } }).textFill) as never, runHex)
             // Declared typefaces: without them PowerPoint substitutes its own default and a deck's
             // look shifts (a CJK deck ends up in the Latin body font).
             const runLatin = run.latin ?? blockLatin
@@ -592,7 +648,7 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
             let fontTags = ''
             if (runLatin) fontTags += `<a:latin typeface="${xmlEscape(runLatin)}"/>`
             if (runEa) fontTags += `<a:ea typeface="${xmlEscape(runEa)}"/>`
-            runsXml += `<a:r><a:rPr${rPrAttrs}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve">${escText}</a:t></a:r>`
+            runsXml += textRunXml(text, rPrAttrs, `${colorFill}${fontTags}`)
           }
           if (runs.length === 0) {
             paras += `<a:p>${pPr}</a:p>`
@@ -605,31 +661,32 @@ export async function deckToPptx(model: DeckModel, opts?: PptxOpts): Promise<Buf
         }
       } else {
         const lines = Array.isArray(b.lines) ? b.lines : []
-        let colorFill = ''
-        if (typeof b.color === 'string' && b.color.trim() !== '') {
-          const cHex = b.color.replace(/^#/, '').toUpperCase()
-          if (/^[0-9A-F]{6}$/.test(cHex)) {
-            colorFill = `<a:solidFill><a:srgbClr val="${cHex}"/></a:solidFill>`
-          }
-        }
+        const blockColorHex = normalizeHex6OrNull(b.color)
+        const colorFill = textFillXml((b as { textFill?: { kind: string; color?: string; color2?: string; angle?: number; alpha?: number; alpha2?: number } }).textFill, blockColorHex)
         let sizeAttr = ''
         if (typeof b.size === 'number' && Number.isFinite(b.size) && b.size > 0) {
           sizeAttr = ` sz="${Math.round(b.size * MODEL_PX_TO_PT_100)}"`
         }
+        // spc: deck tracking (a:rPr@spc is 1/100 pt). Without it a tightened heading measures
+        // narrower than it renders and the pptx wraps the line.
+        if (typeof b.spc === 'number' && Number.isFinite(b.spc) && b.spc !== 0) {
+          sizeAttr += ` spc="${Math.round(b.spc * MODEL_PX_TO_PT_100)}"`
+        }
         let fontTags = ''
         if (typeof b.latin === 'string' && b.latin) fontTags += `<a:latin typeface="${xmlEscape(b.latin)}"/>`
         if (typeof b.ea === 'string' && b.ea) fontTags += `<a:ea typeface="${xmlEscape(b.ea)}"/>`
+        const pPrForLines = blockLnSpcXml ? `<a:pPr>${blockLnSpcXml}</a:pPr>` : ''
         if (lines.length === 0) {
-          paras = `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve"></a:t></a:r></a:p>`
+          paras = `<a:p>${pPrForLines}${textRunXml('', ` lang="en-US"${sizeAttr}`, `${colorFill}${fontTags}`)}</a:p>`
         } else {
           for (const line of lines) {
-            const t = xmlEscape(String(line))
-            paras += `<a:p><a:r><a:rPr lang="en-US"${sizeAttr}>${colorFill}${fontTags}</a:rPr><a:t xml:space="preserve">${t}</a:t></a:r></a:p>`
+            paras += `<a:p>${pPrForLines}${textRunXml(String(line), ` lang="en-US"${sizeAttr}`, `${colorFill}${fontTags}`)}</a:p>`
           }
         }
       }
       const spPr = buildSpPr(xEmu, yEmu, cxEmu, cyEmu, b, 'rect', slideRefToRid)
-      const textShape = `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody>${TEXT_BODY_PR}<a:lstStyle/>${paras}</p:txBody></p:sp>`
+      const bodyPr = (b as { noWrap?: boolean }).noWrap ? TEXT_BODY_PR_NOWRAP : TEXT_BODY_PR
+      const textShape = `<p:sp><p:nvSpPr><p:cNvPr id="${bi + 2}" name="Text ${bi}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>${spPr}<p:txBody>${bodyPr}<a:lstStyle/>${paras}</p:txBody></p:sp>`
       if (decorIndices.has(bi)) layoutShapesXml += textShape
       else slideShapesXml += textShape
     }

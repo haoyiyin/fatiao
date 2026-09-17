@@ -284,6 +284,27 @@ function hashMarkdown(md: string): string {
   return createHash('sha256').update(md).digest('hex')
 }
 
+/**
+ * Pipeline version for HTML→PDF. Bumped when the render pipeline changes
+ * (e.g. vector → raster for decks) so the on-disk .htmlhash cache naturally
+ * misses and the PDF is re-rendered once. Folded into the cache key as
+ * VERSION + "\\n" + wrapHtmlDocument(html, {format}).
+ */
+export const HTML_PDF_PIPELINE_VERSION = "raster-1"
+
+/**
+ * Pure cache key for the HTML→PDF pipeline. Exported for unit-testing
+ * version invalidation without mutating the module.
+ */
+export function htmlPdfCacheKey(
+  html: string,
+  format: PdfPrintFormat | undefined,
+  version: string,
+): string {
+  const wrapped = wrapHtmlDocument(html, { format })
+  return createHash('sha256').update(`${version}\n${wrapped}`).digest('hex')
+}
+
 // ── Serialized queue ──
 // All PDF generation goes through this queue — one BrowserWindow can only
 // handle one load/print cycle at a time.  This prevents races where two
@@ -400,20 +421,68 @@ async function loadHtmlIntoWindow(win: BrowserWindow, html: string): Promise<voi
   }
 }
 
+export function isRasterPdfDeck(html: string, format?: PdfPrintFormat): boolean {
+  if (format === 'deck') return true
+  if (typeof html === 'string' && html.includes('section') && /class\s*=\s*["'][^"']*\bslide\b/.test(html)) {
+    if (/class\s*=\s*["'][^"']*\bdeck\b/.test(html)) return true
+  }
+  return false
+}
+
+async function tryRasterPdf(html: string, pdfFileAbs: string, format?: PdfPrintFormat): Promise<boolean> {
+  // Only decks go raster; keep single decision site (generate.ts) per task
+  if (!isRasterPdfDeck(html, format)) return false
+  try {
+    const { resolveCanvas, captureDeckPngs, assembleRasterHtml } = await import('./rasterPdf')
+    const canvas = resolveCanvas(html)
+    const captured = await captureDeckPngs(html, canvas)
+    if (!captured || captured.pngs.length === 0) return false
+    const assembled = assembleRasterHtml(captured.pngs, canvas)
+    // Reuse JS-off print window; deck pages are full-bleed, no header/footer inside slide
+    const win = await getPdfWindow()
+    const wrapped = wrapHtmlDocument(assembled)
+    await loadHtmlIntoWindow(win, wrapped)
+    const buf = await win.webContents.printToPDF({
+      printBackground: true,
+      preferCSSPageSize: true,
+      displayHeaderFooter: false,
+    })
+    const dir = dirname(pdfFileAbs)
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    const tmp2 = `${pdfFileAbs}.tmp`
+    writeFileSync(tmp2, buf)
+    renameSync(tmp2, pdfFileAbs)
+    return true
+  } catch (e) {
+    console.warn('[rasterPdf] fall back to vector:', (e as Error)?.message ?? String(e))
+    return false
+  }
+}
+
 function generatePdf(html: string, pdfFileAbs: string, opts?: { preferCssPageSize?: boolean; format?: PdfPrintFormat }): Promise<void> {
   return serialized(async () => {
+    // Raster path for decks: one render per slide -> PNG -> assembled doc -> printToPDF
+    // Capture never uses the shared pdf window; assembly/printing reuses it.
+    // On any failure we fall back to vector (existing behaviour) and never fail the export.
+    if (opts?.format === 'deck' || isRasterPdfDeck(html, opts?.format)) {
+      const ok = await tryRasterPdf(html, pdfFileAbs, opts?.format)
+      if (ok) return
+    }
     const win = await getPdfWindow()
 
     const wrapped = wrapHtmlDocument(html, { format: opts?.format })
     await loadHtmlIntoWindow(win, wrapped)
 
     // Print to PDF
+    const isDeck = opts?.format === 'deck'
     const buf = await win.webContents.printToPDF({
       printBackground: true,
       ...(opts?.preferCssPageSize ? { preferCSSPageSize: true } : { pageSize: 'A4' as const }),
-      displayHeaderFooter: true,
-      headerTemplate: '<span></span>',
-      footerTemplate: `<div style="width:100%;text-align:center;font-size:10px;color:#888;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+      displayHeaderFooter: !isDeck,
+      ...(isDeck ? {} : {
+        headerTemplate: '<span></span>',
+        footerTemplate: `<div style="width:100%;text-align:center;font-size:10px;color:#888;"><span class="pageNumber"></span> / <span class="totalPages"></span></div>`,
+      }),
     })
 
     // Write via tmp + rename for crash safety
@@ -499,8 +568,8 @@ export async function ensureHtmlPdfGenerated(
 ): Promise<{ pdfFile: string }> {
   assertSafeArtifactId(doc.id)
 
+  const newHash = htmlPdfCacheKey(doc.html, opts?.format, HTML_PDF_PIPELINE_VERSION)
   const wrappedForHash = wrapHtmlDocument(doc.html, { format: opts?.format })
-  const newHash = createHash('sha256').update(wrappedForHash).digest('hex')
 
   const pdfFileAbs = pdfPath(doc.id)
   if (existsSync(pdfFileAbs)) {

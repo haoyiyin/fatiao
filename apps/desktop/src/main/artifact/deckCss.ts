@@ -1,4 +1,4 @@
-// deckCss.ts — pure headless CSS var/resolver for html-deck flow layout
+// deckCss.ts — pure headless CSS var/resolver for html-slides flow layout
 // ponytail: no flexbox engine, no shadow parsing, no per-line text wrapping metrics. Ceiling: full CSS cascade.
 // ponytail: depth cap 10 on var() recursion; skip combinators/pseudo. Upgrade when full selector engine needed.
 
@@ -173,7 +173,7 @@ export function parseDeckStyles(html: string): DeckStyles {
       // (measured: 49 rules, 0 vars, deck exported white with default text colours).
       // Quote-aware: the Google Fonts URL itself contains ';' (wght@300;400;500),
       // so a plain [^;]* stops inside the URL and the leftover tail eats ':root'.
-      css = css.replace(/@(?:import|charset|namespace|use|layer)\s+(?:[^;"'{}]|"[^"]*"|'[^']*')*;/gi, '')
+      css = css.replace(/@(?:import|charset|namespace|use|layer)\s+(?:[^;"'{}()]|\([^)]*\)|"[^"]*"|'[^']*')*;/gi, '')
       const re = /([^{}]+)\{([^{}]*)\}/g
       let m: RegExpExecArray | null
       while ((m = re.exec(css))) {
