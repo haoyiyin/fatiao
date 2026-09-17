@@ -1,4 +1,4 @@
-// deckCss.ts — pure headless CSS var/resolver for html-slides flow layout
+// deckCss.ts — pure headless CSS var/resolver for fatiao-slides flow layout
 // ponytail: no flexbox engine, no shadow parsing, no per-line text wrapping metrics. Ceiling: full CSS cascade.
 // ponytail: depth cap 10 on var() recursion; skip combinators/pseudo. Upgrade when full selector engine needed.
 

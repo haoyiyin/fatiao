@@ -84,7 +84,7 @@ These are not extracted from a single source — they are generic scaffolds for 
 
 This catalog is **slides only** (16:9, `1920×1080`). `templates/full-decks/xhs-post/` is a
 portrait **3:4 @ 810×1080** 小红书 图文 template that ships with the design system; it is **not**
-part of this catalog and the html-slides skill must not use it — a portrait page is not a slide
+part of this catalog and the fatiao-slides skill must not use it — a portrait page is not a slide
 (SKILL.md §Scope).
 
 Each folder: `index.html`, scoped `style.css` (prefixed `.tpl-<name>`), `README.md`.

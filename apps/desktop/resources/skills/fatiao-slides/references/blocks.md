@@ -1,6 +1,6 @@
 # Block model — a slide is data, not just markup
 
-The html-slides skill no longer asks you to hand-write arbitrary HTML/CSS. Each
+The fatiao-slides skill no longer asks you to hand-write arbitrary HTML/CSS. Each
 slide is **one family plus a list of positioned blocks** on a **fixed
 1920×1080 canvas**. The HTML you author is one rendering of that data — the
 engine can also render block JSON directly.

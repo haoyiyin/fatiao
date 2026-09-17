@@ -56,9 +56,9 @@ const cases = [
     '',
     'Steps here.',
   ].join('\n')],
-  ['inner quotes in the description', 'html-slides', [
+  ['inner quotes in the description', 'sample-slides', [
     '---',
-    'name: html-slides',
+    'name: sample-slides',
     'description: "Use when the deliverable is slides — keynote / "pitch deck" / 演讲稿."',
     '---',
     '',

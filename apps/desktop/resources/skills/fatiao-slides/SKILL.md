@@ -1,6 +1,6 @@
 ---
-name: html-slides
-description: "**Read this file before writing any slides HTML** — a hand-rolled page of loose <section>s (`100vh` scroll deck, no `.deck` canvas) is not a slides file: it is measured against the whole document, so the PPTX prints its text on top of itself. Use this skill when the deliverable is a **slide presentation** — 幻灯片 / 演示 / PPT / slides / keynote / pitch deck / 演讲稿 (the talk's slides). Always a **single .html file** edited in the app's slides editor, always a 16:9 1920×1080 slides — never .pptx. This skill makes SLIDES ONLY: it does not make 信息图 / infographics, 海报 / posters, 竖版图 / portrait images, 小红书图文 / social carousels, 落地页 / landing pages or 产品单页 / one-pagers — for those, say the request is outside this skill instead of producing a slides (long-form documents → markdown-docs, tables → csv-tables). Also use when reading an existing PowerPoint (.pptx) to extract its outline, notes or images, or when the user wants an existing .pptx modified in place."
+name: fatiao-slides
+description: "**Read this file before writing any slides HTML** — a hand-rolled page of loose <section>s (`100vh` scroll deck, no `.deck` canvas) is not a slides file: it is measured against the whole document, so the PPTX prints its text on top of itself. Use this skill when the deliverable is a **slide presentation** — 幻灯片 / 演示 / PPT / slides / keynote / pitch deck / 演讲稿 (the talk's slides). Always a **single .html file** edited in the app's slides editor, always a 16:9 1920×1080 slides — never .pptx. This skill makes SLIDES ONLY: it does not make 信息图 / infographics, 海报 / posters, 竖版图 / portrait images, 小红书图文 / social carousels, 落地页 / landing pages or 产品单页 / one-pagers — for those, say the request is outside this skill instead of producing a slides (long-form documents → fatiao-docs, tables → fatiao-sheets). Also use when reading an existing PowerPoint (.pptx) to extract its outline, notes or images, or when the user wants an existing .pptx modified in place."
 license: MIT (html-ppt design system by lewis) + Fatiao editor contract
 ---
 
@@ -31,8 +31,8 @@ do **not** build slides — they are the wrong artifact and the user will have t
 | 信息图 / infographic / 长图 | one tall graphic, not an ordered sequence of 16:9 pages |
 | 海报 / 竖版图 / 小红书图文 / Instagram carousel | portrait output — the slide canvas is 16:9 and must stay that way |
 | 落地页 / landing page / 产品单页 / one-pager | a web page, not slides: no page order |
-| 报告 / 长文 / 文档 | use `markdown-docs` |
-| 表格 / 数据表 | use `csv-tables` |
+| 报告 / 长文 / 文档 | use `fatiao-docs` |
+| 表格 / 数据表 | use `fatiao-sheets` |
 
 If the user asks for slides *and* one of the above, build the slides and say the other one is
 outside this skill. `templates/full-decks/xhs-post/` is a portrait 小红书 template that ships with the

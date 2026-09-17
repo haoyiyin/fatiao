@@ -124,7 +124,7 @@ function tmpFile(buf, name){
   ok((model.slides[1].bg||'').toUpperCase()==='#FFFFFF', `inner page stays white got ${model.slides[1].bg}`)
 }
 
-// 3f. flow deck (html-slides skill) — dark bg, styled h1, cards with surface fill at distinct x
+// 3f. flow deck (fatiao-slides skill) — dark bg, styled h1, cards with surface fill at distinct x
 {
   const html = `<!doctype html><html><head><style>
 :root{--bg:#1a1b26;--text-1:#c0caf5;--accent:#7aa2f7;--surface:#24283b;--grad:linear-gradient(135deg,#7aa2f7 0%,#bb9af7 100%);--radius:12px}

@@ -32,9 +32,9 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'caveman',
   'ponytail',
   // work
-  'markdown-docs',
-  'csv-tables',
-  'html-slides',
+  'fatiao-docs',
+  'fatiao-sheets',
+  'fatiao-slides',
   'pdf',
   'nano-pdf',
   'ocr-and-documents',
