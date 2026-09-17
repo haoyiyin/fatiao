@@ -22,4 +22,19 @@ assert(src.includes('onCompositionEnd'), 'compositionend')
 assert(src.includes('if (composingRef.current) return'), 'skip rebuild/setText/focus while composing')
 assert(/e\.keyCode === 229/.test(src), 'keydown 229 marks composing')
 assert(/syncEmptyAttr\(root, true\)/.test(src), 'drop placeholder as soon as composing')
+
+// Placeholder must re-sync on every editable mutation (paste / chip insert+remove),
+// not only when the chip id set changed.
+const obsMatch = src.match(/new MutationObserver\(\(\) => \{([\s\S]*?)\}\)\s*\n\s*observer\.observe/)
+assert(obsMatch, 'MutationObserver callback is discoverable in source')
+const obsBody = obsMatch ? obsMatch[1] : ''
+assert(/syncEmptyAttr\(root, false\)/.test(obsBody), 'observer re-syncs placeholder (syncEmptyAttr(root, false))')
+assert(
+  /if \(composingRef\.current\) return[\s\S]*syncEmptyAttr\(root, false\)/.test(obsBody),
+  'observer syncs placeholder after the composing guard (IME path unchanged)',
+)
+assert(
+  /syncEmptyAttr\(root, false\)[\s\S]*getKbIds\(root\)/.test(obsBody),
+  'observer syncs placeholder before the chip-id early return (fires even when ids unchanged)',
+)
 console.log('All IME checks passed')

@@ -419,6 +419,9 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       if (!root) return
       const observer = new MutationObserver(() => {
         if (composingRef.current) return
+        // Re-sync the placeholder overlay on EVERY editable mutation (paste,
+        // chip insert/remove, etc.), not only when the chip id set changed.
+        syncEmptyAttr(root, false)
         const domIds = getKbIds(root)
         if (arraysEqual(domIds, knownIdsRef.current)) return
         knownIdsRef.current = domIds

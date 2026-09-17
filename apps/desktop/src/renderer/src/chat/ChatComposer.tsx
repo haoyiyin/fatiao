@@ -349,25 +349,34 @@ export default function ChatComposer({
   // Legacy suggestion chip fill (kept for other fillers). New hero chips auto-send via onSend.
 
   // Restore unsent text for THIS session; persist it on unmount so a switch does not leak.
+  // Restore runs once per sessionId: `dispatch` is a fresh function on every SessionProvider
+  // render (state/SessionContext.tsx), so this effect re-runs on every store dispatch —
+  // re-applying the stash would rebuild the editable DOM and slam the caret to the end
+  // mid-edit (setText -> rebuildDom -> placeCaretEnd).
+  const restoredSidRef = useRef<string | null>(null)
   useEffect(() => {
     const sid = store.activeSessionId
     if (!sid) return
-    const stash = composerStash.get(sid)
-    if (stash) {
-      chipInputRef.current?.setText(stash.text)
-      textRef.current = stash.text
-      setHasText(stash.text.trim().length > 0)
-      if (stash.attachments.length) {
-        setPendingAttachments(stash.attachments)
-        for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+    const firstForSession = restoredSidRef.current !== sid
+    restoredSidRef.current = sid
+    if (firstForSession) {
+      const stash = composerStash.get(sid)
+      if (stash) {
+        chipInputRef.current?.setText(stash.text)
+        textRef.current = stash.text
+        setHasText(stash.text.trim().length > 0)
+        if (stash.attachments.length) {
+          setPendingAttachments(stash.attachments)
+          for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        }
       }
-    }
-    const s = storeRef.current.sessions.find((x) => x.id === sid)
-    const draft = s?.draftAttachments
-    if (draft && draft.length > 0) {
-      setPendingAttachments((prev) => [...prev, ...draft])
-      for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [] })
+      const s = storeRef.current.sessions.find((x) => x.id === sid)
+      const draft = s?.draftAttachments
+      if (draft && draft.length > 0) {
+        setPendingAttachments((prev) => [...prev, ...draft])
+        for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
+        dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [] })
+      }
     }
     return () => {
       stashNow(textRef.current, attachmentsRef.current)
