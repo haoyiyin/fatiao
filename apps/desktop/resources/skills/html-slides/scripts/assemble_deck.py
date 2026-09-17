@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Assemble a Fatiao-ready starter slides from html-ppt tokens.
+
+Fatiao's editor now runs the native html-ppt runtime (1920×1080):
+- single self-contained HTML (CSS inlined, runtime inlined as <script>)
+- CDN webfonts allowed (fonts.css @import kept)
+
+    python scripts/assemble_deck.py --audience tech-share [--out deck.html]
+    python scripts/assemble_deck.py --theme aurora [--out deck.html]
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+ASSETS = ROOT / "assets"
+THEMES = ASSETS / "themes"
+
+W, H = 1920, 1080
+
+# Fatiao: no layout override needed. base.css already sizes the 1920×1080
+# canvas and runtime.js scales it + drives .slide.is-active (position:absolute;
+# inset:0). The filmstrip reads data-page; overriding .slide breaks it.
+FATIAO_OVERRIDE = ""
+
+
+def escape_inline_js(js: str) -> str:
+    """Make JS safe to embed inside a <script> element.
+
+    runtime.js documents its own presenter escaping in a plain line comment that
+    contains a literal `</script>`. Inlining it verbatim made the HTML parser end the
+    script there, so everything after (~29 KB: presenter template, keyboard nav, hash
+    paging, canvas fit) was parsed as MARKUP: no slide ended up .is-active and the
+    presenter's four cards rendered inside the slides. Escaping fixes slides that are
+    otherwise silently half-broken.
+    """
+    return js.replace("</script", "<\\/script").replace("<!--", "<\\!--")
+
+
+def escape_inline_css(css: str) -> str:
+    """`</style>` inside a CSS comment would end the style element early."""
+    return css.replace("</style", "<\\/style")
+
+
+def load_text(p: Path) -> str:
+    return p.read_text(encoding="utf-8")
+
+
+def load_theme(name: str) -> str:
+    p = THEMES / f"{name}.css"
+    if not p.is_file():
+        available = sorted(x.stem for x in THEMES.glob("*.css"))
+        raise SystemExit(f"unknown theme {name!r}. available: {', '.join(available)}")
+    return load_text(p)
+
+
+# The starter is both the teaching example and the laziest path an agent can take (generate,
+# swap the copy, ship) — so it must already be varied: one family per page, no repeats. The
+# previous 2-page starter opened cover + a 3-equal-card grid, and agents cloned that grid onto
+# every remaining page; the slides came out monotonous even though the family list was right there.
+# Built from templates/single-page so it can never drift from the family catalog.
+# The 16 composition families, in the order references/layouts.md documents them. Each page picks
+# one per page and never repeats one (see SKILL.md §Composition). templates/single-page/ also
+# holds older one-off layouts; they are usable, but they are not the composition vocabulary.
+FAMILIES = (
+    "cover-split",
+    "hero-number",
+    "dual-compare",
+    "asym-2-1",
+    "bleed-image",
+    "quote-large",
+    "steps-vertical",
+    "timeline-h",
+    "compare-weighted",
+    "terminal",
+    "table-sparse",
+    "mosaic",
+    "roadmap",
+    "cta-closing",
+    "flow-pipeline",
+    "section-break",
+    "chart-bars",
+    "chart-trend",
+    "matrix-2x2",
+    "stack-layers",
+)
+
+# Audience -> candidate themes, in rotation order. The first entry of each list is deliberately NOT
+# tokyo-night: the old `--theme` default meant ~90% of slides came out tokyo-night, because the agent
+# copies the documented command and never revisits the theme. Same mapping as SKILL.md's theme map.
+AUDIENCES = {
+    "tech-share": ("poster-acid", "noir-brass", "dracula", "gruvbox-dark", "tokyo-night"),
+    "exec": ("grotesk-bone", "corporate-clean", "swiss-grid", "arctic-cool"),
+    "pitch": ("pitch-deck-vc", "japanese-minimal", "aurora"),
+    "editorial": ("editorial-serif", "magazine-bold", "japanese-minimal"),
+    "social": ("xiaohongshu-white", "soft-pastel"),
+    "academic": ("academic-paper",),
+    "cyber": ("terminal-green", "poster-acid", "blueprint"),
+}
+# No audience given: rotate over a spread of looks, also not starting at tokyo-night.
+DEFAULT_ROTATION = ("poster-acid", "grotesk-bone", "noir-brass", "editorial-serif", "bauhaus",
+                    "memphis-pop", "terminal-green", "aurora", "corporate-clean", "swiss-grid",
+                    "magazine-bold", "arctic-cool", "dracula", "tokyo-night")
+
+
+def _rotation_state_path(audience: str | None = None) -> Path:
+    """Where the last auto-picked theme is remembered.
+
+    Keyed by the working directory and kept in the OS temp dir: several slides built in one session
+    rotate instead of repeating, and nothing lands next to the user's deliverables.
+    """
+    key = hashlib.sha1((str(Path.cwd()) + "|" + (audience or "")).encode("utf-8")).hexdigest()[:8]
+    return Path(tempfile.gettempdir()) / f"fatiao-deck-theme-{key}.json"
+
+
+def resolve_theme(explicit, audience, out):
+    """(theme, why). An explicit --theme always wins; otherwise rotate within the audience list."""
+    if explicit:
+        return explicit, "explicit --theme"
+    candidates = AUDIENCES.get(audience or "", DEFAULT_ROTATION)
+    state = _rotation_state_path(audience)
+    # Advance an INDEX, do not just avoid the previous name: skipping only the last pick oscillates
+    # between the first two themes instead of walking the list (measured: run3 == run1).
+    prev = -1
+    try:
+        prev = int(json.loads(state.read_text(encoding="utf-8")).get("i", -1))
+    except Exception:
+        prev = -1
+    idx = (prev + 1) % len(candidates)
+    pick = candidates[idx]
+    try:
+        state.write_text(json.dumps({"i": idx, "last": pick}), encoding="utf-8")
+    except Exception:
+        # A read-only temp dir must never break a build; derive the choice from the output path so
+        # two slides still differ.
+        digest = hashlib.sha1(str(out or pick).encode("utf-8")).hexdigest()
+        idx = int(digest[:8], 16) % len(candidates)
+        pick = candidates[idx]
+    where = "audience=" + audience if audience in AUDIENCES else "default"
+    return pick, ("auto-picked, rotation %d/%d, %s - pass --theme to choose"
+                  % (idx + 1, len(candidates), where))
+
+
+STARTER_FAMILIES = ("cover-split", "hero-number", "asym-2-1", "steps-vertical", "cta-closing")
+
+
+def build_starter_body() -> str:
+    sections = "\n".join(_load_layout_section(s, page=i) for i, s in enumerate(STARTER_FAMILIES, 1))
+    return f'<div class="deck">\n{sections}\n</div>'
+
+
+def _load_layout_section(slug: str, page: int = 1) -> str:
+    """Extract the <section class="slide ...>...</section> block from a single-page layout."""
+    safe = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+    if not safe.match(slug):
+        raise SystemExit(f"invalid layout slug {slug!r}")
+    tpl = ROOT / "templates" / "single-page" / f"{slug}.html"
+    if not tpl.is_file():
+        avail = sorted(p.stem for p in (ROOT / "templates" / "single-page").glob("*.html"))
+        raise SystemExit(f"unknown layout {slug!r}. available: {', '.join(avail)}")
+    text = tpl.read_text(encoding="utf-8")
+    m = re.search(r'<section\b[^>]*\bclass="[^"]*\bslide\b[^"]*"[^>]*>.*?</section>', text, re.S | re.I)
+    if not m:
+        raise SystemExit(f"layout {slug!r} has no <section class=\"slide\">")
+    sec = re.sub(r'\s*data-page="[^"]*"', "", m.group(0), count=1)
+    # Only page 1 is active on load — the shipped full slide templates do the same — and runtime.js
+    # re-toggles .is-active on every slide at init, so the extras only matter before the script runs.
+    if page > 1:
+        sec = sec.replace(" is-active", "", 1)
+    return sec.replace("<section", f'<section data-page="{page}"', 1)
+
+
+def _style_block(theme: str) -> str:
+    parts: list[str] = []
+    fonts_path = ASSETS / "fonts.css"
+    if fonts_path.is_file():
+        parts.append(load_text(fonts_path).strip())
+    parts.append(load_text(ASSETS / "base.css"))
+    parts.append(load_theme(theme))  # themes only override :root
+    parts.append(FATIAO_OVERRIDE)
+    return escape_inline_css("\n".join(parts))
+
+
+def _script_block() -> str:
+    """Inlined runtime.js as the slides's script tail.
+
+    Motion is deliberately absent: animations cannot be exported (the PDF is one screenshot per page
+    and the PPTX is a static picture per figure), so the skill does not ship animation CSS or the
+    canvas FX runtime at all. runtime.js stays - it drives which slide is visible, which is state,
+    not motion.
+    """
+    out = ""
+    for p in (ASSETS / "runtime.js",):
+        if not p.is_file():
+            continue
+        js = escape_inline_js(load_text(p))
+        if js.strip():
+            out += f"<script>\n{js}\n</script>\n"
+    return out
+
+
+def _page(theme: str, title: str, body: str) -> str:
+    return (
+        "<!doctype html>\n"
+        '<html lang="zh-CN">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        f"<title>{title}</title>\n"
+        "<style>\n"
+        f"{_style_block(theme)}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        f"{body}\n"
+        f"{_script_block()}"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def assemble(theme: str) -> str:
+    return _page(theme, f"Slides · {theme}", build_starter_body())
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--theme", default=None, help="explicit theme name (wins over --audience)")
+    ap.add_argument("--audience", default=None, help="audience kind (tech-share / exec / pitch / editorial / social / academic / cyber); the theme rotates within its list")
+    ap.add_argument("--out", type=Path, default=None)
+    ap.add_argument("--list-themes", action="store_true")
+    ap.add_argument("--layout", type=str, default=None, help="single-page family slug (e.g. hero-number)")
+    ap.add_argument("--list-layouts", action="store_true", help="list available layout slugs")
+    args = ap.parse_args()
+    if args.audience is not None and args.audience not in AUDIENCES:
+        raise SystemExit("unknown audience %r. choose one of: %s" % (args.audience, ", ".join(AUDIENCES)))
+    if args.list_themes:
+        print("\n".join(sorted(p.stem for p in THEMES.glob("*.css"))))
+        return
+    if args.list_layouts:
+        single = ROOT / "templates" / "single-page"
+        slugs = sorted(p.stem for p in single.glob("*.html"))
+        known = set(slugs)
+        # The 16 families lead: they are the composition vocabulary, each page takes one and
+        # never repeats one. Older one-off layouts follow — still usable, just not part of that set.
+        fam = [s for s in FAMILIES if s in known]
+        print("\n".join(fam + [s for s in slugs if s not in set(fam)]))
+        return
+    theme, why = resolve_theme(args.theme, args.audience, args.out)
+    print(f"theme={theme} ({why})")
+    if args.layout is not None:
+        section = _load_layout_section(args.layout)
+        html = _page(
+            theme,
+            f"Slides · {theme} · {args.layout}",
+            f'<div class="deck">\n{section}\n</div>',
+        )
+        if args.out:
+            args.out.write_text(html, encoding="utf-8")
+            print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme} layout={args.layout}")
+        else:
+            sys.stdout.buffer.write(html.encode("utf-8"))
+        return
+    html = assemble(theme)
+    if args.out:
+        args.out.write_text(html, encoding="utf-8")
+        print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme}")
+    else:
+        sys.stdout.buffer.write(html.encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()

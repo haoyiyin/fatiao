@@ -1,0 +1,19 @@
+/* theme: grotesk-bone — 骨白纸感 + 朱红：Space Grotesk 标题，细线分隔，编辑式留白 */
+:root{
+  --bg:#f3f0e9;--bg-soft:#ece8df;--surface:#ffffff;--surface-2:#e9e4da;
+  --border:#dcd6c9;--border-strong:#c4bcab;
+  --text-1:#151515;--text-2:#4a4740;--text-3:#8a857a;
+  --accent:#ff4a17;--accent-2:#1b3a8c;--accent-3:#0f8f6f;
+  --good:#0f8f6f;--warn:#c98a12;--bad:#d33a2c;
+  --grad:linear-gradient(135deg,#ff4a17,#1b3a8c);
+  --grad-soft:linear-gradient(135deg,#f7f4ee,#ece8df);
+  --radius:4px;--radius-sm:3px;--radius-lg:8px;
+  --shadow:0 1px 0 rgba(21,21,21,.06);--shadow-lg:0 18px 40px rgba(21,21,21,.10);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-display:'Space Grotesk','Inter','Noto Sans SC',sans-serif;
+  --letter-tight:-.035em;
+}
+/* Editorial voice: a hairline rule above display type instead of a filled card. */
+h1.title,.h1,h2.title,.h2{border-top:1px solid var(--text-1);padding-top:.22em}
+.kicker,.eyebrow{color:var(--accent);letter-spacing:.14em}
+.divider-accent{height:4px;width:56px}

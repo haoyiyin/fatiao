@@ -34,7 +34,7 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   // work
   'markdown-docs',
   'csv-tables',
-  'html-deck',
+  'html-slides',
   'pdf',
   'nano-pdf',
   'ocr-and-documents',

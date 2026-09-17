@@ -1,0 +1,20 @@
+/* theme: noir-brass — 深夜古典：Playfair Display 高对比衬线 + 黄铜色，等宽字体做标注 */
+:root{
+  --bg:#0e0e10;--bg-soft:#141418;--surface:#17171b;--surface-2:#1f1f24;
+  --border:#2c2c33;--border-strong:#3a3a43;
+  --text-1:#ede6d8;--text-2:#b3aa99;--text-3:#7d7668;
+  --accent:#c8a24a;--accent-2:#6e7bb5;--accent-3:#b8705a;
+  --good:#7fa76a;--warn:#c8a24a;--bad:#b8544a;
+  --grad:linear-gradient(135deg,#c8a24a,#6e7bb5);
+  --grad-soft:linear-gradient(135deg,#17171b,#1f1f24);
+  --radius:2px;--radius-sm:2px;--radius-lg:4px;
+  --shadow:none;--shadow-lg:0 24px 60px rgba(0,0,0,.5);
+  --font-sans:'Inter','Noto Sans SC',sans-serif;
+  --font-serif:'Playfair Display','Noto Serif SC',Georgia,serif;
+  --font-display:'Playfair Display','Noto Serif SC',Georgia,serif;
+  --letter-tight:-.02em;
+}
+/* Evening voice: display type is a high-contrast serif, captions are mono and brass. */
+.kicker,.eyebrow{font-family:'IBM Plex Mono','JetBrains Mono',monospace;color:var(--accent);letter-spacing:.18em}
+.dim2,.mono{font-family:'IBM Plex Mono','JetBrains Mono',monospace}
+.divider-accent{height:2px;width:88px}
