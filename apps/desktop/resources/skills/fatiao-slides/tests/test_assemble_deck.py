@@ -74,6 +74,28 @@ with _tf.TemporaryDirectory() as _td:
     check("H5 fails a canvas-less flow deck", _b.returncode == 1 and "H5" in _b.stdout and "no .deck canvas" in _b.stdout,
           _b.stdout[-200:])
 
+# Style discovery previews must ROTATE, not repeat. A documented trio ("--theme poster-acid ...
+# --theme grotesk-bone ... --theme noir-brass") was copied verbatim every session, so every user saw the same
+# three "templates"; the slots are chosen by the tool now, so two runs in one project must differ.
+with _tf.TemporaryDirectory() as _td3:
+    _trios = []
+    for _i in (1, 2):
+        _d = Path(_td3) / "covers" / f"r{_i}"
+        _r = _sp.run([sys.executable, str(SCRIPT), "--audience", "tech-share", "--style-slots", str(_d)],
+                     capture_output=True, text=True, cwd=_td3)
+        _themes = re.findall(r"theme=([a-z0-9-]+)", _r.stdout)
+        check(f"style slots run {_i}: three covers written", len(_themes) == 3 and all((_d / f"cover-{j}.html").exists() for j in (1, 2, 3)),
+              f"expected 3 covers, got {_themes}")
+        check(f"style slots run {_i}: three distinct themes", len(set(_themes)) == 3, f"duplicate theme in {_themes}")
+        # '<div class="deck">' (not a bare class="deck" count): the inlined runtime documents its own
+        # data-w/data-h override in a comment, so the bare string appears twice.
+        check(f"style slots run {_i}: covers carry a .deck canvas",
+              all('<div class="deck">' in (_d / f"cover-{j}.html").read_text(encoding="utf-8") for j in (1, 2, 3)),
+              "cover without a .deck canvas")
+        _trios.append(tuple(_themes))
+    check("style slots rotate between runs", _trios[0] != _trios[1], f"same trio twice: {_trios[0]}")
+
+
 
 # Motion is deliberately absent: animation CSS cannot be exported (the PDF is one screenshot per page,
 # the PPTX is a static picture per figure), so the assembler inlines neither animations.css nor the

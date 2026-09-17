@@ -60,30 +60,35 @@ Always three, always different:
 
 | slot | source |
 |---|---|
-| **safe** | the first entry of the audience line in the theme map below (familiar, readable) |
-| **bold** | a theme with a distinctive display face — `poster-acid`, `noir-brass`, `grotesk-bone`, `neo-brutalism`, `sharp-mono`, `editorial-serif`, `magazine-bold`, `terminal-green`, `bauhaus`, `memphis-pop` |
-| **wildcard** | a second bold theme, or a look you compose yourself from `references/graphics.md` + the tokens |
+| **safe** | a theme from the audience line in the map below, rotating within it (familiar, readable) |
+| **bold** | a theme with its own display face — doc'd in the tool as “overrides `--font-display`” |
+| **wildcard** | a second display-face theme, or a look you compose yourself from `references/graphics.md` + the tokens |
 
-For each slot, generate the slides's **real first slide** — its actual title, subtitle and author/date from the
-brief, not the starter's placeholder copy:
+**Do not pick the three themes yourself and do not hardcode theme names.** 24 of the 39 themes carry a
+display face, the slots rotate per project + audience, and repeating last session's trio is exactly what
+makes the choice feel like a fixed menu. Three is the default; if the user asks for more options, run the
+command again (or `--theme <one they named> --layout cover-split --out work/cover-N.html`) and offer that
+many. One command writes all three covers:
 
 ```bash
-python scripts/assemble_deck.py --theme poster-acid  --layout cover-split --out work/style-a.html
-python scripts/assemble_deck.py --theme grotesk-bone --layout cover-split --out work/style-b.html
-python scripts/assemble_deck.py --theme noir-brass   --layout cover-split --out work/style-c.html
+python scripts/assemble_deck.py --audience tech-share --style-slots work/
+# -> work/cover-1.html cover-2.html cover-3.html
+#    stdout maps 1/2/3 -> safe/bold/wildcard + the theme behind each
 ```
 
-Edit each one's copy to the real cover, `artifact.import` all three, then `ask_user_question` (header
-"Style") offering the three by how they look — not by theme id. Only after the pick do you compose the full
-slides with that theme.
+The mapping is yours to read, not the user's to see. Edit each cover's copy to the deck's **real first slide**
+— its actual title, subtitle and author/date from the brief, not the starter placeholder — then
+`artifact.import` all three and `ask_user_question` (header "Style") in the same order as the filenames
+(cover-1 = first option), describing them **by how they look** — never by theme id.
 
 **The previews are slides, not mock-ups — never render process text on them.** No `Style A/B/C`, no theme
 names or slugs, no `preview` / `template` / `option`, no notes about the briefing ("safe option", "for
 internal use"). If a preview needs chrome, use real slides chrome: slides title, date, author, company, page
 number. Read the rendered text before importing and fix anything internal.
 
-If the user named a theme, honour it as one slot and build the other two around it. If they say "you pick",
-skip the previews and use the audience line in the theme map (the first entry).
+If the user named a theme, honour it as one slot and build the other two around it (still one command per
+slot: `--theme <theirs> --layout cover-split --out work/cover-1.html`, then `--style-slots` for the rest). If
+they say "you pick", skip the previews and use the audience line in the theme map.
 
 ## Composition — decide this before writing a single slide
 
@@ -115,6 +120,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    python scripts/assemble_deck.py --theme aurora --out slides.html          # or name one explicitly
    python scripts/assemble_deck.py --list-themes
    python scripts/assemble_deck.py --layout hero-number --out one.html   # single-family starter
+   python scripts/assemble_deck.py --audience tech-share --style-slots work/   # the three previews (§Style discovery)
    python scripts/assemble_deck.py --list-layouts                          # the 16 families
    ```
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).

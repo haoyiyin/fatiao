@@ -150,6 +150,81 @@ def resolve_theme(explicit, audience, out):
 
 STARTER_FAMILIES = ("cover-split", "hero-number", "asym-2-1", "steps-vertical", "cta-closing")
 
+# ── style-slot previews ────────────────────────────────────────────────
+# The style-discovery step shows three real covers and lets the user pick. The three THEMES must not be
+# copyable constants: a documented example ("--theme poster-acid --theme grotesk-bone --theme noir-brass")
+# was copied verbatim every session, so every user saw the same trio. The slots are therefore picked by
+# this tool, rotating per (cwd, audience); the docs show the command, not theme names.
+
+def strong_display_themes() -> list[str]:
+    """Themes that give the display face its own family.
+
+    Derived from the CSS (a theme overriding --font-display) instead of a hardcoded list: base.css sets
+    --font-display: var(--font-sans), so a theme that keeps that line can only vary colour, not the
+    skeleton - those are the quiet ones and they make poor "bold" slots.
+    """
+    out = []
+    for css_path in sorted(THEMES.glob("*.css")):
+        css = css_path.read_text(encoding="utf-8")
+        for m in re.finditer(r"--font-display\s*:\s*([^;]+);", css):
+            if "var(--font-sans)" not in m.group(1):
+                out.append(css_path.stem)
+                break
+    return out
+
+def _style_state_path(audience: str | None) -> Path:
+    """Separate from the theme-rotation state: resolve_theme rewrites its file wholesale."""
+    key = hashlib.sha1((str(Path.cwd()) + "|" + (audience or "")).encode("utf-8")).hexdigest()[:8]
+    return Path(tempfile.gettempdir()) / f"fatiao-deck-styles-{key}.json"
+
+def pick_style_slots(audience: str | None) -> tuple[list[str], str]:
+    """(themes, why) for safe / bold / wildcard - three distinct themes, advancing each run.
+
+    All three advance: a fixed "safe" pick meant the same theme came back every session for the same
+    audience, which is half of what made the trio look like a fixed menu.
+    """
+    audience_line = AUDIENCES.get(audience or "", DEFAULT_ROTATION)
+    state = _style_state_path(audience)
+    n = 0
+    try:
+        n = int(json.loads(state.read_text(encoding="utf-8")).get("n", 0))
+    except Exception:
+        n = 0
+    safe = audience_line[n % len(audience_line)]
+    strong = [t for t in strong_display_themes() if t != safe] or [t for t in DEFAULT_ROTATION if t != safe]
+    bold = strong[n % len(strong)]
+    wildcard = strong[(n + max(1, len(strong) // 2)) % len(strong)]
+    if wildcard == bold:
+        wildcard = strong[(n + 1) % len(strong)]
+    try:
+        state.write_text(json.dumps({"n": n + 1, "last": [safe, bold, wildcard]}), encoding="utf-8")
+    except Exception:
+        pass  # a read-only temp dir must never break a build
+    where = "audience=" + audience if audience in AUDIENCES else "default"
+    why = ("%s: safe rotates in its line (%d), bold/wildcard over %d display-face themes"
+           % (where, len(audience_line), len(strong)))
+    return [safe, bold, wildcard], why
+
+def write_style_slots(audience: str | None, outdir: Path) -> list[tuple[Path, str]]:
+    """Three cover-split starters, one per slot. Filenames stay neutral (cover-1/2/3 = the order the
+    options are offered in); the theme mapping goes to stderr for the agent, never onto the slide."""
+    slots, why = pick_style_slots(audience)
+    outdir.mkdir(parents=True, exist_ok=True)
+    written: list[tuple[Path, str]] = []
+    section = _load_layout_section("cover-split")
+    for i, theme in enumerate(slots, 1):
+        path = outdir / f"cover-{i}.html"
+        path.write_text(
+            _page(theme, f"Slides · {theme}", f'<div class="deck">\n{section}\n</div>'),
+            encoding="utf-8",
+        )
+        written.append((path, theme))
+    print("style slots (replace each cover's copy with the real title/subtitle/date):")
+    for (path, theme), slot in zip(written, ("safe", "bold", "wildcard")):
+        print(f"  {path}  [{slot}] theme={theme}")
+    print(f"  chosen: {why}", file=sys.stderr)
+    return written
+
 
 def build_starter_body() -> str:
     sections = "\n".join(_load_layout_section(s, page=i) for i, s in enumerate(STARTER_FAMILIES, 1))
@@ -237,6 +312,8 @@ def main() -> None:
     ap.add_argument("--list-themes", action="store_true")
     ap.add_argument("--layout", type=str, default=None, help="single-page family slug (e.g. hero-number)")
     ap.add_argument("--list-layouts", action="store_true", help="list available layout slugs")
+    ap.add_argument("--style-slots", type=Path, default=None, metavar="DIR",
+                    help="write three cover-split previews (safe/bold/wildcard themes, rotated) into DIR")
     args = ap.parse_args()
     if args.audience is not None and args.audience not in AUDIENCES:
         raise SystemExit("unknown audience %r. choose one of: %s" % (args.audience, ", ".join(AUDIENCES)))
@@ -251,6 +328,9 @@ def main() -> None:
         # never repeats one. Older one-off layouts follow — still usable, just not part of that set.
         fam = [s for s in FAMILIES if s in known]
         print("\n".join(fam + [s for s in slugs if s not in set(fam)]))
+        return
+    if args.style_slots is not None:
+        write_style_slots(args.audience, args.style_slots)
         return
     theme, why = resolve_theme(args.theme, args.audience, args.out)
     # Log lines go to stderr: with no --out, stdout IS the document (a trailing note
