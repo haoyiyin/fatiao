@@ -111,6 +111,7 @@ apps/desktop/dist-helper-x64/
 
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
+apps/desktop/resources/plugins/freeai/.pool.json
 
 # tsc incremental build info (build artifact)
 *.tsbuildinfo
