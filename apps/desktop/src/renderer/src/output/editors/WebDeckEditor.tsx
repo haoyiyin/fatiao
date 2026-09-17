@@ -11,7 +11,7 @@ import type { ArtifactContent, HtmlContent } from './useArtifactDraft'
 import type { DraftKind } from './draftStore'
 import {
   splitHtmlPages,
-  rebuildHtml,
+  replacePageInPlace,
   removePageInPlace,
   movePageInPlace,
   extractPageTitle,
@@ -164,16 +164,34 @@ addEventListener('click', function(){
 function guardEditingKeys(){
   document.body.addEventListener('keydown', function(e){
     if (!editing) return;
-    if (e.key === 'Escape') { try { parent.postMessage({ __fatiaoEdit: false }, '*') } catch (_) {} }
+    /* Stop the event at BODY (bubble), not at window/capture - and no Escape shortcut: the deck's own
+       shortcuts must not fire while typing, but leaving edit mode is a click (see the blur handler). */
     e.stopPropagation()
   });
 }
 if (document.body) guardEditingKeys(); else addEventListener('DOMContentLoaded', guardEditingKeys);
-/* Not editing: the deck must not open its own presenter window or go fullscreen from this editor. */
+/* Not editing: the deck editor does not respond to ANY of the deck's own keyboard shortcuts. runtime.js
+   would page, jump to first/last, fullscreen, open its own presenter window, toggle notes/overview,
+   cycle theme/animation and close overlays on these keys; inside the app the deck gets none of them -
+   the editor's own controls are the only way to drive it. Modifier combos pass through so native
+   copy/paste/select-all keep working. */
+var FATIAO_DEAD_KEYS = {'ArrowRight':1,'ArrowLeft':1,'ArrowUp':1,'ArrowDown':1,' ':1,'Spacebar':1,'PageDown':1,'PageUp':1,'Home':1,'End':1,'Enter':1,'Backspace':1,'Escape':1,'f':1,'s':1,'n':1,'o':1,'t':1,'a':1,'r':1};
 addEventListener('keydown', function(e){
   if (editing) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   var k = e.key;
-  if ((k === 's' || k === 'S' || k === 'f' || k === 'F') && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopImmediatePropagation() }
+  var lk = (typeof k === 'string' && k.length === 1) ? k.toLowerCase() : k;
+  if (FATIAO_DEAD_KEYS[k] || FATIAO_DEAD_KEYS[lk]) { e.preventDefault(); e.stopImmediatePropagation() }
+}, true);
+/* Leaving edit mode without a key: Escape used to do this. When the editable area loses focus (the
+   user clicked the app chrome or another panel) the deck leaves edit mode and snapshots, exactly as
+   the Escape path did. Without it a live deck could only be left by switching pages. */
+document.body.addEventListener('blur', function(){
+  if (!editing) return;
+  editing = false;
+  try { document.body.contentEditable = 'false' } catch (_) {}
+  sendContent(true);
+  try { parent.postMessage({ __fatiaoEdit: false }, '*') } catch (_) {}
 }, true);
 })()</script>`
 
@@ -450,11 +468,9 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
       const commit = (kind: DraftKind) => {
         if (!doc) return
         const outer = persistEditedPageFromDoc(doc)
-        const curPages = pagesRef.current
-        const idx = selectedIndexRef.current
-        // replace only current page, keep others byte-identical via rebuildHtml
-        const nextPages = curPages.map((p, i) => (i === idx ? { ...p, outerHtml: outer, title: extractPageTitle(outer) } : p))
-        const newHtml = rebuildHtml(liveHtmlRef.current, nextPages)
+        // In-place: rebuilding the whole body would drop a live deck's `.deck` wrapper and its
+        // inlined runtime <script>, and the deck would silently degrade to the static fallback.
+        const newHtml = replacePageInPlace(liveHtmlRef.current, selectedIndexRef.current, outer)
         dirtyRef.current = false
         // keep freeze until commit acknowledged via draft change
         setDraftRef.current({ type: 'html', html: newHtml }, kind)
@@ -463,15 +479,14 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
       const onInput = () => {
         dirtyRef.current = true
         // Committing per keystroke re-rendered the filmstrip (and the artifact shell) once per
-        // character, which read as a flicker while typing. Persist when typing pauses; blur,
-        // Escape, window blur and structural changes all flush first.
+        // character, which read as a flicker while typing. Persist when typing pauses; blur
+        // and structural changes flush first.
         clearCommitTimer()
         commitTimerRef.current = setTimeout(() => { commitTimerRef.current = null; commit('text') }, 500)
       }
       const onBlur = () => {
         el.removeEventListener('blur', onBlur)
         el.removeEventListener('input', onInput)
-        el.removeEventListener('keydown', onKeyDown)
         el.contentEditable = 'false'
         el.removeAttribute('contenteditable')
         editingRef.current = false
@@ -479,25 +494,8 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
         clearCommitTimer()
         commit('text')
       }
-      const onKeyDown = (ke: KeyboardEvent) => {
-        if (ke.key === 'Escape') {
-          el.removeEventListener('blur', onBlur)
-          el.removeEventListener('input', onInput)
-          el.removeEventListener('keydown', onKeyDown)
-          el.contentEditable = 'false'
-          el.removeAttribute('contenteditable')
-          editingRef.current = false
-          dirtyRef.current = false
-          commitRef.current = () => {}
-          clearCommitTimer()
-          // discard: re-seed
-          frozenSrcDocRef.current = null
-          setStageKey((k) => k + 1)
-        }
-      }
       el.addEventListener('blur', onBlur)
       el.addEventListener('input', onInput)
-      el.addEventListener('keydown', onKeyDown)
     }
     const handleClick = (e: MouseEvent) => {
       if (editingRef.current) return
@@ -550,8 +548,6 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     setSelectedIndex(Math.max(0, Math.min(idx, n - 2)))
   }
 
-  const handleDelete = () => deletePageAt(safeIdx)
-
   const handleMove = (from: number, to: number) => {
     const newHtml = movePageInPlace(liveHtml, from, to)
     if (newHtml === liveHtml) return
@@ -561,22 +557,14 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
     setSelectedIndex(to)
   }
 
-  const onKeyDownFilm = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); if (safeIdx < n - 1) selectPage(safeIdx + 1) }
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); if (safeIdx > 0) selectPage(safeIdx - 1) }
-    else if (e.key === 'Delete' || e.key === 'Backspace') {
-      if (n > 1 && (e.metaKey || e.ctrlKey)) { e.preventDefault(); handleDelete() }
-    }
-  }
-
   return (
     <div className="ft-webdeck-editor" ref={rootRef} style={{ display: 'flex', height: '100%' }}>
-      <div className="ft-webdeck-filmstrip" role="listbox" aria-label="Pages" tabIndex={0} onKeyDown={onKeyDownFilm} style={{ width: thumbW + 48, display: 'flex', alignItems: 'center', overflowY: 'auto', overflowX: 'hidden', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
+      <div className="ft-webdeck-filmstrip" role="list" aria-label="Pages" tabIndex={0} style={{ width: thumbW + 48, display: 'flex', alignItems: 'center', overflowY: 'auto', overflowX: 'hidden', borderRight: '1px solid #eee', padding: 8, flexDirection: 'column', gap: 8 }}>
         {pages.map((p, i) => (
           <div
             key={p.id}
-            role="option"
-            aria-selected={i === safeIdx}
+            role="listitem"
+            aria-current={i === safeIdx}
             draggable
             onDragStart={() => { dragFromRef.current = i }}
             onDragOver={(e) => e.preventDefault()}
@@ -679,9 +667,7 @@ export default function WebDeckEditor({ draft, setDraft, locale, toolbarHost }: 
             for (const [k, v] of Object.entries(style)) (span.style as unknown as Record<string, string>)[k] = v
             try { range.surroundContents(span) } catch { const frag = range.extractContents(); span.appendChild(frag); range.insertNode(span) }
             const outer = persistEditedPageFromDoc(doc)
-            const idx = selectedIndexRef.current
-            const nextPages = pagesRef.current.map((p, i) => (i === idx ? { ...p, outerHtml: outer, title: extractPageTitle(outer) } : p))
-            setDraftRef.current({ type: 'html', html: rebuildHtml(liveHtmlRef.current, nextPages) }, 'text')
+            setDraftRef.current({ type: 'html', html: replacePageInPlace(liveHtmlRef.current, selectedIndexRef.current, outer) }, 'text')
           }
           const toolbarEl = (
             <div className="ft-word-toolbar" role="toolbar" aria-label={isZh ? '格式工具栏' : 'Formatting toolbar'}>

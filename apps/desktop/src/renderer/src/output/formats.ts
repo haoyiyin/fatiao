@@ -42,16 +42,33 @@ export function formatOf(format?: ArtifactFormat): FormatMeta {
  * Pure — performs no I/O.
  */
 export function displayArtifactTitle(title: string, sourcePath?: string): string {
-  if (hasExtension(title)) return title
+  const fromTitle = stripExtension(title)
+  if (fromTitle !== null) return fromTitle
   if (sourcePath) {
     const base = sourcePath.split(/[\\/]/).pop()
-    if (base && hasExtension(base)) return base
+    if (base) {
+      const fromPath = stripExtension(base)
+      if (fromPath !== null) return fromPath
+    }
   }
   return title
 }
 
-function hasExtension(s: string): boolean {
-  return /\.([^./\\])+$/.test(s)
+/**
+ * The name without its LAST extension, or null when there is nothing to strip.
+ *
+ * Display only: the stored title keeps its extension (main/artifact/tools.ts titleFromAbs), so this
+ * changes how cards and editor headers read without touching any artifact on disk.
+ * Guards: only the final dot-group counts (archive.tar.gz -> archive.tar), an extension is 1-8 chars
+ * with no dot or separator (so `noext.` and `file.123456789` are left alone), and a name that is
+ * entirely an extension (`.gitignore`, `.html`) is not reduced to an empty string.
+ */
+function stripExtension(name: string): string | null {
+  const m = /^(.*)\.([^./\\]{1,8})$/.exec(name)
+  if (!m) return null
+  const stem = m[1]
+  if (stem === '') return null
+  return stem
 }
 
 /** Map an OutputIcon to its canonical wireframe shape. */

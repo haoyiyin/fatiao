@@ -8,6 +8,7 @@ import type { Artifact } from '../types/session'
 import ArtifactEditorShell from './editors/ArtifactEditorShell'
 import BrowserPanel from './BrowserPanel'
 import { getFormatIcon } from './FormatGlyph'
+import { displayArtifactTitle } from './formats'
 
 interface OutputPanelProps {
   expanded: boolean
@@ -143,7 +144,7 @@ export default function OutputPanel({ expanded, onToggleExpand, onCollapse, onEn
                 onClick={() => setActiveArtifactId(a.id)}
               >
                 <span className="ft-output-tab-icon">{getFormatIcon(a.format)}</span>
-                <span className="ft-output-tab-label">{a.title}</span>
+                <span className="ft-output-tab-label">{displayArtifactTitle(a.title, a.path)}</span>
                 <span
                   className="ft-output-tab-close"
                   role="button"

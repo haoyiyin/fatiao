@@ -165,6 +165,44 @@ function pageSections(doc: Document): Element[] {
   return Array.from(doc.body.querySelectorAll('section')).filter(isPageSection)
 }
 
+/**
+ * Replace ONE page's markup and leave every other byte of the document alone.
+ *
+ * rebuildHtml() rebuilds the whole body from the section list, so committing a text edit used to
+ * drop a live deck's `.deck` wrapper (the 1920×1080 canvas) and its inlined runtime `<script>`.
+ * The deck then rendered and exported through the static fallback path — an edited deck silently
+ * became a plain document. removePageInPlace/movePageInPlace already avoid this for delete/move;
+ * the edit-commit path was the one still calling rebuildHtml.
+ *
+ * Falls back to the old whole-body rebuild only when the document has no page marker at all —
+ * there the single "page" IS the whole body, so rebuilding it is the correct behaviour.
+ */
+export function replacePageInPlace(html: string, index: number, outerHtml: string): string {
+  const fragment = outerHtml.trim()
+  if (!fragment) return html
+  const doc = safeParse(html)
+  if (!doc) return html
+  const sections = pageSections(doc)
+  // No page marker anywhere (a plain HTML page, where the whole body IS the single page): the
+  // legacy whole-body rebuild is the correct behaviour, and there is no wrapper to preserve.
+  if (sections.length === 0) {
+    return rebuildHtml(html, [{ id: 'page-0', index: 0, outerHtml: fragment, title: extractPageTitle(fragment) }])
+  }
+  // The document DOES have a wrapper to preserve. The fragment must be a page section — that is
+  // what persistEditedPageFromDoc returns for a deck (the stage holds exactly one section). If it
+  // is not, fail closed: refusing the edit keeps the deck intact, whereas rebuilding would drop
+  // its `.deck` canvas wrapper and inlined runtime <script>. Preferring the document's integrity
+  // over one lost edit is the right trade for a SoR artifact.
+  if (!/^<section[\s>]/i.test(fragment)) return html
+  if (index < 0 || index >= sections.length) return html
+  // String assign, not a second parse: linkedom — the selfcheck's DOM — parses a bare <section>
+  // fragment into a nonsense tree (documentElement IS the section, with <head>/<body> nested
+  // inside it), so unwrapping via body.firstElementChild drops the edit in tests while working in
+  // a real browser. That divergence is exactly how this bug hid the first time.
+  sections[index].outerHTML = fragment
+  return serializeDoc(doc)
+}
+
 export function removePageInPlace(html: string, index: number): string {
   const doc = safeParse(html)
   if (!doc) return html

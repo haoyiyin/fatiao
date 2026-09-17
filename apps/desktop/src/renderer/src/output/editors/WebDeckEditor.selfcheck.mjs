@@ -43,6 +43,11 @@ assert(/deletePageAt/.test(src) && /delete this page|Delete this page/.test(src)
 assert(/removePageInPlace\(liveHtml, idx\)/.test(src) && /movePageInPlace\(liveHtml, from, to\)/.test(src), 'page delete/move are in-place')
 assert(/const resetStageEdit = useCallback/.test(src) && /resetStageEdit\(\)/.test(src), 'structural ops reset the stage edit freeze')
 assert(!/insertHtmlPage/.test(src), 'insert-page removed')
+// Committing a text edit must be in-place too: rebuildHtml() rebuilds the whole body and so
+// drops a live deck's `.deck` wrapper + inlined runtime <script>, degrading the deck to the
+// static fallback on the first keystroke.
+assert(/replacePageInPlace\(liveHtmlRef\.current/.test(src), 'edit commit replaces the page in place')
+assert(!/rebuildHtml/.test(src), 'edit commit does not rebuild the whole body')
 // Toolbar: text editing only - no quote/link/image/table/insert, no page counter.
 assert(!/formatBlock', '<blockquote>'/.test(src), 'quote button removed')
 assert(!/'createLink'/.test(src) && !/handleLinkStage/.test(src), 'link button removed')
@@ -80,7 +85,8 @@ assert(/injectDeckBridge/.test(src), 'bridge injection exists')
 assert(/__fatiaoGoto/.test(src) && /__fatiaoDeck/.test(src), 'bridge carries slide sync both ways')
 // The deck must not open windows or go fullscreen from inside the editor: S and F are swallowed.
 assert(!/__fatiaoPresenter/.test(src), 'no presenter channel left')
-assert(/k === 's' \|\| k === 'S' \|\| k === 'f' \|\| k === 'F'/.test(src), 'bridge swallows S and F')
+assert(/FATIAO_DEAD_KEYS/.test(src) && /'ArrowRight':1/.test(src) && /'Escape':1/.test(src),
+  'bridge swallows every deck runtime key (the editor has no shortcuts)')
 assert(!/setPresenter|const \[presenter/.test(src), 'presenter overlay removed')
 // Live decks keep the formatting toolbar and gain an edit toggle (commands go over the bridge).
 assert(!/\{!isLive && tBtn\('/.test(src), 'toolbar is not gated to the static path')
@@ -101,7 +107,7 @@ assert(/function guardEditingKeys\(\)\{/.test(src) && /document\.body\.addEventL
 assert(/commitTimerRef\.current = setTimeout\(\(\) => \{ commitTimerRef\.current = null; commit\('text'\) \}, 500\)/.test(src), 'typing commits on a debounce')
 assert(!/const onInput = \(\) => \{ dirtyRef\.current = true; commit\('text'\) \}/.test(src), 'static edit no longer commits per keystroke')
 assert(/const clearCommitTimer = useCallback/.test(src) && /clearCommitTimer\(\)\s*\n\s*commit\('text'\)/.test(src), 'blur clears the pending commit before saving')
-// The bridge snapshots only when it observes editing true → false, so the deck's Escape request
+// The bridge snapshots only when it observes editing true → false, so the deck's request to leave
 // must be answered by the parent or the edits never reach the artifact.
 assert(/__fatiaoEdit === false[\s\S]{0,260}postMessage\(\{ __fatiaoEdit: false \}/.test(src), 'deck Escape request is acknowledged so the snapshot fires')
 assert(!/if \(editing\) \{ if \(e\.key === 'Escape'\)/.test(src), 'editing no longer swallows keys at window/capture level')

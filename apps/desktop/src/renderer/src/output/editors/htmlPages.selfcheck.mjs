@@ -183,7 +183,54 @@ ok(true, 'skip tsFile key check (UI key lives in WebDeckEditor.tsx)')
   ok(/frozenSrcDocRef/.test(editorSrc) && /dirtyRef/.test(editorSrc), 'noRemount freeze pattern present')
   ok(/flushPendingEdit/.test(editorSrc), 'flush on unmount/hidden present')
   ok(/draggable|onDragStart|onDrop/.test(editorSrc), 'drag reorder wiring present')
-  ok(/ArrowDown|ArrowUp|onKeyDown/.test(editorSrc), 'keyboard nav present')
+  // The deck editor deliberately has NO keyboard shortcuts (user decision 2026-09-17): no filmstrip
+// arrow paging, no Cmd+Delete delete, no Escape-out-of-editing, and the preview swallows the
+// deck runtime's own keys. Ctrl/Cmd+Z undo and the spreadsheet keys stay.
+ok(!/onKeyDownFilm|onKeyDown=\{/.test(editorSrc), 'deck editor has no keyboard shortcuts')
+}
+
+// 11. replacePageInPlace: a text-edit commit must NOT rebuild the body.
+// Regression: the edit-commit path called rebuildHtml(), which rebuilt the whole body from the
+// section list and so dropped a live deck's `.deck` canvas wrapper and its inlined runtime
+// <script>. The deck then fell back to the static path and exported as a plain document — the
+// user-visible symptom was "the deck looks the same no matter what I change".
+{
+  const deck = '<!DOCTYPE html>\n<html><head><style>h1{color:red}</style></head><body>'
+    + '<div class="deck" data-w="1920" data-h="1080">'
+    + '<section data-page="1" class="slide is-active"><h1>A</h1></section>'
+    + '<section data-page="2" class="slide"><h1>B</h1></section>'
+    + '</div>'
+    + '<script>window.RUNTIME=1</script>'
+    + '</body></html>'
+  const edited = '<section data-page="2" class="slide"><h1>B edited</h1></section>'
+  const out = mod.replacePageInPlace(deck, 1, edited)
+
+  ok(out.includes('class="deck"') && out.includes('data-w="1920"'), 'replacePageInPlace keeps the .deck wrapper')
+  ok(out.includes('window.RUNTIME=1'), 'replacePageInPlace keeps the inlined runtime <script>')
+  ok(out.includes('h1{color:red}'), 'replacePageInPlace keeps the head')
+  ok(out.includes('B edited'), 'replacePageInPlace applies the edit')
+  ok(out.includes('<h1>A</h1>'), 'replacePageInPlace keeps the other page byte-identical')
+  eq(mod.splitHtmlPages(out).length, 2, 'replacePageInPlace keeps the page count')
+
+  // the old path is exactly what destroyed it — keep that visible as a negative control
+  const doomed = mod.rebuildHtml(deck, mod.splitHtmlPages(deck).map((p, i) => (i === 1 ? { ...p, outerHtml: edited } : p)))
+  ok(!doomed.includes('class="deck"') && !doomed.includes('window.RUNTIME=1'),
+    'negative control: rebuildHtml still drops the wrapper + script (why it must not be used to commit an edit)')
+
+  // guards
+  eq(mod.replacePageInPlace(deck, 5, edited), deck, 'out-of-range index is a no-op')
+  eq(mod.replacePageInPlace(deck, 1, '   '), deck, 'blank replacement is a no-op')
+  eq(mod.replacePageInPlace(deck, 1, '<div>no section</div>'), deck, 'non-section replacement is a no-op')
+  // no page marker at all => the whole body IS the page; the legacy rebuild is correct there
+  const flat = '<html><body><p>only</p></body></html>'
+  ok(mod.replacePageInPlace(flat, 0, '<p>only edited</p>').includes('only edited'), 'no-marker doc still replaces the body')
+}
+
+// 12. the editor must commit edits through replacePageInPlace, never through a body rebuild
+{
+  const editorSrc = readFileSync(join(here, 'WebDeckEditor.tsx'), 'utf8')
+  ok(/replacePageInPlace\(liveHtmlRef\.current/.test(editorSrc), 'edit commit goes through replacePageInPlace')
+  ok(!/rebuildHtml/.test(editorSrc), 'WebDeckEditor no longer imports/calls rebuildHtml')
 }
 
 console.log(`\nhtmlPages selfcheck: ${passes} assertions passed`)
