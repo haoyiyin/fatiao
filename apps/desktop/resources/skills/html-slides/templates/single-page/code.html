@@ -10,8 +10,8 @@
 </head><body class="single">
 <div class="deck"><section class="slide is-active" data-title="Code">
   <p class="kicker">Snippet · 运行时核心</p>
-  <h2 class="h2">按一下键盘，幻灯片就跑起来了</h2>
-<pre class="card mt-m" style="padding:24px"><code class="language-javascript">// runtime.js — keyboard-driven deck
+  <h2 class="h2">一个 go() 就是全部导航</h2>
+<pre class="card mt-m" style="padding:24px"><code class="language-javascript">// runtime.js — slides runtime
 function go(n) {
   n = Math.max(0, Math.min(total - 1, n));
   slides.forEach((s, i) => {
@@ -22,11 +22,11 @@ function go(n) {
   history.replaceState(null, '', '#/' + (n + 1));
 }
 
-document.addEventListener('keydown', (e) =&gt; {
-  if (e.key === 'ArrowRight' || e.key === ' ') go(idx + 1);
-  if (e.key === 'ArrowLeft') go(idx - 1);
-  if (e.key === 't') cycleTheme();
-});</code></pre>
+function go(n) {
+  n = Math.max(0, Math.min(total - 1, n));
+  slides.forEach((s, i) =&gt; s.classList.toggle('is-active', i === n));
+  history.replaceState(null, '', '#/' + (n + 1));
+}</code></pre>
 </section></div>
 <script src="../../assets/runtime.js"></script>
 </body></html>

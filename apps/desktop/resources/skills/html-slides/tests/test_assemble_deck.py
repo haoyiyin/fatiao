@@ -39,12 +39,15 @@ import re
 has_old_override = bool(re.search(r"\.slide[^{]*\{[^}]*1280px", html))
 check("NOT 1280-forced (regex)", not has_old_override, "old .slide 1280px override still present")
 
-# Inlining guard: a literal `</script>` inside the vendor runtime (it appears in a comment)
-# used to end the script element early, so the rest of runtime.js was parsed as MARKUP:
-# no slide became .is-active and the presenter's four cards rendered inside the deck.
+# Inlining guard: a literal `</script>` inside the vendor runtime used to end the script element
+# early, so the rest of runtime.js was parsed as MARKUP (no slide became .is-active).
 import re as _re
 stripped = _re.sub(r"<script[\s\S]*?</script>", "", html, flags=_re.I)
-check("no presenter markup leaked into the deck", "card-cur" not in stripped and "hint-bar" not in stripped, "presenter chrome found outside <script>")
+check("runtime stayed inside the script", "html-ppt :: runtime" in html and "initCanvasFit" not in stripped,
+      "runtime text leaked out of <script> (unescaped </script>?)")
+check("runtime carries no key handling",
+      "keydown" not in html.split("<script", 1)[-1] and "notes-overlay" not in html.split("<script", 1)[-1],
+      "key-driven runtime code found in the inlined script")
 check("exactly one real script block", html.lower().count("</script") == 1, f"expected 1 (runtime only), got {html.lower().count('</script')}")
 # runtime no longer contains a literal </script to escape; vacuously true when neither source had it
 _runtime_has_close = False

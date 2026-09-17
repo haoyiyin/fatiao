@@ -30,7 +30,7 @@ do **not** build slides — they are the wrong artifact and the user will have t
 |---|---|
 | 信息图 / infographic / 长图 | one tall graphic, not an ordered sequence of 16:9 pages |
 | 海报 / 竖版图 / 小红书图文 / Instagram carousel | portrait output — the slide canvas is 16:9 and must stay that way |
-| 落地页 / landing page / 产品单页 / one-pager | a web page, not slides: no presenter, no page order |
+| 落地页 / landing page / 产品单页 / one-pager | a web page, not slides: no page order |
 | 报告 / 长文 / 文档 | use `markdown-docs` |
 | 表格 / 数据表 | use `csv-tables` |
 
@@ -118,18 +118,13 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
 6. **Images:** draft `<img src="assets/shot.png">`, then `python scripts/inline_images.py slides.html` (4 MB / 24 MB). Never `read` the file after inlining.
-7. **Speaker notes** go in `<div class="notes">` or `<aside class="notes">` (hidden in the editor). Never put presenter-only text on the slide body.
-8. **No keyboard shortcuts.** The app editor implements none for slides: it does not page, does not
-   open a presenter window, does not go fullscreen and does not switch themes on a keypress — it swallows
    every key the deck runtime would use (`← →`, space, `PgUp`/`PgDn`, `Home`/`End`, Enter, `O`, `T`, `S`,
-   `F`, `A`, `N`, Escape). **Never tell the user to press a key** to drive the deck; use the editor's own
    controls. Those runtime keys only work when the .html is opened in a plain browser — mention that only
-   if the user asks for a presenter/two-screen setup, and say it needs a browser.
-9. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
+7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Before writing slides — Design Read
 
-**Do not guess the look.** One-line Design Read, then dials, then theme. Write the Read in notes or as a comment above `.deck`:
+**Do not guess the look.** One-line Design Read, then dials, then theme. Write the Read as a comment above `.deck`:
 
 > Reading this as: **<kind>** for **<audience>**, **<vibe>** language, theme **<name>**, dials V/M/D = **n/n/n**.
 
@@ -218,7 +213,7 @@ The slides can also be emitted as block JSON instead of HTML. See `references/bl
 - the same JSON maps 1:1 onto the engine's `DeckBlock`/`DeckModel` (`packages/shared/src/office/model.ts` + `apps/desktop/src/main/artifact/*`);
 - accepted outputs are **either** block JSON (rendered by the engine) **or** HTML that passes `lint-deck.py` — both are reviewable.
 
-Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`, `references/presenter-mode.md`.
+Catalogs (read when needed): `references/graphics.md` (inline SVG figures — the export contract and the patterns), `references/themes.md`, `references/layouts.md`, `references/blocks.md`, `references/constraints.md`, `references/full-decks.md`, `references/authoring-guide.md`.
 
 ## Existing .pptx (kept)
 

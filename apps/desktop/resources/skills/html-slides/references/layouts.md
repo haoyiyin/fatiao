@@ -14,7 +14,7 @@ Demo copy is intentionally generic — no fake-precise numbers claimed as facts.
 | # | slug | name | family | when to use | anti-example |
 |---|---|---|---|---|---|
 | 1 | `cover-split` | Split Cover | cover | Opening page only — the slides's thesis | Centred kicker + giant title + four pills; says nothing |
-| 2 | `hero-number` | Hero Number | stat | One number that **is** the claim | Three equal KPI cards with one enlarged; `data-to="0"` counting with JS (prints `0`) |
+| 2 | `hero-number` | Hero Number | stat | One number that **is** the claim | Three equal KPI cards with one enlarged |
 | 3 | `dual-compare` | Dual Compare | compare | Two numbers that only make sense together (before/after, A/B) | Two equal cards side by side like a photocopy |
 | 4 | `asym-2-1` | Asymmetric 2:1 | split | Thesis on the left, evidence on the right | Two equal columns with headers + three lines |
 | 5 | `bleed-image` | Bleed Image | media | One photo sets the mood — use once per slides | Image on top, title below, like a web screenshot |
@@ -104,5 +104,4 @@ replace `gradient-text` with `color:var(--accent)`, remove `box-shadow` / `backd
 - Lede: `<p class="lede">…</p>`. Variants: `.dim`, `.dim2`, `.mono`.
 - Cards: `<div class="card">` (`card-soft`, `card-outline`, `card-accent`).
 - Grids: `.grid.g2` / `.g4` — `.g3` equal thirds is deprecated as a default.
-- Notes: `<div class="notes">…</div>` per slide (hidden in live view, shown with **S**).
 - Families live in `references/blocks.md` — the block model puts one `family` per slide.

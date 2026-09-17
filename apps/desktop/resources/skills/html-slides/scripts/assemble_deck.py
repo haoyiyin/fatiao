@@ -35,12 +35,11 @@ FATIAO_OVERRIDE = ""
 def escape_inline_js(js: str) -> str:
     """Make JS safe to embed inside a <script> element.
 
-    runtime.js documents its own presenter escaping in a plain line comment that
-    contains a literal `</script>`. Inlining it verbatim made the HTML parser end the
-    script there, so everything after (~29 KB: presenter template, keyboard nav, hash
-    paging, canvas fit) was parsed as MARKUP: no slide ended up .is-active and the
-    presenter's four cards rendered inside the slides. Escaping fixes slides that are
-    otherwise silently half-broken.
+    Anything that inlines third-party JS has to survive a literal `</script>` inside a
+    string or comment: the HTML parser ends the script element there and parses the rest
+    of the file as MARKUP (the runtime then never boots - no slide ends up .is-active and
+    the tail of the script shows up as visible text). runtime.js carries no such literal
+    today; escaping keeps it that way.
     """
     return js.replace("</script", "<\\/script").replace("<!--", "<\\!--")
 
@@ -254,7 +253,9 @@ def main() -> None:
         print("\n".join(fam + [s for s in slugs if s not in set(fam)]))
         return
     theme, why = resolve_theme(args.theme, args.audience, args.out)
-    print(f"theme={theme} ({why})")
+    # Log lines go to stderr: with no --out, stdout IS the document (a trailing note
+    # would end up in the .html a caller redirected to a file).
+    print(f"theme={theme} ({why})", file=sys.stderr)
     if args.layout is not None:
         section = _load_layout_section(args.layout)
         html = _page(
@@ -264,14 +265,14 @@ def main() -> None:
         )
         if args.out:
             args.out.write_text(html, encoding="utf-8")
-            print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme} layout={args.layout}")
+            print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme} layout={args.layout}", file=sys.stderr)
         else:
             sys.stdout.buffer.write(html.encode("utf-8"))
         return
     html = assemble(theme)
     if args.out:
         args.out.write_text(html, encoding="utf-8")
-        print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme}")
+        print(f"wrote {args.out} ({args.out.stat().st_size} bytes) theme={theme}", file=sys.stderr)
     else:
         sys.stdout.buffer.write(html.encode("utf-8"))
 

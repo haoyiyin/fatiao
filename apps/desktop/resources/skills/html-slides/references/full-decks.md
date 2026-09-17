@@ -6,7 +6,7 @@ Self-contained multi-slide HTML slides under `templates/full-decks/<name>/`. Eac
 - `style.css` — scoped with `.tpl-<name>` class prefix so multiple templates can coexist
 - `README.md` — short rationale, inspiration, and use guidance
 
-All templates pull the shared `assets/fonts.css`, `assets/base.css`, and `assets/runtime.js` from the skill root. The app editor has **no keyboard shortcuts** — navigate with the filmstrip or the toolbar. The runtime keys (`← →`, space, `O`, `T`, `F`, `S`, …) are **browser-only**: the editor swallows them.
+All templates pull the shared `assets/fonts.css`, `assets/base.css`, and `assets/runtime.js` from the skill root.
 
 Use these when you want a coherent, opinionated look for an entire slides — not a mix-and-match of layouts. Each template is visually distinctive enough to be identified at a glance.
 
@@ -61,12 +61,12 @@ Use these when you want a coherent, opinionated look for an entire slides — no
 - **When to use:** lifestyle / personal-growth / slow-living / emotional content; when you want a "magazine, handmade, not-so-techy" feel; themes like rest, pause, softness.
 - **Path:** `templates/full-decks/xhs-pastel-card/index.html`
 
-## 8. dir-key-nav-minimal — 方向键 8 色极简
+## 8. mono-poster-minimal — 8 色极简
 
 - **Source inspiration:** `20260405-Karpathy-知识库/20260405 演示幻灯片【方向键版】.html`
 - **Key visual traits:** 8 slides each on its own mono background (indigo / cream / crimson / emerald / slate / violet / white / charcoal), each with its own accent color, 160px display headline + 4px stubby accent line divider, arrow `→` prefixed Mono list, bottom-left `← →` kbd hint plus bottom-right page label, huge breathing negative space.
 - **When to use:** keynote-style minimalist talk where you have something to say and not much to show; one idea per slide; talks / launches / public presentations.
-- **Path:** `templates/full-decks/dir-key-nav-minimal/index.html`
+- **Path:** `templates/full-decks/mono-poster-minimal/index.html`
 
 ---
 
@@ -81,16 +81,14 @@ These are not extracted from a single source — they are generic scaffolds for 
 | 11 | `tech-sharing`     | 8  | GitHub-dark, JetBrains Mono, terminal code blocks, agenda + Q&A | 技术分享, internal tech talk, conference talk |
 | 12 | `weekly-report`    | 7  | Corporate clarity, 8-cell KPI grid, shipped list, 8-week bar chart, next-week table | 周报, team status update, business review |
 | 13 | `course-module`    | 7  | Warm paper + Playfair serif, persistent left sidebar of learning objectives, MCQ self-check | 教学模块, online course, workshop module |
-| 14 | `presenter-mode-reveal` 🎤 | 6  | **演讲者模式专用** · tokyo-night 默认 · 5 主题 T 键切换 · 每页带 150–300 字逐字稿示例 | **技术分享/演讲/课程**—带逐字稿示例；演讲者视图 `S` 仅在浏览器打开时可用（应用编辑器内已屏蔽） |
 
-This catalog is **slidess only** (16:9, `1920×1080`). `templates/full-decks/xhs-post/` is a
+This catalog is **slides only** (16:9, `1920×1080`). `templates/full-decks/xhs-post/` is a
 portrait **3:4 @ 810×1080** 小红书 图文 template that ships with the design system; it is **not**
 part of this catalog and the html-slides skill must not use it — a portrait page is not a slide
 (SKILL.md §Scope).
 
 Each folder: `index.html`, scoped `style.css` (prefixed `.tpl-<name>`), `README.md`.
 
-> 🎤 **任何演讲场景（技术分享 / 课程 / 路演）都推荐用 `presenter-mode-reveal`**，或者参考 [presenter-mode.md](./presenter-mode.md) 指南给其他模板加 `<aside class="notes">` 逐字稿。
 
 ---
 
@@ -98,5 +96,5 @@ Each folder: `index.html`, scoped `style.css` (prefixed `.tpl-<name>`), `README.
 
 - Every template scopes its CSS under `.tpl-<name>` so two or more templates can load on the same page without collisions.
 - Swap demo content, but keep the structural classes — they are what gives each template its identity.
-- The shared runtime (`assets/runtime.js`) provides keyboard nav, the overview grid and theme cycling — you don't need to add any JS. Fullscreen and presenter mode are browser-only and blocked inside the app.
+- The shared runtime (`assets/runtime.js`) is inlined by `assemble_deck.py`, so you don't need to add any JS: it fits the canvas to the viewport, keeps `.slide.is-active` in sync with the URL hash `#/N`, and manages the progress bar.
 - Charts are hand-rolled SVG (no CDN dependency). Feel free to replace with chart.js / echarts if you need interactive data.

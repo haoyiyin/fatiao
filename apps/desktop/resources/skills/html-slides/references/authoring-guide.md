@@ -30,7 +30,6 @@ Use `references/themes.md`. When in doubt:
 - **Launch / product reveal** → `glassmorphism` / `aurora`.
 
 Wire the theme as `<link id="theme-link" href="../assets/themes/NAME.css">`
-and list 3-5 alternatives in `data-themes` so the user can press T to audition.
 
 ## 3. Outline the slides
 
@@ -82,7 +81,6 @@ For each outline item:
 3. Paste into your slides.
 4. Replace demo data with real data. Keep the class structure intact.
 5. Set `data-title="..."` (used by the Overview grid).
-6. Add `<div class="notes">…</div>` with speaker notes.
 
 ### Branding the slides with a logo
 
@@ -112,14 +110,6 @@ and animation `from { opacity: 0 }` do not survive export.
 
 Rules of thumb:
 
-- Default: **no animation**. MOTION dial is 2.
-- If the live stage wants one accent: Cover/title `rise-in` or `blur-in`.
-- Never `stagger-list` as the only way a list becomes visible — print CSS
-  freezes animations, but the DOM text must already be the final copy.
-- Stat pages: put the real number in the markup (`<span class="counter" data-to="42">42</span>`), not `0`.
-- Skip `perspective-zoom` / `cube-rotate-3d` / `typewriter` / `confetti-burst`
-  unless the user asked for a theatrical live slides. They print as the end
-  state or empty.
 
 Pick **one** accent animation per slide, or none. Everything else calm.
 
@@ -137,11 +127,11 @@ Pick **one** accent animation per slide, or none. Everything else calm.
 open examples/my-talk/index.html
 ```
 
-Walk through every slide with ← →. Press:
+Walk the filmstrip from page 1 to the last one and check:
 
-- **O** — overview grid; catch any layout clipping.
-- **T** — cycle themes; make sure nothing looks broken in any theme.
-- **S** — open speaker notes; verify every slide has notes.
+- nothing is clipped at the canvas edge (a long CJK line is the usual offender);
+- every page still reads correctly against its theme tokens;
+- the last page is a real closing beat, not a dangling fragment.
 
 ## 9. Export to PNG
 
@@ -171,18 +161,13 @@ Output is 1920×1080, and it stays 16:9: this skill makes slidess only, so there
 - Don't add more than one new template file unless a genuinely new layout
   type is needed. Prefer composition.
 - Don't delete slides from the showcase slides.
-- **Don't put presenter-only text on the slide.** Any descriptive text,
-  narration cues, or explanations meant for the speaker (e.g. "这一页的重点是…",
-  "Note: mention X here", small grey captions explaining the slide's purpose)
-  MUST go inside `<div class="notes">`, not as visible elements. The `.notes`
-  div is hidden (`display:none`) and only shown via the S overlay. Slides
-  should contain ONLY audience-facing content.
+- **Slides carry audience-facing content only.** Never leave briefing text on a
+  page: narration cues and explanations meant for whoever presents (e.g.
+  "这一页的重点是…", "Note: mention X here", small grey captions explaining the
+  page's purpose) belong in your own notes, not in the deliverable.
 
 ## Troubleshooting
 
-- **Theme doesn't switch with T**: check `data-themes` on `<body>` and
-  `data-theme-base` pointing to the themes directory relative to the HTML
-  file.
 - **Fonts fall back**: make sure `fonts.css` is linked before the theme.
 - **Chart.js colors wrong**: charts read CSS vars in JS; make sure they run
   after the DOM is ready (`addEventListener('DOMContentLoaded', …)`).

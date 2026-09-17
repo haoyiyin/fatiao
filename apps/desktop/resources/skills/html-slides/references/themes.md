@@ -2,8 +2,7 @@
 
 Every theme is a short CSS file in `assets/themes/` that overrides tokens
 defined in `assets/base.css`. Switch themes by changing the `href` of
-`<link id="theme-link">`. (The runtime also cycles themes with **T** in a browser; the app editor has no shortcuts, so switch the `href` there.) A deck can declare
-`data-themes="a,b,c"` attribute on `<body>` or `<html>`.
+`<link id="theme-link">`. A slides can only carry one theme at a time.
 
 All themes define the same variables: `--bg`, `--bg-soft`, `--surface`,
 `--surface-2`, `--border`, `--text-1/2/3`, `--accent`, `--accent-2/3`,
@@ -108,7 +107,7 @@ the Inter-display themes are the quiet, safe options.
 Or enable `T`-cycling by listing themes on the body:
 
 ```html
-<body data-themes="minimal-white,aurora,catppuccin-mocha" data-theme-base="../assets/themes/">
+<body>
 ```
 
 ## How to extend
