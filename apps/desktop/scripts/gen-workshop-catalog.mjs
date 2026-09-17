@@ -113,6 +113,8 @@ if (existsSync(outPath)) {
 }
 
 mkdirSync(dirname(outPath), { recursive: true })
-writeFileSync(outPath, JSON.stringify(catalog, null, 2) + '\n', 'utf-8')
+// CRLF on purpose: the repo tracks this file with CRLF, so a plain '\n' write made every regeneration a
+// whole-file diff (git saw no common lines) instead of the one or two lines that actually changed.
+writeFileSync(outPath, JSON.stringify(catalog, null, 2).replace(/\n/g, '\r\n') + '\r\n', 'utf-8')
 console.log(`[gen-workshop-catalog] wrote ${outPath}`)
 console.log(`[gen-workshop-catalog] skills: ${skillCount}, plugins: ${pluginCount}, total: ${skillCount + pluginCount}`)
