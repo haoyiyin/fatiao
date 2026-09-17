@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
-import { resolve, relative } from 'path'
+import { resolve, relative, isAbsolute } from 'path'
+import { statSync } from 'fs'
 import type { Observation, ToolDef } from './types'
 import { register } from './registry'
 import { getCurrentAgentSessionId } from '../agent/runContext'
@@ -59,16 +60,38 @@ const artifactImportTool: ToolDef = {
     const sid = getCurrentAgentSessionId()
     const dataRoot = process.env['FATIAO_DATA_ROOT'] ?? ''
     if (!sid || !dataRoot) {
-      return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
+      return { ok: false, message: '无法发卡：没有会话上下文（E_SESSION_CONTEXT）' }
     }
     let cwd: string
     try {
       cwd = resolveSessionCwd(sid, dataRoot)
     } catch {
-      return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
+      return { ok: false, message: '无法发卡：会话工作目录不可用' }
     }
     const absPath = resolve(cwd, path)
     const relPath = relative(cwd, absPath).replace(/\\/g, '/')
+    // Specific reasons on purpose. The old one-line message ("越狱、不存在、空文件或跳过名") made the agent
+    // guess which case it hit: measured, a deck wrote its three previews into the SKILL directory, so all
+    // three imports were jail misses, the agent burned its three identical errors and the circuit breaker
+    // then blocked the CORRECT path too - the deck never reached the chat. Naming the reason and the cwd
+    // lets the first retry be the right one.
+    if (!relPath || relPath.startsWith('..') || isAbsolute(relPath)) {
+      return {
+        ok: false,
+        message:
+          `无法发卡：路径不在会话工作目录内（只能 import cwd 里的文件；先把文件写/拷到 cwd 再 import）。` +
+          `cwd=${cwd} path=${path}`,
+      }
+    }
+    let importSize = 0
+    try {
+      importSize = statSync(absPath).size
+    } catch {
+      return { ok: false, message: `无法发卡：文件不存在：${relPath}（cwd=${cwd}）` }
+    }
+    if (importSize === 0) {
+      return { ok: false, message: `无法发卡：文件是空的：${relPath}` }
+    }
     const asyncEnabled = process.env['FATIAO_IMPORT_ASYNC'] !== '0'
     let useAsync = asyncEnabled && !!asyncFlag
     if (asyncEnabled && !useAsync) {
@@ -94,7 +117,10 @@ const artifactImportTool: ToolDef = {
     const callIdForDiag = (ctx as unknown as { runId?: string })?.runId ?? undefined
     const meta = await importSessionCwdFile({ absPath, sessionCwd: cwd, sessionId: sid, signal: ctx?.signal, chunkLoadMs, callId: callIdForDiag, preferFile: preferFile ?? false })
     if (!meta) {
-      return { ok: false, message: '无法发卡（越狱、不存在、空文件或跳过名）' }
+      return {
+        ok: false,
+        message: `无法发卡：导入失败（格式无法识别/解析，或文件名被跳过）：${relPath}`,
+      }
     }
     // ArtifactMetaType carries no sourcePath; derive it the same way artifact/tools.ts
     // stores it on the document (relKey = relative(cwd, abs) with forward slashes).

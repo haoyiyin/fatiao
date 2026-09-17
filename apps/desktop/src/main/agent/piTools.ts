@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { invokeTool, listToolDefs } from "../tools/registry";
 import { parametersForRegistry } from "./toolTypebox";
-import { checkCircuit, recordResult } from "./toolCircuitBreaker";
+import { checkCircuit, recordResult, argsKeyOf } from "./toolCircuitBreaker";
 import { getCurrentAgentSessionId, getCurrentAgentRunId } from "./runContext";
 import {
   isDeniedTool,
@@ -67,11 +67,12 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
     description: def.description,
     parameters: def.parameters,
     async execute(_toolCallId, params, _signal) {
-      // P0.2 circuit breaker: check before invoking.
+      // P0.2 circuit breaker: check before invoking (args-scoped: a corrected retry is allowed).
       const sid = getCurrentAgentSessionId();
       const rid = getCurrentAgentRunId();
+      const cbArgs = argsKeyOf(params);
       if (sid && rid) {
-        const check = checkCircuit(sid, rid, def.name);
+        const check = checkCircuit(sid, rid, def.name, cbArgs);
         if (!check.allowed) {
           throw new Error(check.message!);
         }
@@ -101,7 +102,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
 
       // Record result for circuit breaker.
       if (sid && rid) {
-        recordResult(sid, rid, def.name, observation.ok, failMsg);
+        recordResult(sid, rid, def.name, observation.ok, failMsg, cbArgs);
       }
 
       if (!observation.ok) {
@@ -129,11 +130,12 @@ function bridgeTool(def: { name: string; description: string }) {
     description: def.description,
     parameters: parametersForRegistry(def.name),
     async execute(_toolCallId, params, _signal) {
-      // P0.2 circuit breaker: check before invoking.
+      // P0.2 circuit breaker: check before invoking (args-scoped: a corrected retry is allowed).
       const sid = getCurrentAgentSessionId();
       const rid = getCurrentAgentRunId();
+      const cbArgs = argsKeyOf(params);
       if (sid && rid) {
-        const check = checkCircuit(sid, rid, def.name);
+        const check = checkCircuit(sid, rid, def.name, cbArgs);
         if (!check.allowed) {
           throw new Error(check.message!);
         }
@@ -175,7 +177,7 @@ function bridgeTool(def: { name: string; description: string }) {
 
       // Record result for circuit breaker.
       if (sid && rid) {
-        recordResult(sid, rid, def.name, observation.ok, observation.ok ? undefined : observation.message);
+        recordResult(sid, rid, def.name, observation.ok, observation.ok ? undefined : observation.message, cbArgs);
       }
 
       if (!observation.ok) {

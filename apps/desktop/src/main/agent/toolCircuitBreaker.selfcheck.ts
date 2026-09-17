@@ -7,6 +7,7 @@
 import {
   checkCircuit,
   recordResult,
+  argsKeyOf,
   clearRun,
   fingerprint,
   _resetAll,
@@ -89,5 +90,33 @@ recordResult(sid, 'run-A', tool, false, 'same error');
 recordResult(sid, 'run-A', tool, false, 'same error');
 assert(!checkCircuit(sid, 'run-A', tool).allowed, 'run-A: circuit open');
 assert(checkCircuit(sid, 'run-B', tool).allowed, 'run-B: circuit not open (different run)');
+
+// ── 9. Args-aware rail: a CORRECTED retry must not be blocked by an earlier attempt's failures.
+// Measured regression: a deck's previews were written outside the session jail (3 x jail miss) and the
+// args-blind breaker then also refused `preview/style-a.html` and `deck.html` — valid paths — so the deck
+// never reached the chat.
+_resetAll();
+const argsBad = argsKeyOf({ path: 'C:/skill/work/style-a.html' });
+const argsGood = argsKeyOf({ path: 'preview/style-a.html' });
+for (let i = 0; i < 3; i++) recordResult(sid, 'runC', tool, false, '无法发卡：路径不在会话工作目录内', argsBad);
+assert(!checkCircuit(sid, 'runC', tool, argsBad).allowed, 'same args 3x: blocked');
+assert(checkCircuit(sid, 'runC', tool, argsGood).allowed, 'different args: allowed (corrected retry)');
+
+// The broad rail still stops argument-fishing: same error 6x with different args each time.
+_resetAll();
+for (let i = 0; i < 6; i++) recordResult(sid, 'runD', tool, false, 'same error', argsKeyOf({ path: `p${i}.html` }));
+const broadCheck = checkCircuit(sid, 'runD', tool, argsKeyOf({ path: 'p9.html' }));
+assert(!broadCheck.allowed, 'broad rail: 6 failures across different args -> blocked');
+assert(broadCheck.message!.includes('across different arguments'), 'broad message names the rail');
+
+// Success resets; argsKeyOf is order-insensitive and never unbounded.
+_resetAll();
+recordResult(sid, 'runE', tool, false, 'e', argsKeyOf({ a: 1, b: 2 }));
+recordResult(sid, 'runE', tool, false, 'e', argsKeyOf({ b: 2, a: 1 }));
+assert(argsKeyOf({ a: 1, b: 2 }) === argsKeyOf({ b: 2, a: 1 }), 'argsKeyOf is order-insensitive');
+recordResult(sid, 'runE', tool, true);
+assert(checkCircuit(sid, 'runE', tool, argsKeyOf({ a: 1, b: 2 })).allowed, 'success clears the counters');
+assert(argsKeyOf(undefined) === '*', 'argsKeyOf(undefined) = *');
+assert(argsKeyOf({ big: 'x'.repeat(4000) }).length <= 16, 'a huge payload collapses to a hash');
 
 console.log('\n✅ All circuit breaker self-check tests passed.');

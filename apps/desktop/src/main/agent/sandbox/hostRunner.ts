@@ -4,7 +4,7 @@ import { dirname, join } from 'path'
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { invokeTool } from '../../tools/registry'
 import { fromApiToolName, listBridgedToolNames } from '../piTools'
-import { checkCircuit, recordResult } from '../toolCircuitBreaker'
+import { checkCircuit, recordResult, argsKeyOf } from '../toolCircuitBreaker'
 import { evaluateTool, riskForTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
 import { requestApproval, getRunApproval } from '../approvalQueue'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
@@ -372,7 +372,7 @@ export function handleHostToolCall(opts: {
   })
 
   // P0.2 circuit breaker: check before invoking.
-  const cbCheck = checkCircuit(sessionId, runId, registryName)
+  const cbCheck = checkCircuit(sessionId, runId, registryName, argsKeyOf(args))
   if (!cbCheck.allowed) {
     if (opts.settled()) return
     onEvent({
@@ -475,7 +475,7 @@ export function handleHostToolCall(opts: {
         ? await invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId, signal: toolSignal })
         : await invokeTool(registryName, args, { runId, callId, signal: toolSignal })
       const failMsg = result.ok ? undefined : result.message
-      recordResult(sessionId, runId, registryName, result.ok, failMsg)
+      recordResult(sessionId, runId, registryName, result.ok, failMsg, argsKeyOf(args))
 
       if (opts.settled()) return
       onEvent({
@@ -524,7 +524,7 @@ export function handleHostToolCall(opts: {
       }
       if (opts.settled()) return
       const errMsg = err instanceof Error ? err.message : String(err)
-      recordResult(sessionId, runId, registryName, false, errMsg)
+      recordResult(sessionId, runId, registryName, false, errMsg, argsKeyOf(args))
       onEvent({
         sessionId,
         runId,

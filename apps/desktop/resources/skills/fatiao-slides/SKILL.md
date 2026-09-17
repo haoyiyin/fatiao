@@ -67,12 +67,14 @@ Always three, always different:
 **Do not pick the three themes yourself and do not hardcode theme names.** 24 of the 39 themes carry a
 display face, the slots rotate per project + audience, and repeating last session's trio is exactly what
 makes the choice feel like a fixed menu. Three is the default; if the user asks for more options, run the
-command again (or `--theme <one they named> --layout cover-split --out work/cover-N.html`) and offer that
-many. One command writes all three covers:
+command again (or `--theme <one they named> --layout cover-split --out cover-N.html`) and offer that many.
+One command writes all three covers — output goes into your **session cwd** (`preview/`), because a file
+written inside the skill folder could never be imported:
 
 ```bash
-python scripts/assemble_deck.py --audience tech-share --style-slots work/
-# -> work/cover-1.html cover-2.html cover-3.html
+SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"    # macOS: ~/Library/Application Support/Fatiao/agent/skills/fatiao-slides
+python "$SKILL/scripts/assemble_deck.py" --audience tech-share --style-slots preview/
+# -> preview/cover-1.html cover-2.html cover-3.html
 #    stdout maps 1/2/3 -> safe/bold/wildcard + the theme behind each
 ```
 
@@ -87,7 +89,7 @@ internal use"). If a preview needs chrome, use real slides chrome: slides title,
 number. Read the rendered text before importing and fix anything internal.
 
 If the user named a theme, honour it as one slot and build the other two around it (still one command per
-slot: `--theme <theirs> --layout cover-split --out work/cover-1.html`, then `--style-slots` for the rest). If
+slot: `--theme <theirs> --layout cover-split --out cover-1.html`, then `--style-slots preview/` for the rest). If
 they say "you pick", skip the previews and use the audience line in the theme map.
 
 ## Composition — decide this before writing a single slide
@@ -114,15 +116,22 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
 1. **One self-contained file.** All CSS in **one `<style>`** (base + theme + the `fonts.css` `@import` lines). Runtime in **one `<script>`** at end of body. No `<link rel=stylesheet>`.
 2. **Pages = `<section class="slide" data-page="1">`…** in order. `data-page` drives Fatiao's filmstrip; `class="slide"` + `is-active` drives the runtime. Keep both — do not strip `class=slide`.
 3. **1920×1080, overflow hidden — always.** These are slides: 16:9 on the native html-ppt canvas. Do not force 1280×720, and do **not** set `data-w`/`data-h` on `.deck` to change the aspect ratio. A portrait or poster-sized page is not a slide — if the user wants one (海报 / 竖版图 / 小红书图文 / 信息图), this skill is the wrong tool (see §Scope). A real session handed a 幻灯片 request a 3:4 page and the user saw "pages turned into a tall rectangle". **The canvas is what carries `<div class="deck">`** — the engine measures every block as a percentage of that box, so pages loose in `<body>` (a `100vh` scroll deck) are measured against the whole document: lint's H5 fails them, and the caught case shipped a 7-page deck whose PPTX boxes were 1/7 height with text printed on top of itself.
-4. **Start from a template, never a blank white page.**
+4. **Start from a template, never a blank white page.** The scripts sit next to this SKILL.md — call them by
+   **absolute path** so your shell cwd stays in the session working directory (the only place you may write
+   and the only place `artifact.import` can read).
    ```bash
-   python scripts/assemble_deck.py --audience tech-share --out slides.html   # rotates inside that audience's themes
-   python scripts/assemble_deck.py --theme aurora --out slides.html          # or name one explicitly
-   python scripts/assemble_deck.py --list-themes
-   python scripts/assemble_deck.py --layout hero-number --out one.html   # single-family starter
-   python scripts/assemble_deck.py --audience tech-share --style-slots work/   # the three previews (§Style discovery)
-   python scripts/assemble_deck.py --list-layouts                          # the 16 families
+   SKILL="$APPDATA/Fatiao/agent/skills/fatiao-slides"     # macOS: ~/Library/Application Support/Fatiao/agent/skills/fatiao-slides
+   python "$SKILL/scripts/assemble_deck.py" --audience tech-share --out slides.html    # rotates inside that audience's themes
+   python "$SKILL/scripts/assemble_deck.py" --theme aurora --out slides.html           # or name one explicitly
+   python "$SKILL/scripts/assemble_deck.py" --layout hero-number --out one.html        # single-family starter
+   python "$SKILL/scripts/assemble_deck.py" --audience tech-share --style-slots preview/   # the three previews (§Style discovery)
+   python "$SKILL/scripts/assemble_deck.py" --list-themes
+   python "$SKILL/scripts/assemble_deck.py" --list-layouts                            # the 16 families
    ```
+   **Never `cd` into the skill folder and never write there.** It is outside the session working directory: your
+   `write` tool is denied there and `artifact.import` cannot read it, so a deck built there can never reach the
+   chat (the assembler now refuses such a path and prints the correct call). Deliverables — the deck, the
+   previews, exports, scratch files — all belong in your session cwd; import them by their path relative to it.
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
 6. **Images:** draft `<img src="assets/shot.png">`, then `python scripts/inline_images.py slides.html` (4 MB / 24 MB). Never `read` the file after inlining.

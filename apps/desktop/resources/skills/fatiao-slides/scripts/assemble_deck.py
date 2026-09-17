@@ -205,6 +205,29 @@ def pick_style_slots(audience: str | None) -> tuple[list[str], str]:
            % (where, len(audience_line), len(strong)))
     return [safe, bold, wildcard], why
 
+def _refuse_skill_dir(target: Path) -> None:
+    """Fail closed when an output path lands inside the skill folder.
+
+    The skill folder is OUTSIDE the session working directory, which is the only place artifact.import can
+    read (and where the agent's write tool is allowed). Measured: an agent ran this script with a relative
+    `--out work/...`, so the previews were written next to the script; all three imports were jail misses,
+    they tripped the same-error circuit breaker, and the finished deck could not reach the chat at all.
+    """
+    resolved = target.resolve()
+    try:
+        resolved.relative_to(ROOT.resolve())
+    except ValueError:
+        return
+    raise SystemExit(
+        "refusing to write inside the skill folder: %s\n"
+        "  The skill folder is outside the session working directory - artifact.import can only read files\n"
+        "  under your cwd, and writes there are denied too. Write the deliverable into the session instead,\n"
+        "  calling this script by absolute path so the cwd stays put:\n"
+        "      python \"%s\" --audience <kind> --out slides.html          # -> <session cwd>/slides.html\n"
+        "      python \"%s\" --audience <kind> --style-slots preview/     # -> <session cwd>/preview/cover-N.html\n"
+        % (resolved, Path(__file__).resolve(), Path(__file__).resolve())
+    )
+
 def write_style_slots(audience: str | None, outdir: Path) -> list[tuple[Path, str]]:
     """Three cover-split starters, one per slot. Filenames stay neutral (cover-1/2/3 = the order the
     options are offered in); the theme mapping goes to stderr for the agent, never onto the slide."""
@@ -330,9 +353,12 @@ def main() -> None:
         print("\n".join(fam + [s for s in slugs if s not in set(fam)]))
         return
     if args.style_slots is not None:
+        _refuse_skill_dir(args.style_slots)
         write_style_slots(args.audience, args.style_slots)
         return
     theme, why = resolve_theme(args.theme, args.audience, args.out)
+    if args.out is not None:
+        _refuse_skill_dir(args.out)
     # Log lines go to stderr: with no --out, stdout IS the document (a trailing note
     # would end up in the .html a caller redirected to a file).
     print(f"theme={theme} ({why})", file=sys.stderr)
