@@ -372,6 +372,53 @@ export function listSkills(dataRoot: string): SkillRow[] {
 }
 
 /**
+ * Warn when pi will silently DROP a skill file. pi parses the YAML frontmatter with a strict parser
+ * (core/skills.js: a parse error or a missing description returns `{ skill: null }` with only a
+ * diagnostic), so a stray indent or an unescaped quote makes the whole skill invisible to the agent
+ * while everything else keeps working - the user sees the agent "not using the skill" with no error.
+ * Cheap syntactic pre-flight here, no YAML dependency: the two shapes that actually shipped broken were
+ * a top-level key indented by one space (reads as a nested mapping) and inner quotes in the description
+ * (closes the scalar early).
+ */
+const skillWarnedAt = new Map<string, number>()
+
+export function warnIfSkillFrontmatterBreaks(dir: string, slug: string): void {
+  const file = join(dir, 'SKILL.md')
+  try {
+    const stat = statSync(file)
+    if (skillWarnedAt.get(file) === stat.mtimeMs) return
+    const raw = readFileSync(file, 'utf8')
+    const problem = skillFrontmatterProblem(raw)
+    if (!problem) return
+    skillWarnedAt.set(file, stat.mtimeMs)
+    console.warn(`[skills] ${slug}: ${problem} — pi will drop this skill (the agent cannot see it): ${file}`)
+  } catch {
+    /* unreadable file: pi will report it itself */
+  }
+}
+
+function skillFrontmatterProblem(raw: string): string | null {
+  const text = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+  if (!text.startsWith('---\n')) return 'no YAML frontmatter'
+  const end = text.indexOf('\n---', 4)
+  if (end === -1) return 'frontmatter block is not closed'
+  const block = text.slice(4, end)
+  let description: string | null = null
+  for (const line of block.split('\n')) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue
+    if (/^[ \t]+\S/.test(line)) return `indented line in frontmatter ("${line.trim().slice(0, 30)}") - YAML reads it as a nested mapping`
+    const m = /^description:\s*(.*)$/.exec(line)
+    if (m) description = m[1].trim()
+  }
+  if (description === null) return 'no description in frontmatter'
+  if (!description) return 'empty description in frontmatter'
+  const q = description[0]
+  if ((q === '"' || q === "'") && (description.length < 2 || description[description.length - 1] !== q || description.split(q).length > 3))
+    return 'unbalanced quotes in description - YAML closes the scalar early and the tail becomes a nested mapping'
+  return null
+}
+
+/**
  * Paths for agent additionalSkillPaths: each enabled skill dir.
  * Disabled skills omitted so pi never loads them.
  */
@@ -387,7 +434,10 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
   for (const slug of FACTORY_SKILLS) {
     if (disabled.has(slug)) continue
     const dir = join(root, slug)
-    if (existsSync(join(dir, 'SKILL.md'))) paths.push(dir)
+    if (existsSync(join(dir, 'SKILL.md'))) {
+      warnIfSkillFrontmatterBreaks(dir, slug)
+      paths.push(dir)
+    }
   }
 
   // custom + any other flat skills (including factory already covered, but dedupe)
@@ -399,6 +449,7 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
     if (disabled.has(ent.name)) continue
     if (seen.has(dir)) continue
     // FACTORY_SKILLS already added; custom and any other
+    warnIfSkillFrontmatterBreaks(dir, ent.name)
     paths.push(dir)
     seen.add(dir)
   }
@@ -414,6 +465,7 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
       if (disabled.has(ent.name) || emittedSlugs.has(ent.name)) continue
       const dir = join(evolutionRoot, ent.name)
       if (!existsSync(join(dir, 'SKILL.md'))) continue
+      warnIfSkillFrontmatterBreaks(dir, ent.name)
       paths.push(dir)
       emittedSlugs.add(ent.name)
     }
