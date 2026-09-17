@@ -42,7 +42,7 @@ design system: **do not use it here** — it exists for the design system, not f
 
 | The user wants | You do |
 |---|---|
-| Slides / 演示 / PPT | Outline as `page → family` first (§Composition), `assemble_deck.py`, replace copy page by page, `artifact.import { path }` |
+| Slides / 演示 / PPT | **Three cover previews first, then the pick** (§Style discovery) → outline as `page → family` (§Composition) → `assemble_deck.py` → replace copy page by page → `artifact.import { path }` |
 | "A .pptx file" | Same HTML, then tell them: **导出 → PDF first, PPTX second** — do **not** write `.pptx` |
 | To read an existing `.pptx` | `python scripts/pptx_read.py slides.pptx --outline` (`--notes`, `--images DIR`) |
 | That existing `.pptx` edited in place | `python scripts/pptx_edit.py` |
@@ -53,6 +53,8 @@ design system: **do not use it here** — it exists for the design system, not f
 
 People recognise a design when they see it and cannot describe one in words, so **never ask the user to pick
 a theme name, and never silently pick one yourself**. Build three real first slides and let them choose.
+This step comes **before** composing anything, and the pick decides the theme for the whole deck; skip it only
+when the user named a theme/look themselves or said they don't want options.
 
 Always three, always different:
 
@@ -106,7 +108,7 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
 
 1. **One self-contained file.** All CSS in **one `<style>`** (base + theme + the `fonts.css` `@import` lines). Runtime in **one `<script>`** at end of body. No `<link rel=stylesheet>`.
 2. **Pages = `<section class="slide" data-page="1">`…** in order. `data-page` drives Fatiao's filmstrip; `class="slide"` + `is-active` drives the runtime. Keep both — do not strip `class=slide`.
-3. **1920×1080, overflow hidden — always.** These are slides: 16:9 on the native html-ppt canvas. Do not force 1280×720, and do **not** set `data-w`/`data-h` on `.deck` to change the aspect ratio. A portrait or poster-sized page is not a slide — if the user wants one (海报 / 竖版图 / 小红书图文 / 信息图), this skill is the wrong tool (see §Scope). A real session handed a 幻灯片 request a 3:4 page and the user saw "pages turned into a tall rectangle".
+3. **1920×1080, overflow hidden — always.** These are slides: 16:9 on the native html-ppt canvas. Do not force 1280×720, and do **not** set `data-w`/`data-h` on `.deck` to change the aspect ratio. A portrait or poster-sized page is not a slide — if the user wants one (海报 / 竖版图 / 小红书图文 / 信息图), this skill is the wrong tool (see §Scope). A real session handed a 幻灯片 request a 3:4 page and the user saw "pages turned into a tall rectangle". **The canvas is what carries `<div class="deck">`** — the engine measures every block as a percentage of that box, so pages loose in `<body>` (a `100vh` scroll deck) are measured against the whole document: lint's H5 fails them, and the caught case shipped a 7-page deck whose PPTX boxes were 1/7 height with text printed on top of itself.
 4. **Start from a template, never a blank white page.**
    ```bash
    python scripts/assemble_deck.py --audience tech-share --out slides.html   # rotates inside that audience's themes
@@ -118,8 +120,6 @@ The `assemble_deck.py` starter already follows all six; build your slides the sa
    That inlines `assets/base.css` + the theme + `assets/fonts.css` and already uses `data-page` and an inlined `<script>` runtime. It ships **five pages in five different families** (`cover-split`, `hero-number`, `asym-2-1`, `steps-vertical`, `cta-closing`) — replace the copy, keep the families (see §Composition). Layout ideas: copy inner markup from `templates/single-page/<slug>.html` — the 20 are the 16 family pages plus `chart-bars`, `chart-trend`, `matrix-2x2`, `stack-layers` (see `references/layouts.md`).
 5. **Tokens, not raw hex** for colours: `var(--bg)`, `var(--text-1)`, `var(--accent)`, `var(--grad)`, `var(--surface)`. Themes only override `:root`. See H4 in `references/constraints.md`.
 6. **Images:** draft `<img src="assets/shot.png">`, then `python scripts/inline_images.py slides.html` (4 MB / 24 MB). Never `read` the file after inlining.
-   every key the deck runtime would use (`← →`, space, `PgUp`/`PgDn`, `Home`/`End`, Enter, `O`, `T`, `S`,
-   controls. Those runtime keys only work when the .html is opened in a plain browser — mention that only
 7. **Motion: none.** Animations are not shipped — they cannot be exported (the PDF is one screenshot per page, the PPTX is a static picture per figure), so do not author `data-anim`, `anim-*` classes, animation CSS or canvas FX. The resting frame must already be the finished design.
 
 ## Before writing slides — Design Read

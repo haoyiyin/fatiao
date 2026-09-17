@@ -247,7 +247,11 @@ function buildStageSrcDocForPage(pageOuterHtml: string, headHtml: string, canvas
     // A deck stylesheet hides .slide (opacity:0, only .is-active visible) and positions it
     // absolutely. For a one-page canvas that leaves the stage blank, so force the single
     // page visible, sized to the canvas and in flow.
-    st.textContent = 'html,body{margin:0!important;padding:0!important;background:var(--bg,#fff)!important;overflow:hidden!important}'
+    // NO background here: an injected `html,body{background:var(--bg,#fff)!important}` overrode the
+    // deck's own `body{background:...}` whenever the deck names its tokens something else (measured:
+    // a deck with --ink/--ink2 kept its dark page in the PDF and lost it in the stage). The host
+    // canvas behind this iframe is white, which is the fallback for fragments that paint nothing.
+    st.textContent = 'html,body{margin:0!important;padding:0!important;overflow:hidden!important}'
       + `section,.slide{box-sizing:border-box!important;width:${canvasW}px!important;height:${canvasH}px!important;min-height:${canvasH}px!important;margin:0!important;overflow:hidden!important;opacity:1!important;transform:none!important;position:relative!important;inset:auto!important;top:auto!important;left:auto!important;pointer-events:auto!important}`
     d.head.appendChild(st)
   }

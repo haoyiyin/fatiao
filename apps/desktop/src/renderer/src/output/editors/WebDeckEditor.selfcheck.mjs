@@ -158,4 +158,11 @@ assert(/<script/i.test(src) && /isLiveDeckHtml/.test(src), 'isLiveDeckHtml requi
   assert(/<script/i.test(fnBody), 'isLiveDeckHtml body requires <script check')
   assert(/hasScript|script/i.test(fnBody), 'isLiveDeckHtml gates on script presence')
 }
+// The stage/thumbnail chrome must not paint over the deck's own page background. An injected
+// `html,body{background:var(--bg,#fff)!important}` beat the deck whenever the deck names its tokens
+// something else (measured: --ink/--ink2 deck kept its dark page in the PDF and lost it in the
+// stage, because the fallback #fff won). The white host canvas behind the iframe is the fallback.
+assert(!/st\.textContent = '[^']*background/.test(src), 'the injected stage style sets no background')
+assert(/st\.textContent = 'html,body\{margin:0!important;padding:0!important;overflow:hidden!important\}'/.test(src),
+  'stage chrome still normalises the page box')
 console.log('WebDeckEditor.selfcheck PASS')

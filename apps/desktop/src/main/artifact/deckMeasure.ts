@@ -154,6 +154,13 @@ export const MEASURE_JS = `(function(){
   var out = []
   slides.forEach(function(sec, slideIdx){
     var sr = sec.getBoundingClientRect()
+    // The SLIDE is the coordinate basis, not the deck/body box. A hand-authored deck with no
+    // .deck wrapper lays its sections out in one scroll document, so the canvas box fell back to
+    // document.body and every percentage was taken against the WHOLE document: a 7-slide flow deck
+    // emitted an 81pt headline in a 10pt-tall box (height / 7) and the pptx printed the text on top
+    // of itself. Percent geometry is scale-free, so a slide-relative basis is right for both shapes
+    // (with a .deck canvas every slide rect equals the canvas rect, i.e. unchanged output).
+    if (!(sr.width > 0 && sr.height > 0)) sr = cr
     var blocks = []
     var sawText = 0
     var walk = function(el, depth){
@@ -174,15 +181,14 @@ export const MEASURE_JS = `(function(){
             if (!label) label = (c.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80)
             blocks.push({
               graphic: true, slide: slideIdx,
-              x: pct(gr.left - cr.left, cr.width), y: pct(gr.top - cr.top, cr.height),
-              w: pct(gr.width, cr.width), h: pct(gr.height, cr.height),
-              // viewport rect for the capture window (CSS px)
-              // px relative to the DECK, not the viewport: the capture window pins the deck at its
-              // origin, so these are the capture coordinates. Viewport coords are negative whenever
-              // the window is narrower than the deck (a flex-centred deck sits at a negative offset),
-              // and capturePage clamps a negative x - which baked the heading above the figure into
-              // the picture.
-              vx: Math.round(gr.left - cr.left), vy: Math.round(gr.top - cr.top),
+              x: pct(gr.left - sr.left, sr.width), y: pct(gr.top - sr.top, sr.height),
+              w: pct(gr.width, sr.width), h: pct(gr.height, sr.height),
+              // viewport rect for the capture window (CSS px), slide-relative: the capture window
+              // pins every slide at its origin (freezeCss forces .slide{position:absolute;inset:0}),
+              // so a slide-relative rect IS the capture coordinate. Viewport coords were negative
+              // for a flex-centred deck and capturePage clamps a negative x - which baked the
+              // heading above the figure into the picture.
+              vx: Math.round(gr.left - sr.left), vy: Math.round(gr.top - sr.top),
               vw: Math.round(gr.width), vh: Math.round(gr.height),
               alt: label, text: '', color: '', size: 0, bold: false, italic: false, align: 'left',
             })
@@ -209,8 +215,8 @@ export const MEASURE_JS = `(function(){
         var bigEnough = Math.max(r.width, r.height) > 8 && Math.min(r.width, r.height) >= 1
         if ((g || bgHex || hasBorder) && bigEnough && !clipText(cs)) {
           var shape = {
-            x: pct(r.left - cr.left, cr.width), y: pct(r.top - cr.top, cr.height),
-            w: pct(r.width, cr.width), h: pct(r.height, cr.height),
+            x: pct(r.left - sr.left, sr.width), y: pct(r.top - sr.top, sr.height),
+            w: pct(r.width, sr.width), h: pct(r.height, sr.height),
             text: '', color: '', size: 0, bold: false, italic: false, align: 'left',
             fill: g
               ? { kind: 'gradient', color: g.color, color2: g.color2, angle: g.angle, alpha: g.alpha, alpha2: g.alpha2 }
@@ -255,8 +261,8 @@ export const MEASURE_JS = `(function(){
         // Prefer an explicit run fill; otherwise lift a lone clipped descendant (see loneClippedFill).
         var blockFill = own.fill || loneClippedFill(c, own)
         blocks.push({
-          x: pct(r.left - cr.left, cr.width), y: pct(r.top - cr.top, cr.height),
-          w: pct(r.width, cr.width), h: pct(r.height, cr.height),
+          x: pct(r.left - sr.left, sr.width), y: pct(r.top - sr.top, sr.height),
+          w: pct(r.width, sr.width), h: pct(r.height, sr.height),
           text: txt, color: own.color || '', size: own.size,
           bold: own.bold, italic: own.italic,
           align: cs.textAlign === 'center' ? 'ctr' : (cs.textAlign === 'right' ? 'r' : 'l'),

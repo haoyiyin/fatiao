@@ -51,6 +51,21 @@ Rules (checked on **inline `style="…"`** inside a `section.slide` — the shel
 
 Why these numbers: they are the thresholds where past slides measurably overflowed in LibreOffice after font substitution. Staying above them keeps the measured Chromium box conservative enough for the PPTX box.
 
+### H5 — The pages live in a `.deck` canvas (fixed 1920×1080)
+
+Reject: a document whose `<section class="slide">` pages sit directly in `<body>` with no `<div class="deck">`
+container.
+
+WHY (measured, not stylistic): the engine states every block as a **percentage of the slide box**. With no
+`.deck` canvas that basis falls back to `document.body` — and a scroll-flow deck (`min-height:100vh` pages)
+makes the body N pages tall, so a 7-page deck emitted its blocks at **1/7 height**: an 81pt headline arrived
+in a 10pt-tall box and the PPTX printed the text on top of itself (127 overlapping pairs, 5 spans off-page,
+while the PDF looked perfect because it paginates page by page). The same deck also loses the pixel-exact
+raster PDF path, and viewport-relative type (`vw`, `vh`, `clamp()`) changes size between the editor, the
+print and the PPTX because each renderer lays out at a different width.
+
+So: one `.deck` wrapper, px type, fixed 1920×1080. `assemble_deck.py` and every template already do this.
+
 ### H4 — Colours via tokens (no raw hex in slide markup)
 
 Reject: any literal `#[0-9a-f]{3,8}` (case-insensitive, 3–8 hex digits) **inside** `<section class="slide">…</section>` (style attribute, inline `<style>`, or text). Checked only inside the slide — theme files, `assets/base.css`, and the slides chrome outside the slide may use hex freely.

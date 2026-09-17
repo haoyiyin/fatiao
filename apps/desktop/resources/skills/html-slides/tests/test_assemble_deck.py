@@ -59,6 +59,21 @@ for _p in [HERE.parent / "assets" / "runtime.js"]:
 check("inline </script> escaped", ("<\\/script" in html) or (not _runtime_has_close), "runtime.js was inlined without escaping </script")
 check("runtime completes", "fromHash" in html and html.rstrip().endswith("</html>"), "runtime tail missing - script was truncated")
 
+# H5: the pages must live in a .deck canvas. Without it the measure basis falls back to document.body, so a
+# scroll-flow deck (min-height:100vh pages) emits blocks at 1/N height and the PPTX prints text on itself.
+import subprocess as _sp, tempfile as _tf, os as _os
+LINT = HERE.parent / "scripts" / "lint-deck.py"
+with _tf.TemporaryDirectory() as _td:
+    _ok = Path(_td) / "with-canvas.html"
+    _ok.write_text('<html><body><div class="deck"><section class="slide" style="color:var(--text-1)">ok</section></div></body></html>', encoding="utf-8")
+    _bad = Path(_td) / "flow.html"
+    _bad.write_text('<html><body><section class="slide" style="min-height:100vh">no canvas</section></body></html>', encoding="utf-8")
+    _a = _sp.run([sys.executable, str(LINT), str(_ok)], capture_output=True, text=True)
+    _b = _sp.run([sys.executable, str(LINT), str(_bad)], capture_output=True, text=True)
+    check("H5 passes a .deck deck", _a.returncode == 0 and "H5: 0" in _a.stdout, _a.stdout[-160:])
+    check("H5 fails a canvas-less flow deck", _b.returncode == 1 and "H5" in _b.stdout and "no .deck canvas" in _b.stdout,
+          _b.stdout[-200:])
+
 
 # Motion is deliberately absent: animation CSS cannot be exported (the PDF is one screenshot per page,
 # the PPTX is a static picture per figure), so the assembler inlines neither animations.css nor the

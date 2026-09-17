@@ -13,9 +13,9 @@ Before touching files, clarify:
 4. **Format** — on-screen live, PDF export, or a projected talk?
 5. **Tone** — clinical / playful / editorial / cyber?
 
-The audience + tone map to a theme; the length maps to slide count; the
-format maps to runtime features (live → notes + T-cycle; PDF → page-break
-CSS, already handled in `base.css`).
+The audience + tone map to a theme; the length maps to slide count. The
+format is always the same deliverable — one fixed-canvas `.html` that exports
+to PDF (page per page) and PPTX (editable text).
 
 ## 2. Pick a theme
 

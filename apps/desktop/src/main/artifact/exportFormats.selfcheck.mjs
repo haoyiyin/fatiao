@@ -584,6 +584,16 @@ section{background:var(--bg);color:var(--text-1)}
     'walk counts a graphic child as a block kid (otherwise the wrapper is a leaf and the svg is never visited)')
   ok(js.includes('vx: Math.round') && js.includes('slide: slideIdx'),
     'MEASURE_JS reports the viewport rect and the slide index for the capture')
+  // Geometry basis: a deck with no `.deck` wrapper (hand-authored flow deck) lays N sections out in
+  // one scroll document. Anchoring block percentages to the canvas/body box squashed every box to
+  // 1/N of its height - measured on a 7-slide deck: an 81pt headline in a 10pt-tall box, so the pptx
+  // printed text on top of itself while the raster PDF stayed correct. The slide rect is the basis.
+  ok(/pct\(r\.top - sr\.top, sr\.height\)/.test(js) && /pct\(gr\.top - sr\.top, sr\.height\)/.test(js),
+    'MEASURE_JS anchors block geometry to the slide rect, not the deck/body box')
+  ok(!/pct\(r\.top - cr\.top/.test(js) && !/pct\(gr\.top - cr\.top/.test(js),
+    'no block geometry is measured against the whole document')
+  ok(js.includes('if (!(sr.width > 0 && sr.height > 0)) sr = cr'),
+    'a degenerate slide rect falls back to the canvas box (no division by zero)')
 }
 
 console.log(`\nALL PASS (${n} assertions)`)

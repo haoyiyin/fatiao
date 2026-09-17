@@ -84,6 +84,7 @@ def lint_file(html: str, filename: str) -> dict[str, list[str]]:
         "H3c": [],
         "H3d": [],
         "H4": [],
+        "H5": [],
     }
 
     # H1 / H2 are AUTHORED-markup checks: they apply to what the author writes inside a slide.
@@ -91,6 +92,16 @@ def lint_file(html: str, filename: str) -> dict[str, list[str]]:
     # (assets/base.css ships .card{box-shadow}, .gradient-text, .pill{backdrop-filter}) which made EVERY
     # template-generated deck fail, including the starter itself. Only the slide markup is judged.
     authored = "\n".join(s for s, _ in slides) if slides else html
+    # H5: the pages must live in a .deck canvas. Without it the engine's coordinate basis falls back
+    # to document.body - for a scroll-flow deck (min-height:100vh pages) that is N pages tall, so a
+    # 7-page deck emitted its blocks at 1/7 height: an 81pt headline arrived in a 10pt box and the
+    # PPTX printed the text on top of itself (127 overlapping pairs, 5 spans off-page). Such a deck
+    # also loses the pixel-exact raster PDF path.
+    if slides and not re.search(r'class="[^"]*\bdeck\b', html):
+        hits["H5"].append(
+            "no .deck canvas: <section class=slide> pages sit directly in <body>; wrap them in "
+            '<div class="deck"> (fixed 1920x1080) or the measured geometry is relative to the whole document'
+        )
     # A comment renders nothing, so it cannot violate an export rule: a template that explains
     # "a canvas element cannot travel into the PPTX" must not fail on its own note.
     authored = re.sub(r"<!--[\s\S]*?-->", "", authored)
@@ -291,7 +302,7 @@ def advisories(html: str) -> list[str]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H4 (fail-closed)")
+    ap = argparse.ArgumentParser(description="Lint an html-deck file against H1-H5 (fail-closed)")
     ap.add_argument("files", nargs="+", type=Path, help="HTML file(s) to lint")
     ap.add_argument("--limit", type=int, default=0, help="max files to report per rule (0=10)")
     args = ap.parse_args()
@@ -310,7 +321,7 @@ def main() -> None:
             print(f"PASS {fp}")
         else:
             print(f"FAIL {fp} ({n} hit(s))")
-            for rule in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4"]:
+            for rule in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5"]:
                 msgs = hits.get(rule)
                 if not msgs:
                     continue
@@ -326,7 +337,7 @@ def main() -> None:
 
     # Per-rule summary across all files
     # Re-compute summary counts
-    summary: dict[str, int] = {r: 0 for r in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4"]}
+    summary: dict[str, int] = {r: 0 for r in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5"]}
     for fp in args.files:
         if not fp.is_file():
             continue
@@ -335,10 +346,10 @@ def main() -> None:
         for k, msgs in hits.items():
             summary[k] += len(msgs)
     print("--- summary (per rule) ---")
-    for r in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4"]:
+    for r in ["H1", "H2", "H3a", "H3b", "H3c", "H3d", "H4", "H5"]:
         print(f"  {r}: {summary[r]}")
     print(f"total files: {len(args.files)}  total hits: {total_hits}")
-    print("(H1-H4 are the only failures; [note] lines are composition guidance)")
+    print("(H1-H5 are the only failures; [note] lines are composition guidance)")
 
     sys.exit(1 if total_hits else 0)
 
