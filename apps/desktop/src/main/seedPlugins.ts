@@ -400,8 +400,12 @@ function copyTreeFiltered(srcRoot: string, destRoot: string): void {
       const childRel = rel ? join(rel, ent.name) : ent.name
       const srcPath = join(srcRoot, childRel)
       const destPath = join(destRoot, childRel)
-      // Never overwrite user's config.json
-      if (childRel === 'config.json' || childRel.endsWith('/config.json') || childRel.endsWith('\\config.json')) continue
+      // Never overwrite the user's config.json — pack ROOT only. A nested
+      // config.json is a pack ASSET, not user config: e.g.
+      // voice-input/models/base/config.json is the Whisper model config
+      // transformers.js loads first (dropping it made the plugin fall back to
+      // downloading the model instead of using the bundled one).
+      if (childRel === 'config.json') continue
       if (ent.isSymbolicLink()) continue
       if (ent.isDirectory()) {
         mkdirSync(destPath, { recursive: true })

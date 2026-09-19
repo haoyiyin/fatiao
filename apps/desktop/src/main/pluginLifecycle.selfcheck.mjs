@@ -153,6 +153,14 @@ check(
 // seedBundledPlugins only seeds bundled slugs; a user slug cannot be resurrected.
 seedBundledPlugins(dataRoot)
 check(!existsSync(weatherDir), 'e. seedBundledPlugins does not resurrect user plugin')
+// Regression: the seed copy filter must skip ONLY the pack-root config.json.
+// A recursive `endsWith('/config.json')` filter silently dropped
+// voice-input/models/base/config.json, so the bundled Whisper model could not
+// load and the plugin fell back to downloading it.
+check(
+  existsSync(join(pluginsRoot(dataRoot), 'voice-input', 'models', 'base', 'config.json')),
+  'e2. seed copies NESTED config.json pack assets (voice-input model config survives)',
+)
 
 // ── f. i18n overlay semantics (pure node, via hooks) ──
 check(
