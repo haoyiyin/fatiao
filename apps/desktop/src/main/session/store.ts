@@ -337,25 +337,33 @@ export function deleteSessionStaging(sessionId: string): void {
  * traversal), each upload gets a unique path so no message can reference the file
  * being removed, and the renderer never calls this while `send()` clears the box
  * (those copies must survive the move into the session folder).
+ *
+ * EVERY copy is removed: a draft keeps one in `.staging/<id>/uploads/` and the
+ * session folder gets another once the session exists (upload target + the
+ * `ensureSessionDir` heal move), so stopping at the first hit left a twin behind —
+ * which is what made the picker alternate between `name.ext` and `name_1.ext`.
  */
 export function dropStagedUpload(sessionId: string, relPath: string): { removed: boolean; reason?: string } {
   const safe = assertSafeSessionId(sessionId)
   const m = /^uploads\/([^/\\]+)$/.exec(relPath)
   if (!m || m[1] === '.' || m[1] === '..') return { removed: false, reason: 'bad-relpath' }
   const name = m[1]
-  const candidates = [join(sessionStagingRootAbs(safe), 'uploads', name)]
+  const candidates: { abs: string; where: string }[] = [
+    { abs: join(sessionStagingRootAbs(safe), 'uploads', name), where: 'staging' },
+  ]
   const sessionDir = resolveSessionAbsolutePath(safe)
-  if (sessionDir) candidates.push(join(sessionDir, 'uploads', name))
-  for (const abs of candidates) {
+  if (sessionDir) candidates.push({ abs: join(sessionDir, 'uploads', name), where: 'session' })
+  const hits: string[] = []
+  for (const { abs, where } of candidates) {
     try {
       if (!existsSync(abs)) continue
       unlinkSync(abs)
-      return { removed: true }
+      hits.push(where)
     } catch (err) {
-      return { removed: false, reason: err instanceof Error ? err.message : 'error' }
+      return { removed: hits.length > 0, reason: err instanceof Error ? err.message : 'error' }
     }
   }
-  return { removed: false, reason: 'missing' }
+  return hits.length > 0 ? { removed: true, reason: hits.join('+') } : { removed: false, reason: 'missing' }
 }
 
 /**

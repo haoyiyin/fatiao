@@ -19,6 +19,6 @@ export function dropRemovedStaged(
   for (const a of prev) {
     if (kept.has(a.id)) continue
     if (!a.relPath.startsWith('uploads/')) continue
-    void window.api.dropStagedUpload({ sessionId, relPath: a.relPath })
+    void window.api.dropStagedUpload({ sessionId, relPath: a.relPath, ...(a.artifactId ? { artifactId: a.artifactId } : {}) })
   }
 }

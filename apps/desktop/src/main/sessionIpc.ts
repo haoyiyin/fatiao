@@ -5,6 +5,7 @@ import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
 import { computeSessionPrune } from '@fatiao/shared'
 import { isTrustedSender } from './ipcSender'
 import { importSessionCwdFile } from './artifact/tools'
+import { deleteArtifact } from './artifact/store'
 import {
   ensureSessionDir,
   deleteSessionDir,
@@ -238,6 +239,8 @@ const UploadFilesSchema = z.object({
 const DropStagedSchema = z.object({
   sessionId: z.string().min(1).max(200),
   relPath: z.string().min(1).max(512),
+  /** Preview artifact created by the upload — dropped with the chip it belonged to. */
+  artifactId: z.string().min(1).max(200).optional(),
 })
 
 const IngestFilesSchema = z.object({
@@ -493,7 +496,15 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = DropStagedSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const r = dropStagedUpload(parsed.data.sessionId, parsed.data.relPath)
-      console.log(`[session] dropStagedUpload ${parsed.data.relPath} -> ${r.removed ? 'removed' : r.reason}`)
+      // The upload also registered a preview artifact; with the chip gone nothing
+      // references it (cards bind on send), so drop it in the same breath.
+      if (r.removed && parsed.data.artifactId) {
+        await deleteArtifact(parsed.data.artifactId).catch(() => { /* best-effort */ })
+      }
+      console.log(
+        `[session] dropStagedUpload ${parsed.data.relPath} -> ${r.removed ? 'removed' : 'no-op'}` +
+          `${r.reason ? ' (' + r.reason + ')' : ''}${parsed.data.artifactId ? ' +artifact' : ''}`,
+      )
       return success({ removed: r.removed })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

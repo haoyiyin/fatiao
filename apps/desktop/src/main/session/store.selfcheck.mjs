@@ -261,6 +261,23 @@ try {
   )
   check('sibling uploads are untouched', existsSync(join(sentDirAbs, 'uploads', 'b.png')))
 
+  // The twin: an unsent attach keeps a copy in staging AND lands one in the
+  // session folder. Stopping at the first hit left the other behind, so the
+  // picker alternated name.ext / name_1.ext forever.
+  const twinCase = 'sess-draft-9'
+  const twinDirAbs = ensureSessionDir(twinCase, 'twin').absolutePath
+  // after ensureSessionDir: it drops an empty staging root (moveStagedUploads heal)
+  const twinStaged = ensureSessionStagingUploadsDir(twinCase)
+  mkdirSync(join(twinDirAbs, 'uploads'), { recursive: true })
+  writeFileSync(join(twinStaged, 'twin.png'), 's', 'utf8')
+  writeFileSync(join(twinDirAbs, 'uploads', 'twin.png'), 's', 'utf8')
+  check(
+    'both copies (staging + session) are dropped',
+    dropStagedUpload(twinCase, 'uploads/twin.png').removed === true &&
+      !existsSync(join(twinStaged, 'twin.png')) &&
+      !existsSync(join(twinDirAbs, 'uploads', 'twin.png')),
+  )
+
   const moveCase = 'sess-draft-8'
   writeFileSync(join(ensureSessionStagingUploadsDir(moveCase), 'keep.txt'), 'k', 'utf8')
   const moveDir = ensureSessionDir(moveCase, 'sent').absolutePath
