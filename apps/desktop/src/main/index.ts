@@ -378,6 +378,16 @@ function bootstrap(): void {
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.fatiao.desktop')
 
+    // Dev only: this runs the stock Electron binary, so the Dock would show
+    // Electron's icon. Packaged builds take theirs from build/icon.icns via
+    // electron-builder's mac.icon (CFBundleIconFile), which is already correct.
+    if (process.platform === 'darwin' && !app.isPackaged) {
+      try {
+        const iconPath = join(app.getAppPath(), 'build/icon.png')
+        if (existsSync(iconPath)) app.dock?.setIcon(iconPath)
+      } catch { /* cosmetic only */ }
+    }
+
     // Power/App Nap (Phase 3.4): powerMonitor/powerSaveBlocker are only usable
     // after app-ready. Re-assert the blocker after a resume (the OS drops power
     // requests across sleep); log suspend so App-Nap regressions are visible.
