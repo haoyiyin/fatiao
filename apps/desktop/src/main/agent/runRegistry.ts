@@ -22,6 +22,26 @@ export interface RunHandle {
 const MAX_EVENTS = 500
 export const MAX_SESSION_QUEUE = 8
 
+// ── Run-activity observer (main-process power/App-Nap management) ──────────
+// Optional, additive hook: index.ts subscribes to start/stop the
+// `prevent-app-suspension` blocker and window background-throttling while ≥1
+// run is live. Kept module-level (not an instance field) so runRegistry stays
+// free of any `electron` import — agentIpc.ts loads it under the electron-stub
+// used by agentIpc.schema.selfcheck.
+export type RunActivityObserver = (activeRunCount: number) => void
+let runActivityObserver: RunActivityObserver | null = null
+export function setRunActivityObserver(cb: RunActivityObserver | null): void {
+  runActivityObserver = cb
+}
+function notifyRunActivity(): void {
+  if (!runActivityObserver) return
+  try {
+    runActivityObserver(runRegistry.countRunning())
+  } catch {
+    // an observer must never break a run
+  }
+}
+
 export interface QueuedGoal {
   goal: string
   steps?: { name: string; args?: unknown }[]
@@ -70,6 +90,7 @@ class RunRegistry {
       resolveDone,
     }
     this.runs.set(sessionId, handle)
+    notifyRunActivity()
     return handle
   }
 
@@ -96,6 +117,7 @@ class RunRegistry {
     h.controller.abort()
     h.status = 'cancelled'
     // done settled by old handler's finishRun — agentIpc awaits it before beginRun
+    notifyRunActivity()
     return true
   }
 
@@ -115,6 +137,7 @@ class RunRegistry {
     if (!h || h.runId !== runId) return
     h.status = status
     this._settleRun(h)
+    notifyRunActivity()
   }
 
   /** Wait for previous run to settle before starting a new one on same session. */
