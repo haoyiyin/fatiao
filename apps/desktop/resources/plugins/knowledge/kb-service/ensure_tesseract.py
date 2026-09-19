@@ -3,6 +3,13 @@
 Prefer an existing tesseract on the machine; only if none exists, attempt a
 best-effort silent install (may fail without admin). Never assumes admin and
 fails closed with E_KB_TESSERACT_FAILED when no usable engine is available.
+
+macOS: there is no silent auto-install. We use ``shutil.which("tesseract")``
+(plus the usual Homebrew/MacPorts locations) and otherwise fail closed with a
+clear, actionable message. A locally-bundled OCR alternative (e.g. Apple Vision
+via ``pyobjc-framework-Vision``) is deliberately out of scope for this step:
+the single documented fallback is ``brew install tesseract tesseract-lang``,
+and we never attempt to download the Windows .exe on darwin.
 """
 
 import os
@@ -24,6 +31,8 @@ TESSDATA_URL = (
     "chi_sim.traineddata"
 )
 INSTALL_TIMEOUT_S = 300
+# macOS has no silent installer; this is the single documented fallback.
+DARWIN_INSTALL_HINT = "brew install tesseract tesseract-lang"
 
 
 def _default_data_root():
@@ -49,7 +58,7 @@ def _download(url, dest):
 
 
 def _candidate_exes(data_root):
-    """Ordered candidate tesseract.exe paths, best first."""
+    """Ordered candidate tesseract paths, best first."""
     cands = []
     # 1. pytesseract's own resolution (TESSERACT_CMD / PATH).
     try:
@@ -59,11 +68,12 @@ def _candidate_exes(data_root):
             cands.append(Path(cmd))
     except Exception:  # noqa: BLE001 - not found is expected here
         pass
-    # 2. PATH.
+    # 2. PATH (``shutil.which`` — the darwin primary path).
     which = shutil.which("tesseract")
     if which:
         cands.append(Path(which))
-    # 3. Workshop-bundled runtime next to backend.js (FATIAO_KB_TESSERACT_DIR or pack fallback), before Program Files.
+    # 3. Workshop-bundled runtime next to backend.js (FATIAO_KB_TESSERACT_DIR or pack fallback), before platform installs.
+    exe_name = "tesseract.exe" if sys.platform == "win32" else "tesseract"
     env_tess = os.environ.get("FATIAO_KB_TESSERACT_DIR")
     if env_tess:
         p = Path(env_tess)
@@ -72,16 +82,25 @@ def _candidate_exes(data_root):
     pack_tess = Path(__file__).resolve().parents[1] / "runtime" / "tesseract"
     cands.append(pack_tess / "tesseract.exe")
     cands.append(pack_tess / "Tesseract-OCR" / "tesseract.exe")
-    # 4. Standard system install locations.
-    for base in (
-        os.environ.get("ProgramFiles", r"C:\Program Files"),
-        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        os.path.join(os.environ.get("LOCALAPPDATA", str(Path.home())), "Programs"),
-    ):
-        cands.append(Path(base) / "Tesseract-OCR" / "tesseract.exe")
+    cands.append(pack_tess / "bin" / "tesseract")
+    # 4. Standard install locations.
+    if sys.platform == "darwin":
+        for base in (
+            "/opt/homebrew/bin",  # Apple Silicon Homebrew
+            "/usr/local/bin",     # Intel Homebrew
+            "/opt/local/bin",     # MacPorts
+        ):
+            cands.append(Path(base) / "tesseract")
+    else:
+        for base in (
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.path.join(os.environ.get("LOCALAPPDATA", str(Path.home())), "Programs"),
+        ):
+            cands.append(Path(base) / "Tesseract-OCR" / "tesseract.exe")
     # 5. Runtime dir copy.
-    cands.append(tesseract_dir(data_root) / "tesseract.exe")
-    cands.append(tesseract_dir(data_root) / "Tesseract-OCR" / "tesseract.exe")
+    cands.append(tesseract_dir(data_root) / exe_name)
+    cands.append(tesseract_dir(data_root) / "Tesseract-OCR" / exe_name)
     return cands
 
 
@@ -114,7 +133,17 @@ def find_tesseract(data_root=None):
 
 def _ensure_tessdata(exe, data_root=None):
     """Return a tessdata dir containing eng + chi_sim, downloading if needed."""
-    sys_td = Path(exe).parent / "tessdata"
+    cand_dirs = [Path(exe).parent / "tessdata"]
+    if sys.platform == "darwin":
+        # Homebrew installs tessdata under share/, not next to the binary.
+        cand_dirs += [
+            Path("/opt/homebrew/share/tessdata"),
+            Path("/usr/local/share/tessdata"),
+            Path("/opt/local/share/tessdata"),
+        ]
+    sys_td = next(
+        (d for d in cand_dirs if (d / "eng.traineddata").is_file()), cand_dirs[0]
+    )
     runtime_td = tesseract_dir(data_root) / "tessdata"
 
     # System install already carries chi_sim + eng: use it untouched.
@@ -171,17 +200,24 @@ def _silent_install_best_effort(data_root=None):
 
 
 def ensure_tesseract(data_root=None):
-    """Return a working tesseract.exe path, installing/repairing if possible.
+    """Return a working tesseract path, installing/repairing if possible.
 
     Idempotent. Raises RuntimeError (E_KB_TESSERACT_FAILED) when no engine is
-    available and none could be installed.
+    available and none could be installed. On darwin we never attempt a silent
+    install (the Windows .exe is not applicable); instead the error text carries
+    the single documented fallback (``brew install tesseract tesseract-lang``).
     """
     exe = find_tesseract(data_root)
-    if exe is None:
+    if exe is None and sys.platform != "darwin":
         _silent_install_best_effort(data_root)
         exe = find_tesseract(data_root)
 
     if exe is None:
+        if sys.platform == "darwin":
+            raise RuntimeError(
+                "E_KB_TESSERACT_FAILED: 未检测到 Tesseract OCR 引擎。"
+                f"请安装后重试：{DARWIN_INSTALL_HINT}"
+            )
         raise RuntimeError("E_KB_TESSERACT_FAILED")
 
     tessdata = _ensure_tessdata(exe, data_root)

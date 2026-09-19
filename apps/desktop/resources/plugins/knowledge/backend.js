@@ -346,6 +346,11 @@ const PBS_HASHES = {
     '65da7bc373ea36cb7e413f2a20bcced9eeb7e5a83fa554ce9f6ec79abb8d7e31',
 }
 const EXTRA_INDEX_URL = 'https://abetlen.github.io/llama-cpp-python/whl/cpu'
+// Pinned: an unpinned resolve picks 0.3.35, whose macosx_11_0_arm64 wheel is
+// corrupt ("Bad uncompressed size ... lib/libggml-base.0.20.0.dylib"). 0.3.29 on
+// this CPU index is clean on macosx_11_0_arm64 (Phase 0.8). Keep in sync with
+// kb-service/requirements.txt and kbBootstrap.selfcheck.mjs.
+const LLAMA_CPP_PIN = 'llama-cpp-python==0.3.29'
 
 // ── embedding model on-demand (S11) ──
 const MODEL_FILENAME = 'embeddinggemma-300M-Q8_0.gguf'
@@ -548,12 +553,21 @@ async function kbBootstrapPbs() {
     lastCode = 'E_KB_BOOTSTRAP_FAILED'
     throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
   }
-  lastMessage = '安装依赖…'
+  lastMessage = '校验依赖…'
   const venvPython = kbVenvPythonPath()
+  let wheelDir
+  try {
+    wheelDir = await kbVerifyPinnedWheels(venvPython)
+  } catch (e) {
+    lastMessage = (e && e.message) || '知识库依赖校验失败'
+    lastCode = (e && e.fatiaoCode) || 'E_KB_BOOTSTRAP_FAILED'
+    throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
+  }
+  lastMessage = '安装依赖…'
   const logDir = join(sidecarDataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
   const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL], {
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL, '--find-links', wheelDir], {
     stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true,
   })
@@ -644,6 +658,46 @@ function kbRunFile(cmd, args) {
     })
   })
 }
+// Pre-flight integrity gate for the pinned llama-cpp-python wheel. Downloads
+// the exact pinned wheel, verifies the ZIP (zipfile.testzip) BEFORE pip install,
+// and fails closed with a message naming the file and the expected pin. This is
+// what stops a future CPU-index change from silently reintroducing the corrupt
+// 0.3.35 arm64 wheel. Returns the wheel dir so pip can install from it.
+async function kbVerifyPinnedWheels(venvPython) {
+  const wheelDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels')
+  rmSync(wheelDir, { recursive: true, force: true })
+  mkdirSync(wheelDir, { recursive: true })
+  const dl = await kbRunFile(venvPython, [
+    '-m', 'pip', 'download', '--disable-pip-version-check', '--no-input',
+    '--no-deps', '--only-binary', 'llama-cpp-python',
+    LLAMA_CPP_PIN, '--extra-index-url', EXTRA_INDEX_URL, '-d', wheelDir,
+  ])
+  if (dl.code !== 0) {
+    const msg = `下载知识库依赖 ${LLAMA_CPP_PIN} 失败：${(dl.stderr || '').trim() || '未知错误'}`
+    throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
+  }
+  const wheels = readdirSync(wheelDir).filter((f) => f.toLowerCase().endsWith('.whl'))
+  if (wheels.length === 0) {
+    const msg = `未下载到 ${LLAMA_CPP_PIN} 的 wheel，无法校验完整性`
+    throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
+  }
+  for (const w of wheels) {
+    const fp = join(wheelDir, w)
+    const check = await kbRunFile(venvPython, [
+      '-c', 'import zipfile,sys; print(zipfile.ZipFile(sys.argv[1]).testzip() or "")', fp,
+    ])
+    const bad = (check.stdout || '').trim()
+    if (check.code !== 0 || bad !== '') {
+      const detail = bad ? `（损坏的 ZIP 成员：${bad}）` : `（ZIP 无法打开：${(check.stderr || '').trim()}）`
+      const msg =
+        `知识库依赖 wheel 完整性校验失败：${w}${detail}。` +
+        `期望版本 ${LLAMA_CPP_PIN}（CPU 索引可能已提供损坏的 wheel）。` +
+        '请稍后重试，或改用其它已知可用的版本。'
+      throw Object.assign(new Error(msg), { fatiaoCode: 'E_KB_BOOTSTRAP_FAILED' })
+    }
+  }
+  return wheelDir
+}
 async function kbDiscoverPython() {
   if (discovered) return discovered
   const envPy = process.env['FATIAO_KB_PYTHON']
@@ -654,17 +708,18 @@ async function kbDiscoverPython() {
   }
   if (process.platform !== 'win32') {
     try {
-      const probe = await kbRunFile('python3', ['-c', 'import sys'])
+      const probe = await kbRunFile('python3', [
+        '-c', 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 12) else 1)',
+      ])
       if (probe.code === 0) {
         discovered = { exe: 'python3', launcherArgs: [] }
         pythonError = null
         return discovered
       }
-      pythonError = probe.stderr || 'python3 probe failed'
+      pythonError = (probe.stderr || '').trim() || kbPythonRequirementHint()
     } catch {
-      pythonError = 'python3 unavailable'
+      pythonError = kbPythonRequirementHint()
     }
-    pythonError = '未找到 python3 (dev 模式需安装 Python 3.12+)'
     return null
   }
   try {
@@ -691,8 +746,21 @@ async function kbDiscoverPython() {
     pythonError = null
     return discovered
   }
-  pythonError = '未找到 Python 3.12 x64 (chromadb 无 win-arm64 wheel)'
+  pythonError = kbPythonRequirementHint()
   return null
+}
+// Platform-aware "no usable Python" copy. The x64 requirement is a Windows
+// constraint (chromadb ships no win-arm64 wheel); it must never be shown as a
+// global/macOS requirement.
+function kbPythonRequirementHint() {
+  if (process.platform === 'darwin') {
+    return '未找到 Python 3.12+（开发模式需安装，例如 brew install python@3.12；也可由首次使用时的内置运行时自动下载）'
+  }
+  if (process.platform === 'win32') {
+    const arch = process.arch === 'arm64' ? '（本机为 arm64，仍需 64 位 x64 Python）' : ''
+    return `未找到 Python 3.12 x64${arch} (chromadb 无 win-arm64 wheel，请安装 64 位 Python 3.12)`
+  }
+  return '未找到 Python 3.12+'
 }
 async function kbEnsureVenv() {
   if (existsSync(kbBundledVenvPython())) {
@@ -725,10 +793,19 @@ async function kbEnsureVenv() {
     lastCode = 'E_KB_BOOTSTRAP_FAILED'
     return { ok: false, message: lastMessage, fatiaoCode: lastCode }
   }
+  let wheelDir
+  try {
+    wheelDir = await kbVerifyPinnedWheels(venvPython)
+  } catch (e) {
+    sidecarState = 'failed'
+    lastMessage = (e && e.message) || '知识库依赖校验失败'
+    lastCode = (e && e.fatiaoCode) || 'E_KB_BOOTSTRAP_FAILED'
+    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+  }
   const logDir = join(sidecarDataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
   const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL], {
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL, '--find-links', wheelDir], {
     stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true,
   })

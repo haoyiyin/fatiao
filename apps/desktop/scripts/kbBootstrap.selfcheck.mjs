@@ -44,6 +44,38 @@ for (const frag of [
 assert('FATIAO_KB_PYTHON_SRC in backend', backend.includes('FATIAO_KB_PYTHON_SRC'))
 assert('FATIAO_KB_MODEL_SRC in backend', backend.includes('FATIAO_KB_MODEL_SRC'))
 
+// ── llama-cpp-python wheel integrity (Phase 6.1 / Phase 0.8) ────────────────
+// The pin + the pre-install zip-integrity gate must land together: an unpinned
+// resolve picks 0.3.35, whose macosx_11_0_arm64 wheel is corrupt.
+const LLAMA_PIN = 'llama-cpp-python==0.3.29'
+assert('backend.js pins llama-cpp-python==0.3.29', backend.includes(LLAMA_PIN))
+{
+  const reqPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/requirements.txt')
+  const req = existsSync(reqPath) ? readFileSync(reqPath, 'utf8') : ''
+  assert('requirements.txt pins llama-cpp-python==0.3.29', req.includes(LLAMA_PIN))
+  // No bare/unpinned llama-cpp-python line may survive in either file.
+  const bareLine = /^llama-cpp-python\s*$/m
+  assert('requirements.txt has no unpinned llama-cpp-python line', !bareLine.test(req))
+}
+assert('integrity gate kbVerifyPinnedWheels defined', backend.includes('function kbVerifyPinnedWheels('))
+assert('integrity gate uses zipfile.testzip', backend.includes('zipfile.ZipFile(sys.argv[1]).testzip()'))
+// Source-order assertion: the gate must run BEFORE the pip install on the
+// requirements.txt path (only a single such install exists in backend.js).
+{
+  const reqInstall = backend.indexOf("'-r', join(kbServiceDir(), 'requirements.txt')")
+  const gateCall = backend.indexOf('await kbVerifyPinnedWheels(')
+  assert('integrity gate is called before pip install -r requirements.txt',
+    gateCall !== -1 && reqInstall !== -1 && gateCall < reqInstall)
+}
+// macOS tesseract: no Windows .exe download on darwin, clear fallback exists.
+{
+  const tessPath = join(repoRoot, 'apps/desktop/resources/plugins/knowledge/kb-service/ensure_tesseract.py')
+  const tess = existsSync(tessPath) ? readFileSync(tessPath, 'utf8') : ''
+  assert('ensure_tesseract.py has a darwin install hint', tess.includes('brew install tesseract tesseract-lang'))
+  assert('ensure_tesseract.py probes darwin Homebrew paths', tess.includes('/opt/homebrew/bin'))
+  assert('ensure_tesseract.py skips silent install on darwin', tess.includes('sys.platform != "darwin"'))
+}
+
 // Build/runtime helper scripts must stay in sync with backend constants.
 // build-kb-runtime owns PBS_RELEASE/PY_VER; sync-kb-models owns the GGUF filename.
 const scriptExpect = {
