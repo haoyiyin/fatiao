@@ -37,6 +37,7 @@ const {
   ensureSessionStagingUploadsDir,
   sessionStagingRootAbs,
   deleteSessionStaging,
+  dropStagedUpload,
 } = await import('./store.ts')
 
 let failed = 0
@@ -217,7 +218,43 @@ try {
   deleteSessionStaging(delDraft)
   check('delete drops the staging dir', !existsSync(sessionStagingRootAbs(delDraft)))
 
-  // ── 12. orphan folder hygiene (folder on disk, index does not know it) ──
+  // ── 11b. removing a chip drops its staged copy (the +1 filename bug) ──
+  const chipDraft = 'sess-draft-5'
+  const chipDir = ensureSessionStagingUploadsDir(chipDraft)
+  writeFileSync(join(chipDir, 'shot.png'), 'png', 'utf8')
+  check(
+    'staged copy is droppable while the draft is unsent',
+    dropStagedUpload(chipDraft, 'uploads/shot.png').removed === true && !existsSync(join(chipDir, 'shot.png')),
+  )
+  writeFileSync(join(chipDir, 'shot.png'), 'png', 'utf8')
+  check('re-attach after a drop is not suffixed', readdirSync(chipDir).join(',') === 'shot.png')
+  check('dropping a missing staged file is a no-op', dropStagedUpload(chipDraft, 'uploads/nope.png').removed === false)
+  check(
+    'traversal / nested / bare relPath is refused',
+    dropStagedUpload(chipDraft, 'uploads/../settings.json').removed === false &&
+      dropStagedUpload(chipDraft, '../x').removed === false &&
+      dropStagedUpload(chipDraft, 'shot.png').removed === false &&
+      existsSync(join(chipDir, 'shot.png')),
+  )
+  // Once the session owns a folder, a late chip removal must never touch it.
+  // Force the crash window (staged copy still present although the index already
+  // has the entry) — without it this check cannot tell "refused" from "the copy
+  // was already moved out", and the fail-closed guard would look green while gone.
+  const folderDraft = 'sess-draft-6'
+  const folderDir = ensureSessionDir(folderDraft, 'kept send').absolutePath
+  const lateStaged = ensureSessionStagingUploadsDir(folderDraft)
+  writeFileSync(join(lateStaged, 'late.txt'), 'l', 'utf8')
+  check('staged copy can trail a folder-backed session (crash window)', existsSync(join(lateStaged, 'late.txt')))
+  check(
+    'drop is refused once the session has a folder',
+    dropStagedUpload(folderDraft, 'uploads/late.txt').removed === false && existsSync(join(lateStaged, 'late.txt')),
+  )
+  const sendDraft = 'sess-draft-7'
+  writeFileSync(join(ensureSessionStagingUploadsDir(sendDraft), 'keep.txt'), 'k', 'utf8')
+  const sendDir = ensureSessionDir(sendDraft, 'sent').absolutePath
+  check('staged file moved into the session folder', existsSync(join(sendDir, 'uploads', 'keep.txt')))
+
+// ── 12. orphan folder hygiene (folder on disk, index does not know it) ──
   const past = new Date(Date.now() - 60 * 60 * 1000)
   const age = (p) => utimesSync(p, past, past)
 

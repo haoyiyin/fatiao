@@ -26,6 +26,7 @@ import {
   composerApplyPushAttachment,
 } from './composerBridge'
 import { useConfirmFullPermission } from './permissionConfirm'
+import { dropRemovedStaged } from './dropStagedUpload'
 import QueueStrip from './QueueStrip'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
@@ -154,10 +155,13 @@ export default function ChatComposer({
   }, [stashNow])
 
   const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
+    // Removing a chip also drops its staged copy (main refuses once the session
+    // has a folder, so already-sent files are never touched).
+    dropRemovedStaged(store.activeSessionId, attachmentsRef.current, atts)
     setPendingAttachments(atts)
     attachmentsRef.current = atts
     stashNow(textRef.current, atts)
-  }, [stashNow])
+  }, [stashNow, store.activeSessionId])
 
   const focusChipInput = useCallback(() => chipInputRef.current?.focus() ?? false, [])
 

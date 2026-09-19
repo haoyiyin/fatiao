@@ -14,6 +14,7 @@ import {
   listIndexEntries,
   listDeletedIds,
   sessionStagingRootAbs,
+  dropStagedUpload,
   scheduleSessionDirCleanup,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
@@ -231,6 +232,12 @@ const ReconcileSchema = z.object({
 
 const UploadFilesSchema = z.object({
   sessionId: z.string().min(1),
+})
+
+/** Deleting a chip drops its staged copy (main refuses once the session has a folder). */
+const DropStagedSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  relPath: z.string().min(1).max(512),
 })
 
 const IngestFilesSchema = z.object({
@@ -471,6 +478,24 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       return success(out)
     } catch (err) {
       return failure(`文件上传失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  })
+
+  // A chip removed from the composer must drop its staged copy too: the picker
+  // already wrote it into `.staging/<id>/uploads/`, so re-attaching the same name
+  // silently became `name_1.ext`. Refused once the session has a folder — files
+  // that were already sent are never touched.
+  ipcMain.handle('session:dropStagedUpload', async (e, params: unknown): Promise<Result<{ removed: boolean }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = DropStagedSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const r = dropStagedUpload(parsed.data.sessionId, parsed.data.relPath)
+      return success({ removed: r.removed })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
     }
   })
 

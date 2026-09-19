@@ -326,6 +326,30 @@ export function deleteSessionStaging(sessionId: string): void {
 }
 
 /**
+ * Drop ONE staged upload copy — the file picker wrote it before the session got
+ * a folder, and removing the chip in the composer used to leave it behind, so
+ * re-attaching the same name silently became `name_1.ext`.
+ *
+ * Fail-closed: once the session has an index entry the file lives in the real
+ * session folder and is never touched from here, and only a bare
+ * `uploads/<name>` (no separators, no traversal) is accepted.
+ */
+export function dropStagedUpload(sessionId: string, relPath: string): { removed: boolean; reason?: string } {
+  const safe = assertSafeSessionId(sessionId)
+  if (getSessionEntry(safe)) return { removed: false, reason: 'session-dir' }
+  const m = /^uploads\/([^/\\]+)$/.exec(relPath)
+  if (!m || m[1] === '.' || m[1] === '..') return { removed: false, reason: 'bad-relpath' }
+  const abs = join(sessionStagingRootAbs(safe), 'uploads', m[1])
+  try {
+    if (!existsSync(abs)) return { removed: false, reason: 'missing' }
+    unlinkSync(abs)
+    return { removed: true }
+  } catch (err) {
+    return { removed: false, reason: err instanceof Error ? err.message : 'error' }
+  }
+}
+
+/**
  * Boot hygiene for staging dirs: a session that now has an index entry but still
  * has staged files (crash between ensureDir and the move) is healed; a staging
  * dir without an index entry is an abandoned draft and is dropped after the

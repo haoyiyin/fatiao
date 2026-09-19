@@ -12,6 +12,7 @@ import {
   requestComposerFocus,
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
+import { dropRemovedStaged } from './dropStagedUpload'
 import { shuffleSuggestionKeys } from './suggestionChips'
 import { PermissionControls, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
@@ -210,6 +211,13 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         ? options[0].value
         : undefined
 
+  const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
+    // Deleting a chip drops its staged copy too (main refuses once the session
+    // has a folder) — otherwise re-attaching the same name became `name_1.ext`.
+    dropRemovedStaged(store.activeSessionId ?? pendingDraftSidRef.current, pendingAttachments, atts)
+    setPendingAttachments(atts)
+  }, [store.activeSessionId, pendingAttachments])
+
   const handleAttach = useCallback(async () => {
     // NOTE: no session/create dispatch here — see pendingDraftSidRef. The session
     // is created (and the draft handed over) only once the upload resolves, so
@@ -404,7 +412,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               placeholder={t(locale, 'composer.placeholder')}
               onTextChange={handleTextChange}
               onKbIdsChange={handleKbIdsChange}
-              onAttachmentsChange={setPendingAttachments}
+              onAttachmentsChange={handleAttachmentsChange}
               onSubmitKey={send}
             />
           </div>
