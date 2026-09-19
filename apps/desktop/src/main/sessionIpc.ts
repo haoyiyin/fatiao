@@ -1,4 +1,4 @@
-import { ipcMain, dialog, type BrowserWindow } from 'electron'
+import { ipcMain, dialog, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { basename, join } from 'node:path'
 import { existsSync, statSync, copyFileSync, mkdirSync } from 'node:fs'
@@ -434,10 +434,21 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const uploadsDir = join(cwdForUploads, 'uploads')
       mkdirSync(uploadsDir, { recursive: true })
 
-      const r = await dialog.showOpenDialog({
-        properties: ['openFile', 'multiSelections'],
+      // Pass the window (sheet mode): an app-modal panel with no parent can stay
+      // invisible while it blocks the whole app — attach looked like a hang and
+      // Escape was the only way out. Every other dialog here already passes one.
+      const win =
+        getMainWindowFn?.() ??
+        BrowserWindow.getFocusedWindow() ??
+        BrowserWindow.getAllWindows()[0] ??
+        undefined
+      const openOpts = {
+        properties: ['openFile' as const, 'multiSelections' as const],
         filters: [{ name: '所有文件', extensions: ['*'] }],
-      })
+      }
+      const r = win
+        ? await dialog.showOpenDialog(win, openOpts)
+        : await dialog.showOpenDialog(openOpts)
       if (r.canceled || !r.filePaths.length) return success([])
 
       const out: UploadValue[] = []
