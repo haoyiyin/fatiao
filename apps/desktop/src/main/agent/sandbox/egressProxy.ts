@@ -103,7 +103,10 @@ export async function startEgressProxy(
       clientSocket.pipe(upstream)
     })
 
-    upstream.on('error', () => {
+    upstream.on('error', (err) => {
+      // Without this the client just sees a silent FIN ("socket disconnected")
+      // and the reason for a failed model call is unrecoverable.
+      logDiag({ phase: 'egress.upstream_error', host, port: destPort, message: err instanceof Error ? err.message : String(err) })
       try { clientSocket.destroy() } catch { /* ignore */ }
     })
     clientSocket.on('error', () => {

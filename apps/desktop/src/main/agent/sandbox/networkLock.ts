@@ -164,15 +164,24 @@ function fetchViaProxy(
             }
           }
 
-          const req = (isHttps ? https : http).request({
+          // `tunnelSocket` is already TLS-wrapped for https and connected to the
+          // egress proxy. A request-level `createConnection` is IGNORED whenever an
+          // agent is involved (`agent:false` builds a default one), so Node dialled
+          // the target itself — impossible inside the macOS Seatbelt sandbox where
+          // outbound is pinned to the proxy port (EPERM), and any hostname resolves
+          // to ENOTFOUND there. Override the AGENT hook instead (always honoured)
+          // and speak plain http over the socket: node:https would try to own the
+          // TLS upgrade a second time.
+          const tunnelAgent = new http.Agent({ keepAlive: false })
+          ;(tunnelAgent as any).createConnection = () => tunnelSocket
+
+          const req = http.request({
             method,
-            hostname: host,
+            hostname: '127.0.0.1', // never dialled: the agent hook supplies the socket
             port,
             path: url.pathname + url.search,
             headers: reqHeaders,
-            createConnection: () => tunnelSocket,
-            agent: false as any, // No connection pooling for proxied connections
-            ...(isHttps ? { servername: host } : {}),
+            agent: tunnelAgent,
           } as any, (res) => {
             const chunks: Buffer[] = []
             res.on('data', (chunk: Buffer) => chunks.push(chunk))
