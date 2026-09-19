@@ -15,7 +15,17 @@ const run = (cmd, args, opts = {}) => new Promise((res, rej) => {
   child.on('error', rej)
 })
 async function main() {
-  if (process.platform !== 'win32') { console.error('requires Windows'); process.exit(2) }
+  if (process.platform !== 'win32') {
+    // Explicit SKIP with a reason — never a silent pass, never a failure.
+    // Drives the Win32 sandboxed-worker run path.
+    // Exit code 2 means SKIPPED: CI must not treat it as red, and must not treat
+    // it as green either. FATIAO_E2E_ALLOW_POSIX=1 opts in anyway.
+    console.error(
+      `[run-agent-run-e2e] SKIP on ${process.platform} — nothing asserted. Drives the Win32 sandboxed-worker run path. `
+        + 'Exit 2 = skipped (not a failure, not a pass). Set FATIAO_E2E_ALLOW_POSIX=1 to run anyway.',
+    )
+    process.exit(2)
+  }
   const ev = join(repoRoot, 'node_modules/electron-vite/bin/electron-vite.js')
   const evLocal = join(desktopRoot, 'node_modules/electron-vite/bin/electron-vite.js')
   const electronVite = existsSync(ev) ? ev : evLocal

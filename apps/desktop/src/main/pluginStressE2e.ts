@@ -61,8 +61,49 @@ function sleep(ms: number) { return new Promise<void>(r => setTimeout(r, ms)) }
 // ── md report helpers ──
 function mdEscape(s: string) { return s.replace(/\|/g, '\\|').replace(/\n/g, '<br>') }
 
+
+/**
+ * Platform gate for the koffi/Win32 E2E suites.
+ *
+ * These entries exercise the Win32 tool family (mouse.* / key.* / vision.* /
+ * window.*), which is fail-closed and NOT registered at all off win32 — so on
+ * macOS/Linux there is no tool surface to test rather than a failing one.
+ *
+ * Return value contract (kept stable for the runner scripts):
+ *   0  run the suite
+ *   2  explicit SKIP — nothing was asserted, nothing failed. NOT a pass.
+ *
+ * Exit code 2 is the documented "skipped" code; a runner must not report it as a
+ * failure and must not report it as a pass either. Returning 0 here would be the
+ * silent-pass bug this guard exists to prevent.
+ *
+ * FATIAO_E2E_ALLOW_POSIX=1 opts in on non-win32. It exists for the day the suite
+ * grows a portable subset; today the Win32 cases will fail loudly under it, which
+ * is the honest outcome.
+ */
+function platformGateSkipReason(suite: string): string | null {
+  if (process.platform === 'win32') return null
+  if (process.env.FATIAO_E2E_ALLOW_POSIX === '1') {
+    console.error(
+      `[${suite}] FATIAO_E2E_ALLOW_POSIX=1 on ${process.platform}: running anyway. ` +
+        'The Win32 koffi cases are expected to FAIL here — that is not a regression.',
+    )
+    return null
+  }
+  return (
+    `[${suite}] SKIP: this suite exercises the Win32 koffi tool family ` +
+    `(mouse.*/key.*/vision.*/window.*), which is fail-closed and unregistered on ` +
+    `${process.platform}. Nothing was asserted. Exit code 2 = skipped (not a failure, not a pass). ` +
+    'Set FATIAO_E2E_ALLOW_POSIX=1 to run it anyway.'
+  )
+}
+
 async function main(): Promise<number> {
-  if (process.platform !== 'win32') { console.error('requires Windows'); return 2 }
+  const skip = platformGateSkipReason('plugin-stress-e2e')
+  if (skip) {
+    console.error(skip)
+    return 2
+  }
 
   const dataRoot = mkdtempSync(join(tmpdir(), 'fatiao-plugin-stress-'))
   process.env['FATIAO_DATA_ROOT'] = dataRoot

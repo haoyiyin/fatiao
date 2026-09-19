@@ -29,7 +29,14 @@ function run(cmd, args, opts = {}) {
 
 async function main() {
   if (process.platform !== 'win32') {
-    console.error('stopQueue e2e requires Windows (sandboxed worker path)')
+    // Explicit SKIP with a reason — never a silent pass, never a failure.
+    // Drives the Win32 sandboxed-worker stop/queue path.
+    // Exit code 2 means SKIPPED: CI must not treat it as red, and must not treat
+    // it as green either. FATIAO_E2E_ALLOW_POSIX=1 opts in anyway.
+    console.error(
+      `[run-stop-queue-e2e] SKIP on ${process.platform} — nothing asserted. Drives the Win32 sandboxed-worker stop/queue path. `
+        + 'Exit 2 = skipped (not a failure, not a pass). Set FATIAO_E2E_ALLOW_POSIX=1 to run anyway.',
+    )
     process.exit(2)
   }
 

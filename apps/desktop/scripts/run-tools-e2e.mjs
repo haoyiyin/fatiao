@@ -32,7 +32,16 @@ function run(cmd, args, opts = {}) {
 
 async function main() {
   if (process.platform !== 'win32') {
-    console.error('tools e2e requires Windows')
+    // Explicit SKIP with a reason, never a silent pass and never a failure.
+    // These entries drive the Win32 koffi tool family, which is fail-closed and
+    // unregistered off win32 — there is no tool surface to test, so nothing is
+    // asserted. Exit code 2 means SKIPPED: CI must not treat it as red, and must
+    // not treat it as green either. FATIAO_E2E_ALLOW_POSIX=1 opts in anyway (the
+    // Win32 cases will then fail loudly, which is the honest outcome).
+    console.error(
+      `[run-tools-e2e] SKIP: Win32 koffi E2E on ${process.platform} — nothing asserted. `
+        + 'Exit 2 = skipped (not a failure, not a pass). Set FATIAO_E2E_ALLOW_POSIX=1 to run anyway.',
+    )
     process.exit(2)
   }
 

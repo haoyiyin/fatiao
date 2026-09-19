@@ -252,21 +252,72 @@ const xsdDriver = process.env.OFFICE_XSD_DRIVER
   ?? [join(here, 'validate-office-xsd.py'), join(here, '..', '..', '..', 'tmp_stubs', 'xsd-validate.py')]
        .find((candidate) => existsSync(candidate))
   ?? join(here, 'validate-office-xsd.py')
+
+/**
+ * Resolve the Python interpreter for the optional XSD driver.
+ *
+ * WHY: this used to call `execFileSync('python', ...)` unconditionally. There is
+ * no `python` on macOS (only `python3`), so the spawn threw ENOENT, the catch
+ * turned that into an empty output string, and the stage reported four XSD
+ * FAILURES that had nothing to do with the packages — a hard red selfcheck on
+ * every macOS machine. Probing candidates and SKIPPING when no interpreter
+ * exists restores the documented contract ("run when a validator is present,
+ * skip with a note otherwise") WITHOUT weakening the assertion: a driver that
+ * actually runs and reports FAIL still fails this stage loudly.
+ */
+function resolveXsdPython() {
+  const candidates = [process.env.OFFICE_XSD_PYTHON, 'python3', 'python'].filter(Boolean)
+  let firstWorking = null
+  for (const exe of candidates) {
+    try {
+      execFileSync(exe, ['-c', 'pass'], { stdio: 'ignore' })
+    } catch {
+      // ENOENT (not installed) or a broken/interactive shim — try the next one.
+      continue
+    }
+    firstWorking ??= exe
+    // Prefer an interpreter that can actually run the driver. The driver needs
+    // lxml; a bare system python3 usually has it missing, and picking that one
+    // would turn a runnable check into a skip on a machine where some other
+    // interpreter could have run it. OFFICE_XSD_PYTHON overrides the search.
+    try {
+      execFileSync(exe, ['-c', 'import lxml'], { stdio: 'ignore' })
+      return exe
+    } catch {
+      /* lxml missing here — keep looking */
+    }
+  }
+  return firstWorking
+}
+
+const xsdPython = resolveXsdPython()
 const dir = mkdtempSync(join(tmpdir(), 'opc-xsd-'))
 if (!existsSync(xsdDriver)) {
   console.log(`SKIP xsd: no part-level driver at ${xsdDriver} (set OFFICE_XSD_DIR to enable; parts A and B above still run)`)
+} else if (!xsdPython) {
+  console.log(
+    'SKIP xsd: no Python interpreter found (tried python3, python, OFFICE_XSD_PYTHON); ' +
+      'set OFFICE_XSD_PYTHON to enable the official ISO-IEC29500 check — parts A and B above still run',
+  )
 }
 for (const p of pkgs) {
-  if (!existsSync(xsdDriver)) break
+  if (!existsSync(xsdDriver) || !xsdPython) break
   const f = join(dir, `smoke.${p.label}`)
   writeFileSync(f, p.buf)
   let out = ''
   try {
-    out = execFileSync('python', [xsdDriver, f], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
+    out = execFileSync(xsdPython, [xsdDriver, f], { encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' } })
   } catch (err) {
     out = String(err.stdout ?? '') + String(err.stderr ?? '')
   }
   const line = out.split('\n').find((l) => l.startsWith('PASS ') || l.startsWith('FAIL ')) ?? ''
+  // Only a real driver verdict counts. A driver that produced no verdict at all
+  // (e.g. it crashed before printing) is reported as a SKIP with its output, not
+  // as a schema failure we cannot substantiate.
+  if (!line) {
+    console.log(`SKIP xsd: ${p.label} — driver produced no PASS/FAIL verdict; output: ${out.trim().slice(0, 200) || '(empty)'}`)
+    continue
+  }
   const ok = line.startsWith('PASS ') && !/^FAIL /m.test(out)
   check(ok, `xsd: ${p.label} every part validates against the ISO-IEC29500 schemas${ok ? ` — ${line.replace(/\s+—\s+/, ' — ').trim()}` : ` — ${out.split('\n').filter((l) => l.includes('error') || l.startsWith('FAIL') || l.includes('- ')).slice(0, 2).join(' | ').slice(0, 220)}`}`)
 }

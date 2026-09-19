@@ -4,15 +4,25 @@
  *   node apps/desktop/src/main/agent/sandbox/toolCancel.selfcheck.mjs
  */
 import { registerHooks } from 'node:module'
-import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join, resolve } from 'node:path'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+
+// Absolute paths are derived from THIS file, never hard-coded. The previous
+// 'C:/Users/example/fatiao/apps/desktop/...' literals resolved only on one Windows
+// developer machine and made this selfcheck die with ENOENT everywhere else
+// (including macOS CI), which is a hard failure of the whole selfcheck suite.
+const HERE = dirname(fileURLToPath(import.meta.url)) // .../src/main/agent/sandbox
+const MAIN_DIR = resolve(HERE, '..', '..')           // .../src/main
+const DESKTOP_DIR = resolve(HERE, '..', '..', '..', '..') // .../apps/desktop
+const REPO_DIR = resolve(DESKTOP_DIR, '..', '..')    // repo root
+const sandboxPath = (...rest) => join(MAIN_DIR, 'agent', 'sandbox', ...rest)
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@fatiao/shared') {
-      return nextResolve(pathToFileURL(join(process.cwd(), 'packages/shared/src/index.ts')).href, context)
+      return nextResolve(pathToFileURL(join(REPO_DIR, 'packages', 'shared', 'src', 'index.ts')).href, context)
     }
     if (specifier === '@earendil-works/pi-coding-agent') {
       return nextResolve(specifier, context)
@@ -21,7 +31,7 @@ registerHooks({
       return nextResolve(specifier + '.ts', context)
     }
     if (specifier === 'electron') {
-      return nextResolve(pathToFileURL('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/_electronStub.mjs').href, context)
+      return nextResolve(pathToFileURL(sandboxPath('_electronStub.mjs')).href, context)
     }
     return nextResolve(specifier, context)
   },
@@ -159,7 +169,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
 
 // 7. hostRunner cancelHostToolCall semantics — verify via source inspection + isolated AbortController map test
 {
-  const src=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/hostRunner.ts','utf8')
+  const src=readFileSync(sandboxPath('hostRunner.ts'),'utf8')
   check(src.includes('hostToolControllers') && src.includes('function cancelHostToolCall'), 'hostRunner exposes hostToolControllers + cancelHostToolCall')
   check(src.includes("process.env['FATIAO_TOOL_CANCEL'] !== '0'") && src.includes('hostToolControllers.delete(callId)'), 'hostRunner cancel guards on flag and cleans up in finally')
   check(src.includes("err instanceof DOMException && err.name === 'AbortError'") || src.includes('AbortError'), 'hostRunner handles AbortError branch')
@@ -186,14 +196,14 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
 
 // 8. protocol + workerHost shape
 {
-  const proto=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/protocol.ts','utf8')
+  const proto=readFileSync(sandboxPath('protocol.ts'),'utf8')
   check(proto.includes("type: 'tool_cancel'") && proto.includes("reason: 'timeout' | 'abort'"), 'protocol declares tool_cancel frame')
-  const wh=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/workerHost.ts','utf8')
+  const wh=readFileSync(sandboxPath('workerHost.ts'),'utf8')
   check(wh.includes("type === 'tool_cancel'") && wh.includes('cancelHostToolCall'), 'workerHost handles tool_cancel')
   check(wh.includes('default:') || wh.includes('Unknown frame'), 'workerHost has default warn branch for unknown frames')
-  const reg=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/tools/registry.ts','utf8')
+  const reg=readFileSync(join(MAIN_DIR, 'tools', 'registry.ts'),'utf8')
   check(reg.includes('signal'), 'registry InvokeContext carries signal')
-  const wr=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/workerPiTools.ts','utf8')
+  const wr=readFileSync(sandboxPath('workerPiTools.ts'),'utf8')
   check(wr.includes('startedAt') && wr.includes('late_tool_result'), 'workerPiTools has startedAt + late_tool_result')
 }
 
@@ -230,7 +240,7 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
 
 // 11. source shape: requestTool calls waitResult (or pending.set) BEFORE _send
 {
-  const wrSrc=readFileSync('C:/Users/example/fatiao/apps/desktop/src/main/agent/sandbox/workerPiTools.ts','utf8')
+  const wrSrc=readFileSync(sandboxPath('workerPiTools.ts'),'utf8')
   const reqStart=wrSrc.indexOf('async requestTool')
   const reqSnippet=wrSrc.slice(reqStart, reqStart+4000)
   const wIdx=reqSnippet.indexOf('waitResult')
