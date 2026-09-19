@@ -5,6 +5,7 @@ import { tmpdir } from 'os'
 import { app } from 'electron'
 import { createKillOnCloseJob, assignPidToJob, closeJob, type JobHandle } from './winJob'
 import { spawnRestrictedWorker, rewriteTempEnv, type RestrictedChild } from './winToken'
+import { sandboxSupported, seatbeltAvailable, spawnSeatbeltWorker } from './darwin'
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
@@ -23,15 +24,80 @@ export interface SandboxChild {
   exited: () => boolean
 }
 
+// ── POSIX process-group bookkeeping ──────────────────────────────────────
+// Every POSIX worker is spawned `detached` (own group). A `process.on('exit')`
+// sweep guarantees the trees are reaped even on a hard quit / SIGTERM / SIGINT
+// (Node fires 'exit' for those), so a cancelled or quitting app never orphans
+// bash → python/ffmpeg/soffice grandchildren. Idempotent and additive.
+const livePosixGroups = new Set<number>()
+let posixExitHookInstalled = false
+
+function trackPosixGroup(pid: number): void {
+  if (process.platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return
+  livePosixGroups.add(pid)
+  if (posixExitHookInstalled) return
+  posixExitHookInstalled = true
+  process.on('exit', () => {
+    for (const p of livePosixGroups) {
+      try {
+        process.kill(-p, 'SIGKILL')
+      } catch {
+        /* group already gone */
+      }
+    }
+    livePosixGroups.clear()
+  })
+}
+
+function untrackPosixGroup(pid: number): void {
+  livePosixGroups.delete(pid)
+}
+
+function killProcessGroup(pid: number): boolean {
+  // POSIX only. The child was spawned `detached` (its own process group), so a
+  // negative pid targets the whole group — including bash's grandchildren
+  // (python/ffmpeg/soffice) that a bare child.kill() would orphan.
+  if (process.platform === 'win32' || !Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(-pid, 'SIGTERM')
+  } catch {
+    // ESRCH: group already gone. Nothing left to escalate.
+    return false
+  }
+  // Escalate to SIGKILL if anything in the group ignores SIGTERM.
+  const t = setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch {
+      /* group gone */
+    }
+  }, 1500)
+  if (typeof t.unref === 'function') t.unref()
+  return true
+}
+
 function adaptChildProcess(child: ChildProcess): SandboxChild {
   // EPIPE guard: prevent unhandled 'error' on stdin pipe from crashing main process
   child.stdin?.on('error', () => {})
+  // POSIX only (adaptChildProcess is never used on the win32 restricted path).
+  const pid = child.pid!
+  trackPosixGroup(pid)
+  child.on('exit', () => untrackPosixGroup(pid))
   return {
-    pid: child.pid!,
+    pid,
     stdin: { write: (data: string) => child.stdin!.write(data) },
     stdout: child.stdout!,
     stderr: child.stderr ?? null,
-    kill: () => child.kill(),
+    kill: () => {
+      // POSIX: kill the process GROUP first (see killProcessGroup); the child
+      // PID is the group leader because every POSIX spawn here is `detached`.
+      killProcessGroup(pid)
+      try {
+        child.kill()
+      } catch {
+        /* already exited */
+      }
+    },
     onError: (cb) => child.on('error', cb),
     onExit: (cb) => child.on('exit', cb),
     offError: (cb) => child.off('error', cb),
@@ -162,6 +228,10 @@ export function spawnSandboxedWorker(opts: {
   runId: string
   args?: string[]
   cwd?: string
+  /** darwin only: egress proxy port — pins the Seatbelt network clause to it. */
+  proxyPort?: number
+  /** darwin only: sandboxNetwork=open — allow outbound to any host. */
+  allowOutbound?: boolean
 }): SpawnSandboxedWorkerResult {
   const { workerPath, envExtra, runId, args = [], cwd = process.cwd() } = opts
 
@@ -179,6 +249,11 @@ export function spawnSandboxedWorker(opts: {
   // 2. Spawn: win32 restricted-token path, or normal spawn
   let child: SandboxChild
 
+  // POSIX children are spawned `detached` so each owns its process group; the
+  // group is what cleanup kills (see killProcessGroup). win32 unchanged — the
+  // Job Object owns the tree there.
+  const posixDetached = process.platform !== 'win32'
+
   if (process.platform === 'win32') {
     const spawned = spawnRestrictedWorker({
       execPath: process.execPath,
@@ -191,12 +266,51 @@ export function spawnSandboxedWorker(opts: {
       return { ok: false, phase: 'sandbox.spawn', failRank: 2, message: spawned.message }
     }
     child = adaptRestrictedChild(spawned.child)
+  } else if (process.platform === 'darwin' && seatbeltAvailable()) {
+    // macOS: wrap the worker in a kernel-enforced Seatbelt profile. The roots
+    // mirror what the worker actually writes: the session cwd, the per-run
+    // private tmp (TMP/TEMP/TMPDIR are rewritten to it) and the data root (the
+    // agent dir / memory / harness / skills all live under it).
+    const writableRoots = [
+      cwd,
+      privateTmp,
+      ...(childEnv['FATIAO_DATA_ROOT'] ? [childEnv['FATIAO_DATA_ROOT'] as string] : []),
+    ]
+    const sb = spawnSeatbeltWorker({
+      execPath: process.execPath,
+      workerPath,
+      args,
+      env: childEnv,
+      cwd,
+      writableRoots,
+      proxyPort: opts.proxyPort,
+      allowOutbound: opts.allowOutbound,
+    })
+    if (!sb.ok) {
+      // FAIL OPEN: this is an opt-in feature and a missing/changed
+      // /usr/bin/sandbox-exec must not brick every run. Fall back to the plain
+      // spawn (the in-process fsJail still applies underneath).
+      console.warn('[sandbox] seatbelt spawn failed, falling back to plain spawn:', sb.message)
+      const cp = spawn(process.execPath, [workerPath, ...args], {
+        env: childEnv,
+        cwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        // POSIX: own process group so cleanup can kill the whole tree.
+        detached: posixDetached,
+      })
+      child = adaptChildProcess(cp)
+    } else {
+      child = adaptChildProcess(sb.child)
+    }
   } else {
     const cp = spawn(process.execPath, [workerPath, ...args], {
       env: childEnv,
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      // POSIX: own process group so cleanup can kill the whole tree.
+      detached: posixDetached,
     })
     child = adaptChildProcess(cp)
   }

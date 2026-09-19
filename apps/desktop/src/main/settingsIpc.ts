@@ -1,7 +1,10 @@
-import { ipcMain, nativeTheme } from 'electron'
+import { ipcMain, nativeTheme, BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { getMainSettings, setMainSettings, getDataRoot, type MainSettings } from './settings/store'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
+import { sandboxSupported } from './agent/sandbox/darwin'
+import { isTrustedSender } from './ipcSender'
+import { getMicrophoneAccessState, openMicrophoneSettings, type MediaAccessState } from './permissions'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -24,6 +27,8 @@ interface SettingsValue {
   sandboxHardening: boolean
   platform: NodeJS.Platform
   sandboxAvailable: boolean
+  // macOS TCC microphone state (permissions.ts). 'unknown' everywhere off darwin.
+  microphoneAccess: MediaAccessState
 }
 
 function buildSettingsValue(): SettingsValue {
@@ -35,7 +40,8 @@ function buildSettingsValue(): SettingsValue {
     sandboxNetwork: s.sandboxNetwork,
     sandboxHardening: s.sandboxHardening,
     platform: process.platform,
-    sandboxAvailable: process.platform === 'win32',
+    sandboxAvailable: sandboxSupported(),
+    microphoneAccess: getMicrophoneAccessState(),
   }
 }
 
@@ -54,7 +60,7 @@ function formatZodError(err: z.ZodError): string {
     .join('; ')
 }
 
-export function registerSettingsIpc(): void {
+export function registerSettingsIpc(getMainWindow?: () => BrowserWindow | null): void {
   ipcMain.handle('settings:get', async (): Promise<Result<SettingsValue>> => {
     try {
       return success(buildSettingsValue())
@@ -88,6 +94,23 @@ export function registerSettingsIpc(): void {
         }
       }
       return success(buildSettingsValue())
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Narrowly-scoped: deep-link the macOS Microphone privacy pane so a denial
+  // can be undone. permissions.ts sits BEHIND mediaGate.ts — this only opens
+  // System Settings; it never grants or widens who may prompt. No-op/false off
+  // darwin (permissions.openMicrophoneSettings). Sender-gated + Zod-validated.
+  ipcMain.handle('settings:openMicrophoneSettings', async (e, params: unknown): Promise<Result<boolean>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, (getMainWindow?.() ?? BrowserWindow.getAllWindows()[0])?.webContents ?? null)) {
+        return failure('拒绝：IPC 发送方不是主窗口')
+      }
+      const parsed = z.object({}).strict().safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      return success(await openMicrophoneSettings())
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

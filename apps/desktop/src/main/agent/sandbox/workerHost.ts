@@ -1318,7 +1318,16 @@ async function spawnFreshWorker(args: {
 
   appendDiag(dr, { phase: 'sandbox.token.begin', sessionId, runId })
   const tokenT0 = Date.now()
-  const spawned = spawnSandboxedWorker({ workerPath, envExtra, runId, cwd: sessionCwd })
+  const spawned = spawnSandboxedWorker({
+    workerPath,
+    envExtra,
+    runId,
+    cwd: sessionCwd,
+    // darwin: pin the Seatbelt network clause to this run's egress proxy.
+    // With no proxy (sandboxNetwork=open), allow broad outbound instead.
+    proxyPort,
+    allowOutbound: proxyPort === undefined,
+  })
   appendDiag(dr, {
     phase: spawned.ok ? 'sandbox.spawn' : spawned.phase,
     ok: spawned.ok,

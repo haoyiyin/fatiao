@@ -13,6 +13,11 @@ import { resolveLlmConfig, hasPiCredentials } from './agent/llmConfig'
 import { hasConfiguredPiAuth, listRunnableChatOptions, providerHasPiAuth } from './agent/modelAuth'
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from './agent/attachmentContext'
 import { getMainSettings, setMainSettings } from './settings/store'
+import { sandboxSupported } from './agent/sandbox/darwin'
+
+// Centralized OS-sandbox gate: win32 (restricted token + Job Object) or
+// darwin-with-Seatbelt. Re-exported so tests can assert the platform result.
+export { sandboxSupported }
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
 import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
@@ -337,9 +342,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
 
     // ── diag: beginRun ───────────────────────────────────────────
     {
-      const sandboxWanted = mode === 'pi' && getMainSettings().agentSandbox && process.platform === 'win32'
+      const sandboxWanted = mode === 'pi' && getMainSettings().agentSandbox && sandboxSupported()
       const diagDataRoot = resolveLlmDataRoot()
-      const _agentSandboxDiag = getMainSettings().agentSandbox && process.platform === 'win32'
+      const _agentSandboxDiag = getMainSettings().agentSandbox && sandboxSupported()
       let _elevatedDiag: boolean | null = null
       if (process.platform === 'win32') {
         try {
@@ -479,7 +484,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       return await withAgentSessionId(sessionId, () =>
         withAgentRunId(handle.runId, async () => {
         if (mode === 'pi') {
-          const agentSandbox = getMainSettings().agentSandbox && process.platform === 'win32'
+          const agentSandbox = getMainSettings().agentSandbox && sandboxSupported()
           let elevated: boolean | null = null
           if (process.platform === 'win32') {
             const { queryProcessElevation } = await import('./agent/sandbox/winToken')
@@ -771,7 +776,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Phase 3 / Slice 3.1: sandboxed-worker resident session follow-up.
     // Sandbox sessions have no main-side resident, so route a streaming sandbox
     // session's follow-up to its resident worker (which now owns a native queue).
-    if (getMainSettings().agentSandbox && process.platform === 'win32') {
+    if (getMainSettings().agentSandbox && sandboxSupported()) {
       const { sandboxFollowUp } = await import('./agent/sandbox/workerHost')
       let sb = await sandboxFollowUp(sessionId, text)
       // Kickoff window: the submit gate released at beginRun, but the worker's
@@ -922,7 +927,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Idle promote (QueueStrip ↑ on an idle session) → try the sandboxed worker;
     // a non-streaming worker session falls through to a fresh goal.
     if (r.fatiaoCode === 'E_SESSION_IDLE' || r.message === 'no-resident') {
-      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+      if (getMainSettings().agentSandbox && sandboxSupported()) {
         const { sandboxPromote } = await import('./agent/sandbox/workerHost')
         const sb = await sandboxPromote(sessionId, text)
         appendDiag(resolveLlmDataRoot(), { phase: 'queuePromote.sandbox', ok: sb.ok, reason: sb.reason })
@@ -954,7 +959,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const { sessionId } = parsed.data
     const r = await clearResidentQueue(sessionId) // idempotent, no-op if no resident
     // Also clear the sandboxed worker's native queue (idempotent, no-op if no worker).
-    if (getMainSettings().agentSandbox && process.platform === 'win32') {
+    if (getMainSettings().agentSandbox && sandboxSupported()) {
       const { sandboxClearQueue } = await import('./agent/sandbox/workerHost')
       await sandboxClearQueue(sessionId)
     }
@@ -983,7 +988,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (r.ok) return r
     // Resident miss → sandbox; locator miss is fail-closed (inproc already restored).
     if (r.message === 'no-resident') {
-      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+      if (getMainSettings().agentSandbox && sandboxSupported()) {
         const { sandboxRemoveQueued } = await import('./agent/sandbox/workerHost')
         const sb = await sandboxRemoveQueued(sessionId, loc)
         if (sb.ok) return { ok: true }
@@ -1013,7 +1018,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (r.ok) return r
     // Resident miss → sandbox; locator miss is fail-closed (inproc already restored).
     if (r.message === 'no-resident') {
-      if (getMainSettings().agentSandbox && process.platform === 'win32') {
+      if (getMainSettings().agentSandbox && sandboxSupported()) {
         const { sandboxEditQueued } = await import('./agent/sandbox/workerHost')
         const sb = await sandboxEditQueued(sessionId, { layer, index, expectedText }, newText)
         if (sb.ok) return { ok: true }
@@ -1028,7 +1033,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
       return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
     }
-    if (!(getMainSettings().agentSandbox && process.platform === 'win32')) {
+    if (!(getMainSettings().agentSandbox && sandboxSupported())) {
       return { ok: true, ready: true, skipped: true }
     }
     const Schema = z.object({

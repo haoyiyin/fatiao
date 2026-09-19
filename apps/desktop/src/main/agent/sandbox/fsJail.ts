@@ -7,9 +7,9 @@
  *
  * Targets are canonicalized via realpathSync.native before containment so
  * a symlink inside a root pointing outside is denied. Containment then runs
- * a lexical prefix fast path (case-insensitive on win32) with a dev/ino
- * ancestor-walk fallback to catch a symlink ancestor swapped between
- * canonicalize-time and write-time. Reads are NOT locked.
+ * a lexical prefix fast path (case-insensitive on win32/darwin; NFC-normalised
+ * on darwin) with a dev/ino ancestor-walk fallback to catch a symlink ancestor
+ * swapped between canonicalize-time and write-time. Reads are NOT locked.
  */
 
 import { createRequire } from 'module'
@@ -72,10 +72,40 @@ export function canonicalizePath(target: string): string {
 }
 
 /**
+ * Filesystem case sensitivity for the platform's DEFAULT volume layout.
+ *
+ * - win32 (NTFS): case-insensitive, case-preserving.
+ * - darwin: the default APFS/HFS+ volume is case-INsensitive and
+ *   case-preserving (a case-SENSITIVE APFS volume is an opt-in format). So the
+ *   old `platform !== 'win32'` spelling was wrong on macOS.
+ * - linux: case-sensitive.
+ *
+ * Exported so the plain-node selfcheck can assert the darwin branch on any host.
+ * The dev/ino ancestor walk below stays the source of truth regardless.
+ */
+export function isCaseInsensitiveFS(platform: string = process.platform): boolean {
+  return platform === 'win32' || platform === 'darwin'
+}
+
+/**
+ * Fold a path for lexical comparison on a case-insensitive volume.
+ *
+ * macOS stores filenames decomposed (NFD-ish) while callers may pass NFC, so a
+ * raw `toLowerCase()` still mis-matches `é` (U+00E9) against `e` + U+0301. We
+ * normalise to NFC before case-folding so both spellings compare equal. This
+ * only affects the lexical FAST PATH; the dev/ino walk resolves the real path.
+ */
+function foldForCompare(p: string): string {
+  return p.normalize('NFC').toLowerCase()
+}
+
+/**
  * Containment check: is `candidate` (canonicalized) inside `root` (canonicalized)?
  *
  * 1) Lexical prefix fast path on normalized absolute paths. Comparison is
- *    case-insensitive on win32 (case-insensitive filesystem).
+ *    case-insensitive on win32 AND darwin (both default case-insensitive
+ *    volumes); on darwin the comparison is also NFC-normalised (see
+ *    foldForCompare).
  * 2) Fallback: walk the candidate's existing ancestors (deepest existing
  *    ancestor first, then parents), statSync each, and compare dev+ino
  *    against the root's statSync dev+ino — equal → inside. The statSync
@@ -85,17 +115,17 @@ export function canonicalizePath(target: string): string {
 export function isPathUnderSafe(candidate: string, root: string): boolean {
   const normalizedCandidate = path.resolve(candidate)
   const normalizedRoot = path.resolve(root)
-  const caseSensitive = process.platform !== 'win32'
+  const caseInsensitive = isCaseInsensitiveFS()
 
   // 1) Lexical prefix fast path
-  if (caseSensitive) {
+  if (!caseInsensitive) {
     if (normalizedCandidate === normalizedRoot) return true
     if (normalizedCandidate.startsWith(normalizedRoot + path.sep)) return true
   } else {
-    const candidateLower = normalizedCandidate.toLowerCase()
-    const rootLower = normalizedRoot.toLowerCase()
-    if (candidateLower === rootLower) return true
-    if (candidateLower.startsWith(rootLower + path.sep)) return true
+    const candidateFold = foldForCompare(normalizedCandidate)
+    const rootFold = foldForCompare(normalizedRoot)
+    if (candidateFold === rootFold) return true
+    if (candidateFold.startsWith(rootFold + path.sep)) return true
   }
 
   // 2) dev/ino ancestor walk (deepseek-style)
