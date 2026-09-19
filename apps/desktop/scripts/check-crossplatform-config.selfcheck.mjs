@@ -1,0 +1,274 @@
+#!/usr/bin/env node
+/**
+ * check-crossplatform-config.selfcheck — locks the electron-builder packaging config
+ * for the macOS (darwin-arm64) Steam depot so a Windows edit cannot silently regress it.
+ *
+ * Why this exists (Stage 1 / plan Phase 1.1):
+ *   - The macOS Steam depot ships a FOLDER (`dir` target) containing Fatiao.app, not a
+ *     dmg/zip. Phase 0 spike 0.5 measured that electron-builder `dir` preserves the 14
+ *     framework symlinks, so `dir` is the chosen target.
+ *   - The two packager configs (base + Windows-arm64) intentionally duplicate the `mac:`
+ *     block; they must stay byte-identical or the arm64 build would emit a different .app.
+ *   - Windows behaviour must not regress: the plugins `extraResources` filter must keep
+ *     excluding the `windows` plugin, and the NSIS installer options must stay as-is.
+ *   - asarUnpack must keep unpacking the native binaries (@ff-labs, *.dylib) and must NOT
+ *     grow a negation that removes steamworks.js.
+ *
+ * Implementation note: this deliberately does NOT add a YAML dependency. The two files use
+ * a tiny, flat subset of YAML (indented mappings + a couple of inline string arrays), so a
+ * ~40-line indentation parser is enough and keeps the repo dependency-free.
+ *
+ * Run: node apps/desktop/scripts/check-crossplatform-config.selfcheck.mjs
+ * (auto-discovered by scripts/run-selfchecks.mjs — any *.selfcheck.mjs in this dir runs)
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url)) // apps/desktop/scripts
+const desktop = join(here, '..')
+const BASE_YML = join(desktop, 'electron-builder.yml')
+const ARM64_YML = join(desktop, 'electron-builder.arm64.yml')
+const PKG_JSON = join(desktop, 'package.json')
+
+let failures = 0
+function check(cond, label) {
+  if (cond) console.log('PASS', label)
+  else {
+    console.error('FAIL', label)
+    failures += 1
+  }
+}
+
+// ── tiny hand-rolled YAML subset helpers (no yaml dep) ─────────────────────────
+const readText = (p) => readFileSync(p, 'utf8').replace(/\r\n/g, '\n')
+
+/** Extract the lines of a top-level `key:` block (through the next top-level key). */
+function extractBlock(text, key) {
+  const lines = text.split('\n')
+  const out = []
+  let inBlock = false
+  for (const line of lines) {
+    if (!inBlock) {
+      if (line.startsWith(key + ':')) {
+        inBlock = true
+        out.push(line)
+      }
+      continue
+    }
+    if (/^\S/.test(line) && !line.startsWith('#')) break // next top-level key
+    out.push(line)
+  }
+  // drop trailing blank lines so cosmetic whitespace does not fail the identity check
+  while (out.length && out[out.length - 1].trim() === '') out.pop()
+  return out
+}
+
+function parseValue(raw) {
+  const v = raw.trim()
+  if (v === '') return ''
+  if (v.startsWith('[') && v.endsWith(']')) {
+    return v
+      .slice(1, -1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => s.replace(/^["']|["']$/g, ''))
+  }
+  if (v === 'null' || v === '~') return null
+  if (v === 'true') return true
+  if (v === 'false') return false
+  return v.replace(/^["']|["']$/g, '')
+}
+
+/** First scalar value of `key:` anywhere in a block (undefined if absent). */
+function findScalar(block, key) {
+  const re = new RegExp('^\\s*' + key + ':\\s*(.*)$')
+  for (const line of block) {
+    const m = line.match(re)
+    if (m) return parseValue(m[1])
+  }
+  return undefined
+}
+
+/** Parse a `key:` sequence of mappings (each `- ` item) into an array of objects. */
+function parseSeqOfMaps(block, key) {
+  const idx = block.findIndex((l) => new RegExp('^\\s*' + key + ':\\s*$').test(l))
+  if (idx < 0) return null
+  const baseIndent = block[idx].match(/^\s*/)[0].length
+  const items = []
+  let cur = null
+  for (let i = idx + 1; i < block.length; i++) {
+    const line = block[i]
+    if (line.trim() === '' || line.trim().startsWith('#')) continue
+    const indent = line.match(/^\s*/)[0].length
+    if (indent <= baseIndent) break
+    const item = line.match(/^\s*-\s+(.*)$/)
+    if (item) {
+      cur = {}
+      items.push(cur)
+      const kv = item[1].match(/^([\w.-]+):\s*(.*)$/)
+      if (kv) cur[kv[1]] = parseValue(kv[2])
+    } else if (cur) {
+      const kv = line.match(/^\s*([\w.-]+):\s*(.*)$/)
+      if (kv) cur[kv[1]] = parseValue(kv[2])
+    }
+  }
+  return items
+}
+
+/** Parse a `key:` sequence of scalars into an array. */
+function parseSeqOfScalars(block, key) {
+  const idx = block.findIndex((l) => new RegExp('^\\s*' + key + ':\\s*$').test(l))
+  if (idx < 0) return null
+  const baseIndent = block[idx].match(/^\s*/)[0].length
+  const items = []
+  for (let i = idx + 1; i < block.length; i++) {
+    const line = block[i]
+    if (line.trim() === '' || line.trim().startsWith('#')) continue
+    const indent = line.match(/^\s*/)[0].length
+    if (indent <= baseIndent) break
+    const m = line.match(/^\s*-\s+(.*)$/)
+    if (m) items.push(parseValue(m[1]))
+  }
+  return items
+}
+
+// ── load inputs ───────────────────────────────────────────────────────────────
+let baseText, arm64Text, pkg
+try {
+  baseText = readText(BASE_YML)
+  arm64Text = readText(ARM64_YML)
+} catch (e) {
+  console.error('FAIL cannot read electron-builder yml files: ' + e.message)
+  process.exit(1)
+}
+try {
+  pkg = JSON.parse(readText(PKG_JSON))
+} catch (e) {
+  console.error('FAIL cannot parse apps/desktop/package.json: ' + e.message)
+  process.exit(1)
+}
+
+const baseMac = extractBlock(baseText, 'mac')
+const arm64Mac = extractBlock(arm64Text, 'mac')
+check(baseMac.length > 1, 'electron-builder.yml has a non-empty mac: block')
+check(arm64Mac.length > 1, 'electron-builder.arm64.yml has a non-empty mac: block')
+
+// (a) both yml files carry an identical mac: block
+check(
+  baseMac.join('\n') === arm64Mac.join('\n'),
+  'mac: block is byte-identical in electron-builder.yml and electron-builder.arm64.yml ' +
+    '(the two files duplicate it; keep them in sync)',
+)
+
+// (b) mac.target resolves to a dir target for arm64
+const targets = parseSeqOfMaps(baseMac, 'target')
+const dirArg = JSON.stringify(targets)
+check(Array.isArray(targets) && targets.length > 0, `mac.target is a non-empty list (got ${dirArg})`)
+if (Array.isArray(targets)) {
+  const dirEntries = targets.filter((t) => t && t.target === 'dir')
+  check(
+    targets.length === 1 && dirEntries.length === 1,
+    `mac.target has exactly one entry and it is "dir" for the Steam depot (got ${dirArg})`,
+  )
+  const arm64Ok = dirEntries.every((t) => Array.isArray(t.arch) && t.arch.includes('arm64'))
+  check(arm64Ok, `mac.target arch is [arm64] (got ${dirArg})`)
+  const noDmgZip = targets.every((t) => t && t.target !== 'dmg' && t.target !== 'zip')
+  check(noDmgZip, `no dmg/zip mac target remains (got ${dirArg})`)
+}
+
+// (c) identity is null
+check(findScalar(baseMac, 'identity') === null, 'mac.identity is null (unsigned)')
+
+// (d) mac.minimumSystemVersion is present (Electron 44 minos 13.0, spike 0.7)
+const minOs = findScalar(baseMac, 'minimumSystemVersion')
+check(minOs === '13.0', `mac.minimumSystemVersion is "13.0" (got ${JSON.stringify(minOs)})`)
+
+// Task 1 extra: hardenedRuntime stays false; mic usage string present (TCC).
+check(findScalar(baseMac, 'hardenedRuntime') === false, 'mac.hardenedRuntime is false')
+check(
+  /^\s+NSMicrophoneUsageDescription:\s*\S/m.test(baseMac.join('\n')),
+  'mac.extendInfo.NSMicrophoneUsageDescription is present (TCC kills the process without it)',
+)
+// The mic string must be a single-quoted/double-quoted scalar on one line (bilingual).
+check(
+  /^\s+NSMicrophoneUsageDescription:\s*["'].+["']\s*$/m.test(baseMac.join('\n')),
+  'mac.extendInfo.NSMicrophoneUsageDescription is a quoted one-line string',
+)
+
+// (e) extraResources filter still contains !windows{,/**} in BOTH files
+for (const [label, text] of [
+  ['electron-builder.yml', baseText],
+  ['electron-builder.arm64.yml', arm64Text],
+]) {
+  const block = extractBlock(text, 'extraResources')
+  const hasFilter = block.some((l) => /filter:/.test(l) && l.includes('!windows{,/**}'))
+  check(hasFilter, `${label}: extraResources filter still contains '!windows{,/**}' (windows plugin excluded)`)
+}
+
+// (f) win32 nsis block untouched
+for (const [label, text] of [
+  ['electron-builder.yml', baseText],
+  ['electron-builder.arm64.yml', arm64Text],
+]) {
+  const nsis = extractBlock(text, 'nsis')
+  check(findScalar(nsis, 'oneClick') === true, `${label}: nsis.oneClick is true (unchanged)`)
+  check(findScalar(nsis, 'perMachine') === false, `${label}: nsis.perMachine is false (unchanged)`)
+  check(findScalar(nsis, 'allowElevation') === false, `${label}: nsis.allowElevation is false (unchanged)`)
+}
+
+// (g) asarUnpack still lists the native paths; steamworks.js is NOT removed; *.dylib present
+for (const [label, text] of [
+  ['electron-builder.yml', baseText],
+  ['electron-builder.arm64.yml', arm64Text],
+]) {
+  const block = extractBlock(text, 'asarUnpack')
+  const file = block.join('\n')
+  const entries = parseSeqOfScalars(block, 'asarUnpack') || []
+  check(
+    entries.includes('**/node_modules/@ff-labs/**'),
+    `${label}: asarUnpack still lists '**/node_modules/@ff-labs/**'`,
+  )
+  check(entries.includes('**/*.dylib'), `${label}: asarUnpack still lists '**/*.dylib'`)
+  const removesSteamworks = block.some((l) => /!\s*.*steamworks\.js/.test(l))
+  check(!removesSteamworks, `${label}: asarUnpack does NOT remove '**/node_modules/steamworks.js/**' (${file.length} chars)`)
+
+  // Also confirm the known-bad negation class is not present anywhere in the block.
+  const anyNegation = block.filter((l) => /(^|\s)!\S/.test(l))
+  check(
+    anyNegation.length === 0,
+    `${label}: asarUnpack carries no negation entries (got ${JSON.stringify(anyNegation)})`,
+  )
+}
+
+// ── package.json: the new mac dir script exists; Windows scripts untouched ──────
+const scripts = pkg.scripts || {}
+const macDir = scripts['package:mac:dir']
+check(typeof macDir === 'string', 'package.json defines scripts["package:mac:dir"]')
+check(
+  typeof macDir === 'string' && /--mac dir\s*$/.test(macDir),
+  'scripts["package:mac:dir"] ends with `electron-builder ... --mac dir`',
+)
+check(
+  typeof macDir === 'string' && macDir.includes('--mac dir'),
+  'scripts["package:mac:dir"] invokes the mac dir target',
+)
+// Existing Windows scripts must not have been changed into mac scripts.
+check(/--win nsis\s*$/.test(scripts.package || ''), 'scripts.package still runs `--win nsis` (unchanged)')
+check(/--win dir\s*$/.test(scripts['package:dir'] || ''), 'scripts["package:dir"] still runs `--win dir` (unchanged)')
+check(
+  /--win nsis\s*$/.test(scripts['package:desktop:x64'] || ''),
+  'scripts["package:desktop:x64"] still runs `--win nsis` (unchanged)',
+)
+check(
+  /--win nsis\s*$/.test(scripts['package:desktop:arm64'] || '') &&
+    (scripts['package:desktop:arm64'] || '').includes('electron-builder.arm64.yml'),
+  'scripts["package:desktop:arm64"] still targets electron-builder.arm64.yml + `--win nsis` (unchanged)',
+)
+
+if (failures > 0) {
+  console.error(`\ncheck-crossplatform-config.selfcheck: ${failures} FAILURE(S)`)
+  process.exit(1)
+}
+console.log('\ncheck-crossplatform-config.selfcheck: all passed')

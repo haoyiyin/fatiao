@@ -24,9 +24,23 @@ extraResources:
   - from: resources/plugins
     to: plugins
     filter: ['**/*', '!windows{,/**}']
+  # Sound alerts (system.beep / system.playSound, owned by the notify pack).
+  # Never packaged before this change, so process.resourcesPath/sounds/done.wav
+  # could not resolve and playSound always fell back to the plain alert tone.
+  # Keep this identical in both builder configs.
+  - from: resources/sounds
+    to: sounds
   # First-run auto-subscribe catalog (slug→itemId map, workshop/autoSubscribe.ts)
   - from: resources/workshop
     to: workshop
+  # macOS menu-bar template icons. These live in extraResources (→ resources/tray/)
+  # rather than app.asar because nativeImage.createFromPath cannot reliably read a
+  # PNG from inside asar; src/main/tray.ts probes process.resourcesPath/tray/ first.
+  # Harmless extras on win/linux. Keep this identical in electron-builder.yml.
+  - from: build/trayTemplate.png
+    to: tray/trayTemplate.png
+  - from: build/trayTemplate@2x.png
+    to: tray/trayTemplate@2x.png
   # x64 Electron dist for the Steam helper child (win32-arm64 can't load it in-process).
   - from: dist-helper-x64
     to: steam-helper-x64
@@ -66,10 +80,16 @@ mac:
   identity: null
   hardenedRuntime: false
   category: public.app-category.productivity
+  # Electron 44 dist is minos 13.0 (Phase 0, 0.7) — state it explicitly, do not
+  # rely on the default.
+  minimumSystemVersion: "13.0"
+  extendInfo:
+    # TCC kills the process on first mic use without this key (voice-input plugin).
+    NSMicrophoneUsageDescription: "Fatiao uses the microphone for voice input. Fatiao 使用麦克风进行语音输入。"
+  # Steam macOS depot ships a folder containing Fatiao.app (Phase 0, 0.5: `dir`
+  # preserves the 14 framework symlinks); no dmg/zip for the Steam channel.
   target:
-    - target: dmg
-      arch: [arm64]
-    - target: zip
+    - target: dir
       arch: [arm64]
 linux:
   icon: build/icon.png
