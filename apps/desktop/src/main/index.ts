@@ -1,10 +1,11 @@
-import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme } from 'electron'
+import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme, powerSaveBlocker, powerMonitor } from 'electron'
 import { z } from 'zod'
 import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { maybeRelaunchViaSteam } from './workshop/steamClient'
+import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
 import { registerKnowledgeTools, registerSkillTools, registerPluginTools } from './tools'
@@ -19,6 +20,7 @@ import { setModelAuthDataRoot, assertOpenExternalUrl } from './agent/modelAuth'
 import { migrateAgentLayoutIfNeeded } from './agent/agentPaths'
 import { registerModelAuthIpc } from './agent/modelAuthIpc'
 import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
+import { askForMicrophoneAccess } from './permissions'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc, broadcastReconciledDeletions } from './sessionIpc'
@@ -45,17 +47,63 @@ import { registerBrowserIpc } from './browser/ipc'
 import { registerWindowIpc } from './windowIpc'
 import { setupTray, setTrayLocale, destroyTray } from './tray'
 import { browserViewHost } from './browser/browserViewHost'
+import { setRunActivityObserver } from './agent/runRegistry'
+import { applyDarwinPathAugmentation } from './agent/pathAugment'
+
+// BEGIN dataroot-helper
+/**
+ * Canonical data-root resolver — the single source of truth for where Fatiao
+ * keeps user data. Pure on purpose: dataroot.selfcheck.mjs extracts and
+ * exercises this block without importing electron. Precedence:
+ *   1. explicit FATIAO_DATA_ROOT (trimmed; blank counts as unset)
+ *   2. an appData dir supplied by the caller (Electron app.getPath('appData'))
+ *      -> <appData>/Fatiao
+ *   3. the platform-default appData layout
+ *      (darwin ~/Library/Application Support, win32 %APPDATA%\Roaming)
+ *   4. legacy ~/.fatiao — last resort only, when nothing else resolves
+ * Keep the BEGIN/END markers stable: the selfcheck parses between them.
+ */
+export function resolveDataRoot(
+  env: Record<string, string | undefined>,
+  platform: string,
+  homedirValue: string,
+  appDataPath?: string | undefined
+): string {
+  const explicit = env['FATIAO_DATA_ROOT']?.trim()
+  if (explicit) return explicit
+  const supplied = appDataPath?.trim()
+  if (supplied) return join(supplied, 'Fatiao')
+  if (platform === 'win32') {
+    const appData = env['APPDATA']?.trim() || join(homedirValue, 'AppData', 'Roaming')
+    return join(appData, 'Fatiao')
+  }
+  if (platform === 'darwin') {
+    return join(homedirValue, 'Library', 'Application Support', 'Fatiao')
+  }
+  return join(homedirValue, '.fatiao')
+}
+// END dataroot-helper
 
 // ── Global error capture ──────────────────────────────────────────────────────
 // No handler ⇒ Electron shows the modal "A JavaScript error occurred in the main
 // process" dialog and keeps a partially-broken main alive. Network-originated
 // errors (ECONNRESET etc.) are transient — log the full stack and continue.
+/**
+ * Electron's appData root, guarded: the crash path runs this before
+ * whenReady(), where app.getPath() may throw or return an unusable value.
+ * undefined lets resolveDataRoot() fall back to the identical platform default.
+ */
+function electronAppDataPath(): string | undefined {
+  try {
+    const p = app.getPath('appData')
+    return typeof p === 'string' && p.trim() ? p : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function crashLogPath(): string {
-  const dr =
-    process.env['FATIAO_DATA_ROOT'] ||
-    (process.platform === 'win32'
-      ? join(process.env['APPDATA'] || homedir(), 'Fatiao')
-      : join(homedir(), '.fatiao'))
+  const dr = resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath())
   return join(dr, 'logs', 'errors.log')
 }
 function appendCrash(kind: string, detail: unknown): void {
@@ -99,6 +147,15 @@ if (process.platform === 'darwin') {
   const isolated = process.env['FATIAO_DATA_ROOT']?.trim()
   if (isolated) app.setPath('userData', isolated)
 }
+
+// Phase 0.6 fix (not macOS-only): @ff-labs/fff-node resolves its native library
+// via require.resolve into a virtual app.asar path; a raw dlopen/LoadLibrary on
+// that path fails (errno=20 on darwin, same class of failure on win32), so
+// file.search/file.grep break in ANY packaged build. Install the narrow
+// @ff-labs-only resolver rewrite at the earliest main-process point — before the
+// `file` pack lazily loads fff-node (which only dlopens on first tool use).
+// Provable no-op in dev: no path here contains app.asar.
+installAsarNativePathRewrite()
 
 // Single-instance lock: quit second instance, enter no-op mode.
 // Packaged Steam launches may request a relaunch first — honor it BEFORE
@@ -144,6 +201,52 @@ if (process.platform === 'win32' && process.arch === 'arm64') {
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false
 
+// ── Power / App Nap (plan Phase 3.4) ─────────────────────────────────────────
+// The app is close-to-tray, so the DEFAULT state is windowless — exactly where
+// macOS App-Naps the process, throttling the automation pack's timers and long
+// agent runs. Hold a `prevent-app-suspension` blocker exactly while ≥1 run is
+// live and release it when the last one ends. Idempotent on purpose: the blocker
+// id is created once (re-checked with isStarted) and nulled before stop, so a
+// leaked blocker (silent battery drain) is impossible.
+let powerBlockerId: number | null = null
+
+/** Apply/clear the run-active power + throttling state. Safe to call repeatedly. */
+function setRunActive(active: boolean): void {
+  if (active) {
+    if (powerBlockerId === null || !powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension')
+    }
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.setBackgroundThrottling(false)
+      }
+    } catch {
+      /* window/webContents destroyed mid-flight */
+    }
+  } else {
+    releasePowerBlocker()
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.setBackgroundThrottling(true)
+      }
+    } catch {
+      /* window/webContents destroyed mid-flight */
+    }
+  }
+}
+
+/** Stop the suspension blocker if one is held. Idempotent; never throws. */
+function releasePowerBlocker(): void {
+  if (powerBlockerId === null) return
+  const id = powerBlockerId
+  powerBlockerId = null
+  try {
+    powerSaveBlocker.stop(id)
+  } catch {
+    /* already stopped */
+  }
+}
+
 function resolveWindowIcon(): string | undefined {
   const candidates = [join(__dirname, '../../build/icon.ico'), join(app.getAppPath(), 'build/icon.ico')]
   return candidates.find((p) => existsSync(p))
@@ -168,11 +271,30 @@ function createWindow(): void {
     }
   })
 
+  // A run may already be live when the window is (re)created (activate() path);
+  // re-assert the no-throttle state so App Nap cannot starve it.
+  if (powerBlockerId !== null) {
+    try {
+      mainWindow.webContents.setBackgroundThrottling(false)
+    } catch {
+      /* ignore */
+    }
+  }
+
   // Mic gate: 'media' only when an enabled plugin declares capabilities.media; other
   // permissions keep pre-handler auto-approve behavior. Browser pools deny-all on their
   // own partitions (browserTabPool/browserFetch) and are untouched. macOS TCC remains OS-level.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-    callback(mediaGateAllows(process.env['FATIAO_DATA_ROOT'], permission))
+    const allowed = mediaGateAllows(process.env['FATIAO_DATA_ROOT'], permission)
+    // mediaGate stays the capability DECISION (does media prompting happen at
+    // all). Only BEHIND that gate, on darwin, do we make the explicit TCC
+    // request so the OS mic prompt is attributed to this app's identity
+    // (permissions.ts wrapper). Fire-and-forget: it must never delay or override
+    // the gate — non-darwin is a strict no-op, so win32 stays byte-identical.
+    if (allowed && permission === 'media') {
+      void askForMicrophoneAccess()
+    }
+    callback(allowed)
   })
 
   mainWindow.on('ready-to-show', () => {
@@ -233,6 +355,17 @@ function createWindow(): void {
 // Only register main-process handlers if we hold the instance lock (invoked once
 // the lock is known — see the launch sequence above).
 function bootstrap(): void {
+  // POSIX PATH (plan 3.1): a Finder/Dock/Steam launch inherits launchd's minimal
+  // PATH, so the agent shell cannot see Homebrew node/python3/brew/ffmpeg/yt-dlp.
+  // Augment process.env.PATH BEFORE any plugin host / worker spawns. Strict no-op
+  // on win32 (and every non-darwin platform).
+  if (applyDarwinPathAugmentation(process.env, process.platform, homedir())) {
+    console.log('[boot] augmented PATH for darwin:', process.env['PATH'])
+  }
+
+  // Power/App Nap: keep the suspension blocker in lock-step with run activity.
+  setRunActivityObserver((activeRunCount) => setRunActive(activeRunCount > 0))
+
   // Focus/restore existing window when second instance launched
   app.on('second-instance', () => {
     if (mainWindow) {
@@ -245,6 +378,18 @@ function bootstrap(): void {
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.fatiao.desktop')
 
+    // Power/App Nap (Phase 3.4): powerMonitor/powerSaveBlocker are only usable
+    // after app-ready. Re-assert the blocker after a resume (the OS drops power
+    // requests across sleep); log suspend so App-Nap regressions are visible.
+    powerMonitor.on('resume', () => {
+      if (powerBlockerId !== null && !powerSaveBlocker.isStarted(powerBlockerId)) {
+        powerBlockerId = powerSaveBlocker.start('prevent-app-suspension')
+      }
+    })
+    powerMonitor.on('suspend', () => {
+      console.log('[power] system suspend; blocker held:', powerBlockerId !== null)
+    })
+
     // Default File/Edit menu is noise on Windows desktop apps; keep macOS app menu.
     if (process.platform !== 'darwin') {
       Menu.setApplicationMenu(null)
@@ -254,8 +399,7 @@ function bootstrap(): void {
       optimizer.watchWindowShortcuts(window)
     })
 
-    const dataRoot =
-      process.env['FATIAO_DATA_ROOT']?.trim() || join(app.getPath('appData'), 'Fatiao')
+    const dataRoot = resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath())
     process.env['FATIAO_DATA_ROOT'] = dataRoot
     migrateAgentLayoutIfNeeded(dataRoot)
     setSettingsDataRoot(dataRoot)
@@ -318,7 +462,7 @@ function bootstrap(): void {
     setBridgeDataRoot(dataRoot)
     registerToolsIpc()
     registerAgentIpc(() => mainWindow)
-    registerSettingsIpc()
+    registerSettingsIpc(() => mainWindow)
     registerThemeIpc()
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
@@ -442,6 +586,9 @@ if (process.env.FATIAO_CI_SMOKE && !app.isPackaged) {
 
 app.on('before-quit', () => {
   isQuitting = true
+  // Never leave a suspension blocker (or a dangling observer) behind on quit.
+  setRunActivityObserver(null)
+  releasePowerBlocker()
   void emitHostLifecycle({ type: 'before-quit' }).catch((err) =>
     console.error('[before-quit] lifecycle emit failed:', err),
   )
