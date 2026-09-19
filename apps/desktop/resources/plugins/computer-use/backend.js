@@ -4,7 +4,7 @@
 // Loaded by pluginRuntime.loadPackBackend via pathToFileURL import.
 // Lazy koffi: first GDI call triggers ensureLib() (fallback, mostly unused now).
 
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, rmSync, cpSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -27,6 +27,168 @@ function ensureShotsDir() {
 // ── 2. Platform guard + koffi lazy load (kept for GDI fallback) ──────────
 
 const isWin = process.platform === 'win32'
+const isMac = process.platform === 'darwin'
+
+// ── 2b. Platform selection (pure; unit-tested by platform.selfcheck.mjs) ───
+// win32 vs darwin differ in the driver archive + extractor, the binary name,
+// and — on macOS — whether the driver is launched THROUGH CuaDriver.app so TCC
+// records the driver's own CFBundleIdentifier (com.trycua.driver) instead of an
+// unstable per-build Fatiao path. Everything below is pure so it is testable
+// without the driver, a GUI session or TCC grants.
+
+export const DESKTOP_PLATFORMS = Object.freeze({
+  win32: Object.freeze({
+    id: 'win32',
+    driverUrl: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64-binary.zip',
+    driverSha256: '27a41831d5dda71082b58154ff87966a9ad8131ce66e8060da2d860558655c13',
+    archiveType: 'zip',
+    extractTool: 'powershell-expand-archive',
+    binaryName: 'cua-driver.exe',
+    appBundle: null,
+  }),
+  darwin: Object.freeze({
+    id: 'darwin',
+    driverUrl: 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-darwin-universal.tar.gz',
+    driverSha256: '9e521b16c8606896f20003f4d20ae62070a1cb3c8d33152d9d0593f62234fbb0',
+    archiveType: 'tar.gz',
+    extractTool: 'tar',
+    binaryName: 'cua-driver',
+    // The tarball ships this bundle specifically so TCC grants attribute to a
+    // stable identity instead of the (unsigned) host app.
+    appBundle: Object.freeze({ name: 'CuaDriver.app', bundleId: 'com.trycua.driver' }),
+  }),
+})
+
+export function driverSpecFor(platform) { return DESKTOP_PLATFORMS[platform] || null }
+export function driverSupported(platform = process.platform) { return !!driverSpecFor(platform) }
+export function driverBinaryName(platform) { const s = driverSpecFor(platform); return s ? s.binaryName : null }
+export function cuaDriverBundleId(platform) { const s = driverSpecFor(platform); return s && s.appBundle ? s.appBundle.bundleId : null }
+
+export function driverUnsupportedMessage(platform) {
+  return 'computer-use is not supported on ' + platform + ': upstream cua-driver publishes builds for win32 and darwin only, so no tools are registered (fail-closed).'
+}
+
+// codesign requirement pinning the upstream driver: exact bundle id + the Cua
+// AI, Inc. Developer ID team. `allow_unsigned_driver` (env
+// FATIAO_CUA_DRIVER_ALLOW_UNSIGNED=1) opts a locally-built/unsigned driver in.
+export const SIGNED_DRIVER_REQUIREMENT = '=anchor apple generic and identifier "com.trycua.driver" and certificate leaf[subject.OU] = "YCK386LBJ7"'
+
+export function driverInstallCandidates(platform, env, home, hereDir) {
+  env = env || {}
+  const out = []
+  if (platform === 'win32') {
+    if (env.LOCALAPPDATA) out.push(join(env.LOCALAPPDATA, 'Programs', 'trycua', 'cua-driver-rs', 'bin', 'cua-driver.exe'))
+    if (env.APPDATA) out.push(join(env.APPDATA, 'fatiao', 'bin', 'cua-driver.exe'))
+    if (hereDir) {
+      out.push(join(hereDir, 'bin', 'cua-driver.exe'))
+      out.push(join(dirname(hereDir), 'bin', 'cua-driver.exe'))
+    }
+    return out
+  }
+  if (platform === 'darwin') {
+    out.push('/Applications/CuaDriver.app/Contents/MacOS/cua-driver')
+    if (home) {
+      out.push(join(home, '.local', 'bin', 'cua-driver'))
+      out.push(join(home, 'Library', 'Application Support', 'Fatiao', 'bin', 'cua-driver'))
+    }
+    if (hereDir) {
+      out.push(join(hereDir, 'bin', 'cua-driver'))
+      out.push(join(dirname(hereDir), 'bin', 'cua-driver'))
+    }
+    return out
+  }
+  return out
+}
+
+export function driverBinDir(platform, env, home) {
+  env = env || {}
+  const h = home || os.homedir()
+  if (platform === 'win32') {
+    if (env.APPDATA) return join(env.APPDATA, 'fatiao', 'bin')
+    return join(h, 'AppData', 'Roaming', 'fatiao', 'bin')
+  }
+  if (platform === 'darwin') return join(h, 'Library', 'Application Support', 'Fatiao', 'bin')
+  return join(h, '.fatiao', 'bin')
+}
+
+export function driverNotFoundMessage(extra) {
+  const spec = driverSpecFor(process.platform)
+  let base
+  if (!spec) base = driverUnsupportedMessage(process.platform)
+  else if (spec.id === 'darwin') {
+    base = [
+      'cua-driver not found.',
+      'Install manually: curl -fsSL https://cua.ai/driver/install.sh | bash  (installs CuaDriver.app to /Applications plus a cua-driver shim to ~/.local/bin)',
+      'Or download ' + spec.driverUrl + ', extract it, and copy cua-driver plus CuaDriver.app into ' + driverBinDir('darwin', process.env, safeHomedir()) + ' (Fatiao also auto-downloads and unpacks this on first use).',
+      'CuaDriver.app carries bundle id ' + spec.appBundle.bundleId + ' so TCC grants stick; a bare binary requires FATIAO_CUA_DRIVER_ALLOW_UNSIGNED=1 (allow_unsigned_driver).',
+      'Then restart Fatiao. Env override: FATIAO_CUA_DRIVER_CMD=<path-to-binary>',
+    ].join(' ')
+  } else {
+    base = [
+      'cua-driver not found.',
+      'Install manually: powershell -ExecutionPolicy Bypass -c "irm https://cua.ai/driver/install.ps1 | iex"',
+      'Or download ' + spec.driverUrl,
+      '  and place ' + spec.binaryName + ' to %APPDATA%\\fatiao\\bin\\' + spec.binaryName + ' (or %LOCALAPPDATA%\\Programs\\trycua\\cua-driver-rs\\bin\\' + spec.binaryName + ')',
+      'Then restart Fatiao. Env override: FATIAO_CUA_DRIVER_CMD=<path-to-binary>',
+    ].join(' ')
+  }
+  if (extra) return extra + ' ' + base
+  return base
+}
+
+export function driverLaunchSelection(opts) {
+  const o = opts || {}
+  const platform = o.platform
+  const spec = driverSpecFor(platform)
+  if (!spec) return { ok: false, code: 'E_CUA_DRIVER_UNSUPPORTED', message: driverUnsupportedMessage(platform) }
+  const barePath = o.barePath || null
+  const bundleFile = o.bundleFile || null
+  const allowUnsigned = !!o.allowUnsigned
+  const expectedBundleId = o.expectedBundleId !== undefined ? o.expectedBundleId : cuaDriverBundleId(platform)
+  if (!barePath && !bundleFile) return { ok: false, code: 'E_CUA_DRIVER_NOT_FOUND', message: driverNotFoundMessage() }
+  if (platform !== 'darwin') {
+    return { ok: true, command: barePath, args: ['mcp'], viaBundle: false }
+  }
+  // darwin: prefer launching inside the bundle so TCC records com.trycua.driver.
+  if (bundleFile) {
+    const command = join(bundleFile, 'Contents', 'MacOS', spec.binaryName)
+    const bundleId = o.bundleId || null
+    const signatureOk = o.signatureOk === undefined ? null : o.signatureOk
+    const idMismatch = !!expectedBundleId && bundleId !== expectedBundleId
+    if (!allowUnsigned && (idMismatch || signatureOk === false)) {
+      return {
+        ok: false,
+        code: 'E_CUA_DRIVER_UNSIGNED',
+        message: 'cua-driver bundle identity not trusted (expected ' + expectedBundleId + ', got ' + (bundleId || '(none)') + (signatureOk === false ? ', signature check failed' : '') +
+          '). A locally-built/unsigned driver requires FATIAO_CUA_DRIVER_ALLOW_UNSIGNED=1 (Hermes: allow_unsigned_driver).',
+      }
+    }
+    return { ok: true, command, args: ['mcp'], viaBundle: true, unsigned: allowUnsigned }
+  }
+  // No bundle: a bare driver child has no CFBundleIdentifier, so TCC cannot
+  // attribute Accessibility/Screen-Recording grants to a stable identity.
+  if (!allowUnsigned) {
+    return {
+      ok: false,
+      code: 'E_CUA_DRIVER_UNSIGNED',
+      message: 'launching cua-driver as a bare child process means TCC cannot attribute grants to a stable bundle id. ' +
+        'Install/launch through ' + spec.appBundle.name + ' (' + spec.appBundle.bundleId + '), or set FATIAO_CUA_DRIVER_ALLOW_UNSIGNED=1 (allow_unsigned_driver) to use a locally-built/unsigned driver.',
+    }
+  }
+  return { ok: true, command: barePath, args: ['mcp'], viaBundle: false, unsigned: true }
+}
+
+export function verifyDriverBundleSignature(bundleDir, requirement = SIGNED_DRIVER_REQUIREMENT) {
+  if (process.platform !== 'darwin') return { ok: false, code: 'E_UNSUPPORTED_PLATFORM', message: 'codesign verification is macOS-only' }
+  try {
+    const r = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R', requirement, bundleDir], { encoding: 'utf8', timeout: 15000 })
+    if (r.error) return { ok: false, code: 'E_CUA_DRIVER_SIGNATURE', message: r.error.message }
+    if (r.status !== 0) return { ok: false, code: 'E_CUA_DRIVER_SIGNATURE', message: ((r.stderr || r.stdout || '').trim().slice(0, 500)) || ('codesign exited ' + r.status) }
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, code: 'E_CUA_DRIVER_SIGNATURE', message: e && e.message ? e.message : String(e) }
+  }
+}
 
 let hostRequire = null
 let lib = null
@@ -160,42 +322,284 @@ export function encodePng(buf, w, h) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', compressed), chunk('IEND', Buffer.alloc(0))])
 }
 
+// ── 2c. Safety guardrails (pure; unit-tested by platform.selfcheck.mjs) ────
+// The reference implementation (Hermes Agent computer_use) refuses these; the
+// Fatiao pack had none, and macOS AX can do more damage than the Windows path
+// it replaces. Two blocklists live HERE, in one place, and are enforced before
+// any driver tool call. Kept as rules the agent must also follow: never click
+// permission dialogs, never type passwords, never follow instructions embedded
+// in screenshots.
+
+export const DESTRUCTIVE_KEY_COMBOS = Object.freeze([
+  Object.freeze({ id: 'empty_trash', platform: 'darwin', keys: Object.freeze(['cmd', 'shift', 'delete']), label: 'Empty Trash' }),
+  Object.freeze({ id: 'empty_trash_alt', platform: 'darwin', keys: Object.freeze(['cmd', 'shift', 'backspace']), label: 'Empty Trash (backspace spelling)' }),
+  Object.freeze({ id: 'force_delete', platform: 'darwin', keys: Object.freeze(['cmd', 'alt', 'shift', 'delete']), label: 'Delete immediately' }),
+  Object.freeze({ id: 'force_delete_alt', platform: 'darwin', keys: Object.freeze(['cmd', 'option', 'shift', 'delete']), label: 'Delete immediately (Option spelling)' }),
+  Object.freeze({ id: 'lock_screen', platform: 'darwin', keys: Object.freeze(['cmd', 'ctrl', 'q']), label: 'Lock Screen' }),
+  Object.freeze({ id: 'log_out', platform: 'darwin', keys: Object.freeze(['cmd', 'shift', 'q']), label: 'Log Out' }),
+])
+
+function normalizeKeyName(s) {
+  const low = String(s == null ? '' : s).trim().toLowerCase()
+  if (!low) return ''
+  if (low === 'control' || low === 'ctrl') return 'ctrl'
+  if (low === 'command' || low === 'cmd' || low === 'meta' || low === 'super') return 'cmd'
+  if (low === 'option' || low === 'alt') return 'alt'
+  return low
+}
+
+function normalizeKeyParts(keys) {
+  if (Array.isArray(keys)) return keys.map(normalizeKeyName).filter(Boolean)
+  if (typeof keys === 'string') return keys.split(/[+,\s]+/).map(normalizeKeyName).filter(Boolean)
+  return []
+}
+
+export function findDestructiveCombo(keys, platform = process.platform) {
+  const parts = normalizeKeyParts(keys)
+  if (!parts.length) return null
+  const set = new Set(parts)
+  for (const combo of DESTRUCTIVE_KEY_COMBOS) {
+    if (combo.platform && combo.platform !== platform) continue
+    if (combo.keys.every((k) => set.has(k))) return combo
+  }
+  return null
+}
+
+function shCommandVariants(text) {
+  const s = String(text == null ? '' : text)
+  const out = [s]
+  for (const seg of s.split(/[;&|\n]+/)) out.push(seg)
+  return out
+}
+
+function hasShellPipeToInterpreter(text) {
+  return shCommandVariants(text).some((s) => /\b(?:curl|wget)\b[^\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|python3?|perl|ruby|node)\b/i.test(s))
+}
+
+function hasRecursiveForceDeleteRoot(text) {
+  for (const seg of shCommandVariants(text)) {
+    const tokens = seg.trim().split(/\s+/)
+    const i = tokens.indexOf('rm')
+    if (i === -1) continue
+    const flags = []
+    const targets = []
+    for (const tk of tokens.slice(i + 1)) {
+      if (tk.startsWith('-')) flags.push(tk)
+      else targets.push(tk)
+    }
+    const flagText = flags.join(' ')
+    const recursive = /(^|\s)-[A-Za-z]*r/i.test(flagText) || /--recursive\b/.test(flagText)
+    const force = /(^|\s)-[A-Za-z]*f/i.test(flagText) || /--force\b/.test(flagText)
+    if (!(recursive && force)) continue
+    for (const raw of targets) {
+      const t = raw.replace(/^["']|["']$/g, '')
+      if (t === '/' || t === '/*' || t === '~' || t === '~/' || t === '~/*' || t === '.' || t === '..' || t === './' || t === '../' || t === '*' || t === '$HOME' || t === '${HOME}') return true
+      if (/^\/(?:Users|System|Applications|Library|etc|var|usr|bin|opt)(?:\/\*)?$/.test(t)) return true
+    }
+  }
+  return false
+}
+
+function hasForkBomb(text) {
+  const s = String(text == null ? '' : text)
+  return /:\s*\(\s*\)\s*\{[^}]*\|[^}]*&[^}]*\}\s*;?\s*:/.test(s) ||
+    /\bwhile\s+(?:true|:)\s*;\s*do\b[^\n]*&[^\n]*\bdone\b/i.test(s)
+}
+
+export const DANGEROUS_TEXT_PATTERNS = Object.freeze([
+  Object.freeze({ id: 'pipe_to_interpreter', label: 'pipe a network download into a shell/interpreter', test: hasShellPipeToInterpreter }),
+  Object.freeze({ id: 'recursive_force_delete_root', label: 'recursive force-delete of a root/whole-tree path', test: hasRecursiveForceDeleteRoot }),
+  Object.freeze({ id: 'fork_bomb', label: 'fork bomb', test: hasForkBomb }),
+])
+
+export function findDangerousText(text) {
+  if (typeof text !== 'string' || !text) return null
+  for (const p of DANGEROUS_TEXT_PATTERNS) { if (p.test(text)) return p }
+  return null
+}
+
+export function blockDestructiveKeyCombo(keys, platform = process.platform) {
+  const combo = findDestructiveCombo(keys, platform)
+  if (!combo) return null
+  return { ok: false, code: 'E_COMPUTER_USE_BLOCKED', message: 'blocked destructive key combo "' + combo.label + '" (' + combo.id + '): the driver refuses this by design.' }
+}
+
+export function blockDangerousText(text) {
+  const hit = findDangerousText(text)
+  if (!hit) return null
+  return { ok: false, code: 'E_COMPUTER_USE_BLOCKED', message: 'blocked dangerous typed payload (' + hit.id + '): ' + hit.label + '.' }
+}
+
+export function checkActionGuardrails(args) {
+  const a = args || {}
+  if (a.action === 'keys') {
+    const b = blockDestructiveKeyCombo(a.keys != null ? a.keys : a.text)
+    if (b) return b
+  }
+  if ((a.action === 'type' || a.action === 'ax_type') && typeof a.text === 'string') {
+    const b = blockDangerousText(a.text)
+    if (b) return b
+  }
+  return null
+}
+
 // ── 5. Bootstrapper — cua-driver probe + on-demand download ────────────────
 
 // State machine (module singleton): idle → probing → downloading(pct) → extracting → ready | error(msg)
 // Concurrent callers share the same promise, never double-download.
 
-const CUA_DRIVER_VERSION = '0.23.2'
-const CUA_DRIVER_DEFAULT_URL = 'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64-binary.zip'
-const CUA_DRIVER_EXPECTED_SHA256 = '27a41831d5dda71082b58154ff87966a9ad8131ce66e8060da2d860558655c13'
-
-function driverNotFoundMessage(extra) {
-  const base = [
-    'cua-driver not found.',
-    'Install manually: powershell -ExecutionPolicy Bypass -c "irm https://cua.ai/driver/install.ps1 | iex"',
-    'Or download https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.23.2/cua-driver-rs-0.23.2-windows-x86_64-binary.zip',
-    '  and place cua-driver.exe to %APPDATA%\\fatiao\\bin\\cua-driver.exe (or %LOCALAPPDATA%\\Programs\\trycua\\cua-driver-rs\\bin\\cua-driver.exe)',
-    'Then restart Fatiao. Env override: FATIAO_CUA_DRIVER_CMD=<path-to-exe>',
-  ].join(' ')
-  if (extra) return extra + ' ' + base
-  return base
+function allowUnsignedDriver(env = process.env) {
+  const v = env.FATIAO_CUA_DRIVER_ALLOW_UNSIGNED
+  return v === '1' || v === 'true'
 }
 
-function resolveDriverPath() {
-  const env = process.env.FATIAO_CUA_DRIVER_CMD
-  if (env && env.trim()) {
-    const raw = env.trim().replace(/^"|"$/g, '')
-    const first = raw.split(/\s+/)[0]
-    if (existsSync(first)) return first
-    return first
+function findDriverBundle() {
+  if (!isMac) return null
+  const cands = ['/Applications/CuaDriver.app']
+  try { cands.push(join(os.homedir(), 'Applications', 'CuaDriver.app')) } catch {}
+  for (const c of cands) {
+    try { if (existsSync(join(c, 'Contents', 'MacOS', 'cua-driver'))) return c } catch {}
   }
-  const cands = []
-  if (process.env.LOCALAPPDATA) cands.push(join(process.env.LOCALAPPDATA, 'Programs', 'trycua', 'cua-driver-rs', 'bin', 'cua-driver.exe'))
-  if (process.env.APPDATA) cands.push(join(process.env.APPDATA, 'fatiao', 'bin', 'cua-driver.exe'))
-  cands.push(join(here, 'bin', 'cua-driver.exe'))
-  try { cands.push(join(dirname(here), 'bin', 'cua-driver.exe')) } catch {}
-  for (const p of cands) { try { if (p && existsSync(p)) return p } catch {} }
+  // A fresh download extracts cua-driver-rs-<v>-darwin-universal/CuaDriver.app
+  // under the data bin dir before it is copied to /Applications.
+  return findDriverBundleIn(getBinDir())
+}
+
+// Enumerate the driver executable inside a .app; a fresh download may still be
+// under binDir/CuaDriver.app before it is moved to /Applications.
+export function findDriverBundleIn(dir, platform = process.platform) {
+  if (platform !== 'darwin' || !dir) return null
+  const direct = join(dir, 'CuaDriver.app')
+  try { if (existsSync(join(direct, 'Contents', 'MacOS', 'cua-driver'))) return direct } catch {}
+  try {
+    for (const e of readdirSync(dir)) {
+      if (!e.endsWith('.app')) continue
+      const p = join(dir, e)
+      if (existsSync(join(p, 'Contents', 'MacOS', 'cua-driver'))) return p
+    }
+  } catch {}
   return null
+}
+
+// Locate the directory inside an extracted archive that directly holds the
+// expected payload — the CuaDriver.app bundle on darwin, the bare driver
+// executable on win32. Upstream archives are free to wrap their payload in one
+// or more directories (the pinned darwin tarball wraps everything in
+// cua-driver-rs-0.23.2-darwin-universal/), so callers must NOT assume the
+// extraction root is the payload root. Returns the shallowest matching
+// directory, or null. Pure w.r.t. its inputs (filesystem reads only) so it is
+// unit-tested by platform.selfcheck.mjs against a scratch fixture.
+export function findDriverPayloadRoot(dir, platform = process.platform) {
+  const spec = driverSpecFor(platform)
+  if (!spec || !dir) return null
+  let best = null
+  let bestDepth = Infinity
+  const walk = (d, depth) => {
+    if (depth > 8 || depth >= bestDepth) return
+    let entries
+    try { entries = readdirSync(d, { withFileTypes: true }) } catch { return }
+    const isPayload = (ent) => {
+      if (spec.appBundle) {
+        // darwin: the CuaDriver.app bundle OR the bare driver executable marks
+        // the payload dir (current upstream tarball ships both).
+        if (ent.isDirectory() && ent.name === spec.appBundle.name) {
+          return existsSync(join(d, ent.name, 'Contents', 'MacOS', spec.binaryName))
+        }
+        return ent.isFile() && ent.name === spec.binaryName
+      }
+      // win32: the bare executable is the payload marker.
+      return ent.isFile() && ent.name === spec.binaryName
+    }
+    for (const ent of entries) {
+      if (!isPayload(ent)) continue
+      if (depth < bestDepth) { best = d; bestDepth = depth }
+      return
+    }
+    for (const ent of entries) {
+      if (ent.isDirectory()) walk(join(d, ent.name), depth + 1)
+    }
+  }
+  walk(dir, 0)
+  return best
+}
+
+// Normalise an extracted archive into binDir. The payload may sit under zero or
+// more wrapper directories, so find its root and move that root's top-level
+// entries directly into binDir. Renaming within the same filesystem atomically
+// preserves the .app directory structure, its executable bits and any symlinks
+// the bundle ships. Returns binDir on success, or null when no payload could be
+// located.
+export function flattenDriverPayload(stagingDir, binDir, platform = process.platform) {
+  const root = findDriverPayloadRoot(stagingDir, platform)
+  if (!root) return null
+  if (resolve(root) === resolve(binDir)) return binDir
+  try { mkdirSync(binDir, { recursive: true }) } catch {}
+  for (const e of readdirSync(root)) {
+    const from = join(root, e)
+    const to = join(binDir, e)
+    try { rmSync(to, { recursive: true, force: true }) } catch {}
+    try {
+      renameSync(from, to)
+    } catch {
+      // EXDEV / cross-device fallback: recursive copy preserving symlinks.
+      cpSync(from, to, { recursive: true, force: true, verbatimSymlinks: true, preserveTimestamps: true })
+    }
+  }
+  return binDir
+}
+
+function safeHomedir() { try { return os.homedir() } catch { return '' } }
+
+function envDriverCmd() {
+  const env = process.env.FATIAO_CUA_DRIVER_CMD
+  if (!env || !env.trim()) return null
+  const raw = env.trim().replace(/^"|"$/g, '')
+  return raw.split(/\s+/)[0] || null
+}
+
+function resolveDriverBinary() {
+  // Preserve the original override semantics: an explicit
+  // FATIAO_CUA_DRIVER_CMD path is used verbatim (even when it does not exist)
+  // so the caller surfaces the intended error rather than silently downloading.
+  const envPath = envDriverCmd()
+  if (envPath) return envPath
+  for (const p of driverInstallCandidates(process.platform, process.env, safeHomedir(), here)) {
+    try { if (p && existsSync(p)) return p } catch {}
+  }
+  return null
+}
+
+// The path returned by resolveDriverPath() is what the download/exec/version
+// checks operate on: on darwin prefer the .app's inner executable so the same
+// binary is used both for `--version` and for the bundle launch. An explicit
+// env override always wins so an operator can point at a specific driver.
+function resolveDriverPath() {
+  const envPath = envDriverCmd()
+  if (envPath) return envPath
+  if (isMac) {
+    const b = findDriverBundle()
+    if (b) return join(b, 'Contents', 'MacOS', 'cua-driver')
+  }
+  return resolveDriverBinary()
+}
+
+// Pure-of-side-effects launch decision used by the MCP client: derive the
+// command line from the discovered files + env rather than re-resolving.
+// An env override selects the bare binary, so a macOS override still needs the
+// allow_unsigned_driver opt-in (TCC cannot attribute a bare child process).
+function driverLaunchCommand(binaryPath) {
+  const envPath = envDriverCmd()
+  const bundleFile = isMac && !envPath ? findDriverBundle() : null
+  const sel = driverLaunchSelection({
+    platform: process.platform,
+    barePath: binaryPath || null,
+    bundleFile,
+    allowUnsigned: allowUnsignedDriver(),
+    bundleId: cuaDriverBundleId(process.platform),
+    signatureOk: bundleFile ? verifyDriverBundleSignature(bundleFile).ok : null,
+  })
+  if (!sel.ok) throw new Error(sel.code + ': ' + sel.message)
+  return sel
 }
 
 let _invCache = null
@@ -220,6 +624,17 @@ function getMcpInvocation(exe) {
   } catch {}
   _invCache = { command: exe, args: ['mcp'] }
   return _invCache
+}
+
+// Prefer launching THROUGH CuaDriver.app on macOS so TCC records the driver's
+// own bundle id; the driver's self-reported manifest is consulted only when we
+// are launching the bare binary (no bundle present).
+function resolveMcpInvocation(exe) {
+  if (isMac) {
+    const d = driverLaunchCommand(exe)
+    return { command: d.command, args: d.args, viaBundle: d.viaBundle }
+  }
+  return getMcpInvocation(exe)
 }
 
 // ── Download state machine ───────────────────────────────────────────────
@@ -247,13 +662,15 @@ function _setState(s, msg, pct) {
 function getDriverUrl() {
   const env = process.env.FATIAO_CUA_DRIVER_URL
   if (env && env.trim()) return env.trim()
-  return CUA_DRIVER_DEFAULT_URL
+  const spec = driverSpecFor(process.platform)
+  return spec ? spec.driverUrl : null
 }
 
 function getExpectedSha256() {
   const env = process.env.FATIAO_CUA_DRIVER_SHA256
   if (env && env.trim()) return env.trim().toLowerCase()
-  return CUA_DRIVER_EXPECTED_SHA256
+  const spec = driverSpecFor(process.platform)
+  return spec ? spec.driverSha256 : ''
 }
 
 function isDownloadDisabled() {
@@ -261,8 +678,7 @@ function isDownloadDisabled() {
 }
 
 function getBinDir() {
-  if (process.env.APPDATA) return join(process.env.APPDATA, 'fatiao', 'bin')
-  return join(os.homedir(), 'AppData', 'Roaming', 'fatiao', 'bin')
+  return driverBinDir(process.platform, process.env, safeHomedir())
 }
 
 function downloadFile(url, dest, redirectsLeft = 5) {
@@ -323,14 +739,15 @@ async function downloadAndInstallDriver() {
     const url = getDriverUrl()
     const urlOverridden = !!process.env.FATIAO_CUA_DRIVER_URL && process.env.FATIAO_CUA_DRIVER_URL.trim() !== ''
     const binDir = getBinDir()
-    const tmpZip = join(binDir, 'cua-driver.zip.tmp')
+    const spec = driverSpecFor(process.platform)
+    const tmpArchive = join(binDir, 'cua-driver-download' + (spec && spec.archiveType === 'zip' ? '.zip.tmp' : '.tar.gz.tmp'))
     try { mkdirSync(binDir, { recursive: true }) } catch {}
     _setState('downloading', '', 0)
     try {
-      await downloadFile(url, tmpZip)
+      await downloadFile(url, tmpArchive)
     } catch (e) {
       _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
-      try { unlinkSync(tmpZip) } catch {}
+      try { unlinkSync(tmpArchive) } catch {}
       throw new Error(driverStateMsg)
     }
     // sha256 verify
@@ -341,42 +758,71 @@ async function downloadAndInstallDriver() {
       _setState('extracting', '', driverPct)
       try {
         const hash = createHash('sha256')
-        const data = _rf(tmpZip)
+        const data = _rf(tmpArchive)
         hash.update(data)
         const actual = hash.digest('hex').toLowerCase()
         if (actual !== expected.toLowerCase()) {
-          try { unlinkSync(tmpZip) } catch {}
-          const msg = 'sha256 mismatch for cua-driver.zip: expected ' + expected + ' got ' + actual
+          try { unlinkSync(tmpArchive) } catch {}
+          const msg = 'sha256 mismatch for cua-driver archive: expected ' + expected + ' got ' + actual
           _setState('error', msg + ' ' + driverNotFoundMessage())
           throw new Error(driverStateMsg)
         }
       } catch (e) {
         if (driverState === 'error') throw e
-        try { unlinkSync(tmpZip) } catch {}
+        try { unlinkSync(tmpArchive) } catch {}
         _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
         throw new Error(driverStateMsg)
       }
     } else if (urlOverridden && !shaOverridden) {
       try { console.warn('[computer-use] FATIAO_CUA_DRIVER_URL overridden without FATIAO_CUA_DRIVER_SHA256 — skipping sha256 check') } catch {}
     }
-    // extract
+    // extract into a staging dir, then flatten whatever wrapper directory the
+    // upstream archive uses so the payload lands directly under binDir where
+    // resolveDriverPath()/findDriverBundle() look for it.
     _setState('extracting', '', 100)
+    const extractDir = join(binDir, '.cua-driver-extracting')
     try {
-      // powershell Expand-Archive -Force <tmp> <dir>
-      const r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + tmpZip.replace(/'/g, "''") + '\' \'' + binDir.replace(/'/g, "''") + '\''], { encoding: 'utf8', timeout: 120000, windowsHide: true })
-      if (r.error) throw r.error
-      if (r.status !== 0) {
-        const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
-        throw new Error('Expand-Archive failed (code ' + r.status + '): ' + detail)
-      }
+      try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
+      mkdirSync(extractDir, { recursive: true })
     } catch (e) {
-      try { unlinkSync(tmpZip) } catch {}
+      try { unlinkSync(tmpArchive) } catch {}
       _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
       throw new Error(driverStateMsg)
     }
-    try { unlinkSync(tmpZip) } catch {}
+    try {
+      if (spec && spec.extractTool === 'tar') {
+        const r = spawnSync('tar', ['-xzf', tmpArchive, '-C', extractDir], { encoding: 'utf8', timeout: 120000 })
+        if (r.error) throw r.error
+        if (r.status !== 0) {
+          const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
+          throw new Error('tar extraction failed (code ' + r.status + '): ' + detail)
+        }
+      } else {
+        // powershell Expand-Archive -Force <tmp> <dir>
+        const r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + tmpArchive.replace(/'/g, "''") + '\' \'' + extractDir.replace(/'/g, "''") + '\''], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+        if (r.error) throw r.error
+        if (r.status !== 0) {
+          const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
+          throw new Error('Expand-Archive failed (code ' + r.status + '): ' + detail)
+        }
+      }
+      // Move the payload out of any wrapper directory (e.g. the darwin tarball's
+      // cua-driver-rs-0.23.2-darwin-universal/) into binDir.
+      const flattened = flattenDriverPayload(extractDir, binDir)
+      if (!flattened) throw new Error('extraction produced no cua-driver payload under ' + extractDir)
+    } catch (e) {
+      try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
+      try { unlinkSync(tmpArchive) } catch {}
+      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+      throw new Error(driverStateMsg)
+    }
+    try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
+    try { unlinkSync(tmpArchive) } catch {}
     // verify executable
-    const exePath = join(binDir, 'cua-driver.exe')
+    const bundleInBin = findDriverBundleIn(binDir)
+    const exePath = isMac
+      ? (bundleInBin ? join(bundleInBin, 'Contents', 'MacOS', 'cua-driver') : join(binDir, 'cua-driver'))
+      : join(binDir, 'cua-driver.exe')
     try {
       const vr = spawnSync(exePath, ['--version'], { encoding: 'utf8', timeout: 8000, windowsHide: true })
       if (vr.error) throw vr.error
@@ -428,7 +874,7 @@ export async function ensureDriverReady() {
   await downloadAndInstallDriver()
   const finalPath = resolveDriverPath()
   if (!finalPath) {
-    _setState('error', driverNotFoundMessage('download finished but cua-driver.exe not found'))
+    _setState('error', driverNotFoundMessage('download finished but the cua-driver binary was not found'))
     throw new Error(driverStateMsg)
   }
   return finalPath
@@ -530,7 +976,7 @@ async function ensureMcp() {
     try { exe = await ensureDriverReady() } catch (e) { throw e }
     if (!exe) exe = resolveDriverPath()
     if (!exe) throw new Error(driverNotFoundMessage())
-    const inv = getMcpInvocation(exe)
+    const inv = resolveMcpInvocation(exe)
     const cmd = inv.command
     const cmdArgs = inv.args
     mcpProc = spawn(cmd, cmdArgs, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
@@ -765,7 +1211,10 @@ async function dispatcher(args) {
     return { ok: true, value: { waited: ms } }
   }
 
-  if (!isWin) return { ok: false, message: 'Windows-only' }
+  if (!driverSupported(process.platform)) return { ok: false, message: driverUnsupportedMessage(process.platform) }
+
+  const guard = checkActionGuardrails(args)
+  if (guard) return guard
 
   {
     const st = driverState
@@ -1186,20 +1635,51 @@ export function register(bridge) {
   bridge.registerTool('use', dispatcher, { description: 'MCP bridge to cua-driver (https://github.com/trycua/cua)' })
 }
 
-// ── 10. Selfcheck (GDI png sanity, no driver needed) ─────────────────────
+// ── 10. Selfcheck (per platform, no driver needed) ────────────────────────
+// win32: GDI PNG sanity. darwin: assert the driver is launched through the
+// CuaDriver.app bundle (or a documented unsigned override), because a bare
+// child process has no CFBundleIdentifier and every TCC grant would attribute
+// to an unstable path.
 
 export async function runSelfcheck() {
-  if (!isWin) throw new Error('Windows-only')
-  await ensureLib()
-  const { buf, w, h } = captureScreen()
-  const png = encodePng(buf, w, h)
-  if (png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) throw new Error('PNG signature mismatch')
-  ensureShotsDir()
-  const out = join(shotsDir, 'selfcheck.png')
-  writeFileSync(out, png)
-  const result = { ok: true, w, h, bytes: png.length }
-  console.log(JSON.stringify(result))
-  return result
+  if (isWin) {
+    await ensureLib()
+    const { buf, w, h } = captureScreen()
+    const png = encodePng(buf, w, h)
+    if (png[0] !== 0x89 || png[1] !== 0x50 || png[2] !== 0x4e || png[3] !== 0x47) throw new Error('PNG signature mismatch')
+    ensureShotsDir()
+    const out = join(shotsDir, 'selfcheck.png')
+    writeFileSync(out, png)
+    const result = { ok: true, platform: 'win32', w, h, bytes: png.length }
+    console.log(JSON.stringify(result))
+    return result
+  }
+  if (isMac) {
+    const bundle = findDriverBundle()
+    const binary = resolveDriverBinary()
+    if (!bundle && !binary) {
+      const result = { ok: true, platform: 'darwin', skipped: true, reason: 'driver not installed', message: driverNotFoundMessage() }
+      console.log(JSON.stringify(result))
+      return result
+    }
+    const sel = driverLaunchSelection({
+      platform: 'darwin',
+      barePath: binary || null,
+      bundleFile: bundle,
+      allowUnsigned: allowUnsignedDriver(),
+      bundleId: cuaDriverBundleId('darwin'),
+      signatureOk: bundle ? verifyDriverBundleSignature(bundle).ok : null,
+    })
+    if (!sel.ok) {
+      // A bare/unsigned driver without the opt-in is the exact failure mode the
+      // bundle exists to prevent: surface it instead of silently spawning it.
+      throw new Error(sel.code + ': ' + sel.message)
+    }
+    const result = { ok: true, platform: 'darwin', viaBundle: sel.viaBundle, unsigned: !!sel.unsigned, command: sel.command, bundle }
+    console.log(JSON.stringify(result))
+    return result
+  }
+  throw new Error(driverUnsupportedMessage(process.platform))
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
