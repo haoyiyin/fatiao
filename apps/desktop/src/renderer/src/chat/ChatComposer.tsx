@@ -354,6 +354,13 @@ export default function ChatComposer({
   // re-applying the stash would rebuild the editable DOM and slam the caret to the end
   // mid-edit (setText -> rebuildDom -> placeCaretEnd).
   const restoredSidRef = useRef<string | null>(null)
+  // Deps for the hand-off draft consumption below: NewTaskPage writes the draft
+  // AFTER the file dialog + upload resolve, which is after this composer mounted
+  // (session/create is what switched the view here), so we must react to the
+  // draft appearing — not only on the first render of a sessionId.
+  const activeDraftSession = store.sessions.find((x) => x.id === store.activeSessionId)
+  const draftAttachCount = activeDraftSession?.draftAttachments?.length ?? 0
+  const draftTextLength = (activeDraftSession?.draftText ?? '').length
   useEffect(() => {
     const sid = store.activeSessionId
     if (!sid) return
@@ -370,23 +377,31 @@ export default function ChatComposer({
           for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
         }
       }
-      // Read the draft from the RENDER-TIME store, not storeRef: handleAttach on
-      // the New Task page dispatches session/create + setDraftAttachments in the
-      // same tick, so the ref mirror (updated by its own effect) can still be
-      // stale here — the chips would silently never be inserted (attachment
-      // then dropped by send(), which trusts the DOM).
-      const s = store.sessions.find((x) => x.id === sid)
-      const draft = s?.draftAttachments
+    }
+    // Consume the New Task page hand-off draft — deliberately OUTSIDE the
+    // once-per-session guard: handleAttach dispatches session/create first (that
+    // is what mounts this composer) and writes the draft only after the upload
+    // resolves, so a once-per-session restore always misses it.
+    const draftSession = store.sessions.find((x) => x.id === sid)
+    const draft = draftSession?.draftAttachments
+    const draftText = draftSession?.draftText ?? ''
+    if ((draft && draft.length > 0) || draftText) {
+      // Text FIRST: setText -> rebuildDom would wipe chips inserted before it.
+      if (draftText && !textRef.current.trim()) {
+        chipInputRef.current?.setText(draftText)
+        textRef.current = draftText
+        setHasText(draftText.trim().length > 0)
+      }
       if (draft && draft.length > 0) {
         setPendingAttachments((prev) => [...prev, ...draft])
         for (const a of draft) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
-        dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [] })
       }
+      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: [], draftText: '' })
     }
     return () => {
       stashNow(textRef.current, attachmentsRef.current)
     }
-  }, [store.activeSessionId, dispatch, stashNow])
+  }, [store.activeSessionId, draftAttachCount, draftTextLength, dispatch, stashNow])
 
   // Send needs a model still present in options (or sole fallback).
   const overrideStillValid =

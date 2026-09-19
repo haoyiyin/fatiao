@@ -9,7 +9,7 @@ import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } 
 import {
   FILL_COMPOSER_EVENT,
   scheduleComposerFocus,
-  requestComposerFill,
+  requestComposerFocus,
 } from './composerFocus'
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { shuffleSuggestionKeys } from './suggestionChips'
@@ -46,6 +46,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   )
   const submittingRef = useRef(false)
   const chipInputRef = useRef<RefChipInputHandle>(null)
+  // Session id reserved for an unsent draft: session/create is deliberately NOT
+  // dispatched until the upload resolves (dispatching it up front switched the
+  // view to ChatComposer and blanked the composer for the whole file-dialog +
+  // upload window). Keeps repeat attaches on the same draft in one staging dir.
+  const pendingDraftSidRef = useRef<string | null>(null)
   const { options } = useChatModelOptions()
   const { store, dispatch } = useSession()
   const { message: msg } = App.useApp()
@@ -206,11 +211,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         : undefined
 
   const handleAttach = useCallback(async () => {
-    let sid = store.activeSessionId
+    // NOTE: no session/create dispatch here — see pendingDraftSidRef. The session
+    // is created (and the draft handed over) only once the upload resolves, so
+    // the text the user typed stays on screen while the file picker is open.
+    const existingSid = store.activeSessionId
+    let sid = existingSid ?? pendingDraftSidRef.current
     if (!sid) {
       sid = crypto.randomUUID()
-      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
-      dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
+      pendingDraftSidRef.current = sid
       // No ensureSessionDir here on purpose: an unsent draft must not create a
       // session folder (or a history row). Uploads stage under
       // sessions/.staging/<id>/uploads/ and the first send moves them in.
@@ -237,16 +245,20 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       msg.warning(t(locale, 'composer.attachTruncated', { n: rawFiles.length }))
     }
     const files = rawFiles.map((f) => ({ id: crypto.randomUUID(), ...f }))
-    if (store.activeSessionId !== sid) {
-      // session created fresh above → hand off to ChatComposer
-      // 新建分支的剩余额度同样以当前 NewTaskPage 的 DOM/镜像为准，避免交接超限
-      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files })
+    if (!existingSid) {
+      // First attach of this unsent draft → create the session NOW that the
+      // upload resolved, and hand the draft over atomically (text + files) so the
+      // composer never renders an empty hand-off state.
+      dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
+      dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
+      dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
       dispatch({
         type: 'session/setMounts',
         sessionId: sid,
         mounts: { ...(store.sessions.find((s) => s.id === sid)?.mounts ?? {}), kb: kbFactoryOn ? kbIds : [] },
       })
-      requestComposerFill(textRef.current)
+      pendingDraftSidRef.current = null
+      requestComposerFocus()
     } else {
       setPendingAttachments((prev) => [...prev, ...files])
       for (const a of files) { try { chipInputRef.current?.insertAttachment(a) } catch {} }

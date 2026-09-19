@@ -15,7 +15,7 @@ const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ChatComp
 
 const effectStart = src.indexOf('// Restore unsent text for THIS session')
 assert.ok(effectStart > 0, 'draft-restore effect is discoverable in ChatComposer.tsx')
-const effectEnd = src.indexOf('}, [store.activeSessionId, dispatch, stashNow])', effectStart)
+const effectEnd = src.indexOf('}, [store.activeSessionId, draftAttachCount, draftTextLength, dispatch, stashNow])', effectStart)
 assert.ok(effectEnd > effectStart, 'draft-restore effect deps are discoverable')
 const effect = src.slice(effectStart, effectEnd)
 
@@ -46,11 +46,42 @@ console.log('PASS composer draft restore is once-per-session')
 assert.match(
   effect,
   /store\.sessions\.find\(\(x\) => x\.id === sid\)/,
-  'draft is read from the render-time store (not the storeRef mirror)',
+  'hand-off draft is read from the render-time store (not the storeRef mirror)',
 )
 assert.doesNotMatch(
   effect,
   /storeRef\.current\.sessions\.find\(/,
   'draft restore must not read storeRef.current.sessions (stale on the attach hand-off)',
 )
-console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression)')
+// The draft is written AFTER the upload resolves, so restoring it only on the
+// first render of a sessionId (the stash guard) would always miss it → the chips
+// never rendered and send() — which trusts the DOM — dropped the attachment.
+// Text must be applied BEFORE chips: setText -> rebuildDom wipes inserted chips.
+assert.match(effect, /draftSession\?\.draftText/, 'hand-off draft carries the typed text too')
+const draftBlockIdx = effect.indexOf('draftSession?.draftText')
+const setTextIdx = effect.indexOf('setText(draftText)', draftBlockIdx)
+const chipInsertIdx = effect.indexOf('insertAttachment(a)', draftBlockIdx)
+assert.ok(
+  setTextIdx > -1 && chipInsertIdx > -1 && setTextIdx < chipInsertIdx,
+  'draft text is applied BEFORE chips (setText rebuildDom would wipe them)',
+)
+assert.match(
+  src.slice(effectEnd, effectEnd + 90),
+  /draftAttachCount/,
+  'draft restore reacts to the draft ARRIVING (not once per session)',
+)
+// Regression #2 (2026-09-19): NewTaskPage must NOT create the session before the
+// upload resolves. session/create switches ChatPanel to ChatComposer, so doing it
+// up front blanked the composer for the whole file-dialog + upload window (the
+// typed text vanished, then reappeared once the draft finally landed).
+const ntpSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'NewTaskPage.tsx'), 'utf8')
+const attachStart = ntpSrc.indexOf('const handleAttach')
+const attachEnd = ntpSrc.indexOf('const send = useCallback', attachStart)
+const attachBody = attachStart > -1 && attachEnd > attachStart ? ntpSrc.slice(attachStart, attachEnd) : ''
+const uploadIdx = attachBody.indexOf('await window.api.uploadFiles')
+const createIdx = attachBody.indexOf("type: 'session/create'")
+assert.ok(
+  uploadIdx > -1 && createIdx > uploadIdx,
+  'session/create is dispatched only AFTER the upload resolves (text stays visible while the picker is open)',
+)
+console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x2)')

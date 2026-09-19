@@ -139,6 +139,10 @@ export interface Session {
   // kb ids removed in S1.3b).
   mounts?: Record<string, unknown>
   draftAttachments?: Attachment[]
+  /** Unsent composer text handed off from the New Task page together with
+   *  draftAttachments (single atomic draft — the old fire-and-forget
+   *  requestComposerFill event was lost when the composer was not mounted yet). */
+  draftText?: string
   messages: Message[]
   artifacts: Artifact[]
   pendingArtifactBinds?: { runId?: string; turnId?: string; ids: string[] }[]
@@ -229,7 +233,7 @@ export type SessionAction =
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
-  | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[] }
+  | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }
   | { type: 'ui/closeArtifact'; sessionId: string; artifactId?: string }
   | { type: 'ui/openBrowserTab'; sessionId: string; tab: { id: string; title: string; url: string } }

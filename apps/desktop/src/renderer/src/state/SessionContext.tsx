@@ -91,6 +91,7 @@ const makeSession = (id?: string, modelOverride?: ModelOverride | null): Session
   permissionMode: { approval: 'ask' },
   mounts: {},
   draftAttachments: [],
+  draftText: '',
   messages: [],
   artifacts: []
 })
@@ -738,7 +739,14 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       return {
         ...state,
         sessions: state.sessions.map((s) =>
-          s.id === action.sessionId ? { ...s, draftAttachments: action.draftAttachments } : s
+          s.id === action.sessionId
+            ? {
+                ...s,
+                draftAttachments: action.draftAttachments,
+                // omitted draftText = leave unchanged (attach-only callers)
+                ...(action.draftText !== undefined ? { draftText: action.draftText } : {}),
+              }
+            : s
         )
       }
     case 'session/setDir':
