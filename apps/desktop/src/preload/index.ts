@@ -263,6 +263,8 @@ const api = {
     ipcRenderer.invoke('session:uploadFiles', payload),
   dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:dropStagedUpload', payload),
+  pruneStagedUploads: (payload: { sessionId: string; keep: string[] }): Promise<unknown> =>
+    ipcRenderer.invoke('session:pruneStagedUploads', payload),
   sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }): Promise<unknown> =>
     ipcRenderer.invoke('session:ingestFiles', payload),
 

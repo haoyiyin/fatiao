@@ -463,6 +463,16 @@ export default function ChatComposer({
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]
       message?: string
     }
+    // Sweep draft copies no live chip references BEFORE the picker scans the
+    // directory: the picker renames on collision, so a stale copy makes the same
+    // file attach as name / name_1 alternately. The sweep is event-independent —
+    // it does not rely on a removal having reported itself.
+    await window.api
+      .pruneStagedUploads({
+        sessionId: store.activeSessionId ?? '',
+        keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
+      })
+      .catch(() => {})
     const r = (await window.api.uploadFiles({ sessionId: store.activeSessionId })) as UploadResult
     if (!r.ok) {
       msg.error(r.message ?? t(locale, 'chat.failed'))

@@ -245,6 +245,14 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       msg.warning(t(locale, 'composer.attachLimit'))
       return
     }
+    // Sweep draft copies no live chip references BEFORE the picker scans the
+    // directory (see ChatComposer) — the picker renames on collision.
+    await window.api
+      .pruneStagedUploads({
+        sessionId: sid,
+        keep: chipInputRef.current?.getAttachments()?.map((a) => a.relPath) ?? [],
+      })
+      .catch(() => {})
     const r = (await window.api.uploadFiles({ sessionId: sid })) as {
       ok: boolean
       value?: { name: string; relPath: string; size: number; artifactId?: string }[]

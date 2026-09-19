@@ -16,6 +16,7 @@ import {
   listDeletedIds,
   sessionStagingRootAbs,
   dropStagedUpload,
+  pruneStagedUploads,
   scheduleSessionDirCleanup,
 } from './session/store'
 import { clearTodoSession } from './agent/todo/todoStore'
@@ -241,6 +242,11 @@ const DropStagedSchema = z.object({
   relPath: z.string().min(1).max(512),
   /** Preview artifact created by the upload — dropped with the chip it belonged to. */
   artifactId: z.string().min(1).max(200).optional(),
+})
+
+const PruneStagedSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  keep: z.array(z.string().min(1).max(512)).max(40),
 })
 
 const IngestFilesSchema = z.object({
@@ -517,6 +523,24 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
           `${r.reason ? ' (' + r.reason + ')' : ''}${parsed.data.artifactId ? ' +artifact' : ''}`,
       )
       return success({ removed: r.removed })
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  // Sweep draft-only staged copies right before the picker opens (see
+  // pruneStagedUploads): the picker renames on collision, so a stale copy makes
+  // the same file attach as name / name_1 forever.
+  ipcMain.handle('session:pruneStagedUploads', async (e, params: unknown): Promise<Result<{ removed: string[] }>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = PruneStagedSchema.safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const r = pruneStagedUploads(parsed.data.sessionId, parsed.data.keep)
+      if (r.removed.length > 0) console.log(`[session] pruneStagedUploads ${r.removed.join(', ')}`)
+      return success(r)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

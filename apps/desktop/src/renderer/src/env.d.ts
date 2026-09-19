@@ -166,6 +166,7 @@ automationPing: () => Promise<unknown>
     sessionReadUiEvents: (payload: { sessionId: string }) => Promise<unknown>
     uploadFiles: (payload: { sessionId: string }) => Promise<unknown>
     dropStagedUpload: (payload: { sessionId: string; relPath: string; artifactId?: string }) => Promise<unknown>
+    pruneStagedUploads: (payload: { sessionId: string; keep: string[] }) => Promise<unknown>
     sessionIngestFiles: (payload: { sessionId: string; files: { name: string; bytes: Uint8Array }[] }) => Promise<unknown>
     // Skills
     skillsList: () => Promise<unknown>

@@ -38,6 +38,7 @@ const {
   sessionStagingRootAbs,
   deleteSessionStaging,
   dropStagedUpload,
+  pruneStagedUploads,
 } = await import('./store.ts')
 
 let failed = 0
@@ -276,6 +277,20 @@ try {
     dropStagedUpload(twinCase, 'uploads/twin.png').removed === true &&
       !existsSync(join(twinStaged, 'twin.png')) &&
       !existsSync(join(twinDirAbs, 'uploads', 'twin.png')),
+  )
+
+  // Sweep before the picker opens: it renames on collision, so a copy left by a
+  // removal whose change event never fired made names alternate name / name_1.
+  const sweepCase = 'sess-draft-10'
+  const sweepDir = ensureSessionStagingUploadsDir(sweepCase)
+  writeFileSync(join(sweepDir, 'keep.png'), 'k', 'utf8')
+  writeFileSync(join(sweepDir, 'stale.png'), 's', 'utf8')
+  const sweep = pruneStagedUploads(sweepCase, ['uploads/keep.png'])
+  check(
+    'sweep removes only unreferenced staged copies',
+    sweep.removed.join(',') === 'uploads/stale.png' &&
+      existsSync(join(sweepDir, 'keep.png')) &&
+      !existsSync(join(sweepDir, 'stale.png')),
   )
 
   const moveCase = 'sess-draft-8'

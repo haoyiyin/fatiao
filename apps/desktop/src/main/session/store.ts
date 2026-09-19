@@ -321,6 +321,35 @@ export function moveStagedUploads(sessionId: string, sessionDirAbs: string): { m
 }
 
 /** Drop a session's staging dir (delete). */
+/**
+ * Delete staged upload copies no live chip references. Called right BEFORE the
+ * file picker opens: the picker renames on collision (`name_1.ext`), so a copy
+ * left behind by a removal whose change event never fired made names alternate
+ * forever. Doing it here is event-independent — whatever the composer currently
+ * holds wins, everything else in the draft's staging dir goes.
+ *
+ * Only the draft's staging dir is touched; session-folder copies are handled by
+ * `dropStagedUpload` (a sent attachment's file must never be swept).
+ */
+export function pruneStagedUploads(sessionId: string, keep: string[]): { removed: string[] } {
+  const safe = assertSafeSessionId(sessionId)
+  const dir = join(sessionStagingRootAbs(safe), 'uploads')
+  if (!existsSync(dir)) return { removed: [] }
+  const keepSet = new Set(keep)
+  const removed: string[] = []
+  for (const name of readdirSync(dir)) {
+    if (!name || name.includes('/') || name.includes('\\') || name === '.' || name === '..') continue
+    if (keepSet.has(`uploads/${name}`)) continue
+    try {
+      const abs = join(dir, name)
+      if (!statSync(abs).isFile()) continue
+      unlinkSync(abs)
+      removed.push(`uploads/${name}`)
+    } catch { /* best-effort */ }
+  }
+  return { removed }
+}
+
 export function deleteSessionStaging(sessionId: string): void {
   try { rmSync(sessionStagingRootAbs(sessionId), { recursive: true, force: true }) } catch { /* ignore */ }
 }
