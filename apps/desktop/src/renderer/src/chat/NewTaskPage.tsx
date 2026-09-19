@@ -47,6 +47,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   )
   const submittingRef = useRef(false)
   const chipInputRef = useRef<RefChipInputHandle>(null)
+  // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
+  // staged copies then would delete files the message is about to need, because
+  // the first send of a fresh session has no index entry yet (ensureDir runs
+  // afterwards). Suppress drops for that synchronous window.
+  const clearingForSendRef = useRef(false)
   // Session id reserved for an unsent draft: session/create is deliberately NOT
   // dispatched until the upload resolves (dispatching it up front switched the
   // view to ChatComposer and blanked the composer for the whole file-dialog +
@@ -214,7 +219,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
     // Deleting a chip drops its staged copy too (main refuses once the session
     // has a folder) — otherwise re-attaching the same name became `name_1.ext`.
-    dropRemovedStaged(store.activeSessionId ?? pendingDraftSidRef.current, pendingAttachments, atts)
+    // Suppressed while send() clears the box (see clearingForSendRef).
+    if (!clearingForSendRef.current) {
+      dropRemovedStaged(store.activeSessionId ?? pendingDraftSidRef.current, pendingAttachments, atts)
+    }
     setPendingAttachments(atts)
   }, [store.activeSessionId, pendingAttachments])
 
@@ -314,7 +322,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         kbSegments: kbSegments0,
         mounts: { kb: sentIds },
       })
+      clearingForSendRef.current = true
       chipInputRef.current?.clear()
+      clearingForSendRef.current = false
       if (ok) { setKbIds([]); setPendingAttachments([]) }
     } catch {
       /* send already left the box; no restore, no toast */
@@ -367,7 +377,9 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         kbSegments: kbSegments1,
         mounts: { kb: sentIds },
       })
+      clearingForSendRef.current = true
       chipInputRef.current?.clear()
+      clearingForSendRef.current = false
       if (ok) { setKbIds([]); setPendingAttachments([]) }
     } catch {
       /* send already left the box; no restore, no toast */

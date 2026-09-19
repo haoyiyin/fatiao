@@ -84,4 +84,24 @@ assert.ok(
   uploadIdx > -1 && createIdx > uploadIdx,
   'session/create is dispatched only AFTER the upload resolves (text stays visible while the picker is open)',
 )
-console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x2)')
+// Regression: clearing the composer on send ALSO fires onAttachmentsChange([]),
+// so the staged-copy drop must be suppressed for that synchronous window —
+// otherwise the first send of a fresh session (no index entry yet, ensureDir runs
+// afterwards) deleted the very files the message was about to reference.
+for (const [label, fileSrc] of [
+  ['ChatComposer', () => src],
+  ['NewTaskPage', () => ntpSrc],
+]) {
+  const body = fileSrc()
+  const clears = body.split('chipInputRef.current?.clear()').length - 1
+  const wrapped =
+    body.match(/\n\s*clearingForSendRef\.current = true\n\s*chipInputRef\.current\?\.clear\(\)\n\s*clearingForSendRef\.current = false/g)?.length ?? 0
+  assert.ok(clears > 0, `${label}: expected at least one clear() call`)
+  assert.equal(wrapped, clears, `${label}: every clear() must be wrapped by the send flag (${wrapped}/${clears})`)
+  assert.match(
+    body,
+    /if \(!clearingForSendRef\.current\) \{\n\s*dropRemovedStaged\(/,
+    `${label}: staged drop must be suppressed while sending`,
+  )
+}
+console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x3)')

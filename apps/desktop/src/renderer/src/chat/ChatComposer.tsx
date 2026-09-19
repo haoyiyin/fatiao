@@ -134,6 +134,11 @@ export default function ChatComposer({
   const [hasText, setHasText] = useState(false)
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([])
   const attachmentsRef = useRef<Attachment[]>([])
+  // `clear()` (called on send) also fires onAttachmentsChange([]): dropping the
+  // staged copies then would delete files the message is about to need, because
+  // the first send of a fresh session has no index entry yet (ensureDir runs
+  // afterwards). Suppress drops for that synchronous window.
+  const clearingForSendRef = useRef(false)
   attachmentsRef.current = pendingAttachments
   const chipInputRef = useRef<RefChipInputHandle>(null)
   const { options, loading: modelsLoading } = useChatModelOptions()
@@ -156,8 +161,11 @@ export default function ChatComposer({
 
   const handleAttachmentsChange = useCallback((atts: Attachment[]) => {
     // Removing a chip also drops its staged copy (main refuses once the session
-    // has a folder, so already-sent files are never touched).
-    dropRemovedStaged(store.activeSessionId, attachmentsRef.current, atts)
+    // has a folder, so already-sent files are never touched) — but NOT while
+    // send() clears the box: those files are about to move into the session.
+    if (!clearingForSendRef.current) {
+      dropRemovedStaged(store.activeSessionId, attachmentsRef.current, atts)
+    }
     setPendingAttachments(atts)
     attachmentsRef.current = atts
     stashNow(textRef.current, atts)
@@ -520,7 +528,9 @@ export default function ChatComposer({
       const k = (seg as { kind?: string }).kind
       return k === 'kb' || k === undefined
     })
+    clearingForSendRef.current = true
     chipInputRef.current?.clear()
+    clearingForSendRef.current = false
     // Optimistic: onSend Promise resolves only after full agent run (minutes) — clear chips now, rollback on queue-full
     // 乐观清空附件：onSend 直到整轮 run 结束才 resolve，不能等 then 再清，否则 chip 长时间挂着
     if (atts.length > 0) setPendingAttachments((prev) => prev.filter((p) => !atts.some((s) => s.id === p.id)))
