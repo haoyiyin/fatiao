@@ -1,3 +1,11 @@
+
+// Localize a KB error by its code (the backend stores codes now; the raw `error`
+// string it also keeps is the Chinese fallback produced before this existed).
+function kbfErrText(o, t) {
+  var c = o && (o.errorCode || o.fatiaoCode)
+  if (c) { var k = 'plugin.knowledge.kb.err.' + c; var s = t(k); if (s && s !== k) return s }
+  return o && o.error ? String(o.error) : ''
+}
 // Pure-consumer knowledge UI for the knowledge pack.
 // No import/require — runs as a dynamic client half. React + antd arrive as
 // closure symbols; everything else comes through ctx. Reimplements the host
@@ -364,7 +372,7 @@ return (ctx) => {
     const statusText = pendingCount > 0
       ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount
       : statusInfo ? (function(s){
-          if (s.error) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(s.error)
+          if (s.error || s.fatiaoCode) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(kbfErrText(s, t) || s.error)
           var m = { ready: 'plugin.knowledge.kb.state.ready', initializing: 'plugin.knowledge.kb.state.initializing', degraded: 'plugin.knowledge.kb.state.degraded', error: 'plugin.knowledge.kb.state.error' }
           var k = s.state && m[s.state] ? m[s.state] : 'plugin.knowledge.kb.state.unknown'
           var label = t(k) || s.state || 'unknown'
@@ -418,7 +426,7 @@ return (ctx) => {
             }
             const f = item.file
             const tag = f.status === 'error'
-              ? React.createElement(antd.Tag, { color: 'error' }, f.error || t('plugin.knowledge.kb.error'))
+              ? React.createElement(antd.Tag, { color: 'error' }, kbfErrText(f, t) || f.error || t('plugin.knowledge.kb.error'))
               : f.preparingAudio
                 ? React.createElement(antd.Tag, { color: 'processing' }, t('plugin.knowledge.kb.preparingAudio'))
                 : f.status === 'pending'
@@ -434,7 +442,7 @@ return (ctx) => {
                 React.createElement(antd.Typography.Text || 'span', { ellipsis: true, style: { maxWidth: 280 } }, f.name),
                 React.createElement(antd.Typography.Text || 'span', { type: 'secondary', style: { fontSize: 12 } }, '.' + f.ext + ' \u00b7 ' + fmtSize(f.size)),
                 tag,
-                f.status === 'error' && f.error ? React.createElement(antd.Typography.Text || 'span', { type: 'danger', style: { fontSize: 12 } }, f.error) : null,
+                f.status === 'error' && (f.error || f.errorCode) ? React.createElement(antd.Typography.Text || 'span', { type: 'danger', style: { fontSize: 12 } }, kbfErrText(f, t) || f.error) : null,
                 React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, icon: iconTrash(), onClick: function(){ markRemove(f) }, disabled: saving, style: { marginLeft: 'auto' }, title: t('plugin.knowledge.kb.deleteFile'), 'aria-label': t('plugin.knowledge.kb.deleteFile') })
               )
             )

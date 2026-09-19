@@ -576,6 +576,7 @@ async function kbBootstrapPbs() {
     pip.once('error', () => resolve(1))
   })
   closeSync(pipLogFd)
+  if (pipCode === 0) kbWriteDepsMarker(venvDir)
   if (pipCode !== 0) {
     lastMessage = '安装知识库依赖失败'
     lastCode = 'E_KB_BOOTSTRAP_FAILED'
@@ -762,14 +763,30 @@ function kbPythonRequirementHint() {
   }
   return '未找到 Python 3.12+'
 }
+/** Records that a venv finished provisioning — the readiness check keys off it. */
+function kbWriteDepsMarker(venvDir) {
+  try { writeFileSync(join(venvDir, '.fatiao-deps-ok'), new Date().toISOString() + '\n') } catch { /* ignore */ }
+}
+
 async function kbEnsureVenv() {
   if (existsSync(kbBundledVenvPython())) {
     kbRelocateBundledVenv()
+    // A shipped venv is complete by construction.
+    kbWriteDepsMarker(join(sidecarDataRoot, 'knowledge', 'runtime', 'venv'))
     return { ok: true }
   }
   const venvDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'venv')
   const venvPython = kbVenvPythonPath()
-  if (existsSync(venvPython)) return { ok: true }
+  const depsMarker = join(venvDir, '.fatiao-deps-ok')
+  // Ready only when the install COMPLETED (marker). A half-provisioned venv still
+  // has bin/python — an interrupted pip run (e.g. a wheel that failed its CRC
+  // check) used to count as ready, so the sidecar crash-looped on
+  // ModuleNotFoundError forever with a Chinese "abnormal exit" in the UI.
+  if (existsSync(venvPython) && existsSync(depsMarker)) return { ok: true }
+  if (existsSync(venvDir)) {
+    console.log('[knowledge] venv incomplete (no deps marker) → reprovisioning')
+    try { rmSync(venvDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  }
   const py = await kbDiscoverPython()
   if (!py) {
     try {
@@ -815,11 +832,22 @@ async function kbEnsureVenv() {
   })
   closeSync(pipLogFd)
   if (pipCode !== 0) {
+    // A truncated/corrupt cached wheel fails its CRC on every retry — drop the
+    // cache so the next attempt re-downloads instead of failing identically.
+    try {
+      const tail = readFileSync(join(logDir, 'kb-pip.log'), 'utf8').slice(-4000)
+      if (/Bad CRC|BadZipFile/i.test(tail)) {
+        console.log('[knowledge] corrupt wheel detected in pip log → clearing wheel cache')
+        rmSync(join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels'), { recursive: true, force: true })
+      }
+    } catch { /* ignore */ }
     sidecarState = 'failed'
     lastMessage = '安装知识库依赖失败'
     lastCode = 'E_KB_BOOTSTRAP_FAILED'
     return { ok: false, message: lastMessage, fatiaoCode: lastCode }
   }
+  // Marker written only after a successful install — see the readiness check.
+  kbWriteDepsMarker(venvDir)
   return { ok: true }
 }
 function kbFreePort() {
@@ -1352,6 +1380,7 @@ function registerJob(jobId, track) {
             kbUpdateFile(t.kbId, t.fileId, {
               status: 'error',
               error: data.error ?? '入库失败',
+              errorCode: data.code || 'E_KB_INGEST_FAILED',
             })
             push({
               kbId: t.kbId,
@@ -1388,7 +1417,7 @@ async function ingestPickedFile(kbId, pick) {
   const ensure = await kbSidecarEnsureReady()
   if (!ensure.ok) {
     const msg = userFacingKbError({ code: ensure.fatiaoCode, error: ensure.message }, '知识库服务启动失败')
-    kbUpdateFile(kbId, fileId, { status: 'error', error: msg })
+    kbUpdateFile(kbId, fileId, { status: 'error', error: msg, errorCode: ensure.fatiaoCode || 'E_KB_BOOTSTRAP_FAILED' })
     push({ kbId, fileId, name, phase: 'error', error: msg, code: ensure.fatiaoCode })
     return { fileId, error: msg }
   }
@@ -1396,7 +1425,7 @@ async function ingestPickedFile(kbId, pick) {
     const audio = await kbEnsureAudioDeps(kbId, fileId, name)
     if (!audio.ok) {
       const msg = audio.error || '这段音频暂时无法识别'
-      kbUpdateFile(kbId, fileId, { status: 'error', error: msg, preparingAudio: false })
+      kbUpdateFile(kbId, fileId, { status: 'error', error: msg, preparingAudio: false, errorCode: 'E_KB_AUDIO_UNAVAILABLE' })
       push({ kbId, fileId, name, phase: 'error', error: msg, code: 'E_KB_AUDIO_UNAVAILABLE' })
       return { fileId, error: msg }
     }
@@ -1454,7 +1483,7 @@ async function ingestPickedFile(kbId, pick) {
     return { fileId }
   }
   const error = body.error ?? body.code ?? '解析失败'
-  kbUpdateFile(kbId, fileId, { status: 'error', error })
+  kbUpdateFile(kbId, fileId, { status: 'error', error, errorCode: body.code || 'E_KB_INGEST_FAILED' })
   push({ kbId, fileId, name, phase: 'error', error, code: body.code })
   return { fileId, error }
 }

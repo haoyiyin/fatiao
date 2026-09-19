@@ -56,7 +56,12 @@
     "kb.embedding.cloud.apiKey": "API 密钥",
     "kb.embedding.cloud.model": "模型名称",
     "kb.embedding.cloud.hint": "已有文档不受影响，切换只作用于之后新入库的文档",
-    "kb.embedding.error.cloud": "云端入库失败，请检查接口地址和密钥"
+    "kb.embedding.error.cloud": "云端入库失败，请检查接口地址和密钥",
+    "kb.err.E_KB_SIDECAR_UNREACHABLE": "知识库服务启动失败，请重试；仍失败请查看 logs/kb-sidecar.log",
+    "kb.err.E_KB_BOOTSTRAP_FAILED": "知识库运行环境准备失败（依赖下载可能损坏），请重试",
+    "kb.err.E_KB_PYTHON_NOT_FOUND": "未找到可用的 Python 运行环境",
+    "kb.err.E_KB_INGEST_FAILED": "文件入库失败",
+    "kb.err.E_KB_AUDIO_UNAVAILABLE": "这段音频暂时无法识别"
   },
   "en": {
     "nav.label": "Knowledge Base",
@@ -115,6 +120,11 @@
     "kb.embedding.cloud.apiKey": "API key",
     "kb.embedding.cloud.model": "Model name",
     "kb.embedding.cloud.hint": "Existing documents are unaffected; switching applies only to new imports",
-    "kb.embedding.error.cloud": "Cloud import failed. Check the API address and key"
+    "kb.embedding.error.cloud": "Cloud import failed. Check the API address and key",
+    "kb.err.E_KB_SIDECAR_UNREACHABLE": "Knowledge service failed to start. Retry; if it keeps failing see logs/kb-sidecar.log",
+    "kb.err.E_KB_BOOTSTRAP_FAILED": "Could not prepare the knowledge runtime (a dependency download may be corrupt). Please retry",
+    "kb.err.E_KB_PYTHON_NOT_FOUND": "No usable Python runtime found",
+    "kb.err.E_KB_INGEST_FAILED": "Failed to ingest the file",
+    "kb.err.E_KB_AUDIO_UNAVAILABLE": "This audio file could not be transcribed"
   }
 }
