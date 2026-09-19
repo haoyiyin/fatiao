@@ -326,27 +326,36 @@ export function deleteSessionStaging(sessionId: string): void {
 }
 
 /**
- * Drop ONE staged upload copy — the file picker wrote it before the session got
- * a folder, and removing the chip in the composer used to leave it behind, so
- * re-attaching the same name silently became `name_1.ext`.
+ * Drop ONE upload copy of a chip the composer no longer holds — the picker wrote
+ * a copy (staging for an unsent draft, the session's `uploads/` once the session
+ * has a folder) and removing the chip used to leave it behind, so re-attaching
+ * the same name silently became `name_1.ext`.
  *
- * Fail-closed: once the session has an index entry the file lives in the real
- * session folder and is never touched from here, and only a bare
- * `uploads/<name>` (no separators, no traversal) is accepted.
+ * Safety does NOT key off the index entry: `session:create` runs as soon as the
+ * composer opens, so that would refuse every normal draft (the bug this fixes).
+ * It rests on: only a bare `uploads/<name>` is accepted (no separators, no
+ * traversal), each upload gets a unique path so no message can reference the file
+ * being removed, and the renderer never calls this while `send()` clears the box
+ * (those copies must survive the move into the session folder).
  */
 export function dropStagedUpload(sessionId: string, relPath: string): { removed: boolean; reason?: string } {
   const safe = assertSafeSessionId(sessionId)
-  if (getSessionEntry(safe)) return { removed: false, reason: 'session-dir' }
   const m = /^uploads\/([^/\\]+)$/.exec(relPath)
   if (!m || m[1] === '.' || m[1] === '..') return { removed: false, reason: 'bad-relpath' }
-  const abs = join(sessionStagingRootAbs(safe), 'uploads', m[1])
-  try {
-    if (!existsSync(abs)) return { removed: false, reason: 'missing' }
-    unlinkSync(abs)
-    return { removed: true }
-  } catch (err) {
-    return { removed: false, reason: err instanceof Error ? err.message : 'error' }
+  const name = m[1]
+  const candidates = [join(sessionStagingRootAbs(safe), 'uploads', name)]
+  const sessionDir = resolveSessionAbsolutePath(safe)
+  if (sessionDir) candidates.push(join(sessionDir, 'uploads', name))
+  for (const abs of candidates) {
+    try {
+      if (!existsSync(abs)) continue
+      unlinkSync(abs)
+      return { removed: true }
+    } catch (err) {
+      return { removed: false, reason: err instanceof Error ? err.message : 'error' }
+    }
   }
+  return { removed: false, reason: 'missing' }
 }
 
 /**

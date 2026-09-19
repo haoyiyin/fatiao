@@ -236,23 +236,37 @@ try {
       dropStagedUpload(chipDraft, 'shot.png').removed === false &&
       existsSync(join(chipDir, 'shot.png')),
   )
-  // Once the session owns a folder, a late chip removal must never touch it.
-  // Force the crash window (staged copy still present although the index already
-  // has the entry) — without it this check cannot tell "refused" from "the copy
-  // was already moved out", and the fail-closed guard would look green while gone.
-  const folderDraft = 'sess-draft-6'
-  const folderDir = ensureSessionDir(folderDraft, 'kept send').absolutePath
-  const lateStaged = ensureSessionStagingUploadsDir(folderDraft)
-  writeFileSync(join(lateStaged, 'late.txt'), 'l', 'utf8')
-  check('staged copy can trail a folder-backed session (crash window)', existsSync(join(lateStaged, 'late.txt')))
+  // The composer's session is created as soon as it opens (session:create →
+  // ensureSessionDir), so an index entry must NOT block the drop — that refusal
+  // is exactly what made the +1 persist in the shipped build.
+  const draftCase = 'sess-draft-6'
+  const draftStaged = ensureSessionStagingUploadsDir(draftCase)
+  writeFileSync(join(draftStaged, 'shot2.png'), 'p', 'utf8')
+  ensureSessionDir(draftCase, 'unsent attach')
   check(
-    'drop is refused once the session has a folder',
-    dropStagedUpload(folderDraft, 'uploads/late.txt').removed === false && existsSync(join(lateStaged, 'late.txt')),
+    'draft drop works although the session already has a folder',
+    dropStagedUpload(draftCase, 'uploads/shot2.png').removed === true && !existsSync(join(draftStaged, 'shot2.png')),
   )
-  const sendDraft = 'sess-draft-7'
-  writeFileSync(join(ensureSessionStagingUploadsDir(sendDraft), 'keep.txt'), 'k', 'utf8')
-  const sendDir = ensureSessionDir(sendDraft, 'sent').absolutePath
-  check('staged file moved into the session folder', existsSync(join(sendDir, 'uploads', 'keep.txt')))
+
+  // Same flow after the upload landed in the session folder (attach inside an
+  // existing chat): the chip is still in the composer, so it is unsent too.
+  const sentCase = 'sess-draft-7'
+  const sentDirAbs = ensureSessionDir(sentCase, 'sent').absolutePath
+  mkdirSync(join(sentDirAbs, 'uploads'), { recursive: true })
+  writeFileSync(join(sentDirAbs, 'uploads', 'a.png'), 'a', 'utf8')
+  writeFileSync(join(sentDirAbs, 'uploads', 'b.png'), 'b', 'utf8')
+  check(
+    'session-folder copy of a removed chip is deleted',
+    dropStagedUpload(sentCase, 'uploads/a.png').removed === true && !existsSync(join(sentDirAbs, 'uploads', 'a.png')),
+  )
+  check('sibling uploads are untouched', existsSync(join(sentDirAbs, 'uploads', 'b.png')))
+
+  const moveCase = 'sess-draft-8'
+  writeFileSync(join(ensureSessionStagingUploadsDir(moveCase), 'keep.txt'), 'k', 'utf8')
+  const moveDir = ensureSessionDir(moveCase, 'sent').absolutePath
+  check('staged file moved into the session folder', existsSync(join(moveDir, 'uploads', 'keep.txt')))
+  // (The one boundary main cannot see — send() clearing the box — is locked in
+  // composerDraftRestore.selfcheck: the renderer must not call the drop then.)
 
 // ── 12. orphan folder hygiene (folder on disk, index does not know it) ──
   const past = new Date(Date.now() - 60 * 60 * 1000)
