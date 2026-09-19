@@ -297,22 +297,8 @@ export const CORE_TOOLS: ToolDef[] = [
     fn: () => throwUnavailable(),
   },
 
-  // ── System ──
-  {
-    name: 'system.beep',
-    description: '播放系统提示音。当需要发出短暂提示音提醒用户时使用 / Use when you need to play a short beep to alert the user.',
-    schema: z.object({
-      times: z.number().int().min(1).max(10).optional().default(1)
-    }),
-    fn: () => throwUnavailable(),
-  },
-  {
-    name: 'system.playSound',
-    description: '播放提示音（done/error/notify，三连音，间隔 150ms）。当需要播放完成、错误或通知的提示音时使用 / Use when you need to play a done, error, or notify chime.',
-    // `volume` is best-effort: PlaySoundW ignores it. Schema kept for API stability.
-    schema: z.object({ name: z.enum(['done', 'error', 'notify']).optional().default('done'), volume: z.number().min(0).max(1).optional() }),
-    fn: () => throwUnavailable(),
-  },
+  // ── System (sound moved out: system.beep / system.playSound now belong to the
+  //    systemNotify family — see clipboardNotifyTools.ts and the notify pack) ──
   {
     name: 'process.kill',
     description: '终止指定进程（PID）',

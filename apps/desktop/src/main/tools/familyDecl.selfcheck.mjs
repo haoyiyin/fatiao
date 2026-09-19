@@ -46,12 +46,14 @@ const PACKS = [
       'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
       'window.setClientSize', 'window.setTitle', 'window.setTransparent',
       'window.clickClient',
-      'system.beep', 'system.playSound',
     ],
   },
   { slug: 'file', expected: ['file.search', 'file.grep'] },
   { slug: 'clipboard', expected: ['clipboard.get', 'clipboard.set'] },
-  { slug: 'notify', expected: ['system.notify'] },
+  // Sound moved here from the windows pack (macOS port, Phase 6.3): the windows
+  // pack is filtered out of every shipped build, so owning system.beep /
+  // system.playSound there meant macOS had no sound alerts at all.
+  { slug: 'notify', expected: ['system.notify', 'system.beep', 'system.playSound'] },
   {
     slug: 'browser',
     expected: [
@@ -66,10 +68,10 @@ const PACKS = [
 // Family namespace each pack's tool names must belong to (mirrors
 // familyTools.toFamilyDecls' FAMILY_NAMESPACE gate).
 const FAMILY_NS_RE = {
-  windows: /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/,
+  windows: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
   clipboard: /^clipboard\./,
-  notify: /^system\.notify$/,
+  notify: /^system\.(?:notify|beep|playSound)$/,
   browser: /^browser\./,
   web: /^web\./,
 }
@@ -150,13 +152,17 @@ check('windows: vision.* risk mutate except vision.clickPic input',
   winVision.length === 6
   && winVision.every((n) => (n === 'vision.clickPic' ? riskOf('windows', n) === 'input' : riskOf('windows', n) === 'mutate')))
 check('windows: window.clickClient risk input', riskOf('windows', 'window.clickClient') === 'input')
-check('windows: system.beep & system.playSound risk none',
-  riskOf('windows', 'system.beep') === 'none' && riskOf('windows', 'system.playSound') === 'none')
+check('windows: sound tools no longer declared by the windows pack',
+  riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
 
 // file / clipboard / notify
 check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
 check('clipboard: all risk none', ['clipboard.get', 'clipboard.set'].every((n) => riskOf('clipboard', n) === 'none'))
 check('notify: system.notify risk none', riskOf('notify', 'system.notify') === 'none')
+check('notify: system.beep risk none (moved from the windows pack)',
+  riskOf('notify', 'system.beep') === 'none')
+check('notify: system.playSound risk none (moved from the windows pack)',
+  riskOf('notify', 'system.playSound') === 'none')
 
 // browser
 check('browser: open/read/screenshot/getState/listSiteTools risk network',

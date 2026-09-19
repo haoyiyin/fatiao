@@ -110,14 +110,24 @@ function readFamilySpecs(dataRoot: string, owner: string): PluginToolSpec[] {
   return readFamilySpecsAt(pluginsRoot(dataRoot), owner)
 }
 
+/**
+ * systemNotify family tool names, owned by the notify pack: the desktop
+ * notification plus the two sound tools that moved here from the windows pack
+ * (macOS port, Phase 6.3 — see the FAMILY_NAMESPACE comment below).
+ */
+const SYSTEM_NOTIFY_FAMILY = /^system\.(?:notify|beep|playSound)$/
+
 // Family namespace each cap must stay inside. A declaration whose name does
 // not match its cap's namespace is rejected (fail-closed) so a malformed or
 // hostile owner pack cannot smuggle a foreign tool onto a privileged family.
 const FAMILY_NAMESPACE: Record<FamilyCap, RegExp> = {
-  windowsOps: /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/,
+  // Sound moved to the systemNotify family (macOS port, Phase 6.3): the windows
+  // pack is excluded from every shipped build, so owning the sound tools there
+  // meant macOS had no sound at all.
+  windowsOps: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
   clipboard: /^clipboard\./,
-  systemNotify: /^system\.notify$/,
+  systemNotify: SYSTEM_NOTIFY_FAMILY,
   browser: /^browser\./,
   web: /^web\./,
 }
@@ -226,7 +236,7 @@ async function loadFamilyExecutors(
     for (const d of defs) map.set(d.name, d)
   }
 
-  if (needs((n) => /^(mouse|key|vision|window)\./.test(n) || n === 'system.beep' || n === 'system.playSound')) {
+  if (needs((n) => /^(mouse|key|vision|window)\./.test(n))) {
     const m = await import('./adapters')
     addAll(m.CORE_TOOLS)
     // S5b prefer-pack: overlay the windows pack backend handlers over the
@@ -235,8 +245,8 @@ async function loadFamilyExecutors(
     // familyTools cycle). Fail-closed: an import/register failure throws and
     // fails the whole sync. The host ToolDef's schema/description/risk are
     // preserved; only fn is replaced by the pack handler, so arg validation
-    // stays identical. (system.beep / system.playSound live in this same host
-    // registration and are covered by the same loop — the pack registers both.)
+    // stays identical. (system.beep / system.playSound used to be covered by
+    // this loop; they moved to the systemNotify family — see FAMILY_NAMESPACE.)
     const { loadPackBackend } = await import('../pluginRuntime')
     const root = findBundledPackRoot()
     const owner = owners.windowsOps
@@ -244,7 +254,7 @@ async function loadFamilyExecutors(
       await loadPackBackend(join(root, owner), owner)
       const be = activePackBackends.get(owner)
       if (be) {
-        const winNs = /^(?:mouse|key|vision|window)\.|^(?:system\.beep|system\.playSound)$/
+        const winNs = /^(?:mouse|key|vision|window)\./
         for (const def of m.CORE_TOOLS) {
           // only windowsOps-family host defs — CORE_TOOLS also carries
           // process.kill + web tools owned by other families.
@@ -256,7 +266,7 @@ async function loadFamilyExecutors(
       }
     }
   }
-  if (needs((n) => n.startsWith('clipboard.') || n === 'system.notify')) {
+  if (needs((n) => n.startsWith('clipboard.') || SYSTEM_NOTIFY_FAMILY.test(n))) {
     const m = await import('./clipboardNotifyTools')
     addAll(m.CLIPBOARD_NOTIFY_TOOLS)
     // S4 prefer-pack: overlay the clipboard + notify pack backends'
@@ -284,9 +294,13 @@ async function loadFamilyExecutors(
       await loadPackBackend(join(root, nfOwner), nfOwner)
       const nf = activePackBackends.get(nfOwner)
       if (nf) {
-        const pack = nf.tools.get('system.notify')
-        const host = map.get('system.notify')
-        if (pack && host) map.set('system.notify', { ...host, fn: pack.fn })
+        // Covers system.notify plus the two sound tools the notify pack took
+        // over from the windows pack (macOS port, Phase 6.3).
+        for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
+          const pack = nf.tools.get(name)
+          const host = map.get(name)
+          if (pack && host) map.set(name, { ...host, fn: pack.fn })
+        }
       }
     }
   }

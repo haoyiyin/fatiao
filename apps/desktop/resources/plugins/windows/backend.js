@@ -88,9 +88,7 @@ const SRCCOPY = 0x00cc0020
 const DIB_RGB_COLORS = 0
 const PW_RENDERFULLCONTENT = 2
 
-// Sound
-const SND_ASYNC = 0x0001
-const SND_FILENAME = 0x00020000
+// (Sound constants removed with the sound tools — they now live in the notify pack.)
 
 // ── koffi init ──
 
@@ -104,7 +102,7 @@ const FUNC_NAMES = [
   'bitBlt', 'getPixel', 'getDIBits', 'getKeyState', 'isIconic', 'isZoomed',
   'getWindowLongW', 'isHungAppWindow', 'enableWindow', 'showWindow',
   'setWindowPos', 'getWindowRect', 'setWindowTextW', 'setLayeredWindowAttributes',
-  'setWindowLongW', 'messageBeep'
+  'setWindowLongW'
 ]
 
 async function ensureLib() {
@@ -187,8 +185,7 @@ async function ensureLib() {
       getWindowRect: user32.stdcall('GetWindowRect', 'bool', ['intptr_t', k.inout(k.pointer(RECT))]),
       setWindowTextW: user32.stdcall('SetWindowTextW', 'bool', ['intptr_t', 'str16']),
       setLayeredWindowAttributes: user32.stdcall('SetLayeredWindowAttributes', 'bool', ['intptr_t', 'uint32', 'uint8', 'uint32']),
-      setWindowLongW: user32.stdcall('SetWindowLongW', 'int32', ['intptr_t', 'int32', 'int32']),
-      messageBeep: user32.stdcall('MessageBeep', 'bool', ['uint32'])
+      setWindowLongW: user32.stdcall('SetWindowLongW', 'int32', ['intptr_t', 'int32', 'int32'])
     }
     // Mirror input.ts assertInputLayout (deferred to first init).
     const size = k.sizeof(INPUT)
@@ -1024,50 +1021,6 @@ function cmpColorOp(x, y, colorStr, sim) {
   return cmpColor(roi, 0, 0, colorStr, sim)
 }
 
-// ── Sound (port of adapters.ts system.beep / system.playSound) ──
-
-let cachedWinmm = null
-
-function findSoundFile(name) {
-  // Trust-boundary guard: `name` is tool input joined into paths. Allow only a
-  // plain basename, and re-verify the resolved path stays inside the sounds dir.
-  if (!/^[a-z0-9_-]+\.wav$/.test(name)) return null
-  const candidates = []
-  try {
-    let app = null
-    try { app = hostRequire('electron')?.app } catch { /* no electron */ }
-    if (app?.isPackaged && typeof process.resourcesPath === 'string') {
-      candidates.push(join(process.resourcesPath, 'sounds', name))
-    }
-    if (typeof app?.getAppPath === 'function') {
-      const appPath = app.getAppPath()
-      candidates.push(join(appPath, 'resources', 'sounds', name))
-      candidates.push(join(appPath, '..', 'resources', 'sounds', name))
-      candidates.push(join(appPath, '..', '..', 'resources', 'sounds', name))
-    }
-  } catch { /* electron app not available */ }
-  const cwd = process.cwd()
-  candidates.push(join(cwd, 'resources', 'sounds', name))
-  candidates.push(join(cwd, 'apps', 'desktop', 'resources', 'sounds', name))
-  for (const p of candidates) {
-    try {
-      const full = resolve(p)
-      if (!full.startsWith(resolve(dirname(p)) + sep)) continue
-      if (existsSync(full)) return full
-    } catch { /* ignore */ }
-  }
-  return null
-}
-
-function winPlaySound(path) {
-  if (!isWin) return false
-  try {
-    cachedWinmm ??= lib.koffi.load('winmm.dll')
-    const fn = cachedWinmm.stdcall('PlaySoundW', 'bool', ['str16', 'void *', 'uint32'])
-    return fn(path, null, SND_FILENAME | SND_ASYNC)
-  } catch { return false }
-}
-
 // ── Observation helpers (mirror adapters.ts) ──
 
 function numResult(n) {
@@ -1155,24 +1108,6 @@ async function hVisionClickPic(a) {
   btn === 'right' ? rightClick() : leftClick()
   return { ok: true, value: { x: fr.x, y: fr.y } }
 }
-async function hSystemBeep(a) {
-  await ensureLib()
-  const n = a.times ?? 1
-  for (let i = 0; i < n; i++) {
-    lib.messageBeep(0)
-    if (i < n - 1) await sleep(150)
-  }
-  return { ok: true }
-}
-async function hSystemPlaySound(a) {
-  await ensureLib()
-  const wav = a.name === 'done' ? findSoundFile('done.wav') : null
-  for (let i = 0; i < 3; i++) {
-    if (!wav || !winPlaySound(wav)) lib.messageBeep(0)
-    if (i < 2) await sleep(150)
-  }
-  return { ok: true }
-}
 
 // ── Registration ──
 
@@ -1217,8 +1152,6 @@ export function register(bridge) {
   reg('window.setTransparent', hWindowSetTransparent)
   reg('window.clickClient', hWindowClickClient)
   reg('vision.clickPic', hVisionClickPic)
-  reg('system.beep', hSystemBeep)
-  reg('system.playSound', hSystemPlaySound)
 
   // setDataRoot: sanctioned non-tool channel (mirrors host AutomationBackend.setDataRoot).
   // Invoked from the host via invokePluginService('windows', 'setDataRoot', { root }),
@@ -1249,5 +1182,4 @@ export function register(bridge) {
 // Optional cleanup for module unload (no explicit host cleanup; reset caches).
 export function dispose() {
   lib = null
-  cachedWinmm = null
 }

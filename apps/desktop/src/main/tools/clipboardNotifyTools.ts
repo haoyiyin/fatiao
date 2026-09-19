@@ -39,8 +39,38 @@ export const systemNotifyTool: ToolDef = {
   }
 }
 
+export const systemBeepTool: ToolDef = {
+  name: 'system.beep',
+  description: '播放系统提示音。当需要发出短暂提示音提醒用户时使用 / Use when you need to play a short beep to alert the user.',
+  schema: z.object({
+    times: z.number().int().min(1).max(10).optional().default(1),
+  }),
+  // Host fallback only. The real handler comes from the notify pack backend
+  // (sound ownership moved there from the windows pack so macOS gets sound too:
+  // the windows pack is excluded from every shipped build). Fail-closed when the
+  // notify pack is absent or disabled.
+  fn: () => ({ ok: false as const, message: '系统提示音不可用（notify 插件未启用）' }),
+}
+
+export const systemPlaySoundTool: ToolDef = {
+  name: 'system.playSound',
+  description: '播放提示音（done/error/notify，三连音，间隔 150ms）。当需要播放完成、错误或通知的提示音时使用 / Use when you need to play a done, error, or notify chime.',
+  // `volume` is best-effort and has always been ignored by the executor. Schema
+  // kept for API stability.
+  schema: z.object({
+    name: z.enum(['done', 'error', 'notify']).optional().default('done'),
+    volume: z.number().min(0).max(1).optional(),
+  }),
+  fn: () => ({ ok: false as const, message: '系统提示音不可用（notify 插件未启用）' }),
+}
+
 export const CLIPBOARD_NOTIFY_TOOLS: ToolDef[] = [
   clipboardGetTool,
   clipboardSetTool,
   systemNotifyTool,
+  // Sound moved here from adapters.ts (windowsOps/koffi module) — see the
+  // headers above. Keeps the systemNotify family symmetric: the same pack
+  // (notify) declares the tools and supplies the real handlers.
+  systemBeepTool,
+  systemPlaySoundTool,
 ]

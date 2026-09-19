@@ -118,13 +118,17 @@ try {
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
-    { name: 'system.beep', risk: 'none' },
   ])
   seedFamily(rootA, 'clipboard', 'clipboard', [
     { name: 'clipboard.get', risk: 'none' },
     { name: 'clipboard.set', risk: 'none' },
   ])
-  seedFamily(rootA, 'notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
+  seedFamily(rootA, 'notify', 'systemNotify', [
+    { name: 'system.notify', risk: 'none' },
+    // Sound moved here from the windows pack (macOS port, Phase 6.3).
+    { name: 'system.beep', risk: 'none' },
+    { name: 'system.playSound', risk: 'none' },
+  ])
   seedFamily(rootA, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
     { name: 'web.search', risk: 'network' },
@@ -156,10 +160,14 @@ try {
   check(riskForTool('file.search') === 'none', 'riskForTool(file.search) → none')
 
   // Enabled family → Stage-1 free (allow), regardless of approval policy.
+  // (system.beep / system.playSound now ride the systemNotify family, not windowsOps.)
   check(evaluateTool('mouse.moveTo', 'ask', rootA) === 'allow', 'ask × mouse.moveTo (windows enabled) → allow')
   check(evaluateTool('key.sendText', 'never', rootA) === 'allow', 'never × key.sendText (windows enabled) → allow')
   check(evaluateTool('window.setTitle', 'ask', rootA) === 'allow', 'ask × window.setTitle (windows enabled) → allow')
-  check(evaluateTool('system.beep', 'ask', rootA) === 'allow', 'ask × system.beep (windows enabled) → allow')
+  check(
+  evaluateTool('system.beep', 'ask', rootA) === 'allow',
+  'ask × system.beep (notify enabled, moved off windowsOps) → allow',
+)
   check(evaluateTool('browser.open', 'ask', rootA) === 'allow', 'ask × browser.open (browser enabled) → allow')
   check(evaluateTool('web.fetch', 'ask', rootA) === 'allow', 'ask × web.fetch (web enabled) → allow')
   check(evaluateTool('clipboard.get', 'ask', rootA) === 'allow', 'ask × clipboard.get (clipboard enabled) → allow')
@@ -188,13 +196,16 @@ try {
     { name: 'mouse.moveTo', risk: 'input' },
     { name: 'key.sendText', risk: 'input' },
     { name: 'window.setTitle', risk: 'mutate' },
-    { name: 'system.beep', risk: 'none' },
   ])
   seedFamily(rootB, 'clipboard', 'clipboard', [
     { name: 'clipboard.get', risk: 'none' },
     { name: 'clipboard.set', risk: 'none' },
   ])
-  seedFamily(rootB, 'notify', 'systemNotify', [{ name: 'system.notify', risk: 'none' }])
+  seedFamily(rootB, 'notify', 'systemNotify', [
+    { name: 'system.notify', risk: 'none' },
+    { name: 'system.beep', risk: 'none' },
+    { name: 'system.playSound', risk: 'none' },
+  ])
   seedFamily(rootB, 'web', 'web', [
     { name: 'web.fetch', risk: 'network' },
     { name: 'web.search', risk: 'network' },
