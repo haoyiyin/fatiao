@@ -493,6 +493,7 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = DropStagedSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
       const r = dropStagedUpload(parsed.data.sessionId, parsed.data.relPath)
+      console.log(`[session] dropStagedUpload ${parsed.data.relPath} -> ${r.removed ? 'removed' : r.reason}`)
       return success({ removed: r.removed })
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))

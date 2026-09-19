@@ -511,6 +511,11 @@ export const RefChipInput = forwardRef<RefChipInputHandle, RefChipInputProps>(
       sel?.removeAllRanges()
       sel?.addRange(after)
       savedRangeRef.current = after
+      // Report the insert like every other mutation: without this the host's
+      // attachment state/ref never learned about imperatively inserted chips, so
+      // removing one produced no diff (staged copies leaked → `name_1.ext`) and
+      // sendDisabled / the DOM-truth read disagreed with the state.
+      onAttachmentsChangeRef.current?.(getAttachments(root))
     }, [makeChip, removeAttachment])
 
     const setText = useCallback(

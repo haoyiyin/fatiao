@@ -104,4 +104,21 @@ for (const [label, fileSrc] of [
     `${label}: staged drop must be suppressed while sending`,
   )
 }
-console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x3)')
+// Regression: insertAttachment() silently skipped onAttachmentsChange, so the
+// host's attachment state/ref never contained imperatively inserted chips —
+// removing one produced an empty diff and the staged copy leaked (`name_1.ext`).
+const chipSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'KbChipInput.tsx'), 'utf8')
+const insertStart = chipSrc.indexOf('const insertAttachment = useCallback')
+const insertEnd = chipSrc.indexOf('const setText = useCallback', insertStart)
+const insertBody = insertStart > -1 && insertEnd > insertStart ? chipSrc.slice(insertStart, insertEnd) : ''
+assert.ok(insertBody.length > 0, 'insertAttachment body found')
+assert.match(
+  insertBody,
+  /onAttachmentsChangeRef\.current\?\.\(getAttachments\(root\)\)/,
+  'insertAttachment must report the new attachment list (else removals produce no diff)',
+)
+const helperSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'dropStagedUpload.ts'), 'utf8')
+assert.match(helperSrc, /window\.api\.dropStagedUpload\(/, 'helper calls the drop IPC')
+assert.match(helperSrc, /startsWith\('uploads\/'\)/, 'helper only drops uploads/ copies')
+assert.match(helperSrc, /if \(!sessionId\) return/, 'helper needs a session id')
+console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression x4)')
