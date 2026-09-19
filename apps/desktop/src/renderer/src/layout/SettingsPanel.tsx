@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Segmented, Select, Switch } from 'antd'
+import { Button, Segmented, Select, Switch } from 'antd'
 import {
   SettingOutlined,
   CloudOutlined,
@@ -27,6 +27,29 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
   const { locale } = settings
   const [localeVersion, setLocaleVersion] = useState(0)
   useEffect(() => subscribeLocales(() => setLocaleVersion((v) => v + 1)), [])
+  // macOS microphone TCC state (main process permissions.ts, surfaced via
+  // settings:get). Only the actionable denial is rendered — a card on every
+  // grant would be noise. Best-effort: a failed read just hides the card.
+  const [micDenied, setMicDenied] = useState(false)
+  useEffect(() => {
+    if (window.api.platform !== 'darwin') return
+    let alive = true
+    void (async () => {
+      try {
+        const res = (await window.api.settingsGet()) as {
+          ok?: boolean
+          value?: { microphoneAccess?: string }
+        }
+        const state = res?.ok ? res.value?.microphoneAccess : undefined
+        if (alive) setMicDenied(state === 'denied' || state === 'restricted')
+      } catch {
+        /* permission state is best-effort */
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [])
   const modelTaken = useSlotHasOccupant('settings.model')
   const tabEntries = useSlotEntries('settings.tab')
   const tabStr = tab as string
@@ -101,6 +124,31 @@ export default function SettingsPanel({ tab, onTabChange }: SettingsPanelProps):
                 </span>
               )}
             </div>
+
+            {micDenied && (
+              <div style={{ marginBottom: 24 }}>
+                <div style={{ marginBottom: 8, fontWeight: 500 }}>
+                  <SafetyCertificateOutlined /> {t(locale, 'chat.permissionMode')}
+                </div>
+                <div style={{ marginBottom: 8, fontSize: 13, color: 'var(--ft-text-secondary)' }}>
+                  {t(locale, 'chat.err.E_ACCESS_DENIED')}
+                </div>
+                <Button
+                  size="small"
+                  onClick={() => {
+                    // Opens the macOS Microphone privacy pane so a denial can be
+                    // undone. Main-side handler is sender-gated + Zod-validated;
+                    // mediaGate.ts still decides whether prompting is allowed.
+                    const api = window.api as unknown as {
+                      settingsOpenMicrophoneSettings?: () => Promise<unknown>
+                    }
+                    void api.settingsOpenMicrophoneSettings?.()
+                  }}
+                >
+                  {t(locale, 'nav.settings')}
+                </Button>
+              </div>
+            )}
           </>
         ) : tab === 'model' ? (
           <>

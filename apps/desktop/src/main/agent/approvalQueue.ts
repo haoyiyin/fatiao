@@ -66,6 +66,27 @@ export function setApprovalPendingNotify(fn: (() => void) | null): void {
   notifyPending = fn
 }
 
+let notifyResolved: (() => void) | null = null
+
+/**
+ * Tray hook: invoked after an approval leaves the pending set — resolved,
+ * bulk-resolved, expired, or dropped when its run context ends. Additive: a
+ * no-op when null. Symmetric with setApprovalPendingNotify so the Darwin Dock
+ * bounce raised on pending can be cancelled the moment the decision is in.
+ */
+export function setApprovalResolvedNotify(fn: (() => void) | null): void {
+  notifyResolved = fn
+}
+
+/** Fire the resolved hook at most once per batch of removals. Never throws. */
+function afterResolved(): void {
+  try {
+    notifyResolved?.()
+  } catch {
+    // a listener must never break approval resolution
+  }
+}
+
 export function beginApprovalRunContext(
   sessionId: string,
   runId: string,
@@ -84,27 +105,33 @@ export function endApprovalRunContext(runId: string): void {
   if (useLegacyContext()) {
     // Reject any pending approvals for the legacy singleton run
     if (legacyContext) {
+      let resolvedAny = false
       for (const [id, item] of pending) {
         if (item.runId === legacyContext.runId) {
           if (item.timer) clearTimeout(item.timer)
           item.resolve('rejected')
           pending.delete(id)
+          resolvedAny = true
         }
       }
       legacyContext = null
+      if (resolvedAny) afterResolved()
     }
     return
   }
 
   // Reject any pending approvals for this run
+  let resolvedAny = false
   for (const [id, item] of pending) {
     if (item.runId === runId) {
       if (item.timer) clearTimeout(item.timer)
       item.resolve('rejected')
       pending.delete(id)
+      resolvedAny = true
     }
   }
   contexts.delete(runId)
+  if (resolvedAny) afterResolved()
 }
 
 export function requestApproval(
@@ -178,19 +205,23 @@ function expireApproval(id: string): void {
   if (item.timer) clearTimeout(item.timer)
   item.resolve('rejected')
   emitExpired(item)
+  afterResolved()
 }
 
 /** Lazy sweep: resolve+clean any item past APPROVAL_TTL_MS. */
 function sweepExpired(): void {
   const now = nowFn()
+  let resolvedAny = false
   for (const [id, item] of pending) {
     if (now - item.createdAt >= APPROVAL_TTL_MS) {
       pending.delete(id)
       if (item.timer) clearTimeout(item.timer)
       item.resolve('rejected')
       emitExpired(item)
+      resolvedAny = true
     }
   }
+  if (resolvedAny) afterResolved()
 }
 
 function emitExpired(item: ApprovalItem): void {
@@ -219,6 +250,7 @@ export function resolveApproval(
   if (item.timer) clearTimeout(item.timer)
 
   item.resolve(approved ? 'approved' : 'rejected')
+  afterResolved()
   return { ok: true }
 }
 
@@ -236,6 +268,7 @@ export function resolveAllForRun(
       count++
     }
   }
+  if (count > 0) afterResolved()
   return count
 }
 

@@ -163,6 +163,10 @@ const api = {
   settingsGet: (): Promise<unknown> => ipcRenderer.invoke('settings:get'),
   settingsSet: (patch: { agentSandbox?: boolean; sandboxNetwork?: 'locked' | 'open'; sandboxHardening?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('settings:set', patch),
+  // Deep-link the macOS Microphone privacy pane (deny recovery only; the
+  // capability gate in main decides whether media may ever be prompted).
+  settingsOpenMicrophoneSettings: (): Promise<unknown> =>
+    ipcRenderer.invoke('settings:openMicrophoneSettings', {}),
   // fire-and-forget: main only mirrors mode → nativeTheme.themeSource, no result needed
   themeSet: (mode: 'light' | 'dark' | 'system'): void => ipcRenderer.send('theme:set', mode),
 
