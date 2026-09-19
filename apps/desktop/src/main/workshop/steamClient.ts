@@ -204,16 +204,43 @@ export function isSteamAvailable(): boolean {
 }
 
 /**
+ * Pure decision for the test-only Steam-relaunch escape hatch.
+ *
+ * Skipping is deliberately narrow: the env var must be the exact string `1`
+ * (not `0`, `true`, `yes`, empty, padded, or unset) AND the app must be
+ * packaged. A dev run is therefore unaffected — identical behaviour to before.
+ * Kept pure (env + isPackaged in, boolean out) so it is unit-testable without
+ * Electron; the caller passes the live `process.env` / `app.isPackaged`.
+ */
+export function shouldSkipSteamRelaunch(
+  env: NodeJS.ProcessEnv | undefined,
+  isPackaged: boolean,
+): boolean {
+  if (!isPackaged) return false
+  return env?.FATIAO_SKIP_STEAM_RELAUNCH === '1'
+}
+
+/**
  * Packaged only. Call BEFORE requestSingleInstanceLock.
  * true → Steam is relaunching us; caller must app.quit() and not take the lock.
  * Dev / load fail → false (never throw). In helper mode returns false: the
  * relaunch check moves to maybeRelaunchViaSteamAsync (wired in Step 4).
+ *
+ * Test-only bypass: FATIAO_SKIP_STEAM_RELAUNCH=1 (packaged only) makes this
+ * return false without touching Steam, so packaged smoke tests work on a
+ * machine without Steam. See shouldSkipSteamRelaunch for the exact rule.
  */
 export function maybeRelaunchViaSteam(): boolean {
   if (isHelperMode()) return false
   try {
     const { app } = _require('electron') as { app: { isPackaged: boolean } }
     if (!app.isPackaged) return false
+    if (shouldSkipSteamRelaunch(process.env, app.isPackaged)) {
+      console.warn(
+        '[steam] FATIAO_SKIP_STEAM_RELAUNCH=1 — skipping Steam relaunch check (test only)',
+      )
+      return false
+    }
     const steamworks = _require('steamworks.js') as SteamworksJs
     return Boolean(steamworks.restartAppIfNecessary(STEAM_APP_ID))
   } catch {
