@@ -37,3 +37,20 @@ assert.match(
 )
 
 console.log('PASS composer draft restore is once-per-session')
+
+// Regression (2026-09-19): the draft must be read from the RENDER-TIME store.
+// NewTaskPage.handleAttach dispatches session/create + setDraftAttachments in one
+// tick; reading storeRef.current here raced the ref mirror, so the chips were
+// never inserted and send() — which trusts the DOM — silently dropped the
+// attachment (and an attachment-only draft made Enter/send a no-op).
+assert.match(
+  effect,
+  /store\.sessions\.find\(\(x\) => x\.id === sid\)/,
+  'draft is read from the render-time store (not the storeRef mirror)',
+)
+assert.doesNotMatch(
+  effect,
+  /storeRef\.current\.sessions\.find\(/,
+  'draft restore must not read storeRef.current.sessions (stale on the attach hand-off)',
+)
+console.log('composerDraftRestore.selfcheck: OK (incl. attach hand-off regression)')

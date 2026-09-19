@@ -370,7 +370,12 @@ export default function ChatComposer({
           for (const a of stash.attachments) { try { chipInputRef.current?.insertAttachment(a) } catch {} }
         }
       }
-      const s = storeRef.current.sessions.find((x) => x.id === sid)
+      // Read the draft from the RENDER-TIME store, not storeRef: handleAttach on
+      // the New Task page dispatches session/create + setDraftAttachments in the
+      // same tick, so the ref mirror (updated by its own effect) can still be
+      // stale here — the chips would silently never be inserted (attachment
+      // then dropped by send(), which trusts the DOM).
+      const s = store.sessions.find((x) => x.id === sid)
       const draft = s?.draftAttachments
       if (draft && draft.length > 0) {
         setPendingAttachments((prev) => [...prev, ...draft])

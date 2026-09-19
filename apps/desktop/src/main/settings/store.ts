@@ -23,7 +23,7 @@ export type CustomModelMeta = z.infer<typeof CustomModelMetaSchema>
 
 const MainSettingsSchema = z.object({
   version: z.number().default(2),
-  agentSandbox: z.boolean().default(false),
+  agentSandbox: z.boolean().default(true),
   agentSelfImprove: z.boolean().default(true),
   /** Sandbox network egress: 'locked' = allowlist via main-side proxy; 'open' = unrestricted. */
   sandboxNetwork: z.enum(['locked', 'open']).default('locked'),
@@ -47,7 +47,7 @@ export type MainSettings = z.infer<typeof MainSettingsSchema>
 
 const DEFAULT_PERMISSION: PermissionConfig = Object.freeze({ approval: 'ask' })
 
-const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: false, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
+const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox: true, agentSelfImprove: true, sandboxNetwork: 'locked', sandboxHardening: true, defaultPermission: DEFAULT_PERMISSION, customModels: [], lastModel: null })
 
 // ── Internal state ──
 

@@ -379,7 +379,7 @@ export function loadSettings(): AppSettings {
       version: 1,
       theme: parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system' ? parsed.theme : defaultSettings.theme,
       locale: isSavedLocale(parsed.locale) ? parsed.locale : defaultSettings.locale,
-      agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : false,
+      agentSandbox: typeof parsed.agentSandbox === 'boolean' ? parsed.agentSandbox : true,
       lastChatModel,
       lastPermissionMode,
     }

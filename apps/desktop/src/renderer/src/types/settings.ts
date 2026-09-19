@@ -26,7 +26,7 @@ export const defaultSettings: AppSettings = {
   version: 1,
   theme: 'system',
   locale: detectLocale(),
-  agentSandbox: false,
+  agentSandbox: true,
   agentMemory: true,
   agentSelfImprove: true,
   lastChatModel: null,
