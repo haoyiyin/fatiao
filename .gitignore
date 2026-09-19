@@ -115,3 +115,6 @@ apps/desktop/resources/plugins/freeai/.pool.json
 
 # tsc incremental build info (build artifact)
 *.tsbuildinfo
+
+# computer-use writes screenshots next to its backend when running from the repo
+apps/desktop/resources/plugins/*/screenshots/
