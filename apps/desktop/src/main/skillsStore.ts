@@ -576,7 +576,7 @@ function findSeedSource(): string | null {
   return null
 }
 
-const MAX_IMPORT_FILES = 200
+const MAX_IMPORT_FILES = 20000 // 20k (was 200): keep parity with the plugin importer (knowledge workshop pack)
 
 function copySkillTree(sourceDir: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true })

@@ -283,6 +283,16 @@ export function validateToolsJson(tools: unknown): {
 
 const OPTION_TYPES = new Set<PluginOptionType>(['string', 'password', 'number', 'boolean', 'select'])
 
+/**
+ * Option keys are config.json keys consumed at runtime by the pack itself.
+ * The factory packs ship camelCase keys (embeddingMode / cloudApiKey / …), so
+ * this must NOT use isSafeSlug (that one gates slugs and tool names).
+ * Kebab-case remains the documented preference for new packs.
+ */
+export function isOptionKey(k: string): boolean {
+  return /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(k)
+}
+
 export function validateOptionsJson(options: unknown): {
   ok: boolean
   message?: string
@@ -296,8 +306,8 @@ export function validateOptionsJson(options: unknown): {
   for (const raw of options) {
     if (!raw || typeof raw !== 'object') return { ok: false, message: 'invalid option' }
     const o = raw as Record<string, unknown>
-    if (typeof o.key !== 'string' || !isSafeSlug(o.key)) {
-      return { ok: false, message: 'option key must be a safe slug' }
+    if (typeof o.key !== 'string' || !isOptionKey(o.key)) {
+      return { ok: false, message: 'option key must be letters/digits/hyphens (start with a letter)' }
     }
     if (seen.has(o.key)) return { ok: false, message: `duplicate option key: ${o.key}` }
     seen.add(o.key)
@@ -553,7 +563,7 @@ export function readPluginConfig(pluginDir: string): PluginConfig {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
     const out: PluginConfig = {}
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-      if (!isSafeSlug(k)) continue
+      if (!isOptionKey(k)) continue
       if (typeof v === 'string' || typeof v === 'boolean') out[k] = v
       else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v
     }
@@ -703,7 +713,9 @@ function readPluginRow(
 
 // ── Import (SoR: folder → plugin brick, fail-closed) ──
 
-const MAX_IMPORT_FILES = 200
+// 20k (was 200): the workshop knowledge pack ships a bundled venv on purpose
+// (915MB / ~10.7k files, offline self-contained) and must be importable.
+const MAX_IMPORT_FILES = 20000
 
 function copyPluginTree(sourceDir: string, destDir: string): void {
   mkdirSync(destDir, { recursive: true })
@@ -885,7 +897,12 @@ export function importPluginDir(
   }
 
   if (!provider && tools.length === 0 && clientJs.trim().length === 0) {
-    throw new Error('plugin must declare a provider, a tool, or clientJs')
+    // Language packs declare no provider/tool/UI: bricks:['i18n'] + a root
+    // hostLocales.json is a complete brick set (same predicate the runtime uses
+    // in pluginLocales.collectEnabledPluginLocales).
+    const i18nOnly =
+      (manifest.bricks ?? []).includes('i18n') && existsSync(join(packageRoot, 'hostLocales.json'))
+    if (!i18nOnly) throw new Error('plugin must declare a provider, a tool, or clientJs')
   }
   if (!readUserPluginRow(packageRoot, slug)) {
     throw new Error(

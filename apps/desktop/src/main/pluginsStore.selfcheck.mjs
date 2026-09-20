@@ -1333,6 +1333,42 @@ check(
   'no dest dir for empty plugin',
 )
 
+// i18n-only language packs are a complete brick set: bricks:['i18n'] + hostLocales.json
+const localeSrc = join(importRoot, 'src', 'locale-xx')
+writeImportTree(localeSrc, {
+  'plugin.json': JSON.stringify({ id: 'locale-xx', name: 'XX Pack', version: '0.0.1', api: 2, bricks: ['i18n'] }),
+  'hostLocales.json': JSON.stringify({ xx: { 'nav.skills': 'Skills' } }),
+})
+const localeRow = importPluginDir(importRoot, localeSrc)
+check(localeRow.slug === 'locale-xx', 'importPluginDir accepts i18n-only language pack')
+
+const localeNoFileSrc = join(importRoot, 'src', 'locale-yy')
+writeImportTree(localeNoFileSrc, {
+  'plugin.json': JSON.stringify({ id: 'locale-yy', name: 'YY Pack', version: '0.0.1', api: 2, bricks: ['i18n'] }),
+})
+let localeNoFileFailed = false
+try { importPluginDir(importRoot, localeNoFileSrc) } catch { localeNoFileFailed = true }
+check(localeNoFileFailed, 'importPluginDir still rejects i18n brick without hostLocales.json')
+
+// camelCase option keys: factory packs ship them (embeddingMode / cloudApiKey)
+const camelSrc = join(importRoot, 'src', 'opt-camel')
+writeImportTree(camelSrc, {
+  'plugin.json': JSON.stringify({ id: 'opt-camel', name: 'Camel', version: '0.0.1', api: 2, bricks: ['tools'] }),
+  'tools.json': JSON.stringify({ tools: [{ name: 'ping', description: 'ping', kind: 'text', template: 'pong' }] }),
+  'options.json': JSON.stringify({ options: [{ key: 'cloudApiKey', label: 'Key', type: 'string' }] }),
+})
+importPluginDir(importRoot, camelSrc)
+check(
+  readPluginOptions(join(importRoot, 'agent', 'plugins', 'opt-camel')).some((o) => o.key === 'cloudApiKey'),
+  'camelCase option key is read back from options.json',
+)
+const camelSaved = setPluginConfig(importRoot, 'opt-camel', { cloudApiKey: 'sk-1' })
+check(camelSaved.config.cloudApiKey === 'sk-1', 'camelCase option key round-trips through setPluginConfig')
+check(
+  getPluginDetail(importRoot, 'opt-camel')?.config.cloudApiKey === 'sk-1',
+  'getPluginDetail keeps camelCase config key',
+)
+
 const linkSrc = join(importRoot, 'src', 'link-pkg')
 writeImportTree(linkSrc, {
   'plugin.json': JSON.stringify({ id: 'link-pkg', name: 'Link', version: '0.0.1', api: 2, bricks: ['tools'] }),
