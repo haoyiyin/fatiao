@@ -1,0 +1,50 @@
+{
+  "tools": [
+    {
+      "name": "decide",
+      "kind": "native",
+      "description": "Make typed judgments about a piece of material with TypeSafe Jev — fast, cheap, no prose, returns calibrated probabilities. Pass state (the material) plus questions as a JSON string mapping question ids to typed questions: choice (criteria = {optionKey: meaning}, returns the winning key + probabilities + confidence), score (criteria = ordered array of 2-10 concrete level descriptions, returns a fractional score + distribution), noul (yes/no, returns a 0-1 calibrated probability; optional criteria {\"true\":\"...\",\"false\":\"...\"}). Use it for classification, routing, tool-call guardrails, rubric scoring or verifying another model's output. 做快速结构化判断时使用（分类/路由/打分/是非），一次调用可并行多题，返回概率与置信度。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "The material to judge. Plain text, or a JSON string when structured fields help. Keep it tight; state + questions together cap out around 64k tokens."
+          },
+          "questions": {
+            "type": "string",
+            "description": "JSON string of questions, e.g. {\"route\":{\"type\":\"choice\",\"instructions\":\"Where should this ticket go?\",\"criteria\":{\"billing\":\"payments, refunds\",\"bug\":\"the product is broken\"}},\"urgent\":{\"type\":\"noul\",\"instructions\":\"Is this urgent?\"}}. noul needs no criteria."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional model override (e.g. jev-1.13.0). Defaults to the configured provider's model."
+          }
+        },
+        "required": ["state", "questions"]
+      }
+    },
+    {
+      "name": "noul",
+      "kind": "native",
+      "description": "Ask Jev one yes/no question about a piece of material and get a calibrated 0-1 probability, with no generated text. Use it for gates and guardrails (should this escalate? is this a refund request? does this output match the user's ask?). 单题是非判断，返回 0-1 概率；做闸门/护栏时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "The material to judge (text or a JSON string)."
+          },
+          "question": {
+            "type": "string",
+            "description": "One yes/no question, e.g. \"Is the customer asking for money back?\"."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional model override. Defaults to the configured provider's model."
+          }
+        },
+        "required": ["state", "question"]
+      }
+    }
+  ]
+}

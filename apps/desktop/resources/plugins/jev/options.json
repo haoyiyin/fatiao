@@ -1,0 +1,53 @@
+{
+  "options": [
+    {
+      "key": "provider",
+      "label": "接入方式",
+      "labelEn": "Provider",
+      "type": "select",
+      "required": true,
+      "default": "typesafe",
+      "choices": ["typesafe", "openrouter", "vercel", "cloudflare", "custom"],
+      "description": "typesafe=官方 api.typesafe.ai（可能需排队）· openrouter · vercel=AI Gateway · cloudflare=Workers AI · custom=任意兼容接口（需填 custom-endpoint）"
+    },
+    {
+      "key": "api-key",
+      "label": "API Key",
+      "labelEn": "API key",
+      "type": "password",
+      "default": "",
+      "description": "各接入方式的密钥：TypeSafe TYPESAFE_API_KEY / OpenRouter key / Vercel AI_GATEWAY_API_KEY / Cloudflare API token。明文保存在本机 config.json，不进日志。custom 可留空（本地代理）。"
+    },
+    {
+      "key": "model",
+      "label": "模型（留空 = 接入方式默认）",
+      "labelEn": "Model (empty = provider default)",
+      "type": "string",
+      "default": "",
+      "description": "默认：typesafe→jev-latest · openrouter→jev-1.13 · vercel→typesafe-ai/jev · cloudflare→typesafe/jev · custom→留空不带 model 字段"
+    },
+    {
+      "key": "custom-endpoint",
+      "label": "自定义接口地址（provider=custom 时必填）",
+      "labelEn": "Custom endpoint (required when provider=custom)",
+      "type": "string",
+      "default": "",
+      "description": "完整请求地址（TypeSafe 形状，POST JSON），例如 https://jevtypesafeai.com/api/v1/decide 或你自己的中转。custom 在 model 留空时请求体不带 model 字段。"
+    },
+    {
+      "key": "cloudflare-account-id",
+      "label": "Cloudflare Account ID（provider=cloudflare 时必填）",
+      "labelEn": "Cloudflare account ID (required when provider=cloudflare)",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "key": "timeout-ms",
+      "label": "超时（毫秒）",
+      "labelEn": "Timeout (ms)",
+      "type": "number",
+      "default": 60000,
+      "description": "单次判断请求超时，1000–300000，默认 60000。"
+    }
+  ]
+}
