@@ -48,6 +48,15 @@ export function itemReadyToImport(state: number): boolean {
 export type SteamClient = { [key: string]: unknown }
 
 /**
+ * Yield to the Electron main thread's event loop. In-process steamworks.js
+ * calls block the main thread (UGC queries ~0.4s/page), so callers sprinkle
+ * this between native calls to keep the window painting instead of beachballing.
+ */
+export function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+/**
  * Async workshop client used by consumers. Identical method shape whether it
  * wraps the in-process client (non-helper) or dispatches over the x64 helper
  * RPC (helper mode) — call sites are written once with `await`. BigInt ids

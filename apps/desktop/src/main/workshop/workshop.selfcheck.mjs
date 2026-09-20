@@ -11,7 +11,7 @@
 import { registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join as joinPath } from 'node:path'
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readdirSync, readFileSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 registerHooks({
@@ -73,7 +73,8 @@ const {
   stagedContentBytes,
 } = await import('./workshopPublish.ts')
 
-const { derivePackageSlug, restoreParkedPluginConfig } = await import('./workshopInstall.ts')
+const { derivePackageSlug, restoreParkedPluginConfig, dirSignature, hashPackageDir, readSubscriptions } =
+  await import('./workshopInstall.ts')
 
 let failed = 0
 
@@ -287,6 +288,79 @@ check(WORKSHOP_MAX_CONTENT_BYTES === 1073741824, 'WORKSHOP_MAX_CONTENT_BYTES ===
     check(stagedContentBytes(szRoot) === 8, 'stagedContentBytes sums nested files (3+5=8)')
   } finally {
     rmSync(szRoot, { recursive: true, force: true })
+  }
+}
+
+// ── dirSignature: cheap size+mtime tree signature (no content reads) ──
+{
+  const sigRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-sig-'))
+  try {
+    mkdirSync(joinPath(sigRoot, 'sub'), { recursive: true })
+    writeFileSync(joinPath(sigRoot, 'SKILL.md'), '---\nname: my-skill\n---\n', 'utf-8')
+    writeFileSync(joinPath(sigRoot, 'sub', 'body.txt'), 'hello', 'utf-8')
+    // Same file set as hashPackageDir, but sizes/mtimes only. config.json is
+    // excluded from BOTH (never staged) — mutating it must not move the sig.
+    writeFileSync(joinPath(sigRoot, 'config.json'), '{"secret":1}', 'utf-8')
+
+    const a = dirSignature(sigRoot, 'SKILL.md')
+    const b = dirSignature(sigRoot, 'SKILL.md')
+    check(a === b && a.length === 40, 'dirSignature stable for identical tree (sha1)')
+    check(a !== hashPackageDir(sigRoot, 'SKILL.md'), 'dirSignature differs from content hash')
+    check(
+      dirSignature(sigRoot, 'plugin.json') !== a,
+      'dirSignature binds marker (skill vs plugin)',
+    )
+
+    // Second call ignoring config.json mutation: excluded from the file set.
+    writeFileSync(joinPath(sigRoot, 'config.json'), '{"secret":123456789}', 'utf-8')
+    check(dirSignature(sigRoot, 'SKILL.md') === a, 'dirSignature ignores config.json (same set as hash)')
+
+    // Size change -> sig changes.
+    writeFileSync(joinPath(sigRoot, 'sub', 'body.txt'), 'hello world', 'utf-8')
+    const afterSize = dirSignature(sigRoot, 'SKILL.md')
+    check(afterSize !== a, 'dirSignature changes when a file size changes')
+
+    // Mtime change only -> sig changes.
+    const now = new Date()
+    utimesSync(joinPath(sigRoot, 'sub', 'body.txt'), now, now)
+    check(
+      dirSignature(sigRoot, 'SKILL.md') !== afterSize,
+      'dirSignature changes when a file mtime changes',
+    )
+  } finally {
+    rmSync(sigRoot, { recursive: true, force: true })
+  }
+}
+
+// ── readSubscriptions: sig passthrough + legacy {kind,slug} tolerance ──
+{
+  const subRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-subs-'))
+  try {
+    mkdirSync(joinPath(subRoot, 'agent'), { recursive: true })
+    writeFileSync(
+      joinPath(subRoot, 'agent', 'workshop-subscriptions.json'),
+      JSON.stringify({
+        '1416190111': { kind: 'skill', slug: 'demo-skill', sig: 'deadbeef' },
+        '1416190222': { kind: 'plugin', slug: 'demo-plug' },
+        '1416190333': { kind: 'skill', slug: 'demo-skill', sig: 42 },
+        notAnId: { kind: 'skill', slug: 'demo-skill' },
+      }),
+      'utf-8',
+    )
+    const subs = readSubscriptions(subRoot)
+    check(subs['1416190111']?.sig === 'deadbeef', 'readSubscriptions passes sig through')
+    check(
+      subs['1416190111']?.kind === 'skill' && subs['1416190111']?.slug === 'demo-skill',
+      'readSubscriptions keeps kind/slug alongside sig',
+    )
+    check(
+      subs['1416190222'] !== undefined && !('sig' in subs['1416190222']),
+      'readSubscriptions tolerates legacy {kind,slug} without sig',
+    )
+    check(!('sig' in (subs['1416190333'] ?? {})), 'readSubscriptions drops non-string sig')
+    check(subs['notAnId'] === undefined, 'readSubscriptions skips non-numeric itemId keys')
+  } finally {
+    rmSync(subRoot, { recursive: true, force: true })
   }
 }
 

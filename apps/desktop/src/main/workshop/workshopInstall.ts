@@ -12,6 +12,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -25,6 +26,7 @@ import {
   E_STEAM_HELPER_CRASHED,
   parsePublishedFileId,
   itemReadyToImport,
+  yieldToEventLoop,
   type AsyncWorkshopClient,
 } from './steamClient'
 import {
@@ -124,8 +126,8 @@ const POLL_TIMEOUT_MS = 120_000
 function subscriptionsPath(dataRoot: string): string {
   return join(dataRoot, 'agent', 'workshop-subscriptions.json')
 }
-type SubEntry = { kind: 'skill' | 'plugin'; slug: string }
-function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
+type SubEntry = { kind: 'skill' | 'plugin'; slug: string; sig?: string }
+export function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
   const p = subscriptionsPath(dataRoot)
   try {
     const raw = JSON.parse(readFileSync(p, 'utf-8')) as unknown
@@ -134,11 +136,14 @@ function readSubscriptions(dataRoot: string): Record<string, SubEntry> {
     for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
       if (!/^\d+$/.test(k)) continue
       if (v === null || typeof v !== 'object' || Array.isArray(v)) continue
-      const rec = v as { kind?: unknown; slug?: unknown }
+      const rec = v as { kind?: unknown; slug?: unknown; sig?: unknown }
       if ((rec.kind !== 'skill' && rec.kind !== 'plugin') || typeof rec.slug !== 'string') continue
       const isSafe = rec.kind === 'skill' ? isSafeSkillSlug(rec.slug) : isSafePluginSlug(rec.slug)
       if (!isSafe) continue
-      out[k] = { kind: rec.kind, slug: rec.slug }
+      const entry: SubEntry = { kind: rec.kind, slug: rec.slug }
+      // Old files (no sig) stay valid: pass sig through only when present.
+      if (typeof rec.sig === 'string' && rec.sig) entry.sig = rec.sig
+      out[k] = entry
     }
     return out
   } catch {
@@ -189,11 +194,6 @@ type WorkshopClient = {
   }
 }
 
-/**
- * Package root = marker at folder root, else exactly one real (non-symlink)
- * child dir that has the marker. No deep walk.
- * Duplicate of the private copy in workshopQuery.ts (not exported there, YAGNI).
- */
 /** Copy parked plugin config.json onto dest so Reinstall keeps user secrets. */
 export function hashPackageDir(packageRoot: string, marker: string): string {
   const h = createHash('sha256')
@@ -222,12 +222,91 @@ export function hashPackageDir(packageRoot: string, marker: string): string {
   return h.digest('hex')
 }
 
+/**
+ * Cheap change signature for a package dir: same walk/file set as
+ * hashPackageDir (config.json excluded), but sha1 over rel + size + mtimeMs
+ * only — file contents are never read.
+ */
+export function dirSignature(root: string, marker: string): string {
+  const h = createHash('sha1')
+  const stack: string[] = ['']
+  const files: string[] = []
+  while (stack.length > 0) {
+    const rel = stack.pop()!
+    const dir = rel ? join(root, rel) : root
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      const entRel = rel ? join(rel, ent.name) : ent.name
+      if (ent.isDirectory() && !ent.isSymbolicLink()) stack.push(entRel)
+      else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
+    }
+  }
+  files.sort()
+  for (const rel of files) {
+    // Match hashPackageDir's file set exactly (secrets like config.json never staged)
+    if (rel === 'config.json') continue
+    const st = statSync(join(root, rel))
+    h.update(rel + '\0')
+    h.update(String(st.size) + '\0' + String(st.mtimeMs) + '\0')
+  }
+  // marker name binds skill vs plugin (same as hashPackageDir)
+  h.update(marker)
+  return h.digest('hex')
+}
+
+/** Best-effort dirSignature: '' when the walk fails (dir vanished, perms). */
+function tryDirSignature(root: string, marker: string): string {
+  try {
+    return dirSignature(root, marker)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Best-effort import failures used to be silent; a subscribed pack that can
+ * never import (e.g. a workshop copy the current manifest validation rejects)
+ * then silently re-hashes on every sync. Warn once per (item, slug, message).
+ */
+const importFailureWarned = new Set<string>()
+function warnImportFailure(itemId: string, slug: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err)
+  const key = `${itemId}:${slug}:${msg}`
+  if (importFailureWarned.has(key)) return
+  importFailureWarned.add(key)
+  console.warn(`[workshop] import failed ${slug} (item ${itemId}): ${msg}`)
+}
+
+/**
+ * Process-level memo for hashPackageDir keyed by the cheap dir signature.
+ * Some subscribed factory packs fail manifest validation on import (stale
+ * workshop copies), so their content hash would be recomputed on EVERY sync —
+ * 2.3s for a 939MB pack. The signature says whether the tree moved; only then
+ * is the content re-hashed.
+ */
+const packageHashMemo = new Map<string, { sig: string; hash: string }>()
+
+function hashPackageDirCached(root: string, marker: string): string {
+  const sig = tryDirSignature(root, marker)
+  const key = `${root}\0${marker}`
+  if (sig) {
+    const hit = packageHashMemo.get(key)
+    if (hit && hit.sig === sig) return hit.hash
+  }
+  const hash = hashPackageDir(root, marker)
+  if (sig) packageHashMemo.set(key, { sig, hash })
+  return hash
+}
+
 export function restoreParkedPluginConfig(parked: string, dest: string): void {
   const parkedCfg = join(parked, 'config.json')
   if (!existsSync(parkedCfg)) return
   copyFileSync(parkedCfg, join(dest, 'config.json'))
 }
 
+/**
+ * Package root = marker at folder root, else exactly one real (non-symlink)
+ * child dir that has the marker. No deep walk.
+ */
 function resolvePackageRoot(folder: string, marker: string): string | null {
   try {
     if (existsSync(join(folder, marker))) return folder
@@ -359,7 +438,11 @@ async function installWorkshopItemInner(
       const incomingHash = hashPackageDir(packageRoot, marker)
       const existingHash = hashPackageDir(existingRoot, marker)
       if (incomingHash === existingHash) {
-        writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
+        writeSubscription(dataRoot, args.itemId, {
+          kind: args.kind,
+          slug,
+          sig: tryDirSignature(packageRoot, marker),
+        })
         return { status: 'already_installed', slug, itemId: args.itemId }
       }
     } catch {
@@ -367,6 +450,11 @@ async function installWorkshopItemInner(
     }
   }
   if (existing && !args.reinstall) {
+    // Content was NOT verified equal here (hash mismatch or hash failure).
+    // Do NOT record a sig: doing so would claim SoR == incoming and make the
+    // next syncWorkshopSubscriptions fast path skip the park-overwrite that
+    // would otherwise deliver the differing content. No sig -> next sync runs
+    // the content hash gate as before.
     writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
     return { status: 'already_installed', slug, itemId: args.itemId }
   }
@@ -383,7 +471,11 @@ async function installWorkshopItemInner(
         : importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
       if (!isSkill) restoreParkedPluginConfig(parked, originalPath)
       rmSync(parked, { recursive: true, force: true })
-      writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
+      writeSubscription(dataRoot, args.itemId, {
+        kind: args.kind,
+        slug,
+        sig: tryDirSignature(packageRoot, marker),
+      })
       return { status: 'installed', slug, itemId: args.itemId, row }
     } catch (err) {
       // Import failed: restore the old install if it left no dest behind.
@@ -397,7 +489,11 @@ async function installWorkshopItemInner(
   const row = isSkill
     ? importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
     : importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
-  writeSubscription(dataRoot, args.itemId, { kind: args.kind, slug })
+  writeSubscription(dataRoot, args.itemId, {
+    kind: args.kind,
+    slug,
+    sig: tryDirSignature(packageRoot, marker),
+  })
   return { status: 'installed', slug, itemId: args.itemId, row }
 }
 
@@ -530,6 +626,10 @@ export async function unsubscribeWorkshopItem(
 export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
   const steam = await getWorkshopClientAsync()
   if (steam === null) return { synced: 0 }
+  const t0 = Date.now()
+  // Dev-only counters (FATIAO_WS_TIMING=1): how many items took which path.
+  const timing = process.env.FATIAO_WS_TIMING === '1'
+  const stats = { fast: 0, hashed: 0 }
   let ids: bigint[]
   try {
     ids = (await steam.workshop.getSubscribedItems()) ?? []
@@ -544,6 +644,9 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
   const tombstonedPlugins = readUninstalledPluginSlugs(dataRoot)
   const subMap = readSubscriptions(dataRoot)
   for (const id of ids) {
+    // Native state/installInfo calls run on the main thread in-process; let the
+    // window paint between items so a full-catalog sync never beachballs.
+    await yieldToEventLoop()
     let idStr: string
     try {
       idStr = String(id)
@@ -588,18 +691,33 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
           ? join(pluginsRoot(dataRoot), slug)
           : null
       let needsImport = true
-      if (existingRoot) {
+      // Cheap size+mtime signature of the incoming package, computed once.
+      const sig = tryDirSignature(packageRoot, marker)
+      if (existingRoot && remembered?.sig && sig && remembered.sig === sig) {
+        // Fast path: tree unchanged since we recorded the sig -> skip content hashing.
+        needsImport = false
+        if (timing) stats.fast++
+      } else if (existingRoot) {
+        if (timing) stats.hashed++
         try {
-          const incomingHash = hashPackageDir(packageRoot, marker)
-          const existingHash = hashPackageDir(existingRoot, marker)
+          const incomingHash = hashPackageDirCached(packageRoot, marker)
+          const existingHash = hashPackageDirCached(existingRoot, marker)
           if (incomingHash === existingHash) needsImport = false
         } catch {
           // hash failure -> re-import
         }
       }
       if (!needsImport) {
-        // Ensure map is up to date even when no import needed
-        writeSubscription(dataRoot, idStr, { kind, slug })
+        // Ensure map is up to date (and remember the dir signature so the next
+        // sync can take the fast path) — skip the file write when nothing moved.
+        const unchanged =
+          Boolean(sig) &&
+          remembered?.kind === kind &&
+          remembered.slug === slug &&
+          remembered.sig === sig
+        if (!unchanged) {
+          writeSubscription(dataRoot, idStr, { kind, slug, ...(sig ? { sig } : {}) })
+        }
         break
       }
       // Park-overwrite import (same as reinstall path but without reinstall flag)
@@ -617,25 +735,33 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
               restoreParkedPluginConfig(parked, originalPath)
             }
             rmSync(parked, { recursive: true, force: true })
-          } catch {
+          } catch (err) {
             if (!existsSync(originalPath) && existsSync(parked)) {
               try {
                 renameSync(parked, originalPath)
               } catch {}
             }
+            warnImportFailure(idStr, slug, err)
             continue
           }
         } else {
           if (isSkill) importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
           else importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
         }
-        writeSubscription(dataRoot, idStr, { kind, slug })
+        writeSubscription(dataRoot, idStr, { kind, slug, sig })
         synced++
-      } catch {
-        // per-item best-effort
+      } catch (err) {
+        // per-item best-effort (the failure itself is still surfaced once)
+        warnImportFailure(idStr, slug, err)
       }
       break // one kind per itemId post-derive
     }
+  }
+  if (process.env.FATIAO_WS_TIMING === '1') {
+    console.log(
+      `[ws-timing] sync ${Date.now() - t0}ms (${ids.length} subscribed, ${synced} imported,` +
+        ` fast=${stats.fast} hashed=${stats.hashed})`,
+    )
   }
   return { synced }
 }

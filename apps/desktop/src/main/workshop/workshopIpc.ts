@@ -11,7 +11,7 @@ import {
   E_STEAM_HELPER_TIMEOUT,
   type AsyncWorkshopClient,
 } from './steamClient'
-import { listWorkshopItems, type WorkshopItem } from './workshopQuery'
+import { listWorkshopItems, invalidateWorkshopQueryCache, type WorkshopItem } from './workshopQuery'
 import {
   installWorkshopItem,
   syncWorkshopSubscriptions,
@@ -145,6 +145,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
           return failure(formatZodError(parsed.error))
         }
         const result = await installWorkshopItem(dataRoot, parsed.data)
+        invalidateWorkshopQueryCache()
         if (parsed.data.kind === 'plugin' && result.status === 'installed') {
           notifyPluginsChanged()
           void syncPluginProviders(dataRoot)
@@ -170,6 +171,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
           return failure(formatZodError(parsed.error))
         }
         const result = await unsubscribeWorkshopItem(dataRoot, parsed.data)
+        invalidateWorkshopQueryCache()
         if (parsed.data.kind === 'plugin') {
           notifyPluginsChanged()
           void syncPluginProviders(dataRoot)
@@ -207,6 +209,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
           return failure(formatZodError(parsed.error))
         }
         const result = await publishWorkshopItem(dataRoot, parsed.data)
+        invalidateWorkshopQueryCache()
         return success(result)
       } catch (err) {
         if (err instanceof WorkshopError) {
