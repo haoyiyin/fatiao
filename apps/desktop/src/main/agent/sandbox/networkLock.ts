@@ -216,6 +216,21 @@ function fetchViaProxy(
             reject(err)
           })
 
+          // A plain-http tunnel socket arrives explicitly pause()d (see the CONNECT
+          // handshake above) and Node's http client does NOT resume a paused socket
+          // when it installs its listeners (`tickOnSocket`) — the request gets
+          // written, the response arrives, and the caller then hangs until it
+          // aborts (2026-09-20: loopback plugin providers — freeai / deepseek-web —
+          // were dead in sandbox mode while https provider keys worked, because
+          // tls.connect() resumes its socket itself and only this branch was
+          // affected). 'socket' fires after those listeners are installed, so
+          // resuming there cannot lose early bytes.
+          if (!isHttps) {
+            req.once('socket', (s: net.Socket) => {
+              try { s.resume() } catch { /* ignore */ }
+            })
+          }
+
           // Write body
           if (init?.body) {
             if (typeof init.body === 'string') {

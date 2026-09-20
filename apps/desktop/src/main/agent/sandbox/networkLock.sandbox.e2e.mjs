@@ -14,6 +14,7 @@
  * Env: FATIAO_NET_E2E_HOST (default example.com)
  */
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,12 +34,25 @@ if (process.env.FATIAO_SANDBOX_NET_E2E !== '1') {
 const HOST = process.env.FATIAO_NET_E2E_HOST || 'example.com'
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'fatiao-netlock-e2e-'))
+// Loopback plain-http target: plugin providers (freeai / deepseek-web / doubao-web)
+// are resolved by `fetch` into the egress proxy as CONNECT + raw TCP (no TLS), and
+// that branch used to hang — the tunnel socket arrives pause()d for the handshake
+// and Node's http client never resumes a paused socket, so the request went out and
+// the response sat unread until the caller aborted (2026-09-20). Remote https
+// targets never caught it because tls.connect() resumes the socket itself.
+const local = createServer((_req, res) => {
+  res.writeHead(200, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'pong' } }] }))
+})
+await new Promise((resolve) => local.listen(0, '127.0.0.1', resolve))
+const localPort = local.address().port
+const LOCAL = `127.0.0.1:${localPort}`
 const childPath = join(dir, 'child.mjs')
 writeFileSync(
   childPath,
   `const { installNetworkLock } = await import(${JSON.stringify(join(HERE, 'networkLock.ts'))})
 const port = Number(process.argv[2])
-installNetworkLock({ allowlist: [${JSON.stringify(HOST)}], proxyPort: port, allowLoopback: true })
+installNetworkLock({ allowlist: [${JSON.stringify(HOST)}, ${JSON.stringify(LOCAL)}], proxyPort: port, allowLoopback: true })
 const results = []
 for (let i = 0; i < 6; i++) {
   try { const r = await fetch('https://${HOST}/', { method: 'GET' }); results.push('ok:' + r.status) }
@@ -48,13 +62,19 @@ const conc = await Promise.all([0, 1, 2].map(async () => {
   try { const r = await fetch('https://${HOST}/'); return 'ok:' + r.status }
   catch (e) { return 'err:' + String((e && e.message) || e).slice(0, 90) }
 }))
-console.log('RESULT ' + JSON.stringify({ seq: results, conc }))
+// Loopback plain http, same shape as a plugin provider model call.
+let loop = 'err:never ran'
+try {
+  const r = await fetch('http://${LOCAL}/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"stream":true}', signal: AbortSignal.timeout(5000) })
+  loop = 'ok:' + r.status + ':' + (await r.text()).slice(0, 20)
+} catch (e) { loop = 'err:' + String((e && e.message) || e).slice(0, 90) }
+console.log('RESULT ' + JSON.stringify({ seq: results, conc, loop }))
 `,
   'utf8',
 )
 
 const dataRoot = join(dir, 'data')
-const handle = await startEgressProxy([HOST], dataRoot)
+const handle = await startEgressProxy([HOST, LOCAL], dataRoot)
 const profile = buildDarwinProfile({ writableRoots: [dir, tmpdir()], readAll: true, proxyPort: handle.port })
 const child = spawn(
   'sandbox-exec',
@@ -67,6 +87,7 @@ child.stdout.on('data', (d) => { out += d })
 child.stderr.on('data', (d) => { err += d })
 const code = await new Promise((res) => child.on('exit', res))
 await handle.close()
+local.close()
 try { rmSync(dir, { recursive: true, force: true }) } catch { /* ignore */ }
 
 const line = out.split('\n').find((l) => l.startsWith('RESULT '))
@@ -83,6 +104,11 @@ if (parsed) {
   const bad = all.filter((r) => !r.startsWith('ok:'))
   check('tunnelled fetch reached the host through Seatbelt', bad.length === 0, JSON.stringify(bad))
   check('every sample returned an HTTP status', all.length === 9 && all.every((r) => /^ok:\d+$/.test(r)), JSON.stringify(all))
+  check(
+    'plain-http loopback through the tunnel returns the body',
+    /^ok:200:/.test(parsed.loop) && parsed.loop.includes('choices'),
+    parsed.loop,
+  )
 }
 console.log(failed === 0 ? '\nOK — sandbox egress tunnel' : `\n${failed} FAILED`)
 process.exit(failed === 0 ? 0 : 1)
