@@ -1554,6 +1554,14 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   min-height: 0;
   overflow-y: auto;
 }
+.ft-list-toolbar {
+  margin-bottom: 8px;
+}
+.ft-list-pager {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
+}
 /* Skill list description: clamp to 2 lines, full text on hover */
 .ft-skill-desc {
   display: -webkit-box;

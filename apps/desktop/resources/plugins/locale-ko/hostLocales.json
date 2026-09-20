@@ -166,6 +166,8 @@
     "common.save": "저장",
     "common.confirm": "확인",
     "common.delete": "삭제",
+    "common.search": "검색…",
+    "common.noResults": "일치하는 결과 없음",
     "automation.historyEmpty": "실행 기록이 없습니다",
     "automation.deleteFail": "삭제 실패",
     "skills.title": "스킬",

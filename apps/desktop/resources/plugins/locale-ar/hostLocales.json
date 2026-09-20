@@ -166,6 +166,8 @@
     "common.save": "حفظ",
     "common.confirm": "تأكيد",
     "common.delete": "حذف",
+    "common.search": "بحث…",
+    "common.noResults": "لا توجد نتائج مطابقة",
     "automation.historyEmpty": "لا يوجد سجل تشغيل",
     "automation.deleteFail": "فشل الحذف",
     "skills.title": "المهارات",

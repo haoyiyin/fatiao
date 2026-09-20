@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, App, Button, Empty, List, Space, Tag, Typography } from 'antd'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
+import { ListPager, ListSearch, useListQuery } from './ListControls'
 
 const { Text } = Typography
 
@@ -40,6 +41,7 @@ export default function WorkshopList(props: {
   const { settings } = useSettings()
   const { locale } = settings
   const [items, setItems] = useState<WorkshopItem[]>([])
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
   const [archUnsupported, setArchUnsupported] = useState(false)
@@ -63,6 +65,7 @@ export default function WorkshopList(props: {
   }, [localInstalled])
   const [localAgreement, setLocalAgreement] = useState(false)
   const [localAgreementUrl, setLocalAgreementUrl] = useState<string | undefined>(undefined)
+  const { page, setPage, pageItems, filtered, total } = useListQuery(items, query)
   const didSyncRef = useRef(false)
   const autoOpenedRef = useRef(false)
 
@@ -359,9 +362,13 @@ export default function WorkshopList(props: {
   return (
     <>
       {agreementAlert}
+      <ListSearch value={query} onChange={setQuery} locale={locale} />
+      {filtered.length === 0 && items.length > 0 ? (
+        <Empty description={t(locale, 'common.noResults')} style={{ marginTop: 12 }} />
+      ) : (
       <List
         loading={loading}
-        dataSource={items}
+        dataSource={pageItems}
         renderItem={(item) => {
         const baseSubscribed = (item.subscribed ?? item.installed) || localInstalled[item.itemId] === true
         const subscribed = baseSubscribed && localUnsubscribed[item.itemId] !== true
@@ -404,6 +411,8 @@ export default function WorkshopList(props: {
         )
         }}
       />
+      )}
+      <ListPager total={total} page={page} onChange={setPage} />
       </>
   )
 }

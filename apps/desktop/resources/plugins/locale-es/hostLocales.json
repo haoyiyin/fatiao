@@ -166,6 +166,8 @@
     "common.save": "Guardar",
     "common.confirm": "Confirmar",
     "common.delete": "Eliminar",
+    "common.search": "Buscar…",
+    "common.noResults": "Sin resultados coincidentes",
     "automation.historyEmpty": "Aún sin historial de ejecuciones",
     "automation.deleteFail": "Error al eliminar",
     "skills.title": "Habilidades",

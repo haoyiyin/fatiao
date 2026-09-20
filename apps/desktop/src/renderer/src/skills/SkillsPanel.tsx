@@ -5,6 +5,7 @@ import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
 import WorkshopList from './WorkshopList'
 import WorkshopUploadButton from './WorkshopUploadButton'
+import { ListSearch, ListPager, useListQuery } from './ListControls'
 
 const { Text } = Typography
 
@@ -26,12 +27,19 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
   const { settings } = useSettings()
   const { locale } = settings
   const [skills, setSkills] = useState<SkillRow[]>([])
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [view, setView] = useState<SkillsView>('skills')
   const [toggling, setToggling] = useState<string | null>(null)
   const [workshopRefreshKey, setWorkshopRefreshKey] = useState(0)
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
+
+  const { page, setPage, pageItems, filtered, total } = useListQuery(
+    skills,
+    query,
+    (row) => [row.name, row.description],
+  )
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -168,52 +176,62 @@ export default function SkillsPanel({ onCreate }: { onCreate: () => void }): JSX
         ) : skills.length === 0 && !loading ? (
           <Empty description={t(locale, 'skills.empty')} style={{ marginTop: 40 }} />
         ) : (
-          <List
-            loading={loading}
-            dataSource={skills}
-            renderItem={(row) => (
-              <List.Item
-                actions={[
-                  <Switch
-                    key="toggle"
-                    size="small"
-                    checked={row.enabled}
-                    loading={toggling === row.skillId}
-                    aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
-                    title={t(locale, 'skills.toggle')}
-                    onChange={(on) => void handleToggle(row, on)}
-                  />,
-                  <Button
-                    key="uninstall"
-                    type="text"
-                    size="small"
-                    danger
-                    icon={<DeleteOutlined />}
-                    aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
-                    title={t(locale, 'skills.uninstall')}
-                    onClick={() => handleUninstall(row)}
-                  />,
-                ]}
-              >
-                <List.Item.Meta
-                  title={
-                    <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                      {row.name}
-                    </Text>
-                  }
-                  description={
-                    <span
-                      className="ft-skill-desc"
-                      title={row.description || row.slug}
-                      style={{ opacity: row.enabled ? 1 : 0.55 }}
+          <>
+            <ListSearch value={query} onChange={setQuery} locale={locale} />
+            {filtered.length === 0 && skills.length > 0 ? (
+              <Empty description={t(locale, 'common.noResults')} style={{ marginTop: 40 }} />
+            ) : (
+              <>
+                <List
+                  loading={loading}
+                  dataSource={pageItems}
+                  renderItem={(row) => (
+                    <List.Item
+                      actions={[
+                        <Switch
+                          key="toggle"
+                          size="small"
+                          checked={row.enabled}
+                          loading={toggling === row.skillId}
+                          aria-label={`${t(locale, 'skills.toggle')} ${row.name}`}
+                          title={t(locale, 'skills.toggle')}
+                          onChange={(on) => void handleToggle(row, on)}
+                        />,
+                        <Button
+                          key="uninstall"
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          aria-label={`${t(locale, 'skills.uninstall')} ${row.name}`}
+                          title={t(locale, 'skills.uninstall')}
+                          onClick={() => handleUninstall(row)}
+                        />,
+                      ]}
                     >
-                      {row.description || row.slug}
-                    </span>
-                  }
+                      <List.Item.Meta
+                        title={
+                          <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                            {row.name}
+                          </Text>
+                        }
+                        description={
+                          <span
+                            className="ft-skill-desc"
+                            title={row.description || row.slug}
+                            style={{ opacity: row.enabled ? 1 : 0.55 }}
+                          >
+                            {row.description || row.slug}
+                          </span>
+                        }
+                      />
+                    </List.Item>
+                  )}
                 />
-              </List.Item>
+                <ListPager total={total} page={page} onChange={setPage} />
+              </>
             )}
-          />
+          </>
         )}
       </div>
     </div>

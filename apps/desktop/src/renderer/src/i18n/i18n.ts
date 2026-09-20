@@ -193,6 +193,8 @@ export type MessageKey =
   | 'common.save'
   | 'common.confirm'
   | 'common.delete'
+  | 'common.search'
+  | 'common.noResults'
   | 'automation.historyEmpty'
   | 'automation.deleteFail'
   | 'skills.title'
@@ -576,6 +578,8 @@ const zh: Record<MessageKey, string> = {
   'common.save': '保存',
   'common.confirm': '确认',
   'common.delete': '删除',
+  'common.search': '搜索…',
+  'common.noResults': '没有匹配结果',
   'automation.historyEmpty': '暂无运行历史',
   'automation.deleteFail': '删除失败',
   'skills.title': '技能',
@@ -951,6 +955,8 @@ const en: Record<MessageKey, string> = {
   'common.save': 'Save',
   'common.confirm': 'Confirm',
   'common.delete': 'Delete',
+  'common.search': 'Search…',
+  'common.noResults': 'No matching results',
   'automation.historyEmpty': 'No run history yet',
   'automation.deleteFail': 'Delete failed',
   'skills.title': 'Skills',

@@ -6,6 +6,7 @@ import { t } from '../i18n/i18n'
 import PluginConfigPage from './PluginConfigPage'
 import WorkshopList from '../skills/WorkshopList'
 import WorkshopUploadButton from '../skills/WorkshopUploadButton'
+import { ListSearch, ListPager, useListQuery } from '../skills/ListControls'
 import { notifyPluginUiReload } from '../slots/pluginUiLoader'
 import { subscribePluginCrashes, getPluginCrashSnapshot } from '../slots/pluginCrashRegistry'
 
@@ -42,6 +43,7 @@ export default function PluginsPanel({
   const { locale } = settings
   const crashSnapshot = useSyncExternalStore(subscribePluginCrashes, getPluginCrashSnapshot)
   const [plugins, setPlugins] = useState<PluginRow[]>([])
+  const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [activeTab, setActiveTab] = useState<PluginsTab>('installed')
@@ -54,6 +56,20 @@ export default function PluginsPanel({
     if (initialSelectedId) setSelectedId(initialSelectedId)
   }, [initialSelectedId])
   const [workshopAgreement, setWorkshopAgreement] = useState<{ needed: boolean; url?: string }>({ needed: false })
+
+  const {
+    page,
+    setPage,
+    pageItems,
+    filtered,
+    total,
+  } = useListQuery(
+    plugins,
+    query,
+    locale === 'en'
+      ? (p) => [p.nameEn ?? p.name, p.descriptionEn ?? p.description]
+      : (p) => [p.name, p.description ?? p.descriptionEn],
+  )
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -211,71 +227,81 @@ export default function PluginsPanel({
             style={{ marginTop: 40 }}
           />
         ) : (
-          <List
-            loading={loading}
-            dataSource={plugins}
-            renderItem={(row) => (
-              <List.Item
-                style={{ cursor: 'pointer' }}
-                onClick={() => setSelectedId(row.pluginId)}
-                actions={[
-                  crashSnapshot.get(row.slug) ? (
-                    <Tooltip key="crash" title={crashSnapshot.get(row.slug)}>
-                      <Tag color="warning">{t(locale, 'plugins.uiError')}</Tag>
-                    </Tooltip>
-                  ) : null,
-                  row.loadError ? (
-                    <Tooltip key="toggle" title={row.loadError}>
-                      <Tag color="error">{t(locale, 'plugins.manifestInvalid')}</Tag>
-                    </Tooltip>
-                  ) : (
-                    <span key="toggle" onClick={(e) => e.stopPropagation()}>
-                      <Switch
-                        size="small"
-                        checked={row.enabled}
-                        loading={toggling === row.pluginId}
-                        aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
-                        title={t(locale, 'plugins.toggle')}
-                        onChange={(on) => void handleToggle(row, on)}
-                      />
-                    </span>
-                  ),
-                  (
-                    <Button
-                      key="uninstall"
-                      type="text"
-                      size="small"
-                      danger
-                      icon={<DeleteOutlined />}
-                      aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
-                      title={t(locale, 'plugins.uninstall')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleRemove(row)
-                      }}
-                    />
-                  )
-                ]}
-              >
-                <List.Item.Meta
-                  title={
-                    <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
-                      {locale === 'en' ? row.nameEn ?? row.name : row.name}
-                    </Text>
-                  }
-                  description={
-                    <span
-                      className="ft-skill-desc"
-                      title={locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
-                      style={{ opacity: row.enabled ? 1 : 0.55 }}
+          <>
+            <ListSearch value={query} onChange={setQuery} locale={locale} />
+            {filtered.length === 0 && plugins.length > 0 ? (
+              <Empty description={t(locale, 'common.noResults')} style={{ marginTop: 40 }} />
+            ) : (
+              <>
+                <List
+                  loading={loading}
+                  dataSource={pageItems}
+                  renderItem={(row) => (
+                    <List.Item
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setSelectedId(row.pluginId)}
+                      actions={[
+                        crashSnapshot.get(row.slug) ? (
+                          <Tooltip key="crash" title={crashSnapshot.get(row.slug)}>
+                            <Tag color="warning">{t(locale, 'plugins.uiError')}</Tag>
+                          </Tooltip>
+                        ) : null,
+                        row.loadError ? (
+                          <Tooltip key="toggle" title={row.loadError}>
+                            <Tag color="error">{t(locale, 'plugins.manifestInvalid')}</Tag>
+                          </Tooltip>
+                        ) : (
+                          <span key="toggle" onClick={(e) => e.stopPropagation()}>
+                            <Switch
+                              size="small"
+                              checked={row.enabled}
+                              loading={toggling === row.pluginId}
+                              aria-label={`${t(locale, 'plugins.toggle')} ${row.name}`}
+                              title={t(locale, 'plugins.toggle')}
+                              onChange={(on) => void handleToggle(row, on)}
+                            />
+                          </span>
+                        ),
+                        (
+                          <Button
+                            key="uninstall"
+                            type="text"
+                            size="small"
+                            danger
+                            icon={<DeleteOutlined />}
+                            aria-label={`${t(locale, 'plugins.uninstall')} ${row.name}`}
+                            title={t(locale, 'plugins.uninstall')}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleRemove(row)
+                            }}
+                          />
+                        )
+                      ]}
                     >
-                      {locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
-                    </span>
-                  }
+                      <List.Item.Meta
+                        title={
+                          <Text strong style={{ opacity: row.enabled ? 1 : 0.55 }}>
+                            {locale === 'en' ? row.nameEn ?? row.name : row.name}
+                          </Text>
+                        }
+                        description={
+                          <span
+                            className="ft-skill-desc"
+                            title={locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
+                            style={{ opacity: row.enabled ? 1 : 0.55 }}
+                          >
+                            {locale === 'en' ? row.descriptionEn ?? row.description ?? row.slug : row.description ?? row.descriptionEn ?? row.slug}
+                          </span>
+                        }
+                      />
+                    </List.Item>
+                  )}
                 />
-              </List.Item>
+                <ListPager total={total} page={page} onChange={setPage} />
+              </>
             )}
-          />
+          </>
         )}
       </div>
     </div>

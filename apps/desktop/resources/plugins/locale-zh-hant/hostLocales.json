@@ -166,6 +166,8 @@
     "common.save": "保存",
     "common.confirm": "確認",
     "common.delete": "刪除",
+    "common.search": "搜尋…",
+    "common.noResults": "沒有符合的結果",
     "automation.historyEmpty": "暫無運行歷史",
     "automation.deleteFail": "刪除失敗",
     "skills.title": "技能",

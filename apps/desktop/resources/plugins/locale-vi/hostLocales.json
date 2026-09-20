@@ -166,6 +166,8 @@
     "common.save": "Lưu",
     "common.confirm": "Xác nhận",
     "common.delete": "Xóa",
+    "common.search": "Tìm kiếm…",
+    "common.noResults": "Không có kết quả phù hợp",
     "automation.historyEmpty": "Chưa có lịch sử chạy",
     "automation.deleteFail": "Xóa thất bại",
     "skills.title": "Kỹ năng",

@@ -166,6 +166,8 @@
     "common.save": "Сохранить",
     "common.confirm": "Подтвердить",
     "common.delete": "Удалить",
+    "common.search": "Поиск…",
+    "common.noResults": "Совпадений не найдено",
     "automation.historyEmpty": "Истории запусков пока нет",
     "automation.deleteFail": "Не удалось удалить",
     "skills.title": "Навыки",
