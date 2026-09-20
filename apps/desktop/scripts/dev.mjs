@@ -8,7 +8,7 @@
  *   wrapper on darwin (shebang works). Elsewhere use default electron binary.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -111,8 +111,18 @@ if (existsSync(workerCfg)) {
   }
   const toPosix = (p) => p.replace(/\\/g, '/')
   const t0 = Date.now()
-  const eb = spawnSync(process.execPath, [
-    toPosix(esbuildCli),
+  // esbuild's postinstall swaps `bin/esbuild` for the NATIVE binary on some
+  // platforms (macOS + pnpm here), so `node <that file>` dies on the Mach-O
+  // header and the fast path silently fell back to the ~12s vite build. Only
+  // wrap with node while the path is still the JS launcher (shebang shim).
+  let esbuildShim = false
+  try {
+    esbuildShim = readFileSync(esbuildCli, 'utf8').startsWith('#!')
+  } catch {
+    esbuildShim = true // unreadable → let node try, its error is more useful
+  }
+  const eb = spawnSync(esbuildShim ? process.execPath : esbuildCli, [
+    ...(esbuildShim ? [toPosix(esbuildCli)] : []),
     toPosix(workerEntry),
     '--bundle',
     '--platform=node',
