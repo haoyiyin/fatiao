@@ -46,6 +46,7 @@ const {
   computeSteamEntitlement,
   rgbaToBmp,
   resolveSteamSdkLibPath,
+  steamSdkLibCandidates,
   shouldProbeSteam,
   readSteamAuthTicket,
   ticketBytesToHex,
@@ -109,6 +110,25 @@ check('win32 → steam_api64.dll', (resolveSteamSdkLibPath('win32') ?? '').endsW
 check('darwin → libsteam_api.dylib', (resolveSteamSdkLibPath('darwin') ?? '').endsWith('libsteam_api.dylib'))
 check('linux → libsteam_api.so', (resolveSteamSdkLibPath('linux') ?? '').endsWith('libsteam_api.so'))
 check('resolved path avoids app.asar', !(resolveSteamSdkLibPath('darwin') ?? '').includes('app.asar/node_modules'))
+
+// Packaged regression: Electron's fs shim makes an in-archive path look real, but
+// native dlopen cannot read through app.asar — the unpacked copy must always win.
+const asarDir = '/x/Resources/app.asar/node_modules/steamworks.js'
+const packedCandidates = steamSdkLibCandidates(asarDir, 'darwin')
+check('packaged: unpacked candidate first', packedCandidates[0].startsWith('/x/Resources/app.asar.unpacked/'))
+check('packaged: no in-archive candidate at all', !packedCandidates.some((p) => p.includes('.asar') && !p.includes('.asar.unpacked')))
+check('packaged: .dll for win32', steamSdkLibCandidates(asarDir, 'win32')[0].endsWith('steam_api64.dll'))
+const asarAwareExists = (p) => p.includes('app.asar')
+check(
+  'packaged: asar-aware existsSync still picks the unpacked copy',
+  (resolveSteamSdkLibPath('darwin', asarDir, asarAwareExists) ?? '').includes('app.asar.unpacked'),
+)
+check(
+  'dev: single candidate, no dup',
+  JSON.stringify(steamSdkLibCandidates('/x/node_modules/steamworks.js', 'darwin')) ===
+    JSON.stringify(['/x/node_modules/steamworks.js/dist/osx/libsteam_api.dylib']),
+)
+check('missing package dir → null', resolveSteamSdkLibPath('darwin', null) === null)
 
 // ── shouldProbeSteam (no side effects on plain bundle installs) ──
 check('steam-launched process → probe', shouldProbeSteam({ env: { SteamAppId: '1416190' }, steamAlreadyAvailable: false, appIdFileExists: false }))

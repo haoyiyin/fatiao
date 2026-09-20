@@ -137,23 +137,63 @@ export function rgbaToBmp(rgba: Buffer, width: number, height: number): Buffer {
   return out
 }
 
-/** The redistributable steamworks.js loads; the flat C API lives in the same file. */
-export function resolveSteamSdkLibPath(platform: NodeJS.Platform = process.platform): string | null {
-  let root: string
-  try {
-    root = dirname(_require.resolve('steamworks.js/package.json'))
-  } catch {
-    return null
+/**
+ * Steamworks.js package dir. asar-aware in the Electron main process, a real
+ * path in the plain-node x64 helper (whose unpacked tree carries the package
+ * files too). `process.resourcesPath` is the packaged fallback.
+ */
+function resolveSteamPackageDir(): string | null {
+  for (const specifier of ['steamworks.js/package.json', 'steamworks.js']) {
+    try {
+      return dirname(_require.resolve(specifier))
+    } catch {
+      // try the next specifier
+    }
   }
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  if (resources) {
+    const fallback = join(resources, 'app.asar.unpacked', 'node_modules', 'steamworks.js')
+    if (existsSync(fallback)) return fallback
+  }
+  return null
+}
+
+/**
+ * Candidate paths for the Steamworks redistributable, best first.
+ *
+ * Order matters in packaged builds: Electron's fs shim makes a path INSIDE
+ * app.asar look like a real file, but koffi passes the string to the OS loader,
+ * which cannot read through the archive. The unpacked copy therefore wins, and
+ * an in-archive path is never offered at all.
+ */
+export function steamSdkLibCandidates(
+  packageDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const rel =
     platform === 'win32'
       ? ['dist', 'win64', 'steam_api64.dll']
       : platform === 'darwin'
         ? ['dist', 'osx', 'libsteam_api.dylib']
         : ['dist', 'linux64', 'libsteam_api.so']
-  const candidates = [join(root, ...rel), join(root.replace('app.asar', 'app.asar.unpacked'), ...rel)]
-  for (const p of candidates) {
-    if (existsSync(p)) return p
+  const out: string[] = []
+  for (const root of [packageDir.replace('app.asar', 'app.asar.unpacked'), packageDir]) {
+    const p = join(root, ...rel)
+    if (p.includes('.asar') && !p.includes('.asar.unpacked')) continue
+    if (!out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+/** The redistributable steamworks.js loads; the flat C API lives in the same file. */
+export function resolveSteamSdkLibPath(
+  platform: NodeJS.Platform = process.platform,
+  packageDir: string | null = resolveSteamPackageDir(),
+  existsAt: (path: string) => boolean = existsSync,
+): string | null {
+  if (!packageDir) return null
+  for (const p of steamSdkLibCandidates(packageDir, platform)) {
+    if (existsAt(p)) return p
   }
   return null
 }
@@ -175,7 +215,10 @@ function getFlatApi(): FlatApi | null {
   flatApi = null
   try {
     const libPath = resolveSteamSdkLibPath()
-    if (!libPath) return flatApi
+    if (!libPath) {
+      console.warn('[steam] SDK redistributable not found — avatar/nickname unavailable')
+      return flatApi
+    }
     const koffi = _require('koffi') as { load: (path: string) => { func: (sig: string) => any } }
     const lib = koffi.load(libPath)
     const friends = (lib.func('void *SteamAPI_SteamFriends_v017()') as () => unknown)()
