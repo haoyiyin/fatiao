@@ -1,4 +1,4 @@
-import { type MouseEvent as ReactMouseEvent } from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
 import { Button, App, Typography, Spin } from 'antd'
 import {
   PlusOutlined,
@@ -33,6 +33,52 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   const { store, dispatch } = useSession()
   const { settings } = useSettings()
   const { locale } = settings
+
+  // Steam account badge (sidebar footer). The host decides entitlement — paid
+  // accounts only — so the renderer just stays silent when nothing comes back.
+  const [steamAccount, setSteamAccount] = useState<{
+    steamId64: string
+    name?: string
+    avatarDataUrl?: string
+  } | null>(null)
+  useEffect(() => {
+    let alive = true
+    void window.api
+      .steamProfile()
+      .then((res) => {
+        const r = res as {
+          ok?: boolean
+          value?: { entitled?: boolean; steamId64?: string; name?: string; avatarDataUrl?: string }
+        }
+        const v = r?.ok ? r.value : undefined
+        if (alive && v?.entitled && v.steamId64) {
+          setSteamAccount({ steamId64: v.steamId64, name: v.name, avatarDataUrl: v.avatarDataUrl })
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const steamBadge = steamAccount ? (
+    <div className="ft-steam-account" title={steamAccount.name ?? 'Steam'}>
+      {steamAccount.avatarDataUrl ? (
+        <img
+          className="ft-steam-avatar"
+          src={steamAccount.avatarDataUrl}
+          alt={steamAccount.name ?? 'Steam'}
+        />
+      ) : (
+        <span className="ft-steam-avatar ft-steam-avatar--empty" />
+      )}
+      {steamAccount.name ? (
+        <Text ellipsis className="ft-steam-name">
+          {steamAccount.name}
+        </Text>
+      ) : null}
+    </div>
+  ) : null
   // Automation history sessions live under automation→history, not task list.
   // Never-sent drafts (no disk identity, no messages) are not history either:
   // attaching a file must not add a "新建任务" row.
@@ -168,6 +214,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           <HostSlotOutlet name="shell.nav.item" owner={{ onMainViewChange, mainView, collapsed, preventSidebarFocus }} />
         </div>
         <div className="ft-sidebar-footer">
+          {steamBadge}
           <HostSlotOutlet name="sidebar.footer.action" />
           <Button
             type="text"
@@ -302,6 +349,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
           )}
         </div>
         <div className="ft-sidebar-footer">
+          {steamBadge}
           <HostSlotOutlet name="sidebar.footer.action" />
           <Button
             type="text"

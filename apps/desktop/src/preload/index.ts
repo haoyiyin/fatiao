@@ -415,6 +415,9 @@ const api = {
   },
 
   // ── Workshop (Steam) ──
+  steamProfile: (): Promise<unknown> => ipcRenderer.invoke('steam:profile'),
+  // Steam Web API session ticket (hex) for the paid-quota backend handshake.
+  steamAuthTicket: (): Promise<unknown> => ipcRenderer.invoke('steam:authTicket'),
   workshopStatus: (): Promise<unknown> => ipcRenderer.invoke('workshop:status'),
   workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:list', args),

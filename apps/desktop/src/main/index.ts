@@ -37,6 +37,7 @@ import { mediaGateAllows } from './pluginHost/mediaGate'
 import { seedBundledPlugins, migrateLegacySlugPrefixes } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
+import { registerSteamProfileIpc } from './steamProfileIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
 import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
@@ -488,6 +489,7 @@ function bootstrap(): void {
     registerTodoIpc(dataRoot, ipcMain)
     registerPluginAskIpc(dataRoot, ipcMain)
     registerWorkshopIpc(dataRoot)
+    registerSteamProfileIpc(() => mainWindow)
     registerMemoryIpc(dataRoot, () => mainWindow)
     registerHarnessIpc(dataRoot, () => mainWindow)
     registerBrowserIpc(() => mainWindow)

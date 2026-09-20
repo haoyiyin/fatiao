@@ -584,6 +584,34 @@ body,
   border-top: none;
   margin-top: auto;
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+/* Steam account badge — paid accounts only (host-side entitlement gate). */
+.ft-steam-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-right: auto;
+  padding: 2px 4px;
+  border-radius: var(--ft-radius-md);
+}
+.ft-steam-avatar {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--ft-bg-hover);
+}
+.ft-steam-avatar--empty {
+  display: inline-block;
+}
+.ft-steam-name {
+  font-size: 13px;
+  color: var(--ft-text-secondary);
 }
 .ft-sidebar-footer .ant-btn {
   border-radius: var(--ft-radius-md);
@@ -635,6 +663,12 @@ body,
 .ft-sidebar--collapsed .ft-sidebar-footer .ft-sidebar-settings-btn {
   margin-left: 0;
   margin-right: 0;
+}
+.ft-sidebar--collapsed .ft-steam-account {
+  margin-right: 0;
+}
+.ft-sidebar--collapsed .ft-steam-name {
+  display: none;
 }
 .ft-sidebar-collapsed-brand {
   height: auto;

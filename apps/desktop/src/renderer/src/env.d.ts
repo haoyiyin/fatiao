@@ -241,6 +241,8 @@ automationPing: () => Promise<unknown>
     pluginAskResult: (askId: string) => Promise<unknown>
     onPluginAskShow: (cb: (payload: { askId: string; title: string; message?: string; options: string[]; multiSelect: boolean }) => void) => (() => void)
     // Workshop (Steam)
+    steamProfile: () => Promise<unknown>
+    steamAuthTicket: () => Promise<unknown>
     workshopStatus: () => Promise<unknown>
     workshopList: (args: { tag: 'skill' | 'plugin'; page?: number }) => Promise<unknown>
     workshopInstall: (args: { itemId: string; kind: 'skill' | 'plugin'; reinstall?: boolean }) => Promise<unknown>

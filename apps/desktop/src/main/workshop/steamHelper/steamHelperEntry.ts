@@ -14,6 +14,7 @@
  */
 import { createRequire } from 'node:module'
 import { STEAM_APP_ID } from '../steamClient'
+import { buildSteamProfile, readSteamAuthTicket, type SteamProfileClient } from '../steamProfile'
 import {
   isRequest,
   readLoop,
@@ -67,7 +68,18 @@ type SteamClient = {
     ) => Promise<unknown>
   }
   localplayer: {
-    getSteamId: () => { accountId: number }
+    getSteamId: () => { steamId64?: bigint; accountId: number }
+  }
+  apps: {
+    isSubscribedApp?: (appId: number) => boolean
+    isSubscribedFromFreeWeekend?: () => boolean
+    appOwner?: () => { steamId64?: bigint } | null | undefined
+  }
+  auth?: {
+    getAuthTicketForWebApi?: (
+      identity: string,
+      timeoutSeconds?: number,
+    ) => Promise<{ getBytes: () => Buffer | Uint8Array } | null | undefined>
   }
 }
 
@@ -189,6 +201,19 @@ const handlers: Record<string, Handler> = {
 
   getSteamId(): HandlerResult {
     return client!.localplayer.getSteamId()
+  },
+
+  // Entitlement + avatar: the SDK calls must run where steamworks.js is
+  // initialised, which on ARM64 Windows is this x64 child.
+  getProfile(): HandlerResult {
+    if (!client) return { entitled: false, reason: 'no-steam' }
+    return buildSteamProfile(client as unknown as SteamProfileClient)
+  },
+
+  // Paid-quota handshake: fresh session ticket for the backend to redeem.
+  getTicket(): HandlerResult {
+    if (!client) return { ok: false, reason: 'no-steam' }
+    return readSteamAuthTicket(client as unknown as SteamProfileClient)
   },
 
   createItem(req): HandlerResult {

@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+/**
+ * steamProfile selfcheck — run from worktree root:
+ *   node apps/desktop/src/main/workshop/steamProfile.selfcheck.mjs
+ *
+ * Imports the REAL steamProfile.ts through Node typeless ESM with the same
+ * resolve hook as the other workshop selfchecks. No Steam, no koffi, no
+ * electron — only the pure decision/encoding helpers are exercised (the live
+ * SDK read is covered by the packaged smoke test).
+ *
+ * Covers:
+ *  - computeSteamEntitlement: demo/no licence → not-owned; free weekend and
+ *    borrowed licences rejected; owner==self → ok; missing ids fail closed
+ *  - rgbaToBmp: 54-byte header, BGRA swap, top-down rows, exact byte count
+ *  - resolveSteamSdkLibPath: platform mapping + asar→asar.unpacked fallback
+ */
+import { registerHooks } from 'node:module'
+import { pathToFileURL } from 'node:url'
+import { join as joinPath } from 'node:path'
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@fatiao/shared') {
+      return nextResolve(
+        pathToFileURL(joinPath(process.cwd(), 'packages/shared/src/index.ts')).href,
+        context,
+      )
+    }
+    if (specifier === 'zod') {
+      return {
+        url: 'data:text/javascript,' + encodeURIComponent("const zf = function(){}; export const z = new Proxy(zf, { get: () => z, apply: () => z })"),
+        shortCircuit: true,
+      }
+    }
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const {
+  computeSteamEntitlement,
+  rgbaToBmp,
+  resolveSteamSdkLibPath,
+  shouldProbeSteam,
+  readSteamAuthTicket,
+  ticketBytesToHex,
+  STEAM_ENTITLED_APP_IDS,
+  STEAM_WEB_API_IDENTITY,
+} = await import('./steamProfile.ts')
+
+let failed = 0
+function check(name, cond) {
+  if (cond) console.log(`PASS  ${name}`)
+  else {
+    failed++
+    console.log(`FAIL  ${name}`)
+  }
+}
+
+const SELF = '76561199655796524'
+function verdict(subscribed, fromFreeWeekend, owner, self = SELF) {
+  return computeSteamEntitlement({
+    subscribed,
+    fromFreeWeekend,
+    ownerSteamId64: owner,
+    selfSteamId64: self,
+  })
+}
+
+// ── entitlement ──
+check('paid app id list holds 1416190', STEAM_ENTITLED_APP_IDS.includes(1416190))
+check('owns it → ok', verdict(true, false, SELF).entitled && verdict(true, false, SELF).reason === 'ok')
+check('no licence (free/demo build) → not-owned', verdict(false, false, SELF).reason === 'not-owned')
+check('no steam id → not-owned', verdict(true, false, SELF, null).reason === 'not-owned')
+check('free weekend → rejected', verdict(true, true, SELF).reason === 'free-weekend')
+check('borrowed licence → family-shared', verdict(true, false, '76561198000000000').reason === 'family-shared')
+check('free weekend wins over borrow', verdict(true, true, '76561198000000000').reason === 'free-weekend')
+check('unknown owner (probe failed) → still ok when subscribed', verdict(true, false, null).entitled)
+check('entitled false never carries ok reason', verdict(false, false, SELF).entitled === false)
+
+// ── rgbaToBmp ──
+const w = 2
+const h = 2
+const rgba = Buffer.from([
+  1, 2, 3, 255,
+  4, 5, 6, 255,
+  7, 8, 9, 128,
+  10, 11, 12, 0,
+])
+const bmp = rgbaToBmp(rgba, w, h)
+check('bmp magic', bmp.subarray(0, 2).toString('ascii') === 'BM')
+check('bmp byte length = 54 + w*h*4', bmp.length === 54 + w * h * 4)
+check('bmp data offset 54', bmp.readUInt32LE(10) === 54)
+check('bmp header size 40', bmp.readUInt32LE(14) === 40)
+check('bmp width', bmp.readInt32LE(18) === w)
+check('bmp top-down (negative height)', bmp.readInt32LE(22) === -h)
+check('bmp bpp 32', bmp.readUInt16LE(28) === 32)
+check('bmp pixel byte size', bmp.readUInt32LE(34) === w * h * 4)
+check('bmp RGBA→BGRA swap', bmp[54] === 3 && bmp[55] === 2 && bmp[56] === 1 && bmp[57] === 255)
+check('bmp keeps alpha', bmp[54 + 2 * 4 + 3] === 128 && bmp[54 + 3 * 4 + 3] === 0)
+
+// ── sdk lib path mapping ──
+check('win32 → steam_api64.dll', (resolveSteamSdkLibPath('win32') ?? '').endsWith('steam_api64.dll'))
+check('darwin → libsteam_api.dylib', (resolveSteamSdkLibPath('darwin') ?? '').endsWith('libsteam_api.dylib'))
+check('linux → libsteam_api.so', (resolveSteamSdkLibPath('linux') ?? '').endsWith('libsteam_api.so'))
+check('resolved path avoids app.asar', !(resolveSteamSdkLibPath('darwin') ?? '').includes('app.asar/node_modules'))
+
+// ── shouldProbeSteam (no side effects on plain bundle installs) ──
+check('steam-launched process → probe', shouldProbeSteam({ env: { SteamAppId: '1416190' }, steamAlreadyAvailable: false, appIdFileExists: false }))
+check('dev steam_appid.txt → probe', shouldProbeSteam({ env: {}, steamAlreadyAvailable: false, appIdFileExists: true }))
+check('already initialised → probe', shouldProbeSteam({ env: {}, steamAlreadyAvailable: true, appIdFileExists: false }))
+check('plain bundle install → no probe (never launches Steam)', !shouldProbeSteam({ env: {}, steamAlreadyAvailable: false, appIdFileExists: false }))
+check('empty env → no probe', !shouldProbeSteam({ env: undefined, steamAlreadyAvailable: false, appIdFileExists: false }))
+
+// ── session ticket handshake (backend contract: see AGENTS.md) ──
+check('web api identity is fatiao (must match the backend param)', STEAM_WEB_API_IDENTITY === 'fatiao')
+check('ticketBytesToHex: Buffer', ticketBytesToHex(Buffer.from([0x00, 0x0f, 0xff])) === '000fff')
+check('ticketBytesToHex: Uint8Array', ticketBytesToHex(new Uint8Array([0xde, 0xad])) === 'dead')
+
+const ticketClient = (auth) => ({ apps: {}, localplayer: { getSteamId: () => ({}) }, auth })
+const noAuth = await readSteamAuthTicket(ticketClient(undefined))
+check('no auth api → no-ticket (fail closed)', !noAuth.ok && noAuth.reason === 'no-ticket')
+const emptyBytes = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: async () => ({ getBytes: () => Buffer.alloc(0) }) }))
+check('empty ticket bytes → no-ticket', !emptyBytes.ok && emptyBytes.reason === 'no-ticket')
+const nullTicket = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: async () => null }))
+check('null ticket → no-ticket', !nullTicket.ok && nullTicket.reason === 'no-ticket')
+const threw = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: async () => { throw new Error('steam down') } }))
+check('sdk throw → error (fail closed)', !threw.ok && threw.reason === 'error')
+const good = await readSteamAuthTicket(ticketClient({ getAuthTicketForWebApi: async (identity) => ({ getBytes: () => Buffer.from(identity, 'utf8') }) }))
+check('ticket hex round-trips the raw bytes', good.ok && Buffer.from(good.ticketHex, 'hex').toString('utf8') === STEAM_WEB_API_IDENTITY)
+
+console.log(failed === 0 ? 'OK' : `${failed} FAILED`)
+process.exit(failed === 0 ? 0 : 1)
