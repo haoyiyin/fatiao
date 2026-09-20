@@ -41,6 +41,9 @@ export default function WorkshopList(props: {
   const { settings } = useSettings()
   const { locale } = settings
   const [items, setItems] = useState<WorkshopItem[]>([])
+  // Lazy workshop query: the first page renders immediately and the remaining
+  // pages merge in the background — re-fetch while hasMore stays true.
+  const [hasMore, setHasMore] = useState(false)
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [offline, setOffline] = useState(false)
@@ -104,7 +107,7 @@ export default function WorkshopList(props: {
     onAgreementHandled?.()
   }, [onAgreementHandled])
 
-  const loadList = useCallback(async (cancelledRef: { current: boolean }) => {
+  const loadList = useCallback(async (cancelledRef: { current: boolean }, opts?: { silent?: boolean }) => {
     setOffline(false)
     setArchUnsupported(false)
     setHelperMissing(false)
@@ -112,11 +115,13 @@ export default function WorkshopList(props: {
     // Do not wipe localInstalled/localUnsubscribed here — they are optimistic
     // overrides that must survive refresh() after subscribe/unsubscribe. Only
     // clear them when the fresh Steam truth contradicts them (below).
-    setLoading(true)
+    // A background follow-up (silent) must not flash the list spinner.
+    if (!opts?.silent) setLoading(true)
     try {
       const status = (await api().workshopStatus()) as IpcResult<{ available: boolean }>
       if (!status?.ok || !status.value?.available) {
         if (!cancelledRef.current) {
+          setHasMore(false)
           if (!status?.ok && status?.fatiaoCode === 'E_STEAM_HELPER_MISSING') {
             setHelperMissing(true)
           } else if (
@@ -143,15 +148,17 @@ export default function WorkshopList(props: {
       }
       const list = (await api().workshopList({
         tag: kind === 'skill' ? 'skill' : 'plugin',
-      })) as IpcResult<{ available: boolean; items: WorkshopItem[] }>
+      })) as IpcResult<{ available: boolean; items: WorkshopItem[]; hasMore?: boolean }>
       if (cancelledRef.current) return
       if (!list?.ok) {
         setLoadFailed(true)
+        setHasMore(false)
         msg.error(list?.message || t(locale, 'workshop.loadError'))
         return
       }
       if (!list.value?.available) {
         setOffline(true)
+        setHasMore(false)
         return
       }
       const rawItems: WorkshopItem[] = Array.isArray(list.value?.items) ? list.value.items : []
@@ -161,6 +168,7 @@ export default function WorkshopList(props: {
         ? rawItems.map((it) => (overrides[it.itemId] ? { ...it, subscribed: false, installed: false } : it))
         : rawItems
       setItems(patched)
+      setHasMore(list.value?.hasMore === true)
       // Reconcile optimistic maps against fresh Steam truth.
       // Keep the override while Steam still reports subscribed=true; clear once Steam confirms.
       if (hasOverrides) {
@@ -221,6 +229,21 @@ export default function WorkshopList(props: {
     const ref = { current: false }
     await loadList(ref)
   }, [loadList])
+
+  // Follow the background page fill: each silent re-fetch returns more rows
+  // until the main process reports hasMore=false. Capped so a Steam hiccup
+  // cannot turn this into an endless timer.
+  const followUpsRef = useRef(0)
+  useEffect(() => {
+    if (!hasMore || loading) return
+    if (followUpsRef.current >= 6) return
+    const id = setTimeout(() => {
+      followUpsRef.current += 1
+      const ref = { current: false }
+      void loadList(ref, { silent: true })
+    }, 1500)
+    return () => clearTimeout(id)
+  }, [hasMore, loading, loadList])
 
   const handleSubscribe = useCallback(
     async (item: WorkshopItem) => {
