@@ -5,6 +5,7 @@ import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t, type MessageKey } from '../i18n/i18n'
 import { useChatModelOptions, parseModelValue, modelValueFromOverride } from '../hooks/useChatModelOptions'
+import { ContextUsageRing } from './ContextUsageRing'
 import type { ModelOverride, SessionPermissionMode, Attachment, KBTextSegment } from '../types/session'
 import {
   FILL_COMPOSER_EVENT,
@@ -438,6 +439,11 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           </div>
         <div className="ft-composer-model-row">
         <div className="ft-composer-bottom-right">
+          <ContextUsageRing
+            usage={store.sessions.find((s) => s.id === store.activeSessionId)?.contextUsage ?? null}
+            selectedWindow={options.find((o) => o.value === resolved)?.contextWindow}
+            locale={locale}
+          />
           {modelTaken ? (
             <HostSlotOutlet name="conversation.input.model" />
           ) : (
