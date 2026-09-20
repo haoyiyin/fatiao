@@ -1,0 +1,325 @@
+// crawl4ai/backend.js — pack backend: JS-rendered page fetch + site crawl.
+//
+// Pure ESM, loaded by the host via pathToFileURL. Crawling happens in a private
+// CPython worker (`worker.py`, crawl4ai) bootstrapped on first use under the app
+// data root. The worker reuses an installed Chrome/macOS or Edge/Windows when it
+// can, so the ~150MB playwright Chromium download is optional, not required.
+//
+// Tools (native, declared in tools.json):
+//   fetch  — one URL → markdown (+ optional screenshot file)
+//   crawl  — BFS crawl from a start URL → markdown files on disk + index.md
+//   status — install / browser / worker state (the config page reads the same
+//            state file: agent/plugins-cache/crawl4ai/status.json)
+
+import { spawn } from 'node:child_process'
+import { dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  PyWorker,
+  ensureVenv,
+  isVenvReady,
+  readPackConfig,
+  venvDirFor,
+  venvPython,
+  watchControl,
+  writePackStatus,
+} from './pythonenv.mjs'
+
+const SLUG = 'crawl4ai'
+const PACK_DIR = dirname(fileURLToPath(import.meta.url))
+const DEPS = ['crawl4ai==0.9.3']
+const DEFAULTS = {
+  'browser-channel': 'auto',
+  'max-pages': 5,
+  'time-budget': 90,
+  filter: 'on',
+  'max-chars': 20_000,
+}
+const FETCH_TIMEOUT_MS = 90_000
+const CRAWL_TIMEOUT_MS = 115_000
+
+let state = { phase: 'idle', message: '', error: null, pct: null }
+let installing = null
+let browsersInstalling = null
+let worker = null
+let stopControl = null
+let logTail = ''
+
+function dataRoot() {
+  return process.env['FATIAO_DATA_ROOT'] || ''
+}
+
+function config() {
+  const dr = dataRoot()
+  return dr ? readPackConfig(dr, SLUG, DEFAULTS) : { ...DEFAULTS }
+}
+
+function publish() {
+  const dr = dataRoot()
+  if (!dr) return
+  writePackStatus(dr, SLUG, {
+    slug: SLUG,
+    phase: state.phase,
+    message: state.message,
+    pct: state.pct,
+    error: state.error,
+    installed: isVenvReady(dr, SLUG, DEPS),
+    browsers: browsersInstalling ? 'installing' : undefined,
+    worker: !!worker?.alive,
+    log: logTail.slice(-1200),
+  })
+}
+
+function setState(patch) {
+  state = { ...state, ...patch }
+  publish()
+}
+
+function log(line) {
+  if (line) logTail = (logTail + '\n' + line).slice(-2000)
+}
+
+function startInstall() {
+  if (installing) return installing
+  const dr = dataRoot()
+  if (!dr) return null
+  installing = ensureVenv({
+    dataRoot: dr,
+    slug: SLUG,
+    deps: DEPS,
+    log,
+    onProgress: (phase, message, pct) => setState({ phase, message, pct, error: null }),
+  })
+    .then(() => setState({ phase: 'ready', message: 'ready', pct: null, error: null }))
+    .catch((err) => setState({ phase: 'error', message: 'install failed', error: String(err?.message ?? err) }))
+    .finally(() => {
+      installing = null
+    })
+  return installing
+}
+
+function readyNow() {
+  const dr = dataRoot()
+  return !!dr && isVenvReady(dr, SLUG, DEPS)
+}
+
+async function gate() {
+  if (readyNow()) {
+    if (state.phase !== 'ready' && state.phase !== 'idle') setState({ phase: 'ready', message: 'ready', error: null })
+    return { ok: true }
+  }
+  startInstall()
+  publish()
+  return {
+    ok: false,
+    value: {
+      status: 'installing',
+      phase: state.phase || 'starting',
+      message: state.message || 'downloading the private Python runtime + crawl4ai',
+      pct: state.pct,
+      error: state.error,
+      hint: 'First use only: ~600MB of Python packages are being installed (no browser download unless you ask for it). Retry in 2-5 minutes, or check plugin.crawl4ai.status.',
+    },
+  }
+}
+
+function getWorker() {
+  const dr = dataRoot()
+  if (!dr) return null
+  if (worker?.alive) return worker
+  worker = new PyWorker({
+    python: venvPython(venvDirFor(dr, SLUG)),
+    script: join(PACK_DIR, 'worker.py'),
+    cwd: PACK_DIR,
+    env: { FATIAO_CRAWL4AI_DIR: join(dr, SLUG) },
+    log,
+  })
+  return worker
+}
+
+/** out-dir must stay inside the app data root; default is a fresh folder there. */
+function resolveOutDir(raw) {
+  const dr = dataRoot()
+  if (!dr) return { error: 'no data root' }
+  const rootAbs = resolve(dr)
+  if (!raw) return { dir: join(rootAbs, SLUG, 'out', String(Date.now())) }
+  const abs = resolve(String(raw))
+  const cmp = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s
+  if (cmp(abs) !== cmp(rootAbs) && !cmp(abs).startsWith(cmp(rootAbs + sep))) {
+    return { error: `out-dir must be inside ${rootAbs}` }
+  }
+  return { dir: abs }
+}
+
+async function toolFetch(args) {
+  const g = await gate()
+  if (!g.ok) return g.value
+  const url = String(pick(args, 'url') ?? '').trim()
+  if (!url) return { status: 'error', message: 'url is required' }
+  const cfg = config()
+  const outDir = resolveOutDir(pick(args, 'out-dir'))
+  const payload = {
+    url,
+    'browser-channel': String(pick(args, 'browser-channel') ?? cfg['browser-channel'] ?? 'auto'),
+    markdown: String(pick(args, 'markdown') ?? 'raw'),
+    filter: String(pick(args, 'filter') ?? cfg.filter ?? 'on'),
+    'max-chars': clampInt(pick(args, 'max-chars') ?? cfg['max-chars'], 500, 200_000, 20_000),
+    'page-timeout': pick(args, 'page-timeout') !== undefined ? clampInt(pick(args, 'page-timeout'), 5_000, 120_000, 30_000) : undefined,
+    screenshot: pick(args, 'screenshot') === true,
+    ...(pick(args, 'css-selector') ? { 'css-selector': String(pick(args, 'css-selector')) } : {}),
+    ...(pick(args, 'wait-for') ? { 'wait-for': String(pick(args, 'wait-for')) } : {}),
+    ...(outDir.error ? {} : { 'out-dir': outDir.dir }),
+  }
+  const value = await getWorker().call('fetch', payload, FETCH_TIMEOUT_MS)
+  setState({ phase: 'ready', message: 'ready', error: null })
+  return value
+}
+
+async function toolCrawl(args) {
+  const g = await gate()
+  if (!g.ok) return g.value
+  const url = String(pick(args, 'url') ?? '').trim()
+  if (!url) return { status: 'error', message: 'url is required' }
+  const outDir = resolveOutDir(pick(args, 'out-dir'))
+  if (outDir.error) return { status: 'error', message: outDir.error }
+  const cfg = config()
+  const payload = {
+    url,
+    'out-dir': outDir.dir,
+    'browser-channel': String(pick(args, 'browser-channel') ?? cfg['browser-channel'] ?? 'auto'),
+    markdown: String(pick(args, 'markdown') ?? 'fit'),
+    filter: String(pick(args, 'filter') ?? cfg.filter ?? 'on'),
+    'max-depth': clampInt(pick(args, 'max-depth') ?? 1, 0, 3, 1),
+    'max-pages': clampInt(pick(args, 'max-pages') ?? cfg['max-pages'], 1, 30, 5),
+    'time-budget': clampInt(pick(args, 'time-budget') ?? cfg['time-budget'], 10, 105, 90),
+    'include-external': pick(args, 'include-external') === true,
+  }
+  const value = await getWorker().call('crawl', payload, CRAWL_TIMEOUT_MS)
+  setState({ phase: 'ready', message: 'ready', error: null })
+  return value
+}
+
+async function installBrowsers() {
+  if (browsersInstalling) return browsersInstalling
+  if (!readyNow()) {
+    startInstall()
+    return
+  }
+  const dr = dataRoot()
+  const py = venvPython(venvDirFor(dr, SLUG))
+  browsersInstalling = runStreaming(py, ['-m', 'playwright', 'install', 'chromium'], setState)
+    .then((code) => setState({ phase: code === 0 ? 'ready' : 'error', message: code === 0 ? 'browsers ready' : 'browser install failed', pct: null }))
+    .finally(() => {
+      browsersInstalling = null
+    })
+  return browsersInstalling
+}
+
+function runStreaming(cmd, argv, onProgress) {
+  return new Promise((resolvePromise) => {
+    const child = spawn(cmd, argv, { windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: '1' } })
+    child.stdout.on('data', (b) => log(b.toString('utf-8').trim().split('\n').slice(-2).join(' | ')))
+    child.stderr.on('data', (b) => {
+      const text = b.toString('utf-8').trim()
+      log(text.split('\n').slice(-2).join(' | '))
+      const pct = /(\d+)%/.exec(text)
+      if (pct) onProgress({ phase: 'browsers', message: 'downloading browser', pct: Number(pct[1]) })
+    })
+    child.on('close', (code) => resolvePromise(code ?? -1))
+    child.on('error', () => resolvePromise(-1))
+  })
+}
+
+async function toolStatus(args) {
+  const action = String(pick(args, 'action') ?? 'state')
+  if (action === 'install') {
+    startInstall()
+    publish()
+    return { action, status: state.phase, message: state.message, pct: state.pct, error: state.error }
+  }
+  if (action === 'install-browsers') {
+    await installBrowsers()
+    return { action, status: state.phase, message: state.message, error: state.error }
+  }
+  if (action === 'restart' || action === 'stop') {
+    worker?.dispose()
+    worker = null
+    if (action === 'stop') setState({ phase: 'stopped', message: 'worker stopped', pct: null })
+    publish()
+    return { action, status: state.phase, installed: readyNow(), worker: false }
+  }
+  if (action === 'check') {
+    const g = await gate()
+    if (!g.ok) return { ...g.value, action }
+    try {
+      const pong = await getWorker().call('ping', {}, 20_000)
+      return { action, status: 'ok', installed: true, worker: true, pong: !!pong?.pong, log: logTail.slice(-600) }
+    } catch (e) {
+      return { action, status: 'error', installed: true, worker: false, error: String(e?.message ?? e), log: logTail.slice(-600) }
+    }
+  }
+  publish()
+  return {
+    action: 'state',
+    status: readyNow() ? state.phase : state.phase === 'idle' ? 'not-installed' : state.phase,
+    installed: readyNow(),
+    worker: !!worker?.alive,
+    message: state.message,
+    pct: state.pct,
+    error: state.error,
+    hint: 'fetch/crawl reuse installed Chrome (macOS) or Edge (Windows); status action=install-browsers downloads playwright Chromium (~150MB) when neither exists.',
+    log: logTail.slice(-600),
+  }
+}
+
+function clampInt(v, min, max, dflt) {
+  const n = Number(v)
+  if (!Number.isFinite(n)) return dflt
+  return Math.min(max, Math.max(min, Math.round(n)))
+}
+
+
+/** Accept kebab-case params plus the camelCase/snake_case spellings a model may guess. */
+function pick(args, key) {
+  if (args[key] !== undefined) return args[key]
+  const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+  if (args[camel] !== undefined) return args[camel]
+  return args[key.replace(/-/g, '_')]
+}
+
+// ── register ──
+
+export async function register(bridge) {
+  bridge.registerTool('fetch', toolFetch)
+  bridge.registerTool('crawl', toolCrawl)
+  bridge.registerTool('status', toolStatus)
+
+  const dr = dataRoot()
+  if (dr) {
+    if (readyNow() && state.phase === 'idle') setState({ phase: 'ready', message: 'ready' })
+    stopControl = watchControl(dr, SLUG, (cmd) => {
+      const action = String(cmd?.action ?? '')
+      if (['state', 'install', 'install-browsers', 'restart', 'stop', 'check'].includes(action)) {
+        return toolStatus({ action })
+      }
+      return undefined
+    })
+    publish()
+  }
+
+  bridge.onLifecycle((event) => {
+    if (event.type === 'before-quit' || event.type === 'plugin-disabled') {
+      stopControl?.()
+      stopControl = null
+      worker?.dispose()
+      worker = null
+    }
+  })
+
+  return () => {
+    stopControl?.()
+    stopControl = null
+    worker?.dispose()
+    worker = null
+  }
+}

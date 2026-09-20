@@ -1,0 +1,46 @@
+{
+  "options": [
+    {
+      "key": "browser-channel",
+      "label": "浏览器",
+      "labelEn": "Browser",
+      "type": "select",
+      "required": false,
+      "default": "auto",
+      "choices": ["auto", "chrome", "msedge", "chromium"]
+    },
+    {
+      "key": "max-pages",
+      "label": "默认深爬页数上限",
+      "labelEn": "Default crawl page cap",
+      "type": "number",
+      "required": false,
+      "default": 5
+    },
+    {
+      "key": "time-budget",
+      "label": "默认深爬时间预算（秒）",
+      "labelEn": "Default crawl time budget (seconds)",
+      "type": "number",
+      "required": false,
+      "default": 90
+    },
+    {
+      "key": "filter",
+      "label": "正文剪枝（去掉导航/页脚）",
+      "labelEn": "Prune boilerplate",
+      "type": "select",
+      "required": false,
+      "default": "on",
+      "choices": ["on", "off"]
+    },
+    {
+      "key": "max-chars",
+      "label": "单页返回上限（字符）",
+      "labelEn": "Inline markdown cap (chars)",
+      "type": "number",
+      "required": false,
+      "default": 20000
+    }
+  ]
+}

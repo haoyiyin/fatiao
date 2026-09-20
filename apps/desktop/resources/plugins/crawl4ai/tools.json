@@ -1,0 +1,54 @@
+{
+  "tools": [
+    {
+      "name": "fetch",
+      "description": "Render ONE page in a real Chromium browser and return its Markdown (JS-heavy pages, SPAs, bot-protected pages that web.fetch cannot read). Set screenshot=true to also save a PNG. 用真实浏览器抓单页 → Markdown（JS 渲染/防爬页面用这个）。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "Absolute http(s) URL." },
+          "markdown": { "type": "string", "description": "raw = cleaned full page (default) | fit = pruned/deduped body text.", "enum": ["raw", "fit"] },
+          "css-selector": { "type": "string", "description": "Only extract this CSS selector (e.g. main article)." },
+          "wait-for": { "type": "string", "description": "Wait for this CSS selector or JS expression before reading the DOM (e.g. css:.loaded)." },
+          "screenshot": { "type": "boolean", "description": "Save a full-page PNG next to the markdown (needs out-dir)." },
+          "filter": { "type": "string", "description": "on (default) = build a pruned fit_markdown too; off = raw only.", "enum": ["on", "off"] },
+          "out-dir": { "type": "string", "description": "Where to write files. Pass your session working directory (run `pwd` in bash) so the result can be published with artifact.import. Omitted = a folder under the app data dir (not importable)." },
+          "max-chars": { "type": "integer", "minimum": 500, "maximum": 200000, "description": "Cap on the markdown returned inline (default 20000). The file on disk is never truncated." },
+          "page-timeout": { "type": "integer", "description": "Per-page timeout in ms (5000-120000, default 30000)." }
+        },
+        "required": ["url"]
+      }
+    },
+    {
+      "name": "crawl",
+      "description": "Crawl a site breadth-first from a start URL: renders up to max-pages pages, writes one Markdown file per page plus index.md into out-dir. Returns the file list (no bodies) so the agent can publish them. 从起始 URL 站内深爬，逐页写 Markdown 文件 + index.md。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": { "type": "string", "description": "Start URL (its host is the crawl root)." },
+          "out-dir": { "type": "string", "description": "Directory for the markdown files. Pass your session working directory (run `pwd` in bash) so artifact.import can publish them; omitted = a folder under the app data dir." },
+          "max-depth": { "type": "integer", "minimum": 0, "maximum": 3, "description": "Link depth from the start URL (default 1)." },
+          "max-pages": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Page cap (default 5)." },
+          "include-external": { "type": "boolean", "description": "Follow links to other hosts too (default false)." },
+          "markdown": { "type": "string", "description": "raw | fit (default fit = pruned body text).", "enum": ["raw", "fit"] },
+          "filter": { "type": "string", "description": "on (default) | off — build the pruned fit markdown.", "enum": ["on", "off"] },
+          "time-budget": { "type": "integer", "minimum": 10, "maximum": 105, "description": "Seconds before the crawl returns partial results (default 90)." }
+        },
+        "required": ["url"]
+      }
+    },
+    {
+      "name": "status",
+      "description": "Runtime state of the crawler: whether the private Python runtime is installed, which browser is used, worker health and the install log. action=install starts the (large) first-time setup; action=install-browsers downloads playwright Chromium when no Chrome/Edge exists; action=check proves the worker answers. 查看/安装爬虫运行环境。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "description": "state (default) | install | install-browsers | check | restart | stop.", "enum": ["state", "install", "install-browsers", "check", "restart", "stop"] }
+        }
+      }
+    }
+  ]
+}

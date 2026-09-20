@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+// pluginPacks.selfcheck — structure + wiring checks for the disk packs under
+// apps/desktop/resources/plugins/ (pure consumers; no host imports here).
+//
+// Catches the failure modes that otherwise only blow up at app boot or in the
+// renderer:
+//   - plugin.json unparseable / id ≠ directory slug / declared brick file missing
+//   - tools.json tool rejected by the host's flat-schema rules, or a
+//     kind:'native' tool that backend.js never registers (boot-time throw)
+//   - ui/client.js that cannot be evaluated (static import, JSX, TDZ) or that
+//     registers nothing / returns no disposer
+//   - the shared pythonenv.mjs drifting between packs that ship copies of it
+//   - worker.py syntax errors (best effort: only when a python3 is on PATH)
+
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const PACKS_DIR = join(ROOT, 'resources', 'plugins')
+
+const SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+const DESKTOP_BRIDGE_SLUG = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/
+const TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'memory', 'desktop', 'todo', 'ask', 'native']
+// Kinds whose parameter shape is validated at execute time, not by the flat gate.
+const PARAM_SHAPE_EXEMPT = new Set(['retrieval', 'desktop', 'ask'])
+const SCALARS = new Set(['string', 'number', 'integer', 'boolean'])
+// Mirrors pluginManifest.declaredBricksPresent: i18n has no required file.
+const BRICK_FILES = { provider: 'provider.json', tools: 'tools.json', ui: 'ui/client.js' }
+
+let passed = 0
+let failed = 0
+const fails = []
+
+function check(name, fn) {
+  try {
+    fn()
+    passed++
+  } catch (e) {
+    failed++
+    fails.push(`${name}: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg)
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, 'utf-8'))
+}
+
+// Host-side flat-schema rule (src/main/pluginToolSpec.ts validParamSchema).
+function flatSchemaOk(schema) {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
+  if (schema.type !== 'object') return false
+  if (schema.$ref !== undefined || schema.anyOf !== undefined) return false
+  if (schema.properties === undefined) return true
+  for (const [key, prop] of Object.entries(schema.properties)) {
+    if (!SAFE_SLUG.test(key)) return false
+    if (!prop || typeof prop !== 'object' || Array.isArray(prop)) return false
+    if (!SCALARS.has(String(prop.type))) return false
+    if (prop.type === 'object' || prop.type === 'array') return false
+    if (prop.$ref !== undefined || prop.anyOf !== undefined) return false
+  }
+  return true
+}
+
+const stubReact = {
+  createElement: (type, props, ...children) => ({ type, props, children }),
+  useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+  useEffect: () => {},
+  useCallback: (fn) => fn,
+  useMemo: (fn) => fn(),
+  useRef: (v) => ({ current: v }),
+}
+// Unknown antd exports resolve to inert host tags; knob-heavy members get
+// explicit shapes so packs that use them (App.useApp, Typography, message) load.
+const stubAntd = new Proxy(
+  {
+    Typography: { Text: 'span', Title: 'h5', Paragraph: 'p', Link: 'a' },
+    App: { useApp: () => ({ message: {}, modal: {}, notification: {} }) },
+    message: { success: () => {}, error: () => {}, info: () => {}, warning: () => {} },
+    notification: { open: () => {}, error: () => {}, success: () => {} },
+    Radio: { Group: 'div', Button: 'button' },
+    Select: Object.assign(() => null, { Option: () => null }),
+    Modal: { confirm: () => {} },
+    Empty: 'div', List: Object.assign(() => null, { Item: () => null }),
+    Alert: 'div', Space: 'div', Tag: 'span', Tooltip: 'div', Card: 'div', Form: Object.assign(() => null, { Item: () => null, useForm: () => [{}] }),
+    Button: 'button', Input: 'input', Switch: 'input', Table: 'table', Tabs: 'div', Collapse: 'div',
+  },
+  { get: (target, prop) => (prop in target ? target[prop] : 'div') },
+)
+
+const slugs = readdirSync(PACKS_DIR, { withFileTypes: true })
+  .filter((e) => e.isDirectory() && existsSync(join(PACKS_DIR, e.name, 'plugin.json')))
+  .map((e) => e.name)
+  .sort()
+
+assert(slugs.length > 0, 'no packs found under resources/plugins')
+
+const pythonenvHashes = new Map()
+const workers = []
+
+for (const slug of slugs) {
+  const dir = join(PACKS_DIR, slug)
+  let manifest = null
+
+  check(`${slug} plugin.json`, () => {
+    assert(SAFE_SLUG.test(slug), `directory slug is not a safe slug: ${slug}`)
+    manifest = readJson(join(dir, 'plugin.json'))
+    assert(manifest.id === slug, `manifest id '${manifest.id}' !== directory '${slug}'`)
+    assert(manifest.api === 2, `api must be 2 (got ${manifest.api})`)
+    assert(typeof manifest.name === 'string' && manifest.name.length > 0, 'name required')
+    assert(/^\d+\.\d+\.\d+/.test(String(manifest.version)), 'version must be semver')
+    for (const brick of manifest.bricks || []) {
+      const file = BRICK_FILES[brick]
+      assert(file !== undefined || brick === 'i18n', `unknown brick '${brick}'`)
+      if (file) assert(existsSync(join(dir, file)), `declared brick '${brick}' but ${file} missing`)
+    }
+  })
+
+  const toolsPath = join(dir, 'tools.json')
+  if (existsSync(toolsPath)) {
+    let tools = []
+    check(`${slug} tools.json`, () => {
+      tools = readJson(toolsPath).tools
+      assert(Array.isArray(tools), 'tools must be an array')
+      const backend = existsSync(join(dir, 'backend.js')) ? readFileSync(join(dir, 'backend.js'), 'utf-8') : ''
+      for (const tool of tools) {
+        const nameOk = tool.kind === 'desktop' ? DESKTOP_BRIDGE_SLUG.test(tool.name) : SAFE_SLUG.test(tool.name)
+        assert(typeof tool.name === 'string' && nameOk, `bad tool name: ${tool.name}`)
+        assert(typeof tool.description === 'string' && tool.description.trim().length > 0, `${tool.name}: description required`)
+        assert(TOOL_KINDS.includes(tool.kind), `${tool.name}: bad kind ${tool.kind}`)
+        if (tool.kind === 'native') {
+          assert(backend.includes(`registerTool('${tool.name}'`), `${tool.name}: native tool not registered in backend.js`)
+        }
+        if (!PARAM_SHAPE_EXEMPT.has(tool.kind) && tool.parameters !== undefined) {
+          assert(flatSchemaOk(tool.parameters), `${tool.name}: parameters must be a flat schema`)
+        }
+      }
+    })
+  }
+
+  const clientPath = join(dir, 'ui', 'client.js')
+  if (existsSync(clientPath)) {
+    check(`${slug} ui/client.js dry-run`, () => {
+      const registered = []
+      const ctx = {
+        slots: { register: (meta, comp) => (registered.push({ meta, comp }), () => {}) },
+        t: (k) => k,
+        chrome: { get: () => true },
+        config: {},
+        assets: { readCache: async () => ({ ok: false }), writeCache: () => {}, read: async () => ({}) },
+        fatiao: { on: () => () => {}, off: () => {} },
+        settings: { locale: 'zh' },
+        net: { fetch: async () => ({ ok: false }) },
+      }
+      const mount = new Function('React', 'antd', readFileSync(clientPath, 'utf-8'))(stubReact, stubAntd)
+      assert(typeof mount === 'function', 'client.js must return a (ctx) => disposer function')
+      const disposer = mount(ctx)
+      assert(typeof disposer === 'function', 'mount(ctx) must return a disposer')
+      assert(registered.length > 0, 'client.js registered no slots')
+      for (const entry of registered) {
+        assert(typeof entry.meta?.name === 'string', 'slot registration needs a name')
+        entry.comp({}) // may render null when self-gated — must not throw
+      }
+      disposer()
+    })
+  }
+
+  const pyenv = join(dir, 'pythonenv.mjs')
+  if (existsSync(pyenv)) {
+    pythonenvHashes.set(slug, createHash('sha256').update(readFileSync(pyenv)).digest('hex'))
+  }
+  const worker = join(dir, 'worker.py')
+  if (existsSync(worker)) workers.push(worker)
+}
+
+check('pythonenv.mjs copies are byte-identical', () => {
+  const unique = new Set(pythonenvHashes.values())
+  assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
+})
+
+check('worker.py syntax (best effort)', () => {
+  let python = null
+  for (const candidate of ['python3', 'python']) {
+    try {
+      execFileSync(candidate, ['-c', 'print(1)'], { stdio: 'pipe' })
+      python = candidate
+      break
+    } catch {
+      /* keep looking */
+    }
+  }
+  if (!python || workers.length === 0) return
+  // PYTHONPYCACHEPREFIX keeps __pycache__ out of the pack dirs (they are
+  // uploaded verbatim to the workshop).
+  const cache = mkdtempSync(join(tmpdir(), 'fatiao-pycache-'))
+  try {
+    for (const file of workers) {
+      execFileSync(python, ['-m', 'py_compile', file], { stdio: 'pipe', env: { ...process.env, PYTHONPYCACHEPREFIX: cache } })
+    }
+  } finally {
+    rmSync(cache, { recursive: true, force: true })
+  }
+})
+
+console.log(`pluginPacks: ${passed} passed, ${failed} failed (${slugs.length} packs)`)
+for (const f of fails) console.log('  FAIL ' + f)
+process.exit(failed === 0 ? 0 : 1)
