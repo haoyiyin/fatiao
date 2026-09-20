@@ -28,6 +28,7 @@ import {
 import { useConfirmFullPermission } from './permissionConfirm'
 import { dropRemovedStaged } from './dropStagedUpload'
 import QueueStrip from './QueueStrip'
+import { ContextUsageRing } from './ContextUsageRing'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -635,6 +636,11 @@ export default function ChatComposer({
         </div>
         <div className="ft-composer-model-row">
         <div className="ft-composer-bottom-right">
+        <ContextUsageRing
+          usage={activeSession?.contextUsage ?? null}
+          selectedWindow={options.find((o) => o.value === displayModelValue)?.contextWindow}
+          locale={locale}
+        />
         {modelTaken ? (
           <HostSlotOutlet name="conversation.input.model" />
         ) : (

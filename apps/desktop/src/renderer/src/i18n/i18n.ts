@@ -53,6 +53,10 @@ export type MessageKey =
   | 'composer.model.noneConfigured'
   | 'composer.model.placeholder'
   | 'composer.model.deleted'
+  | 'composer.context.usage'
+  | 'composer.context.unknown'
+  | 'composer.context.over'
+  | 'composer.context.compacting'
   | 'composer.kbLabel'
   | 'hero.noSelection.title'
   | 'hero.noSelection.sub'
@@ -437,6 +441,10 @@ const zh: Record<MessageKey, string> = {
   'composer.model.noneConfigured': '请先在设置中添加模型',
   'composer.model.placeholder': '选择模型',
   'composer.model.deleted': '已删除',
+  'composer.context.usage': '上下文 {used} / {window}（{percent}%）',
+  'composer.context.unknown': '上下文用量未知（发送后显示）',
+  'composer.context.over': '已超出所选模型窗口，发送时会先压缩历史',
+  'composer.context.compacting': '正在压缩上下文…',
   'composer.kbLabel': '知识库',
   'hero.noSelection.title': '新建任务',
   'hero.noSelection.sub': '一句话描述你的目标，Fatiao直接动手——生成文档、表格、演示文稿等成果，或读写本地文件',
@@ -814,6 +822,10 @@ const en: Record<MessageKey, string> = {
   'composer.model.noneConfigured': 'Add a model in Settings first',
   'composer.model.placeholder': 'Select model',
   'composer.model.deleted': 'deleted',
+  'composer.context.usage': 'Context {used} / {window} ({percent}%)',
+  'composer.context.unknown': 'Context usage unknown (shown after you send)',
+  'composer.context.over': "Over the selected model's window — history will be compacted before sending",
+  'composer.context.compacting': 'Compacting context…',
   'composer.kbLabel': 'KB',
   'hero.noSelection.title': 'New Task',
   'hero.noSelection.sub': 'Describe your goal — Fatiao gets it done: create documents, spreadsheets, presentations and other deliverables, or work with local files',

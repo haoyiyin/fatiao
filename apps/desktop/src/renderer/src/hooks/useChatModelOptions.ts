@@ -6,6 +6,9 @@ export interface ChatModelOption {
   value: string // `${providerId}::${modelId}`
   providerId: string
   modelId: string
+  /** Model context window in tokens (composer gauge denominator). Aggregated
+   *  models carry the lower bound of their pool. */
+  contextWindow?: number
 }
 
 function asResult<T>(raw: unknown): { ok: true; value: T } | { ok: false; message: string } {
@@ -34,11 +37,11 @@ let inflight: Promise<ChatModelOption[]> | null = null
 
 async function fetchOptions(): Promise<ChatModelOption[]> {
   const [listRes, customRes, statusRes, providersRes] = await Promise.all([
-    asResult<{ models: Array<{ providerId: string; id: string; name?: string }> }>(
+    asResult<{ models: Array<{ providerId: string; id: string; name?: string; contextWindow?: number }> }>(
       await window.api.modelAuthListModels()
     ),
     asResult<{
-      models: Array<{ id: string; name: string; modelId: string; hasKey: boolean }>
+      models: Array<{ id: string; name: string; modelId: string; hasKey: boolean; contextWindow?: number }>
     }>(await window.api.modelAuthListCustomModels()),
     asResult<{ credentials: Array<{ providerId: string; configured: boolean }> }>(
       await window.api.modelAuthStatus()
@@ -78,6 +81,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
         value,
         providerId: m.id,
         modelId: m.modelId,
+        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
       })
     }
   }
@@ -96,6 +100,7 @@ async function fetchOptions(): Promise<ChatModelOption[]> {
         value,
         providerId: m.providerId,
         modelId: m.id,
+        ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
       })
     }
   }

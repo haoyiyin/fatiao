@@ -24,6 +24,7 @@ import {
   type MemoryLearnDeps,
 } from './memory/memoryLearn'
 import { appendDiag } from './agentDiag'
+import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
@@ -330,6 +331,37 @@ export async function runPiGoal(
   let session: AgentSession
   let sessionManager: SessionManager
 
+  /**
+   * Shrinking-window guard, called before every model switch.
+   *
+   * pi's own overflow recovery summarizes with `session.model` — i.e. AFTER the
+   * switch that would be the small model, and since the summarization request
+   * carries the whole discarded history in one call it overflows again and the
+   * run dies. Compacting while the outgoing (larger) model is still selected is
+   * the difference between recovery and a hard failure. Candidates are resolved
+   * here because only this layer knows the model registry + the transcript.
+   */
+  const compactBeforeSwitch = async (
+    target: Model<any>,
+    live: AgentSession,
+    manager: SessionManager,
+  ): Promise<void> => {
+    const candidates: Model<any>[] = []
+    const current = live.model as Model<any> | undefined
+    if (current) candidates.push(current)
+    const prev = lastAssistantModelFromEntries(manager.getBranch())
+    if (prev && (!current || current.id !== prev.modelId || current.provider !== prev.providerId)) {
+      try {
+        candidates.push(resolveModel(modelRuntime, prev.providerId, prev.modelId))
+      } catch {
+        // previous model no longer resolvable — the live one is all we have
+      }
+    }
+    await compactBeforeWindowDrop(live, target, candidates, {
+      onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, live, { compacting: busy }),
+    })
+  }
+
   if (cached && cached.skillFingerprint === skillFingerprint) {
     // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
     // the same sessionId, so a streaming resident session should never be
@@ -346,7 +378,8 @@ export async function runPiGoal(
     const cur = cached.session.model
     if (!cur || cur.provider !== llm.provider || cur.id !== llm.model) {
       try {
-        await cached.session.setModel(model)
+        await compactBeforeSwitch(model, cached.session, cached.manager)
+        if (cached.session.model !== model) await cached.session.setModel(model)
       } catch (e) {
         const raw = e instanceof Error ? e.message : String(e)
         const c = classifyAgentError(raw || '模型切换失败')
@@ -393,6 +426,10 @@ export async function runPiGoal(
       lastUsedAt: Date.now(),
       skillFingerprint,
     })
+    // Cold start still loads the existing transcript from disk: a context that no
+    // longer fits the requested model's window must be compacted while a model
+    // that CAN hold it (the one recorded in the transcript) is selected.
+    await compactBeforeSwitch(model, session, sessionManager)
     // Attach the always-on forwarder at session creation (Phase 2 / Slice 2.1).
     attachResidentForwarder(sessionId, session)
   }
@@ -531,6 +568,8 @@ export async function runPiGoal(
         const am = msg as import('@earendil-works/pi-ai').AssistantMessage
         if (am.stopReason) lastStopReason = am.stopReason
         if (am.errorMessage) lastErrorMessage = am.errorMessage
+        // Context gauge: every assistant turn carries fresh provider usage.
+        emitContextUsage(emit, sessionId, runId, session)
         // Memory learn: review assistant turn content
         if (memoryDeps && assistantTextAccum) {
           onAssistantTurnEnd(memoryDeps, assistantTextAccum)
@@ -544,6 +583,17 @@ export async function runPiGoal(
         lastStopReason = 'error'
         lastErrorMessage = event.finalError
       }
+    }
+
+    // Context gauge: compaction is silent on the wire today — surface it so the
+    // composer ring can say "compacting" instead of showing stale numbers.
+    if (event.type === 'compaction_start') {
+      emitContextUsage(emit, sessionId, runId, session, { compacting: true })
+      return
+    }
+    if (event.type === 'compaction_end') {
+      emitContextUsage(emit, sessionId, runId, session)
+      return
     }
 
     if (event.type === 'message_update') {
@@ -641,6 +691,10 @@ export async function runPiGoal(
     onUserMessage(sessionId, goal)
   }
 
+  // Context gauge: seed the ring for this run (post edit-last-user reset, so a
+  // branched/shrunk context reports the post-branch size).
+  emitContextUsage(emit, sessionId, runId, session)
+
   try {
     await runWithAskUserContext(sessionId, () =>
       runWithTodoContext(sessionId, () =>
@@ -714,6 +768,8 @@ export async function runPiGoal(
     }
 
     await finishLearn()
+    // Context gauge: final snapshot before the terminal emit.
+    emitContextUsage(emit, sessionId, runId, session)
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
     // Follow-ups scheduled by agentIpc (host) after return — keeps done instant + one code path.
     appendDiag(dataRoot, {

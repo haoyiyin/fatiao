@@ -1,5 +1,6 @@
 import * as readline from 'readline'
 import type { AgentSessionEvent } from '@earendil-works/pi-coding-agent'
+import type { Model } from '@earendil-works/pi-ai/compat'
 import { resolveModel } from '../resolveModel'
 import { resolveLlmConfig } from '../llmConfig'
 import { setSettingsDataRoot } from '../../settings/store'
@@ -8,6 +9,7 @@ import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
 import type { AgentEvent } from '../types'
+import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import { classifyAgentError } from '../agentErrors'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
@@ -587,6 +589,38 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   }
 
   let session: PiSessionHandle
+
+  // Slice 2: stamp the current turn marker onto every forwarded event so the host
+  // conversion (workerHost) preserves parity with the in-process AgentEvent shape.
+  // Hoisted above the session-reuse block so the pre-switch compaction guard can
+  // report its `compacting` state while the outgoing model is still selected.
+  const emit = (event: AgentEvent): void => {
+    send({ type: 'event', event: workerStampEvent(sessionId, runId, event) })
+  }
+
+  /**
+   * Shrinking-window guard (mirror of runPiGoal): pi's overflow recovery
+   * summarizes with `session.model`, so compacting BEFORE switching to a smaller
+   * window is the difference between recovery and `Context overflow recovery
+   * failed…`. Candidates are resolved here (only this layer has the registry).
+   */
+  const compactBeforeSwitch = async (target: Model<any>): Promise<void> => {
+    const candidates: Model<any>[] = []
+    const current = session.model as Model<any> | undefined
+    if (current) candidates.push(current)
+    const prev = lastAssistantModelFromEntries(sessionManager.getBranch())
+    if (prev && (!current || current.id !== prev.modelId || current.provider !== prev.providerId)) {
+      try {
+        candidates.push(resolveModel(modelRuntime, prev.providerId, prev.modelId))
+      } catch {
+        // previous model no longer resolvable — the live one is all we have
+      }
+    }
+    await compactBeforeWindowDrop(session, target, candidates, {
+      onCompactingChange: (busy) => emitContextUsage(emit, sessionId, runId, session, { compacting: busy }),
+    })
+  }
+
   if (activeSession) {
     // Slice 3.1: reuse the resident session across runs (no dispose between runs).
     session = activeSession
@@ -595,7 +629,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     const cur = session.model
     if (!cur || cur.provider !== model.provider || cur.id !== model.id) {
       try {
-        await session.setModel(model)
+        await compactBeforeSwitch(model)
+        if (session.model !== model) await session.setModel(model)
       } catch (err) {
         const c = classifyAgentError(err instanceof Error ? err.message : String(err))
         return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
@@ -614,6 +649,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // Attach the resident forwarder once; it survives the run (session is resident).
     attachResidentForwarder(session)
     activeSession = session
+    // Cold start still rehydrates the transcript from disk; a context that no
+    // longer fits the requested window must be compacted while a model that CAN
+    // hold it (the one recorded in the transcript) is selected.
+    await compactBeforeSwitch(model)
   }
   // Track the hash that built the current session's extensionFactories/defineTool
   // bindings so the next run can detect schema drift. Stored even when reuse is
@@ -646,12 +685,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       tasks: start.initialTodoState.tasks.map((t) => ({ ...t })),
       nextId: start.initialTodoState.nextId || 1,
     })
-  }
-
-  // Slice 2: stamp the current turn marker onto every forwarded event so the host
-  // conversion (workerHost) preserves parity with the in-process AgentEvent shape.
-  const emit = (event: AgentEvent): void => {
-    send({ type: 'event', event: workerStampEvent(sessionId, runId, event) })
   }
 
   // Slice 2A: exactly ONE bounded prompt row per run, emitted here (emit now
@@ -754,6 +787,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         const am = msg as import('@earendil-works/pi-ai').AssistantMessage
         if (am.stopReason) lastStopReason = am.stopReason
         if (am.errorMessage) lastErrorMessage = am.errorMessage
+        // Context gauge: every assistant turn carries fresh provider usage.
+        emitContextUsage(emit, sessionId, runId, session)
         // Mirror host: trigger background review on each assistant turn end
         if (memoryDeps && assistantTextAccum) {
           onAssistantTurnEnd(memoryDeps, assistantTextAccum)
@@ -765,6 +800,15 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         lastStopReason = 'error'
         lastErrorMessage = e.finalError
       }
+    }
+    // Context gauge: mirror the host — compaction is otherwise silent on the wire.
+    if (e.type === 'compaction_start') {
+      emitContextUsage(emit, sessionId, runId, session, { compacting: true })
+      return
+    }
+    if (e.type === 'compaction_end') {
+      emitContextUsage(emit, sessionId, runId, session)
+      return
     }
     // Builtin tools (read/bash/edit/write) execute inside the worker; bridged
     // tools execute on the host which synthesizes their tool_start/tool_end.
@@ -827,6 +871,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       onUserMessage(sessionId, goal)
     }
 
+    // Context gauge: seed the ring for this run (mirrors runPiGoal).
+    emitContextUsage(emit, sessionId, runId, session)
+
     await runWithTodoContext(sessionId, () =>
       runWithSubagentContext(sessionId, () => session.prompt(goal)),
     )
@@ -856,6 +903,8 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     }
+    // Context gauge: final snapshot before the terminal emit.
+    emitContextUsage(emit, sessionId, runId, session)
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
     // ── End-of-run learn BEFORE any terminal emit ──

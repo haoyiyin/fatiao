@@ -1276,6 +1276,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         setSubagentTick((t) => t + 1)
         return
       }
+      if (event.kind === 'context_usage' && event.contextUsage) {
+        // Superseded-run guard mirrors todo/subagent: a stale ring snapshot from
+        // a previous run must not overwrite the live one.
+        if (live && event.runId !== live) return
+        dispatch({
+          type: 'session/setContextUsage',
+          sessionId: event.sessionId,
+          contextUsage: event.contextUsage,
+        })
+        return
+      }
       if (event.kind === 'user_message' && event.text) {
         const sid = event.sessionId
         const cur = storeRef.current.sessions.find((s) => s.id === sid)
@@ -1782,11 +1793,20 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         let lastSubagent: AgentEvent | undefined
         let lastFollowUps: AgentEvent | undefined
         let lastAskUser: AgentEvent | undefined
+        let lastContextUsage: AgentEvent | undefined
         for (const ev of events) {
           if (ev.kind === 'todo' && Array.isArray(ev.tasks)) lastTodo = ev
           if (ev.kind === 'subagent' && Array.isArray(ev.agents)) lastSubagent = ev
           if (ev.kind === 'follow_ups') lastFollowUps = ev
           if (ev.kind === 'ask_user' && ev.requestId && ev.askKind && ev.title) lastAskUser = ev
+          if (ev.kind === 'context_usage' && ev.contextUsage) lastContextUsage = ev
+        }
+        if (lastContextUsage) {
+          dispatch({
+            type: 'session/setContextUsage',
+            sessionId: sid,
+            contextUsage: lastContextUsage.contextUsage!,
+          })
         }
         if (lastTodo) {
           todoBySessionRef.current.set(sid, {

@@ -398,17 +398,32 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
       const customNameById = new Map(
         listCustomModelMetas().map((m) => [m.id, m.name] as const),
       )
-      const withCustomName = (pid: string, id: string, name?: string): ModelRow => ({
+      const withCustomName = (pid: string, id: string, name?: string, contextWindow?: number, maxTokens?: number): ModelRow => ({
         providerId: pid,
         id,
         name: pid.startsWith('custom_') ? (customNameById.get(pid) ?? name) : name,
+        ...(typeof contextWindow === 'number' && contextWindow > 0 ? { contextWindow } : {}),
+        ...(typeof maxTokens === 'number' && maxTokens > 0 ? { maxTokens } : {}),
       })
+
+      // Custom models keep their declared window in settings (not in pi's catalog).
+      const customMetaById = new Map(listCustomModelMetas().map((m) => [m.id, m] as const))
+      const withMeta = (pid: string, m: { id: string; name?: string; contextWindow?: number; maxTokens?: number }): ModelRow => {
+        const meta = customMetaById.get(pid)
+        return withCustomName(
+          pid,
+          m.id,
+          m.name,
+          m.contextWindow ?? meta?.contextWindow,
+          m.maxTokens ?? meta?.maxTokens,
+        )
+      }
 
       let models: ModelRow[]
       if (providerId) {
-        models = runtime.getModels(providerId).map((m) => withCustomName(providerId, m.id, m.name))
+        models = runtime.getModels(providerId).map((m) => withMeta(providerId, m))
       } else {
-        models = runtime.getAvailableSnapshot().map((m) => withCustomName(m.provider, m.id, m.name))
+        models = runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m))
       }
 
       return success({ models })

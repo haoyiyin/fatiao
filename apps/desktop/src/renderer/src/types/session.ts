@@ -123,6 +123,19 @@ export interface Artifact {
   messageId?: string
 }
 
+/** Context-window gauge value (mirrors the main-side `context_usage` payload).
+ *  `contextWindow: 0` = unknown; consumers fall back to the selected model's
+ *  declared window. */
+export interface ContextUsage {
+  tokens: number | null
+  contextWindow: number
+  percent: number | null
+  /** tokens came from the chars/4 estimate, not provider usage. */
+  estimated?: boolean
+  /** compaction in flight; tokens still describe the pre-compaction context. */
+  compacting?: boolean
+}
+
 export interface Session {
   id: string
   title: string
@@ -135,6 +148,9 @@ export interface Session {
   folderName?: string | null
   modelOverride?: ModelOverride | null
   permissionMode?: SessionPermissionMode
+  /** Live context-window gauge (composer ring). Ephemeral — never persisted;
+   *  refilled by `context_usage` agent events or by the transcript backfill. */
+  contextUsage?: ContextUsage | null
   // Generic agent-run mount map; KB ids live at mounts.kb (legacy top-level
   // kb ids removed in S1.3b).
   mounts?: Record<string, unknown>
@@ -231,6 +247,7 @@ export type SessionAction =
   | { type: 'session/rename'; sessionId: string; title: string }
   | { type: 'session/setDir'; sessionId: string; sessionDir: string; createdDate: string; folderName: string }
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
+  | { type: 'session/setContextUsage'; sessionId: string; contextUsage: ContextUsage | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }

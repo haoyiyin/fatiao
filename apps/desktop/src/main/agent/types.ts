@@ -94,6 +94,9 @@ export type AgentEventKind =
   | 'subagent'
   /** Slice 2A: one bounded redacted system-prompt preview per run. */
   | 'prompt'
+  /** Live context-window gauge for the composer (run start /每 assistant usage /
+   *  compaction / run end). Repeats freely — consumers keep the last one. */
+  | 'context_usage'
 
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -171,4 +174,17 @@ export type AgentEvent = {
    * consumers without deltaSeq remain valid.
    */
   deltaSeq?: number
+  /**
+   * context_usage payload: how much of the session model's context window is
+   * consumed. `tokens: null` = not knowable yet (no provider usage this branch);
+   * `estimated` marks a chars/4 fallback; `compacting` marks an in-flight
+   * compaction (tokens still describe the pre-compaction context).
+   */
+  contextUsage?: {
+    tokens: number | null
+    contextWindow: number
+    percent: number | null
+    estimated?: boolean
+    compacting?: boolean
+  }
 }

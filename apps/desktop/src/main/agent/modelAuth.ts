@@ -321,7 +321,15 @@ export type ProviderAuthRow = {
   supportsOauth: boolean
 }
 
-export type ModelRow = { providerId: string; id: string; name?: string }
+export type ModelRow = {
+  providerId: string
+  id: string
+  name?: string
+  /** Model context window in tokens (composer gauge). Aggregated models declare
+   *  the lower bound of their pool (e.g. freeai/auto = 65536). */
+  contextWindow?: number
+  maxTokens?: number
+}
 
 export type ModelAuthStatus = {
   defaultProvider: string

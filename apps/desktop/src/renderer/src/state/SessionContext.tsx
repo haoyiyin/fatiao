@@ -1,5 +1,5 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
-import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride } from '../types/session'
+import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic } from './sessionHistory'
@@ -719,6 +719,13 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
           s.id === action.sessionId ? { ...s, modelOverride: action.modelOverride } : s
         )
       }
+    case 'session/setContextUsage':
+      return {
+        ...state,
+        sessions: state.sessions.map((s) =>
+          s.id === action.sessionId ? { ...s, contextUsage: action.contextUsage } : s
+        )
+      }
     case 'session/setPermissionMode':
       return {
         ...state,
@@ -1144,6 +1151,13 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         // pagination meta from tail fetch
         const tVal = (tRes as { ok?: boolean; value?: { hasMore?: boolean; nextBeforeOffset?: number | null } })?.value
         if (tVal) paginationRef.current.set(sid, { hasMore: !!tVal.hasMore, nextBeforeOffset: tVal.nextBeforeOffset ?? null, loading: false })
+        // Context gauge backfill (restart / history open): only fills a session
+        // that has no live value yet — a run's own context_usage events win.
+        const tUsage = (tRes as { ok?: boolean; value?: { contextUsage?: SessionContextUsage } })?.value
+          ?.contextUsage
+        if (tUsage && !storeRef.current.sessions.find((x) => x.id === sid)?.contextUsage) {
+          rawDispatch({ type: 'session/setContextUsage', sessionId: sid, contextUsage: tUsage })
+        }
         const arr = Array.isArray(transcript) ? transcript : []
         const evs = Array.isArray(uiEvents) ? uiEvents : []
         if (!arr.length && !evs.length) return

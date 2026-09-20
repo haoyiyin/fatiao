@@ -31,6 +31,7 @@ import {
   type UploadValue,
 } from './session/ingest'
 import { stripDisplayAttachmentSuffix } from './agent/attachmentContext'
+import { estimateContextTokens } from './agent/contextUsage'
 
 // ── Result types ──
 type Ok<T> = { ok: true; value: T }
@@ -600,7 +601,24 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const ctx = buildSessionContext(sm.getEntries())
       const all = mapAgentMessages(ctx.messages)
       const { messages, hasMore, nextBeforeOffset } = paginate(all, limit, beforeOffset)
-      return success({ messages, hasMore, nextBeforeOffset })
+      // Context gauge backfill: the tail page also carries how much context window
+      // the session had consumed. `ctx.messages` is the post-compaction context,
+      // so the same chars/4 estimator pi uses reproduces pi's number when the last
+      // assistant carries usage (and an approximation when it does not).
+      // Window is left to the renderer: it owns the currently selected model.
+      const contextUsage =
+        beforeOffset === undefined || beforeOffset === null
+          ? (() => {
+              const est = estimateContextTokens(ctx.messages as unknown[])
+              return {
+                tokens: est.tokens,
+                contextWindow: 0,
+                percent: null,
+                ...(est.estimated ? { estimated: true } : {}),
+              }
+            })()
+          : undefined
+      return success({ messages, hasMore, nextBeforeOffset, ...(contextUsage ? { contextUsage } : {}) })
     } catch (err) {
       console.warn('[session:loadTranscript] failed:', err)
       return success({ messages: [], hasMore: false, nextBeforeOffset: null })

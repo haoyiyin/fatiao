@@ -1306,6 +1306,53 @@ html[data-platform="darwin"] .ft-sidebar-collapsed-brand > * {
   margin-left: auto;
   align-self: flex-end;
 }
+/* Context gauge: left of the model picker; window comes from the selected
+   model, so switching models re-scales it before the run starts. */
+.ft-context-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  cursor: default;
+  color: var(--ft-text-muted);
+}
+.ft-context-ring-arc {
+  transition: stroke-dasharray 0.25s var(--ft-ease, ease);
+}
+.ft-context-ring-idle {
+  color: var(--ft-text-muted);
+  opacity: 0.6;
+}
+.ft-context-ring-ok {
+  color: var(--ft-accent);
+}
+.ft-context-ring-warn {
+  color: #d48806;
+}
+.ft-context-ring-over {
+  color: var(--ft-danger, #ff4d4f);
+}
+.ft-context-ring-busy {
+  animation: ft-context-ring-pulse 1.2s ease-in-out infinite;
+}
+@keyframes ft-context-ring-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.ft-context-ring-tip {
+  max-width: 260px;
+}
+.ft-context-ring-tip-warn {
+  margin-top: 4px;
+  color: #ffb84d;
+}
 .ft-composer-left-col {
   display: flex;
   flex-direction: column;
