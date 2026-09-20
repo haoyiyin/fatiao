@@ -31,7 +31,6 @@ export type SkillRow = {
 export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'caveman',
   'ponytail',
-  'jev-decisions',
   // work
   'fatiao-docs',
   'fatiao-sheets',
