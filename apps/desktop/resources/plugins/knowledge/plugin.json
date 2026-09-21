@@ -4,10 +4,17 @@
   "nameEn": "Knowledge Base",
   "description": "本地知识库：导入文档并向量化，在对话中检索引用知识库内容来回答问题。",
   "descriptionEn": "Local knowledge base: import documents and answer via vector retrieval.",
-  "version": "1.0.0",
+  "version": "1.0.1-bundled",
   "api": 2,
-  "bricks": ["ui", "tools", "i18n"],
-  "pins": { "shell.nav.item": true, "conversation.input.left": true },
+  "bricks": [
+    "ui",
+    "tools",
+    "i18n"
+  ],
+  "pins": {
+    "shell.nav.item": true,
+    "conversation.input.left": true
+  },
   "capabilities": {
     "knowledge": true,
     "retrieval": true,
@@ -15,5 +22,7 @@
       "template": "\n## Knowledge bases\nThe following knowledge bases are mounted:\n{{kbs}}\nAnswers may be in these KBs. For document or data queries, call plugin.knowledge.ask first; kbIds must be the exact ids listed above. When quoting a retrieved chunk, cite the source filename; only cite when score < 1.2, otherwise say there are no relevant notes. Do not invent knowledge-base content."
     }
   },
-  "purge": ["knowledge"]
+  "purge": [
+    "knowledge"
+  ]
 }

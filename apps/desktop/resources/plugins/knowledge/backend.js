@@ -320,6 +320,18 @@ function kbApplyEmbedConfig() {
 }
 
 // ── PBS on-demand bootstrap (S11) ──
+// Printed once at load: which revision of the pack is running and whether the payload
+// that ships inside it is present. Device-side debugging used to be guesswork.
+try {
+  console.log(
+    '[knowledge] bundled payload revision 1.0.1 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+      ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
+      ' models=' + existsSync(new URL('./models', import.meta.url)),
+  )
+} catch {
+  /* logging must never break the pack */
+}
+
 const PBS_RELEASE = '20260825'
 const PY_VER = '3.12.14'
 const PBS_BASE = `https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}`
