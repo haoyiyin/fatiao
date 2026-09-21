@@ -152,7 +152,11 @@ export function isFreshInstall(dataRoot: string, existsAt: (p: string) => boolea
 // deepseek-web / doubao-web ship AND auto-subscribe like freeai — seed gives
 // the offline baseline, the workshop subscription keeps the Steam copy in
 // sync for updates/reinstall.
-export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows'])
+// Packs whose payload ships inside the app package (models/runtime/wheels/tesseract
+// or the computer-use driver). Auto-subscribing them would download ~1.8 GB on the
+// first launch and then let the sync overwrite the bundled copy, which is exactly the
+// wait this avoids. They stay published for manual install/updates from the panel.
+export const AUTO_SUBSCRIBE_SKIP_PLUGINS = new Set<string>(['windows', 'decisions', 'knowledge', 'computer-use'])
 
 /**
  * Pure plan: which catalog entries to subscribe given tombstones + the
