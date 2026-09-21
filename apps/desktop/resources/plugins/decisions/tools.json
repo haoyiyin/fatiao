@@ -1,0 +1,98 @@
+{
+  "tools": [
+    {
+      "name": "decide",
+      "description": "Typed judgment with calibrated probabilities instead of generated prose: give a state and either a validated `preset` (recommended) or your own `questions-json`, and get answers back for choice / noul / score questions. Two engines can be active — a local model (default, no key, no network) or cloud Jev (needs a key); `plugin.decisions.status` says which one runs. Presets (pass their name in `preset`):\n- `triage` — support ticket: intent(choice) + urgency(score) + churn(noul) + refund(noul)\n- `email` — inbox: category(choice) + spam(noul) + phishing(noul) + needs_reply(noul)\n- `guard` — input guardrails: jailbreak / injection / sensitive (noul) + harm(score)\n\n`questions-json` is a JSON object of {id: {type, instructions, criteria}}: `choice` (criteria with 2-20 options), `score` (ordered list of 2-20 levels) or `noul` (no criteria; returns P(yes)). Reference the state inside instructions as `state` in backticks. All questions are answered in one request.\n\nWording matters more than anything else for accuracy: prefer a preset; if you must author questions, avoid \"does X threaten to Y\" noul phrasings (verified to fail) and never attach true/false criteria to noul.\nReach for it when the candidate list is already in hand and only the judgment is missing, and when the same judgment repeats per item (each email, each row, each tick) — enumerate candidates, do the arithmetic and retrieval in code, and keep the final action + its verification in the caller.\n类型化判断：给状态和问题，返回带概率的答案；本地或云端引擎由插件设置决定。候选已经列好、只差一个判断时用它；同一个判断要逐条重复时用它；算数与检索留在代码里，最终动作与校验留在调用方。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "The text, email, ticket, JSON or observation to judge. Plain text or a JSON string."
+          },
+          "preset": {
+            "type": "string",
+            "enum": [
+              "triage",
+              "email",
+              "guard"
+            ],
+            "description": "A validated question set (recommended). Ignored when questions-json is given."
+          },
+          "lang": {
+            "type": "string",
+            "description": "Locale for the preset wording: zh, zh-hant, en, ja, ko, es, ru, vi, ar. Default: plugin config, else the state looks non-English -> zh is not assumed; defaults to en."
+          },
+          "questions-json": {
+            "type": "string",
+            "description": "Your own questions as a JSON string: {\"qid\": {\"type\": \"choice|score|noul\", \"instructions\": \"...\", \"criteria\": {...}}}."
+          },
+          "gate": {
+            "type": "number",
+            "description": "Optional probability gate 0-1. Answers below it are reported in `review` instead of `answers`, so you can route them to a human."
+          }
+        },
+        "required": [
+          "state"
+        ]
+      }
+    },
+    {
+      "name": "gui-step",
+      "description": "One GUI step for a browser or desktop loop: pass the goal plus an INDEXED element table observed from the host (DOM / accessibility tree / WebMCP site tools) and get back a single action and the element index to apply it to.\n\nContract, measured with the local engine: it decides well among 2-5 SIMILAR candidates whose verdict is spelled out in the text (put your computed verdict into each element's `value` or `name`, e.g. \"Safe. Best progress toward food.\", \"required and still empty\", \"blocked: required fields are still empty\"). It does NOT plan multi-step GUI work: on a five-field form it returned near-uniform probabilities and picked the submit option even when that option said it was blocked. So plan the steps yourself (or in code) and use this for the choice; never let its DONE decide success. The cloud engine is better at the planning-shaped variant, but the rule stands: verify independently.\n\nIt never writes text: when the action is TYPE_TEXT, generate the value yourself and apply it with browser.type / plugin.computer-use.use.\n\nelements-json: JSON array of {\"index\",\"role\",\"name\",\"value\",\"state\",\"enabled\"} — roles lowercase (button, link, textbox, combobox, checkbox, ...), values and states included. Cap 250.\n浏览器/桌面单步决策：给目标 + 带编号元素表，返回一个动作与元素下标。只做选择，不做规划。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "goal": {
+            "type": "string",
+            "description": "The user's whole goal, unchanged (not just this step)."
+          },
+          "elements-json": {
+            "type": "string",
+            "description": "JSON array of {\"index\",\"role\",\"name\",\"value\",\"state\",\"enabled\"} for every observed element (cap 250)."
+          },
+          "history": {
+            "type": "string",
+            "description": "Recent actions, one per line (e.g. 'CLICK [7]', 'TYPE_TEXT [3] \"Zurich\"')."
+          },
+          "ops": {
+            "type": "string",
+            "description": "Comma-separated operations to offer, default all. Narrow it when the host cannot perform some (e.g. 'CLICK,DONE,BLOCKED')."
+          },
+          "page-text": {
+            "type": "string",
+            "description": "Optional visible text for context (untrusted; truncated to 1200 chars)."
+          }
+        },
+        "required": [
+          "goal",
+          "elements-json"
+        ]
+      }
+    },
+    {
+      "name": "status",
+      "description": "Decision engine state: which engine is active (local model or cloud Jev), whether the local runtime and model are ready, whether the cloud endpoint/key/model are configured, and the install log. action=install / warmup / restart / stop apply to the local engine; action=check validates configuration (for cloud it does not make a paid call); action=state (default) reports. 查看决策引擎状态：当前引擎、本地运行环境与云端配置是否就绪。",
+      "kind": "native",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "state",
+              "check",
+              "install",
+              "restart",
+              "stop",
+              "warmup"
+            ],
+            "description": "state (default) reports; install starts setup; check runs a warmup; restart/stop control the worker."
+          }
+        }
+      }
+    }
+  ]
+}

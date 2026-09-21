@@ -111,6 +111,17 @@ apps/desktop/dist-helper-x64/
 
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
+# laya: heavy assets are staged into the app data root (see stage-decisions-workshop.mjs),
+# never into the repo; the probe cache and generated runtime state stay out of git too.
+apps/desktop/resources/plugins/decisions/models/
+apps/desktop/resources/plugins/decisions/runtime/
+apps/desktop/resources/plugins/decisions/wheels/
+apps/desktop/resources/plugins/decisions/pylibs/
+apps/desktop/resources/plugins/decisions/.probe-cache/
+apps/desktop/resources/plugins/decisions/status.json
+apps/desktop/resources/plugins/decisions/control.json
+apps/desktop/resources/plugins/decisions/config.json
+apps/desktop/resources/plugins/decisions/STAGED.json
 apps/desktop/resources/plugins/freeai/.pool.json
 
 # tsc incremental build info (build artifact)
@@ -118,3 +129,5 @@ apps/desktop/resources/plugins/freeai/.pool.json
 
 # computer-use writes screenshots next to its backend when running from the repo
 apps/desktop/resources/plugins/*/screenshots/
+
+__pycache__/

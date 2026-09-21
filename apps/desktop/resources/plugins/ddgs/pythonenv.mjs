@@ -450,3 +450,156 @@ export class PyWorker {
     }
   }
 }
+
+// ── S8: bundled-runtime + relocate-safe libs (laya) ─────────────────────────
+// Two additions on top of the venv path above. They are additive: ensureVenv is
+// untouched so the three packs that already ship it keep byte-identical
+// behaviour. ponytail: the interpreter resolution is duplicated from
+// ensureVenv (~40 lines) instead of refactoring a shipped shared file; unify
+// when a fifth pack needs it.
+
+const PBS_STRIPPED_HASHES = {
+  'cpython-3.12.14+20260825-aarch64-pc-windows-msvc-install_only_stripped.tar.gz':
+    'PENDING',
+}
+
+/**
+ * Interpreter only, preferring a tarball shipped inside the pack.
+ *
+ * A pack may carry the PBS tarball for its platforms under `runtime/` so the
+ * first run needs no download. The file is verified against the same pinned
+ * sha256 as the download path and is never deleted. Returns the python
+ * executable path.
+ */
+export async function ensurePythonRuntime({ dataRoot, localTarball, onProgress, log }) {
+  const say = (phase, message, pct) => {
+    try {
+      onProgress?.(phase, message, pct ?? null)
+    } catch {
+      /* progress reporting must never break the install */
+    }
+  }
+  const info = pbsAsset()
+  if (!info || !info.sha256) {
+    throw Object.assign(new Error(`no pinned Python runtime for ${process.platform}/${process.arch}`), {
+      fatiaoCode: 'E_PYRUNTIME_PLATFORM',
+    })
+  }
+  const pbsRoot = join(dataRoot, 'pyruntime', 'pbs')
+  const extracted = join(pbsRoot, 'extracted')
+  const existing = findExtractedPython(extracted)
+  if (existing) return existing
+  mkdirSync(pbsRoot, { recursive: true })
+  const cached = join(pbsRoot, info.asset)
+  const bundled = localTarball && existsSync(localTarball) ? localTarball : null
+  let tarball = cached
+  let removeAfter = false
+  if (bundled) {
+    say('python-verify', 'verifying the local runtime…')
+    if ((await sha256File(bundled)).toLowerCase() !== info.sha256.toLowerCase()) {
+      throw Object.assign(new Error(`bundled python runtime checksum mismatch: ${bundled}`), {
+        fatiaoCode: 'E_PYRUNTIME_HASH',
+      })
+    }
+    tarball = bundled
+    log?.(`using bundled python runtime ${bundled}`)
+  } else if (existsSync(cached) && (await sha256File(cached)).toLowerCase() === info.sha256.toLowerCase()) {
+    tarball = cached
+    removeAfter = true
+  } else {
+    rmSync(cached, { force: true })
+    say('python-download', `downloading python runtime…`, 0)
+    let ok = false
+    let lastErr = null
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      try {
+        await download(info.url, cached, (got, total) => {
+          const pct = total > 0 ? Math.round((got / total) * 100) : null
+          say('python-download', `python-download ${pct == null ? '' : pct + '%'}`, pct)
+        })
+        if ((await sha256File(cached)).toLowerCase() !== info.sha256.toLowerCase()) {
+          rmSync(cached, { force: true })
+          throw Object.assign(new Error('python runtime checksum mismatch'), { fatiaoCode: 'E_PYRUNTIME_HASH' })
+        }
+        ok = true
+      } catch (e) {
+        lastErr = e
+        if (e && e.fatiaoCode === 'E_PYRUNTIME_HASH') throw e
+        await new Promise((r) => setTimeout(r, [2000, 5000, 10000][attempt] ?? 5000))
+      }
+    }
+    if (!ok) {
+      throw Object.assign(new Error(`python runtime download failed: ${lastErr && lastErr.message}`), {
+        fatiaoCode: 'E_PYRUNTIME_DOWNLOAD',
+      })
+    }
+    tarball = cached
+    removeAfter = true
+  }
+  say('python-extract', 'extracting python runtime…')
+  mkdirSync(extracted, { recursive: true })
+  const tarBin = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : '/usr/bin/tar'
+  const res = await run(tarBin, ['-xzf', tarball, '-C', extracted])
+  if (res.code !== 0) {
+    throw Object.assign(new Error(`extract failed: ${res.err || res.out}`), { fatiaoCode: 'E_PYRUNTIME_EXTRACT' })
+  }
+  if (removeAfter) rmSync(tarball, { force: true })
+  const pyExe = findExtractedPython(extracted)
+  if (!pyExe) {
+    throw Object.assign(new Error('python runtime not found after extract'), { fatiaoCode: 'E_PYRUNTIME_EXTRACT' })
+  }
+  return pyExe
+}
+
+/**
+ * Install deps into a plain directory with `pip install --target` and run the
+ * worker with PYTHONPATH pointing at it. No venv: nothing carries an absolute
+ * interpreter path, so the directory survives a pack upgrade that swaps the
+ * directory wholesale, and lives inside the pack (uninstall takes it along).
+ *
+ * `wheelDir` keeps the install fully offline (`--no-index --find-links`).
+ */
+export async function ensureTargetLibs({ pythonPath, libsDir, wheelDir, deps, noDeps = true, onProgress, log }) {
+  const say = (phase, message, pct) => {
+    try {
+      onProgress?.(phase, message, pct ?? null)
+    } catch {
+      /* ignore */
+    }
+  }
+  const marker = join(libsDir, '.fatiao-libs-ok')
+  if (existsSync(marker)) {
+    try {
+      const got = JSON.parse(readFileSync(marker, 'utf-8'))
+      const same = Array.isArray(got.deps) && got.deps.join('|') === deps.join('|')
+      if (same && deps.every((d) => existsSync(join(libsDir, d.split(/[=<>]/)[0])))) return libsDir
+    } catch {
+      /* fall through to reinstall */
+    }
+  }
+  mkdirSync(libsDir, { recursive: true })
+  const args = [
+    '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location',
+    '--target', libsDir,
+  ]
+  if (noDeps) args.push('--no-deps')
+  if (wheelDir && existsSync(wheelDir)) {
+    args.push('--no-index', '--find-links', wheelDir)
+    say('deps-install', `installing from bundled wheels…`)
+  } else {
+    say('deps-install', `installing ${deps.join(', ')}…`)
+  }
+  args.push(...deps)
+  const res = await run(pythonPath, args)
+  if (res.code !== 0) {
+    const blob = `${res.err}\n${res.out}`
+    if (/Bad CRC|BadZipFile|hash mismatch|corrupt/i.test(blob)) {
+      await run(pythonPath, ['-m', 'pip', 'cache', 'purge'])
+    }
+    rmSync(libsDir, { recursive: true, force: true })
+    log?.(`pip --target failed:\n${blob.slice(-1500)}`)
+    throw Object.assign(new Error(`pip install failed: ${blob.slice(-300)}`), { fatiaoCode: 'E_PYRUNTIME_DEPS' })
+  }
+  writeFileSync(marker, JSON.stringify({ deps, offline: !!wheelDir, at: new Date().toISOString() }) + '\n')
+  return libsDir
+}

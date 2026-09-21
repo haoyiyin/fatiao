@@ -1,0 +1,104 @@
+{
+  "options": [
+    {
+      "key": "engine",
+      "label": "决策引擎",
+      "labelEn": "Engine",
+      "type": "select",
+      "required": false,
+      "default": "local",
+      "choices": [
+        "local",
+        "cloud"
+      ]
+    },
+    {
+      "key": "cloud-base-url",
+      "label": "云端 API 地址",
+      "labelEn": "Cloud endpoint",
+      "type": "string",
+      "required": false,
+      "default": "https://openrouter.ai/api/alpha/decisions"
+    },
+    {
+      "key": "cloud-api-key",
+      "label": "云端 API key",
+      "labelEn": "Cloud API key",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "cloud-model",
+      "label": "云端模型名",
+      "labelEn": "Cloud model",
+      "type": "string",
+      "required": false,
+      "default": "typesafe/jev-1.13"
+    },
+    {
+      "key": "cloud-timeout-ms",
+      "label": "云端超时（毫秒）",
+      "labelEn": "Cloud timeout (ms)",
+      "type": "number",
+      "required": false,
+      "default": 60000
+    },
+    {
+      "key": "provider",
+      "label": "本地推理后端",
+      "labelEn": "Local inference provider",
+      "type": "select",
+      "required": false,
+      "default": "cpu",
+      "choices": [
+        "cpu",
+        "coreml"
+      ]
+    },
+    {
+      "key": "threads",
+      "label": "本地 CPU 线程数（0 = 自动）",
+      "labelEn": "Local CPU threads (0 = auto)",
+      "type": "number",
+      "required": false,
+      "default": 4
+    },
+    {
+      "key": "calibration",
+      "label": "本地概率标定",
+      "labelEn": "Local probability calibration",
+      "type": "select",
+      "required": false,
+      "default": "fitted",
+      "choices": [
+        "fitted",
+        "raw"
+      ]
+    },
+    {
+      "key": "preset-lang",
+      "label": "预设语言（留空 = 跟随界面语言）",
+      "labelEn": "Preset language (empty = follow UI locale)",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    {
+      "key": "gate",
+      "label": "默认概率阈值 0-1（低于阈值的答案归入 review，0 = 不过滤）",
+      "labelEn": "Default probability gate 0-1 (below it answers go to review, 0 = off)",
+      "type": "number",
+      "required": false,
+      "default": 0
+    },
+    {
+      "key": "hf-endpoint",
+      "label": "本地模型下载源",
+      "labelEn": "Local model download endpoint",
+      "type": "string",
+      "required": false,
+      "default": "https://huggingface.co"
+    }
+  ]
+}

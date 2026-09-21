@@ -42,7 +42,8 @@
     "youtube-content": "3790847672",
     "fatiao-docs": "3802117786",
     "fatiao-sheets": "3802117857",
-    "fatiao-slides": "3802117901"
+    "fatiao-slides": "3802117901",
+    "typed-decisions": "3805535905"
   },
   "plugins": {
     "locale-ko": "3790845424",
@@ -73,6 +74,7 @@
     "deepseek-web": "3797420598",
     "doubao-web": "3797420928",
     "ddgs": "3805005620",
-    "crawl4ai": "3805005675"
+    "crawl4ai": "3805005675",
+    "decisions": "3805534647"
   }
 }

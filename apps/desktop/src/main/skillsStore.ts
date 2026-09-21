@@ -47,6 +47,7 @@ export const FACTORY_SKILLS: ReadonlyArray<string> = [
   'maps',
   'himalaya',
   'email-inbox-triage',
+  'typed-decisions',
   'agent-browser',
   'instant-site',
   // research

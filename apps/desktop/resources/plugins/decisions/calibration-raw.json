@@ -1,0 +1,12 @@
+{
+  "temperature": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "temperature_by_options": {},
+  "meta": {
+    "mode": "raw",
+    "note": "Identity calibration: the model's own (over-confident) probabilities. Selected when the plugin option calibration=raw; see probe_report.md for why fitted is the default."
+  }
+}
