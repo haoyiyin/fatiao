@@ -36,6 +36,10 @@ return (ctx) => {
   const PASSTHROUGH = ['hf-endpoint', 'cloud-timeout-ms']
   // Languages the bundled presets exist in (empty = follow the interface).
   const PRESET_LANGS = ['zh', 'zh-hant', 'en', 'ja', 'ko', 'es', 'ru', 'vi', 'ar']
+  // Mirrors the backend DEFAULTS: the cloud fields start pre-filled so switching
+  // to cloud does not wipe them to empty strings.
+  const DEFAULT_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions'
+  const DEFAULT_MODEL = 'typesafe/jev-1.13'
 
   const decodeStatus = (res) => {
     try {
@@ -59,8 +63,8 @@ return (ctx) => {
     const cfg = config && typeof config === 'object' ? config : {}
     return {
       engine: String(cfg.engine || 'local').toLowerCase() === 'cloud' ? 'cloud' : 'local',
-      endpoint: cfg['cloud-base-url'] || '',
-      model: cfg['cloud-model'] || '',
+      endpoint: cfg['cloud-base-url'] || DEFAULT_ENDPOINT,
+      model: cfg['cloud-model'] || DEFAULT_MODEL,
       key: cfg['cloud-api-key'] || '',
       provider: String(cfg.provider || 'cpu'),
       threads: cfg.threads === undefined ? '' : String(cfg.threads),
@@ -110,8 +114,10 @@ return (ctx) => {
       const payload = {}
       for (const k of PASSTHROUGH) if (cfg[k] !== undefined) payload[k] = cfg[k]
       payload.engine = next.engine
-      payload['cloud-base-url'] = String(next.endpoint || '').trim()
-      payload['cloud-model'] = String(next.model || '').trim()
+      const endpoint = String(next.endpoint || '').trim()
+      if (endpoint) payload['cloud-base-url'] = endpoint
+      const model = String(next.model || '').trim()
+      if (model) payload['cloud-model'] = model
       payload['cloud-api-key'] = String(next.key || '')
       payload.provider = next.provider === 'coreml' ? 'coreml' : 'cpu'
       payload.calibration = next.calibration === 'raw' ? 'raw' : 'fitted'
@@ -142,8 +148,12 @@ return (ctx) => {
       if (save) persist(next)
     }
 
-    const engine = (status && status.engine) || form.engine
-    const cloud = engine === 'cloud'
+    // The form is the source of truth for which branch renders. status.json is a
+    // backend snapshot that only refreshes when the backend does work, so right
+    // after a switch it still reports the previous engine — letting it win kept
+    // the page on the old branch (reported: switching to cloud showed no cloud
+    // fields until restart).
+    const cloud = form.engine === 'cloud'
     const phase = (status && status.phase) || 'idle'
     const busy = ['python-download', 'python-extract', 'python-verify', 'deps-install', 'model-download'].includes(phase)
     const keyConfigured = !!(status && status.cloud && status.cloud.keyConfigured) || !!String(form.key || '').trim()

@@ -31,6 +31,7 @@ function check(name, ok, detail = '') {
 
 // ── React stub: createElement + a useState that survives a re-render ──
 const hooks = { states: [], index: 0 }
+const effects = []
 const React = {
   createElement: (type, props, ...children) => ({
     type: type && type.__tag ? type.__tag : type,
@@ -45,7 +46,7 @@ const React = {
     }
     return [hooks.states[i], set]
   },
-  useEffect: () => {},
+  useEffect: (fn) => { effects.push(fn) },
 }
 
 // ── antd stub: the components the panel reaches for ──
@@ -83,6 +84,8 @@ globalThis.window = {
     },
   },
 }
+globalThis.setInterval = () => 0
+globalThis.clearInterval = () => {}
 globalThis.React = React
 globalThis.antd = antd
 
@@ -224,6 +227,41 @@ check('all declared keys are present in a save',
   ['engine', 'cloud-base-url', 'cloud-model', 'cloud-api-key', 'provider', 'calibration', 'preset-lang']
     .every((k) => k in saves[0].config),
   Object.keys(saves[0].config).join(','))
+
+// ── the reported bug: a stale status snapshot must not undo a switch ──
+// status.json only refreshes when the backend does work, so right after a switch
+// it still reports the previous engine. Rendering the branch from it kept the
+// page on the old one until restart.
+hooks.states.length = 0
+effects.length = 0
+saves.length = 0
+assets.readCache = async () => ({
+  ok: true,
+  value: new TextEncoder().encode(
+    JSON.stringify({ slug: 'decisions', phase: 'ready', engine: 'local', runtime: true, model: true, worker: false, log: '' }),
+  ),
+})
+const mountStale = new Function('React', 'antd', 'window', `${source}\n`)(React, antd, globalThis.window)
+mountStale(ctx)
+tree = render()
+const staleRadio = findAll(tree, 'radio-group')[0]
+staleRadio.props.onChange({ target: { value: 'cloud' } })
+await effects[0]() // kick the poll
+await new Promise((r) => setTimeout(r, 0))
+tree = render()
+const staleInputs = findAll(tree, 'input')
+const stalePasswords = findAll(tree, 'input-password')
+check('cloud fields still render when status.json still says local (stale snapshot)',
+  staleInputs.length === 2 && stalePasswords.length === 1,
+  `inputs=${staleInputs.length} password=${stalePasswords.length}`)
+check('the cloud fields are pre-filled with the backend defaults, not blanked',
+  staleInputs[0].props.value === 'https://openrouter.ai/api/alpha/decisions' &&
+    staleInputs[1].props.value === 'typesafe/jev-1.13',
+  `${staleInputs[0].props.value} | ${staleInputs[1].props.value}`)
+const staleSave = saves[0] || { config: {} }
+check('switching to cloud keeps an endpoint and a model in the payload',
+  !!staleSave.config['cloud-base-url'] && !!staleSave.config['cloud-model'],
+  Object.keys(staleSave.config).join(','))
 
 check('the disposer is a function', typeof dispose === 'function')
 check('a missing host API surfaces as an error instead of throwing silently', (() => {
