@@ -155,9 +155,12 @@ async function main() {
 
   // 1) code + small assets (everything except the heavy, generated dirs)
   let copied = 0
-  const walk = (from, to) => {
+  const walk = (from, to, depth = 0) => {
     for (const entry of readdirSync(from, { withFileTypes: true })) {
-      if (SKIP_DIRS.has(entry.name) || SKIP_FILES.has(entry.name)) continue
+      // SKIP_FILES are the pack's own settings files: strip them at the pack root only,
+      // never a nested config.json (voice-input's model and the whisper snapshot ship one).
+      if (SKIP_DIRS.has(entry.name)) continue
+      if (depth === 0 && SKIP_FILES.has(entry.name)) continue
       const src = join(from, entry.name)
       const dst = join(to, entry.name)
       if (entry.isDirectory()) {

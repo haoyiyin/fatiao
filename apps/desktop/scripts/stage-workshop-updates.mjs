@@ -56,12 +56,13 @@ const repoDir = (slug) => join(REPO, 'apps', 'desktop', 'resources', 'plugins', 
 
 function listFiles(root) {
   const out = []
-  const walk = (d) => {
+  const walk = (d, depth = 0) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       if (SKIP_DIRS.has(e.name)) continue
       const p = join(d, e.name)
-      if (e.isDirectory()) walk(p)
-      else if (!SKIP_FILES.has(e.name)) out.push(p)
+      if (e.isDirectory()) walk(p, depth + 1)
+      // pack-root settings only: a nested config.json belongs to a model, not to the pack
+      else if (!(depth === 0 && SKIP_FILES.has(e.name))) out.push(p)
     }
   }
   if (existsSync(root)) walk(root)
