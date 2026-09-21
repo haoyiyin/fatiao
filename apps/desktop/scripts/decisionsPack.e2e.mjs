@@ -11,10 +11,10 @@
 //   FATIAO_DECISIONS_PACK=<dir> node ...                            # test another copy
 //   LAYA_E2E_FRESH=1 node ...                                  # wipe pylibs first (re-install)
 
-import { existsSync, rmSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..', '..')
@@ -26,9 +26,54 @@ function dataRoot() {
   return join(homedir(), '.config', 'Fatiao')
 }
 
-const DR = dataRoot()
+const REAL_DR = dataRoot()
+const REAL_PACK = process.env.FATIAO_DECISIONS_PACK || join(REAL_DR, 'agent', 'plugins', 'decisions')
+
+// The pack reads its engine and its knobs from config.json inside the data root, so
+// whatever this machine is configured to use would otherwise change what the suite
+// tests (switching to the cloud engine with no key makes every decision assertion
+// fail legitimately). Run against a throwaway data root holding a pinned local
+// config, and symlink the heavy directories so the real model and runtime are reused.
+const HEAVY = ['models', 'pylibs', 'runtime', 'wheels']
+const PINNED_CONFIG = { engine: 'local', provider: 'cpu', calibration: 'fitted' }
+
+function isolatedRoot(packDir, dataRootReal) {
+  const root = mkdtempSync(join(tmpdir(), 'decisions-e2e-'))
+  const pack = join(root, 'agent', 'plugins', 'decisions')
+  mkdirSync(pack, { recursive: true })
+  for (const ent of readdirSync(packDir, { withFileTypes: true })) {
+    if (HEAVY.includes(ent.name)) continue
+    if (ent.isDirectory()) {
+      mkdirSync(join(pack, ent.name), { recursive: true })
+      for (const f of readdirSync(join(packDir, ent.name), { withFileTypes: true })) {
+        if (f.isFile()) copyFileSync(join(packDir, ent.name, f.name), join(pack, ent.name, f.name))
+      }
+    } else if (ent.isFile()) {
+      copyFileSync(join(packDir, ent.name), join(pack, ent.name))
+    }
+  }
+  for (const name of HEAVY) {
+    if (existsSync(join(packDir, name))) symlinkSync(join(packDir, name), join(pack, name), 'dir')
+  }
+  // Data-root-level state the pack reuses: <dataRoot>/pyruntime holds the extracted
+  // CPython (131 MB). Share every root-level directory except `agent`, which is the
+  // part this run deliberately isolates.
+  if (dataRootReal && !process.env.FATIAO_DECISIONS_PACK) {
+    for (const ent of readdirSync(dataRootReal, { withFileTypes: true })) {
+      if (ent.name === 'agent') continue
+      const from = join(dataRootReal, ent.name)
+      const to = join(root, ent.name)
+      if (!existsSync(to)) symlinkSync(from, to, ent.isDirectory() ? 'dir' : 'file')
+    }
+  }
+  writeFileSync(join(pack, 'config.json'), JSON.stringify(PINNED_CONFIG, null, 2))
+  return { root, pack, configPath: join(pack, 'config.json') }
+}
+
+const iso = process.env.FATIAO_DECISIONS_PACK ? null : isolatedRoot(REAL_PACK, REAL_DR)
+const DR = iso ? iso.root : REAL_DR
+const PACK = iso ? iso.pack : REAL_PACK
 process.env.FATIAO_DATA_ROOT = DR
-const PACK = process.env.FATIAO_DECISIONS_PACK || join(DR, 'agent', 'plugins', 'decisions')
 
 let passed = 0
 const failures = []
@@ -43,7 +88,7 @@ function check(name, ok, detail = '') {
 }
 
 async function main() {
-  console.log(`pack: ${PACK}`)
+  console.log(`pack: ${PACK}${iso ? ' (isolated: pinned local config, symlinked model/runtime)' : ''}`)
   console.log(`dataRoot: ${DR}`)
   if (!existsSync(join(PACK, 'backend.js'))) throw new Error(`no pack at ${PACK} — run stage-decisions-workshop.mjs first`)
   if (process.env.LAYA_E2E_FRESH === '1') {
@@ -134,6 +179,21 @@ async function main() {
   check('warm preset call under 3s', ms2 < 3000, `${ms2}ms`)
 
   dispose?.()
+  // The engine is a config knob: cloud without a key must refuse with an actionable
+  // message instead of calling anything. This is the state a user lands in right
+  // after switching the engine, so pin it.
+  if (iso) {
+    writeFileSync(iso.configPath, JSON.stringify({ engine: 'cloud' }, null, 2))
+    const refusal = await tools.get('decide')({ state: 'hello', preset: 'guard' })
+    check('cloud engine without a key refuses instead of guessing',
+      refusal && refusal.status === 'error' && /API|key|地址|配置/.test(String(refusal.message || refusal.messageEn || '')),
+      String(refusal && (refusal.message || refusal.messageEn)).slice(0, 90))
+    check('the refusal names the missing pieces',
+      refusal && /missing|缺少|缺/.test(String(refusal.message || refusal.messageEn || '')),
+      String(refusal && (refusal.messageEn || '')).slice(0, 90))
+    writeFileSync(iso.configPath, JSON.stringify(PINNED_CONFIG, null, 2))
+  }
+
   console.log(`\ndecisionsPack e2e: ${passed} passed, ${failures.length} failed`)
   for (const f of failures) console.log(`  - ${f}`)
   process.exit(failures.length ? 1 : 0)
@@ -142,4 +202,14 @@ async function main() {
 main().catch((e) => {
   console.error(`decisionsPack e2e crashed: ${e.stack || e}`)
   process.exit(1)
+})
+
+process.on('exit', () => {
+  if (iso) {
+    try {
+      rmSync(iso.root, { recursive: true, force: true })
+    } catch {
+      /* best effort */
+    }
+  }
 })
