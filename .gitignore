@@ -111,6 +111,8 @@ apps/desktop/dist-helper-x64/
 
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
+apps/desktop/resources/plugins/knowledge/wheels/
+apps/desktop/resources/plugins/knowledge/runtime/
 # computer-use ships its driver archives with the app (see verify-bundled-payloads.mjs)
 apps/desktop/resources/plugins/computer-use/vendor/
 # laya: heavy assets are staged into the app data root (see stage-decisions-workshop.mjs),
