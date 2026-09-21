@@ -101,6 +101,18 @@ const ReadSchema = z.object({
   maxChars: z.number().int().min(1).max(200000).optional(),
 })
 
+// browser.dom — bounded DOM snapshot. Default/hard caps are enforced host-side
+// (the injected collector only sees the final number).
+const DOM_NODES_DEFAULT = 120
+const DOM_NODES_HARD_MAX = 400
+const DOM_NAME_MAX = 80
+
+const DomSchema = z.object({
+  maxNodes: z.number().int().min(1).max(DOM_NODES_HARD_MAX).optional(),
+  root: z.string().min(1).optional(),
+  includeHidden: z.boolean().optional(),
+})
+
 const ScreenshotSchema = z.object({
   filePath: z.string().optional(),
 })
@@ -136,6 +148,280 @@ async function read(args: unknown): Promise<Observation> {
   return { ok: true, value: { text: text.slice(0, limit) } }
 }
 
+// Shared, injected into both the snapshot and the pre-action verification so the
+// two agree on how an element is identified.
+const DOM_HELPERS_JS = `
+  var truncate = function (v, max) {
+    var t = (v === null || v === undefined ? '' : String(v)).replace(/\\s+/g, ' ').trim()
+    return t.length > max ? t.slice(0, max) + '\u2026' : t
+  }
+  var roleOf = function (el) {
+    var explicit = el.getAttribute('role')
+    if (explicit) return explicit
+    var tag = el.tagName.toLowerCase()
+    if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic'
+    if (tag === 'button') return 'button'
+    if (tag === 'select') return el.multiple ? 'listbox' : 'combobox'
+    if (tag === 'textarea') return 'textbox'
+    if (tag === 'summary') return 'disclosure'
+    if (tag === 'canvas') return 'canvas'
+    if (tag === 'input') {
+      var type = (el.getAttribute('type') || 'text').toLowerCase()
+      if (type === 'checkbox') return 'checkbox'
+      if (type === 'radio') return 'radio'
+      if (type === 'submit' || type === 'button' || type === 'reset' || type === 'image') return 'button'
+      if (type === 'range') return 'slider'
+      if (type === 'number') return 'spinbutton'
+      if (type === 'search') return 'searchbox'
+      return 'textbox'
+    }
+    return tag
+  }
+  var nameOf = function (el) {
+    var aria = el.getAttribute('aria-label')
+    if (aria) return aria
+    var by = el.getAttribute('aria-labelledby')
+    if (by) {
+      var parts = by.split(/\\s+/)
+      var joined = ''
+      for (var i = 0; i < parts.length; i++) {
+        var ref = document.getElementById(parts[i])
+        if (ref && ref.textContent) joined += ' ' + ref.textContent
+      }
+      joined = joined.trim()
+      if (joined) return joined
+    }
+    if (el.id) {
+      try {
+        var esc = (window.CSS && CSS.escape) ? CSS.escape(el.id) : el.id
+        var labelled = document.querySelector('label[for="' + esc + '"]')
+        if (labelled && labelled.textContent && labelled.textContent.trim()) return labelled.textContent
+      } catch (e) {}
+    }
+    var wrap = el.closest ? el.closest('label') : null
+    if (wrap && wrap.textContent && wrap.textContent.trim()) return wrap.textContent
+    var ph = el.getAttribute('placeholder')
+    if (ph) return ph
+    var alt = el.getAttribute('alt')
+    if (alt) return alt
+    var title = el.getAttribute('title')
+    if (title) return title
+    var val = el.getAttribute('value')
+    if (val && (el.tagName === 'INPUT' || el.tagName === 'BUTTON')) return val
+    if (el.textContent && el.textContent.trim()) return el.textContent
+    return ''
+  }
+  var isVisible = function (el) {
+    if (el.hidden) return false
+    var style = window.getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false
+    if (style.opacity !== '' && parseFloat(style.opacity) === 0) return false
+    var rect = el.getBoundingClientRect()
+    if (rect.width <= 0 && rect.height <= 0) return false
+    return true
+  }
+  var valueOf = function (el) {
+    if (el.isContentEditable) return el.innerText || el.textContent || ''
+    var tag = el.tagName.toLowerCase()
+    if (tag === 'select') {
+      if (el.multiple) {
+        var picked = []
+        for (var i = 0; i < el.options.length; i++) if (el.options[i].selected) picked.push(el.options[i].value)
+        return picked.join(', ')
+      }
+      return el.value
+    }
+    if (tag === 'input' || tag === 'textarea') {
+      var type = (el.getAttribute('type') || 'text').toLowerCase()
+      if (type === 'password') return el.value ? '\u2022\u2022\u2022\u2022\u2022\u2022' : ''
+      return el.value
+    }
+    return ''
+  }
+  var stateOf = function (el, role) {
+    var state = {}
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') state.disabled = true
+    if (role === 'checkbox' || role === 'radio') state.checked = !!el.checked
+    var expanded = el.getAttribute('aria-expanded')
+    if (expanded !== null) state.expanded = expanded === 'true'
+    var selected = el.getAttribute('aria-selected')
+    if (selected !== null) state.selected = selected === 'true'
+    else if (el.tagName === 'OPTION') state.selected = !!el.selected
+    if (el.required || el.getAttribute('aria-required') === 'true') state.required = true
+    return state
+  }
+  // Content-derived identity: role + accessible name + a bounded child-index path.
+  // Repeated snapshots of an unchanged page produce the same ref, and a ref stops
+  // matching as soon as the element moves or is renamed — which the pre-action
+  // check below uses to refuse instead of clicking whatever now sits at that spot.
+  var refOf = function (el) {
+    var parts = []
+    var node = el
+    var guard = 0
+    while (node && node !== document.body && node.parentElement && guard < 8) {
+      var parent = node.parentElement
+      var i = 0
+      var c = parent.firstElementChild
+      while (c && c !== node) { i++; c = c.nextElementSibling }
+      parts.push(i)
+      node = parent
+      guard++
+    }
+    var sig = roleOf(el) + '|' + truncate(nameOf(el), 60) + '|' + parts.join('.')
+    var h = 5381
+    for (var k = 0; k < sig.length; k++) h = ((h << 5) + h + sig.charCodeAt(k)) >>> 0
+    return h.toString(36)
+  }
+`
+
+// refs are only meaningful for the snapshot they came from; the click/type path
+// re-checks role + name before acting on one (see assertRefUnchanged).
+const lastDomRefs = new Map<string, Map<string, { role: string; name: string }>>()
+
+/** Fail closed when a browser.dom ref no longer identifies the element it was minted for. */
+async function assertRefUnchanged(tabId: string, selector: string): Promise<{ ok: true } | { ok: false; message: string }> {
+  const m = /^\[data-fatiao-dom="([^"]+)"\]$/.exec(selector.trim())
+  if (!m) return { ok: true }
+  const ref = m[1]
+  const known = lastDomRefs.get(tabId)?.get(ref)
+  if (!known) return { ok: true }
+  const res = (await browserViewHost.cdpEval(`(() => {
+    ${DOM_HELPERS_JS}
+    var el = document.querySelector(${JSON.stringify(selector)})
+    if (!el) return { missing: true }
+    return { role: roleOf(el), name: truncate(nameOf(el), ${DOM_NAME_MAX}) }
+  })()`)) as { missing?: boolean; role?: string; name?: string } | null
+  if (!res || res.missing) {
+    return { ok: false, message: 'browser.dom ref ' + ref + ' no longer exists on the page — re-run browser.dom before acting' }
+  }
+  if (res.role !== known.role || (res.name || '') !== known.name) {
+    return {
+      ok: false,
+      message:
+        'the page changed since browser.dom: ref ' + ref + ' was "' + known.role + ' ' + known.name +
+        '" and is now "' + res.role + ' ' + res.name + '" — re-run browser.dom instead of clicking a stale ref',
+    }
+  }
+  return { ok: true }
+}
+
+export function buildDomSnapshotScript(opts: { maxNodes: number; root?: string | null; includeHidden?: boolean }): string {
+  const ROOT = opts.root ?? null
+  const MAX = opts.maxNodes
+  const INCLUDE_HIDDEN = opts.includeHidden === true
+  return `(() => {
+      var ROOT = ${JSON.stringify(ROOT)}
+      var MAX = ${MAX}
+      var INCLUDE_HIDDEN = ${INCLUDE_HIDDEN}
+      var NAME_MAX = ${DOM_NAME_MAX}
+      ${DOM_HELPERS_JS}
+
+      // Only our own attributes are cleared, and only when they are stale (the ref
+      // no longer matches the element's current identity). Page-authored attributes
+      // are never touched.
+      try {
+        var ours = document.querySelectorAll('[data-fatiao-dom]')
+        for (var s = 0; s < ours.length; s++) {
+          var el0 = ours[s]
+          if (el0.getAttribute('data-fatiao-dom') !== refOf(el0)) el0.removeAttribute('data-fatiao-dom')
+        }
+      } catch (e) {}
+
+      var scope = null
+      if (ROOT) {
+        try { scope = document.querySelector(ROOT) } catch (e) { scope = null }
+        if (!scope) return { root: ROOT, count: 0, truncated: false, nodes: [], untrusted: true, note: 'root-not-found' }
+      } else {
+        scope = document.body || document.documentElement
+      }
+
+      var SELECTOR = 'a[href],button,input,select,textarea,summary,canvas,[role],[contenteditable=""],[contenteditable="true"],[tabindex],[aria-label],[aria-labelledby],[onclick]'
+      var list = null
+      try { list = scope.querySelectorAll(SELECTOR) } catch (e) { list = [] }
+
+      var nodes = []
+      var truncated = false
+      var canvases = 0
+      // Shadow hosts are counted with a bounded DFS instead of relying on the
+      // candidate list: a host element (e.g. a bare <div>) is often not a candidate
+      // itself, yet its subtree is exactly what the snapshot cannot see.
+      var shadowHosts = 0
+      try {
+        var budget = 2000
+        var stack = [document.body || document.documentElement]
+        while (stack.length && budget > 0) {
+          var node = stack.pop()
+          budget--
+          if (node.shadowRoot) shadowHosts++
+          var kids = node.children
+          for (var c = 0; c < kids.length; c++) { stack.push(kids[c]); budget-- }
+          if (budget <= 0) break
+        }
+      } catch (e) {}
+      // Iterate the live NodeList directly: the cap stops the scan, so a page with
+      // hundreds of thousands of matches does not get materialised first.
+      for (var idx = 0; idx < list.length; idx++) {
+        if (nodes.length >= MAX) { truncated = true; break }
+        var el = list[idx]
+        if (!INCLUDE_HIDDEN && !isVisible(el)) continue
+        var role = roleOf(el)
+        if (role === 'canvas') canvases++
+        var ref = refOf(el)
+        try { el.setAttribute('data-fatiao-dom', ref) } catch (e) {}
+        nodes.push({
+          index: nodes.length,
+          ref: ref,
+          role: role,
+          name: truncate(nameOf(el), NAME_MAX),
+          value: truncate(valueOf(el), NAME_MAX),
+          state: stateOf(el, role),
+          selector: '[data-fatiao-dom="' + ref + '"]'
+        })
+      }
+
+      var iframes = 0
+      try { iframes = document.querySelectorAll('iframe').length } catch (e) {}
+      var notes = []
+      if (shadowHosts > 0) notes.push(shadowHosts + ' element(s) host a shadow root; their contents are not listed')
+      if (iframes > 0) notes.push(iframes + ' iframe(s) present; their contents are not listed')
+      if (canvases > 0) notes.push(canvases + ' canvas element(s): pixels inside them cannot be addressed by selector')
+
+      return {
+        url: location.href,
+        origin: location.origin,
+        root: ROOT,
+        scope: 'top-document light DOM',
+        count: nodes.length,
+        truncated: truncated,
+        nodes: nodes,
+        untrusted: true,
+        ...(notes.length ? { note: notes.join('; '), shadowHosts: shadowHosts, iframes: iframes, canvases: canvases } : {})
+      }
+    })()`
+}
+
+async function dom(args: unknown): Promise<Observation> {
+  const { maxNodes, root, includeHidden } = args as {
+    maxNodes?: number
+    root?: string
+    includeHidden?: boolean
+  }
+  const cap = Math.min(maxNodes ?? DOM_NODES_DEFAULT, DOM_NODES_HARD_MAX)
+  const { tabId } = ensureBrowser()
+  const script = buildDomSnapshotScript({ maxNodes: cap, root: root ?? null, includeHidden })
+  const raw = await withDebugger(() => browserViewHost.cdpEval(script))
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, message: 'browser.dom: page returned no snapshot' }
+  }
+  const snap = raw as { nodes?: Array<{ ref?: string; role?: string; name?: string }> }
+  const byRef = new Map<string, { role: string; name: string }>()
+  for (const n of snap.nodes ?? []) {
+    if (n.ref) byRef.set(n.ref, { role: String(n.role ?? ''), name: String(n.name ?? '') })
+  }
+  lastDomRefs.set(tabId, byRef)
+  return { ok: true, value: raw }
+}
+
 async function screenshot(args: unknown): Promise<Observation> {
   const { filePath } = args as { filePath?: string }
   ensureBrowser()
@@ -151,14 +437,20 @@ async function screenshot(args: unknown): Promise<Observation> {
 
 async function click(args: unknown): Promise<Observation> {
   const { selector } = args as { selector: string }
-  ensureBrowser()
+  const { tabId } = ensureBrowser()
+  const fresh = await assertRefUnchanged(tabId, selector)
+  if (!fresh.ok) return { ok: false, message: fresh.message }
   await withDebugger(() => browserViewHost.cdpClick(selector))
   return { ok: true, value: browserViewHost.getState() }
 }
 
 async function typeText(args: unknown): Promise<Observation> {
   const { text, selector } = args as { text: string; selector?: string }
-  ensureBrowser()
+  const { tabId } = ensureBrowser()
+  if (selector) {
+    const fresh = await assertRefUnchanged(tabId, selector)
+    if (!fresh.ok) return { ok: false, message: fresh.message }
+  }
   await withDebugger(async () => {
     if (selector) {
       await browserViewHost.cdpEval(
@@ -169,6 +461,9 @@ async function typeText(args: unknown): Promise<Observation> {
   })
   return { ok: true, value: browserViewHost.getState() }
 }
+
+// exported for the E2E that exercises this script against a real page
+export { DOM_HELPERS_JS }
 
 export const BROWSER_TOOLS: ToolDef[] = [
   {
@@ -183,6 +478,13 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Read the visible text content of the current browser page. 当需要读取当前已打开页面的文字内容时使用 / Use when you need to read the text content of the currently open browser page.',
     schema: ReadSchema,
     fn: read,
+  },
+  {
+    name: 'browser.dom',
+    description:
+      "Snapshot the current page's interactive and labelled elements as a compact indexed table (role, accessible name, value, state + a ref usable by browser.click/browser.type). Refs are content-derived and verified before acting: if the page changed since the snapshot, click/type refuse and tell you to re-run browser.dom. Scope is the top document's light DOM only — content inside shadow roots and iframes is not listed, and pixels inside a canvas cannot be addressed by selector (the reply says how many of each were skipped). 当需要在不猜 CSS 选择器的情况下找出页面可点击/可输入元素时使用 / Use when you need a compact indexed list of clickable/typeable elements instead of guessing CSS.",
+    schema: DomSchema,
+    fn: dom,
   },
   {
     name: 'browser.screenshot',

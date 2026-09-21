@@ -57,7 +57,7 @@ const PACKS = [
   {
     slug: 'browser',
     expected: [
-      'browser.open', 'browser.read', 'browser.screenshot', 'browser.getState',
+      'browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState',
       'browser.back', 'browser.forward', 'browser.reload', 'browser.click',
       'browser.type', 'browser.listSiteTools', 'browser.callSiteTool',
     ],
@@ -166,7 +166,7 @@ check('notify: system.playSound risk none (moved from the windows pack)',
 
 // browser
 check('browser: open/read/screenshot/getState/listSiteTools risk network',
-  ['browser.open', 'browser.read', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
+  ['browser.open', 'browser.read', 'browser.dom', 'browser.screenshot', 'browser.getState', 'browser.listSiteTools']
     .every((n) => riskOf('browser', n) === 'network'))
 check('browser: back/forward/reload/click/type/callSiteTool risk input',
   ['browser.back', 'browser.forward', 'browser.reload', 'browser.click', 'browser.type', 'browser.callSiteTool']

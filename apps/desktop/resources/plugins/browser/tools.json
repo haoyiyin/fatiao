@@ -37,6 +37,31 @@
       }
     },
     {
+      "name": "browser.dom",
+      "description": "Snapshot the page's interactive/labelled elements as a compact indexed table (index, role, accessible name, value, state, and a reliable selector for browser.click). 当需要在不知道 CSS 选择器的情况下查看页面上可点击/可输入的元素及其定位选择器时使用 / Use when you need a compact indexed list of clickable/typeable elements with reliable selectors instead of guessing CSS.",
+      "kind": "desktop",
+      "target": "browser.dom",
+      "risk": "network",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "maxNodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 400
+          },
+          "root": {
+            "type": "string",
+            "minLength": 1
+          },
+          "includeHidden": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "browser.screenshot",
       "description": "Capture a screenshot of the current browser page to a PNG file. 当需要查看当前页面的视觉呈现时使用 / Use when you need to see what the current browser page looks like.",
       "kind": "desktop",

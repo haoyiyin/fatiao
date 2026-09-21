@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "use",
-      "description": "Desktop automation — MCP bridge to cua-driver (https://github.com/trycua/cua). Actions: screenshot|tree|som|click|double_click|right_click|move|type|keys|scroll|drag|wait|find_window|list_windows|ax_tree|ax_click|ax_type. Requires cua-driver binary (driver manages overlay, element index, and coordinate system).",
+      "description": "Desktop automation — MCP bridge to cua-driver (https://github.com/trycua/cua). Actions: screenshot|tree|som|click|double_click|right_click|move|type|keys|scroll|drag|wait|find_window|list_windows|ax_tree|ax_overview|ax_subtree|ax_click|ax_type. Requires cua-driver binary (driver manages overlay, element index, and coordinate system).\n\nReading the accessibility tree: start with ax_overview — a SHALLOW skeleton (default depth 3, 200 rows) with per-node child counts and a total/collapsed summary line, keeping the dump out of context. Then drill into one node with ax_subtree node-id=<element_index> (walks that node's descendants; optional depth / max-rows). Use ax_tree only when you really need the whole tree (raise or zero depth / max-rows to lift the caps; add coords=true to include (x,y wxh)). Every line keeps the driver's per-snapshot element_index, so ax_click / ax_type / ax_subtree address nodes by it; element_index is only valid for the latest snapshot, so re-read the tree after the UI changes.",
       "kind": "native",
       "parameters": {
         "type": "object",
@@ -17,8 +17,11 @@
           "text": { "type": "string", "description": "Text to type" },
           "keys": { "type": "string", "description": "Keys to press" },
           "title": { "type": "string", "description": "Window title" },
-          "node-id": { "type": "string", "description": "Accessibility node id" },
-          "partial": { "type": "boolean", "description": "Partial/fuzzy match" }
+          "node-id": { "type": "string", "description": "Accessibility node id (the element_index printed in ax_overview / ax_tree)" },
+          "partial": { "type": "boolean", "description": "Partial/fuzzy match" },
+          "depth": { "type": "integer", "description": "Tree depth cap for tree / ax_tree / ax_overview / ax_subtree (default 3 for the shallow reads; 0 = no cap)" },
+          "max-rows": { "type": "integer", "description": "Max lines for tree / ax_overview / ax_subtree (default 200; 0 = no cap)" },
+          "coords": { "type": "boolean", "description": "Include (x,y wxh) element coordinates in the text (default false)" }
         },
         "required": ["action"]
       }

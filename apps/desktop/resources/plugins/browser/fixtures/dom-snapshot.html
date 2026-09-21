@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DOM snapshot fixture</title>
+<style>
+  body { font: 14px ui-sans-serif, system-ui, sans-serif; background: #12141c; color: #e6e8f0; padding: 20px; }
+  button, input, select { background: #1a1d29; color: #e6e8f0; border: 1px solid #2b3247; border-radius: 6px; padding: 7px 12px; margin: 4px 6px 4px 0; }
+  #host { display: block; margin: 8px 0; }
+  iframe { border: 1px solid #2b3247; width: 240px; height: 60px; }
+  canvas { border: 1px solid #2b3247; display: block; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>DOM snapshot fixture</h1>
+
+  <!-- a page-owned attribute that happens to use the old ref namespace: our tool
+       must never delete it -->
+  <button id="delete" data-fatiao-ref="server-record-42">Delete account</button>
+  <button id="save">Save changes</button>
+  <input id="email" type="email" placeholder="name@example.com" value="a@b.c">
+  <select id="plan"><option value="free">Free</option><option value="pro" selected>Pro</option></select>
+  <input id="agree" type="checkbox" checked>
+
+  <div id="host"></div>
+  <iframe title="embedded" srcdoc="<button id='inner'>Inside iframe</button>"></iframe>
+  <canvas id="board" width="120" height="40" tabindex="0" aria-label="Score board"></canvas>
+
+  <script>
+    const host = document.getElementById('host')
+    const root = host.attachShadow({ mode: 'open' })
+    root.innerHTML = '<button id="shadow-btn">Shadow button</button>'
+    // filled by the test to prove refs follow the element, not its position
+    window.__rename = (label) => { document.getElementById('save').textContent = label }
+  </script>
+</body>
+</html>

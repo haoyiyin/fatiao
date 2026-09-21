@@ -1,6 +1,6 @@
 # browser — 内置浏览器控制 / Browser Control
 
-Built-in browser, 11 tools: **open / read / screenshot / status / back / forward /
+Built-in browser, 12 tools: **open / read / dom / screenshot / status / back / forward /
 refresh / click / type / listSiteTools / callSiteTool** — the full surface for the
 agent to browse and operate web pages. These are bridged into the agent only while
 this plugin's `browser` capability is enabled.
@@ -25,7 +25,7 @@ this plugin's `browser` capability is enabled.
 
 ## 开关语义 / Enable/disable semantics
 
-- 启用（capability `browser` ON）→ 11 个工具全家族可用。
+- 启用（capability `browser` ON）→ 12 个工具全家族可用。
 - 禁用 → 全家族 fail-closed 拒绝；agent 无法调用任何内置浏览器工具。
 
 ## 等价包重亮 / Re-enabling

@@ -1083,10 +1083,10 @@ function writeBase64Image(b64, ext, prefix) {
 // Cache for element_index resolution: last get_window_state per (pid,window_id)
 let _snapCache = null // { pid, window_id, snapshot_id, elements, elementsByIndex, text }
 let _lastElements = [] // compat alias
-function _updateSnapCache(pid, window_id, snapshot_id, elements) {
+function _updateSnapCache(pid, window_id, snapshot_id, elements, title) {
   const byIdx = new Map()
   for (const el of elements) byIdx.set(el.element_index, el)
-  _snapCache = { pid, window_id, snapshot_id, elements, elementsByIndex: byIdx }
+  _snapCache = { pid, window_id, snapshot_id, title: title ?? null, elements, elementsByIndex: byIdx }
   _lastElements = elements
 }
 function _getCachedElement(n) {
@@ -1094,6 +1094,43 @@ function _getCachedElement(n) {
   // fallback scan _lastElements
   for (const el of _lastElements) if (el.element_index === n) return { el, cache: _snapCache }
   return null
+}
+// element_index is a PER-SNAPSHOT driver id, so a missing/stale node-id is much
+// easier to reason about when the failure names the snapshot it was checked
+// against (cheap: identity of the single cache we hold).
+/** Re-check the cached snapshot's window before acting on it.
+ *
+ * element_index is a per-snapshot driver id: if the window closed, moved or the UI
+ * re-rendered, the same index can address a different element (a cached "Delete"
+ * became "Submit"). list_windows is one cheap driver round-trip; a mismatch clears
+ * the cache and fails closed instead of clicking something unintended.
+ */
+async function _assertSnapshotFresh(cache) {
+  if (!cache) return { ok: false, message: 'no cached snapshot' }
+  let wins
+  try {
+    wins = parseWindows(await mcpCallTool('list_windows', {}, 10000))
+  } catch (e) {
+    // Cannot verify (driver hiccup): refuse rather than act blind.
+    return { ok: false, message: 'cannot verify the window is unchanged (' + (e && e.message ? e.message : e) + ') — re-observe with ax_overview/ax_tree' }
+  }
+  const still = wins.find((w) => String(w.pid) === String(cache.pid) && String(w.window_id ?? w.id) === String(cache.window_id))
+  if (!still) {
+    _snapCache = null
+    return { ok: false, message: 'the window this snapshot came from is gone — re-observe with ax_overview/ax_tree' }
+  }
+  const cachedTitle = cache.title == null ? '' : String(cache.title)
+  const liveTitle = String(still.title ?? still.name ?? '')
+  if (cachedTitle && liveTitle && cachedTitle !== liveTitle) {
+    _snapCache = null
+    return { ok: false, message: 'the window title changed ("' + cachedTitle + '" -> "' + liveTitle + '") — re-observe with ax_overview/ax_tree' }
+  }
+  return { ok: true, liveTitle }
+}
+
+function _snapIdentity() {
+  if (!_snapCache) return '(no cached snapshot yet)'
+  return '(cached pid=' + _snapCache.pid + ' window=' + _snapCache.window_id + ' snapshot=' + (_snapCache.snapshot_id ?? '?') + ')'
 }
 function resolveElementNum(nid) {
   if (nid == null) return null
@@ -1103,18 +1140,126 @@ function resolveElementNum(nid) {
   return null
 }
 
+// ── ax text renderers ─────────────────────────────────────────────────────
+// element_index is a PER-SNAPSHOT driver id, so every rendered line keeps it:
+// ax_click / ax_type / ax_subtree address nodes by it after a snapshot. The
+// default form is deliberately SHALLOW (depth + row caps) because a full tree
+// can be tens of thousands of tokens — callers drill with ax_subtree, or ask
+// for everything with depth=0 / max-rows=0. Coordinates are dropped unless
+// opts.coords, since element_index is what the actions consume.
+const AX_DEFAULT_DEPTH = 3
+const AX_DEFAULT_MAX_ROWS = 200
+
+function _normLabel(el) {
+  return (el.label ?? el.name ?? '').toString().slice(0, 80).replace(/\s+/g, ' ').trim()
+}
+function _coords(el) {
+  const b = el.frame || el.bounds || {}
+  const x = b.x ?? b.left ?? 0, y = b.y ?? b.top ?? 0
+  const w = b.w ?? b.width ?? 0, h = b.h ?? b.height ?? 0
+  return `(${x},${y} ${w}x${h})`
+}
+// An explicit 0 means "no cap"; negative, empty and non-numeric fall back to dflt
+// (negative used to mean unlimited, which silently disabled the output bound).
+function _cap(v, dflt) {
+  if (v === undefined || v === null || v === '') return dflt
+  const n = Number(v)
+  if (!Number.isFinite(n)) return dflt
+  if (n === 0) return Infinity
+  if (n < 0) return dflt
+  return n
+}
+function _childrenByParent(elements) {
+  const kids = new Map()
+  for (const el of elements) {
+    const k = el.parent_index ?? null
+    if (!kids.has(k)) kids.set(k, [])
+    kids.get(k).push(el)
+  }
+  return kids
+}
+function _axLine(el, level, opts) {
+  const o = opts || {}
+  const indent = '  '.repeat(Math.max(0, level || 0))
+  const label = _normLabel(el)
+  let s = `${indent}#${el.element_index} [${(el.role || 'pane')}] ${label || '(no name)'}`
+  if (o.childCount != null) s += ` (${o.childCount} child${o.childCount === 1 ? '' : 'ren'})`
+  if (o.coords) s += ' ' + _coords(el)
+  return s
+}
+function _collapseNote(total, shown) {
+  const omitted = Math.max(0, total - shown)
+  return '… ' + total + ' elements, showing ' + shown + ', ' + omitted + ' collapsed; drill with ax_subtree node-id=<element_index>, or raise depth / max-rows (0 = no cap).'
+}
+// Plain full/shallow tree (tree + ax_tree): depth for indent, no child counts.
+function _renderTree(elements, opts) {
+  const o = opts || {}
+  const maxDepth = _cap(o.depth, AX_DEFAULT_DEPTH)
+  const maxRows = _cap(o.maxRows, AX_DEFAULT_MAX_ROWS)
+  const withCoords = !!o.coords
+  const lines = []
+  let shown = 0
+  for (const el of elements) {
+    if ((el.depth || 0) > maxDepth || shown >= maxRows) continue
+    lines.push(_axLine(el, el.depth || 0, { coords: withCoords }))
+    shown++
+  }
+  return { lines, total: elements.length, shown, omitted: Math.max(0, elements.length - shown) }
+}
+// Shallow overview (ax_overview): same skeleton, plus a direct-child count per
+// line so a reader can size a collapsed subtree before drilling into it.
+function _renderOverview(elements, opts) {
+  const o = opts || {}
+  const maxDepth = _cap(o.depth, AX_DEFAULT_DEPTH)
+  const maxRows = _cap(o.maxRows, AX_DEFAULT_MAX_ROWS)
+  const withCoords = !!o.coords
+  const kids = _childrenByParent(elements)
+  const lines = []
+  let shown = 0
+  for (const el of elements) {
+    if ((el.depth || 0) > maxDepth || shown >= maxRows) continue
+    lines.push(_axLine(el, el.depth || 0, { childCount: (kids.get(el.element_index) || []).length, coords: withCoords }))
+    shown++
+  }
+  return { lines, total: elements.length, shown, omitted: Math.max(0, elements.length - shown) }
+}
+// Drill-down (ax_subtree): root line + descendants walked by parent_index, with
+// depth measured RELATIVE to the drilled node so the text reads as a subtree.
+function _renderSubtree(elements, rootEl, opts) {
+  const o = opts || {}
+  const maxDepth = _cap(o.depth, Infinity)
+  const maxRows = _cap(o.maxRows, AX_DEFAULT_MAX_ROWS)
+  const withCoords = !!o.coords
+  const kids = _childrenByParent(elements)
+  const count = (i) => (kids.get(i) || []).length
+  const lines = [_axLine(rootEl, 0, { childCount: count(rootEl.element_index), coords: withCoords })]
+  let total = 0, shown = 0
+  // Iterative walk with an explicit stack: a deep or malformed tree must not blow
+  // the JS stack (30k-node chain used to throw RangeError), and the row budget
+  // must stop the walk instead of only hiding lines after full traversal.
+  const HARD_DEPTH = 64
+  const stack = []
+  for (const c of (kids.get(rootEl.element_index) || []).slice().reverse()) stack.push([c, 1])
+  while (stack.length) {
+    const [c, level] = stack.pop()
+    total++
+    if (level <= maxDepth && shown < maxRows) {
+      lines.push(_axLine(c, level, { childCount: count(c.element_index), coords: withCoords }))
+      shown++
+    }
+    if (level >= HARD_DEPTH || level >= maxDepth + 1) continue
+    const children = kids.get(c.element_index) || []
+    for (let i = children.length - 1; i >= 0; i--) stack.push([children[i], level + 1])
+  }
+  return { lines, total, shown, omitted: Math.max(0, total - shown) }
+}
+
 // Build text tree from elements + optional tree_markdown fallback
-function buildTreeText(elements, treeMarkdown) {
+function buildTreeText(elements, treeMarkdown, opts) {
   if (elements && elements.length) {
     // elements already have depth/parent_index in raw; use depth for indent
-    return elements.map(el => {
-      const indent = '  '.repeat(Math.max(0, el.depth || 0))
-      const b = el.frame || el.bounds || {}
-      const x = b.x ?? b.left ?? 0, y = b.y ?? b.top ?? 0
-      const w = b.w ?? b.width ?? 0, h = b.h ?? b.height ?? 0
-      const label = (el.label ?? el.name ?? '').toString().slice(0, 80).replace(/\s+/g, ' ').trim()
-      return `${indent}#${el.element_index} [${(el.role||'pane')}] ${label || '(no name)'} (${x},${y} ${w}x${h})`
-    }).join('\n')
+    const r = _renderTree(elements, opts)
+    return r.lines.join('\n') + '\n' + _collapseNote(r.total, r.shown)
   }
   if (treeMarkdown && typeof treeMarkdown === 'string') return treeMarkdown
   return '(empty)'
@@ -1199,6 +1344,7 @@ function pickResultMessage(res) {
 const KNOWN_ACTIONS = new Set([
   'screenshot', 'tree', 'som', 'click', 'double_click', 'right_click', 'move',
   'type', 'keys', 'scroll', 'drag', 'wait', 'find_window', 'list_windows', 'ax_tree', 'ax_click', 'ax_type',
+  'ax_overview', 'ax_subtree',
 ])
 
 async function dispatcher(args) {
@@ -1251,9 +1397,10 @@ async function dispatcher(args) {
       return { ok: true, value: { path: p, width: w, height: h, source: 'desktop' } }
     }
 
-    // ── tree / ax_tree → list_windows -> get_window_state ──
-    if (action === 'tree' || action === 'ax_tree') {
-      const isAx = action === 'ax_tree'
+    // ── tree / ax_tree / ax_overview → list_windows -> get_window_state ──
+    if (action === 'tree' || action === 'ax_tree' || action === 'ax_overview') {
+      const isAx = action !== 'tree'
+      const isOverview = action === 'ax_overview'
       // resolve target window
       let pid, window_id
       const titleArg = args.title
@@ -1283,6 +1430,8 @@ async function dispatcher(args) {
       }
       if (!pid || !window_id) return { ok: false, message: 'cannot resolve target window (pid/window_id missing)' }
       const gArgs = { pid, window_id }
+      // ax_* lines carry no coordinates, so the screenshot is dead weight; only
+      // plain `tree` keeps the image (its callers may want pixels).
       if (isAx) gArgs.include_screenshot = false
       const res = await mcpCallTool('get_window_state', gArgs, 30000)
       if (res?.isError) {
@@ -1291,8 +1440,28 @@ async function dispatcher(args) {
       }
       const sc = res.structuredContent || {}
       const els = Array.isArray(sc.elements) ? sc.elements : []
-      _updateSnapCache(pid, window_id, sc.snapshot_id || null, els)
-      const text = buildTreeText(els, sc.tree_markdown)
+      // Always cache the FULL snapshot: ax_click / ax_type / ax_subtree address
+      // nodes by element_index even when this render is shallow.
+      _updateSnapCache(pid, window_id, sc.snapshot_id || null, els, sc.title ?? null)
+      // Legacy `tree` keeps its old shape (all rows, coordinates included) so existing
+      // callers do not silently lose their view; the bounded default belongs to
+      // ax_tree / ax_overview, which are the documented compact path.
+      const legacyTree = action === 'tree'
+      const opts = {
+        depth: args.depth ?? args['max-depth'] ?? args.maxDepth ?? (legacyTree ? 0 : undefined),
+        maxRows: args['max-rows'] ?? args.maxRows ?? args.rows ?? (legacyTree ? 0 : undefined),
+        coords: args.coords === true || (legacyTree && args.coords !== false),
+      }
+      const rendered = isOverview ? _renderOverview(els, opts) : _renderTree(els, opts)
+      let text = isOverview
+        ? rendered.lines.join('\n')
+        : buildTreeText(els, sc.tree_markdown, opts)
+      if (isOverview) {
+        const rootEl = els.find(el => (el.depth || 0) === 0) || els[0]
+        const title = (sc.window_title ?? sc.title ?? titleArg ?? _normLabel(rootEl || {})).toString().trim() || ('window ' + window_id)
+        text += (text ? '\n' : '') + title + ': ' + rendered.total + ' elements, showing ' + rendered.shown +
+          ', ' + rendered.omitted + ' collapsed; drill with ax_subtree node-id=<element_index>'
+      }
       const count = els.length
       // optional image save for tree (non-ax)
       let savedPath = null, w = sc.screenshot_width ?? null, h = sc.screenshot_height ?? null
@@ -1303,9 +1472,47 @@ async function dispatcher(args) {
           w = sc.screenshot_width ?? w; h = sc.screenshot_height ?? h
         }
       }
-      const val = { text, count, window_id, pid, elements: els }
+      // NOTE: do not echo the full element list in the model-facing value —
+      // the shallow render exists to keep the tree out of the context window.
+      const val = { text, count, shown: rendered.shown, collapsed: rendered.omitted, window_id, pid, snapshot_id: sc.snapshot_id || null }
       if (savedPath) { val.path = savedPath; val.width = w; val.height = h }
       return { ok: true, value: val }
+    }
+
+    // ── ax_subtree → drill into one node of the cached snapshot ──
+    if (action === 'ax_subtree') {
+      const nid = args['node-id'] ?? args.nodeId ?? args.id
+      if (nid == null || String(nid).trim() === '') return { ok: false, message: 'node-id is required (call ax_overview/ax_tree first)' }
+      const n = resolveElementNum(nid)
+      if (n == null) return { ok: false, message: 'invalid node-id' }
+      if (!_snapCache || !_snapCache.elements.length) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first ' + _snapIdentity() }
+      const hit = _getCachedElement(n)
+      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first ' + _snapIdentity() }
+      // element_index is per-snapshot: refuse stale ids instead of acting on them
+      const stale = await _assertSnapshotFresh(hit.cache)
+      if (!stale.ok) return { ok: false, message: stale.message }
+      const opts = {
+        depth: args.depth ?? args['max-depth'] ?? args.maxDepth,
+        maxRows: args['max-rows'] ?? args.maxRows ?? args.rows,
+        coords: args.coords === true,
+      }
+      const rendered = _renderSubtree(_snapCache.elements, hit.el, opts)
+      let text = rendered.lines.join('\n')
+      if (rendered.omitted > 0) text += '\n' + _collapseNote(rendered.total, rendered.shown)
+      return {
+        ok: true,
+        value: {
+          text,
+          count: rendered.total + 1,
+          shown: rendered.shown + 1,
+          collapsed: rendered.omitted,
+          node_id: hit.el.element_index,
+          role: hit.el.role ?? null,
+          window_id: hit.cache.window_id,
+          pid: hit.cache.pid,
+          snapshot_id: hit.cache.snapshot_id ?? null,
+        },
+      }
     }
 
     // ── som → same as tree but must include screenshot ──
@@ -1361,7 +1568,7 @@ async function dispatcher(args) {
         const n = resolveElementNum(nid)
         if (n == null) return { ok: false, message: 'invalid node-id' }
         const hit = _getCachedElement(n)
-        if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+        if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first ' + _snapIdentity() }
         pid = hit.cache.pid; window_id = hit.cache.window_id; snapshot_id = hit.cache.snapshot_id
         element_index = n
         if (hit.el && hit.el.element_token) element_token = hit.el.element_token
@@ -1401,7 +1608,10 @@ async function dispatcher(args) {
       const n = resolveElementNum(nid)
       if (n == null) return { ok: false, message: 'invalid node-id' }
       const hit = _getCachedElement(n)
-      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first ' + _snapIdentity() }
+      // element_index is per-snapshot: refuse stale ids instead of acting on them
+      const stale = await _assertSnapshotFresh(hit.cache)
+      if (!stale.ok) return { ok: false, message: stale.message }
       const pid = hit.cache.pid, window_id = hit.cache.window_id, snapshot_id = hit.cache.snapshot_id
       const cuaArgs = { pid, window_id }
       if (snapshot_id) cuaArgs.snapshot_id = snapshot_id
@@ -1425,7 +1635,10 @@ async function dispatcher(args) {
       const n = resolveElementNum(nid)
       if (n == null) return { ok: false, message: 'invalid node-id' }
       const hit = _getCachedElement(n)
-      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first' }
+      if (!hit) return { ok: false, message: 'no cached tree for element_index ' + n + ' — call ax_tree/tree first ' + _snapIdentity() }
+      // element_index is per-snapshot: refuse stale ids instead of acting on them
+      const stale = await _assertSnapshotFresh(hit.cache)
+      if (!stale.ok) return { ok: false, message: stale.message }
       const pid = hit.cache.pid, window_id = hit.cache.window_id, snapshot_id = hit.cache.snapshot_id
       const svArgs = { pid, window_id, value: text }
       if (snapshot_id) svArgs.snapshot_id = snapshot_id
