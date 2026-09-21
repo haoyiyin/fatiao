@@ -625,7 +625,19 @@ function kbBundledModelDir() {
   return join(here, 'models', 'embeddinggemma-300m')
 }
 function kbBundledTesseractDir() {
-  return join(here, 'runtime', 'tesseract')
+  // Per-platform payload (runtime/tesseract/<key>/), falling back to the flat
+  // legacy layout used by the first Windows bundle.
+  const base = join(here, 'runtime', 'tesseract')
+  const key =
+    process.platform === 'win32'
+      ? process.arch === 'arm64'
+        ? 'win32-arm64'
+        : 'win32-x64'
+      : process.platform === 'darwin'
+        ? 'darwin-arm64'
+        : 'linux'
+  const perPlatform = join(base, key)
+  return existsSync(perPlatform) ? perPlatform : base
 }
 function kbRelocateBundledVenv() {
   const cfg = join(here, 'runtime', 'venv', 'pyvenv.cfg')

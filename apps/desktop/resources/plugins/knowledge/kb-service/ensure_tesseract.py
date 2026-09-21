@@ -13,6 +13,7 @@ and we never attempt to download the Windows .exe on darwin.
 """
 
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -80,9 +81,20 @@ def _candidate_exes(data_root):
         cands.append(p / "tesseract.exe")
         cands.append(p / "Tesseract-OCR" / "tesseract.exe")
     pack_tess = Path(__file__).resolve().parents[1] / "runtime" / "tesseract"
+    _key = {
+        ("win32", "arm64"): "win32-arm64",
+        ("win32", "x64"): "win32-x64",
+        ("darwin", "arm64"): "darwin-arm64",
+        ("linux", "x86_64"): "linux",
+    }.get((sys.platform, platform.machine().lower().replace("amd64", "x64").replace("aarch64", "arm64")))
+    if _key and (pack_tess / _key).exists():
+        pack_tess = pack_tess / _key
     cands.append(pack_tess / "tesseract.exe")
     cands.append(pack_tess / "Tesseract-OCR" / "tesseract.exe")
     cands.append(pack_tess / "bin" / "tesseract")
+    _bundled_data = pack_tess / "share" / "tessdata"
+    if (pack_tess / "bin" / "tesseract").exists() and _bundled_data.exists():
+        os.environ.setdefault("TESSDATA_PREFIX", str(_bundled_data))
     # 4. Standard install locations.
     if sys.platform == "darwin":
         for base in (
