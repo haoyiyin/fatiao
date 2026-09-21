@@ -19,19 +19,7 @@
 // imported bare (node:*). The only host port is bridge.require('electron')
 // (allowlisted) for app/dialog/BrowserWindow.
 
-import {
-  closeSync,
-  createReadStream,
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, copyFileSync, cpSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -390,6 +378,24 @@ async function kbEnsureModel() {
     throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
   }
   const url = kbModelUrl()
+  if (!skipDownload) {
+    const bundled = kbBundledPbsTarball(info)
+    if (bundled) {
+      try {
+        const got = await kbHashFile(bundled)
+        if (got.toLowerCase() === info.sha256.toLowerCase()) {
+          copyFileSync(bundled, dest)
+          skipDownload = true
+          lastMessage = '使用随包 Python 运行时…'
+          kbLog('using bundled python runtime ' + bundled)
+        } else {
+          kbLog('bundled python runtime checksum mismatch, ignoring: ' + bundled)
+        }
+      } catch (e) {
+        kbLog('bundled python runtime unusable: ' + (e && e.message ? e.message : String(e)))
+      }
+    }
+  }
   const delays = [2000, 5000, 10000]
   let lastErr = null
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -427,8 +433,10 @@ function kbPbsAsset() {
   const p = process.platform
   const a = process.arch
   let asset = null
-  if (p === 'win32' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
-  else if (p === 'win32' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-pc-windows-msvc-install_only.tar.gz`
+  // win-arm64 has no chromadb wheel and no llama-cpp-python CPU build, so an ARM64
+  // Windows device runs the x64 interpreter under emulation instead (see the
+  // system-python probe, which refuses Python312-arm64 for the same reason).
+  if (p === 'win32' && (a === 'x64' || a === 'arm64')) asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
   else if (p === 'darwin' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-apple-darwin-install_only.tar.gz`
   else if (p === 'darwin' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz`
   else return null
@@ -464,6 +472,40 @@ async function kbHashFile(file) {
   await pipeline(createReadStream(file), h)
   return h.digest('hex')
 }
+// ── bundled payload (真随包) ──────────────────────────────────────────────────
+// The interpreter tarball and the wheel set ship inside this pack so the first run
+// needs no network at all. Both are verified against the same pinned hashes the
+// download path uses; the network stays as a fallback when a platform is missing.
+let kbBundledWheelsUsed = false
+function kbPbsPlatformKey() {
+  const p = process.platform
+  const a = process.arch
+  // always x64 on Windows: see kbPbsAsset()
+  if (p === 'win32') return 'x86_64-pc-windows-msvc'
+  if (p === 'darwin') return a === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin'
+  return 'linux'
+}
+function kbBundledPbsTarball(info) {
+  const dir = join(here, 'runtime')
+  if (!existsSync(dir)) return null
+  if (existsSync(join(dir, info.asset))) return join(dir, info.asset)
+  const hit = readdirSync(dir).filter((f) => f.endsWith('.tar.gz') && f.includes(kbPbsPlatformKey()))
+  return hit.length ? join(dir, hit[0]) : null
+}
+function kbBundledWheelDir() {
+  const base = join(here, 'wheels')
+  if (!existsSync(base)) return null
+  // always the x64 wheel set on Windows: see kbPbsAsset()
+  const key = process.platform === 'win32' ? 'win32-x64' : process.platform === 'darwin' ? 'darwin-arm64' : 'linux'
+  const dir = join(base, key)
+  if (!existsSync(dir)) return null
+  return readdirSync(dir).some((f) => f.endsWith('.whl')) ? dir : null
+}
+function kbPipIndexArgs() {
+  return kbBundledWheelsUsed ? ['--no-index'] : ['--extra-index-url', EXTRA_INDEX_URL]
+}
+
+function kbLog(msg) { try { console.log('[knowledge] ' + msg) } catch {} }
 async function kbBootstrapPbs() {
   const info = kbPbsAsset()
   if (!info || !info.sha256) return { ok: false }
@@ -567,7 +609,7 @@ async function kbBootstrapPbs() {
   const logDir = join(sidecarDataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
   const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL, '--find-links', wheelDir], {
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), ...kbPipIndexArgs(), '--find-links', wheelDir], {
     stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true,
   })
@@ -625,19 +667,7 @@ function kbBundledModelDir() {
   return join(here, 'models', 'embeddinggemma-300m')
 }
 function kbBundledTesseractDir() {
-  // Per-platform payload (runtime/tesseract/<key>/), falling back to the flat
-  // legacy layout used by the first Windows bundle.
-  const base = join(here, 'runtime', 'tesseract')
-  const key =
-    process.platform === 'win32'
-      ? process.arch === 'arm64'
-        ? 'win32-arm64'
-        : 'win32-x64'
-      : process.platform === 'darwin'
-        ? 'darwin-arm64'
-        : 'linux'
-  const perPlatform = join(base, key)
-  return existsSync(perPlatform) ? perPlatform : base
+  return join(here, 'runtime', 'tesseract')
 }
 function kbRelocateBundledVenv() {
   const cfg = join(here, 'runtime', 'venv', 'pyvenv.cfg')
@@ -680,6 +710,13 @@ async function kbVerifyPinnedWheels(venvPython) {
   const wheelDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels')
   rmSync(wheelDir, { recursive: true, force: true })
   mkdirSync(wheelDir, { recursive: true })
+  const bundledWheels = kbBundledWheelDir()
+  if (bundledWheels) {
+    cpSync(bundledWheels, wheelDir, { recursive: true })
+    kbBundledWheelsUsed = true
+    kbLog('installing from bundled wheels ' + bundledWheels)
+    return wheelDir
+  }
   const dl = await kbRunFile(venvPython, [
     '-m', 'pip', 'download', '--disable-pip-version-check', '--no-input',
     '--no-deps', '--only-binary', 'llama-cpp-python',
@@ -834,7 +871,7 @@ async function kbEnsureVenv() {
   const logDir = join(sidecarDataRoot, 'logs')
   mkdirSync(logDir, { recursive: true })
   const pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), '--extra-index-url', EXTRA_INDEX_URL, '--find-links', wheelDir], {
+  const pip = spawn(venvPython, ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements.txt'), ...kbPipIndexArgs(), '--find-links', wheelDir], {
     stdio: ['ignore', pipLogFd, pipLogFd],
     windowsHide: true,
   })
