@@ -15,6 +15,8 @@ import { spawn } from 'node:child_process'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  bundledRuntimeTarball,
+  bundledWheelDir,
   PyWorker,
   ensureVenv,
   isVenvReady,
@@ -88,6 +90,8 @@ function startInstall() {
     slug: SLUG,
     deps: DEPS,
     log,
+    localTarball: bundledRuntimeTarball(PACK_DIR),
+    bundledWheels: bundledWheelDir(PACK_DIR),
     onProgress: (phase, message, pct) => setState({ phase, message, pct, error: null }),
   })
     .then(() => setState({ phase: 'ready', message: 'ready', pct: null, error: null }))

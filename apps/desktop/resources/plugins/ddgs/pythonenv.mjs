@@ -11,18 +11,7 @@
 // allowlist does NOT cover this file — it is imported by backend.js relatively.
 
 import { createHash } from 'node:crypto'
-import {
-  createReadStream,
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -70,8 +59,7 @@ function pbsAsset() {
   const p = process.platform
   const a = process.arch
   let asset = null
-  if (p === 'win32' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
-  else if (p === 'win32' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-pc-windows-msvc-install_only.tar.gz`
+  if (p === 'win32' && (a === 'x64' || a === 'arm64')) asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-pc-windows-msvc-install_only.tar.gz`
   else if (p === 'darwin' && a === 'x64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-x86_64-apple-darwin-install_only.tar.gz`
   else if (p === 'darwin' && a === 'arm64') asset = `cpython-${PY_VER}+${PBS_RELEASE}-aarch64-apple-darwin-install_only.tar.gz`
   else return null
@@ -146,7 +134,7 @@ function run(cmd, args, opts = {}) {
  * Ensure `<dataRoot>/<slug>/venv` exists with `deps` installed.
  * Throws Error with `.fatiaoCode` on failure. Idempotent; safe to re-enter.
  */
-export async function ensureVenv({ dataRoot, slug, deps, onProgress, log }) {
+export async function ensureVenv({ dataRoot, slug, deps, onProgress, log, localTarball = null, bundledWheels = null }) {
   const say = (phase, message, pct) => {
     try {
       onProgress?.(phase, message, pct ?? null)
@@ -172,6 +160,22 @@ export async function ensureVenv({ dataRoot, slug, deps, onProgress, log }) {
   const tarball = join(pbsRoot, info.asset)
   const extracted = join(pbsRoot, 'extracted')
   mkdirSync(pbsRoot, { recursive: true })
+
+  // A tarball shipped inside the pack keeps the first run offline (the download below
+  // is the fallback). Verified against the same pinned sha256.
+  if (!existsSync(tarball) && localTarball && existsSync(localTarball)) {
+    try {
+      say('python-verify', 'verifying the bundled python runtime…')
+      if ((await sha256File(localTarball)).toLowerCase() === info.sha256.toLowerCase()) {
+        copyFileSync(localTarball, tarball)
+        log?.('using bundled python runtime ' + localTarball)
+      } else {
+        log?.('bundled python runtime checksum mismatch, ignoring: ' + localTarball)
+      }
+    } catch (e) {
+      log?.('bundled python runtime unusable: ' + (e && e.message ? e.message : String(e)))
+    }
+  }
 
   let haveTarball = false
   if (existsSync(tarball)) {
@@ -232,12 +236,16 @@ export async function ensureVenv({ dataRoot, slug, deps, onProgress, log }) {
     }
   }
   const vpy = venvPython(venvDir)
-  say('pip-upgrade', 'upgrading pip…')
-  await run(vpy, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--quiet', '--upgrade', 'pip'])
+  const offline = !!(bundledWheels && existsSync(bundledWheels))
+  if (!offline) {
+    say('pip-upgrade', 'upgrading pip…')
+    await run(vpy, ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--quiet', '--upgrade', 'pip'])
+  }
 
-  say('pip-install', `installing ${deps.join(', ')}…`)
+  say('pip-install', `installing ${deps.join(', ')}${offline ? ' from the bundled wheels' : ''}…`)
   const pip = await run(vpy, [
     '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-warn-script-location',
+    ...(offline ? ['--no-index', '--find-links', bundledWheels, 'setuptools', 'wheel'] : []),
     ...deps,
   ])
   if (pip.code !== 0) {
@@ -255,6 +263,29 @@ export async function ensureVenv({ dataRoot, slug, deps, onProgress, log }) {
   writeFileSync(join(venvDir, '.fatiao-deps-ok'), JSON.stringify({ deps, at: new Date().toISOString() }) + '\n')
   say('ready', 'ready')
   return vpy
+}
+
+/**
+ * Payload helpers: the interpreter tarball and the wheel set ship inside the pack.
+ * On Windows always the x64 build (no win-arm64 wheels for the heavy deps; x64 runs
+ * under emulation on ARM64 devices).
+ */
+export function bundledRuntimeTarball(packDir) {
+  const dir = join(packDir, 'runtime')
+  if (!existsSync(dir)) return null
+  const want =
+    process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : process.platform === 'darwin' ? 'aarch64-apple-darwin' : 'linux'
+  const hit = readdirSync(dir).filter((f) => f.endsWith('.tar.gz') && f.includes(want))
+  return hit.length ? join(dir, hit[0]) : null
+}
+
+export function bundledWheelDir(packDir) {
+  const base = join(packDir, 'wheels')
+  if (!existsSync(base)) return null
+  const key = process.platform === 'win32' ? 'win32-x64' : process.platform === 'darwin' ? 'darwin-arm64' : 'linux'
+  const dir = join(base, key)
+  if (!existsSync(dir)) return null
+  return readdirSync(dir).some((f) => f.toLowerCase().endsWith('.whl')) ? dir : null
 }
 
 function findExtractedPython(extracted) {

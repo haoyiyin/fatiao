@@ -56,6 +56,22 @@ const REQUIRED = {
       'runtime/tesseract': 1,  // OCR ships with the app too
     },
   },
+  ddgs: {
+    why: 'offline Python runtime and wheel sets for aggregated search',
+    minFiles: {
+      runtime: 3,              // one CPython tarball per shipped platform
+      'wheels/darwin-arm64': 4,
+      'wheels/win32-x64': 4,
+    },
+  },
+  crawl4ai: {
+    why: 'offline Python runtime and wheel sets for browser crawling',
+    minFiles: {
+      runtime: 3,              // one CPython tarball per shipped platform
+      'wheels/darwin-arm64': 90,
+      'wheels/win32-x64': 90,
+    },
+  },
 }
 
 let failed = 0
