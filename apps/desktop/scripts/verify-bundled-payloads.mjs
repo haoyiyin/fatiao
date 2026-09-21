@@ -73,7 +73,13 @@ for (const [slug, spec] of Object.entries(REQUIRED)) {
     for (const sub of Object.keys(spec.minFiles ?? {})) {
       const p = join(dir, sub)
       if (existsSync(p) && statSync(p).isDirectory()) {
-        const bytes = readdirSync(p).reduce((sum, f) => sum + statSync(join(p, f)).size, 0)
+        // recursive: vendor/ nests one level per platform
+        const bytes = (function walk(dir) {
+          return readdirSync(dir).reduce((sum, f) => {
+            const child = join(dir, f)
+            return sum + (statSync(child).isDirectory() ? walk(child) : statSync(child).size)
+          }, 0)
+        })(p)
         if (bytes < 1024) problems.push(`${sub}/ holds ${bytes} bytes`)
       }
     }
