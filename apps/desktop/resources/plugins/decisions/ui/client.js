@@ -157,6 +157,9 @@ return (ctx) => {
     const phase = (status && status.phase) || 'idle'
     const busy = ['python-download', 'python-extract', 'python-verify', 'deps-install', 'model-download'].includes(phase)
     const keyConfigured = !!(status && status.cloud && status.cloud.keyConfigured) || !!String(form.key || '').trim()
+    // The payload (model + runtime) rides along with the content; until the sync
+    // delivers it, offering "install" would quietly pull ~1 GB from the internet.
+    const awaiting = !!(status && status.status === 'awaiting-content')
 
     return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
       h(Title, { level: 5, style: { margin: 0 } }, t('plugin.decisions.engine')),
@@ -214,11 +217,18 @@ return (ctx) => {
               h(Tag, null, phaseLabel(phase)),
             ),
             busy && status && status.pct != null ? h(Progress, { percent: status.pct, size: 'small' }) : null,
-            h(Space, { size: 8, wrap: true },
-              h(Button, { size: 'small', onClick: () => send('install'), disabled: busy }, t('plugin.decisions.install')),
-              h(Button, { size: 'small', onClick: () => send('check') }, t('plugin.decisions.check')),
-              h(Button, { size: 'small', onClick: () => send('restart') }, t('plugin.decisions.restart')),
-            ),
+            awaiting
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                  h(Alert, { type: 'warning', showIcon: true, message: t('plugin.decisions.awaitBody') }),
+                  h(Space, { size: 8, wrap: true },
+                    h(Button, { size: 'small', onClick: () => send('install-force') }, t('plugin.decisions.forceInstall')),
+                  ),
+                )
+              : h(Space, { size: 8, wrap: true },
+                  h(Button, { size: 'small', onClick: () => send('install'), disabled: busy }, t('plugin.decisions.install')),
+                  h(Button, { size: 'small', onClick: () => send('check') }, t('plugin.decisions.check')),
+                  h(Button, { size: 'small', onClick: () => send('restart') }, t('plugin.decisions.restart')),
+                ),
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h(Space, { size: 8, wrap: true },
                 h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.provider')),

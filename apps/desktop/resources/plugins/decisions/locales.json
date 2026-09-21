@@ -41,7 +41,10 @@
     "presetLangFollow": "跟随界面语言",
     "gate": "默认概率阈值",
     "gateHint": "低于阈值的答案进 review（0 = 不过滤）",
-    "localNote": "线程与推理后端在下次启动推理进程时生效，可点上面的「重启」。"
+    "localNote": "线程与推理后端在下次启动推理进程时生效，可点上面的「重启」。",
+    "phase.awaiting-content": "等待内容同步",
+    "awaitBody": "这个插件的判断模型与运行环境跟内容一起分发，目前还没到本机。请稍候（创意工坊面板能看到下载进度）；如果它一直不来，可以改用下面的按钮从网络下载（约 1 GB）。",
+    "forceInstall": "改为从网络下载（约 1 GB）"
   },
   "en": {
     "title": "Decision Engine",
@@ -85,7 +88,10 @@
     "presetLangFollow": "Follow the interface language",
     "gate": "Default probability gate",
     "gateHint": "Answers below it go to review (0 = off)",
-    "localNote": "Threads and the backend apply when the inference process starts — use Restart above."
+    "localNote": "Threads and the backend apply when the inference process starts — use Restart above.",
+    "phase.awaiting-content": "Waiting for the content sync",
+    "awaitBody": "The judgment model and runtime for this plugin come with its content and have not arrived on this machine yet. Please wait — the workshop panel shows download progress. If it never arrives, use the button below to fetch it over the network instead (about 1 GB).",
+    "forceInstall": "Fetch over the network instead (about 1 GB)"
   },
   "zh-hant": {
     "title": "決策引擎",
@@ -129,7 +135,10 @@
     "presetLangFollow": "跟隨介面語言",
     "gate": "預設機率門檻",
     "gateHint": "低於門檻的答案會進 review（0 = 不過濾）",
-    "localNote": "執行緒與推論後端會在下次啟動推論程序時生效，可點上面的「重啟」。"
+    "localNote": "執行緒與推論後端會在下次啟動推論程序時生效，可點上面的「重啟」。",
+    "phase.awaiting-content": "等待內容同步",
+    "awaitBody": "這個插件的判斷模型與執行環境跟內容一起分發，目前還沒到本機。請稍候（創意工坊面板能看到下載進度）；如果它一直沒來，可以改用下面的按鈕從網路下載（約 1 GB）。",
+    "forceInstall": "改為從網路下載（約 1 GB）"
   },
   "ja": {
     "title": "意思決定エンジン",
@@ -173,7 +182,10 @@
     "presetLangFollow": "画面の言語に合わせる",
     "gate": "既定の確率しきい値",
     "gateHint": "しきい値未満の回答は review に入ります（0 = 無効）",
-    "localNote": "スレッド数とバックエンドは推論プロセスの次回起動時に反映されます（上の「再起動」）。"
+    "localNote": "スレッド数とバックエンドは推論プロセスの次回起動時に反映されます（上の「再起動」）。",
+    "phase.awaiting-content": "コンテンツ同期を待機中",
+    "awaitBody": "このプラグインのモデルと実行環境はコンテンツに含まれて配布されますが、まだこのマシンに届いていません。しばらくお待ちください（ワークショップ画面で進捗を確認できます）。届かない場合は下のボタンでネットワークから取得できます（約 1 GB）。",
+    "forceInstall": "ネットワークから取得する（約 1 GB）"
   },
   "ko": {
     "title": "결정 엔진",
@@ -217,7 +229,10 @@
     "presetLangFollow": "인터페이스 언어 따르기",
     "gate": "기본 확률 임계값",
     "gateHint": "임계값 미만의 답변은 review로 이동합니다(0 = 사용 안 함)",
-    "localNote": "스레드와 백엔드는 추론 프로세스를 다시 시작할 때 적용됩니다(위의 재시작)."
+    "localNote": "스레드와 백엔드는 추론 프로세스를 다시 시작할 때 적용됩니다(위의 재시작).",
+    "phase.awaiting-content": "콘텐츠 동기화 대기 중",
+    "awaitBody": "이 플러그인의 판단 모델과 실행 환경은 콘텐츠와 함께 배포되며 아직 이 컴퓨터에 도착하지 않았습니다. 잠시 기다려 주세요(워크숍 패널에서 진행 상황을 볼 수 있습니다). 계속 오지 않으면 아래 버튼으로 네트워크에서 받을 수 있습니다(약 1 GB).",
+    "forceInstall": "네트워크에서 받기(약 1 GB)"
   },
   "es": {
     "title": "Motor de decisión",
@@ -261,7 +276,10 @@
     "presetLangFollow": "Seguir el idioma de la interfaz",
     "gate": "Umbral de probabilidad por defecto",
     "gateHint": "Las respuestas por debajo pasan a review (0 = desactivado)",
-    "localNote": "Los hilos y el backend se aplican al reiniciar el proceso de inferencia (usa Reiniciar arriba)."
+    "localNote": "Los hilos y el backend se aplican al reiniciar el proceso de inferencia (usa Reiniciar arriba).",
+    "phase.awaiting-content": "Esperando la sincronización",
+    "awaitBody": "El modelo de decisión y el entorno de ejecución de este plugin vienen con su contenido y aún no han llegado a esta máquina. Espera un momento (el panel del taller muestra el progreso). Si nunca llega, usa el botón de abajo para descargarlo por red (unos 1 GB).",
+    "forceInstall": "Descargar por red (unos 1 GB)"
   },
   "ru": {
     "title": "Движок решений",
@@ -305,7 +323,10 @@
     "presetLangFollow": "Как в интерфейсе",
     "gate": "Порог вероятности по умолчанию",
     "gateHint": "Ответы ниже порога уходят в review (0 = выключено)",
-    "localNote": "Потоки и бэкенд применятся при следующем запуске процесса вывода (кнопка «Перезапуск»)."
+    "localNote": "Потоки и бэкенд применятся при следующем запуске процесса вывода (кнопка «Перезапуск»).",
+    "phase.awaiting-content": "Ожидание синхронизации",
+    "awaitBody": "Модель и среда выполнения этого плагина поставляются вместе с его содержимым и ещё не пришли на эту машину. Подождите (в панели мастерской виден прогресс). Если так и не придут, используйте кнопку ниже, чтобы скачать их из сети (около 1 ГБ).",
+    "forceInstall": "Скачать из сети (около 1 ГБ)"
   },
   "vi": {
     "title": "Bộ máy quyết định",
@@ -349,7 +370,10 @@
     "presetLangFollow": "Theo ngôn ngữ giao diện",
     "gate": "Ngưỡng xác suất mặc định",
     "gateHint": "Câu trả lời dưới ngưỡng sẽ vào review (0 = tắt)",
-    "localNote": "Số luồng và backend áp dụng khi tiến trình suy luận khởi động lại (nút Khởi động lại ở trên)."
+    "localNote": "Số luồng và backend áp dụng khi tiến trình suy luận khởi động lại (nút Khởi động lại ở trên).",
+    "phase.awaiting-content": "Đang chờ đồng bộ nội dung",
+    "awaitBody": "Mô hình ra quyết định và môi trường chạy của plugin này đi kèm nội dung của nó và chưa có trên máy này. Vui lòng chờ (bảng workshop hiển thị tiến độ). Nếu mãi không có, hãy dùng nút bên dưới để tải qua mạng (khoảng 1 GB).",
+    "forceInstall": "Tải qua mạng (khoảng 1 GB)"
   },
   "ar": {
     "title": "محرّك القرار",
@@ -393,6 +417,9 @@
     "presetLangFollow": "اتّباع لغة الواجهة",
     "gate": "عتبة الاحتمال الافتراضية",
     "gateHint": "الإجابات دون العتبة تنتقل إلى review (0 = إيقاف)",
-    "localNote": "تُطبَّق الخيوط والخلفية عند إعادة تشغيل عملية الاستدلال (زر إعادة التشغيل أعلاه)."
+    "localNote": "تُطبَّق الخيوط والخلفية عند إعادة تشغيل عملية الاستدلال (زر إعادة التشغيل أعلاه).",
+    "phase.awaiting-content": "بانتظار مزامنة المحتوى",
+    "awaitBody": "يأتي نموذج القرار وبيئة التشغيل لهذا الملحق مع محتواه، ولم يصلا إلى هذا الجهاز بعد. يُرجى الانتظار (لوحة ورشة العمل تُظهر تقدُّم التنزيل). إذا لم يصلا، استخدم الزر أدناه لجلبها عبر الشبكة (نحو 1 غيغابايت).",
+    "forceInstall": "الجلب عبر الشبكة (نحو 1 غيغابايت)"
   }
 }

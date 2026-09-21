@@ -54,6 +54,10 @@ const SLUG = 'decisions'
 const PACK_DIR = dirname(fileURLToPath(import.meta.url))
 const MODEL_ID = 'laya-multilingual-fp16'
 const MODEL_DIR = join(PACK_DIR, 'models', MODEL_ID)
+// Written by stage-decisions-workshop.mjs only for the shipped item: it marks this copy as
+// the one that carries the model + runtime. The copy the app seeds from its own package is
+// code only and gets its payload from the content sync.
+const STAGED_MARKER = join(PACK_DIR, 'STAGED.json')
 const LIBS_DIR = join(PACK_DIR, 'pylibs')
 const DEPS = ['onnxruntime', 'numpy', 'tokenizers']
 const DEFAULTS = {
@@ -253,10 +257,19 @@ async function ensureModel(onProgress) {
 
 // ── install ──────────────────────────────────────────────────────────────────
 
-function startInstall() {
+function startInstall(force = false) {
   if (installing) return installing
   const dr = dataRoot()
   if (!dr) return null
+  // The model and the runtime ship with the content. Downloading ~1 GB from the
+  // internet while the sync is still running wastes the user's bandwidth and lands
+  // in the wrong place, so wait unless the caller explicitly asks for the network.
+  if (!force && awaitingContent()) {
+    setState({ phase: 'awaiting-content', message: 'content sync pending', pct: null, error: null })
+    log('install deferred: this copy has no model/runtime yet — waiting for the content sync (use install-force to fetch over the network)')
+    publish()
+    return null
+  }
   installing = (async () => {
     const onProgress = (phase, message, pct) => setState({ phase, message, pct, error: null })
     if (!libsReady()) {
@@ -293,11 +306,20 @@ function readyNow() {
   return !!dataRoot() && libsReady() && modelReady()
 }
 
+/** True while this is the code-only copy and the payload has not arrived yet. */
+function awaitingContent() {
+  if (existsSync(STAGED_MARKER)) return false
+  return !existsSync(join(MODEL_DIR, 'model.onnx')) && !existsSync(join(PACK_DIR, 'runtime'))
+}
+
 async function gate() {
   if (useCloud()) return { ok: true }
   if (readyNow()) {
     if (state.phase !== 'ready') setState({ phase: 'ready', message: 'ready', error: null })
     return { ok: true }
+  }
+  if (awaitingContent()) {
+    return { ok: false, value: { status: 'awaiting-content', message: 'content sync pending', log: logTail.slice(-400) } }
   }
   startInstall()
   publish()
@@ -532,7 +554,8 @@ async function toolDecide(args) {
 async function toolStatus(args) {
   const action = String(args.action ?? 'state')
   const engine = engineName()
-  if (action === 'install' || action === 'warmup') {
+  if (action === 'install' || action === 'install-force' || action === 'warmup') {
+    if (action === 'install-force') startInstall(true)
     if (useCloud()) {
       return { action, engine, status: 'n/a', message: '云端引擎不需要本机模型；如需切换请在插件设置里改引擎。' }
     }
@@ -588,7 +611,13 @@ async function toolStatus(args) {
     engine,
     status: cloud
       ? engineRefusal() ? 'needs-config' : 'ready'
-      : readyNow() ? state.phase : state.phase === 'idle' ? 'not-installed' : state.phase,
+      : awaitingContent()
+        ? 'awaiting-content'
+        : readyNow()
+          ? state.phase
+          : state.phase === 'idle'
+            ? 'not-installed'
+            : state.phase,
     runtime: cloud ? null : libsReady(),
     model: cloud ? null : modelReady(),
     localReady: libsReady() && modelReady(),
@@ -888,7 +917,7 @@ export async function register(bridge) {
     if (readyNow() && state.phase === 'idle') setState({ phase: 'ready', message: 'ready' })
     stopControl = watchControl(dr, SLUG, (cmd) => {
       const action = String(cmd?.action ?? '')
-      if (['state', 'install', 'restart', 'stop', 'check', 'warmup'].includes(action)) {
+      if (['state', 'install', 'install-force', 'restart', 'stop', 'check', 'warmup'].includes(action)) {
         return toolStatus({ action })
       }
       return undefined

@@ -263,6 +263,40 @@ check('switching to cloud keeps an endpoint and a model in the payload',
   !!staleSave.config['cloud-base-url'] && !!staleSave.config['cloud-model'],
   Object.keys(staleSave.config).join(','))
 
+// ── the code-only copy must not offer a silent ~1 GB download ──
+hooks.states.length = 0
+effects.length = 0
+saves.length = 0
+const control = []
+assets.writeCache = (name, bytes) => {
+  if (name === 'control.json') control.push(JSON.parse(new TextDecoder().decode(bytes)))
+}
+assets.readCache = async () => ({
+  ok: true,
+  value: new TextEncoder().encode(JSON.stringify({
+    slug: 'decisions', phase: 'awaiting-content', status: 'awaiting-content',
+    engine: 'local', runtime: false, model: false, worker: false,
+  })),
+})
+const mountAwaiting = new Function('React', 'antd', 'window', `${source}\n`)(React, antd, globalThis.window)
+mountAwaiting(ctx)
+render() // the first render is what runs the effect (and the status poll)
+await effects[0]()
+await new Promise((r) => setTimeout(r, 0))
+tree = render()
+const alerts = findAll(tree, 'alert')
+const buttons = findAll(tree, 'button')
+check('the waiting state shows an explanation',
+  alerts.length === 1 && String(alerts[0].props.message) === 'plugin.decisions.awaitBody',
+  alerts.map((n) => String(n.props.message).slice(0, 50)).join(' | ') || 'no alert')
+check('install/check/restart are replaced by the explicit network opt-in',
+  buttons.length === 1 && String(buttons[0].children[0]) === 'plugin.decisions.forceInstall',
+  buttons.map((b) => String(b.children[0])).join(',') || 'no buttons')
+buttons[0].props.onClick()
+check('the opt-in sends install-force, never a bare install',
+  control.length === 1 && control[0].action === 'install-force',
+  control.length ? JSON.stringify(control[0]) : 'nothing written')
+
 check('the disposer is a function', typeof dispose === 'function')
 check('a missing host API surfaces as an error instead of throwing silently', (() => {
   const keep = globalThis.window.api.pluginsSetConfig
