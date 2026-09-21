@@ -28,10 +28,14 @@ return (ctx) => {
   const RadioButton = (Radio && Radio.Button) || 'button'
   const Input = antd.Input || 'input'
   const PasswordInput = (antd.Input && antd.Input.Password) || Input
+  const Select = antd.Select || 'select'
+  const InputNumber = antd.InputNumber || 'input'
 
   // Options this panel does not edit but must not drop: setPluginConfig replaces
   // the whole config object, so they ride along on every save.
-  const PASSTHROUGH = ['provider', 'threads', 'calibration', 'preset-lang', 'gate', 'hf-endpoint', 'cloud-timeout-ms']
+  const PASSTHROUGH = ['hf-endpoint', 'cloud-timeout-ms']
+  // Languages the bundled presets exist in (empty = follow the interface).
+  const PRESET_LANGS = ['zh', 'zh-hant', 'en', 'ja', 'ko', 'es', 'ru', 'vi', 'ar']
 
   const decodeStatus = (res) => {
     try {
@@ -58,6 +62,11 @@ return (ctx) => {
       endpoint: cfg['cloud-base-url'] || '',
       model: cfg['cloud-model'] || '',
       key: cfg['cloud-api-key'] || '',
+      provider: String(cfg.provider || 'cpu'),
+      threads: cfg.threads === undefined ? '' : String(cfg.threads),
+      calibration: String(cfg.calibration || 'fitted'),
+      presetLang: cfg['preset-lang'] || '',
+      gate: cfg.gate === undefined ? '' : String(cfg.gate),
     }
   }
 
@@ -104,6 +113,18 @@ return (ctx) => {
       payload['cloud-base-url'] = String(next.endpoint || '').trim()
       payload['cloud-model'] = String(next.model || '').trim()
       payload['cloud-api-key'] = String(next.key || '')
+      payload.provider = next.provider === 'coreml' ? 'coreml' : 'cpu'
+      payload.calibration = next.calibration === 'raw' ? 'raw' : 'fitted'
+      payload['preset-lang'] = String(next.presetLang || '').trim()
+      // numbers: a blank field leaves the key out so the backend default applies
+      const asNumber = (v) => {
+        const n = Number(String(v ?? '').trim())
+        return Number.isFinite(n) && String(v ?? '').trim() !== '' ? n : null
+      }
+      const threads = asNumber(next.threads)
+      if (threads !== null && threads >= 0) payload.threads = Math.round(threads)
+      const gate = asNumber(next.gate)
+      if (gate !== null && gate >= 0 && gate <= 1) payload.gate = gate
       try {
         if (typeof window !== 'undefined' && window.api && typeof window.api.pluginsSetConfig === 'function') {
           void window.api.pluginsSetConfig({ pluginId: 'decisions', config: payload })
@@ -187,6 +208,69 @@ return (ctx) => {
               h(Button, { size: 'small', onClick: () => send('install'), disabled: busy }, t('plugin.decisions.install')),
               h(Button, { size: 'small', onClick: () => send('check') }, t('plugin.decisions.check')),
               h(Button, { size: 'small', onClick: () => send('restart') }, t('plugin.decisions.restart')),
+            ),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              h(Space, { size: 8, wrap: true },
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.provider')),
+                h(Select, {
+                  size: 'small',
+                  style: { minWidth: 150 },
+                  value: form.provider,
+                  options: [
+                    { value: 'cpu', label: t('plugin.decisions.providerCpu') },
+                    { value: 'coreml', label: t('plugin.decisions.providerCoreml') },
+                  ],
+                  onChange: (v) => setAndPersist({ provider: v }, true),
+                }),
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.calibration')),
+                h(Select, {
+                  size: 'small',
+                  style: { minWidth: 190 },
+                  value: form.calibration,
+                  options: [
+                    { value: 'fitted', label: t('plugin.decisions.calibrationFitted') },
+                    { value: 'raw', label: t('plugin.decisions.calibrationRaw') },
+                  ],
+                  onChange: (v) => setAndPersist({ calibration: v }, true),
+                }),
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.presetLang')),
+                h(Select, {
+                  size: 'small',
+                  style: { minWidth: 170 },
+                  value: form.presetLang,
+                  options: [{ value: '', label: t('plugin.decisions.presetLangFollow') }].concat(
+                    PRESET_LANGS.map((code) => ({ value: code, label: code })),
+                  ),
+                  onChange: (v) => setAndPersist({ presetLang: v }, true),
+                }),
+              ),
+              h(Space, { size: 8, wrap: true },
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.threads')),
+                h(InputNumber, {
+                  size: 'small',
+                  style: { width: 90 },
+                  min: 0,
+                  max: 64,
+                  placeholder: t('plugin.decisions.threadsAuto'),
+                  value: form.threads,
+                  onChange: (v) => setForm({ ...form, threads: v === null || v === undefined ? '' : String(v) }),
+                  onBlur: (e) => persist({ ...form, threads: e.target.value }),
+                }),
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.gate')),
+                h(InputNumber, {
+                  size: 'small',
+                  style: { width: 100 },
+                  min: 0,
+                  max: 1,
+                  step: 0.05,
+                  placeholder: '0',
+                  value: form.gate,
+                  onChange: (v) => setForm({ ...form, gate: v === null || v === undefined ? '' : String(v) }),
+                  onBlur: (e) => persist({ ...form, gate: e.target.value }),
+                }),
+                h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.gateHint')),
+              ),
+              h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.localNote')),
             ),
             h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.hint')),
           ),

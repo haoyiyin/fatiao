@@ -14,6 +14,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+const DECLARED = new Set(
+  JSON.parse(readFileSync(join(HERE, 'options.json'), 'utf8')).options.map((o) => o.key),
+)
 let passed = 0
 const failures = []
 function check(name, ok, detail = '') {
@@ -55,6 +58,8 @@ const passthrough = (tag) => {
 const Input = passthrough('input')
 Input.Password = passthrough('input-password')
 const Radio = { Group: passthrough('radio-group'), Button: passthrough('radio-button') }
+const Select = passthrough('select')
+const InputNumber = passthrough('input-number')
 const antd = {
   Typography: { Text: passthrough('text'), Title: passthrough('title') },
   Space: passthrough('space'),
@@ -64,6 +69,8 @@ const antd = {
   Tag: passthrough('tag'),
   Radio,
   Input,
+  Select,
+  InputNumber,
 }
 
 // ── window.api stub: record every save ──
@@ -138,8 +145,9 @@ check('the saved engine is cloud', saved.config.engine === 'cloud')
 check('it saves the whole config (setPluginConfig replaces, not merges)',
   saved.config.calibration === 'fitted' && saved.config.threads === 2 && saved.config.gate === 0.5,
   `passthrough: ${Object.keys(saved.config).join(',')}`)
-check('undeclared keys are never sent',
-  Object.keys(saved.config).every((k) => k in fakeConfig))
+check('every key it saves is declared in options.json (the host rejects the rest)',
+  Object.keys(saved.config).every((k) => DECLARED.has(k)),
+  [...new Set(Object.keys(saved.config).filter((k) => !DECLARED.has(k)))].join(',') || 'all declared')
 
 // re-render with the new state: cloud inputs must appear
 tree = render()
@@ -165,6 +173,57 @@ tree = render()
 const back = findAll(tree, 'radio-group')[0]
 back.props.onChange({ target: { value: 'local' } })
 check('switching back to local is possible', saves[saves.length - 1].config.engine === 'local')
+
+// ── local knobs (provider / calibration / preset language / threads / gate) ──
+saves.length = 0
+hooks.states.length = 0
+const mountLocal = new Function('React', 'antd', 'window', `${source}\n`)(React, antd, globalThis.window)
+mountLocal(ctx)
+tree = walk(registered.comp({}))
+const selects = findAll(tree, 'select')
+const numbers = findAll(tree, 'input-number')
+check('local knobs render (3 selects + 2 numbers)', selects.length === 3 && numbers.length === 2,
+  `selects=${selects.length} numbers=${numbers.length}`)
+const selectLabels = selects.map((n) => n.props.value)
+check('they reflect the current settings',
+  JSON.stringify(selectLabels) === JSON.stringify(['cpu', 'fitted', '']),
+  JSON.stringify(selectLabels))
+
+const calib = selects[1]
+calib.props.onChange('raw')
+check('changing calibration saves it', saves.length === 1 && saves[0].config.calibration === 'raw',
+  saves[0] ? JSON.stringify(saves[0].config).slice(0, 120) : 'no save')
+
+saves.length = 0
+numbers[0].props.onBlur({ target: { value: '6' } })
+check('threads save as a number, not a string',
+  saves.length === 1 && saves[0].config.threads === 6 && typeof saves[0].config.threads === 'number',
+  saves[0] ? `threads=${JSON.stringify(saves[0].config.threads)} (${typeof saves[0].config.threads})` : 'no save')
+
+saves.length = 0
+numbers[1].props.onBlur({ target: { value: '5' } })
+check('an out-of-range gate is dropped instead of clamped silently',
+  saves.length === 1 && !('gate' in saves[0].config), saves[0] ? JSON.stringify(saves[0].config.gate) : 'no save')
+
+saves.length = 0
+numbers[1].props.onBlur({ target: { value: '' } })
+check('a blank number drops the key so the backend default applies',
+  saves.length === 1 && !('gate' in saves[0].config),
+  saves[0] ? Object.keys(saves[0].config).join(',') : 'no save')
+check('a save is the whole form, not just the edited field (the host replaces, never merges)',
+  saves.length === 1 && 'threads' in saves[0].config && saves[0].config.threads === 2,
+  saves[0] ? `threads=${JSON.stringify(saves[0].config.threads)} keys=${Object.keys(saves[0].config).length}` : 'no save')
+
+saves.length = 0
+selects[0].props.onChange('coreml')
+check('backend switch saves coreml', saves.length === 1 && saves[0].config.provider === 'coreml')
+saves.length = 0
+selects[2].props.onChange('ja')
+check('preset language saves', saves.length === 1 && saves[0].config['preset-lang'] === 'ja')
+check('all declared keys are present in a save',
+  ['engine', 'cloud-base-url', 'cloud-model', 'cloud-api-key', 'provider', 'calibration', 'preset-lang']
+    .every((k) => k in saves[0].config),
+  Object.keys(saves[0].config).join(','))
 
 check('the disposer is a function', typeof dispose === 'function')
 check('a missing host API surfaces as an error instead of throwing silently', (() => {
