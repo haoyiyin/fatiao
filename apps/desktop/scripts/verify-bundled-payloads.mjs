@@ -47,8 +47,14 @@ const REQUIRED = {
     minFiles: { vendor: 1 },
   },
   knowledge: {
-    why: 'local embeddings + the interpreter and wheels to build the sidecar environment offline',
-    anyOf: ['models', 'runtime'],
+    why: 'local embeddings + the interpreter, the wheel set per platform and tesseract to build the sidecar offline',
+    allOf: ['models'],
+    minFiles: {
+      runtime: 3,              // one CPython tarball per shipped platform
+      'wheels/darwin-arm64': 10,
+      'wheels/win32-x64': 10,
+      'runtime/tesseract': 1,  // OCR ships with the app too
+    },
   },
 }
 
