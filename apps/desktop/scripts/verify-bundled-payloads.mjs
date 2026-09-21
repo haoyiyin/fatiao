@@ -1,0 +1,93 @@
+// verify-bundled-payloads.mjs — fail-closed gate for packs that only work with
+// their payload present.
+//
+// Why this exists: the app package copies resources/plugins/** as-is. The heavy
+// payloads (models, runtime, wheels, drivers) are gitignored and historically
+// lived only in the workshop item, so the app shipped a hollow 1 MB shell and the
+// plugin could not work until a ~900 MB subscription finished (or it quietly
+// fetched everything from the internet). A packaging run that forgets to
+// materialise the payload would look successful and ship the same broken state —
+// so refuse to build instead.
+//
+//   node apps/desktop/scripts/verify-bundled-payloads.mjs           # check the repo tree
+//   node apps/desktop/scripts/verify-bundled-payloads.mjs --dir <packaged resources dir>
+//
+// Exit 0 = every declared payload is present, 1 = something is missing.
+
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = join(HERE, '..', '..', '..')
+
+const argDir = process.argv.indexOf('--dir')
+const root = argDir >= 0 ? process.argv[argDir + 1] : join(REPO, 'apps', 'desktop', 'resources', 'plugins')
+
+/**
+ * Each entry lists what a pack needs before it can work with no network at all.
+ * `anyOf` = at least one of these must exist (platform variants), `allOf` = all must.
+ */
+const REQUIRED = {
+  decisions: {
+    why: 'local engine: the model, the bundled CPython and the wheels ride along so the first use is offline',
+    allOf: [
+      'models/laya-multilingual-fp16/model.onnx',
+      'models/laya-multilingual-fp16/tokenizer/tokenizer.json',
+    ],
+    anyOf: ['runtime'],          // one tarball per shipped platform, checked below
+    minFiles: { wheels: 3, runtime: 1 },
+  },
+  'voice-input': {
+    why: 'offline speech-to-text base model',
+    anyOf: ['models/base'],
+  },
+  'computer-use': {
+    why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
+    minFiles: { vendor: 1 },
+  },
+  knowledge: {
+    why: 'local embeddings + the interpreter and wheels to build the sidecar environment offline',
+    anyOf: ['models', 'runtime'],
+  },
+}
+
+let failed = 0
+const rows = []
+for (const [slug, spec] of Object.entries(REQUIRED)) {
+  const dir = join(root, slug)
+  const problems = []
+  if (!existsSync(dir)) {
+    problems.push('pack directory missing')
+  } else {
+    for (const rel of spec.allOf ?? []) if (!existsSync(join(dir, rel))) problems.push(`missing ${rel}`)
+    if (spec.anyOf && !spec.anyOf.some((rel) => existsSync(join(dir, rel)))) {
+      problems.push(`none of ${spec.anyOf.join(' | ')}`)
+    }
+    for (const [sub, min] of Object.entries(spec.minFiles ?? {})) {
+      const p = join(dir, sub)
+      const n = existsSync(p) ? readdirSync(p).length : 0
+      if (n < min) problems.push(`${sub}/ has ${n} entries, needs >= ${min}`)
+    }
+    // a payload directory that exists but is empty is the failure mode this guards
+    for (const sub of Object.keys(spec.minFiles ?? {})) {
+      const p = join(dir, sub)
+      if (existsSync(p) && statSync(p).isDirectory()) {
+        const bytes = readdirSync(p).reduce((sum, f) => sum + statSync(join(p, f)).size, 0)
+        if (bytes < 1024) problems.push(`${sub}/ holds ${bytes} bytes`)
+      }
+    }
+  }
+  rows.push({ slug, problems })
+  if (problems.length) failed++
+}
+
+const width = Math.max(...rows.map((r) => r.slug.length))
+for (const { slug, problems } of rows) {
+  console.log(`  ${problems.length ? 'FAIL' : 'ok  '} ${slug.padEnd(width)}  ${problems.join('; ') || REQUIRED[slug].why}`)
+}
+console.log(`\nverify-bundled-payloads: ${rows.length - failed}/${rows.length} present (root: ${root})`)
+if (failed) {
+  console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
+}
+process.exit(failed ? 1 : 0)
