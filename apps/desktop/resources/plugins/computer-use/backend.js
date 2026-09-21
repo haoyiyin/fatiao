@@ -743,12 +743,19 @@ export function bundledDriverArchive(spec) {
   return hit.length ? join(dir, hit[0]) : null
 }
 
+// Downloads are only *blocked* when there is nothing bundled to fall back on: the
+// archive ships inside the pack, so FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1 (offline use,
+// tests) must still let the driver install from vendor/.
+function driverDownloadBlocked() {
+  return isDownloadDisabled() && !bundledDriverArchive(driverSpecFor(process.platform))
+}
+
 async function downloadAndInstallDriver() {
   if (driverDownloadPromise) return driverDownloadPromise
   // A bundled archive means no network is needed; only refuse when there is
   // neither a bundle nor permission to download.
   const bundledArchive = bundledDriverArchive(driverSpecFor(process.platform))
-  if (isDownloadDisabled() && !bundledArchive) {
+  if (driverDownloadBlocked()) {
     _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
     return Promise.reject(new Error(driverStateMsg))
   }
@@ -892,7 +899,7 @@ export async function ensureDriverReady() {
     throw new Error(driverStateMsg || driverNotFoundMessage())
   }
   // idle/probing → trigger download
-  if (isDownloadDisabled()) {
+  if (driverDownloadBlocked()) {
     _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
     throw new Error(driverStateMsg)
   }
@@ -1396,7 +1403,7 @@ async function dispatcher(args) {
     if (st === 'downloading' || st === 'extracting') return { ok: false, message: 'cua-driver preparing (' + driverPct + '%): retry shortly' }
     const drv0 = resolveDriverPath()
     if (!drv0) {
-      if (isDownloadDisabled()) {
+      if (driverDownloadBlocked()) {
         _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
         return { ok: false, message: driverStateMsg }
       }
