@@ -4,7 +4,7 @@
 // Loaded by pluginRuntime.loadPackBackend via pathToFileURL import.
 // Lazy koffi: first GDI call triggers ensureLib() (fallback, mostly unused now).
 
-import { writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, rmSync, cpSync } from 'node:fs'
+import { writeFileSync, mkdirSync, existsSync, readdirSync, renameSync, rmSync, cpSync, copyFileSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { pathToFileURL, fileURLToPath } from 'node:url'
@@ -729,9 +729,26 @@ function downloadFile(url, dest, redirectsLeft = 5) {
   })
 }
 
+// The driver archives ship inside this pack (vendor/<platform>/), so a fresh
+// install has the driver without fetching anything. Keep them byte-identical to
+// the pinned sha256: the same verification runs below either way.
+const BUNDLED_VENDOR_DIR = join(dirname(fileURLToPath(import.meta.url)), 'vendor')
+
+export function bundledDriverArchive(spec) {
+  if (!spec) return null
+  const dir = join(BUNDLED_VENDOR_DIR, spec.id === 'win32' ? 'win32-x64' : 'darwin')
+  if (!existsSync(dir)) return null
+  const suffix = spec.archiveType === 'zip' ? '.zip' : '.tar.gz'
+  const hit = readdirSync(dir).filter((f) => f.endsWith(suffix) && !f.endsWith('.tmp'))
+  return hit.length ? join(dir, hit[0]) : null
+}
+
 async function downloadAndInstallDriver() {
   if (driverDownloadPromise) return driverDownloadPromise
-  if (isDownloadDisabled()) {
+  // A bundled archive means no network is needed; only refuse when there is
+  // neither a bundle nor permission to download.
+  const bundledArchive = bundledDriverArchive(driverSpecFor(process.platform))
+  if (isDownloadDisabled() && !bundledArchive) {
     _setState('error', driverNotFoundMessage('auto-download disabled (FATIAO_CUA_DRIVER_SKIP_DOWNLOAD=1).'))
     return Promise.reject(new Error(driverStateMsg))
   }
@@ -742,13 +759,24 @@ async function downloadAndInstallDriver() {
     const spec = driverSpecFor(process.platform)
     const tmpArchive = join(binDir, 'cua-driver-download' + (spec && spec.archiveType === 'zip' ? '.zip.tmp' : '.tar.gz.tmp'))
     try { mkdirSync(binDir, { recursive: true }) } catch {}
-    _setState('downloading', '', 0)
-    try {
-      await downloadFile(url, tmpArchive)
-    } catch (e) {
-      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
-      try { unlinkSync(tmpArchive) } catch {}
-      throw new Error(driverStateMsg)
+    if (bundledArchive) {
+      _setState('extracting', '', 0)
+      try {
+        copyFileSync(bundledArchive, tmpArchive)
+      } catch (e) {
+        _setState('error', 'could not use the bundled driver archive: ' + (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+        try { unlinkSync(tmpArchive) } catch {}
+        throw new Error(driverStateMsg)
+      }
+    } else {
+      _setState('downloading', '', 0)
+      try {
+        await downloadFile(url, tmpArchive)
+      } catch (e) {
+        _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+        try { unlinkSync(tmpArchive) } catch {}
+        throw new Error(driverStateMsg)
+      }
     }
     // sha256 verify
     const expected = getExpectedSha256()

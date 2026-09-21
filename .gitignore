@@ -111,6 +111,8 @@ apps/desktop/dist-helper-x64/
 
 apps/desktop/resources/plugins/knowledge/runtime/
 apps/desktop/resources/plugins/knowledge/models/
+# computer-use ships its driver archives with the app (see verify-bundled-payloads.mjs)
+apps/desktop/resources/plugins/computer-use/vendor/
 # laya: heavy assets are staged into the app data root (see stage-decisions-workshop.mjs),
 # never into the repo; the probe cache and generated runtime state stay out of git too.
 apps/desktop/resources/plugins/decisions/models/
