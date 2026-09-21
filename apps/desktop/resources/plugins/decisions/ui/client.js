@@ -2,8 +2,16 @@
 //
 // No import/require/JSX: the host plugin UI loader evaluates this with React +
 // antd as closure symbols and `ctx` = { slots, t, chrome, config, assets,
-// fatiao, settings }. Live state comes from the backend through the generic
-// plugins-cache channel: assets.readCache('status.json') / writeCache('control.json').
+// fatiao, settings }.
+//
+// Two channels are in play:
+//   - settings: `config` (this pack's config.json) is read here and written with
+//     window.api.pluginsSetConfig. Only keys declared in options.json are
+//     accepted, and the host replaces the whole object, so every save sends the
+//     full set (see persist()).
+//   - live state: the backend publishes through the generic plugin cache —
+//     assets.readCache('status.json') for progress, assets.writeCache('control.json')
+//     for install/check/restart.
 return (ctx) => {
   const { slots, t, assets, config } = ctx
   const h = React.createElement
@@ -15,6 +23,15 @@ return (ctx) => {
   const Alert = antd.Alert || 'div'
   const Progress = antd.Progress || 'div'
   const Tag = antd.Tag || 'span'
+  const Radio = antd.Radio || {}
+  const RadioGroup = (Radio && Radio.Group) || 'div'
+  const RadioButton = (Radio && Radio.Button) || 'button'
+  const Input = antd.Input || 'input'
+  const PasswordInput = (antd.Input && antd.Input.Password) || Input
+
+  // Options this panel does not edit but must not drop: setPluginConfig replaces
+  // the whole config object, so they ride along on every save.
+  const PASSTHROUGH = ['provider', 'threads', 'calibration', 'preset-lang', 'gate', 'hf-endpoint', 'cloud-timeout-ms']
 
   const decodeStatus = (res) => {
     try {
@@ -34,9 +51,20 @@ return (ctx) => {
     return out && out !== key ? out : phase
   }
 
+  const initialForm = () => {
+    const cfg = config && typeof config === 'object' ? config : {}
+    return {
+      engine: String(cfg.engine || 'local').toLowerCase() === 'cloud' ? 'cloud' : 'local',
+      endpoint: cfg['cloud-base-url'] || '',
+      model: cfg['cloud-model'] || '',
+      key: cfg['cloud-api-key'] || '',
+    }
+  }
+
   const Panel = () => {
     const [status, setStatus] = React.useState(null)
     const [error, setError] = React.useState('')
+    const [form, setForm] = React.useState(initialForm)
 
     React.useEffect(() => {
       let alive = true
@@ -66,22 +94,85 @@ return (ctx) => {
       }
     }
 
-    const engine = (status && status.engine) || (config && config.engine) || 'local'
+    // Persist the engine + cloud fields; empty endpoint/model fall back to the
+    // backend defaults, an empty key clears it.
+    const persist = (next) => {
+      const cfg = config && typeof config === 'object' ? config : {}
+      const payload = {}
+      for (const k of PASSTHROUGH) if (cfg[k] !== undefined) payload[k] = cfg[k]
+      payload.engine = next.engine
+      payload['cloud-base-url'] = String(next.endpoint || '').trim()
+      payload['cloud-model'] = String(next.model || '').trim()
+      payload['cloud-api-key'] = String(next.key || '')
+      try {
+        if (typeof window !== 'undefined' && window.api && typeof window.api.pluginsSetConfig === 'function') {
+          void window.api.pluginsSetConfig({ pluginId: 'decisions', config: payload })
+        } else {
+          setError('pluginsSetConfig unavailable')
+        }
+      } catch (e) {
+        setError(String((e && e.message) || e))
+      }
+    }
+
+    const setAndPersist = (patch, save) => {
+      const next = { ...form, ...patch }
+      setForm(next)
+      if (save) persist(next)
+    }
+
+    const engine = (status && status.engine) || form.engine
     const cloud = engine === 'cloud'
     const phase = (status && status.phase) || 'idle'
     const busy = ['python-download', 'python-extract', 'python-verify', 'deps-install', 'model-download'].includes(phase)
+    const keyConfigured = !!(status && status.cloud && status.cloud.keyConfigured) || !!String(form.key || '').trim()
 
     return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
       h(Title, { level: 5, style: { margin: 0 } }, t('plugin.decisions.engine')),
-      h(Space, { size: 8, wrap: true },
-        h(Tag, { color: cloud ? 'blue' : 'green' }, cloud ? t('plugin.decisions.engineCloud') : t('plugin.decisions.engineLocal')),
-        h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.engineHint')),
+      h(RadioGroup, {
+        size: 'small',
+        value: form.engine,
+        onChange: (e) => setAndPersist({ engine: e.target.value }, true),
+      },
+        h(RadioButton, { value: 'local' }, t('plugin.decisions.engineLocal')),
+        h(RadioButton, { value: 'cloud' }, t('plugin.decisions.engineCloud')),
       ),
+      h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.engineHint')),
       cloud
-        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            h(Text, { type: 'secondary' }, `${t('plugin.decisions.cloudEndpoint')}: ${(status && status.cloud && status.cloud.endpoint) || (config && config['cloud-base-url']) || '-'}`),
-            h(Text, { type: 'secondary' }, `${t('plugin.decisions.cloudModel')}: ${(status && status.cloud && status.cloud.model) || (config && config['cloud-model']) || '-'}`),
-            h(Text, { type: 'secondary' }, `${t('plugin.decisions.cloudKey')}: ${(status && status.cloud && status.cloud.keyConfigured) ? t('plugin.decisions.cloudKeySet') : t('plugin.decisions.cloudKeyMissing')}`),
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+            h(Input, {
+              size: 'small',
+              addonBefore: t('plugin.decisions.cloudEndpoint'),
+              placeholder: 'https://openrouter.ai/api/alpha/decisions',
+              value: form.endpoint,
+              onChange: (e) => setForm({ ...form, endpoint: e.target.value }),
+              // read the value from the event: the render-scope `form` is one
+              // keystroke behind at blur time
+              onBlur: (e) => persist({ ...form, endpoint: e.target.value }),
+            }),
+            h(Input, {
+              size: 'small',
+              addonBefore: t('plugin.decisions.cloudModel'),
+              placeholder: 'typesafe/jev-1.13',
+              value: form.model,
+              onChange: (e) => setForm({ ...form, model: e.target.value }),
+              // read the value from the event: the render-scope `form` is one
+              // keystroke behind at blur time
+              onBlur: (e) => persist({ ...form, model: e.target.value }),
+            }),
+            h(PasswordInput, {
+              size: 'small',
+              addonBefore: t('plugin.decisions.cloudKey'),
+              placeholder: 'sk-...',
+              value: form.key,
+              onChange: (e) => setForm({ ...form, key: e.target.value }),
+              // read the value from the event: the render-scope `form` is one
+              // keystroke behind at blur time
+              onBlur: (e) => persist({ ...form, key: e.target.value }),
+            }),
+            h(Space, { size: 8, wrap: true },
+              h(Tag, { color: keyConfigured ? 'green' : 'red' }, keyConfigured ? t('plugin.decisions.cloudKeySet') : t('plugin.decisions.cloudKeyMissing')),
+            ),
             h(Text, { type: 'secondary', style: { fontSize: 12 } }, t('plugin.decisions.cloudNote')),
           )
         : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
