@@ -106,6 +106,7 @@ for (const [slug, spec] of Object.entries(REQUIRED)) {
       }
     }
   }
+  let workerMissing = false
   rows.push({ slug, problems })
   if (problems.length) failed++
 }
@@ -118,4 +119,19 @@ console.log(`\nverify-bundled-payloads: ${rows.length - failed}/${rows.length} p
 if (failed) {
   console.log('Packaging aborted: run the payload staging step (see AGENTS.md, "真随包") before building.')
 }
-process.exit(failed ? 1 : 0)
+// The sandboxed agent runs out of this single-file bundle. electron-vite's production
+// build empties out/, so a package built without re-running the worker build ships an
+// app whose agent cannot start ("agentWorker.js not found").
+if (argDir >= 0) {
+  const candidates = [
+    join(root, '..', '..', 'out', 'main', 'agentWorker.js'),
+    join(root, '..', 'out', 'main', 'agentWorker.js'),
+  ]
+  if (!candidates.some((p) => existsSync(p))) {
+    console.log(`  FAIL worker        agentWorker.js missing near ${root} - run the worker build before packaging`)
+    workerMissing = true
+  } else {
+    console.log('  ok   worker        agentWorker.js')
+  }
+}
+process.exit(failed || workerMissing ? 1 : 0)
