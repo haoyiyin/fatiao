@@ -17,6 +17,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from '../pluginHost/pluginErrors'
+import { comparePkgVersions } from './workshopVersion'
 import {
   getWorkshopClientAsync,
   isSteamArchUnsupported,
@@ -623,6 +624,19 @@ export async function unsubscribeWorkshopItem(
  * uninstalled.json) are never re-imported here, even when a lingering Steam
  * subscription keeps delivering updated content — uninstall must not resurrect.
  */
+/**
+ * Version of a package directory, read from its manifest. Plugins only - skills
+ * have no version contract.
+ */
+function pkgVersionOf(root: string): string | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(root, 'plugin.json'), 'utf8')) as { version?: unknown }
+    return typeof raw.version === 'string' ? raw.version : null
+  } catch {
+    return null
+  }
+}
+
 export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ synced: number }> {
   const steam = await getWorkshopClientAsync()
   if (steam === null) return { synced: 0 }
@@ -719,6 +733,25 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
           writeSubscription(dataRoot, idStr, { kind, slug, ...(sig ? { sig } : {}) })
         }
         break
+      }
+      // A stale Steam copy must not overwrite newer code. Bundled packs ship inside
+      // the app package, so a client that has not finished downloading the latest
+      // item yet used to hand us an older tree and the import silently replaced the
+      // newer local copy with it (a payload pack then lost the fixes it shipped
+      // with). Explicit user installs intentionally bypass this guard.
+      if (!isSkill && existingRoot) {
+        const incoming = pkgVersionOf(packageRoot)
+        const installed = pkgVersionOf(existingRoot)
+        const cmp = incoming && installed ? comparePkgVersions(incoming, installed) : null
+        if (cmp === -1) {
+          console.log(
+            `[workshop] keeping installed ${slug} ${installed} - the Steam copy is older (${incoming}); ` +
+              'steam://url/CommunityFilePage/' + idStr,
+          )
+          // Deliberately no subscription write: leave the sig unrecorded so a later,
+          // actually newer download is imported instead of taking the fast path.
+          continue
+        }
       }
       // Park-overwrite import (same as reinstall path but without reinstall flag)
       try {
