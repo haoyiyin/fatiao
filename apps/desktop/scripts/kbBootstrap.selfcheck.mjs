@@ -103,6 +103,9 @@ for (const [rel, needles] of Object.entries(scriptExpect)) {
 }
 
 assert('pythonError only surfaces when sidecar failed', /sidecarState === 'failed' \? pythonError/.test(backend))
+assert('kbEnsureVenv tries pack PBS before system python3', backend.indexOf('Pack PBS first') !== -1 && backend.indexOf('Pack PBS first') < backend.indexOf('const py = await kbDiscoverPython()'))
+assert('kbRunFile does not surface Command failed as stderr', backend.includes("stderr: (stderr || '').trim()"))
+assert('darwin probe failure uses hint not execFile message', /pythonError = kbPythonRequirementHint\(\)/.test(backend))
 assert('FATIAO_KB_ONNX_DIR forwarded to sidecar', backend.includes('FATIAO_KB_ONNX_DIR'))
 assert('kbBundledOnnxDir defined', backend.includes('function kbBundledOnnxDir('))
 {
@@ -114,7 +117,7 @@ assert('kbBundledOnnxDir defined', backend.includes('function kbBundledOnnxDir('
   const client = readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/ui/client.js'), 'utf8')
   assert('UI paints pythonError only on failed sidecar', client.includes("s.state === 'failed' && (s.error || s.fatiaoCode)"))
   const manifest = JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/resources/plugins/knowledge/plugin.json'), 'utf8'))
-  assert('knowledge plugin.json bumped past 1.1.1-bundled', manifest.version !== '1.1.1-bundled')
+  assert('knowledge plugin.json bumped past 1.1.2-bundled', manifest.version !== '1.1.1-bundled' && manifest.version !== '1.1.2-bundled')
 }
 
 console.log(`kbBootstrap.selfcheck: ${passes} pass / ${fails} fail`)

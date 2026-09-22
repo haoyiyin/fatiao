@@ -324,7 +324,7 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.1.2 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.1.3 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
       ' models=' + existsSync(new URL('./models', import.meta.url)) +
       ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
@@ -725,7 +725,9 @@ function kbRunFile(cmd, args) {
     execFile(cmd, args, { windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         const code = typeof err.code === 'number' ? err.code : 1
-        resolve({ code, stdout, stderr: stderr || String(err) })
+        // Node wraps spawn failures as "Command failed: …". Never surface that
+        // as the user-facing pythonError — the probe is only a capability check.
+        resolve({ code, stdout, stderr: (stderr || '').trim() })
         return
       }
       resolve({ code: 0, stdout, stderr })
@@ -797,7 +799,7 @@ async function kbDiscoverPython() {
         pythonError = null
         return discovered
       }
-      pythonError = (probe.stderr || '').trim() || kbPythonRequirementHint()
+      pythonError = kbPythonRequirementHint()
     } catch {
       pythonError = kbPythonRequirementHint()
     }
@@ -871,29 +873,27 @@ async function kbEnsureVenv() {
     console.log('[knowledge] venv incomplete (no deps marker) → reprovisioning')
     try { rmSync(venvDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
+  // Pack PBS first. macOS /usr/bin/python3 is often <3.12; probing it first used to
+  // paint "Command failed: python3 -c …" while the pack runtime would have worked.
+  try {
+    const boot = await kbBootstrapPbs()
+    if (boot.ok) {
+      pythonError = null
+      return { ok: true }
+    }
+  } catch (e) {
+    sidecarState = 'failed'
+    lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
+    lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
+    pythonError = lastMessage
+    return { ok: false, message: lastMessage, fatiaoCode: lastCode }
+  }
   const py = await kbDiscoverPython()
   if (!py) {
-    try {
-      const boot = await kbBootstrapPbs()
-      if (boot.ok) {
-        // The system-python probe already recorded its hint; a successful bundled
-        // provision must clear it or the panel keeps reporting "Python not found"
-        // while ingestion works fine.
-        pythonError = null
-        return { ok: true }
-      }
-    } catch (e) {
-      sidecarState = 'failed'
-      lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
-      lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
-      // The UI prefers the python probe hint over lastMessage, which hid real bootstrap
-      // failures (a blocked download looked like "Python 3.12 not installed").
-      pythonError = lastMessage
-      return { ok: false, message: lastMessage, fatiaoCode: lastCode }
-    }
     sidecarState = 'failed'
-    lastMessage = pythonError || 'Python not found'
+    lastMessage = pythonError || kbPythonRequirementHint()
     lastCode = 'E_KB_PYTHON_NOT_FOUND'
+    pythonError = lastMessage
     return { ok: false, message: lastMessage, fatiaoCode: lastCode }
   }
   const create = await kbRunFile(py.exe, [...py.launcherArgs, '-m', 'venv', venvDir])
