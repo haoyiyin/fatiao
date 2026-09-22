@@ -324,7 +324,7 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.1.0 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.1.1 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
       ' models=' + existsSync(new URL('./models', import.meta.url)) +
       ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
@@ -634,7 +634,10 @@ async function kbBootstrapPbs() {
     pip.once('error', () => resolve(1))
   })
   closeSync(pipLogFd)
-  if (pipCode === 0) kbWriteDepsMarker(venvDir)
+  if (pipCode === 0) {
+    kbWriteDepsMarker(venvDir)
+    pythonError = null
+  }
   if (pipCode !== 0) {
     lastMessage = '安装知识库依赖失败'
     lastCode = 'E_KB_BOOTSTRAP_FAILED'
@@ -834,6 +837,7 @@ function kbWriteDepsMarker(venvDir) {
 }
 
 async function kbEnsureVenv() {
+  pythonError = null
   if (existsSync(kbBundledVenvPython())) {
     kbRelocateBundledVenv()
     // A shipped venv is complete by construction.
@@ -847,7 +851,10 @@ async function kbEnsureVenv() {
   // has bin/python — an interrupted pip run (e.g. a wheel that failed its CRC
   // check) used to count as ready, so the sidecar crash-looped on
   // ModuleNotFoundError forever with a Chinese "abnormal exit" in the UI.
-  if (existsSync(venvPython) && existsSync(depsMarker)) return { ok: true }
+  if (existsSync(venvPython) && existsSync(depsMarker)) {
+    pythonError = null
+    return { ok: true }
+  }
   if (existsSync(venvDir)) {
     console.log('[knowledge] venv incomplete (no deps marker) → reprovisioning')
     try { rmSync(venvDir, { recursive: true, force: true }) } catch { /* ignore */ }
@@ -856,7 +863,13 @@ async function kbEnsureVenv() {
   if (!py) {
     try {
       const boot = await kbBootstrapPbs()
-      if (boot.ok) return { ok: true }
+      if (boot.ok) {
+        // The system-python probe already recorded its hint; a successful bundled
+        // provision must clear it or the panel keeps reporting "Python not found"
+        // while ingestion works fine.
+        pythonError = null
+        return { ok: true }
+      }
     } catch (e) {
       sidecarState = 'failed'
       lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
