@@ -2,8 +2,9 @@
 //
 // Pure ESM, loaded by the host via pathToFileURL. Crawling happens in a private
 // CPython worker (`worker.py`, crawl4ai) bootstrapped on first use under the app
-// data root. The worker reuses an installed Chrome/macOS or Edge/Windows when it
-// can, so the ~150MB playwright Chromium download is optional, not required.
+// data root. A Playwright Chromium zip ships in vendor/<platform>/ so a machine
+// with no Chrome/Edge still crawls offline. System Chrome/Edge remains first in
+// the auto channel chain.
 //
 // Tools (native, declared in tools.json):
 //   fetch  — one URL → markdown (+ optional screenshot file)
@@ -11,7 +12,8 @@
 //   status — install / browser / worker state (the config page reads the same
 //            state file: agent/plugins-cache/crawl4ai/status.json)
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -108,6 +110,8 @@ function readyNow() {
 }
 
 async function gate() {
+  const dr = dataRoot()
+  if (dr) ensureBundledChromium(dr)
   if (readyNow()) {
     if (state.phase !== 'ready' && state.phase !== 'idle') setState({ phase: 'ready', message: 'ready', error: null })
     return { ok: true }
@@ -127,15 +131,105 @@ async function gate() {
   }
 }
 
+function vendorPlat() {
+  return process.platform === 'win32' ? 'win32-x64' : process.platform === 'darwin' ? 'darwin-arm64' : null
+}
+function vendorChromiumZip() {
+  const plat = vendorPlat()
+  if (!plat) return null
+  const zip = join(PACK_DIR, 'vendor', plat, 'chromium-1243.zip')
+  return existsSync(zip) ? zip : null
+}
+function vendorHeadlessShellZip() {
+  const plat = vendorPlat()
+  if (!plat) return null
+  const zip = join(PACK_DIR, 'vendor', plat, 'chromium-headless-shell-1243.zip')
+  return existsSync(zip) ? zip : null
+}
+
+function playwrightBrowsersDir(dr) {
+  return join(dr, SLUG, 'ms-playwright')
+}
+
+function chromiumReadyMarker(browsersDir) {
+  return join(browsersDir, 'chromium-1243', 'INSTALLATION_COMPLETE')
+}
+function headlessReadyMarker(browsersDir) {
+  return join(browsersDir, 'chromium_headless_shell-1243', 'INSTALLATION_COMPLETE')
+}
+
+const FOLDER_MAP = {
+  'chrome-win64': 'chrome-win',
+  'chrome-win': 'chrome-win',
+  'chrome-mac-arm64': 'chrome-mac',
+  'chrome-mac-x64': 'chrome-mac',
+  'chrome-mac': 'chrome-mac',
+  'chrome-headless-shell-win64': 'chrome-headless-shell-win64',
+  'chrome-headless-shell-mac-arm64': 'chrome-headless-shell-mac-arm64',
+  'chrome-headless-shell-mac-x64': 'chrome-headless-shell-mac-x64',
+}
+
+function unzipTo(zip, dest) {
+  mkdirSync(dest, { recursive: true })
+  const tarBin = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : '/usr/bin/tar'
+  let r = spawnSync(tarBin, ['-xf', zip, '-C', dest], { windowsHide: true, encoding: 'utf8', timeout: 180000 })
+  if (r.status !== 0 && process.platform === 'win32') {
+    r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + zip.replace(/'/g, "''") + '\' \'' + dest.replace(/'/g, "''") + '\''], { windowsHide: true, encoding: 'utf8', timeout: 180000 })
+  }
+  if (r.error) throw r.error
+  if (r.status !== 0) throw new Error((r.stderr || r.stdout || 'extract pack chromium failed').slice(0, 400))
+  try {
+    for (const k of readdirSync(dest)) {
+      const want = FOLDER_MAP[k]
+      if (want && k !== want && !existsSync(join(dest, want))) renameSync(join(dest, k), join(dest, want))
+    }
+  } catch {
+    /* layout probe happens at launch */
+  }
+}
+
+function extractBundledChromium(dr) {
+  if (!vendorChromiumZip() && !vendorHeadlessShellZip()) return null
+  const browsersDir = playwrightBrowsersDir(dr)
+  if (existsSync(chromiumReadyMarker(browsersDir)) && (!vendorHeadlessShellZip() || existsSync(headlessReadyMarker(browsersDir)))) {
+    return browsersDir
+  }
+  const full = vendorChromiumZip()
+  if (full && !existsSync(chromiumReadyMarker(browsersDir))) {
+    unzipTo(full, join(browsersDir, 'chromium-1243'))
+    writeFileSync(chromiumReadyMarker(browsersDir), 'ok\n')
+  }
+  const shell = vendorHeadlessShellZip()
+  if (shell && !existsSync(headlessReadyMarker(browsersDir))) {
+    unzipTo(shell, join(browsersDir, 'chromium_headless_shell-1243'))
+    writeFileSync(headlessReadyMarker(browsersDir), 'ok\n')
+  }
+  return browsersDir
+}
+
+function ensureBundledChromium(dr) {
+  try {
+    return extractBundledChromium(dr)
+  } catch (e) {
+    log('bundled chromium extract: ' + (e && e.message ? e.message : e))
+    return null
+  }
+}
+
 function getWorker() {
   const dr = dataRoot()
   if (!dr) return null
   if (worker?.alive) return worker
+  const browsersDir = playwrightBrowsersDir(dr)
   worker = new PyWorker({
     python: venvPython(venvDirFor(dr, SLUG)),
     script: join(PACK_DIR, 'worker.py'),
     cwd: PACK_DIR,
-    env: { FATIAO_CRAWL4AI_DIR: join(dr, SLUG) },
+    env: {
+      FATIAO_CRAWL4AI_DIR: join(dr, SLUG),
+      PLAYWRIGHT_BROWSERS_PATH: browsersDir,
+      FATIAO_CRAWL4AI_BROWSERS: browsersDir,
+    },
     log,
   })
   return worker
@@ -205,11 +299,18 @@ async function toolCrawl(args) {
 
 async function installBrowsers() {
   if (browsersInstalling) return browsersInstalling
+  const dr = dataRoot()
+  if (dr && vendorChromiumZip()) {
+    const extracted = ensureBundledChromium(dr)
+    if (extracted) {
+      setState({ phase: 'ready', message: 'browsers ready', pct: null, error: null })
+      return
+    }
+  }
   if (!readyNow()) {
     startInstall()
     return
   }
-  const dr = dataRoot()
   const py = venvPython(venvDirFor(dr, SLUG))
   browsersInstalling = runStreaming(py, ['-m', 'playwright', 'install', 'chromium'], setState)
     .then((code) => setState({ phase: code === 0 ? 'ready' : 'error', message: code === 0 ? 'browsers ready' : 'browser install failed', pct: null }))
@@ -271,7 +372,7 @@ async function toolStatus(args) {
     message: state.message,
     pct: state.pct,
     error: state.error,
-    hint: 'fetch/crawl reuse installed Chrome (macOS) or Edge (Windows); status action=install-browsers downloads playwright Chromium (~150MB) when neither exists.',
+    hint: 'fetch/crawl use the pack Chromium when present, else Chrome/Edge. status action=install-browsers only downloads when the pack has no browser.',
     log: logTail.slice(-600),
   }
 }

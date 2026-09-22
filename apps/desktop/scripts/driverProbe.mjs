@@ -19,6 +19,8 @@ const PACK = process.argv[2] || join(HERE, '..', 'resources', 'plugins', 'comput
 const home = mkdtempSync(join(tmpdir(), 'cua-home-'))
 process.env.HOME = home
 process.env.USERPROFILE = home
+process.env.APPDATA = join(home, 'AppData', 'Roaming')
+process.env.LOCALAPPDATA = join(home, 'AppData', 'Local')
 process.env.FATIAO_CUA_DRIVER_SKIP_DOWNLOAD = '1' // proves the archive comes from the pack
 delete process.env.FATIAO_CUA_DRIVER_CMD
 delete process.env.FATIAO_CUA_DRIVER_ALLOW_UNSIGNED
@@ -45,10 +47,16 @@ await mod.register({
 })
 
 const tool = [...tools.values()][0]
-const result = await tool({ action: process.platform === 'win32' ? 'list_windows' : 'list_windows' }).catch((e) => ({ status: 'throw', message: String(e && e.message ? e.message : e) }))
+let result
+for (let i = 0; i < 60; i++) {
+  result = await tool({ action: 'list_windows' }).catch((e) => ({ status: 'throw', message: String(e && e.message ? e.message : e) }))
+  if (!result?.preparing && result?.message !== 'cua-driver preparing (100%): retry shortly') break
+  await new Promise((r) => setTimeout(r, 500))
+}
 console.log('tool result:', JSON.stringify(result).slice(0, 400))
 
 const binDirs = [
+  mod.driverBinDir(process.platform, process.env, home),
   join(home, 'Library', 'Application Support', 'Fatiao', 'bin'),
   join(home, 'AppData', 'Roaming', 'fatiao', 'bin'),
   join(home, '.local', 'share', 'fatiao', 'bin'),
@@ -62,8 +70,9 @@ for (const d of binDirs) {
     const p = join(d, e)
     const size = statSync(p).isDirectory() ? '' : ` ${(statSync(p).size / 1024 / 1024).toFixed(1)}MB`
     console.log(`   ${e}${size}`)
-    if (e === 'cua-driver' || e === 'CuaDriver.app') found++
+    if (e === 'cua-driver' || e === 'cua-driver.exe' || e === 'CuaDriver.app') found++
   }
 }
 console.log(found ? `\nRESULT: bundled archive extracted (${found} artefacts) - the patch works` : '\nRESULT: nothing extracted from the pack')
-rmSync(home, { recursive: true, force: true })
+try { rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }) } catch { /* driver may still hold the exe */ }
+process.exit(found ? 0 : 1)

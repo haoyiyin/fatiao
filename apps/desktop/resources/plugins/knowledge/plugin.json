@@ -4,7 +4,7 @@
   "nameEn": "Knowledge Base",
   "description": "本地知识库：导入文档并向量化，在对话中检索引用知识库内容来回答问题。",
   "descriptionEn": "Local knowledge base: import documents and answer via vector retrieval.",
-  "version": "1.1.1-bundled",
+  "version": "1.1.2-bundled",
   "api": 2,
   "bricks": [
     "ui",

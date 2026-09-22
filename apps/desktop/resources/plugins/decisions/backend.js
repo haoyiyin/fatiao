@@ -123,11 +123,11 @@ function config() {
 function localRuntimeTarball() {
   const dir = join(PACK_DIR, 'runtime')
   if (!existsSync(dir)) return null
+  // win32 always x64: onnxruntime / tokenizers ship no win-arm64 wheel, same
+  // as knowledge/ddgs/crawl4ai. ARM64 Windows runs the x64 interpreter under emulation.
   const want =
     process.platform === 'win32'
-      ? process.arch === 'arm64'
-        ? 'aarch64-pc-windows-msvc'
-        : 'x86_64-pc-windows-msvc'
+      ? 'x86_64-pc-windows-msvc'
       : process.arch === 'arm64'
         ? 'aarch64-apple-darwin'
         : 'x86_64-apple-darwin'

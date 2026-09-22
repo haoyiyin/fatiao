@@ -6,10 +6,10 @@ Response: {"id": 1, "ok": true, "value": {...}} | {"id": 1, "ok": false, "error"
 
 Ops: ping | fetch | crawl
 
-Browsers: the worker reuses an already-installed Chrome/Edge when the channel
-chain allows it (`chrome` on macOS, `msedge` on Windows) and only falls back to
-playwright's bundled Chromium. Channel launch failures are retried down the
-chain, so a missing Chrome never breaks the tool.
+Browsers: the pack may ship a Playwright Chromium zip. Worker prefers that
+executable (FATIAO_CRAWL4AI_BROWSERS / PLAYWRIGHT_BROWSERS_PATH), then the
+installed Chrome/Edge channel chain, then playwright's own Chromium. Channel
+launch failures are retried down the chain.
 """
 
 import asyncio
@@ -41,6 +41,25 @@ CHANNELS = {
     "msedge": ["msedge", None],
     "chromium": [None],
 }
+
+
+def _pack_chromium_ready():
+    """True when the extracted pack Chromium is on PLAYWRIGHT_BROWSERS_PATH."""
+    roots = []
+    for key in ("FATIAO_CRAWL4AI_BROWSERS", "PLAYWRIGHT_BROWSERS_PATH"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw:
+            roots.append(Path(raw))
+    names = {"chrome.exe", "headless_shell.exe", "chrome", "Google Chrome for Testing", "Chromium"}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        if (root / "chromium-1243" / "INSTALLATION_COMPLETE").is_file():
+            return True
+        for path in root.rglob("*"):
+            if path.is_file() and path.name in names:
+                return True
+    return False
 
 _SAFE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -148,9 +167,12 @@ def _page_payload(result, want):
     }
 
 
+def _host_folder(netloc):
+    return _SAFE.sub("-", (netloc or "page")).strip("-.") or "page"
+
 def _write_page(out_dir, url, title, markdown):
     parsed = urlparse(url)
-    folder = Path(out_dir) / (parsed.netloc or "page")
+    folder = Path(out_dir) / _host_folder(parsed.netloc)
     folder.mkdir(parents=True, exist_ok=True)
     stem = _slug(parsed.path, "index")
     path = folder / (stem + ".md")
@@ -167,7 +189,7 @@ def _write_screenshot(out_dir, url, shot_b64):
     if not shot_b64:
         return None
     parsed = urlparse(url)
-    folder = Path(out_dir) / (parsed.netloc or "page")
+    folder = Path(out_dir) / _host_folder(parsed.netloc)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / (_slug(parsed.path, "index") + ".png")
     try:
@@ -183,16 +205,21 @@ class BrowserUnavailable(RuntimeError):
 
 async def _open_crawler(channels, browser_kwargs, base_dir):
     last = None
-    for channel in channels:
+    order = list(channels)
+    # Pack Chromium is the Playwright binary (channel=None). Prefer it so a machine
+    # with no Chrome/Edge still crawls. crawl4ai 0.9.3 has no executable_path field.
+    if _pack_chromium_ready():
+        order = [None] + [c for c in order if c is not None]
+    for channel in order:
         cfg = dict(browser_kwargs)
         if channel:
             cfg["chrome_channel"] = channel
         try:
             crawler = AsyncWebCrawler(config=BrowserConfig(**cfg), base_directory=base_dir)
             await crawler.__aenter__()
-            return crawler, channel, None
-        except Exception as exc:  # noqa: BLE001 - channel probing is expected to fail
-            last = f"{type(exc).__name__}: {exc}"
+            return crawler, channel or "chromium", None
+        except Exception as cop:  # noqa: BLE001 - channel probing is expected to fail
+            last = f"{type(cop).__name__}: {cop}"
     return None, None, last
 
 
@@ -330,7 +357,7 @@ def main():
                 "id": rid,
                 "ok": False,
                 "error": f"browser unavailable: {exc}",
-                "hint": "run plugin.crawl4ai.status with action=install-browsers, or install Chrome/Edge and set browser-channel",
+                "hint": "the pack Chromium is missing or failed to launch; install Chrome/Edge, or run plugin.crawl4ai.status action=install-browsers",
             }
         except Exception as exc:  # noqa: BLE001 - one bad request must not kill the worker
             resp = {"id": rid, "ok": False, "error": f"{type(exc).__name__}: {exc}"}

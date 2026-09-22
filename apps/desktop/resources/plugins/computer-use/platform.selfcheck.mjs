@@ -42,6 +42,12 @@ const mac = mod.driverSpecFor('darwin')
 ok(!!win && !!mac, 'specs exist for win32 + darwin')
 eq(win.archiveType, 'zip', 'win32 archive is zip')
 eq(win.extractTool, 'powershell-expand-archive', 'win32 uses PowerShell Expand-Archive')
+{
+  const src = (await import('node:fs')).readFileSync(join(here, 'backend.js'), 'utf8')
+  ok(src.includes("archiveName + '.part'"), 'download stages as .part not .zip.tmp')
+  ok(src.includes("archiveType === 'zip' ? 'cua-driver-download.zip'"), 'extract input is a real .zip name')
+  ok(!src.includes("'cua-driver-download' + (spec && spec.archiveType === 'zip' ? '.zip.tmp'"), 'old .zip.tmp suffix is gone')
+}
 eq(win.binaryName, 'cua-driver.exe', 'win32 binary name')
 ok(/windows-x86_64-binary\.zip$/.test(win.driverUrl), 'win32 URL is the windows-x86_64-binary zip')
 eq(win.appBundle, null, 'win32 has no .app bundle')

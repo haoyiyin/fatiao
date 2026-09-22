@@ -372,7 +372,7 @@ return (ctx) => {
     const statusText = pendingCount > 0
       ? (t('plugin.knowledge.kb.pending') || 'pending') + ' ' + pendingCount
       : statusInfo ? (function(s){
-          if (s.error || s.fatiaoCode) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(kbfErrText(s, t) || s.error)
+          if (s.state === 'failed' && (s.error || s.fatiaoCode)) return (t('plugin.knowledge.kb.status.errorLabel') || 'Error:') + String(kbfErrText(s, t) || s.error)
           var m = { ready: 'plugin.knowledge.kb.state.ready', initializing: 'plugin.knowledge.kb.state.initializing', degraded: 'plugin.knowledge.kb.state.degraded', error: 'plugin.knowledge.kb.state.error' }
           var k = s.state && m[s.state] ? m[s.state] : 'plugin.knowledge.kb.state.unknown'
           var label = t(k) || s.state || 'unknown'

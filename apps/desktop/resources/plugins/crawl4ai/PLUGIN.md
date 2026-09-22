@@ -1,7 +1,7 @@
 # 网页爬虫 (crawl4ai)
 
 用真实 Chromium 渲染页面并转 Markdown：单页抓取（可选截图）与站内 BFS 深爬（逐页写文件 + `index.md`）。
-默认**复用系统已装的 Chrome（macOS）/ Edge（Windows）**，没有才需要下载 playwright 自带的 Chromium（约 150MB，配置页一键）。
+自带 Chromium，无系统 Chrome / Edge 也能抓页。有系统浏览器时仍可在设置里指定 `chrome` / `msedge`。
 
 ## 工具
 
@@ -26,7 +26,7 @@
 
 ## 运行环境
 
-首次使用下载 python-build-standalone（约 40MB）+ `crawl4ai`（约 600MB）到
+首次使用从包内解出 Python 运行时与 Chromium，装到
 `<数据目录>/crawl4ai/venv`；crawl4ai 自己的缓存/日志被 `FATIAO_CRAWL4AI_DIR` 钉在
 `<数据目录>/crawl4ai/`，不写用户主目录。
 

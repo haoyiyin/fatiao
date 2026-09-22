@@ -5,7 +5,8 @@
 // Exit 0 = bundled runtime and wheels install offline. Exit 1 = install failed
 // or entered a network phase.
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
@@ -20,12 +21,17 @@ process.env.FATIAO_DATA_ROOT = root
 
 console.log(`pack : ${SOURCE}`)
 console.log(`root : ${root}`)
+const vendorZip = process.platform === 'win32'
+  ? join(pack, 'vendor', 'win32-x64', 'chromium-1243.zip')
+  : join(pack, 'vendor', 'darwin-arm64', 'chromium-1243.zip')
 console.log('bundled:', JSON.stringify({
   runtime: existsSync(join(pack, 'runtime')) ? readdirSync(join(pack, 'runtime')) : [],
-  wheels: existsSync(join(pack, 'wheels', 'darwin-arm64'))
-    ? readdirSync(join(pack, 'wheels', 'darwin-arm64'))
-    : [],
+  wheels: existsSync(join(pack, 'wheels', process.platform === 'win32' ? 'win32-x64' : 'darwin-arm64'))
+    ? readdirSync(join(pack, 'wheels', process.platform === 'win32' ? 'win32-x64' : 'darwin-arm64')).length
+    : 0,
+  chromiumZip: existsSync(vendorZip),
 }))
+if (!existsSync(vendorZip)) throw new Error('pack Chromium zip missing: ' + vendorZip)
 
 const tools = new Map()
 const bridge = {
@@ -64,7 +70,7 @@ try {
   observe(await status({ action: 'state' }))
   await status({ action: 'install' })
 
-  for (let i = 0; i < 1200; i++) {
+  for (let i = 0; i < 2400; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100))
     observe(await status({ action: 'state' }))
     if (last?.status === 'ready' || last?.status === 'error') break
@@ -91,8 +97,27 @@ try {
   } else if (last?.status !== 'ready') {
     console.log(`RESULT: failed — final status ${last?.status || 'unknown'}`)
   } else {
-    console.log('RESULT: ready — offline bundled runtime and wheels used')
-    exitCode = 0
+    const page = await new Promise((resolvePage) => {
+      const srv = createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<html><body><h1>Fatiao crawl probe</h1><p>unique-probe-token-梧桐</p></body></html>')
+      })
+      srv.listen(0, '127.0.0.1', () => resolvePage({ srv, port: srv.address().port }))
+    })
+    const fetch = tools.get('fetch')
+    const got = await fetch({ url: 'http://127.0.0.1:' + page.port + '/', 'browser-channel': 'chromium' })
+    page.srv.close()
+    const md = String(got?.markdown || got?.value?.markdown || JSON.stringify(got))
+    const channel = got?.channel || got?.value?.channel
+    console.log('fetch channel:', channel)
+    console.log('fetch ok:', /unique-probe-token/.test(md))
+    if (!/unique-probe-token/.test(md)) {
+      console.log('fetch payload:', JSON.stringify(got).slice(0, 800))
+      console.log('RESULT: failed — pack Chromium did not render local page')
+    } else {
+      console.log('RESULT: ready — offline runtime, wheels and pack Chromium used')
+      exitCode = 0
+    }
   }
 } catch (error) {
   const elapsed = (Date.now() - t0) / 1000

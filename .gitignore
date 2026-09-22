@@ -115,6 +115,8 @@ apps/desktop/resources/plugins/knowledge/wheels/
 apps/desktop/resources/plugins/knowledge/runtime/
 # computer-use ships its driver archives with the app (see verify-bundled-payloads.mjs)
 apps/desktop/resources/plugins/computer-use/vendor/
+# crawl4ai ships Playwright Chromium zips with the app (see verify-bundled-payloads.mjs)
+apps/desktop/resources/plugins/crawl4ai/vendor/
 # laya: heavy assets are staged into the app data root (see stage-decisions-workshop.mjs),
 # never into the repo; the probe cache and generated runtime state stay out of git too.
 apps/desktop/resources/plugins/decisions/models/

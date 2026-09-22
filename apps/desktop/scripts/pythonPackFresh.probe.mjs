@@ -64,7 +64,7 @@ try {
   observe(await status({ action: 'state' }))
   await status({ action: 'install' })
 
-  for (let i = 0; i < 1200; i++) {
+  for (let i = 0; i < 2400; i++) {
     await new Promise((resolve) => setTimeout(resolve, 100))
     observe(await status({ action: 'state' }))
     if (last?.status === 'ready' || last?.status === 'error') break

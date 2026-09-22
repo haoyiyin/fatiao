@@ -47,7 +47,7 @@ def bundled_onnx_dir():
     return d if (d / "model_quantized.onnx").is_file() else None
 
 def ensure_onnx_models(data_root=None):
-    """ONNX export used on Windows; bundled first, otherwise downloaded."""
+    """ONNX export (default runtime on every platform); bundled first, otherwise downloaded."""
     bundled = bundled_onnx_dir()
     if bundled:
         print(f"[ensure_models] using bundled onnx model: {bundled}")
@@ -72,7 +72,10 @@ def ensure_onnx_models(data_root=None):
     return str(local)
 
 def ensure_embedding_models(data_root=None):
-    """Use bundled model if present; else dataRoot copy; else download (Q8_0 only)."""
+    """Provision the runtime embed.py will load. Default onnx; FATIAO_KB_EMBED_RUNTIME=gguf keeps GGUF."""
+    runtime = (os.environ.get("FATIAO_KB_EMBED_RUNTIME") or "").strip().lower()
+    if runtime != "gguf":
+        return ensure_onnx_models(data_root)
     bundled = bundled_model_dir()
     if bundled and _has_model(bundled):
         print(f"[ensure_models] using bundled model: {bundled / MODEL_FILE}")

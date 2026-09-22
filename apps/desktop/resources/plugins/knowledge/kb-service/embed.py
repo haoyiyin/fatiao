@@ -1,11 +1,12 @@
 """Text embedding via ONNX Runtime or llama-cpp-python, embeddinggemma-300M.
 
-Two local runtimes, same model, picked in ``_resolve_runtime``: Windows uses the
-ONNX export through onnxruntime, everything else keeps the GGUF through
-llama.cpp. The llama.cpp Windows wheel is compiled for the build machine's
-instruction set with no runtime dispatch - on a CPU without it (AVX2-less, or
-Windows-on-ARM running the x64 build under emulation) loading the model dies
-with 0xc000001d, which is why the bundled ONNX export exists.
+Two local runtimes, same model, picked in ``_resolve_runtime``. Default is the
+ONNX export through onnxruntime on every platform so Steam Cloud collections
+stay byte-comparable across machines. ``FATIAO_KB_EMBED_RUNTIME=gguf`` keeps
+the llama.cpp path. The llama.cpp Windows wheel is compiled for the build
+machine's instruction set with no runtime dispatch - on a CPU without it
+(AVX2-less, or Windows-on-ARM running the x64 build under emulation) loading
+the model dies with 0xc000001d, which is why the bundled ONNX export exists.
 
 Chroma integration uses a duck-typed embedding function
 (``_LlamaCppEmbeddingFunction``) wired into collections as a process
@@ -35,11 +36,11 @@ _init_lock = threading.RLock()
 _embed_runtime = None
 
 def _resolve_runtime():
-    """'onnx' | 'gguf'. FATIAO_KB_EMBED_RUNTIME overrides; default is per-platform."""
+    """'onnx' | 'gguf'. FATIAO_KB_EMBED_RUNTIME overrides; default is onnx."""
     global _embed_runtime
     if _embed_runtime is None:
         env = (os.environ.get("FATIAO_KB_EMBED_RUNTIME") or "").strip().lower()
-        _embed_runtime = env if env in ("onnx", "gguf") else ("onnx" if sys.platform == "win32" else "gguf")
+        _embed_runtime = env if env in ("onnx", "gguf") else "onnx"
     return _embed_runtime
 
 

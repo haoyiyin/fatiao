@@ -41,7 +41,7 @@
     },
     {
       "name": "status",
-      "description": "Runtime state of the crawler: whether the private Python runtime is installed, which browser is used, worker health and the install log. action=install starts the (large) first-time setup; action=install-browsers downloads playwright Chromium when no Chrome/Edge exists; action=check proves the worker answers. 查看/安装爬虫运行环境。",
+      "description": "Runtime state of the crawler: whether the private Python runtime is installed, which browser is used, worker health and the install log. action=install starts first-time setup; action=install-browsers extracts the pack Chromium (downloads only if the pack has none); action=check proves the worker answers. 查看/安装爬虫运行环境。",
       "kind": "native",
       "parameters": {
         "type": "object",

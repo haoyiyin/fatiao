@@ -65,11 +65,18 @@ const REQUIRED = {
     },
   },
   crawl4ai: {
-    why: 'offline Python runtime and wheel sets for browser crawling',
+    why: 'offline Python runtime, wheel sets and Chromium so crawl works with no system Chrome/Edge',
+    allOf: [
+      'vendor/win32-x64/chromium-1243.zip',
+      'vendor/win32-x64/chromium-headless-shell-1243.zip',
+      'vendor/darwin-arm64/chromium-1243.zip',
+      'vendor/darwin-arm64/chromium-headless-shell-1243.zip',
+    ],
     minFiles: {
       runtime: 3,              // one CPython tarball per shipped platform
       'wheels/darwin-arm64': 90,
       'wheels/win32-x64': 90,
+      vendor: 2,
     },
   },
 }

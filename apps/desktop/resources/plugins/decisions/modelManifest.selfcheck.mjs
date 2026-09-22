@@ -93,6 +93,11 @@ if (NETWORK) {
   console.log('\n(offline: pass --network to also HEAD the resolve URLs)')
 }
 
+{
+  const backend = (await import('node:fs')).readFileSync(join(HERE, 'backend.js'), 'utf8')
+  check('win32 bundled runtime is always x64', backend.includes("'x86_64-pc-windows-msvc'") && !backend.includes("'aarch64-pc-windows-msvc'"))
+}
+
 console.log(`\nmodelManifest selfcheck: ${passed} passed, ${failures.length} failed`)
 for (const f of failures) console.log(`  - ${f}`)
 process.exit(failures.length ? 1 : 0)

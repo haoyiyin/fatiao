@@ -764,7 +764,11 @@ async function downloadAndInstallDriver() {
     const urlOverridden = !!process.env.FATIAO_CUA_DRIVER_URL && process.env.FATIAO_CUA_DRIVER_URL.trim() !== ''
     const binDir = getBinDir()
     const spec = driverSpecFor(process.platform)
-    const tmpArchive = join(binDir, 'cua-driver-download' + (spec && spec.archiveType === 'zip' ? '.zip.tmp' : '.tar.gz.tmp'))
+    // Expand-Archive only accepts .zip; a .zip.tmp suffix is rejected. Stage as
+    // .part then rename to the real archive name before extract.
+    const archiveName = spec && spec.archiveType === 'zip' ? 'cua-driver-download.zip' : 'cua-driver-download.tar.gz'
+    const tmpArchive = join(binDir, archiveName + '.part')
+    const stagedArchive = join(binDir, archiveName)
     try { mkdirSync(binDir, { recursive: true }) } catch {}
     if (bundledArchive) {
       _setState('extracting', '', 0)
@@ -811,6 +815,14 @@ async function downloadAndInstallDriver() {
     } else if (urlOverridden && !shaOverridden) {
       try { console.warn('[computer-use] FATIAO_CUA_DRIVER_URL overridden without FATIAO_CUA_DRIVER_SHA256 — skipping sha256 check') } catch {}
     }
+    try {
+      try { unlinkSync(stagedArchive) } catch {}
+      renameSync(tmpArchive, stagedArchive)
+    } catch (e) {
+      try { unlinkSync(tmpArchive) } catch {}
+      _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
+      throw new Error(driverStateMsg)
+    }
     // extract into a staging dir, then flatten whatever wrapper directory the
     // upstream archive uses so the payload lands directly under binDir where
     // resolveDriverPath()/findDriverBundle() look for it.
@@ -820,21 +832,21 @@ async function downloadAndInstallDriver() {
       try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
       mkdirSync(extractDir, { recursive: true })
     } catch (e) {
-      try { unlinkSync(tmpArchive) } catch {}
+      try { unlinkSync(stagedArchive) } catch {}
       _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
       throw new Error(driverStateMsg)
     }
     try {
       if (spec && spec.extractTool === 'tar') {
-        const r = spawnSync('tar', ['-xzf', tmpArchive, '-C', extractDir], { encoding: 'utf8', timeout: 120000 })
+        const r = spawnSync('tar', ['-xzf', stagedArchive, '-C', extractDir], { encoding: 'utf8', timeout: 120000 })
         if (r.error) throw r.error
         if (r.status !== 0) {
           const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
           throw new Error('tar extraction failed (code ' + r.status + '): ' + detail)
         }
       } else {
-        // powershell Expand-Archive -Force <tmp> <dir>
-        const r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + tmpArchive.replace(/'/g, "''") + '\' \'' + extractDir.replace(/'/g, "''") + '\''], { encoding: 'utf8', timeout: 120000, windowsHide: true })
+        // powershell Expand-Archive requires a .zip suffix; stagedArchive is that name.
+        const r = spawnSync('powershell', ['-NoProfile', '-Command', 'Expand-Archive -Force \'' + stagedArchive.replace(/'/g, "''") + '\' \'' + extractDir.replace(/'/g, "''") + '\''], { encoding: 'utf8', timeout: 120000, windowsHide: true })
         if (r.error) throw r.error
         if (r.status !== 0) {
           const detail = (r.stderr || r.stdout || '').trim().slice(0, 800)
@@ -847,12 +859,12 @@ async function downloadAndInstallDriver() {
       if (!flattened) throw new Error('extraction produced no cua-driver payload under ' + extractDir)
     } catch (e) {
       try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
-      try { unlinkSync(tmpArchive) } catch {}
+      try { unlinkSync(stagedArchive) } catch {}
       _setState('error', (e && e.message ? e.message : String(e)) + ' ' + driverNotFoundMessage())
       throw new Error(driverStateMsg)
     }
     try { rmSync(extractDir, { recursive: true, force: true }) } catch {}
-    try { unlinkSync(tmpArchive) } catch {}
+    try { unlinkSync(stagedArchive) } catch {}
     // verify executable
     const bundleInBin = findDriverBundleIn(binDir)
     const exePath = isMac

@@ -324,7 +324,7 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.1.1 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.1.2 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
       ' models=' + existsSync(new URL('./models', import.meta.url)) +
       ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
@@ -368,6 +368,13 @@ function kbModelUrl() {
   return `${hf}/ggml-org/embeddinggemma-300M-GGUF/resolve/main/${MODEL_FILENAME}`
 }
 async function kbEnsureModel() {
+  // Default runtime is ONNX: a present ONNX payload is enough. Do not fetch GGUF
+  // just because the sidecar still sets FATIAO_KB_MODEL_DIR for the gguf fallback.
+  if (kbBundledOnnxDir()) {
+    const ggufDir = kbBundledModelDir()
+    if (existsSync(join(ggufDir, MODEL_FILENAME_Q4)) || existsSync(join(ggufDir, MODEL_FILENAME))) return ggufDir
+    return kbBundledOnnxDir()
+  }
   const bundledDirQ4 = existsSync(join(kbBundledModelDir(), MODEL_FILENAME_Q4))
   if (bundledDirQ4) return kbBundledModelDir()
   const bundledDir = kbBundledModelDir()
@@ -659,7 +666,8 @@ function kbSidecarGetState() {
   return sidecarState
 }
 function kbSidecarGetPythonError() {
-  return pythonError
+  // Probe leftovers (no system Python) must not survive a successful bundled boot.
+  return sidecarState === 'failed' ? pythonError : null
 }
 function kbSidecarGetModelsReady() {
   return modelsReady
@@ -684,6 +692,10 @@ function kbBundledPythonHome() {
 }
 function kbBundledModelDir() {
   return join(here, 'models', 'embeddinggemma-300m')
+}
+function kbBundledOnnxDir() {
+  const d = join(here, 'models', 'embeddinggemma-300m-onnx')
+  return existsSync(join(d, 'model_quantized.onnx')) ? d : null
 }
 function kbBundledTesseractDir() {
   return join(here, 'runtime', 'tesseract')
@@ -1002,6 +1014,7 @@ async function kbSidecarStart() {
           FATIAO_KB_TOKEN: token,
           FATIAO_KB_PORT: String(port),
           ...(modelDir ? { FATIAO_KB_MODEL_DIR: modelDir } : {}),
+          ...(kbBundledOnnxDir() ? { FATIAO_KB_ONNX_DIR: kbBundledOnnxDir() } : {}),
           ...(existsSync(kbBundledTesseractDir()) ? { FATIAO_KB_TESSERACT_DIR: kbBundledTesseractDir() } : {}),
           ...(embedCfg.mode === 'cloud'
             ? {

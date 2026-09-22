@@ -99,5 +99,5 @@ if (phases.has('awaiting-content')) {
 } else {
   console.log('\nRESULT: installs and loads offline — subscribe and it works')
 }
-rmSync(root, { recursive: true, force: true })
+try { rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }) } catch { /* worker may still hold the runtime */ }
 process.exit(code)
