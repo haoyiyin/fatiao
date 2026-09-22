@@ -124,8 +124,8 @@ if (failed) {
 // app whose agent cannot start ("agentWorker.js not found").
 if (argDir >= 0) {
   const candidates = [
-    join(root, '..', '..', 'out', 'main', 'agentWorker.js'),
-    join(root, '..', 'out', 'main', 'agentWorker.js'),
+    join(root, '..', 'app.asar.unpacked', 'out', 'main', 'agentWorker.js'), // packaged tree
+    join(root, '..', '..', '..', 'out', 'main', 'agentWorker.js'), // repo (apps/desktop/out)
   ]
   if (!candidates.some((p) => existsSync(p))) {
     console.log(`  FAIL worker        agentWorker.js missing near ${root} - run the worker build before packaging`)
