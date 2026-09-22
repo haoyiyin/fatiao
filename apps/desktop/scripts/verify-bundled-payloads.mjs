@@ -75,6 +75,7 @@ const REQUIRED = {
 }
 
 let failed = 0
+let workerMissing = false
 const rows = []
 for (const [slug, spec] of Object.entries(REQUIRED)) {
   const dir = join(root, slug)
@@ -106,7 +107,6 @@ for (const [slug, spec] of Object.entries(REQUIRED)) {
       }
     }
   }
-  let workerMissing = false
   rows.push({ slug, problems })
   if (problems.length) failed++
 }
