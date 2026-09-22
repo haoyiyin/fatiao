@@ -324,7 +324,7 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.0.1 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.0.2 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
       ' models=' + existsSync(new URL('./models', import.meta.url)),
   )
@@ -390,24 +390,6 @@ async function kbEnsureModel() {
     throw Object.assign(new Error(lastMessage), { fatiaoCode: lastCode })
   }
   const url = kbModelUrl()
-  if (!skipDownload) {
-    const bundled = kbBundledPbsTarball(info)
-    if (bundled) {
-      try {
-        const got = await kbHashFile(bundled)
-        if (got.toLowerCase() === info.sha256.toLowerCase()) {
-          copyFileSync(bundled, dest)
-          skipDownload = true
-          lastMessage = '使用随包 Python 运行时…'
-          kbLog('using bundled python runtime ' + bundled)
-        } else {
-          kbLog('bundled python runtime checksum mismatch, ignoring: ' + bundled)
-        }
-      } catch (e) {
-        kbLog('bundled python runtime unusable: ' + (e && e.message ? e.message : String(e)))
-      }
-    }
-  }
   const delays = [2000, 5000, 10000]
   let lastErr = null
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -533,6 +515,27 @@ async function kbBootstrapPbs() {
       if (got.toLowerCase() === info.sha256.toLowerCase()) skipDownload = true
       else try { rmSync(dest, { force: true }) } catch {}
     } catch {}
+  }
+  // The pack ships this very tarball (runtime/). Use it before touching the network: a
+  // machine that cannot reach the release host could otherwise never finish setup, and
+  // the download failure surfaced as a Python-not-found hint (see kbEnsureVenv's catch).
+  if (!skipDownload) {
+    const bundled = kbBundledPbsTarball(info)
+    if (bundled) {
+      try {
+        const got = await kbHashFile(bundled)
+        if (got.toLowerCase() === info.sha256.toLowerCase()) {
+          try { rmSync(part, { force: true }) } catch {}
+          copyFileSync(bundled, dest)
+          skipDownload = true
+          kbLog('python runtime taken from the pack: ' + info.asset)
+        } else {
+          kbLog('bundled python runtime hash mismatch → downloading instead: ' + bundled)
+        }
+      } catch (e) {
+        kbLog('bundled python runtime unusable (' + ((e && e.message) || 'error') + ') → downloading instead')
+      }
+    }
   }
   const delays = [2000, 5000, 10000]
   let lastErr = null
@@ -857,6 +860,9 @@ async function kbEnsureVenv() {
       sidecarState = 'failed'
       lastMessage = (e && e.message) || lastMessage || pythonError || 'Python not found'
       lastCode = (e && e.fatiaoCode) || lastCode || 'E_KB_BOOTSTRAP_FAILED'
+      // The UI prefers the python probe hint over lastMessage, which hid real bootstrap
+      // failures (a blocked download looked like "Python 3.12 not installed").
+      pythonError = lastMessage
       return { ok: false, message: lastMessage, fatiaoCode: lastCode }
     }
     sidecarState = 'failed'
