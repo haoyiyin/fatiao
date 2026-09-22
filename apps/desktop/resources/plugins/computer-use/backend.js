@@ -1394,7 +1394,44 @@ const KNOWN_ACTIONS = new Set([
   'ax_overview', 'ax_subtree',
 ])
 
+const ACCESSIBILITY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+const SCREEN_RECORDING_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+let tccGrantOpenedAt = 0
+
+function isTccDenial(msg) {
+  const s = String(msg || '')
+  return /declined TCC|user declined TCC|TCC|ScreenCaptureKit|No shareable content|Background input refused|off_space_or_ax_unresolved|own authorization process/i.test(s)
+}
+
+function openMacPrivacySettings() {
+  if (process.platform !== 'darwin') return false
+  const now = Date.now()
+  if (now - tccGrantOpenedAt < 8000) return true
+  tccGrantOpenedAt = now
+  try {
+    spawn('/usr/bin/open', [SCREEN_RECORDING_SETTINGS_URL], { detached: true, stdio: 'ignore' }).unref()
+    spawn('/usr/bin/open', [ACCESSIBILITY_SETTINGS_URL], { detached: true, stdio: 'ignore' }).unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function withTccGrantHint(msg) {
+  if (!isTccDenial(msg) || process.platform !== 'darwin') return msg
+  const opened = openMacPrivacySettings()
+  const grant =
+    'macOS blocked CuaDriver (bundle id com.trycua.driver). Open System Settings → Privacy & Security and enable both Screen Recording and Accessibility for «Cua Driver». Then retry. Do not click the permission dialog with this tool.'
+  return String(msg) + (opened ? ' System Settings opened. ' : ' ') + grant
+}
+
 async function dispatcher(args) {
+  const out = await dispatcherInner(args)
+  if (out && out.ok === false && out.message) out.message = withTccGrantHint(out.message)
+  return out
+}
+
+async function dispatcherInner(args) {
   const action = args?.action
   if (!action || typeof action !== 'string') return { ok: false, message: 'action is required' }
 
@@ -1884,7 +1921,7 @@ async function dispatcher(args) {
     return { ok: false, message: 'unknown action: ' + action }
   } catch (e) {
     const msg = e && e.message ? e.message : String(e)
-    return { ok: false, message: msg }
+    return { ok: false, message: withTccGrantHint(msg) }
   }
 }
 

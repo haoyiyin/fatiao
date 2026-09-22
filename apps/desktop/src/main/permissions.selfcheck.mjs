@@ -87,7 +87,11 @@ const {
   askForMicrophoneAccess,
   openSystemSettingsUrl,
   openMicrophoneSettings,
+  openAccessibilitySettings,
+  openScreenRecordingSettings,
   MICROPHONE_SETTINGS_URL,
+  ACCESSIBILITY_SETTINGS_URL,
+  SCREEN_RECORDING_SETTINGS_URL,
   NEUTRAL_MEDIA_ACCESS_STATE,
 } = await import('./permissions.ts')
 
@@ -96,6 +100,16 @@ check(
   'MICROPHONE_SETTINGS_URL is the documented value',
   MICROPHONE_SETTINGS_URL ===
     'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
+)
+check(
+  'ACCESSIBILITY_SETTINGS_URL is the documented value',
+  ACCESSIBILITY_SETTINGS_URL ===
+    'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+)
+check(
+  'SCREEN_RECORDING_SETTINGS_URL is the documented value',
+  SCREEN_RECORDING_SETTINGS_URL ===
+    'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
 )
 check(
   'NEUTRAL_MEDIA_ACCESS_STATE is documented as unknown',

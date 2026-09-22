@@ -44,6 +44,13 @@ eq(win.archiveType, 'zip', 'win32 archive is zip')
 eq(win.extractTool, 'powershell-expand-archive', 'win32 uses PowerShell Expand-Archive')
 {
   const src = (await import('node:fs')).readFileSync(join(here, 'backend.js'), 'utf8')
+  ok(src.includes('function withTccGrantHint('), 'TCC denial wraps a grant hint')
+  ok(src.includes('Privacy_Accessibility'), 'opens Accessibility settings on TCC denial')
+  ok(src.includes('Privacy_ScreenCapture'), 'opens Screen Recording settings on TCC denial')
+  ok(src.includes('Do not click the permission dialog with this tool'), 'hint tells the agent not to click the TCC dialog')
+}
+{
+  const src = (await import('node:fs')).readFileSync(join(here, 'backend.js'), 'utf8')
   ok(src.includes("archiveName + '.part'"), 'download stages as .part not .zip.tmp')
   ok(src.includes("archiveType === 'zip' ? 'cua-driver-download.zip'"), 'extract input is a real .zip name')
   ok(!src.includes("'cua-driver-download' + (spec && spec.archiveType === 'zip' ? '.zip.tmp'"), 'old .zip.tmp suffix is gone')

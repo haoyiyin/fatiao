@@ -44,6 +44,12 @@ export const NEUTRAL_MEDIA_ACCESS_STATE: MediaAccessState = 'unknown'
 export const MICROPHONE_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
 
+export const ACCESSIBILITY_SETTINGS_URL =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+
+export const SCREEN_RECORDING_SETTINGS_URL =
+  'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+
 type SystemPreferencesLike = {
   getMediaAccessStatus?: (mediaType: MediaKind) => unknown
   askForMediaAccess?: (mediaType: AskMediaKind) => Promise<boolean>
@@ -160,4 +166,16 @@ export function openMicrophoneSettings(
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
   return openSystemSettingsUrl(MICROPHONE_SETTINGS_URL, platform)
+}
+
+export function openAccessibilitySettings(
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  return openSystemSettingsUrl(ACCESSIBILITY_SETTINGS_URL, platform)
+}
+
+export function openScreenRecordingSettings(
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  return openSystemSettingsUrl(SCREEN_RECORDING_SETTINGS_URL, platform)
 }
