@@ -31,18 +31,23 @@ const APPLY = process.argv.includes('--apply')
 const onlyIdx = process.argv.indexOf('--only')
 const ONLY = onlyIdx >= 0 ? new Set(String(process.argv[onlyIdx + 1]).split(',')) : null
 
-const STEAM = join(homedir(), 'Library', 'Application Support', 'Steam', 'steamapps', 'workshop', 'content', '1416190')
+const STEAM_CANDIDATES = [
+  join(homedir(), 'Library', 'Application Support', 'Steam', 'steamapps', 'workshop', 'content', '1416190'),
+  'C:\\Program Files (x86)\\Steam\\steamapps\\workshop\\content\\1416190',
+]
+const STEAM = STEAM_CANDIDATES.find((p) => existsSync(p)) || STEAM_CANDIDATES[0]
 const STAGE = join(homedir(), 'fatiao-ws-stage')
 const SKIP_DIRS = new Set(['.probe-cache', 'pylibs', '__pycache__', 'node_modules', 'screenshots'])
 const SKIP_FILES = new Set(['config.json', 'status.json', 'control.json', 'STAGED.json'])
 
 const TARGETS = [
   { slug: 'browser', itemId: '3790847820', descFromRepo: true },
-  { slug: 'computer-use', itemId: '3795561172' },
+  { slug: 'computer-use', itemId: '3795561172', fromRepo: true, descFromRepo: true },
   { slug: 'windows', itemId: '3790848624' },
   { slug: 'ddgs', itemId: '3805005620' },
-  { slug: 'crawl4ai', itemId: '3805005675' },
-  { slug: 'knowledge', itemId: '3790848051' },
+  { slug: 'crawl4ai', itemId: '3805005675', fromRepo: true, descFromRepo: true },
+  { slug: 'knowledge', itemId: '3790848051', fromRepo: true, descFromRepo: true },
+  { slug: 'decisions', itemId: '3805534647', fromRepo: true, descFromRepo: true },
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true },
   { slug: 'ask', itemId: '3790847722' },
   { slug: 'automation', itemId: '3790847767' },
@@ -124,7 +129,7 @@ for (const t of targets) {
   const staging = join(contentFolder, t.slug)
   const repo = repoDir(t.slug)
   const m = meta.get(t.itemId) ?? {}
-  if (!existsSync(repo) || !existsSync(publishedRoot)) {
+  if (!existsSync(repo) || (!t.fromRepo && !existsSync(publishedRoot))) {
     rows.push({ slug: t.slug, itemId: t.itemId, status: `SKIP (${!existsSync(repo) ? 'no repo dir' : 'no downloaded content'})` })
     continue
   }
