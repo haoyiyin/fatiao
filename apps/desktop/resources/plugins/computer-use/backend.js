@@ -1023,6 +1023,11 @@ async function ensureMcp() {
     try { exe = await ensureDriverReady() } catch (e) { throw e }
     if (!exe) exe = resolveDriverPath()
     if (!exe) throw new Error(driverNotFoundMessage())
+    // First macOS use: LaunchServices-open CuaDriver.app so TCC dialogs belong
+    // to com.trycua.driver, then stdio `mcp` proxies that daemon (not --direct).
+    if (isMac && ensureCuaDriverAppLaunched()) {
+      await new Promise(r => setTimeout(r, 800))
+    }
     const inv = resolveMcpInvocation(exe)
     const cmd = inv.command
     const cmdArgs = inv.args
@@ -1405,9 +1410,6 @@ function isTccDenial(msg) {
 
 function openMacPrivacySettings() {
   if (process.platform !== 'darwin') return false
-  const now = Date.now()
-  if (now - tccGrantOpenedAt < 8000) return true
-  tccGrantOpenedAt = now
   try {
     spawn('/usr/bin/open', [SCREEN_RECORDING_SETTINGS_URL], { detached: true, stdio: 'ignore' }).unref()
     spawn('/usr/bin/open', [ACCESSIBILITY_SETTINGS_URL], { detached: true, stdio: 'ignore' }).unref()
@@ -1417,12 +1419,49 @@ function openMacPrivacySettings() {
   }
 }
 
+// LaunchServices argv for CuaDriver.app. `permissions grant` hardcodes
+// /Applications/CuaDriver.app and misses the Fatiao-installed copy under
+// ~/Library/Application Support/Fatiao/bin. `open -a <bundle>` attributes TCC
+// to com.trycua.driver so the OS dialog reads «Cua Driver would like to …».
+export function cuaDriverOpenArgs(bundlePath) {
+  if (!bundlePath) return null
+  return ['-n', '-a', bundlePath, '--args', 'serve']
+}
+
+function launchCuaDriverViaOpen(bundlePath) {
+  const args = cuaDriverOpenArgs(bundlePath)
+  if (!args) return false
+  try {
+    spawn('/usr/bin/open', args, { detached: true, stdio: 'ignore' }).unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function ensureCuaDriverAppLaunched() {
+  if (process.platform !== 'darwin') return false
+  const now = Date.now()
+  if (tccGrantOpenedAt && now - tccGrantOpenedAt < 15000) return false
+  const bundle = findDriverBundle()
+  if (!bundle) return false
+  tccGrantOpenedAt = now
+  return launchCuaDriverViaOpen(bundle)
+}
+
+function requestOsPermissionDialogs() {
+  if (process.platform !== 'darwin') return false
+  if (ensureCuaDriverAppLaunched()) return true
+  if (tccGrantOpenedAt) return true
+  return openMacPrivacySettings()
+}
+
 function withTccGrantHint(msg) {
   if (!isTccDenial(msg) || process.platform !== 'darwin') return msg
-  const opened = openMacPrivacySettings()
+  const opened = requestOsPermissionDialogs()
   const grant =
-    'macOS blocked CuaDriver (bundle id com.trycua.driver). Open System Settings → Privacy & Security and enable both Screen Recording and Accessibility for «Cua Driver». Then retry. Do not click the permission dialog with this tool.'
-  return String(msg) + (opened ? ' System Settings opened. ' : ' ') + grant
+    'A macOS dialog for «Cua Driver» should appear (Accessibility and Screen Recording). Click Allow on those dialogs — do not click them with this tool. If no dialog appears, enable both for «Cua Driver» in System Settings → Privacy & Security, then retry.'
+  return String(msg) + (opened ? ' Permission prompt launched. ' : ' ') + grant
 }
 
 async function dispatcher(args) {

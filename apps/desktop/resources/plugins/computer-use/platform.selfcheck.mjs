@@ -45,9 +45,14 @@ eq(win.extractTool, 'powershell-expand-archive', 'win32 uses PowerShell Expand-A
 {
   const src = (await import('node:fs')).readFileSync(join(here, 'backend.js'), 'utf8')
   ok(src.includes('function withTccGrantHint('), 'TCC denial wraps a grant hint')
-  ok(src.includes('Privacy_Accessibility'), 'opens Accessibility settings on TCC denial')
-  ok(src.includes('Privacy_ScreenCapture'), 'opens Screen Recording settings on TCC denial')
-  ok(src.includes('Do not click the permission dialog with this tool'), 'hint tells the agent not to click the TCC dialog')
+  ok(src.includes('function cuaDriverOpenArgs('), 'LaunchServices open -a argv is a named helper')
+  ok(src.includes("'/usr/bin/open'"), 'grant path uses /usr/bin/open (host, not sandboxed bash)')
+  ok(src.includes("'--args', 'serve'"), 'open -a CuaDriver.app --args serve')
+  ok(!src.includes("['permissions', 'grant']"), 'does not call permissions grant (/Applications-only)')
+  ok(src.includes('Privacy_Accessibility'), 'Settings Accessibility URL kept as fallback')
+  ok(src.includes('click them with this tool') || src.includes('Do not click the permission dialog with this tool'), 'hint tells the agent not to click the TCC dialog')
+  eq(mod.cuaDriverOpenArgs('/tmp/CuaDriver.app'), ['-n', '-a', '/tmp/CuaDriver.app', '--args', 'serve'], 'open argv is LaunchServices, not spawn of the inner binary')
+  eq(mod.cuaDriverOpenArgs(''), null, 'empty bundle path yields no argv')
 }
 {
   const src = (await import('node:fs')).readFileSync(join(here, 'backend.js'), 'utf8')
