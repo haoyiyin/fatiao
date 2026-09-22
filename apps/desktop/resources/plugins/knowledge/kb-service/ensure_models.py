@@ -34,6 +34,43 @@ def model_dir(data_root=None):
 def _has_model(d):
     return bool(d) and d.is_dir() and ((d / MODEL_FILE_Q4).is_file() or (d / MODEL_FILE).is_file())
 
+ONNX_REPO_ID = "onnx-community/embeddinggemma-300m-ONNX"
+ONNX_DIRNAME = "embeddinggemma-300m-onnx"
+ONNX_FILES = ("model_quantized.onnx", "model_quantized.onnx_data", "tokenizer.json",
+              "tokenizer_config.json", "special_tokens_map.json", "config.json")
+
+def bundled_onnx_dir():
+    env_dir = os.environ.get("FATIAO_KB_ONNX_DIR")
+    if env_dir:
+        return Path(env_dir)
+    d = Path(__file__).resolve().parents[1] / "models" / ONNX_DIRNAME
+    return d if (d / "model_quantized.onnx").is_file() else None
+
+def ensure_onnx_models(data_root=None):
+    """ONNX export used on Windows; bundled first, otherwise downloaded."""
+    bundled = bundled_onnx_dir()
+    if bundled:
+        print(f"[ensure_models] using bundled onnx model: {bundled}")
+        return str(bundled)
+    local = Path(data_root or _default_data_root()) / "knowledge" / "models" / ONNX_DIRNAME
+    if (local / "model_quantized.onnx").is_file():
+        return str(local)
+    local.mkdir(parents=True, exist_ok=True)
+    from huggingface_hub import hf_hub_download
+
+    for name in ONNX_FILES:
+        src = name if "/" in name else f"onnx/{name}"
+        if name.endswith(".json"):
+            src = name
+        hf_hub_download(repo_id=ONNX_REPO_ID, filename=src, local_dir=str(local))
+    # what hf_hub_download writes under local_dir/onnx/; keep the flat layout embed.py expects
+    nested = local / "onnx"
+    if nested.is_dir():
+        for f in nested.iterdir():
+            f.replace(local / f.name)
+        nested.rmdir()
+    return str(local)
+
 def ensure_embedding_models(data_root=None):
     """Use bundled model if present; else dataRoot copy; else download (Q8_0 only)."""
     bundled = bundled_model_dir()

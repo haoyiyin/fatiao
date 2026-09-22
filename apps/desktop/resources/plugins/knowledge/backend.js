@@ -324,9 +324,10 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.0.2 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.1.0 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
-      ' models=' + existsSync(new URL('./models', import.meta.url)),
+      ' models=' + existsSync(new URL('./models', import.meta.url)) +
+      ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
   )
 } catch {
   /* logging must never break the pack */

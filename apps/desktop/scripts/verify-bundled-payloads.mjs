@@ -48,7 +48,7 @@ const REQUIRED = {
   },
   knowledge: {
     why: 'local embeddings + the interpreter, the wheel set per platform and tesseract to build the sidecar offline',
-    allOf: ['models'],
+    allOf: ['models', 'models/embeddinggemma-300m-onnx/model_quantized.onnx', 'models/embeddinggemma-300m-onnx/tokenizer.json'],
     minFiles: {
       runtime: 3,              // one CPython tarball per shipped platform
       'wheels/darwin-arm64': 10,

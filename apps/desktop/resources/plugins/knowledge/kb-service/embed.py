@@ -1,4 +1,11 @@
-"""Text embedding via llama-cpp-python + embeddinggemma-300M-Q8_0.gguf.
+"""Text embedding via ONNX Runtime or llama-cpp-python, embeddinggemma-300M.
+
+Two local runtimes, same model, picked in ``_resolve_runtime``: Windows uses the
+ONNX export through onnxruntime, everything else keeps the GGUF through
+llama.cpp. The llama.cpp Windows wheel is compiled for the build machine's
+instruction set with no runtime dispatch - on a CPU without it (AVX2-less, or
+Windows-on-ARM running the x64 build under emulation) loading the model dies
+with 0xc000001d, which is why the bundled ONNX export exists.
 
 Chroma integration uses a duck-typed embedding function
 (``_LlamaCppEmbeddingFunction``) wired into collections as a process
@@ -16,6 +23,8 @@ from pathlib import Path
 import numpy as np
 
 MODEL_DIRNAME = "embeddinggemma-300m"
+ONNX_DIRNAME = "embeddinggemma-300m-onnx"
+_ONNX_FILE = "model_quantized.onnx"
 _MODEL_FILE_Q4 = "embeddinggemma-300M-Q4_K_M.gguf"
 _MODEL_FILE = "embeddinggemma-300M-Q8_0.gguf"
 _MAX_TOKENS = 2048
@@ -23,6 +32,15 @@ _MAX_TOKENS = 2048
 _singleton = None
 _ef_singleton = None
 _init_lock = threading.RLock()
+_embed_runtime = None
+
+def _resolve_runtime():
+    """'onnx' | 'gguf'. FATIAO_KB_EMBED_RUNTIME overrides; default is per-platform."""
+    global _embed_runtime
+    if _embed_runtime is None:
+        env = (os.environ.get("FATIAO_KB_EMBED_RUNTIME") or "").strip().lower()
+        _embed_runtime = env if env in ("onnx", "gguf") else ("onnx" if sys.platform == "win32" else "gguf")
+    return _embed_runtime
 
 
 def _default_data_root():
@@ -52,6 +70,11 @@ class EmbeddingModel:
     def __init__(self, model_dir=None):
         self.model_dir = Path(model_dir) if model_dir else default_model_dir()
         self._llm = None
+        self._onnx = None
+        self._onnx_dir = None
+        self._onnx_in = None
+        self._onnx_out = None
+        self._tok = None
         self._dim = None
         # llama.cpp Llama is not thread-safe; concurrent embed calls can
         # segfault (NULL pointer / GGML_ASSERT). Serialize every call.
@@ -69,10 +92,54 @@ class EmbeddingModel:
                 return p
         return None
 
-    def _load(self):
-        if self._llm is not None:
-            return
+    def _find_onnx(self):
+        """(dir, path) of the bundled ONNX export, or (None, None)."""
+        cands = []
+        env = os.environ.get("FATIAO_KB_ONNX_DIR")
+        if env:
+            cands.append(Path(env))
+        cands += [self.model_dir.parent / ONNX_DIRNAME, self.model_dir / "onnx"]
+        for d in cands:
+            if (d / _ONNX_FILE).exists():
+                return d, d / _ONNX_FILE
+        return None, None
 
+    def _load_onnx(self):
+        d, path = self._find_onnx()
+        if path is None:
+            # No ONNX payload next to the model: fall back to the gguf so a
+            # hand-placed model directory keeps working.
+            self._load_gguf()
+            return
+        try:
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+
+            tok = Tokenizer.from_file(str(d / "tokenizer.json"))
+            tok.enable_truncation(max_length=_MAX_TOKENS)
+            tok.enable_padding()
+            so = ort.SessionOptions()
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            sess = ort.InferenceSession(str(path), sess_options=so, providers=["CPUExecutionProvider"])
+            self._tok = tok
+            self._onnx = sess
+            self._onnx_dir = d
+            self._onnx_in = [i.name for i in sess.get_inputs()]
+            self._onnx_out = [o.name for o in sess.get_outputs()]
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"E_KB_EMBED_NOT_READY: 模型加载失败 ({exc})") from exc
+
+    def _load(self):
+        if self._onnx is not None or self._llm is not None:
+            return
+        if _resolve_runtime() == "onnx":
+            self._load_onnx()
+            return
+        self._load_gguf()
+
+    def _load_gguf(self):
         gguf_path = self._find_gguf()
         if gguf_path is None:
             raise RuntimeError(
@@ -101,6 +168,24 @@ class EmbeddingModel:
             self._load()
             return self._dim
 
+    def _encode_onnx(self, texts):
+        enc = self._tok.encode_batch(list(texts))
+        ids = np.asarray([e.ids for e in enc], dtype=np.int64)
+        mask = np.asarray([e.attention_mask for e in enc], dtype=np.int64)
+        feed = {"input_ids": ids, "attention_mask": mask}
+        if "token_type_ids" in self._onnx_in:
+            feed["token_type_ids"] = np.zeros_like(ids)
+        out = self._onnx.run(None, feed)
+        if "sentence_embedding" in self._onnx_out:
+            vecs = out[self._onnx_out.index("sentence_embedding")]
+        else:
+            state = out[0]
+            m = mask[..., None].astype(np.float32)
+            vecs = (state * m).sum(1) / np.clip(m.sum(1), 1e-9, None)
+        vecs = np.asarray(vecs, dtype=np.float32)
+        norms = np.clip(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-9, None)
+        return vecs / norms
+
     def encode(self, texts):
         """Encode a list of texts -> np.ndarray (N, dim), unit-normalized.
 
@@ -112,6 +197,14 @@ class EmbeddingModel:
                 self._load()
                 dim = int(self._dim) if self._dim is not None else 0
             return np.zeros((0, dim), dtype=np.float32)
+
+        with self._lock:
+            self._load()
+            if self._onnx is not None:
+                emb = self._encode_onnx(texts)
+                if self._dim is None:
+                    self._dim = int(emb.shape[1])
+                return emb
 
         # One string per embed() call. Batching N texts in one call can trip
         # llama.cpp encoder asserts (n_ubatch / n_tokens) and abort the whole
