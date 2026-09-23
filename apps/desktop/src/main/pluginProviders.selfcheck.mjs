@@ -188,7 +188,7 @@ grepCheck('llmConfig isolates plugin_', 'apps/desktop/src/main/agent/llmConfig.t
   'plugin_',
   'resolvePluginChatModel',
 ])
-grepCheck('childSession passes dataRoot', 'apps/desktop/src/main/agent/subagent/childSession.ts', [
+grepCheck('childSession passes dataRoot', 'apps/desktop/src/main/agent/childSession.ts', [
   'ensureCustomProvidersRegistered(rt, dataRoot)',
 ])
 grepCheck('workerHost wires plugins + isolates key', 'apps/desktop/src/main/agent/sandbox/workerHost.ts', [

@@ -26,7 +26,7 @@
     "empty": "暂无小助理预设",
     "unitSeconds": "秒",
     "maxcLabel": "每次会话最大并发",
-    "maxcHint": "1-10，宿主取声明者最小值",
+    "maxcHint": "1-10，保存后对下一次任务生效",
     "lblDescription": "何时用",
     "phDescription": "这个助理适合什么场景"
   },
@@ -57,7 +57,7 @@
     "empty": "No presets yet",
     "unitSeconds": "seconds",
     "maxcLabel": "Max concurrent per session",
-    "maxcHint": "1-10, host takes the smaller declared value",
+    "maxcHint": "1-10, applies to the next task",
     "lblDescription": "When to use",
     "phDescription": "What scenarios this assistant fits"
   }

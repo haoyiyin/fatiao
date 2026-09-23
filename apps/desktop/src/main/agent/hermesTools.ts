@@ -1,6 +1,6 @@
 /**
- * better-sqlite3 probe for native memory FTS (agent/memory/*).
- * File name kept for import stability; pi-hermes-memory package is gone.
+ * better-sqlite3 probe retained for the agent-face e2e (the memory pack owns
+ * its own DB now; this only asserts the native module loads in the host).
  */
 import { createRequire } from 'node:module'
 

@@ -1,7 +1,7 @@
 import { Tooltip } from 'antd'
 import { t } from '../i18n/i18n'
 import type { ContextUsage } from '../types/session'
-import { contextRingView, compactTokenCount, RING_RADIUS, RING_CIRCUMFERENCE } from './contextRingModel'
+import { contextRingView, ringVisible, compactTokenCount, RING_RADIUS, RING_CIRCUMFERENCE } from './contextRingModel'
 
 /**
  * Composer context gauge — sits left of the model picker and shows how much of
@@ -24,7 +24,7 @@ export function ContextUsageRing({
   const view = contextRingView(usage, selectedWindow)
   // No window (model metadata missing) → no gauge at all; a window with no usage
   // yet still renders an empty ring so the affordance does not pop in mid-run.
-  if (view.window <= 0) return null
+  if (!ringVisible(view)) return null
 
   const usageLine =
     view.tokens === null

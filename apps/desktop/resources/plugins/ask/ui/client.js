@@ -4,9 +4,9 @@
 //
 // - Registers one occupant at `conversation.input.dock` (single seat, session
 //   scope). The host passes `owner={{ sessionId }}` to the dock.
-// - The card returns null unless the queue head belongs to its session. Other
-//   sessions' asks stay queued (FIFO preserved); when the owner/session changes
-//   the matching card re-renders and shows its own head.
+// - The card renders the FIRST pending ask that belongs to its own session (not
+//   the global head), so two sessions can each see their own question at the
+//   same time. The global FIFO order is preserved inside each session.
 // - One FIFO queue in the module closure holds ALL asks (tagged with
 //   sessionId). Answering (or cancelling) calls
 //   `window.api.agentAnswer({ requestId, value })` — the exact value shape the
@@ -36,11 +36,13 @@ return (ctx) => {
 
   // FIFO queue of pending asks for ALL sessions; tag each with sessionId.
   const pending = []
-  let inputText = ''
+  // Free-text drafts keyed by requestId. One module-level string would leak
+  // typed text between sessions (the client half outlives session switches).
+  const drafts = new Map()
 
   // Per-instance re-render subscriptions. Every mounted AskCard subscribes its
   // local state setter so any enqueue/answer notify() re-renders the relevant
-  // card(s) — the one whose sessionId matches the head shows it.
+  // card(s) — each card re-reads the first pending ask of ITS session.
   const subscribers = new Set()
   const notify = () => {
     for (const fn of subscribers) {
@@ -61,7 +63,7 @@ return (ctx) => {
     }
     const idx = pending.indexOf(ask)
     if (idx !== -1) pending.splice(idx, 1)
-    inputText = ''
+    drafts.delete(ask.requestId)
     notify()
   }
 
@@ -84,12 +86,11 @@ return (ctx) => {
     } else if (payload.kind === 'ask_user_answered') {
       // Answered elsewhere (e.g. host card during the replace transition):
       // drop the matching pending ask without re-answering.
-      const i = pending.findIndex(
-        (a) => payload.requestId != null && a.requestId === String(payload.requestId),
-      )
+      const rid = payload.requestId != null ? String(payload.requestId) : null
+      const i = rid == null ? -1 : pending.findIndex((a) => a.requestId === rid)
       if (i !== -1) {
         pending.splice(i, 1)
-        inputText = ''
+        if (rid != null) drafts.delete(rid)
         notify()
       }
     }
@@ -145,14 +146,18 @@ return (ctx) => {
           key: 'input',
           rows: 3,
           placeholder: ask.placeholder || typeSomethingText(),
-          onChange: (e) => { inputText = e && e.target ? e.target.value : '' },
+          value: drafts.get(ask.requestId) || '',
+          onChange: (e) => {
+            drafts.set(ask.requestId, e && e.target ? e.target.value : '')
+            notify()
+          },
         }),
       )
       children.push(
         React.createElement(
           'div',
           { key: 'ibtns', style: { display: 'flex', gap: 8, marginTop: 8 } },
-          React.createElement(antd.Button, { key: 'ok', type: 'primary', style: dockBtnStyle, onClick: () => answer(ask, inputText.trim() || null) }, okText()),
+          React.createElement(antd.Button, { key: 'ok', type: 'primary', style: dockBtnStyle, onClick: () => answer(ask, (drafts.get(ask.requestId) || '').trim() || null) }, okText()),
           React.createElement(antd.Button, { key: 'icancel', style: dockBtnStyle, onClick: () => answer(ask, null) }, cancelText()),
         ),
       )
@@ -178,8 +183,9 @@ return (ctx) => {
 
   // Occupant at the dock seat (renders once). Strict session semantics: a null
   // or undefined sessionId subscribes to nothing and renders null — it never shows
-  // another session's head. Only when sessionId is set does the card subscribe
-  // and show the queue head that belongs to that exact session.
+  // another session's question. A set sessionId shows the FIRST pending ask whose
+  // sessionId matches, so a pending question in another session cannot block this
+  // one (the queue itself stays a single global FIFO).
   const AskCard = (props) => {
     const sessionId = props && props.sessionId ? props.sessionId : null
     const [, force] = React.useState(0)
@@ -190,10 +196,9 @@ return (ctx) => {
       }
     }, [])
     if (!sessionId) return null
-    const head = pending[0]
-    const show = head && head.sessionId === sessionId
-    if (!show) return null
-    return renderCard(head)
+    const own = pending.find((a) => a.sessionId === sessionId)
+    if (!own) return null
+    return renderCard(own)
   }
 
   // Subscribe at the client-half scope; keep the unsubscribe for dispose.

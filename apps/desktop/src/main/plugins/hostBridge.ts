@@ -77,7 +77,7 @@ export const activePackBackends = new Map<string, PackBackend>()
 // node:fs, koffi-abuse paths, etc.) is unreachable through this port. Widening the
 // list without review breaks the sandbox model — packs must not gain arbitrary
 // module access.
-type AllowedRequireId = 'koffi' | 'linkedom' | 'turndown' | '@mozilla/readability' | 'electron' | '@ff-labs/fff-node'
+type AllowedRequireId = 'koffi' | 'linkedom' | 'turndown' | '@mozilla/readability' | 'electron' | '@ff-labs/fff-node' | 'better-sqlite3'
 const REQUIRE_ALLOWLIST: readonly AllowedRequireId[] = [
   'koffi',
   'linkedom',
@@ -88,6 +88,11 @@ const REQUIRE_ALLOWLIST: readonly AllowedRequireId[] = [
   // hostRequire('@ff-labs/fff-node') — resolves from the HOST app root so its
   // bundled native DLL loads in dev and packaged builds (matches web tools).
   '@ff-labs/fff-node',
+  // PORT C: pack pi extensions (and pack backends) may keep their own SQLite
+  // store. better-sqlite3 is shipped, asar-unpacked (electron-builder.yml
+  // asarUnpack `**/node_modules/better-sqlite3/**`), and its loader is
+  // bundle-relative, so the module resolves wherever the require is rooted.
+  'better-sqlite3',
 ]
 
 /**
@@ -145,6 +150,15 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
   }
 }
 
+/**
+ * PORT B: resolve an allowlisted host npm module for code that is not a pack
+ * backend but still needs the same containment (pack-owned pi extensions run in
+ * the host process). Mirrors bridge.require — rejects non-allowlisted ids.
+ */
+export async function requireHostModule(id: string, slug = 'host'): Promise<any> {
+  return makeHostRequire(slug)(id)
+}
+
 // ── Host services port (S7b) ──
 //
 // SECURITY: this allowlist is the trust boundary for host-function calls from a
@@ -152,9 +166,154 @@ function makeHostRequire(slug: string): (id: string) => Promise<any> {
 // allowlisted host services via bridge.host.call — anything else (runAgentGoal,
 // invokePluginTool, etc. by arbitrary name) is unreachable. Widening the list
 // without review breaks the sandbox model.
+//
+// PORT B (pack-owned pi extensions) reuses this exact table for api.hostCall,
+// in BOTH processes: the in-process path calls callHostService directly, and the
+// sandbox worker sends a `host_call` frame that workerHost dispatches here. The
+// caller slug is always loader-bound, so slug-scoped services cannot be spoofed.
+// Why each entry is reachable from a pack extension:
+//   agentRun          — a pack extension may trigger a follow-up agent run
+//   invokePluginTool  — call the pack's own instance tools from an extension
+//   getPluginToolDef  — resolve a plugin tool's def/schema before invoking it
+//   ensureSessionDir  — materialize the session dir an extension writes into
+//   setPluginConfig   — persist pack config from an extension (slug-bound)
+//   getPluginConfig   — read the pack's own config from an extension (slug-bound)
+//   askRaise          — HITL prompt from an extension: the host raises through
+//                       the SAME askUserUi pending registry the ask_user_question
+//                       tool uses (no second HITL path) and returns the answer.
+//                       Needed only by the sandbox worker seat; the in-process
+//                       seat calls raiseAskUser directly. Slug-bound like the
+//                       config services; a missing run context rejects clearly.
+//   memoryOps         — cross-pack store seam (evolution → whatever pack owns
+//                       the memory store); the host only routes by service name.
+//   refineOnce        — cross-pack auto-refine seam (memory pack's N-turn review
+//                       → evolution pack's reviewAutoRefine gate + one refine
+//                       pass); host routes by service name and supplies the
+//                       LLM completion (packs have no LLM port).
+//   completeOnce      — the pack LLM port itself: builds the same one-shot
+//                       completion bridge as refineOnce (current model from
+//                       settings, same auth resolution) and answers with plain
+//                       text. Used by the memory pack's learn loop, which must
+//                       not touch ctx.modelRegistry (the pinned pi's
+//                       ModelRegistry has no `complete`).
+//   modelStoreChanged — cache-refresh + renderer-notify seam for the models
+//                       pack: it owns settings.json/auth.json/models.json, the
+//                       host invalidates its model-auth runtime and broadcasts
+//                       custom_models_changed after pack CRUD / built-in key
+//                       save. The pack stays the store owner; the host only
+//                       refreshes caches and notifies.
+// No further names are added: PORT B ships the port, not consumer packs, so the
+// list stays minimal until a real extension demonstrates a concrete need.
 type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged'] as const
 const hostServices = new Map<string, HostServiceFn>()
+
+// ── LLM host-service guard (runaway spend, TASK C) ──
+//
+// `completeOnce` / `refineOnce` are the only SINGLE-SHOT LLM services, so they
+// are the only ones guarded here. `agentRun` and `invokePluginTool` also spend
+// model time, but they are deliberately NOT capped: the automation scheduler
+// legitimately fires several agent jobs at once, and a per-pack in-flight cap
+// would turn scheduled work into "busy" errors. Enabled packs already run
+// in-process with full node access, so this guard is defence-in-depth against a
+// runaway single-shot loop, not a trust boundary.
+//
+// The sandbox worker abandons its own host_call after its budget, but the host
+// keeps working on the abandoned call — so a worker-side timeout alone does not
+// cap spend. Keep this deliberately minimal — one payload ceiling, a small
+// per-pack in-flight cap and a host-side deadline; NOT a general rate limiter.
+// Over-limit calls reject with a clear error the pack may catch or log; the host
+// never queues (a queued pack would just learn later that it burned its quota).
+/** Max serialized size of an LLM host-call payload (system+user+trajectory). */
+export const MAX_LLM_HOST_PROMPT_CHARS = 100_000
+/**
+ * Max concurrent in-flight LLM host calls per pack slug. The counter is per
+ * slug but shared by every seat of that pack (main + each sandbox worker), and
+ * a run-end burst (review + flush + consolidate + distill) can fire four
+ * single-shot calls across seats. Packs are expected to serialise their own LLM
+ * calls; this cap is the runaway-spend backstop, so it must stay above a
+ * legitimate burst — 2 was low enough to reject real learn passes.
+ */
+export const MAX_LLM_HOST_INFLIGHT_PER_PACK = 4
+/**
+ * Host-side deadline for one guarded LLM call. Without it a wedged provider call
+ * (SDK default timeout × retries) could hold an in-flight slot for tens of
+ * minutes and make the port reject that pack as "busy" for the whole time.
+ * Reaching the deadline frees the slot and rejects the caller; the model call
+ * itself has no cancellation path, so it may still finish in the background.
+ */
+export const LLM_HOST_CALL_TIMEOUT_MS = 600_000
+const LLM_HOST_SERVICES: ReadonlySet<string> = new Set(['completeOnce', 'refineOnce'])
+const llmHostInflight = new Map<string, number>()
+
+/** Test seam: shrink the LLM host deadline so a selfcheck can observe it. */
+let llmHostCallTimeoutMs = LLM_HOST_CALL_TIMEOUT_MS
+export function setLlmHostCallTimeoutMsForTest(ms: number): void {
+  llmHostCallTimeoutMs = ms
+}
+
+/** Serialized payload size in chars; null when unmeasurable (circular args). */
+function llmPayloadChars(args: unknown): number | null {
+  try {
+    return JSON.stringify(args ?? null)?.length ?? 0
+  } catch {
+    return null
+  }
+}
+
+/** Test/observability helper: in-flight LLM host calls for one pack slug. */
+export function inflightLlmHostCalls(slug: string): number {
+  return llmHostInflight.get(slug) ?? 0
+}
+
+/**
+ * Size ceiling + per-pack in-flight cap for the LLM services. The slot is
+ * released in `finally`, so both a resolved and a throwing call free it.
+ */
+async function callLlmHostService(
+  name: string,
+  fn: HostServiceFn,
+  args: unknown,
+  callerSlug?: string,
+): Promise<unknown> {
+  const chars = llmPayloadChars(args)
+  if (chars !== null && chars > MAX_LLM_HOST_PROMPT_CHARS) {
+    throw new Error(
+      `[hostBridge] ${name} rejected: payload ${chars} chars exceeds the ${MAX_LLM_HOST_PROMPT_CHARS}-char ceiling`,
+    )
+  }
+  const slug = callerSlug ?? 'unknown'
+  const inflight = llmHostInflight.get(slug) ?? 0
+  if (inflight >= MAX_LLM_HOST_INFLIGHT_PER_PACK) {
+    throw new Error(
+      `[hostBridge] ${name} busy: ${inflight} LLM host call(s) already in flight for pack '${slug}' (limit ${MAX_LLM_HOST_INFLIGHT_PER_PACK}); retry later`,
+    )
+  }
+  llmHostInflight.set(slug, inflight + 1)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      fn(args, callerSlug),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `[hostBridge] ${name} timed out after ${llmHostCallTimeoutMs}ms (host deadline; slot released)`,
+              ),
+            ),
+          llmHostCallTimeoutMs,
+        )
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+    const left = (llmHostInflight.get(slug) ?? 1) - 1
+    if (left <= 0) llmHostInflight.delete(slug)
+    else llmHostInflight.set(slug, left)
+  }
+}
 
 /**
  * Register a host function the packs may call via bridge.host.call. Only
@@ -190,6 +349,7 @@ export async function callHostService(name: string, args: unknown, callerSlug?: 
   if (!fn) {
     throw new Error(`[hostBridge] host service not provided: ${name}`)
   }
+  if (LLM_HOST_SERVICES.has(name)) return callLlmHostService(name, fn, args, callerSlug)
   return fn(args, callerSlug)
 }
 
@@ -349,4 +509,19 @@ export async function invokePluginService(
     throw new Error(`[hostBridge] plugin service not registered: ${slug}/${name}`)
   }
   return fn(args)
+}
+
+/**
+ * Invoke a service by NAME across the active pack backends (slug-free). This is
+ * the documented cross-pack seam: a pack that provides a store registers a
+ * service, consumers reach it through an allowlisted host service that routes
+ * here, and the host never learns which slug owns it. Throws when no enabled
+ * pack registered the name (fail-closed).
+ */
+export async function invokeServiceByName(name: string, args: unknown): Promise<any> {
+  for (const entry of activePackBackends.values()) {
+    const fn = entry.services.get(name)
+    if (fn) return fn(args)
+  }
+  throw new Error(`[hostBridge] no active pack provides service: ${name}`)
 }

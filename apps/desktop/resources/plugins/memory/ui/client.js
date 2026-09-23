@@ -1,13 +1,19 @@
 // Fatiao memory config panel. Pure ES2020; React + antd arrive as closure
 // symbols. Faithful reimplementation of the host MemorySection UI:
-// per-target sections with counts, expand-to-view, edit (memoryReplace),
-// delete with confirm modal, refresh, empty/error states. Data sourced from
-// window.api.memoryList / memoryRemove / memoryReplace.
+// per-target sections with counts, expand-to-view, edit (replace),
+// delete with confirm modal, refresh, empty/error states. Data comes from the
+// pack backend via ctx.host.call('list'|'remove'|'replace').
 return (ctx) => {
   const { slots, t } = ctx
-  const api = (typeof window !== 'undefined' && window.api) || {}
   const message = antd.message
   const Text = antd.Typography ? antd.Typography.Text : null
+
+  // Pack service RPC (renderer → memory/backend.js). Resolves the raw value the
+  // service returned, throws on failure. Tolerates the dry-run stub envelope.
+  const call = (method, args) =>
+    Promise.resolve(ctx.host.call(method, args)).then((res) =>
+      res && typeof res === 'object' && res.ok === true && 'value' in res ? res.value : res,
+    )
 
   // Drop trailing hermes ` <!-- created=... -->` for the edit box body.
   const bodyForEdit = (raw) =>
@@ -34,12 +40,10 @@ return (ctx) => {
     const [saving, setSaving] = React.useState(false)
 
     const load = React.useCallback(() => {
-      if (typeof api.memoryList !== 'function') return
       setLoading(true)
       setLoadFailed(false)
-      Promise.resolve(api.memoryList())
-        .then((res) => {
-          const value = res && res.ok ? res.value : res
+      call('list')
+        .then((value) => {
           if (!value) {
             setLoadFailed(true)
             return
@@ -76,19 +80,15 @@ return (ctx) => {
         return
       }
       setSaving(true)
-      Promise.resolve(api.memoryReplace({ target: editEntry.target, content: editEntry.content, newText: next }))
-        .then((res) => {
-          if (res && res.ok) {
-            message.success(t('plugin.memory.saveSuccess'))
-            setEditOpen(false)
-            setEditEntry(null)
-            setEditText('')
-            load()
-          } else {
-            message.error((res && res.message) || t('plugin.memory.saveError'))
-          }
+      call('replace', { target: editEntry.target, content: editEntry.content, newText: next })
+        .then(() => {
+          message.success(t('plugin.memory.saveSuccess'))
+          setEditOpen(false)
+          setEditEntry(null)
+          setEditText('')
+          load()
         })
-        .catch(() => message.error(t('plugin.memory.saveError')))
+        .catch((err) => message.error((err && err.message) || t('plugin.memory.saveError')))
         .finally(() => setSaving(false))
     }, [editEntry, editText, saving, load])
 
@@ -101,16 +101,12 @@ return (ctx) => {
           okType: 'danger',
           cancelText: t('plugin.memory.cancel'),
           onOk: () =>
-            Promise.resolve(api.memoryRemove({ target: entry.target, content: entry.content }))
-              .then((res) => {
-                if (res && res.ok) {
-                  message.success(t('plugin.memory.deleteSuccess'))
-                  load()
-                } else {
-                  message.error((res && res.message) || t('plugin.memory.deleteError'))
-                }
+            call('remove', { target: entry.target, content: entry.content })
+              .then(() => {
+                message.success(t('plugin.memory.deleteSuccess'))
+                load()
               })
-              .catch(() => message.error(t('plugin.memory.deleteError'))),
+              .catch((err) => message.error((err && err.message) || t('plugin.memory.deleteError'))),
         })
       },
       [load],

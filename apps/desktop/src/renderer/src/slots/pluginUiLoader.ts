@@ -103,27 +103,6 @@ type FatiaoApi = {
     body: string
     level?: 'info' | 'warn' | 'error'
   }) => Promise<unknown>
-  pluginTodoList?: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
-  pluginTodoAdd?: (params: {
-    subject: string
-    description?: string
-    activeForm?: string
-    blockedBy?: number[]
-    owner?: string
-    metadata?: Record<string, unknown>
-  }) => Promise<unknown>
-  pluginTodoUpdate?: (params: {
-    id: number
-    subject?: string
-    description?: string
-    activeForm?: string
-    status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
-    owner?: string
-    metadata?: Record<string, unknown>
-    addBlockedBy?: number[]
-    removeBlockedBy?: number[]
-  }) => Promise<unknown>
-  pluginTodoRemove?: (params: { id: number }) => Promise<unknown>
   pluginAskRaise?: (params: {
     title: string
     message?: string
@@ -160,29 +139,6 @@ export type FatiaoNamespace = {
   }
   message: {
     push: (card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }) => Promise<unknown>
-  }
-  todo: {
-    list: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
-    add: (params: {
-      subject: string
-      description?: string
-      activeForm?: string
-      blockedBy?: number[]
-      owner?: string
-      metadata?: Record<string, unknown>
-    }) => Promise<unknown>
-    update: (params: {
-      id: number
-      subject?: string
-      description?: string
-      activeForm?: string
-      status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
-      owner?: string
-      metadata?: Record<string, unknown>
-      addBlockedBy?: number[]
-      removeBlockedBy?: number[]
-    }) => Promise<unknown>
-    remove: (params: { id: number }) => Promise<unknown>
   }
   ask: {
     raise: (opts: {
@@ -260,12 +216,6 @@ export function createFatiao(slug: string): FatiaoWithDispose {
     message: {
       push: (card) => api.pluginMessagePush?.(card) ?? Promise.resolve(undefined),
     },
-    todo: {
-      list: (params) => api.pluginTodoList?.(params) ?? Promise.resolve(undefined),
-      add: (params) => api.pluginTodoAdd?.(params) ?? Promise.resolve(undefined),
-      update: (params) => api.pluginTodoUpdate?.(params) ?? Promise.resolve(undefined),
-      remove: (params) => api.pluginTodoRemove?.(params) ?? Promise.resolve(undefined),
-    },
     ask: {
       raise: (opts) =>
         (api.pluginAskRaise?.(opts) as Promise<{ ok: boolean; askId?: string }>) ??
@@ -335,6 +285,24 @@ export function applyHalf(
           net: {
             fetch: (url: string, init?: unknown) =>
               (window as unknown as Window).api.pluginsNetFetch({ url, init }),
+          },
+          // Pack service RPC (renderer → this pack's backend). Resolves to the
+          // raw value the pack service returned, or throws on { ok: false }.
+          host: {
+            call: async (method: string, args?: unknown): Promise<unknown> => {
+              const res = await (window as unknown as Window).api.pluginsCall({
+                slug,
+                method,
+                args,
+              })
+              if (!res || res.ok !== true) {
+                throw new Error(
+                  (res as { message?: string } | undefined)?.message ??
+                    `host.call('${method}') failed`,
+                )
+              }
+              return res.value
+            },
           },
         }
       : {}),

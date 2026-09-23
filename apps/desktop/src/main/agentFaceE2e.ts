@@ -12,6 +12,7 @@ import { app } from 'electron'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { pathToFileURL } from 'url'
 import { registerSkillTools, registerPluginTools, listTools, invokeTool } from './tools'
 import { registerFamilyToolsForTest } from './tools/familyTools'
 import { getTool } from './tools/registry'
@@ -20,9 +21,7 @@ import { listBridgedToolNames } from './agent/piTools'
 import { parametersForRegistry } from './agent/toolTypebox'
 import { createBashWithHardTimeout } from './agent/bashGuard'
 import { fatiaoToolsExtension, toApiToolName } from './agent/piTools'
-import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './agent/askUserTool'
-import { todoExtension, TODO_TOOL_NAME } from './agent/todo/todoTool'
-import { memoryExtension, MEMORY_TOOL_NAMES } from './agent/memory/memoryTools'
+import { ASK_USER_QUESTION_TOOL_NAME, MEMORY_TOOL_NAMES, TODO_TOOL_NAME } from './agent/piToolNames'
 import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setSettingsDataRoot } from './settings/store'
 
@@ -135,11 +134,33 @@ async function main(): Promise<number> {
   const skillNames = (skillsInfo?.skills ?? []).map((s: any) => s.name ?? s.slug ?? '')
   check('skills.loaded', skillNames.includes('face-e2e-skill'), `loaded: ${skillNames.join(', ')}`)
 
-  // ── 6. native memory extension (same factory as both modes) ──
-  const mockPi: any = { registerTool: () => {} }
+  // ── 6. pack pi-extension registration (the ONLY tool path now) ──
+  // The pack modules are real ESM under resources/plugins; load them exactly
+  // like the host loader does (createPiExtensions + per-capability factories)
+  // over a stub api and a mock pi. This replaces the deleted host
+  // memoryExtension/todoExtension imports and proves the pack surface loads.
+  const mockPi: any = { registerTool: () => {}, on: () => {} }
+  const packRoot = join(process.cwd(), 'resources', 'plugins')
+  const packApiFor = (slug: string): Record<string, unknown> => ({
+    slug,
+    dataRoot,
+    agentDir,
+    dataDir: join(dataRoot, 'agent', 'plugins', slug, 'data'),
+    sessionId: null,
+    cwd: dataRoot,
+    require: async () => ({}),
+    hostCall: async () => ({}),
+    log: () => {},
+    emitEvent: () => {},
+  })
+  const loadPackCaps = async (slug: string): Promise<Record<string, unknown>> => {
+    const mod: any = await import(pathToFileURL(join(packRoot, slug, 'pi-extension.js')).href)
+    return (await mod.createPiExtensions(packApiFor(slug))) ?? {}
+  }
   try {
-    memoryExtension(mockPi)
-    check('memory.extension', true, 'memoryExtension registered without throw')
+    const memCaps = await loadPackCaps('memory')
+    for (const f of (memCaps.memory as ((pi: any) => void)[]) ?? []) f(mockPi)
+    check('memory.extension', Array.isArray(memCaps.memory) && memCaps.memory.length > 0, 'memory pack registered without throw')
   } catch (e) {
     check('memory.extension', false, e instanceof Error ? e.message : String(e))
   }
@@ -149,18 +170,19 @@ async function main(): Promise<number> {
 
   // ── 7. extension factories register without throwing (mock pi) ──
   let extErr: string[] = []
-  for (const [label, factory] of [
-    ['fatiaoTools', fatiaoToolsExtension],
-    ['askUser', askUserQuestionExtension],
-    ['todo', todoExtension],
-  ] as const) {
-    try {
-      factory(mockPi)
-    } catch (e) {
-      extErr.push(`${label}: ${e instanceof Error ? e.message : String(e)}`)
-    }
+  try {
+    fatiaoToolsExtension(mockPi)
+  } catch (e) {
+    extErr.push(`fatiaoTools: ${e instanceof Error ? e.message : String(e)}`)
   }
-  check('extensions.register', extErr.length === 0, extErr.length ? extErr.join(' | ') : 'fatiao/askUser/todo factories ok')
+  try {
+    const todoCaps = await loadPackCaps('todo')
+    for (const f of (todoCaps.todo as ((pi: any) => void)[]) ?? []) f(mockPi)
+    if (!Array.isArray(todoCaps.todo) || todoCaps.todo.length === 0) extErr.push('todo: pack registered no todo factory')
+  } catch (e) {
+    extErr.push(`todo: ${e instanceof Error ? e.message : String(e)}`)
+  }
+  check('extensions.register', extErr.length === 0, extErr.length ? extErr.join(' | ') : 'fatiao/todo pack factories ok')
   check('extensions.activeNames', [ASK_USER_QUESTION_TOOL_NAME, TODO_TOOL_NAME].every((n) => bridged.includes(n) || n.length > 0), `${ASK_USER_QUESTION_TOOL_NAME} + ${TODO_TOOL_NAME}`)
 
   // ── 8. sandbox start-payload construction path (hostRunner mirror) ──

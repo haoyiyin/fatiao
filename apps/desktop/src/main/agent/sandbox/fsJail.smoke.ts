@@ -24,8 +24,11 @@ const SESSION = path.join(os.tmpdir(), 'fatiao-fsjail-session-' + TS)
 const PI_SESSIONS = path.join(SESSION, 'pi-sessions')
 const PRIVATE_TMP = path.join(os.tmpdir(), 'fatiao-fsjail-private-' + TS)
 const DATA_ROOT = path.join(os.tmpdir(), 'fatiao-fsjail-dataroot-' + TS)
-const MEMORY = path.join(DATA_ROOT, 'agent', 'memory')
-const HARNESS = path.join(DATA_ROOT, 'agent', 'harness')
+// Pack-owned runtime stores live in agent/plugins/<slug>/data now (the
+// agent/memory + agent/harness host trees are gone). The jail's roots still
+// include agent/plugins, so these subtrees stay writable.
+const MEMORY = path.join(DATA_ROOT, 'agent', 'plugins', 'memory', 'data')
+const HARNESS = path.join(DATA_ROOT, 'agent', 'plugins', 'evolution', 'data')
 const SKILLS = path.join(DATA_ROOT, 'agent', 'skills')
 const OUTSIDE = path.join(os.tmpdir(), 'fatiao-fsjail-outside-' + TS)
 
@@ -119,8 +122,8 @@ async function run(): Promise<void> {
   assert('writeFileSync in private tmp', () => fs.writeFileSync(path.join(PRIVATE_TMP, 'tmp.txt'), 'x'))
 
   console.log('\n--- Fixed SoR subtrees: allowed ---')
-  assert('writeFileSync in agent/memory', () => fs.writeFileSync(path.join(MEMORY, 'USER.md'), 'x'))
-  assert('writeFileSync in agent/harness', () => fs.writeFileSync(path.join(HARNESS, 'harness_state.json'), 'x'))
+  assert('writeFileSync in memory pack data', () => fs.writeFileSync(path.join(MEMORY, 'USER.md'), 'x'))
+  assert('writeFileSync in evolution pack data', () => fs.writeFileSync(path.join(HARNESS, 'harness_state.json'), 'x'))
   assert('writeFileSync in agent/skills/custom', () => fs.writeFileSync(path.join(SKILLS, 'custom', 'x.md'), 'x'))
 
   console.log('\n--- dataRoot secrets: denied ---')

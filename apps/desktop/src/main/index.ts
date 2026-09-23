@@ -25,21 +25,18 @@ import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
 import { registerSessionIpc, broadcastReconciledDeletions } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
-import { registerMemoryIpc } from './memoryIpc'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
-import { registerScheduleIpc } from './pluginHost/scheduleIpc'
 import { registerComposerIpc } from './pluginHost/composerIpc'
 import { registerMessageIpc } from './pluginHost/messageIpc'
-import { registerTodoIpc } from './pluginHost/todoIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
+import { registerPluginCallIpc } from './pluginHost/pluginCallIpc'
 import { mediaGateAllows } from './pluginHost/mediaGate'
-import { seedBundledPlugins, migrateLegacySlugPrefixes } from './seedPlugins'
+import { seedBundledPlugins, migrateLegacySlugPrefixes, migratePackDataDirs } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
-import { registerHarnessIpc } from './agent/harness/harnessIpc'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
 import { loadEnabledPackBackends } from './pluginRuntime'
 import { registerKnowledgeIpc } from './pluginHost/knowledgeShell'
@@ -139,6 +136,17 @@ if (process.platform === 'darwin') {
   )
   app.commandLine.appendSwitch('disable-gpu')
   app.commandLine.appendSwitch('disable-gpu-compositing')
+}
+
+// One directory per user, always. Electron derives the default userData path
+// from package.json `name` ("fatiao-desktop"), so the Chromium profile (cookies
+// and localStorage backing the built-in browser) landed in a SECOND directory
+// next to the app's own data root ("Fatiao"). Pin userData to the product name
+// before the single-instance lock keys on it, so dev and packaged builds agree
+// and only one directory exists.
+{
+  const appData = electronAppDataPath()
+  if (appData) app.setPath('userData', join(appData, 'Fatiao'))
 }
 
 // Isolated profile (QA / second instance): honor FATIAO_DATA_ROOT as userData
@@ -421,6 +429,9 @@ function bootstrap(): void {
     // Slug prefix migration (2026-09-04): fatiao-<x> → <x> BEFORE seeding so
     // existing installs keep their packs, configs and pins under the new slugs.
     migrateLegacySlugPrefixes(dataRoot)
+    // Pack-owned stores (agent/plugins/<slug>/data) — runs before seed/load so the
+    // packs find their data where they expect it. Inert until a pack owns its store.
+    migratePackDataDirs(dataRoot)
     // Fresh-install snapshot BEFORE any seed runs (seed creates agent/plugins
     // + agent/skills, which would defeat the fresh-install detector).
     const isFreshFatiaoInstall = isFreshInstall(dataRoot, existsSync)
@@ -483,15 +494,13 @@ function bootstrap(): void {
     registerSkillsIpc(dataRoot)
     startPluginHost(dataRoot)
     registerPluginsIpc(dataRoot, () => mainWindow)
-    registerScheduleIpc(dataRoot, () => mainWindow)
     registerComposerIpc(dataRoot, ipcMain)
     registerMessageIpc(dataRoot, ipcMain)
-    registerTodoIpc(dataRoot, ipcMain)
     registerPluginAskIpc(dataRoot, ipcMain)
+    // PORT A: generic renderer → pack service RPC.
+    registerPluginCallIpc(() => dataRoot, () => mainWindow)
     registerWorkshopIpc(dataRoot)
     registerSteamProfileIpc(() => mainWindow)
-    registerMemoryIpc(dataRoot, () => mainWindow)
-    registerHarnessIpc(dataRoot, () => mainWindow)
     registerBrowserIpc(() => mainWindow)
     // S8: host scheduler removed — the automation pack owns its own 15s
     // tick, started by emitHostLifecycle({ type: 'app-ready' }) above.

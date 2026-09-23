@@ -30,7 +30,6 @@ import { seedBundledPlugins } from './seedPlugins'
 import { runSandboxedWorker, sandboxFollowUp, dispose, setSandboxEventSink } from './agent/sandbox/workerHost'
 import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
-import { cancelAndDrainSubagents } from './agent/subagent/subagentStore'
 import type { AgentEvent } from './agent/types'
 
 const MARKER = 'E2E_QUEUE_MARKER_42'
@@ -189,7 +188,7 @@ async function main(): Promise<number> {
         modelOverride: override,
       })
     } finally {
-      await cancelAndDrainSubagents(sessionId, 'parent_end')
+      // Subagent drain is pack-owned (agent_settled in the pack extension).
       endApprovalRunContext(runId)
       endAskUserRunContext(sessionId)
     }
@@ -250,7 +249,7 @@ async function main(): Promise<number> {
         modelOverride: override,
       })
     } finally {
-      await cancelAndDrainSubagents(sessionId, 'parent_end')
+      // Subagent drain is pack-owned (agent_settled in the pack extension).
       endApprovalRunContext(`${sessionId}-2`)
       endAskUserRunContext(sessionId)
     }

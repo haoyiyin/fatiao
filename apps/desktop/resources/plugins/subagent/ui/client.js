@@ -5,7 +5,10 @@
 //      SubagentPanel; KEEP WORKING, do not regress).
 //   2. plugin.config — ConfigPage: create/edit/delete custom subagent presets.
 return (ctx) => {
-  const { slots, t } = ctx
+  const { slots, t, host } = ctx
+  // onAgentLog stays on window.api: it is an agent-owned event channel, not a
+  // request/response service. Config reads/writes go through ctx.host.call →
+  // this pack's backend.js (getConfig/setConfig → slug-bound host services).
   const api = (typeof window !== 'undefined' && window.api) || {}
   const message = (typeof antd !== 'undefined' && antd.message) || null
 
@@ -156,12 +159,12 @@ return (ctx) => {
   // config.presets is a JSON STRING option like
   // '[{"name":"reviewer","prompt":"...","maxTurns":8,"timeoutMs":60000}]'.
   // timeoutMs is stored in ms; the form/table speak seconds.
-  const loadPresets = (res) => {
-    const d = res && res.ok && res.value ? res.value : null
+  const loadPresets = (config) => {
+    const d = config && typeof config === 'object' ? config : null
     let arr = []
-    if (d && d.config && typeof d.config.presets === 'string') {
+    if (d && typeof d.presets === 'string') {
       try {
-        arr = JSON.parse(d.config.presets)
+        arr = JSON.parse(d.presets)
       } catch (e) {
         arr = []
       }
@@ -258,38 +261,33 @@ return (ctx) => {
     const persist = React.useCallback((next, mc) => {
       const v = (typeof mc === 'number' && !Number.isNaN(mc)) ? mc : 10
       return Promise.resolve(
-        api.pluginsSetConfig({
-          pluginId: 'subagent',
-          config: { 'max-concurrent': v, presets: JSON.stringify(next) },
+        host.call('setConfig', {
+          patch: { 'max-concurrent': v, presets: JSON.stringify(next) },
         }),
       )
-        .then((res) => {
-          if (res && res.ok) {
-            setList(next)
-            setMaxConcurrent(v)
-            if (message) message.success(t('plugin.subagent.msgSaved') || 'Saved')
-            return true
-          }
-          if (message) message.error((res && res.message) || (t('plugin.subagent.msgFailed') || 'Save failed'))
-          return false
+        .then(() => {
+          setList(next)
+          setMaxConcurrent(v)
+          if (message) message.success(t('plugin.subagent.msgSaved') || 'Saved')
+          return true
         })
-        .catch(() => {
-          if (message) message.error(t('plugin.subagent.msgFailed') || 'Save failed')
+        .catch((err) => {
+          if (message) message.error((err && err.message) || (t('plugin.subagent.msgFailed') || 'Save failed'))
           return false
         })
     }, [])
 
     const load = React.useCallback(() => {
       setLoading(true)
-      Promise.resolve(api.pluginsGet({ pluginId: 'subagent' }))
-        .then((res) => {
-          setList(loadPresets(res))
-          const d = res && res.ok && res.value ? res.value : null
+      Promise.resolve(host.call('getConfig'))
+        .then((config) => {
+          setList(loadPresets(config))
+          const d = config && typeof config === 'object' ? config : null
           let mc = 10
-          if (d && d.config && typeof d.config['max-concurrent'] === 'number') {
-            mc = Math.min(10, Math.max(1, d.config['max-concurrent']))
-          } else if (d && d.config && typeof d.config['max-concurrent'] === 'string') {
-            const n = Number(d.config['max-concurrent'])
+          if (d && typeof d['max-concurrent'] === 'number') {
+            mc = Math.min(10, Math.max(1, d['max-concurrent']))
+          } else if (d && typeof d['max-concurrent'] === 'string') {
+            const n = Number(d['max-concurrent'])
             if (!Number.isNaN(n)) mc = Math.min(10, Math.max(1, n))
           }
           setMaxConcurrent(mc)

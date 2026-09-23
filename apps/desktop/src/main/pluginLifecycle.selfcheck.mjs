@@ -142,7 +142,9 @@ check(
 )
 
 // ── e. remove → dir gone, not in list, tombstoned (all slugs), not resurrected ──
-removePlugin(dataRoot, 'weather')
+// Await: removal now drains/disposes before deleting (FIX 5/10), so the promise
+// must settle before the dir-gone assertion.
+await removePlugin(dataRoot, 'weather')
 check(!existsSync(weatherDir), 'e. removePlugin deletes weather dir')
 check(!listPlugins(dataRoot).some((r) => r.slug === 'weather'), 'e. listPlugins no longer has weather')
 check(

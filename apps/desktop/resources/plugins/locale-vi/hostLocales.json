@@ -115,7 +115,7 @@
     "chat.cancelled": "Đã hủy",
     "chat.failed": "Thất bại",
     "chat.unknownError": "Lỗi không xác định",
-    "chat.err.E_NO_CREDENTIALS": "Chưa cấu hình thông tin đăng nhập mô hình. Mở Cài đặt → Mô hình để đăng nhập hoặc thêm mô hình tùy chỉnh.",
+    "chat.err.E_NO_CREDENTIALS": "Chưa cấu hình thông tin xác thực mô hình. Đăng nhập trong Cài đặt → Mô hình hoặc nhập khóa trong trang cấu hình plugin mô hình tùy chỉnh.",
     "chat.err.E_MODEL_NOT_FOUND": "Không tìm thấy mô hình đã chọn. Kiểm tra cài đặt mô hình hoặc chọn mô hình khác.",
     "chat.err.E_NO_RESPONSE": "Mô hình không phản hồi. Kiểm tra mạng và cài đặt mô hình, rồi thử lại.",
     "chat.err.E_MODEL_AUTH": "Xác thực mô hình thất bại. Kiểm tra API key hoặc đăng nhập lại.",

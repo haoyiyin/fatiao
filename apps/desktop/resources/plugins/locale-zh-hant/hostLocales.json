@@ -115,7 +115,7 @@
     "chat.cancelled": "已取消",
     "chat.failed": "執行失敗",
     "chat.unknownError": "未知錯誤",
-    "chat.err.E_NO_CREDENTIALS": "未配置模型密鑰。請打開設置 → 模型，登錄或添加自定義模型後再試。",
+    "chat.err.E_NO_CREDENTIALS": "未配置模型密鑰。請在「設置 → 模型」登錄，或在「自定義模型」插件設定頁填寫密鑰後重試。",
     "chat.err.E_MODEL_NOT_FOUND": "找不到所選模型。請在設置中檢查模型配置，或換一個模型。",
     "chat.err.E_NO_RESPONSE": "模型無響應。請檢查網絡與模型配置後重試。",
     "chat.err.E_MODEL_AUTH": "模型鑑權失敗。請檢查 API Key 是否有效，或重新登錄提供商。",

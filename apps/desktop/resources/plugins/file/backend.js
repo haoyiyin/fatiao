@@ -69,11 +69,12 @@ function memoryCapabilityEnabled(root) {
   return false
 }
 
-// Memory package disabled => hide agent/memory/ results from file.search/file.grep.
-// Results are relative to dataRoot, so compare against the relative marker.
+// Memory package disabled => hide its pack data dir from file.search/file.grep.
+// Results are relative to dataRoot, so compare against the relative marker
+// (agent/plugins/memory/data since the pack took ownership of its store).
 function memoryHiddenFilter() {
   if (!dataRoot() || memoryCapabilityEnabled(dataRoot())) return () => true
-  const marker = 'agent/memory/'
+  const marker = 'agent/plugins/memory/data/'
   return (p) => !p.toLowerCase().replace(/\\/g, '/').startsWith(marker)
 }
 

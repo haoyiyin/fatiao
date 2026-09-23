@@ -530,7 +530,8 @@ const zh: Record<MessageKey, string> = {
   'chat.cancelled': '已取消',
   'chat.failed': '执行失败',
   'chat.unknownError': '未知错误',
-  'chat.err.E_NO_CREDENTIALS': '未配置模型密钥。请打开设置 → 模型，登录后再试。',
+  'chat.err.E_NO_CREDENTIALS':
+    '未配置模型密钥。请在「设置 → 模型」登录，或在「自定义模型」插件配置页填写密钥后重试。',
   'chat.err.E_MODEL_NOT_FOUND': '找不到所选模型。请在设置中检查模型配置，或换一个模型。',
   'chat.err.E_NO_RESPONSE': '模型无响应。请检查网络与模型配置后重试。',
   'chat.err.E_MODEL_AUTH': '模型鉴权失败。请检查 API Key 是否有效，或重新登录提供商。',
@@ -911,7 +912,8 @@ const en: Record<MessageKey, string> = {
   'chat.cancelled': 'Cancelled',
   'chat.failed': 'Failed',
   'chat.unknownError': 'Unknown error',
-  'chat.err.E_NO_CREDENTIALS': 'Model credentials not configured. Open Settings → Model to sign in.',
+  'chat.err.E_NO_CREDENTIALS':
+    'Model credentials not configured. Sign in under Settings → Model, or set the key on the Custom Models plugin page.',
   'chat.err.E_MODEL_NOT_FOUND': 'Selected model not found. Check model settings or pick another model.',
   'chat.err.E_NO_RESPONSE': 'No response from the model. Check network and model settings, then retry.',
   'chat.err.E_MODEL_AUTH': 'Model authentication failed. Check your API key or sign in again.',

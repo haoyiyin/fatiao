@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -195,7 +196,55 @@ type WorkshopClient = {
   }
 }
 
-/** Copy parked plugin config.json onto dest so Reinstall keeps user secrets. */
+/**
+ * Copy the parked package's USER STATE back onto the freshly imported copy:
+ * config.json (secrets) and data/ (the pack's own runtime store — memory entries,
+ * harness history, ...). Both belong to the user, so a workshop update must never
+ * destroy them. Absent pieces are skipped, so this is safe for packs without data.
+ */
+export function restoreParkedPluginState(parked: string, dest: string): void {
+  const parkedCfg = join(parked, 'config.json')
+  if (existsSync(parkedCfg)) copyFileSync(parkedCfg, join(dest, 'config.json'))
+  const parkedData = join(parked, 'data')
+  if (existsSync(parkedData)) cpSync(parkedData, join(dest, 'data'), { recursive: true })
+}
+
+/**
+ * FIX 10 (update half): release a loaded pack backend BEFORE its directory is
+ * renamed away. sqlite on win32 opens without FILE_SHARE_DELETE, so parkDir's
+ * renameSync can fail (EPERM/EBUSY) while the pack still holds its DB file.
+ * Generic + fail-soft: no loaded backend → no-op; a throwing disposer is logged
+ * (the import below still decides success/failure).
+ */
+async function deactivateBeforeReplace(slug: string): Promise<void> {
+  try {
+    const rt = await import('../pluginRuntime')
+    await rt.deactivatePackBackend(slug)
+  } catch (err) {
+    console.warn(`[workshop] backend dispose before replacing ${slug} failed:`, err)
+  }
+}
+
+/**
+ * FIX 11: bring a freshly imported/updated pack backend live in THIS process.
+ * loadEnabledPackBackends only runs at boot, so without this the new pack's UI
+ * (`ctx.host.call`) fails with 'plugin backend not active' until a restart.
+ * Fail-soft: a pack whose backend fails to load must not fail the install — the
+ * next boot re-loads every enabled pack anyway. Skills have no backend.
+ */
+async function activateImportedPlugin(
+  dataRoot: string,
+  kind: 'skill' | 'plugin',
+  slug: string,
+): Promise<void> {
+  if (kind !== 'plugin') return
+  try {
+    const rt = await import('../pluginRuntime')
+    await rt.reloadPackBackend(dataRoot, slug)
+  } catch (err) {
+    console.warn(`[workshop] backend activation for ${slug} failed:`, err)
+  }
+}
 export function hashPackageDir(packageRoot: string, marker: string): string {
   const h = createHash('sha256')
   const stack: string[] = ['']
@@ -206,8 +255,13 @@ export function hashPackageDir(packageRoot: string, marker: string): string {
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       const entRel = rel ? join(rel, ent.name) : ent.name
       const abs = join(packageRoot, entRel)
-      if (ent.isDirectory() && !ent.isSymbolicLink()) stack.push(entRel)
-      else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
+      if (ent.isDirectory() && !ent.isSymbolicLink()) {
+        // Pack runtime state (<pack>/data) is user data, not package content: it
+        // changes on every run, so including it would make every sync look
+        // "changed" and re-import the pack forever.
+        if (rel === '' && ent.name === 'data') continue
+        stack.push(entRel)
+      } else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
     }
   }
   files.sort()
@@ -237,8 +291,11 @@ export function dirSignature(root: string, marker: string): string {
     const dir = rel ? join(root, rel) : root
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       const entRel = rel ? join(rel, ent.name) : ent.name
-      if (ent.isDirectory() && !ent.isSymbolicLink()) stack.push(entRel)
-      else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
+      if (ent.isDirectory() && !ent.isSymbolicLink()) {
+        // Same exclusion as hashPackageDir so the two file sets stay identical.
+        if (rel === '' && ent.name === 'data') continue
+        stack.push(entRel)
+      } else if (ent.isFile() && !ent.isSymbolicLink()) files.push(entRel)
     }
   }
   files.sort()
@@ -296,12 +353,6 @@ function hashPackageDirCached(root: string, marker: string): string {
   const hash = hashPackageDir(root, marker)
   if (sig) packageHashMemo.set(key, { sig, hash })
   return hash
-}
-
-export function restoreParkedPluginConfig(parked: string, dest: string): void {
-  const parkedCfg = join(parked, 'config.json')
-  if (!existsSync(parkedCfg)) return
-  copyFileSync(parkedCfg, join(dest, 'config.json'))
 }
 
 /**
@@ -465,24 +516,32 @@ async function installWorkshopItemInner(
     const originalPath = isSkill
       ? (existing as { path: string }).path
       : join(pluginsRoot(dataRoot), slug)
+    // FIX 10: release the loaded backend first — a held sqlite handle can make
+    // the rename below fail on Windows.
+    if (!isSkill) await deactivateBeforeReplace(slug)
     const parked = parkDir(originalPath)
     try {
       const row = isSkill
         ? importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
         : importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
-      if (!isSkill) restoreParkedPluginConfig(parked, originalPath)
-      rmSync(parked, { recursive: true, force: true })
+      if (!isSkill) restoreParkedPluginState(parked, originalPath)
+      rmSync(parked, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
       writeSubscription(dataRoot, args.itemId, {
         kind: args.kind,
         slug,
         sig: tryDirSignature(packageRoot, marker),
       })
+      await activateImportedPlugin(dataRoot, args.kind, slug)
       return { status: 'installed', slug, itemId: args.itemId, row }
     } catch (err) {
       // Import failed: restore the old install if it left no dest behind.
       if (!existsSync(originalPath) && existsSync(parked)) {
         renameSync(parked, originalPath)
       }
+      // FIX 11: the dispose above killed the old backend; if the old tree is
+      // back on disk, bring it live again instead of leaving the pack dead
+      // until the next restart.
+      await activateImportedPlugin(dataRoot, args.kind, slug)
       throw err
     }
   }
@@ -495,6 +554,7 @@ async function installWorkshopItemInner(
     slug,
     sig: tryDirSignature(packageRoot, marker),
   })
+  await activateImportedPlugin(dataRoot, args.kind, slug)
   return { status: 'installed', slug, itemId: args.itemId, row }
 }
 
@@ -575,7 +635,9 @@ export async function unsubscribeWorkshopItem(
   removeSubscription(dataRoot, args.itemId)
 
   // Delete local SoR copy. Prefer the kind we derived; fall back to both.
-  const tryRemove = (kind: 'skill' | 'plugin', targetSlug: string): boolean => {
+  // Async because plugin removal now drains subagents + disposes the pack
+  // backend before deleting (FIX 5/10).
+  const tryRemove = async (kind: 'skill' | 'plugin', targetSlug: string): Promise<boolean> => {
     try {
       if (kind === 'skill') {
         const found = findSkillDirBySlug(dataRoot, targetSlug)
@@ -586,7 +648,7 @@ export async function unsubscribeWorkshopItem(
       } else {
         const p = getPlugin(dataRoot, targetSlug)
         if (p) {
-          removePlugin(dataRoot, targetSlug)
+          await removePlugin(dataRoot, targetSlug)
           return true
         }
       }
@@ -597,16 +659,16 @@ export async function unsubscribeWorkshopItem(
   }
 
   if (slug && slugKind) {
-    tryRemove(slugKind, slug)
+    await tryRemove(slugKind, slug)
     // If the derived kind didn't match the requested kind, also try the requested kind
     // (covers map-kind drift after a tag change).
-    if (slugKind !== args.kind) tryRemove(args.kind, slug)
+    if (slugKind !== args.kind) await tryRemove(args.kind, slug)
     return { status: 'unsubscribed', slug, itemId: args.itemId }
   }
   if (slug) {
     // slug without kind (should not happen, but be safe) — try both
-    tryRemove('skill', slug)
-    tryRemove('plugin', slug)
+    await tryRemove('skill', slug)
+    await tryRemove('plugin', slug)
     return { status: 'unsubscribed', slug, itemId: args.itemId }
   }
   // No slug could be resolved (e.g. never installed locally) — still success:
@@ -760,20 +822,25 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
           const originalPath = isSkill
             ? (existing as { path: string }).path
             : join(pluginsRoot(dataRoot), slug)
+          // FIX 10: same as the reinstall path — dispose before the rename.
+          if (!isSkill) await deactivateBeforeReplace(slug)
           const parked = parkDir(originalPath)
           try {
             if (isSkill) importSkillDir(dataRoot, packageRoot, { preferredSlug: slug })
             else {
               importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
-              restoreParkedPluginConfig(parked, originalPath)
+              restoreParkedPluginState(parked, originalPath)
             }
-            rmSync(parked, { recursive: true, force: true })
+            rmSync(parked, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
           } catch (err) {
             if (!existsSync(originalPath) && existsSync(parked)) {
               try {
                 renameSync(parked, originalPath)
               } catch {}
             }
+            // FIX 11: re-arm the pack backend we disposed for the replace so a
+            // failed import does not leave the pack dead until restart.
+            await activateImportedPlugin(dataRoot, kind, slug)
             warnImportFailure(idStr, slug, err)
             continue
           }
@@ -782,6 +849,8 @@ export async function syncWorkshopSubscriptions(dataRoot: string): Promise<{ syn
           else importPluginDir(dataRoot, packageRoot, { preferredSlug: slug })
         }
         writeSubscription(dataRoot, idStr, { kind, slug, sig })
+        // FIX 11: make the freshly synced backend live in this process now.
+        await activateImportedPlugin(dataRoot, kind, slug)
         synced++
       } catch (err) {
         // per-item best-effort (the failure itself is still surfaced once)

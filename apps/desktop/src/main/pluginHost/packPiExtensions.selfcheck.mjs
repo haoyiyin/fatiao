@@ -1,0 +1,849 @@
+#!/usr/bin/env node
+/**
+ * packPiExtensions selfcheck — run:
+ *   node apps/desktop/src/main/pluginHost/packPiExtensions.selfcheck.mjs
+ *
+ * Exercises the REAL loader (loadPackPiExtensions) + resolver (resolvePiFactories)
+ * against real temp pack dirs and real ESM `pi-extension.js` files, under plain
+ * node. plugin.json listing uses the real pluginsStore/pluginManifest chain.
+ *
+ * Assertion groups:
+ *   - a valid pack's pi-extension.js loads and is keyed by capability
+ *   - capability keying (memory / todo / askUser / subagent / selfImprove)
+ *   - multiple factories per capability preserve author order
+ *   - packs without pi-extension.js contribute nothing
+ *   - unknown capability keys + non-array values + non-function entries drop safely
+ *   - createPiExtensions throwing / a syntax-error file skip safely (others load)
+ *   - a bad return shape is ignored, never thrown
+ *   - api.slug / api.hostCall(slug) / api.require(slug) are loader-bound per pack
+ *   - disabled (tombstoned) packs are ignored
+ *   - resolvePiFactories prefers pack factories, falls back to the host builtin,
+ *     and yields [] when neither exists
+ * PORT C additions:
+ *   - emitEvent / askRaise / createChildSession pass through the loader in both seats
+ *   - the worker askRaise path frames a host_call('askRaise') and rejects on denial
+ *   - both seats route require/askRaise/createChildSession through the process-
+ *     appropriate ports (worker shim / hostCall / runChildSession)
+ *   - emitEvent stamps the run identity AFTER the pack event (no spoofing)
+ *   - better-sqlite3 is admitted by BOTH require allowlists AND actually loadable
+ *     from the worker bundle's require base (verified in a plain-node child)
+ */
+import { registerHooks } from 'node:module'
+import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+
+// Resolve extensionless relative specifiers (packPiExtensions imports
+// '../pluginsStore') to their TS source, exactly like the sibling selfchecks.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.(ts|mjs|cjs|js|json)$/.test(specifier)
+    ) {
+      return nextResolve(specifier + '.ts', context)
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const { loadPackPiExtensions, resolvePiFactories, PACK_PI_CAPABILITIES, listLoadedPackPiModules } =
+  await import(pathToFileURL(join(HERE, 'packPiExtensions.ts')).href)
+const { setPluginDisabledKey } = await import(
+  pathToFileURL(join(HERE, '..', 'pluginsStore.ts')).href
+)
+const workerPack = await import(
+  pathToFileURL(join(HERE, '..', 'agent', 'sandbox', 'workerPackPi.ts')).href
+)
+// PORT C: the worker-side require allowlist is a subset of the host one; assert
+// the new better-sqlite3 entry landed in BOTH, plus that both processes source
+// the new api fields (createChildSession/askRaise/emitEvent).
+const { WORKER_PI_REQUIRE_ALLOWLIST } = await import(
+  pathToFileURL(join(HERE, 'packPiRequire.ts')).href
+)
+const HOST_BRIDGE_SRC = readFileSync(join(HERE, '..', 'plugins', 'hostBridge.ts'), 'utf8')
+const PI_SESSION_SRC = readFileSync(join(HERE, '..', 'agent', 'piSession.ts'), 'utf8')
+const PLUGIN_RUNTIME_SRC = readFileSync(join(HERE, '..', 'pluginRuntime.ts'), 'utf8')
+const AGENT_WORKER_SRC = readFileSync(
+  join(HERE, '..', 'agent', 'sandbox', 'agentWorker.ts'),
+  'utf8',
+)
+const WORKER_HOST_SRC = readFileSync(
+  join(HERE, '..', 'agent', 'sandbox', 'workerHost.ts'),
+  'utf8',
+)
+const WORKER_PACK_PI_SRC = readFileSync(
+  join(HERE, '..', 'agent', 'sandbox', 'workerPackPi.ts'),
+  'utf8',
+)
+
+let failed = 0
+function check(name, cond, detail) {
+  if (cond) console.log(`PASS  ${name}`)
+  else {
+    failed++
+    console.log(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+
+const CLIENT = 'return (ctx) => ctx.slots.register({ name: "conversation.input.dock", id: "anchor" }, () => null)\n'
+
+// One temp dataRoot per scenario so mkdtemp cleanup is trivial.
+function makeRoot() {
+  return mkdtempSync(join(tmpdir(), 'fatiao-packpi-'))
+}
+
+function writePack(dataRoot, slug, { extension, capabilities, disabled = false } = {}) {
+  const dir = join(dataRoot, 'agent', 'plugins', slug)
+  mkdirSync(join(dir, 'ui'), { recursive: true })
+  const manifest = { id: slug, name: slug, version: '1.0.0', api: 2, bricks: ['ui'] }
+  if (capabilities) manifest.capabilities = capabilities
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify(manifest, null, 2))
+  writeFileSync(join(dir, 'ui', 'client.js'), CLIENT)
+  if (typeof extension === 'string') writeFileSync(join(dir, 'pi-extension.js'), extension)
+  if (disabled) setPluginDisabledKey(dataRoot, slug, true)
+}
+
+// A template whose ports record their arguments so we can prove loader binding.
+function recordingTemplate() {
+  const calls = { require: [], hostCall: [], askRaise: [], emitEvent: [], createChildSession: [], log: [] }
+  return {
+    calls,
+    template: {
+      dataRoot: '/dr',
+      agentDir: '/dr/agent',
+      cwd: '/dr/cwd',
+      sessionId: 'sess-1',
+      seat: 'inproc',
+      require: async (id, slug) => {
+        calls.require.push({ id, slug })
+        return { id, slug }
+      },
+      hostCall: async (name, args, slug) => {
+        calls.hostCall.push({ name, args, slug })
+        return `ok:${slug}:${name}`
+      },
+      // PORT C ports: askRaise is slug-bound (like require/hostCall); emitEvent
+      // and createChildSession are pass-throughs.
+      askRaise: async (payload, slug) => {
+        calls.askRaise.push({ payload, slug })
+        return `answer:${slug}`
+      },
+      emitEvent: (event) => calls.emitEvent.push(event),
+      createChildSession: async (opts) => {
+        calls.createChildSession.push({ opts })
+        return { abort() {}, dispose() {}, steer() {}, done: Promise.resolve({ ok: true }) }
+      },
+      log: (msg, ...rest) => calls.log.push([msg, ...rest]),
+    },
+  }
+}
+
+async function main() {
+  // ── 1. valid pack loads, keyed by capability ─────────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'alpha', {
+        extension: `
+export function createPiExtensions(api) {
+  globalThis.__alphaApi = api
+  return {
+    memory: [(pi) => pi.registerTool({ name: 'm1' })],
+    todo: [(pi) => pi.registerTool({ name: 't1' })],
+  }
+}
+`,
+        capabilities: { memory: { write: true }, todo: true },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S1 valid pack loads memory factory', Array.isArray(loaded.memory) && loaded.memory.length === 1)
+      check('S1 valid pack loads todo factory', Array.isArray(loaded.todo) && loaded.todo.length === 1)
+      check('S1 absent capability yields no key', loaded.askUser === undefined)
+
+      // factories are callable with a pi-like object
+      const calls = []
+      const pi = { registerTool: (t) => calls.push(t.name) }
+      loaded.memory[0](pi)
+      check('S1 factory runs against pi', calls.length === 1 && calls[0] === 'm1')
+
+      const api = globalThis.__alphaApi
+      check('S1 api.slug rebinds to pack slug', api && api.slug === 'alpha', api && api.slug)
+      delete globalThis.__alphaApi
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 2. missing pi-extension.js contributes nothing ───────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'nofile', { capabilities: { todo: true } })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S2 pack without pi-extension.js → empty', Object.keys(loaded).length === 0)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 3. malformed export skips safely, siblings still load ────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'nomaker', {
+        extension: `export const notAFactory = 1\n`,
+        capabilities: { todo: true },
+      })
+      writePack(dr, 'good', {
+        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
+        capabilities: { todo: true },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S3 malformed export skipped, sibling loaded', loaded.todo?.length === 1)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 4. createPiExtensions throws → skipped, siblings load ────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'throws', {
+        extension: `export function createPiExtensions() { throw new Error('boom') }`,
+        capabilities: { todo: true },
+      })
+      writePack(dr, 'good', {
+        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
+        capabilities: { todo: true },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S4 throwing factory creation skipped', loaded.todo?.length === 1)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 5. syntax-error pi-extension.js → import rejects, skipped ────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'syntaxerror', {
+        extension: `export function createPiExtensions( { oops`,
+        capabilities: { todo: true },
+      })
+      const { template } = recordingTemplate()
+      let threw = false
+      let loaded
+      try {
+        loaded = await loadPackPiExtensions(dr, template)
+      } catch {
+        threw = true
+      }
+      check('S5 syntax-error file does not throw the loader', !threw)
+      check('S5 syntax-error pack yields no factories', loaded && Object.keys(loaded).length === 0)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 6. bad return shape + bad entries drop safely ────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'badshape', {
+        extension: `
+export function createPiExtensions() {
+  return {
+    todo: 'not-an-array',
+    memory: [() => {}, 42, null, 'x'],
+    askUser: [() => {}, () => {}],
+    unknownCapability: [() => {}],
+  }
+}
+`,
+        capabilities: { todo: true, memory: { write: true }, askUser: true },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S6 non-array capability dropped', loaded.todo === undefined)
+      check('S6 non-function entries filtered, fn kept', loaded.memory?.length === 1)
+      check('S6 multiple functions preserved', loaded.askUser?.length === 2)
+      check('S6 unknown capability key ignored', loaded.unknownCapability === undefined)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 7. non-object return ignored ─────────────────────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'retstring', {
+        extension: `export function createPiExtensions() { return 'nope' }`,
+        capabilities: { todo: true },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S7 non-object return ignored', Object.keys(loaded).length === 0)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 8. loader binds slug into require + hostCall ─────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'binder', {
+        extension: `
+export async function createPiExtensions(api) {
+  globalThis.__binder = {
+    slug: api.slug,
+    req: await api.require('koffi'),
+    call: await api.hostCall('getPluginToolDef', { name: 'x' }),
+  }
+  return {}
+}
+`,
+        capabilities: { todo: true },
+      })
+      const { template, calls } = recordingTemplate()
+      await loadPackPiExtensions(dr, template)
+      const seen = globalThis.__binder
+      check('S8 require receives loader-bound slug', calls.require[0]?.slug === 'binder')
+      check('S8 hostCall receives loader-bound slug', calls.hostCall[0]?.slug === 'binder')
+      check('S8 hostCall forwards name+args', calls.hostCall[0]?.name === 'getPluginToolDef' && calls.hostCall[0]?.args?.name === 'x')
+      check('S8 api.require resolves through template', seen?.req?.id === 'koffi' && seen?.req?.slug === 'binder')
+      check('S8 api.hostCall resolves through template', seen?.call === 'ok:binder:getPluginToolDef')
+      delete globalThis.__binder
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 9. disabled pack ignored ─────────────────────────────────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'off', {
+        extension: `export function createPiExtensions() { return { todo: [() => {}] } }`,
+        capabilities: { todo: true },
+        disabled: true,
+      })
+      writePack(dr, 'on', {
+        extension: `export function createPiExtensions() { return { memory: [() => {}] } }`,
+        capabilities: { memory: { write: true } },
+      })
+      const { template } = recordingTemplate()
+      const loaded = await loadPackPiExtensions(dr, template)
+      check('S9 disabled pack ignored', loaded.todo === undefined)
+      check('S9 enabled sibling loaded', loaded.memory?.length === 1)
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 10. resolvePiFactories: prefer pack, fall back to host builtin ───────
+  {
+    const packFn = () => {}
+    const hostFn = () => {}
+    check(
+      'S10 pack factories preferred over host builtin',
+      resolvePiFactories({ todo: [packFn] }, 'todo', hostFn)[0] === packFn,
+    )
+    check(
+      'S10 missing capability falls back to host builtin',
+      resolvePiFactories({}, 'todo', hostFn)[0] === hostFn,
+    )
+    check('S10 neither pack nor builtin → empty', resolvePiFactories({}, 'todo', null).length === 0)
+    check(
+      'S10 empty pack array falls back to host builtin',
+      resolvePiFactories({ todo: [] }, 'todo', hostFn)[0] === hostFn,
+    )
+  }
+
+  // ── 11. worker hostCall round-trip (generic host_call frame) ─────────────
+  {
+    const frames = []
+    workerPack.setWorkerHostCallSender((f) => frames.push(f))
+    const p = workerPack.makeWorkerHostCall('alpha')('getPluginToolDef', { name: 'x' })
+    check(
+      'S11 worker hostCall emits a host_call frame',
+      frames[0]?.type === 'host_call' && frames[0]?.slug === 'alpha' && frames[0]?.name === 'getPluginToolDef',
+    )
+    check('S11 frame carries args', frames[0]?.args?.name === 'x')
+    check('S11 frame has a requestId', typeof frames[0]?.requestId === 'string' && frames[0].requestId.length > 0)
+    check('S11 one pending host call is tracked', workerPack.pendingWorkerHostCallCount() === 1)
+    workerPack.resolveWorkerHostCall({ requestId: frames[0].requestId, slug: 'alpha', ok: true, value: 42 })
+    check('S11 ok reply resolves the promise', (await p) === 42)
+    check('S11 pending cleared after reply', workerPack.pendingWorkerHostCallCount() === 0)
+
+    // error reply rejects (fail-closed); unknown requestId is ignored.
+    const q = workerPack.makeWorkerHostCall('beta')('denied', {})
+    const rid = frames[frames.length - 1].requestId
+    workerPack.resolveWorkerHostCall({ requestId: 'stale-id', ok: true, value: 1 })
+    check('S11 stale requestId ignored', workerPack.pendingWorkerHostCallCount() === 1)
+    workerPack.resolveWorkerHostCall({ requestId: rid, slug: 'beta', ok: false, error: 'denied by allowlist' })
+    let rejected = false
+    try {
+      await q
+    } catch (err) {
+      rejected = /denied by allowlist/.test(err.message)
+    }
+    check('S11 error reply rejects with host message', rejected)
+
+    // rejectAll drains pending (run teardown fail-closed).
+    const r = workerPack.makeWorkerHostCall('gamma')('slow', {})
+    workerPack.rejectAllWorkerHostCalls('session ended')
+    let drained = false
+    try {
+      await r
+    } catch (err) {
+      drained = /session ended/.test(err.message)
+    }
+    check('S11 rejectAll drains in-flight host calls', drained && workerPack.pendingWorkerHostCallCount() === 0)
+    workerPack.setWorkerHostCallSender(null)
+    let noSender = false
+    try {
+      await workerPack.makeWorkerHostCall('delta')('x', {})
+    } catch (err) {
+      noSender = /host bridge unavailable/.test(err.message)
+    }
+    check('S11 missing transport rejects (never hangs)', noSender)
+  }
+
+  // ── 12. PORT C: new api fields pass through the loader ──────────────────
+  {
+    const dr = makeRoot()
+    try {
+      writePack(dr, 'portc', {
+        extension: `
+export async function createPiExtensions(api) {
+  const seen = {
+    slug: api.slug,
+    seat: api.seat,
+    hasEmit: typeof api.emitEvent === 'function',
+    hasAsk: typeof api.askRaise === 'function',
+    hasChild: typeof api.createChildSession === 'function',
+  }
+  if (api.emitEvent) api.emitEvent({ kind: 'assistant_text', text: 'progress' })
+  seen.answer = await api.askRaise({ kind: 'confirm', title: 'ok?' })
+  seen.child = await api.createChildSession({ prompt: 'do it' })
+  globalThis.__portc = seen
+  return {}
+}
+`,
+        capabilities: { todo: true },
+      })
+      const { template, calls } = recordingTemplate()
+      await loadPackPiExtensions(dr, template)
+      const seen = globalThis.__portc
+      check('S12 api exposes emitEvent', seen?.hasEmit === true)
+      check('S12 api exposes askRaise', seen?.hasAsk === true)
+      check('S12 api exposes createChildSession', seen?.hasChild === true)
+      check(
+        'S12 emitEvent passes the event through to the process emitter',
+        calls.emitEvent.length === 1 && calls.emitEvent[0]?.kind === 'assistant_text' && calls.emitEvent[0]?.text === 'progress',
+      )
+      check('S12 askRaise receives loader-bound slug', calls.askRaise[0]?.slug === 'portc')
+      check('S12 askRaise forwards payload args', calls.askRaise[0]?.payload?.kind === 'confirm' && calls.askRaise[0]?.payload?.title === 'ok?')
+      check('S12 askRaise resolves through template', seen?.answer === 'answer:portc')
+      check('S12 createChildSession resolves to the process handle', seen?.child?.done && typeof seen.child.abort === 'function' && typeof seen.child.dispose === 'function' && typeof seen.child.steer === 'function')
+      delete globalThis.__portc
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── 13. PORT C: askRaise host-call path (worker frame → host service) ────
+  {
+    const frames = []
+    workerPack.setWorkerHostCallSender((f) => frames.push(f))
+    const p = workerPack.makeWorkerHostCall('widgets')('askRaise', { kind: 'select', options: ['a', 'b'] })
+    const f = frames[0]
+    check('S13 worker askRaise emits a host_call frame', f?.type === 'host_call' && f?.name === 'askRaise')
+    check('S13 askRaise frame binds the pack slug', f?.slug === 'widgets')
+    check('S13 askRaise frame carries the payload', f?.args?.kind === 'select' && f?.args?.options?.length === 2)
+    workerPack.resolveWorkerHostCall({ requestId: f.requestId, slug: 'widgets', ok: true, value: 'a' })
+    check('S13 host answer resolves the askRaise promise', (await p) === 'a')
+    check('S13 pending cleared after host answer', workerPack.pendingWorkerHostCallCount() === 0)
+
+    // Host denial rejects (fail-closed, never hangs).
+    const q = workerPack.makeWorkerHostCall('widgets')('askRaise', { kind: 'confirm' })
+    const rid = frames[frames.length - 1].requestId
+    workerPack.resolveWorkerHostCall({ requestId: rid, slug: 'widgets', ok: false, error: 'no active ask-user run context' })
+    let rejected = false
+    try {
+      await q
+    } catch (err) {
+      rejected = /no active ask-user run context/.test(err.message)
+    }
+    check('S13 denied askRaise rejects clearly (never hangs)', rejected)
+    workerPack.setWorkerHostCallSender(null)
+  }
+
+  // ── 14. PORT C: allowlists + both api shapes are actually wired ─────────
+  {
+    check(
+      'S14 host REQUIRE_ALLOWLIST admits better-sqlite3',
+      /AllowedRequireId[\s\S]*'better-sqlite3'/.test(HOST_BRIDGE_SRC) && /REQUIRE_ALLOWLIST: readonly AllowedRequireId\[\] = \[[\s\S]*?'better-sqlite3'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 worker require allowlist admits better-sqlite3',
+      Array.isArray(WORKER_PI_REQUIRE_ALLOWLIST) && WORKER_PI_REQUIRE_ALLOWLIST.includes('better-sqlite3'),
+    )
+    check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits askRaise',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'askRaise'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits refineOnce',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'refineOnce'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 refineOnce routes by service name via invokeServiceByName',
+      /provideHostService\('refineOnce'/.test(PLUGIN_RUNTIME_SRC) &&
+        /invokeServiceByName\('refineOnce'/.test(PLUGIN_RUNTIME_SRC),
+    )
+    check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits completeOnce',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'completeOnce'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 completeOnce builds the same completion bridge as refineOnce',
+      /provideHostService\('completeOnce'/.test(PLUGIN_RUNTIME_SRC) &&
+        /completeOnce[\s\S]{0,600}makeRefineCompleteSimple/.test(PLUGIN_RUNTIME_SRC),
+    )
+    check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits modelStoreChanged',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'modelStoreChanged'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 modelStoreChanged invalidates the model-auth runtime + notifies',
+      /provideHostService\('modelStoreChanged'/.test(PLUGIN_RUNTIME_SRC) &&
+        /modelStoreChanged[\s\S]{0,600}invalidateModelAuthRuntime/.test(PLUGIN_RUNTIME_SRC) &&
+        /modelStoreChanged[\s\S]{0,600}notifyProvidersChanged/.test(PLUGIN_RUNTIME_SRC),
+    )
+    check(
+      'S14 inproc seat supplies emitEvent/askRaise/createChildSession',
+      /emitEvent:/.test(PI_SESSION_SRC) && /askRaise:/.test(PI_SESSION_SRC) && /createChildSession:/.test(PI_SESSION_SRC),
+    )
+    check(
+      'S14 worker seat supplies emitEvent/askRaise/createChildSession',
+      /emitEvent:/.test(AGENT_WORKER_SRC) && /askRaise:/.test(AGENT_WORKER_SRC) && /createChildSession:/.test(AGENT_WORKER_SRC),
+    )
+    // The worker seat must be wired to the worker-appropriate ports, not the
+    // host ones: require → workerPackRequire (allowlist mirror), askRaise →
+    // makeWorkerHostCall('askRaise'), createChildSession → runChildSession.
+    check(
+      'S14 worker seat routes require through workerPackRequire',
+      /require:\s*\(id, slug\)\s*=>\s*workerPackRequire\(slug\)/.test(AGENT_WORKER_SRC),
+    )
+    check(
+      "S14 worker seat routes askRaise through hostCall('askRaise')",
+      /askRaise:\s*\(payload, slug\)\s*=>\s*makeWorkerHostCall\(slug\)\('askRaise'/.test(AGENT_WORKER_SRC),
+    )
+    check(
+      'S14 worker createChildSession delegates to runChildSession (sandbox wiring)',
+      /const workerCreateChildSession[\s\S]*?runChildSession\(\{[\s\S]*?sandbox: true/.test(AGENT_WORKER_SRC),
+    )
+    check(
+      'S14 inproc createChildSession delegates to runChildSession',
+      /const packCreateChildSession[\s\S]*?runChildSession\(\{/.test(PI_SESSION_SRC),
+    )
+    // Identity spoofing guard: emitEvent must apply the run's own sessionId/runId
+    // AFTER spreading the pack event, so a pack cannot forge another run's row.
+    check(
+      'S14 inproc emitEvent stamps identity after the pack event',
+      /emitEvent:\s*\(event\)\s*=>\s*\{\s*emit\(\{\s*\.\.\.\(event as object\),\s*sessionId,\s*runId/.test(PI_SESSION_SRC),
+    )
+    check(
+      'S14 worker emitEvent stamps identity after the pack event',
+      /event:\s*workerStampEvent\(sessionId, runId, \{\s*\.\.\.\(event as object\),\s*sessionId,\s*runId/.test(AGENT_WORKER_SRC),
+    )
+  }
+
+  // ── 15. PORT C: better-sqlite3 is genuinely reachable from the worker seat ─
+  //        The allowlist entry is only legitimate if the worker's bundle-relative
+  //        require can resolve AND load the native module (it is externalised by
+  //        electron.vite.worker.config + asar-unpacked). A regex proves intent;
+  //        only a plain-node child proves runtime reachability — and it MUST be a
+  //        child, because this file registers a resolve hook that rewrites
+  //        extensionless relative imports to .ts and would corrupt better-sqlite3's
+  //        own require('./database') (a harness artifact, not a runtime one).
+  {
+    const bundleBase = join(HERE, '..', '..', '..', 'out', 'main', 'agentWorker.js')
+    const probe =
+      `const {createRequire}=require('node:module');` +
+      `const {pathToFileURL}=require('node:url');` +
+      `const r=createRequire(${JSON.stringify(bundleBase)});` +
+      `const p=r.resolve('better-sqlite3');` +
+      `import(pathToFileURL(p).href).then(m=>{const D=m.default??m;const db=new D(':memory:');db.close();console.log('OK')}).catch(e=>{console.error(e.message);process.exit(1)})`
+    const child = spawnSync(process.execPath, ['-e', probe], { encoding: 'utf8' })
+    check(
+      'S15 worker bundle-relative require loads better-sqlite3',
+      child.status === 0 && /OK/.test(child.stdout),
+      (child.stderr || child.stdout || '').trim(),
+    )
+    // The worker shim gate must ACCEPT the id (not fail closed as denied). A load
+    // failure under this harness is tolerated; a 'require denied' is not.
+    const workerReq = workerPack.workerPackRequire('sqlite-pack')
+    let shimDenied = false
+    try {
+      await workerReq('better-sqlite3')
+    } catch (err) {
+      shimDenied = /require denied/.test(err instanceof Error ? err.message : String(err))
+    }
+    check('S15 worker require shim admits better-sqlite3 (not denied)', !shimDenied)
+    // And a non-allowlisted id still fails closed through the same shim.
+    let denied = false
+    try {
+      await workerReq('fs')
+    } catch (err) {
+      denied = /require denied/.test(err.message)
+    }
+    check('S15 worker require shim still denies non-allowlisted ids', denied)
+  }
+
+  // ── 16. host lifecycle seams: ask-user binding, HITL budget, teardown ────
+  {
+    // FIX 4: askRaise opts into the long HITL budget; every other host call
+    // keeps the generic 60 s ceiling.
+    check(
+      'S16 generic hostCall budget stays 60s',
+      /const HOST_CALL_TIMEOUT_MS = 60_000/.test(WORKER_PACK_PI_SRC),
+    )
+    check(
+      'S16 ask budget is minutes (600s), not the generic 60s',
+      /export const HOST_CALL_ASK_TIMEOUT_MS = 600_000/.test(WORKER_PACK_PI_SRC),
+    )
+    check(
+      "S16 worker askRaise passes the ask budget to hostCall('askRaise')",
+      /askRaise:\s*\(payload, slug\)\s*=>\s*makeWorkerHostCall\(slug\)\('askRaise',\s*payload,\s*HOST_CALL_ASK_TIMEOUT_MS\)/.test(
+        AGENT_WORKER_SRC,
+      ),
+    )
+    // Behaviour: a per-call override is honored (short budget → fast rejection).
+    // The host-call timer is unref'd (production: a pending host call must not
+    // keep the worker alive), so the harness holds the loop with a ref'd timer.
+    workerPack.setWorkerHostCallSender(() => {})
+    const overrideOutcome = workerPack
+      .makeWorkerHostCall('tmo')('slow', {}, 40)
+      .then(() => 'resolved', (err) => err.message)
+    await new Promise((r) => setTimeout(r, 120))
+    const overrideMessage = await overrideOutcome
+    workerPack.setWorkerHostCallSender(null)
+    check(
+      'S16 per-call timeout override is honored',
+      /timed out after 40ms/.test(overrideMessage),
+      overrideMessage,
+    )
+
+    // FIX 3: the worker host_call dispatch runs inside the frame run's ask-user
+    // context, so raiseAskUser resolves the session even with 2+ live runs.
+    const wrapAt = WORKER_HOST_SRC.indexOf('runWithAskUserContext(c.sessionId')
+    const callAt = WORKER_HOST_SRC.indexOf('callHostService(msg.name, msg.args, msg.slug)')
+    check(
+      'S16 host_call dispatch is wrapped in the frame run ask-user context',
+      wrapAt > 0 && callAt > wrapAt,
+    )
+    check(
+      'S16 inproc seat still passes sessionId to raiseAskUser',
+      /raiseAskUser\(payload, sessionId\)/.test(PI_SESSION_SRC),
+    )
+
+    // FIX 5: the worker teardown reaches modules loaded in THIS process; it must
+    // not re-import by path (uninstall deletes the pack dir first).
+    check(
+      'S16 worker teardown walks loaded pack modules (no disk re-import)',
+      /listLoadedPackPiModules\(\)/.test(AGENT_WORKER_SRC) &&
+        !/readdirSync\(packsRoot\)/.test(AGENT_WORKER_SRC),
+    )
+    const regRoot = makeRoot()
+    try {
+      writePack(regRoot, 'registry-probe', {
+        extension: 'export function createPiExtensions() { return {} }',
+        capabilities: { todo: true },
+      })
+      await loadPackPiExtensions(regRoot, recordingTemplate().template)
+      check(
+        'S16 loaded pi-extension module is registered for teardown',
+        listLoadedPackPiModules().some((m) => m.slug === 'registry-probe'),
+      )
+    } finally {
+      rmSync(regRoot, { recursive: true, force: true })
+    }
+
+    // TASK B: long-horizon LLM services must not sit under the 60 s generic
+    // budget — the loader hands packs a 2-arg hostCall, so a timeout can only
+    // come from the worker's per-service map. (The old single-timeout behaviour
+    // is what silently degraded memory learning; this replaces the ad-hoc check
+    // with one that tests the new contract.)
+    check(
+      'S16 completeOnce/refineOnce get the long LLM budget (map)',
+      workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.completeOnce === 600_000 &&
+        workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.refineOnce === 600_000,
+    )
+    check(
+      'S16 askRaise keeps its HITL budget in the map too',
+      workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.askRaise === 600_000,
+    )
+    check(
+      'S16 generic services keep the 60s default',
+      workerPack.workerHostCallBudgetMs('getPluginConfig') === 60_000,
+    )
+    check(
+      'S16 explicit per-call override wins over the map',
+      workerPack.workerHostCallBudgetMs('completeOnce', 40) === 40,
+    )
+    // Behaviour: makeWorkerHostCall must actually consult the map (shrink
+    // completeOnce to 40ms, restore right after).
+    workerPack.setWorkerHostCallSender(() => {})
+    const savedLlmBudget = workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.completeOnce
+    workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.completeOnce = 40
+    const llmOutcome = workerPack
+      .makeWorkerHostCall('tmo-llm')('completeOnce', {})
+      .then(() => 'resolved', (err) => err.message)
+    await new Promise((r) => setTimeout(r, 120))
+    workerPack.HOST_CALL_SERVICE_TIMEOUT_MS.completeOnce = savedLlmBudget
+    workerPack.setWorkerHostCallSender(null)
+    const llmMessage = await llmOutcome
+    check(
+      'S16 completeOnce budget is actually read from the map (behaviour)',
+      /timed out after 40ms/.test(llmMessage),
+      llmMessage,
+    )
+
+    // FIX 14: the sandbox seat reads the capability gate, not the host setting.
+    check(
+      "S16 sandbox selfImprove gate = capabilityEnabled(dr, 'selfImprove')",
+      /agentSelfImprove: capabilityEnabled\(dr, 'selfImprove'\)/.test(WORKER_HOST_SRC) &&
+        !/agentSelfImprove: getMainSettings\(\)\.agentSelfImprove/.test(WORKER_HOST_SRC),
+    )
+  }
+
+  // ── 17. TASK C: LLM host-service guard (runaway spend) ─────────────────
+  {
+    const hb = await import(pathToFileURL(join(HERE, '..', 'plugins', 'hostBridge.ts')).href)
+    // Real services map is empty in this process; provide controllable fakes.
+    const gates = []
+    hb.provideHostService('completeOnce', (args) =>
+      new Promise((resolve, reject) => {
+        gates.push({ args, resolve, reject })
+      }),
+    )
+    hb.provideHostService('refineOnce', () => {
+      throw new Error('boom-refine')
+    })
+
+    // Oversized payload rejected before any model work.
+    let tooBig = ''
+    try {
+      await hb.callHostService(
+        'completeOnce',
+        { user: 'x'.repeat(hb.MAX_LLM_HOST_PROMPT_CHARS + 1) },
+        'pack-a',
+      )
+    } catch (err) {
+      tooBig = err.message
+    }
+    check('S17 oversized LLM payload rejected with a clear error', /exceeds the \d+-char ceiling/.test(tooBig), tooBig)
+    check('S17 oversized call never reached the service', gates.length === 0)
+
+    // Per-pack in-flight cap: 2 concurrent allowed, 3rd rejects busy (no queue).
+    const p1 = hb.callHostService('completeOnce', { user: 'a' }, 'pack-a')
+    const p2 = hb.callHostService('completeOnce', { user: 'b' }, 'pack-a')
+    check('S17 first two in-flight calls accepted', gates.length === 2)
+    let busy = ''
+    try {
+      await hb.callHostService('completeOnce', { user: 'c' }, 'pack-a')
+    } catch (err) {
+      busy = err.message
+    }
+    check('S17 third in-flight call rejects busy (no queuing)', /busy: 2 LLM host call\(s\).*pack 'pack-a'/.test(busy), busy)
+    check('S17 busy call never reached the service', gates.length === 2)
+
+    // The cap is a per-slug bucket.
+    const pOther = hb.callHostService('completeOnce', { user: 'x' }, 'pack-b')
+    check('S17 cap is per pack slug (other pack accepted)', gates.length === 3)
+
+    // Slot released on completion.
+    gates[0].resolve('one')
+    check('S17 resolved call returns its value', (await p1) === 'one')
+    check('S17 slot released on completion', hb.inflightLlmHostCalls('pack-a') === 1)
+    const p4 = hb.callHostService('completeOnce', { user: 'd' }, 'pack-a')
+    check('S17 a freed slot admits the next call', gates.length === 4)
+
+    // Slot released on throw (rejection propagates, and the next call is not busy).
+    gates[1].reject(new Error('model down'))
+    let modelDown = ''
+    try {
+      await p2
+    } catch (err) {
+      modelDown = err.message
+    }
+    check('S17 service rejection propagates', modelDown === 'model down')
+    check('S17 slot released on throw', hb.inflightLlmHostCalls('pack-a') === 1)
+
+    // A service that throws synchronously must free its slot every time.
+    const refineMsgs = []
+    for (let i = 0; i < 3; i++) {
+      try {
+        await hb.callHostService('refineOnce', { op: 'run', trajectory: 't' }, 'pack-c')
+      } catch (err) {
+        refineMsgs.push(err.message)
+      }
+    }
+    check(
+      'S17 throwing service releases its slot every time (no busy leak)',
+      refineMsgs.length === 3 && refineMsgs.every((m) => /boom-refine/.test(m)),
+      refineMsgs.join(' | '),
+    )
+
+    // Drain the remaining pending calls; every bucket ends at zero.
+    gates[3].resolve('four')
+    gates[2].resolve('other')
+    check('S17 drained call returns its value', (await p4) === 'four' && (await pOther) === 'other')
+    check(
+      'S17 all buckets empty after completion/throw',
+      hb.inflightLlmHostCalls('pack-a') === 0 &&
+        hb.inflightLlmHostCalls('pack-b') === 0 &&
+        hb.inflightLlmHostCalls('pack-c') === 0,
+    )
+
+    // Host-side deadline: a wedged provider call must not hold the in-flight slot
+    // (the worker abandons its own frame long before the SDK gives up, and nothing
+    // else frees it). Asserted at the source level: completeOnce/refineOnce are
+    // already provided by earlier stubs here, and provideHostService is
+    // deliberately idempotent, so a behavioural wedge cannot be set up in-process.
+    check('S17 host LLM deadline is a bounded constant', typeof hb.LLM_HOST_CALL_TIMEOUT_MS === 'number' && hb.LLM_HOST_CALL_TIMEOUT_MS >= 60_000, String(hb.LLM_HOST_CALL_TIMEOUT_MS))
+    check('S17 host LLM deadline is test-tunable', typeof hb.setLlmHostCallTimeoutMsForTest === 'function')
+    const HOSTBRIDGE_SRC = readFileSync(new URL('../plugins/hostBridge.ts', import.meta.url), 'utf8')
+    check(
+      'S17 guarded LLM call races the provider against the deadline',
+      /Promise\.race\(\[\s*\n\s*fn\(args, callerSlug\)/.test(HOSTBRIDGE_SRC) && /timed out after \$\{llmHostCallTimeoutMs\}ms/.test(HOSTBRIDGE_SRC),
+    )
+    check(
+      'S17 deadline path clears its timer and still releases the slot',
+      /finally \{\s*\n\s*if \(timer\) clearTimeout\(timer\)/.test(HOSTBRIDGE_SRC),
+    )
+  }
+
+  console.log(`\n${failed === 0 ? 'OK' : 'FAILED'}: ${failed} failure(s)`)
+  process.exit(failed === 0 ? 0 : 1)
+}
+
+main().catch((err) => {
+  console.error('selfcheck crashed:', err)
+  process.exit(1)
+})

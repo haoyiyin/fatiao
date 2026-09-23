@@ -140,18 +140,6 @@ automationPing: () => Promise<unknown>
     modelAuthCancelLogin: () => Promise<unknown>
     // Custom Models
     modelAuthListCustomModels: () => Promise<unknown>
-    modelAuthUpsertCustomModel: (params: {
-      id?: string
-      name: string
-      baseUrl: string
-      modelId: string
-      headers?: Record<string, string>
-      apiKey?: string
-      contextWindow?: number
-      maxTokens?: number
-    }) => Promise<unknown>
-    modelAuthRemoveCustomModel: (id: string) => Promise<unknown>
-    modelAuthSetCustomModelKey: (id: string, apiKey: string) => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
     // Session
@@ -186,10 +174,6 @@ automationPing: () => Promise<unknown>
     pluginsRemove: (args: { pluginId: string }) => Promise<unknown>
     pluginsGetChrome: () => Promise<unknown>
     pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }) => Promise<unknown>
-    pluginsJobList: (args: { pluginSlug: string }) => Promise<unknown>
-    pluginsJobUpsert: (params: unknown) => Promise<unknown>
-    pluginsJobRemove: (args: { id: string; pluginSlug: string }) => Promise<unknown>
-    pluginsJobSetEnabled: (args: { id: string; pluginSlug: string; enabled: boolean }) => Promise<unknown>
     pluginsReadAsset: (args: { slug: string; path: string }) => Promise<unknown>
     pluginsWriteCache: (args: { slug: string; name: string; bytes: Uint8Array }) => Promise<unknown>
     pluginsReadCache: (args: { slug: string; name: string }) => Promise<unknown>
@@ -202,6 +186,10 @@ automationPing: () => Promise<unknown>
       message: string
       fatiaoCode?: string
     }>
+    // PORT A: generic renderer → pack service RPC.
+    pluginsCall: (payload: { slug: string; method: string; args?: unknown }) => Promise<
+      { ok: true; value: unknown } | { ok: false; message: string }
+    >
     onPluginsChanged: (cb: () => void) => (() => void)
     // Plugin Composer (capability-gated: composer)
     pluginComposerGetDraft: () => Promise<unknown>
@@ -213,28 +201,6 @@ automationPing: () => Promise<unknown>
     // Plugin Message Stream (capability-gated: messageStream)
     pluginMessagePush: (card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }) => Promise<unknown>
     onPluginMessagePush: (cb: (payload: { card: { title?: string; body: string; level?: 'info' | 'warn' | 'error' }; at: number }) => void) => (() => void)
-    // Plugin Todo (capability-gated: todo)
-    pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted' }) => Promise<unknown>
-    pluginTodoAdd: (params: {
-      subject: string
-      description?: string
-      activeForm?: string
-      blockedBy?: number[]
-      owner?: string
-      metadata?: Record<string, unknown>
-    }) => Promise<unknown>
-    pluginTodoUpdate: (params: {
-      id: number
-      subject?: string
-      description?: string
-      activeForm?: string
-      status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
-      owner?: string
-      metadata?: Record<string, unknown>
-      addBlockedBy?: number[]
-      removeBlockedBy?: number[]
-    }) => Promise<unknown>
-    pluginTodoRemove: (params: { id: number }) => Promise<unknown>
     // Plugin Ask (capability-gated: askUser)
     pluginAskRaise: (params: { title: string; message?: string; options: string[]; multiSelect?: boolean; timeoutMs?: number }) => Promise<unknown>
     pluginAskAnswer: (params: { askId: string; indices: number[] }) => Promise<unknown>
@@ -259,29 +225,6 @@ automationPing: () => Promise<unknown>
       previewPath?: string
       extraTags?: string[]
     }) => Promise<unknown>
-    // Memory
-    memoryList: () => Promise<unknown>
-    memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }) => Promise<unknown>
-    memoryReplace: (args: {
-      target: 'user' | 'memory' | 'failure'
-      content: string
-      newText: string
-    }) => Promise<unknown>
-    // Harness (evolution tab)
-    harnessStats: () => Promise<{ ok: boolean; value?: HarnessStats; message?: string }>
-    harnessRefinements: (limit?: number) => Promise<{ ok: boolean; value?: { refinements: RefinementResult[] }; message?: string; fatiaoCode?: string }>
-    harnessRollback: (refinementId: string) => Promise<{ ok: boolean; value?: { rolledBack: string[] }; message?: string; fatiaoCode?: string }>
-    harnessEntries: () => Promise<{
-      ok: boolean
-      value?: { prompt: HarnessEntry[]; skill: HarnessEntry[]; subagent: HarnessEntry[] }
-      message?: string
-    }>
-    harnessRemove: (args: { kind: 'prompt' | 'skill' | 'subagent'; id: string }) => Promise<{
-      ok: boolean
-      value?: { removed: boolean }
-      message?: string
-      fatiaoCode?: string
-    }>
     // Artifacts
     artifactList: (params: { sessionId: string }) => Promise<unknown>
     artifactGet: (params: { id: string }) => Promise<unknown>

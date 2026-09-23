@@ -24,9 +24,9 @@ const PACKS_DIR = join(ROOT, 'resources', 'plugins')
 
 const SAFE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const DESKTOP_BRIDGE_SLUG = /^[a-z][a-zA-Z0-9]*(\.[a-z][a-zA-Z0-9]*)*$/
-const TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'memory', 'desktop', 'todo', 'ask', 'native']
+const TOOL_KINDS = ['http', 'text', 'artifact', 'retrieval', 'desktop', 'native']
 // Kinds whose parameter shape is validated at execute time, not by the flat gate.
-const PARAM_SHAPE_EXEMPT = new Set(['retrieval', 'desktop', 'ask'])
+const PARAM_SHAPE_EXEMPT = new Set(['retrieval', 'desktop'])
 const SCALARS = new Set(['string', 'number', 'integer', 'boolean'])
 // Mirrors pluginManifest.declaredBricksPresent: i18n has no required file.
 const BRICK_FILES = { provider: 'provider.json', tools: 'tools.json', ui: 'ui/client.js' }
@@ -158,17 +158,22 @@ for (const slug of slugs) {
         fatiao: { on: () => () => {}, off: () => {} },
         settings: { locale: 'zh' },
         net: { fetch: async () => ({ ok: false }) },
+        // PORT A dry-run stub: real ctx.host.call routes to this pack's backend
+        // service via plugins:call; author time has no backend, so resolve a
+        // benign success envelope.
+        host: { call: async () => ({ ok: true, value: undefined }) },
       }
       const mount = new Function('React', 'antd', readFileSync(clientPath, 'utf-8'))(stubReact, stubAntd)
-      assert(typeof mount === 'function', 'client.js must return a (ctx) => disposer function')
-      const disposer = mount(ctx)
-      assert(typeof disposer === 'function', 'mount(ctx) must return a disposer')
+      const apply = typeof mount === 'function' ? mount : mount && typeof mount.apply === 'function' ? mount.apply.bind(mount) : null
+      assert(typeof apply === 'function', 'client.js must return a (ctx) => disposer function or { apply(ctx) }')
+      const disposer = apply(ctx)
+      assert(disposer === undefined || typeof disposer === 'function', 'apply(ctx) disposer if any must be a function')
       assert(registered.length > 0, 'client.js registered no slots')
       for (const entry of registered) {
         assert(typeof entry.meta?.name === 'string', 'slot registration needs a name')
-        entry.comp({}) // may render null when self-gated — must not throw
+        if (typeof entry.comp === 'function') entry.comp({}) // may render null when self-gated — must not throw
       }
-      disposer()
+      if (typeof disposer === 'function') disposer()
     })
   }
 

@@ -5,8 +5,8 @@
  *
  * Exercises the REAL RunSchema + normalizePermissionConfig from agentIpc.ts
  * and requestApproval from approvalQueue.ts via Node typeless ESM. agentIpc.ts
- * value-imports electron + heavy main-process modules (modelAuth/subagentStore/
- * askUserUi); those are stubbed here because only the module *top-level*
+ * value-imports electron + heavy main-process modules (modelAuth/askUserUi);
+ * those are stubbed here because only the module *top-level*
  * (RunSchema + normalizePermissionConfig) is under test. The heavy exports are
  * only referenced inside registerAgentIpc/executeGoal, which never run here.
  */
@@ -20,7 +20,6 @@ const STUBS = {
 export const providerHasPiAuth = () => Promise.resolve(false);
 export const resolveAutoModelOverride = () => undefined;
 export const listRunnableChatOptions = () => Promise.resolve([]);`,
-  './agent/subagent/subagentStore': 'export const cancelAllSubagents = () => {}; export const clearSubagentSession = () => {};',
   './agent/askUserUi': 'export const answerAskUser = () => {}; export const beginAskUserRunContext = () => {}; export const endAskUserRunContext = () => {}; export const setAskUserWindowGetter = () => {}; export const getCurrentAskUserSessionId = () => undefined;',
 }
 

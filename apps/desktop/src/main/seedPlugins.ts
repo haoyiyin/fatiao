@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, copyFileSync, readFileSync, readdirSync, lstatSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'fs'
 import { join, resolve, dirname } from 'path'
 import { fileURLToPath } from 'node:url'
 import { pluginsRoot } from './pluginsStore'
@@ -428,6 +428,135 @@ function copyTreeFiltered(srcRoot: string, destRoot: string): void {
 }
 
 /** 方案 A — 首次安装才 seed；已存在的插件目录是用户资产，永不覆盖；墓碑照旧。 */
+/**
+ * Legacy store layout → pack-owned data dir (2026-09-23).
+ *
+ * Memory and self-improvement state used to live at agent/memory, agent/harness
+ * and agent/evolution — siblings of agent/plugins, so a user browsing the data
+ * root saw folders that matched no installed pack. Each pack now owns
+ * <dataRoot>/agent/plugins/<slug>/data, which the workshop import preserves
+ * across updates (restoreParkedPluginState) and excludes from the content hash.
+ *
+ * This table is a ONE-TIME layout mapping for the packs that existed when the
+ * store moved; it is not a capability gate and not runtime routing. A pack with
+ * no entry has nothing to migrate (no-op). The move itself is `mergeMoveInto`.
+ */
+const LEGACY_PACK_STORES: Readonly<
+  Record<string, ReadonlyArray<{ from: string; to: readonly string[] }>>
+> = {
+  memory: [{ from: 'memory', to: [] }],
+  evolution: [
+    { from: 'harness', to: ['harness'] },
+    { from: 'evolution', to: ['evolution'] },
+  ],
+}
+
+/** Rename seam for the selfcheck (simulates a Windows EBUSY child on any OS). */
+export type MigrateRename = (from: string, to: string) => void
+
+function isDirectoryAbs(p: string): boolean {
+  try {
+    return lstatSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** `<dst>.pre-migration`, nudged with `-2`, `-3`, … until free. */
+function uniqueAsidePath(dst: string): string {
+  const base = `${dst}.pre-migration`
+  if (!existsSync(base)) return base
+  let n = 2
+  while (existsSync(`${base}-${n}`)) n++
+  return `${base}-${n}`
+}
+
+/**
+ * Merge-moves a legacy store into the pack's data dir. The rule:
+ *   * destination missing        → move it across (rename)
+ *   * both are directories       → recurse (merge; destination wins per name)
+ *   * any other name collision   → keep BOTH: the legacy entry moves aside as
+ *                                  `<name>.pre-migration[-N]`
+ * No legacy data is ever deleted. Each child move is wrapped individually, so
+ * one locked child (Windows EBUSY) never aborts the others; the leftover is
+ * retried the next time the slug is loaded (idempotent, crash-safe partial).
+ */
+function mergeMoveInto(from: string, to: string, rename: MigrateRename): void {
+  try {
+    if (!existsSync(from)) return
+    mkdirSync(to, { recursive: true })
+  } catch {
+    return
+  }
+  let ents: import('fs').Dirent[] = []
+  try {
+    ents = readdirSync(from, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const ent of ents) {
+    const src = join(from, ent.name)
+    const dst = join(to, ent.name)
+    try {
+      if (!existsSync(dst)) {
+        rename(src, dst)
+        continue
+      }
+      if (isDirectoryAbs(src) && isDirectoryAbs(dst)) {
+        mergeMoveInto(src, dst, rename)
+        continue
+      }
+      const aside = uniqueAsidePath(dst)
+      console.warn(`[seedPlugins] kept legacy ${src} as ${aside}`)
+      rename(src, aside)
+    } catch {
+      // Locked child: leave it for the next load of this slug.
+    }
+  }
+  // Drop the husk only when every child moved out; a non-empty dir throws.
+  try {
+    rmdirSync(from)
+  } catch {
+    /* leftovers (or in use): leave the directory alone */
+  }
+}
+
+/**
+ * Migrate ONE pack's pre-ownership store into its own data/ dir.
+ *
+ * Inert until the pack has TAKEN OWNERSHIP of its store (it ships a
+ * pi-extension.js): until the new pack lands, nothing reads `api.dataDir`, and
+ * an older pack still uses the legacy locations, so moving the files would look
+ * like data loss. Called per slug from the pack backend load path (enable /
+ * install / update / boot) — NOT only once at boot, because the pack that owns
+ * the store is what makes reading `data/` possible in the first place.
+ */
+export function migratePackDataForSlug(
+  dataRoot: string,
+  slug: string,
+  rename: MigrateRename = renameSync,
+): void {
+  const plan = LEGACY_PACK_STORES[slug]
+  if (!plan) return
+  const packDir = join(pluginsRoot(dataRoot), slug)
+  if (!existsSync(join(packDir, 'pi-extension.js'))) return
+  for (const { from, to } of plan) {
+    mergeMoveInto(join(dataRoot, 'agent', from), join(packDir, 'data', ...to), rename)
+  }
+}
+
+/**
+ * Boot-wide migration: per-slug for the known legacy stores (see the table
+ * above). Idempotent; the per-slug form is also called from the pack backend
+ * load path so an install / update / enable migrates immediately instead of
+ * waiting for the next boot (the upgrader's first boot has the OLD pack on
+ * disk, so this call is inert then — the sync replaces the pack and the load
+ * path migrates it right away).
+ */
+export function migratePackDataDirs(dataRoot: string): void {
+  for (const slug of Object.keys(LEGACY_PACK_STORES)) migratePackDataForSlug(dataRoot, slug)
+}
+
 export function seedBundledPlugins(dataRoot: string): void {
   const seedRoot = findPluginSeedRoot()
   if (!seedRoot) return

@@ -421,8 +421,71 @@ function getPluginEnabled(dataRoot, slug) {
 // Plus the internally-used store ops the S8 host callers will delegate:
 //   validatePluginJob, recordPluginRun, healStalePluginRuns
 // No registerTool — the automation pack has no tools.json (no agent-facing tools).
+// ── UI-facing ops (renderer → pack RPC through the generic plugins:call port) ──
+// These replace the former host IPC shell (src/main/pluginHost/scheduleIpc.ts).
+// Ownership is by construction: every row is stamped with this pack's own slug,
+// and each mutation re-reads the stored row before touching it, so a stale or
+// foreign id can never be modified. Validation mirrors the removed shell (agent
+// needs a goal; plugin needs a tool that actually exists, or the tick would skip
+// the row forever).
+
+function ownSlug() {
+  return _bridge ? _bridge.slug : 'automation'
+}
+
+function requireOwnedJob(id) {
+  const job = getPluginJob(id)
+  if (!job || job.pluginSlug !== ownSlug()) throw new Error('任务不存在或不属于该插件')
+  return job
+}
+
+async function upsertJobOp(input) {
+  const v = input && typeof input === 'object' ? input : {}
+  const kind = v.kind === 'agent' ? 'agent' : 'plugin'
+  if (kind === 'agent') {
+    if (typeof v.goal !== 'string' || !v.goal.trim()) throw new Error('agent 任务需要 goal')
+  } else {
+    if (typeof v.toolName !== 'string' || !v.toolName) throw new Error('plugin 任务需要 toolName')
+    const fullName = 'plugin.' + ownSlug() + '.' + v.toolName
+    if (!(await hostCall('getPluginToolDef', { name: fullName }))) {
+      throw new Error('找不到工具：' + fullName)
+    }
+  }
+  return upsertPluginJob({
+    id: v.id,
+    kind,
+    pluginSlug: ownSlug(),
+    name: v.name,
+    goal: v.goal,
+    skillSlug: v.skillSlug == null ? null : v.skillSlug,
+    modelOverride: v.modelOverride == null ? null : v.modelOverride,
+    toolName: v.toolName,
+    schedule: v.schedule,
+    enabled: v.enabled === true,
+  })
+}
+
 export function register(bridge) {
   _bridge = bridge
+
+  // Generic renderer → pack RPC surface. Method names are the strings the pack
+  // UI passes to ctx.host.call. Keep the older services below: the host tick and
+  // the purge path still call them directly.
+  bridge.registerService('listJobs', () =>
+    listPluginJobs().filter((j) => j.pluginSlug === bridge.slug),
+  )
+  bridge.registerService('upsertJob', (args) => upsertJobOp(args))
+  bridge.registerService('removeJob', (args) => {
+    requireOwnedJob(args && args.id)
+    removePluginJob(args.id)
+    return true
+  })
+  bridge.registerService('setJobEnabled', (args) => {
+    const job = requireOwnedJob(args && args.id)
+    const updated = patchPluginJob(job.id, { enabled: !!(args && args.enabled) })
+    if (!updated) throw new Error('任务不存在')
+    return updated
+  })
   bridge.registerService('setDataRoot', (args) => {
     _dataRoot = args?.root
   })

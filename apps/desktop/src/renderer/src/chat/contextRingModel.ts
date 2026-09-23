@@ -42,6 +42,15 @@ export function contextRingView(
   }
 }
 
+/**
+ * Whether the gauge renders at all: no declared window = no ring. Kept here
+ * (not inline in the component) so the renderer selfcheck locks the
+ * custom-model declared-default → ring path that regressed.
+ */
+export function ringVisible(view: RingView): boolean {
+  return view.window > 0
+}
+
 export function compactTokenCount(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`

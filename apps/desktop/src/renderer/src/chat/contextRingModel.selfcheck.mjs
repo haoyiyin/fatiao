@@ -3,7 +3,13 @@
  * Run: node apps/desktop/src/renderer/src/chat/contextRingModel.selfcheck.mjs
  */
 import { strict as assert } from 'node:assert'
-import { contextRingView, compactTokenCount, RING_CIRCUMFERENCE } from './contextRingModel.ts'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { contextRingView, ringVisible, compactTokenCount, RING_CIRCUMFERENCE } from './contextRingModel.ts'
+// The pack's documented default window: the regression lock for "custom model
+// row saved in default mode → ring missing".
+import { DEFAULT_CONTEXT_WINDOW } from '../../../../resources/plugins/models/backend.js'
 
 let checks = 0
 let failed = 0
@@ -80,6 +86,24 @@ check('compactTokenCount', () => {
   assert.equal(compactTokenCount(1_500), '1.5k')
   assert.equal(compactTokenCount(65_536), '65.5k')
   assert.equal(compactTokenCount(2_000_000), '2.0M')
+})
+
+check('custom model with the pack default window → selectedWindow>0 and the ring renders', () => {
+  // Exactly what the picker feeds the gauge for a row saved in "default" mode.
+  const view = contextRingView(null, DEFAULT_CONTEXT_WINDOW)
+  assert.ok(view.window > 0, 'selectedWindow must be > 0')
+  assert.equal(ringVisible(view), true, 'ring must not be null')
+})
+
+check('still no window → no ring (guards against a tautological predicate)', () => {
+  assert.equal(ringVisible(contextRingView(null)), false)
+  assert.equal(ringVisible(contextRingView(null, 0)), false)
+})
+
+check('ContextUsageRing renders through ringVisible (no inline window<=0)', () => {
+  const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ContextUsageRing.tsx'), 'utf8')
+  assert.ok(src.includes('ringVisible'), 'component must use the locked predicate')
+  assert.ok(!/view\.window\s*<=\s*0/.test(src), 'inline null-check must be gone')
 })
 
 console.log(`${checks - failed}/${checks} passed`)

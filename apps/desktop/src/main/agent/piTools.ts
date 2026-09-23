@@ -66,7 +66,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
     label: def.name,
     description: def.description,
     parameters: def.parameters,
-    async execute(_toolCallId, params, _signal) {
+    async execute(_toolCallId, params, signal) {
       // P0.2 circuit breaker: check before invoking (args-scoped: a corrected retry is allowed).
       const sid = getCurrentAgentSessionId();
       const rid = getCurrentAgentRunId();
@@ -96,7 +96,7 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
         }
       }
 
-      const session = sid ? { id: sid, runId: rid ?? undefined } : undefined
+      const session = sid ? { id: sid, runId: rid ?? undefined, ...(signal ? { signal } : {}) } : undefined
       const observation = await invokePluginTool(dataRoot ?? '', def.name, params, session);
       const failMsg = observation.ok ? undefined : observation.message
 
@@ -129,7 +129,7 @@ function bridgeTool(def: { name: string; description: string }) {
     label: def.name,
     description: def.description,
     parameters: parametersForRegistry(def.name),
-    async execute(_toolCallId, params, _signal) {
+    async execute(_toolCallId, params, signal) {
       // P0.2 circuit breaker: check before invoking (args-scoped: a corrected retry is allowed).
       const sid = getCurrentAgentSessionId();
       const rid = getCurrentAgentRunId();
@@ -173,7 +173,14 @@ function bridgeTool(def: { name: string; description: string }) {
         }
       }
 
-      const observation = await invokeTool(def.name, params, rid ? { runId: rid } : undefined);
+      // pi's per-run abort signal (agent.signal) reaches builtin tool executes;
+      // forwarding it lets signal-aware executors stop on session abort instead
+      // of outliving the run. Same ctx shape the sandbox bridge uses.
+      const invokeCtx =
+        rid || signal
+          ? { ...(rid ? { runId: rid } : {}), ...(signal ? { signal } : {}) }
+          : undefined
+      const observation = await invokeTool(def.name, params, invokeCtx);
 
       // Record result for circuit breaker.
       if (sid && rid) {

@@ -8,6 +8,7 @@
  */
 import { app, clipboard, BrowserWindow } from 'electron'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { mkdtempSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { setSessionsDataRoot, ensureSessionDir } from './session/store'
@@ -15,7 +16,6 @@ import { setArtifactDataRoot } from './artifact/store'
 import { setCurrentAgentSessionId, setCurrentAgentRunId } from './agent/runContext'
 import { registerCoreTools, listTools, invokeTool } from './tools'
 import { registerFamilyToolsForTest } from './tools/familyTools'
-import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
 import type { Observation } from './tools'
 
@@ -120,7 +120,8 @@ async function main(): Promise<number> {
   ensureSessionDir(stressSessionId)
   setCurrentAgentSessionId(stressSessionId)
   setCurrentAgentRunId(stressRunId)
-  beginTodoRunContext(stressSessionId, stressRunId, () => {})
+  // todo state is pack-owned (todo/pi-extension.js + session todo-state.json);
+  // no host run context exists any more.
   beginAskUserRunContext(stressSessionId, stressRunId, () => {})
 
   registerCoreTools(() => null)
@@ -414,7 +415,10 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 6) todo  (pack `todo` / host todo tool bridged via pluginRuntime invokePluginTool)
+  // 6) todo  (pack `todo` / pi-extension.js). The host kind:'todo' instance
+  // tool is retired; the registry exposes NO todo tool, so this probe is
+  // expected to block. The pack tool surface is covered by
+  // resources/plugins/todo/todo.selfcheck.mjs (runs in CI via run-selfchecks).
   // ═══════════════════════════════════════════════════════════════
   {
     const s = familyStart()
@@ -461,7 +465,9 @@ async function main(): Promise<number> {
   }
 
   // ═══════════════════════════════════════════════════════════════
-  // 7) ask.question  (pack `ask`, host HITL) — must not hang headless
+  // 7) ask.question  — the host kind:'ask' instance tool is retired; the pack's
+  // native ask_user_question (pi-extension) is not a registry tool, so this
+  // probe blocks by design. Covered by resources/plugins/ask/ask.selfcheck.mjs.
   // ═══════════════════════════════════════════════════════════════
   {
     const s = familyStart()
@@ -552,26 +558,29 @@ async function main(): Promise<number> {
         markBlocked(n, `memory probe threw: ${String(e).slice(0, 200)}`, 'no crash')
       }
     }
-    // write/append round-trip via memoryStore directly (since memory is pi extension, test store path)
+    // write/append round-trip via the PACK's memoryStore (the host
+    // src/main/memoryStore.ts is gone; the pack owns the store in its data/ dir).
     try {
-      const { addMemoryEntry, findEntriesBySubstring } = await import('./memoryStore')
+      const packStoreUrl = pathToFileURL(join(process.cwd(), 'resources', 'plugins', 'memory', 'memoryStore.js')).href
+      const { addMemoryEntry, findEntriesBySubstring } = await import(packStoreUrl)
+      const memoryDir = join(dataRoot, 'agent', 'plugins', 'memory', 'data')
       const probeText = `plugin-stress-memory-${Date.now()}`
-      const addRes = addMemoryEntry(dataRoot, 'memory', probeText)
-      const found = findEntriesBySubstring(dataRoot, 'memory', probeText)
+      const addRes = addMemoryEntry(memoryDir, 'memory', probeText)
+      const found = findEntriesBySubstring(memoryDir, 'memory', probeText)
       const pass = addRes.ok && found.length >= 1
       results.push({ name: 'memory.write→search', pass, expect: 'write then substring search finds it', observation: pass ? { ok: true, value: { probeText, found: found.length } } : { ok: false, message: `add ok=${addRes.ok} found=${found.length}` }, ms: 0 })
       console.log(`${pass ? 'PASS' : 'FAIL'} memory.write→search expect=round-trip | add ok=${addRes.ok} found=${found.length}`)
       // empty search graceful
-      const emptySearch = findEntriesBySubstring(dataRoot, 'memory', '__no_such_memory_xyz__')
+      const emptySearch = findEntriesBySubstring(memoryDir, 'memory', '__no_such_memory_xyz__')
       results.push({ name: 'memory.search.empty', pass: Array.isArray(emptySearch) && emptySearch.length === 0, expect: 'empty store → []', observation: { ok: true, value: { total: emptySearch.length } }, ms: 0 })
       console.log(`PASS memory.search.empty | empty→[] (no throw)`)
     } catch (e) {
-      markBlocked('memory.write→search', `memoryStore import/call failed: ${String(e).slice(0, 300)}`, 'store round-trip')
+      markBlocked('memory.write→search', `pack memoryStore import/call failed: ${String(e).slice(0, 300)}`, 'store round-trip')
     }
     if (memRegistry.length === 0) {
-      console.log(`NOTE memory registry tools none — pi ExtensionAPI tools tested via store direct (acceptable)`)
+      console.log(`NOTE memory registry tools none — pi ExtensionAPI tools tested via pack store direct (acceptable)`)
     }
-    familyEnd('memory', s, 'host memoryStore direct + memory_search/session_search probe via registry if exposed')
+    familyEnd('memory', s, 'pack memoryStore direct + memory_search/session_search probe via registry if exposed')
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -703,7 +712,6 @@ async function main(): Promise<number> {
   }
 
   // ── cleanup agent contexts ──
-  endTodoRunContext(stressSessionId)
   endAskUserRunContext(stressSessionId)
   setCurrentAgentSessionId(null)
   setCurrentAgentRunId(null)

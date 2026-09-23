@@ -152,16 +152,10 @@ return (ctx) => {
           enabled: vals.enabled !== false,
         }
         setSaving(true)
-        Promise.resolve(api.pluginsJobUpsert({ pluginSlug: 'automation', ...payload }))
-          .then((res) => {
-            setSaving(false)
-            if (!res || !res.ok) {
-              if (res && res.fatiaoCode === 'E_SCHEDULE_DENIED') message.error(t('plugin.automation.errors.denied'))
-              else message.error(t('plugin.automation.errors.save'))
-              return
-            }
-            onSaved()
-          })
+        // Pack-owned service (the host IPC shell is gone): resolves the saved job
+        // or throws — the old { ok, message } envelope no longer applies.
+        ctx.host.call('upsertJob', payload)
+          .then(() => { setSaving(false); onSaved() })
           .catch(() => { setSaving(false); message.error(t('plugin.automation.errors.save')) })
       }).catch(() => {})
     }
@@ -234,28 +228,23 @@ return (ctx) => {
     const load = React.useCallback(() => {
       setLoading(true)
       setError(null)
-      Promise.resolve(api.pluginsJobList({ pluginSlug: 'automation' }))
-        .then((res) => {
-          if (!res || !res.ok) {
-            setError((res && res.message) || t('plugin.automation.errors.load'))
-            setJobs([])
-            return
-          }
-          const list = Array.isArray(res.value) ? res.value : []
+      Promise.resolve(ctx.host.call('listJobs', {}))
+        .then((list) => {
+          const jobs0 = Array.isArray(list) ? list : []
           Promise.resolve(cache.readCache('rows.json'))
             .then((cres) => {
               let order = []
               try { if (cres && cres.ok && cres.value) order = JSON.parse(utf8dec(cres.value)) } catch (e) {}
-              let sorted = list
+              let sorted = jobs0
               if (Array.isArray(order) && order.length) {
-                sorted = list.slice().sort((a, b) => {
+                sorted = jobs0.slice().sort((a, b) => {
                   const ia = order.indexOf(a.id); const ib = order.indexOf(b.id)
                   return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib)
                 })
               }
               setJobs(sorted)
             })
-            .catch(() => setJobs(list))
+            .catch(() => setJobs(jobs0))
         })
         .catch(() => setError(t('plugin.automation.errors.load')))
         .finally(() => setLoading(false))
@@ -273,18 +262,16 @@ return (ctx) => {
     const onSaved = () => { setModalOpen(false); setEditing(null); load() }
 
     const handleEnabled = (job, checked) => {
-      Promise.resolve(api.pluginsJobSetEnabled({ id: job.id, pluginSlug: 'automation', enabled: checked }))
-        .then((res) => {
-          if (!res || !res.ok) { message.error(t('plugin.automation.errors.save')); return }
-          const next = jobs.map((j) => (j.id === job.id ? Object.assign({}, j, { enabled: checked }) : j))
+      ctx.host.call('setJobEnabled', { id: job.id, enabled: checked })
+        .then((updated) => {
+          const next = jobs.map((j) => (j.id === job.id ? Object.assign({}, j, updated || {}, { enabled: checked }) : j))
           setJobs(next); persistOrder(next)
         })
         .catch(() => message.error(t('plugin.automation.errors.save')))
     }
     const handleDelete = (job) => {
-      Promise.resolve(api.pluginsJobRemove({ id: job.id, pluginSlug: 'automation' }))
-        .then((res) => {
-          if (!res || !res.ok) { message.error(t('plugin.automation.errors.save')); return }
+      ctx.host.call('removeJob', { id: job.id })
+        .then(() => {
           const next = jobs.filter((j) => j.id !== job.id)
           setJobs(next); persistOrder(next)
         })

@@ -20,7 +20,7 @@ import { homedir } from 'os'
 import { setModelAuthDataRoot } from './agent/modelAuth'
 import { setCurrentAgentRunId, withAgentSessionId } from './agent/runContext'
 import { setSettingsDataRoot } from './settings/store'
-import { resolveSessionCwd, setSessionsDataRoot } from './session/store'
+import { setSessionsDataRoot } from './session/store'
 import { setArtifactDataRoot } from './artifact/store'
 import { registerSkillTools, registerPluginTools } from './tools'
 import { syncFamilyRegistrations } from './tools/familyTools'
@@ -29,8 +29,6 @@ import { runPiGoal } from './agent/piSession'
 import { runSandboxedWorker } from './agent/sandbox/workerHost'
 import { beginApprovalRunContext, endApprovalRunContext } from './agent/approvalQueue'
 import { beginAskUserRunContext, endAskUserRunContext } from './agent/askUserUi'
-import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
-import { beginSubagentRunContext, endSubagentRunContext, cancelAndDrainSubagents } from './agent/subagent/subagentStore'
 import type { AgentEvent } from './agent/types'
 
 function realDataRoot(): string {
@@ -139,18 +137,8 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
       setCurrentAgentRunId(runId)
       beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
       beginAskUserRunContext(sessionId, runId, onEvent)
-      // Mirrors agentIpc: todo/subagent host contexts exist on the inproc path
-      // only — the sandboxed worker runs its own subagents inside the worker.
-      if (mode === 'inproc') {
-        beginTodoRunContext(sessionId, runId, onEvent)
-        beginSubagentRunContext(sessionId, runId, onEvent, ac.signal, {
-          sessionCwd: resolveSessionCwd(sessionId, realDataRoot()),
-          dataRoot: realDataRoot(),
-          sandbox: false,
-          modelOverride: override,
-          permissionMode: 'full', // approval never
-        })
-      }
+      // todo/subagent run contexts are pack-owned: the packs' pi-extensions
+      // register their own per-run state inside runPiGoal / the sandbox worker.
       const runOpts = {
         sessionId,
         runId,
@@ -164,13 +152,7 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
           ? await runSandboxedWorker(goal, runOpts)
           : await runPiGoal(goal, runOpts)
       } finally {
-        // Drain before approval context drops; host drain is a no-op on the
-        // sandbox path (the worker drains its own children).
-        await cancelAndDrainSubagents(sessionId, 'parent_end')
-        if (mode === 'inproc') {
-          endSubagentRunContext(sessionId)
-          endTodoRunContext(sessionId)
-        }
+        // Subagent drain is pack-owned (agent_settled in the pack extension).
         endApprovalRunContext(runId)
         endAskUserRunContext(sessionId)
       }

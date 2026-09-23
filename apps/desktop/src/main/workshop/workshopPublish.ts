@@ -200,7 +200,10 @@ export function stageWorkshopPackage(
   const staging = mkdtempSync(join(tmpdir(), 'fatiao-workshop-'))
   cpSync(sourceDir, join(staging, slug), { recursive: true, dereference: false })
   if (kind === 'plugin') {
+    // config.json = user secrets, data/ = the pack's runtime store (memory
+    // entries, harness history, ...). Neither is package content: never upload them.
     rmSync(join(staging, slug, 'config.json'), { force: true })
+    rmSync(join(staging, slug, 'data'), { recursive: true, force: true })
   }
   const packed = join(staging, slug)
   const bytes = stagedContentBytes(packed)

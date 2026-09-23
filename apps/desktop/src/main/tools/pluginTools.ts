@@ -20,10 +20,10 @@ function dataRoot(): string {
 const ListSchema = z.object({})
 
 // Mirrors pluginToolSpec.validParamSchema + the runtime validatePluginToolSpec
-// exemption: retrieval/desktop/ask parameters carry arbitrary shapes (array
-// kbIds, registry-tool params, dynamic ask fields) and bypass the flat gate.
-// The author-side field accepts any shape; this refine enforces flatness only
-// for the non-exempt kinds (http/text/artifact/memory/todo).
+// exemption: retrieval/desktop parameters carry arbitrary shapes (array kbIds,
+// registry-tool params) and bypass the flat gate. The author-side field accepts
+// any shape; this refine enforces flatness only for the other kinds
+// (http/text/artifact/native).
 function isFlatParamSchema(schema: unknown): boolean {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return false
   const s = schema as Record<string, unknown>
@@ -49,9 +49,9 @@ const PluginToolSchema = z
     description: z.string().min(1).describe('tool 用途描述'),
     kind: z
       .enum(PLUGIN_TOOL_KINDS)
-      .describe('tool 类型：http/text/artifact/retrieval/memory/desktop/todo/ask 八种均支持'),
+      .describe('tool 类型：http/text/artifact/retrieval/desktop/native 六种均支持'),
     parameters: z.unknown().optional().describe(
-      'JSON Schema 参数声明。http/text/artifact/memory/todo 须为扁平对象（{type:"object",properties:{...}}，字段值为 string/number/integer/boolean）；retrieval/desktop/ask 参数形状灵活（如 kbIds 数组、注册表工具参数、动态 ask 字段）。禁止把 content-type/body 塞进 parameters。',
+      'JSON Schema 参数声明。http/text/artifact/native 须为扁平对象（{type:"object",properties:{...}}，字段值为 string/number/integer/boolean）；retrieval/desktop 参数形状灵活（如 kbIds 数组、注册表工具参数）。禁止把 content-type/body 塞进 parameters。',
     ),
     url: z.string().optional().describe('http 必填。https URL，密钥用 {{config.key}}，调用参数用 {{text}} 或 {{input.text}}'),
     method: z.enum(['GET', 'POST']).optional(),
@@ -74,20 +74,10 @@ const PluginToolSchema = z
     content: z.string().optional().describe('artifact 必填。写入文件的内容'),
     // desktop: target 指向注册表工具 a.b.c
     target: z.string().optional().describe('desktop 必填。注册表工具名（a.b.c）'),
-    // memory: 无额外必填字段
-    // ask: question/header/options 为可选默认，调用时可经 parameters 动态覆盖
-    question: z.string().optional().describe('ask 可选。默认问题文案（1 字以上）'),
-    header: z.string().optional().describe('ask 可选。默认问题标题（≤16 字）'),
-    options: z.array(z.unknown()).optional().describe('ask 可选。默认选项数组（2～4 项，每项 {label,description}）'),
-    // todo: 可选任务字段，镜像 runtime validatePluginToolSpec
-    subject: z.string().optional().describe('todo 可选。任务主题（1～2000 字）'),
-    activeForm: z.string().optional().describe('todo 可选。进行中态文案（≤200 字）'),
-    blockedBy: z.array(z.number().int()).optional().describe('todo 可选。前置任务 id 数组（≤256 个整数）'),
-    owner: z.string().optional().describe('todo 可选。负责人（≤200 字）'),
   })
   .superRefine((tool, ctx) => {
     const kind = tool.kind
-    if (kind !== 'retrieval' && kind !== 'desktop' && kind !== 'ask' && tool.parameters !== undefined) {
+    if (kind !== 'retrieval' && kind !== 'desktop' && tool.parameters !== undefined) {
       if (!isFlatParamSchema(tool.parameters)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -332,7 +322,9 @@ export const PLUGIN_TOOLS: ToolDef[] = [
         return { ok: false, message: 'FATIAO_DATA_ROOT 未设置' }
       }
       try {
-        removePlugin(root, a.pluginId)
+        // Await: removal is now async (drain → dispose → purge → delete) and
+        // the caller must not report success while the pack is still live.
+        await removePlugin(root, a.pluginId)
         void import('./familyTools').then((m) => {
           m.invalidateFamilyCaches(root)
           return m.syncFamilyRegistrations(root)

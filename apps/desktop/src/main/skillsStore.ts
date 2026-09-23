@@ -455,10 +455,11 @@ export function resolveEnabledSkillPaths(dataRoot: string): string[] {
     seen.add(dir)
   }
 
-  // evolution products: dataRoot/agent/evolution/skills/<slug>/SKILL.md.
+  // evolution products: <dataRoot>/agent/plugins/evolution/data/evolution/skills/<slug>/SKILL.md
+  // (pack-owned store; the pack writes it, the host reads it to feed pi's loader).
   // Slugs already emitted from the skills root win (no duplicate registration).
   // Gated by the selfImprove capability: disabled → skip evolution skills entirely.
-  const evolutionRoot = join(dataRoot, 'agent', 'evolution', 'skills')
+  const evolutionRoot = join(dataRoot, 'agent', 'plugins', 'evolution', 'data', 'evolution', 'skills')
   if (existsSync(evolutionRoot) && capabilityEnabled(dataRoot, 'selfImprove')) {
     const emittedSlugs = new Set(paths.map((p) => basename(p)))
     for (const ent of readdirSync(evolutionRoot, { withFileTypes: true })) {

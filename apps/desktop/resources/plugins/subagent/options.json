@@ -6,7 +6,7 @@
       "labelEn": "Max concurrent",
       "type": "number",
       "default": 10,
-      "description": "单个会话内并行小助理的上限。宿主按 1–10 夹紧后生效（subagent 引擎仍在宿主侧）。"
+      "description": "单个会话内并行小助理的上限（1–10，越界取默认 10）。"
     },
     {
       "key": "presets",

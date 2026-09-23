@@ -320,20 +320,21 @@ async function run() {
       'agentWorker.ts: the two spreads live inside the start/end branches respectively')
   }
 
-  // 7) static contract: bridged (PendingToolBridge) callId flow is unchanged
+  // 7) static contract: bridged (PendingToolBridge) callId flow is unchanged.
+  // The bridged tool wrapper lives in workerPiTools.ts (createWorkerToolsExtension);
+  // agentWorker.ts only wires it, so the invariant is asserted against the owner.
   {
     const fs = await import('node:fs')
-    const url = new URL('./agentWorker.ts', import.meta.url)
-    const src = fs.readFileSync(url, 'utf8')
+    const src = fs.readFileSync(new URL('./workerPiTools.ts', import.meta.url), 'utf8')
 
     const bridgedId = /const callId = _toolCallId \|\| randomUUID\(\)/.test(src)
-    check(bridgedId, 'agentWorker.ts: bridged tools still derive callId from _toolCallId')
+    check(bridgedId, 'workerPiTools.ts: bridged tools still derive callId from _toolCallId')
 
-    const bridgedPass = /requestTool\([\s\S]{0,120}?\n\s*callId,/.test(src)
-    check(bridgedPass, 'agentWorker.ts: bridged callId is still passed to bridge.requestTool')
+    const bridgedPass = /requestTool\([\s\S]{0,160}?\bcallId\b/.test(src)
+    check(bridgedPass, 'workerPiTools.ts: bridged callId is still passed to bridge.requestTool')
 
     const bridgedUntouched = !/builtinToolCallIdField\(callId\)/.test(src)
-    check(bridgedUntouched, 'agentWorker.ts: bridged path is NOT routed through the builtin helper')
+    check(bridgedUntouched, 'workerPiTools.ts: bridged path is NOT routed through the builtin helper')
   }
 
   // 8) per-session queue-op serialization (slice: promote ordering + worker lock)

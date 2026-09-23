@@ -19,8 +19,7 @@ import {
   pruneStagedUploads,
   scheduleSessionDirCleanup,
 } from './session/store'
-import { clearTodoSession } from './agent/todo/todoStore'
-import { clearSubagentSession } from './agent/subagent/subagentStore'
+import { clearSession as clearPackSession } from './pluginHost/packHooks'
 import { runRegistry } from './agent/runRegistry'
 import { endAskUserRunContext } from './agent/askUserUi'
 import { resolvePiSessionDir } from './agent/piSessionStore'
@@ -329,8 +328,9 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       if (runRegistry.isRunning(sessionId) || runRegistry.queueLength(sessionId) > 0) {
         return failure('会话仍在运行，请先停止后再删除', 'E_SESSION_RUNNING')
       }
-      clearTodoSession(sessionId)
-      clearSubagentSession(sessionId)
+      // Pack-owned per-session run state (subagents). Fail-soft by design:
+      // packHooks resolves when no enabled pack provides the service.
+      await clearPackSession(sessionId)
       runRegistry.abortRun(sessionId)          // no-op if not running
       endAskUserRunContext(sessionId)          // reject leftover prompts + contexts.delete
       try {

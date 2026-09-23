@@ -1,6 +1,6 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { readFileSync, writeFileSync } from 'fs'
+import { readFileSync } from 'fs'
 import { join } from 'path'
 import { FatiaoErrorCode, FatiaoErrorMessageZh, PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -21,11 +21,10 @@ export { sandboxSupported }
 import { appendDiag } from './agent/agentDiag'
 import { resolveLlmDataRoot } from './agent/llmConfig'
 import { resolveSessionCwd, getSessionEntry, ensureSessionDir } from './session/store'
+import { sessionStateReplayable } from './session/sessionStateReplay'
 import { broadcastSessionChanged } from './sessionIpc'
 import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
-import { cancelAllSubagents } from './agent/subagent/subagentStore'
-import { SUBAGENT_STATE_FILE } from './agent/subagent/subagentPaths'
 import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
@@ -36,17 +35,19 @@ import {
   resolveAllForRun,
   setApprovalWindowGetter,
 } from './agent/approvalQueue'
-import { beginTodoRunContext, endTodoRunContext } from './agent/todo/todoStore'
 import { setAgentGoalRunner } from './agent/runAgentGoal'
 import { setResidentEventSink, getResident, followUpResident, promoteResident, clearResidentQueue, removeResidentQueued, editResidentQueued, initialTurnId } from './agent/residentSessions'
 import { setKnowledgeScope, clearKnowledgeScope } from './tools/knowledgeTools'
 import { invokePluginService } from './plugins/hostBridge'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
+// Session-state snapshot names. The todo/subagent PACKS own and write these
+// files (persistState on every change); the host only READS them to rehydrate
+// the dock/panel on re-subscribe.
+const TODO_STATE_FILE = 'todo-state.json'
+const SUBAGENT_STATE_FILE = 'pi-subagents-state.json'
 // Dynamic import: @earendil-works/pi-coding-agent is ESM-only (no CJS exports).
 // Static require crashes Electron main load before the window opens.
-
-const TODO_STATE_FILE = 'todo-state.json'
 
 /**
  * Slice 1A: pass-through for the pi tool-call id on the plugin bus.
@@ -94,16 +95,6 @@ function resolveSessionStateDir(sessionId: string): string | null {
     return resolveSessionCwd(sessionId, resolveLlmDataRoot())
   } catch {
     return null
-  }
-}
-
-function writeSessionState(sessionId: string, file: string, data: unknown): void {
-  const dir = resolveSessionStateDir(sessionId)
-  if (!dir) return
-  try {
-    writeFileSync(join(dir, file), JSON.stringify(data))
-  } catch {
-    // best-effort persistence — never crash a run over a snapshot write
   }
 }
 
@@ -382,32 +373,11 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     // Only buffer + push live events for this runId (stale async no-ops)
     const emit = (event: AgentEvent) => {
       if (!runRegistry.pushEvent(sessionId, event)) return
-      if (event.kind === 'todo' && Array.isArray(event.tasks)) {
-        writeSessionState(sessionId, TODO_STATE_FILE, {
-          tasks: event.tasks,
-          nextId: event.nextId ?? 0,
-          ts: event.ts,
-          runId: handle.runId,
-        })
-      } else if (
-        event.kind === 'subagent' &&
-        Array.isArray(event.agents) &&
-        event.agents.length === 0
-      ) {
-        writeSessionState(sessionId, SUBAGENT_STATE_FILE, {
-          agents: event.agents,
-          ts: event.ts,
-          runId: event.runId,
-        })
-      } else if (event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled') {
-        // Terminal: wipe stale todo state so a restart never replays an old run's tasks
-        writeSessionState(sessionId, TODO_STATE_FILE, {
-          tasks: [],
-          nextId: 0,
-          ts: event.ts,
-          runId: handle.runId,
-        })
-      }
+      // Terminal events deliberately do NOT touch todo-state.json: the todo pack
+      // owns that file (writes it on every tool call, re-reads it with its own
+      // ts/mtime freshness rule). The old host-owned "wipe at run end" here
+      // erased what the pack had just persisted, so todos vanished on session
+      // switch / after a run ended.
       win?.webContents.send('agent:log', event)
       // ── Plugin bus mirrors — reuse event fields, bus filters by payload.sessionId ──
       if (event.kind === 'done') {
@@ -495,30 +465,8 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           // Approval/ask contexts are kept for the queue hook and ask_user HITL (independent); plugin instance tools are 免批.
           beginApprovalRunContext(sessionId, handle.runId, emit, permissionMode)
           beginAskUserRunContext(sessionId, handle.runId, emit)
-          // todo dock refresh needs the host context on BOTH paths: sandboxed
-          // runs execute the plugin todo tool in MAIN (hostRunner invokePluginTool).
-          beginTodoRunContext(sessionId, handle.runId, emit) // ponytail: no endTodoRunContext here — main-side cleanup is next-run overwrite via beginTodoRunContext + clearTodoSession.
-          const inproc = path === 'inproc'
           try {
-            if (inproc) {
-              // Subagent context must be live BEFORE runPiGoal so in-proc pi
-              // tool calls can resolve the host-side SubagentManager. Dynamic
-              // import keeps the selfcheck stubs working (they only stub
-              // cancelAllSubagents).
-              const { beginSubagentRunContext } = await import(
-                './agent/subagent/subagentStore'
-              )
-              beginSubagentRunContext(sessionId, handle.runId, emit, handle.controller.signal, {
-                sessionCwd: resolveSessionCwd(sessionId, resolveLlmDataRoot()),
-                dataRoot: resolveLlmDataRoot(),
-                sandbox: false,
-                modelOverride: effectiveOverride ?? undefined,
-                // SubagentRunDeps.permissionMode is the dead 'default'|'full' shim.
-                permissionMode: permissionMode.approval === 'never' ? 'full' : 'default',
-              })
-            }
-
-            // sandboxed-worker forwards worker terminal events via onEvent;
+            // Sandboxed-worker forwards worker terminal events via onEvent;
             // inproc runPiGoal emits done/error/cancelled itself. Both already
             // attach sessionId + runId, so pass emit straight through.
             let result: { ok: boolean; message: string; fatiaoCode?: string }
@@ -571,18 +519,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
             }
             return result.ok ? { ok: true, value: result } : { ok: false, message: result.message }
           } finally {
-            // Order matters: drain children BEFORE approval context is dropped
-            // so gated child tools can still park while aborting. On
-            // sandboxed-worker this drain is a no-op on the host (the worker
-            // drains its own children).
-            const { cancelAndDrainSubagents, endSubagentRunContext } = await import(
-              './agent/subagent/subagentStore'
-            )
-            await cancelAndDrainSubagents(sessionId, 'parent_end')
-            if (inproc) {
-              endSubagentRunContext(sessionId)
-              endTodoRunContext(sessionId)
-            }
+            // Subagent drain is pack-owned: each pack extension cancels +
+            // drains its children in its `agent_settled` hook (normal, error
+            // and abort all settle), and the sandboxed worker drains inside
+            // the worker. The host drops only its own approval/ask contexts.
             endApprovalRunContext(handle.runId)
             endAskUserRunContext(sessionId)
           }
@@ -1128,9 +1068,9 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const { sessionId } = parsed.data
     skipDrain.add(sessionId)
     const aborted = runRegistry.abortRun(sessionId)
-    // Belt-and-suspenders: cancel children even if parent signal listener is late/missing
-    // (sandbox race, end-context order). Per-session manager only.
-    cancelAllSubagents(sessionId, 'parent_abort')
+    // Child draining is pack-owned: the run's abort settles the parent pi
+    // session, which fires the subagent pack's `agent_settled` hook
+    // (cancelAndDrain). No host-side subagent store exists any more.
     // Align with pi session.abort() semantics: abort interrupts the current run but
     // PRESERVES the queue (steering/followUp). Do NOT clear the per-session FIFO here
     // — queued goals stay enqueued for the next drain (Phase 2 native queue).
@@ -1168,14 +1108,10 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
       sessionId,
       SUBAGENT_STATE_FILE,
     )
-    // Persisted snapshots are only valid for the run the registry currently
-    // tracks: a stale snapshot from an older run must never replay on
-    // re-subscribe / session switch.
-    if (
-      subState &&
-      Array.isArray(subState.agents) &&
-      !(subState.runId && subState.runId !== run?.runId)
-    ) {
+    // Persisted snapshots are only replayed when they belong to the current run
+    // (or carry no runId — pack-written, always replayable). A stale snapshot
+    // from an older run must never replay on re-subscribe / session switch.
+    if (subState && Array.isArray(subState.agents) && sessionStateReplayable(subState, run?.runId)) {
       rehydrated.push({
         sessionId,
         runId: subState.runId ?? run?.runId ?? '',
@@ -1191,7 +1127,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (
       todoState &&
       Array.isArray(todoState.tasks) &&
-      !(todoState.runId && todoState.runId !== run?.runId)
+      sessionStateReplayable(todoState, run?.runId)
     ) {
       rehydrated.push({
         sessionId,

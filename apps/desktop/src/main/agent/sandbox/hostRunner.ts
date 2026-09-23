@@ -8,20 +8,23 @@ import { checkCircuit, recordResult, argsKeyOf } from '../toolCircuitBreaker'
 import { evaluateTool, riskForTool, resolveSessionCaptureFile, isPluginInstanceTool } from '../bridgePolicy'
 import { requestApproval, getRunApproval } from '../approvalQueue'
 import { FatiaoErrorMessageZh } from '@fatiao/shared'
-import { runWithAskUserContext } from '../askUserUi'
-import { ASK_USER_QUESTION_TOOL_NAME, executeAskUserQuestion } from '../askUserTool'
-import {
-  AGENT_TOOL_NAME,
-  GET_SUBAGENT_RESULT_TOOL_NAME,
-  STEER_SUBAGENT_TOOL_NAME,
-} from '../subagent/types'
-import { isHostExtToolName, executeHostExtTool } from '../rpc/rpcHostExt'
 import { appendDiag } from '../agentDiag'
 import type { AgentEvent } from '../types'
 import { traceCategoryField } from '../traceEvents'
 import { invokePluginTool } from '../../pluginRuntime'
 import { withAgentSessionId, withAgentRunId } from '../runContext'
-import { cancelImportJob as cancelImportJobById } from './importJobRegistry'
+import {
+  abortable,
+  cancelHostToolCall,
+  cancelHostToolCallsForRun,
+  isHostToolCancelEnabled,
+  trackHostToolController,
+  untrackHostToolController,
+} from './hostToolCancel'
+
+// Re-exported so workerHost (and the toolCancel selfcheck) keep importing the
+// cancel surface from the sandbox host module.
+export { cancelHostToolCall, cancelHostToolCallsForRun }
 
 /**
  * P1: pay-once Low-IL labeling.
@@ -141,33 +144,7 @@ function toolCallIdField(callId: unknown): { toolCallId?: string } | Record<stri
 }
 
 function isToolCancelEnabled(): boolean {
-  return process.env['FATIAO_TOOL_CANCEL'] !== '0'
-}
-
-// AbortController registry for in-flight bridged tool calls (cancel semantics)
-const hostToolControllers = new Map<string, AbortController>()
-
-export function cancelHostToolCall(callId: string): boolean {
-  try {
-    if (cancelImportJobById(callId)) return true
-  } catch { /* fail-open */ }
-  const drForDiag = (() => { try { return (process.env['FATIAO_DATA_ROOT'] ?? '') || '' } catch { return '' } })()
-  if (!isToolCancelEnabled()) {
-    try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: false, reason: 'disabled' }) } catch { /* fail-open */ }
-    return false
-  }
-  const c = hostToolControllers.get(callId)
-  if (!c) {
-    try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: false, reason: 'not_found' }) } catch { /* fail-open */ }
-    return false
-  }
-  try {
-    c.abort()
-  } catch {
-    /* ignore */
-  }
-  try { if (drForDiag) appendDiag(drForDiag, { phase: 'sandbox.tool_cancel', event: 'tool_cancel', callId: callId.slice(0, 8), ok: true }) } catch { /* fail-open */ }
-  return true
+  return isHostToolCancelEnabled()
 }
 
 export function applyLowIntegrityLabel(dr: string, dir: string): Promise<boolean> {
@@ -212,13 +189,8 @@ export function handleHostToolCall(opts: {
   sessionId: string
   runId: string
   dataRoot: string
-  /** true when this host tool bridge can execute subagent tools. Child bridge
-   * catalogs stay depth-1: the Agent trio fails closed when false. */
-  allowSubagentTools?: boolean
   /** HITL ask_user. Default true (parent + e2e worker). Child RPC sets false. */
   allowAskUser?: boolean
-  /** todo / memory / harness. Default true (undefined → execute). Child sets false. */
-  allowHostExt?: boolean
   /** true once the run has settled — late replies must be dropped */
   settled: () => boolean
   onEvent: (e: AgentEvent) => void
@@ -238,96 +210,6 @@ export function handleHostToolCall(opts: {
   // Socket 'data' callbacks lose executeGoal's ALS store — re-enter per call.
   const runBound = <T>(fn: () => Promise<T>): Promise<T> =>
     withAgentSessionId(sessionId, () => withAgentRunId(runId, fn))
-
-  // ── ask_user_question: host-only HITL, not in bridged list ──
-  if (name === ASK_USER_QUESTION_TOOL_NAME) {
-    if (opts.allowAskUser === false) {
-      const msg = `unknown tool: ${name}`
-      if (!opts.settled()) {
-        reply({ type: 'tool_result', callId, ok: false, message: msg })
-      }
-      return
-    }
-    void runBound(async () => {
-      try {
-        const result = await runWithAskUserContext(sessionId, () =>
-          executeAskUserQuestion(args, sessionId),
-        )
-        const text = result.content?.[0]?.text ?? JSON.stringify(result)
-        if (opts.settled()) return
-        reply({ type: 'tool_result', callId, ok: true, value: text })
-      } catch (err) {
-        if (opts.settled()) return
-        const errMsg = err instanceof Error ? err.message : String(err)
-        reply({ type: 'tool_result', callId, ok: false, message: errMsg })
-      }
-    })
-    return
-  }
-
-  // ── Agent trio: parent-only subagent tools (depth-1 guard) ──
-  if (
-    name === AGENT_TOOL_NAME ||
-    name === GET_SUBAGENT_RESULT_TOOL_NAME ||
-    name === STEER_SUBAGENT_TOOL_NAME
-  ) {
-    if (opts.allowSubagentTools !== true) {
-      const msg = `unknown tool: ${name}`
-      if (!opts.settled()) {
-        reply({ type: 'tool_result', callId, ok: false, message: msg })
-      }
-      return
-    }
-    void runBound(async () => {
-      try {
-        const { executeAgent, executeGetResult, executeSteer } = await import(
-          '../subagent/subagentTool'
-        )
-        const exec =
-          name === AGENT_TOOL_NAME
-            ? executeAgent
-            : name === GET_SUBAGENT_RESULT_TOOL_NAME
-              ? executeGetResult
-              : executeSteer
-        const result = await exec(args, sessionId)
-        const text = result.content?.[0]?.text ?? JSON.stringify(result)
-        if (opts.settled()) return
-        reply({ type: 'tool_result', callId, ok: true, value: text })
-      } catch (err) {
-        if (opts.settled()) return
-        const errMsg = err instanceof Error ? err.message : String(err)
-        reply({ type: 'tool_result', callId, ok: false, message: errMsg })
-      }
-    })
-    return
-  }
-
-  // ── todo / memory / harness: parent-only host-ext (depth-1 guard) ──
-  if (isHostExtToolName(name)) {
-    if (opts.allowHostExt === false) {
-      const msg = `unknown tool: ${name}`
-      if (!opts.settled()) {
-        reply({ type: 'tool_result', callId, ok: false, message: msg })
-      }
-      return
-    }
-    void runBound(async () => {
-      try {
-        const result = await executeHostExtTool(name, args, { sessionId, dataRoot })
-        if (opts.settled()) return
-        if (result.ok) {
-          reply({ type: 'tool_result', callId, ok: true, value: result.value })
-        } else {
-          reply({ type: 'tool_result', callId, ok: false, message: result.message })
-        }
-      } catch (err) {
-        if (opts.settled()) return
-        const errMsg = err instanceof Error ? err.message : String(err)
-        reply({ type: 'tool_result', callId, ok: false, message: errMsg })
-      }
-    })
-    return
-  }
 
   // API-safe names (mouse_moveTo) map to dotted registry ids.
   const registryName = fromApiToolName(name)
@@ -391,7 +273,7 @@ export function handleHostToolCall(opts: {
   // Register AbortController for cancel semantics (tool execution will check signal)
   const abortController = new AbortController()
   if (isToolCancelEnabled()) {
-    hostToolControllers.set(callId, abortController)
+    trackHostToolController(callId, sessionId, runId, abortController)
   }
   const toolSignal = abortController.signal
   let replied = false
@@ -471,9 +353,12 @@ export function handleHostToolCall(opts: {
         args2.file = resolveSessionCaptureFile(args2.file, sessionId, dataRoot)
       }
       toolSignal.throwIfAborted?.()
-      const result = isPluginInstanceTool(registryName)
-        ? await invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId, signal: toolSignal })
-        : await invokeTool(registryName, args, { runId, callId, signal: toolSignal })
+      const result = await abortable(
+        isPluginInstanceTool(registryName)
+          ? invokePluginTool(dataRoot, registryName, args, { id: sessionId, runId, signal: toolSignal })
+          : invokeTool(registryName, args, { runId, callId, signal: toolSignal }),
+        toolSignal,
+      )
       const failMsg = result.ok ? undefined : result.message
       recordResult(sessionId, runId, registryName, result.ok, failMsg, argsKeyOf(args))
 
@@ -538,7 +423,7 @@ export function handleHostToolCall(opts: {
       safeReply({ ok: false, message: errMsg })
     } finally {
       if (!replied && pendingResult && !opts.settled()) safeReply(pendingResult)
-      if (isToolCancelEnabled()) hostToolControllers.delete(callId)
+      untrackHostToolController(callId)
     }
   })
 }

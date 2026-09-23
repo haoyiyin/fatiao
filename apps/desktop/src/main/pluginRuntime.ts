@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { pathToFileURL } from 'url'
 import { FatiaoErrorCode } from '@fatiao/shared'
 import {
+  getPlugin,
   listEnabledPluginMetas,
   pluginsRoot,
   readPluginConfig,
@@ -16,6 +17,7 @@ import {
   activePackBackends,
   createHostBridge,
   disposePackBackend,
+  emitHostLifecycle,
   invokePluginService,
   provideHostService,
   type HostBridge,
@@ -32,12 +34,10 @@ import {
 export { disposePackBackend, invokePluginService, activePackBackends, createHostBridge }
 export type { HostBridge, PluginLifecycleEvent }
 import { assertSafeUrl, assertResolvedIp } from './tools/urlGuard'
+import { migratePackDataForSlug } from './seedPlugins'
 import { resolveSessionCwd } from './session/store'
 import { withInputMutex } from './agent/inputMutex'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
-import { getCurrentTodoSessionId } from './agent/todo/todoStore'
-import { getCurrentAskUserSessionId } from './agent/askUserUi'
-import { ASK_HEADER_MAX, ASK_OPTIONS_MIN, ASK_OPTIONS_MAX } from './agent/askUserNormalize'
 // Desktop bridge executes an EXISTING host registry tool (never koffi direct):
 // the spec references a registry tool name; the host runs THAT tool's execute.
 import { getTool, invokeTool } from './tools/registry'
@@ -70,20 +70,6 @@ function hasSessionContext(pluginDir: string): boolean {
 function hasCapability(pluginDir: string, capability: string): boolean {
   const manifest = readPluginManifestFile(pluginDir)
   return (manifest?.capabilities as Record<string, unknown> | undefined)?.[capability] === true
-}
-
-/**
- * Memory capability gate. `capabilities.memory` is an OBJECT ({ write }), so it
- * is never truthy per `hasCapability`. Presence (= declared at all) unlocks
- * search; `write: true` additionally unlocks writes. Session is NOT required
- * (memory is a global store).
- */
-function getMemoryCapability(pluginDir: string): { present: boolean; write: boolean } {
-  const manifest = readPluginManifestFile(pluginDir)
-  const mem = (manifest?.capabilities as Record<string, unknown> | undefined)?.memory
-  const present = !!mem && typeof mem === 'object'
-  const write = present && (mem as { write?: boolean }).write === true
-  return { present, write }
 }
 
 /**
@@ -125,6 +111,15 @@ function slugAndToolFromName(name: string): { slug: string; tool: string } | nul
 // touched in later steps (S8/S11); see TODOs below.
 
 /**
+ * Monotonic cache-bust counter for pack backend imports (FIX 11). Node ESM
+ * caches modules by URL, so re-loading a pack whose files changed on disk
+ * (workshop update) would silently run the OLD module. The query is invisible
+ * to pack code: fileURLToPath/createRequire drop it and relative imports
+ * resolve against the containing directory.
+ */
+let packBackendLoadSeq = 0
+
+/**
  * Loads a pack's backend.js (if present) and runs its `register(bridge)` once.
  * Returns without throwing when the backend file is absent (backends optional).
  * Throws (pack-attributed) when the import fails or the module has no usable
@@ -135,9 +130,20 @@ function slugAndToolFromName(name: string): { slug: string; tool: string } | nul
  * loader falls back to `backend.js`. `pathToFileURL` is MANDATORY on win32 so
  * the file: URL import resolves correctly.
  */
-export async function loadPackBackend(packRoot: string, slug: string): Promise<void> {
+export async function loadPackBackend(
+  packRoot: string,
+  slug: string,
+  dataRoot?: string,
+): Promise<void> {
   // Guard: load once per slug; skip if already active.
   if (activePackBackends.has(slug)) return
+
+  // Data-layout migration (agent/memory → plugins/memory/data, …) runs the
+  // moment the pack becomes able to read its own store — before its backend is
+  // imported and before anything else in this load path. Inert until the pack
+  // ships pi-extension.js (migratePackDataForSlug gates on that). Fail-soft: it
+  // never throws, so a locked legacy file cannot break pack activation.
+  if (dataRoot) migratePackDataForSlug(dataRoot, slug)
 
   const manifest = readPluginManifestFile(packRoot)
   const backendFile = manifest?.backend ?? 'backend.js'
@@ -146,7 +152,9 @@ export async function loadPackBackend(packRoot: string, slug: string): Promise<v
 
   let mod: { register?: unknown; default?: unknown }
   try {
-    mod = (await import(pathToFileURL(backendPath).href)) as typeof mod
+    mod = (await import(
+      `${pathToFileURL(backendPath).href}?v=${++packBackendLoadSeq}`
+    )) as typeof mod
   } catch (err) {
     throw new Error(
       `[pluginRuntime] failed to import backend for pack '${slug}' at ${backendPath}: ${err instanceof Error ? err.message : String(err)}`,
@@ -194,8 +202,11 @@ function resolveRegister(mod: { register?: unknown; default?: unknown }): unknow
  */
 export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
   for (const row of listEnabledPluginMetas(dataRoot)) {
+    // Migration also runs for already-active slugs (the loop `continue` below
+    // skips their load) so a boot after an install/sync still converges.
+    migratePackDataForSlug(dataRoot, row.slug)
     if (activePackBackends.has(row.slug)) continue
-    await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug)
+    await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
     // fail-closed: every kind:'native' spec must have a backend handler
     const specs = readPluginToolSpecs(dataRoot, row.slug).filter((s) => s.kind === 'native')
     for (const spec of specs) {
@@ -204,6 +215,48 @@ export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
       }
     }
   }
+}
+
+/**
+ * FIX 11: (re)activate ONE pack's backend after its content changed under it
+ * (workshop install / sync update). `loadEnabledPackBackends` only runs at
+ * boot, so without this a freshly installed pack's UI (`ctx.host.call`) fails
+ * with 'plugin backend not active' until the app restarts.
+ *
+ * Disposes any stale registration first — the registered handlers belong to
+ * the OLD module object, the new files must be what runs — then loads the new
+ * code and emits the enable lifecycle, exactly like setPluginEnabled(true).
+ * No-op (returns false) when the pack is disabled or ships no backend.js.
+ * Throws when the fresh code fails to load; the caller decides whether that is
+ * fatal (for a workshop install it is not: a broken pack backend must not make
+ * the install itself fail).
+ */
+export async function reloadPackBackend(dataRoot: string, slug: string): Promise<boolean> {
+  const row = getPlugin(dataRoot, slug)
+  if (!row || !row.enabled) return false
+  await disposePackBackend(slug)
+  await loadPackBackend(join(pluginsRoot(dataRoot), slug), slug, dataRoot)
+  // Same fail-closed native-tool check loadEnabledPackBackends performs.
+  const specs = readPluginToolSpecs(dataRoot, slug).filter((s) => s.kind === 'native')
+  for (const spec of specs) {
+    if (!activePackBackends.get(slug)?.tools.has(spec.name)) {
+      throw new Error(`[pluginRuntime] native tool '${spec.name}' declared in ${slug}/tools.json but not registered by backend.js`)
+    }
+  }
+  await emitHostLifecycle({ type: 'plugin-enabled' })
+  return true
+}
+
+/**
+ * FIX 10 (update half): dispose a loaded pack backend BEFORE its directory is
+ * renamed/deleted (sqlite on win32 opens without FILE_SHARE_DELETE, so the
+ * rename itself can fail with EPERM while the pack holds the file). Fail-soft:
+ * a pack with no active backend is a no-op, a throwing disposer is logged.
+ */
+export async function deactivatePackBackend(slug: string): Promise<void> {
+  await disposePackBackend(slug).catch((err) =>
+    console.error(`[pluginRuntime] dispose before replace failed for '${slug}':`, err),
+  )
 }
 
 // ── Load ──
@@ -507,37 +560,6 @@ async function invokePluginToolInner(
       : { ok: false, message: obs.message, fatiaoCode: obs.fatiaoCode }
   }
 
-  if (spec.kind === 'memory') {
-    const mem = getMemoryCapability(pluginDir)
-    if (!mem.present) return { ok: false, message: 'memory capability required' }
-    const query = typeof argObj.query === 'string' ? argObj.query : undefined
-    const content = typeof argObj.content === 'string' ? argObj.content : undefined
-    // write path takes priority when content is supplied
-    if (content && content.trim()) {
-      if (!mem.write) return { ok: false, message: 'memory.write capability required' }
-      const target = argObj.target === 'user' ? 'user' : 'memory'
-      // canonical write path: memoryTools.executeMemory('add') runs the scanner
-      // + atomic-replace (addMemoryEntry) + FTS upsert — do NOT bypass it.
-      // lazy electron-chain import (see artifact/retrieval branch comments).
-      const { executeMemory } = await import('./agent/memory/memoryTools')
-      const res = await executeMemory({ action: 'add', target, content }, dataRoot)
-      const text = res.content?.[0]?.text ?? ''
-      const failed = res.details && (res.details as { error?: string }).error
-      return failed
-        ? { ok: false, message: text }
-        : { ok: true, value: { text } }
-    }
-    if (!query) return { ok: false, message: 'query or content required' }
-    const target = argObj.target === 'user' ? 'user' : argObj.target === 'memory' ? 'memory' : undefined
-    const { searchMemories } = await import('./agent/memory/memoryIndex')
-    const sr = searchMemories(dataRoot, { query, target, limit: 10 })
-    if (!sr.ok) return { ok: false, message: sr.error }
-    const lines = sr.results
-      .map((r, i) => `${i + 1}. [${r.target}] ${r.content.slice(0, 200)}`)
-      .join('\n')
-    return { ok: true, value: { text: lines.length ? lines : 'No matching memory entries found' } }
-  }
-
   if (spec.kind === 'desktop') {
     const target = spec.target!
     // Gate 1 — manifest must declare the target in capabilities.desktopBridge.
@@ -564,42 +586,6 @@ async function invokePluginToolInner(
     return (await invokeTool(target, argObj, ctx)) as PluginToolResult
   }
 
-  // Normalize kebab-case schema keys (forced by the flat-schema gate) into the
-  // camelCase keys the host todo executor (applyTaskMutation) actually reads.
-  function normalizeTodoArgs(raw: Record<string, unknown>): Record<string, unknown> {
-    const out = { ...raw }
-    if (typeof out['active-form'] === 'string' && out['activeForm'] === undefined) {
-      out['activeForm'] = out['active-form']
-      delete out['active-form']
-    }
-    if (typeof out['blocked-by'] === 'string') {
-      const parsed = out['blocked-by']
-        .split(',')
-        .map((t) => parseInt(t.trim(), 10))
-        .filter((n) => Number.isInteger(n))
-      if (out['blockedBy'] === undefined) out['blockedBy'] = parsed
-      delete out['blocked-by']
-    }
-    return out
-  }
-
-  if (spec.kind === 'todo') {
-    // Fail-closed: only when some enabled plugin declares the `todo` capability.
-    if (!capabilityEnabled(dataRoot, 'todo')) {
-      throw new Error('todo capability not enabled — plugin tool cannot mutate the todo store')
-    }
-    if (!session) return { ok: false, message: 'session required' }
-    // Mirror todoIpc: route to the ACTIVE todo session via ALS (+ single-context
-    // fallback); fall back to the explicit agent session id. The builtin
-    // `todo` tool runs through the SAME executor (applyTaskMutation +
-    // setTodoState + emitTodoSnapshot), so the todo dock occupant re-renders.
-    const sid = getCurrentTodoSessionId() ?? session.id
-    if (!sid) return { ok: false, message: 'no active todo session' }
-    const todoArgs = normalizeTodoArgs(argObj)
-    const { executeTodo } = await import('./agent/todo/todoTool')
-    return { ok: true, value: executeTodo(todoArgs, sid) }
-  }
-
   if (spec.kind === 'native') {
     const be = activePackBackends.get(parsed.slug)
     if (!be) return { ok: false, message: `native backend not active: ${parsed.slug}` }
@@ -611,35 +597,6 @@ async function invokePluginToolInner(
     } catch (e) {
       return { ok: false, message: e instanceof Error ? e.message : String(e) }
     }
-  }
-
-  if (spec.kind === 'ask') {
-    // Fail-closed: only when some enabled plugin declares the `askUser` capability.
-    if (!capabilityEnabled(dataRoot, 'askUser')) {
-      throw new Error('askUser capability not enabled — plugin ask tool cannot prompt the user')
-    }
-    // Mirror askUserTool: derive the session the same way the builtin does
-    // (ALS + single-context fallback), then the explicit agent session id.
-    const sid = getCurrentAskUserSessionId() ?? session?.id
-    if (!sid) {
-      throw new Error('ask requires an active agent session context; none available')
-    }
-    // Merge optional top-level defaults (question/header/options) with the
-    // dynamic tool-call args; args OVERRIDE defaults. The model may pass a
-    // full {questions:[...]} (builtin shape) OR flat question/header/options
-    // (this tool's dynamic shape). Both normalize to {questions:[...]}.
-    const defaults: Record<string, unknown> = {}
-    if (typeof spec.question === 'string') defaults.question = spec.question
-    if (typeof spec.header === 'string') defaults.header = spec.header
-    if (Array.isArray(spec.options)) defaults.options = spec.options
-    const argQuestions = Array.isArray(argObj.questions)
-      ? (argObj.questions as Record<string, unknown>[])
-      : null
-    const questions = argQuestions
-      ? argQuestions.map((q) => ({ ...defaults, ...q }))
-      : [{ ...defaults, ...argObj }]
-    const { executeAskUserQuestion } = await import('./agent/askUserTool')
-    return { ok: true, value: await executeAskUserQuestion({ questions }, sid) }
   }
 
   return httpInvoke(spec.http!, argObj, config, sessionCtx)
@@ -711,6 +668,79 @@ export async function provideHostServices(): Promise<void> {
     const dataRoot = getAutomationsDataRoot()
     // slug-bound: ignore any slug in args, return caller's config unmasked
     return readPluginConfig(join(pluginsRoot(dataRoot), callerSlug))
+  })
+  // Pack pi extensions raise HITL through the SAME askUserUi registry the
+  // ask_user_question tool uses — never a second pending map. Used by the sandbox
+  // worker seat; the in-process seat calls raiseAskUser directly. raisePromptIntent
+  // emits the ask_user event through the active run context's own emitter (the
+  // host installed it via beginAskUserRunContext), so no extra emit is needed here;
+  // we just await the shared pending registry and return the answer in one
+  // round-trip. A missing run context rejects clearly (host_call_result ok:false).
+  provideHostService('askRaise', async (args, callerSlug) => {
+    if (!callerSlug) throw new Error('[hostBridge] askRaise requires caller context')
+    const { raiseAskUser } = await import('./agent/askUserUi')
+    const { answer } = await raiseAskUser(args)
+    return answer
+  })
+  // Cross-pack store seam: the evolution pack applies memory-kind refinements
+  // through this name, and whichever pack owns the memory store answers it. The
+  // host only routes by service name — it never touches the pack's files.
+  provideHostService('memoryOps', async (args) => {
+    const { invokeServiceByName } = await import('./plugins/hostBridge')
+    return invokeServiceByName('memoryOps', args)
+  })
+  // Cross-pack auto-refine seam: the memory pack fires this at its N-turn review;
+  // the evolution pack owns the reviewAutoRefine gate + one refineHarnessOnce
+  // pass. Packs cannot reach an LLM themselves (backends never import host
+  // modules, and the worker seat cannot serialize functions over host_call), so
+  // the host builds a one-shot completion here and passes it on the service
+  // call. The caller's own args stay JSON — this works from both seats.
+  provideHostService('refineOnce', async (args) => {
+    const { invokeServiceByName } = await import('./plugins/hostBridge')
+    const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
+    if (a.op !== 'run') return invokeServiceByName('refineOnce', a)
+    const { makeRefineCompleteSimple } = await import('./agent/refineOnceLlm')
+    const completeSimple = await makeRefineCompleteSimple()
+    if (!completeSimple) {
+      console.warn('[hostBridge] refineOnce: no model available, auto-refine skipped')
+      return { ok: false, code: 'E_NOT_WIRED', message: 'no model available for auto-refine' }
+    }
+    return invokeServiceByName('refineOnce', { ...a, completeSimple })
+  })
+  // Pack LLM completion seam: packs have no way to run one themselves — backends
+  // never import host modules, the worker seat cannot serialize functions over
+  // host_call, and the PINNED pi (apps/desktop node_modules) ModelRegistry has
+  // no `complete` (root node_modules is a newer pi; don't trust it). The host
+  // builds the SAME bridge refineOnce uses and answers with plain text so any
+  // pack can ask `completeOnce({ system, user })`.
+  provideHostService('completeOnce', async (args) => {
+    const a = (args && typeof args === 'object' ? args : {}) as { system?: unknown; user?: unknown }
+    const user = typeof a.user === 'string' ? a.user : ''
+    if (!user.trim()) return { ok: false, code: 'E_INVALID', message: 'user prompt required' }
+    const { makeRefineCompleteSimple } = await import('./agent/refineOnceLlm')
+    const completeSimple = await makeRefineCompleteSimple()
+    if (!completeSimple) {
+      console.warn('[hostBridge] completeOnce: no model available')
+      return { ok: false, code: 'E_NOT_WIRED', message: 'no model available' }
+    }
+    const res = await completeSimple(typeof a.system === 'string' ? a.system : '', [user])
+    return { ok: true, text: res.text, stopReason: res.stopReason }
+  })
+  // Model-store refresh seam: the models pack owns settings.json /
+  // agent/auth.json / agent/models.json. After pack CRUD or a built-in key
+  // save the host's model-auth singleton and the renderer's chat model list
+  // are stale, so the pack asks the host to drop the cached runtime and
+  // broadcast `custom_models_changed` (the renderer refetches on that event).
+  provideHostService('modelStoreChanged', async () => {
+    const { invalidateModelAuthRuntime } = await import('./agent/modelAuth')
+    invalidateModelAuthRuntime()
+    try {
+      const { notifyProvidersChanged } = await import('./agent/modelAuthIpc')
+      notifyProvidersChanged()
+    } catch (err) {
+      console.warn('[hostBridge] modelStoreChanged: notify failed:', err instanceof Error ? err.message : String(err))
+    }
+    return { ok: true }
   })
 }
 

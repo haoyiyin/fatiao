@@ -1,0 +1,13 @@
+{
+  "id": "three-tone-chime",
+  "name": "三连音提示音 Three-Tone Chime",
+  "nameEn": "Three-Tone Chime",
+  "description": "回答结束时播放三连音提示音，跨平台、不弹系统通知且无界面。",
+  "descriptionEn": "Three-tone chime on answer finish; cross-platform, no notification or UI.",
+  "version": "2.0.0",
+  "api": 2,
+  "bricks": [
+    "tools",
+    "ui"
+  ]
+}

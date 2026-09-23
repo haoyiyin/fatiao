@@ -20,42 +20,6 @@ import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue } fro
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
-import {
-  memoryExtension,
-  MEMORY_TOOL_NAMES,
-  isMemoryToolName,
-} from '../memory/memoryTools'
-import { harnessExtension, HARNESS_TOOL_NAMES } from '../harness/harnessTools'
-import { loadHarnessState, formatPromptNotesForPrompt, formatEvolutionSubagentsForPrompt } from '../harness/harnessStore'
-import { buildMemoryPolicyAppendix } from '../memory/memoryPolicy'
-import {
-  onUserMessage,
-  onAssistantTurnEnd,
-  runEndLearn,
-  resetMemoryLearn,
-  createMemoryOpsExecutor,
-  type MemoryLearnDeps,
-} from '../memory/memoryLearn'
-import { assistantMessageText } from '../followUps'
-import {
-  todoExtension,
-  TODO_TOOL_NAME,
-  beginTodoRunContext,
-  endTodoRunContext,
-  runWithTodoContext,
-} from '../todo/todoTool'
-import { getTodoState, setTodoState, emitTodoSnapshot } from '../todo/todoStore'
-import {
-  subagentExtension,
-  AGENT_TOOL_NAME,
-  GET_SUBAGENT_RESULT_TOOL_NAME,
-  STEER_SUBAGENT_TOOL_NAME,
-  beginSubagentRunContext,
-  endSubagentRunContext,
-  runWithSubagentContext,
-  cancelAllSubagents,
-  cancelAndDrainSubagents,
-} from '../subagent/subagentTool'
 import { openPiSessionManager, findLastUserEntryParentId } from '../piSessionStore'
 import { createHash } from 'crypto'
 import { mkdirSync, appendFileSync, existsSync } from 'fs'
@@ -65,11 +29,28 @@ import { agentDir as resolveAgentDir, authPath, modelsPath } from '../agentPaths
 
 import { Type } from 'typebox'
 import { randomUUID } from 'crypto'
-import { ASK_USER_QUESTION_TOOL_NAME } from '../askUserTool'
+import {
+  AGENT_TOOL_NAME,
+  ASK_USER_QUESTION_TOOL_NAME,
+  GET_SUBAGENT_RESULT_TOOL_NAME,
+  HARNESS_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
+  STEER_SUBAGENT_TOOL_NAME,
+  TODO_TOOL_NAME,
+} from '../piToolNames'
 import { installNetworkLock } from './networkLock'
 import { installFsJail } from './fsJail'
 import { verifyTokenHardening } from './winToken'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
+import { loadPackPiExtensions, listLoadedPackPiModules, resolvePiFactories } from '../../pluginHost/packPiExtensions'
+import {
+  HOST_CALL_ASK_TIMEOUT_MS,
+  makeWorkerHostCall,
+  workerPackRequire,
+  resolveWorkerHostCall,
+  rejectAllWorkerHostCalls,
+  setWorkerHostCallSender,
+} from './workerPackPi'
 
 // ─── stderr logger ────────────────────────────────────────────────────────────
 const log = (...args: unknown[]) =>
@@ -435,43 +416,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     activeSessionId && activeRunId ? workerCurrentTurnId(activeSessionId, activeRunId) : null,
   )
 
-  // ── ask_user_question parent-only stub (bridged to host HITL) ──
-  const askUserStubFactory = (pi: any) => {
-    pi.registerTool(
-      defineTool({
-        name: ASK_USER_QUESTION_TOOL_NAME,
-        label: 'Ask user',
-        description:
-          'Ask the user 1–4 structured questions (2–4 options each) when intent is unclear. Prefer this over guessing.',
-        parameters: Type.Object({ questions: Type.Array(Type.Any()) }),
-        async execute(_toolCallId: string, params: unknown, signal: AbortSignal) {
-          const callId = _toolCallId || randomUUID()
-          const result = await bridge!.requestTool(
-            ASK_USER_QUESTION_TOOL_NAME,
-            params,
-            callId,
-            signal,
-            600_000,
-          )
-          if (!result.ok) {
-            throw new Error(result.message || 'ask_user_question failed')
-          }
-          // Host returns value = text string from content[0].text
-          const text =
-            typeof result.value === 'string'
-              ? result.value
-              : result.value && typeof result.value === 'object' && 'text' in (result.value as any)
-                ? (result.value as any).text
-                : JSON.stringify(result.value ?? 'ok')
-          return {
-            content: [{ type: 'text' as const, text }],
-            details: result.value,
-          }
-        },
-      }),
-    )
-  }
-
   const childFactories: Array<(pi: any) => void> = [
     createWorkerToolsExtension(toolNames, bridge, toolParameters, toolDescriptions, (start as { toolTimeouts?: Record<string, number> }).toolTimeouts),
     (pi: any) => pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
@@ -488,32 +432,91 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),
   ]
-  let memoryOn = false
-  if (agentMemoryWanted) {
-    factories.push(memoryExtension)
-    memoryOn = true
+  // PORT C: pack-owned pi extensions may create child sessions. The worker owns
+  // the sandbox-appropriate wiring (bridged tool factories + tool names), so a
+  // pack child gets the SAME depth-1 surface a subagent child gets here — no koffi
+  // host tools, no askUser, no nested subagents. The child is tied to the worker
+  // parent run's abort signal (available at call time, not load time).
+  const workerCreateChildSession = async (opts: unknown): Promise<unknown> => {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>
+    const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
+    const agentId = str(o.agentId, `pack_${runId.slice(0, 8)}`)
+    if (str(o.prompt) === '') throw new Error('createChildSession requires a prompt')
+    const { runChildSession } = await import('../childSession')
+    return await runChildSession({
+      agentId,
+      prompt: str(o.prompt),
+      name: str(o.name, 'Pack child'),
+      description: str(o.description, 'pack-created session'),
+      sessionCwd,
+      parentRunId: runId,
+      dataRoot,
+      sandbox: true,
+      model,
+      modelRuntime,
+      shellPath: shellRuntime.shellPath ?? undefined,
+      signal: activeParentAbort?.signal ?? new AbortController().signal,
+      parentSessionId: sessionId,
+      onTextDelta: () => {},
+      onToolActivity: () => {},
+      // worker-appropriate wiring: bridged tools, not host-only factories
+      extensionFactories: childFactories,
+      activeToolNames: childActiveTools,
+    })
   }
+  // PORT B: pack-owned pi extensions, api built from the worker runtime. The
+  // SAME loader runs in Electron main (piSession.ts); a pack's pi-extension.js
+  // is therefore active in BOTH the in-process and sandboxed paths. require is
+  // the worker shim (bundle-relative, allowlist mirror); hostCall is the generic
+  // JSONL frame whose replies the main() loop routes back here. Fail-closed: a
+  // bad pack is skipped and the capability-gated host builtin is used instead.
+  const loadedPackPi = await loadPackPiExtensions(dataRoot, {
+    dataRoot,
+    agentDir,
+    cwd: sessionCwd,
+    sessionId,
+    seat: 'worker',
+    require: (id, slug) => workerPackRequire(slug)(id),
+    hostCall: (name, args, slug) => makeWorkerHostCall(slug)(name, args),
+    // Floor on send (module-level) instead of the run-scoped emit closure, which
+    // is declared later in runGoal; workerStampEvent keeps turn-marker parity.
+    // Identity fields applied AFTER the pack event so a pack cannot spoof
+    // another session/run by supplying its own sessionId/runId/ts.
+    emitEvent: (event) =>
+      send({
+        type: 'event',
+        event: workerStampEvent(sessionId, runId, {
+          ...(event as object),
+          sessionId,
+          runId,
+          ts: Date.now(),
+        } as AgentEvent),
+      }),
+    // HITL through the SAME host machinery the in-process seat uses: the host
+    // dispatches this allowlisted service to askUserUi's shared raise path. The
+    // answer waits on a HUMAN, so this call gets the long ask budget instead of
+    // the generic 60 s host-call timeout (FIX 4). A denial/timeout rejects,
+    // which the pack may catch — never a hang.
+    askRaise: (payload, slug) => makeWorkerHostCall(slug)('askRaise', payload, HOST_CALL_ASK_TIMEOUT_MS),
+    createChildSession: workerCreateChildSession,
+  })
+  // Capability gates drive the active-tool list the host composes. Each
+  // capability's tools + prompt contribution are pack-owned (`pi-extension.js`);
+  // a pack that ships no extension contributes nothing (fail-closed).
+  if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = start.agentSelfImprove === true
-  if (selfImproveWanted) {
-    factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
-  }
-  if (capabilityEnabled(dataRoot, 'todo')) factories.push(todoExtension)
-  if (capabilityEnabled(dataRoot, 'subagent')) factories.push(subagentExtension)
-  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(askUserStubFactory)
-  const harnessNotes = selfImproveWanted
-    ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
-    : ''
-  const evolutionSubagents = selfImproveWanted
-    ? await formatEvolutionSubagentsForPrompt(dataRoot)
-    : ''
+  if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
+  if (capabilityEnabled(dataRoot, 'todo')) factories.push(...resolvePiFactories(loadedPackPi, 'todo'))
+  const subagentCap = capabilityEnabled(dataRoot, 'subagent')
+  if (subagentCap) factories.push(...resolvePiFactories(loadedPackPi, 'subagent'))
+  // ask_user_question is pack-owned (ask/pi-extension.js) and registered by the
+  // loader below; children never receive it (parent-only HITL surface).
+  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(...resolvePiFactories(loadedPackPi, 'askUser'))
 
   // Slice 2A: single source of truth for the composed system prompt (mirrors
   // piSession). Declared after every input above is assigned; consumed by
   // systemPromptOverride and once by the bounded preview event.
-  const composeSystemPrompt = (): string => {
-    const base = buildSystemPrompt(shellRuntime, start.kbs, dataRoot)
-    return (memoryOn ? base + buildMemoryPolicyAppendix() : base) + harnessNotes + evolutionSubagents
-  }
+  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, start.kbs, dataRoot)
 
   const resourceLoader = new DefaultResourceLoader({
     cwd: sessionCwd,
@@ -672,20 +675,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     ...(capabilityEnabled(dataRoot, 'subagent')
       ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
       : []),
-    ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
+    ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
   activeSession = session
-
-  // Rehydrate TaskState from host snapshot so todo tool sees prior run state
-  // (also covers the toolsStale rebuild path — piSession disk replay restores
-  // transcript, initialTodoState restores todo memory lost with the disposed session).
-  if (start.initialTodoState && Array.isArray(start.initialTodoState.tasks)) {
-    setTodoState(sessionId, {
-      tasks: start.initialTodoState.tasks.map((t) => ({ ...t })),
-      nextId: start.initialTodoState.nextId || 1,
-    })
-  }
 
   // Slice 2A: exactly ONE bounded prompt row per run, emitted here (emit now
   // exists; still well before session.prompt at the bottom, so no retry can
@@ -700,62 +693,21 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     prompt: { ...safeSystemPromptPreview(composeSystemPrompt), promptType: 'system' },
   })
 
-  beginTodoRunContext(sessionId, runId, emit)
-
   // Abort signal for parent run (worker receives abort message → abort session)
   const parentAbort = new AbortController()
   activeSessionId = sessionId
   activeParentAbort = parentAbort
-  beginSubagentRunContext(sessionId, runId, emit, parentAbort.signal, {
-    sessionCwd,
-    dataRoot,
-    model,
-    modelRuntime,
-    permissionMode: 'full', // host bridge gate denies unknown names; plugin instance tools are 免批 (no approval queue)
-    shellPath: shellRuntime.shellPath ?? undefined,
-    childExtensionFactories: childFactories,
-    childActiveToolNames: childActiveTools,
-  })
-
-  // Re-emit snapshot so UI panel syncs on worker restart (ring replay may miss)
-  if (
-    start.initialTodoState &&
-    getTodoState(sessionId).tasks.some((t) => t.status !== 'deleted')
-  ) {
-    emitTodoSnapshot(sessionId)
-  }
 
   // Subscribe: forward assistant_text; capture stopReason for terminal classification.
   // Host synthesizes tool_start/tool_end around invokeTool, so worker MUST
   // NOT emit tool_execution_* events — that would double-emit.
   let toolStartCount = 0
   let assistantTextChars = 0
-  let assistantTextAccum = ''
   // Slice 1b: per-turn assistant delta sequence (mirrors runPiGoal). 1-based,
   // monotonic within turn, common across thinking + text; reset on turn_start.
   let deltaSeq = 0
   let lastStopReason: string | undefined
   let lastErrorMessage: string | undefined
-
-  const memoryDeps: MemoryLearnDeps | null = memoryOn
-    ? {
-        sessionId,
-        dataRoot,
-        completeSimple: async (prompt: string) => {
-          try {
-            const msg = await modelRuntime.completeSimple(
-              model,
-              { messages: [{ role: 'user' as const, content: prompt, timestamp: Date.now() }] },
-              { signal: parentAbort.signal, maxTokens: 1024, temperature: 0.2 },
-            )
-            return assistantMessageText(msg)
-          } catch {
-            return ''
-          }
-        },
-        signal: parentAbort.signal,
-      }
-    : null
 
   const unsubscribe = session.subscribe((e: AgentSessionEvent) => {
     // Slice 2: pi's documented turn_start is the turn boundary, but the counter
@@ -772,7 +724,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
       const ame = e.assistantMessageEvent
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
-        assistantTextAccum += ame.delta
         deltaSeq++
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta, deltaSeq })
       }
@@ -789,10 +740,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
         if (am.errorMessage) lastErrorMessage = am.errorMessage
         // Context gauge: every assistant turn carries fresh provider usage.
         emitContextUsage(emit, sessionId, runId, session)
-        // Mirror host: trigger background review on each assistant turn end
-        if (memoryDeps && assistantTextAccum) {
-          onAssistantTurnEnd(memoryDeps, assistantTextAccum)
-        }
       }
     }
     if (e.type === 'auto_retry_end') {
@@ -861,34 +808,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     }
   })
 
-  // ── Memory learn: learning completion guard (hoisted so finally can skip double) ──
-  let learnDone = false
-
   try {
-    // Memory learn: reset + record user goal
-    if (memoryOn) {
-      resetMemoryLearn(sessionId)
-      onUserMessage(sessionId, goal)
-    }
-
     // Context gauge: seed the ring for this run (mirrors runPiGoal).
     emitContextUsage(emit, sessionId, runId, session)
 
-    await runWithTodoContext(sessionId, () =>
-      runWithSubagentContext(sessionId, () => session.prompt(goal)),
-    )
-
-    // ── End-of-run learn BEFORE any terminal emit ──
-    // Host must not see done until learn is complete, otherwise host may kill
-    // the worker before flushMemories/consolidate finish.
-    if (memoryDeps) {
-      try {
-        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
-      } catch {
-        // soft-fail — don't block done
-      }
-      learnDone = true
-    }
+    await session.prompt(goal)
 
     // Defer terminal emit until after busy=false so a back-to-back start
     // cannot race into 'worker busy'. Host finalizes on the event.
@@ -907,15 +831,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     emitContextUsage(emit, sessionId, runId, session)
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
   } catch (err) {
-    // ── End-of-run learn BEFORE any terminal emit ──
-    if (memoryDeps && !learnDone) {
-      try {
-        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
-      } catch {
-        // soft-fail
-      }
-      learnDone = true
-    }
     if (aborted) {
       return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'cancelled', ts: Date.now() })
     }
@@ -923,20 +838,14 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     return workerStampEvent(sessionId, runId, { sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
   } finally {
     unsubscribe()
-    // Drain children first (host approval still owns gated tools via IPC bridge).
-    await cancelAndDrainSubagents(sessionId, 'parent_end')
-    // Memory learn: if not yet done (error/throw path above), run best-effort.
-    // Must complete BEFORE parentAbort.abort() so the completeSimple signal is still live.
-    if (memoryDeps && !learnDone) {
-      try {
-        await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
-      } catch {
-        // soft-fail
-      }
-    }
+    // Subagent draining is pack-owned: the pack's pi-extension handles
+    // `agent_settled` (cancel + drain children) inside this same process.
     parentAbort.abort()
     // Slice 3.1: session residency — do NOT dispose; process exit / pool eviction recycles it.
     bridge.rejectAll('session ended')
+    // PORT B: fail-closed any in-flight pack host call so a pack awaiting a
+    // host reply cannot leak a promise across runs.
+    rejectAllWorkerHostCalls('session ended')
     // Do NOT null the singleton — keep instance for next run's closure validity.
     // Clear sender so stray late tool_result before next setSender is dropped.
     bridge.clearSender()
@@ -949,8 +858,6 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // params via workerStampEvent, never these globals, so it is unaffected.
     activeSessionId = null
     activeRunId = null
-    endTodoRunContext(sessionId)
-    endSubagentRunContext(sessionId)
   }
 }
 
@@ -1006,6 +913,10 @@ function main(): void {
   // — so they are intentionally NOT moved to boot.)
   startPiImport()
 
+  // PORT B: install the worker→host frame sender + reply router for pack
+  // pi-extension hostCall frames. The host answers with host_call_result.
+  setWorkerHostCallSender(send as (msg: unknown) => void)
+
   sandboxDebug('main:ready:before')
   send({ type: 'ready' })
   sandboxDebug('main:ready:after')
@@ -1024,6 +935,12 @@ function main(): void {
     // tool_result — route to bridge
     if (!busy && msg.type !== 'start' && msg.type !== 'tool_result') {
       // ignore; maybe a stray tool_result from a prior session
+    }
+
+    if (msg.type === 'host_call_result') {
+      // PORT B: reply to a worker-side pack extension hostCall.
+      resolveWorkerHostCall(msg)
+      return
     }
 
     if (msg.type === 'tool_result') {
@@ -1069,7 +986,8 @@ function main(): void {
 
     if (msg.type === 'abort') {
       aborted = true
-      if (activeSessionId) cancelAllSubagents(activeSessionId, 'parent_abort')
+      // Child draining is pack-owned: the abort settles this pi session, which
+      // fires the subagent pack's `agent_settled` hook in the same process.
       activeParentAbort?.abort()
       // Hold the queue across the abort so pi's post-run auto-continue can't send it.
       if (activeSession) void abortKeepingQueue(activeSession).catch(() => {})
@@ -1079,14 +997,26 @@ function main(): void {
     if (msg.type === 'cancel_subagents') {
       // main → worker broadcast: kill subagents running inside this worker
       // (contexts live on the worker side, so main's own loop sees nothing).
-      // Best-effort — never block or fatal the worker on subagent teardown.
+      // Slug-free: walk the modules THIS process already loaded, so whichever
+      // pack owns run-scoped children tears them down. FIX 5: never re-import
+      // by path — uninstall deletes the pack dir, and a disk scan then finds
+      // nothing while the live module still holds the children.
       const runId = msg.runId
       void (async () => {
         try {
-          const { cancelAllSubagentsEverywhere, cancelAndDrainSubagentsEverywhere } =
-            await import('../subagent/subagentStore')
-          cancelAllSubagentsEverywhere('plugin_disabled')
-          await cancelAndDrainSubagentsEverywhere('plugin_disabled')
+          for (const { mod } of listLoadedPackPiModules()) {
+            try {
+              const fn = (mod as { cancelAndDrainAll?: (reason: string) => Promise<void> } | null)
+                ?.cancelAndDrainAll
+              if (typeof fn === 'function') {
+                // Use the host-provided reason so uninstall and disable are not
+                // both logged as 'plugin_disabled'.
+                await fn.call(mod, msg.reason ?? 'plugin_disabled')
+              }
+            } catch {
+              /* one bad pack must not block the others */
+            }
+          }
         } catch (err) {
           log('[sandbox.worker] cancel_subagents failed:', err instanceof Error ? err.message : String(err))
         } finally {

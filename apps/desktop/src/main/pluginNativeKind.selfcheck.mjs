@@ -19,7 +19,7 @@ function check(cond,label){ if(cond) console.log('PASS:',label); else {failed++;
 
 // 1. PLUGIN_TOOL_KINDS includes native
 check(PLUGIN_TOOL_KINDS.includes('native'), 'PLUGIN_TOOL_KINDS includes native')
-check(PLUGIN_TOOL_KINDS.length===9, `kinds length 9 got ${PLUGIN_TOOL_KINDS.length}`)
+check(PLUGIN_TOOL_KINDS.length===6, `kinds length 6 got ${PLUGIN_TOOL_KINDS.length}`)
 
 // 2. validate kind native passes
 const ok = validatePluginToolSpec({name:'my-tool', description:'d', kind:'native', parameters:{type:'object',properties:{q:{type:'string'}}}})

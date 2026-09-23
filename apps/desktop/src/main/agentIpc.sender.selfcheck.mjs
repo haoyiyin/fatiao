@@ -32,15 +32,6 @@ registerHooks({
         shortCircuit: true,
       }
     }
-    // SubagentManager.ts uses TS parameter properties (unsupported in node's
-    // strip-only mode); stub its importer — agentIpc.ts only uses cancelAllSubagents.
-    if (url.includes('/agent/subagent/subagentStore.ts')) {
-      return {
-        format: 'module',
-        source: 'export function cancelAllSubagents() {}; export function clearSubagentSession(sessionId) {}',
-        shortCircuit: true,
-      }
-    }
     return nextLoad(url, context)
   },
 })

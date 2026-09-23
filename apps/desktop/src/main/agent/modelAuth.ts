@@ -82,15 +82,6 @@ export function listCustomModelMetas(): CustomModelMeta[] {
   return getMainSettings().customModels ?? []
 }
 
-export function saveCustomModelMetas(list: CustomModelMeta[]): void {
-  setMainSettings({ customModels: list })
-  try {
-    syncCustomModelsToModelsJson()
-  } catch {
-    /* fail-open — RPC child will surface Model not found if disk missed */
-  }
-}
-
 /**
  * Mirror settings.json customModels into agent/models.json so a fresh RPC
  * child (PI_CODING_AGENT_DIR only — no registerProvider) can resolve custom_*.

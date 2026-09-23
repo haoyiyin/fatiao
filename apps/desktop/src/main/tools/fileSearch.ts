@@ -21,12 +21,12 @@ function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
 }
 
-// Memory package disabled => hide agent/memory/ results from file.search/file.grep.
-// Results are relative to dataRoot, so compare against the relative marker.
+// Memory package disabled => hide its store from file.search/file.grep. Results are
+// relative to dataRoot, so compare against the relative marker (the store lives in
+// the pack dir now: agent/plugins/memory/data).
 function memoryHiddenFilter(): (p: string) => boolean {
   if (!dataRoot() || capabilityEnabled(dataRoot(), 'memory')) return () => true
-  const marker = 'agent/memory/'
-  return (p: string) => !p.toLowerCase().replace(/\\/g, '/').startsWith(marker)
+  return (p: string) => !p.toLowerCase().replace(/\\/g, '/').startsWith('agent/plugins/memory/data/')
 }
 
 async function getFinder(): Promise<FileFinder> {

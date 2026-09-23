@@ -76,7 +76,11 @@ export function validateClientJs(clientJs: string): void {
   }
 
   const styles = { insert: () => noop }
-  const host = { call: () => Promise.reject(new Error('no host half')) }
+  // PORT A dry-run stub: the real host.call routes to this pack's backend
+  // service via plugins:call; at author time no backend exists, so resolve a
+  // benign success envelope instead of rejecting so a client.js that probes
+  // the port still evaluates.
+  const host = { call: () => Promise.resolve({ ok: true, value: undefined }) }
   const harness = new Proxy(
     {},
     {
@@ -155,6 +159,10 @@ export function validateClientJs(clientJs: string): void {
     slots: { register },
     // Dry-run stub: real translation resolves at runtime via i18n.ts overlay.
     t: (key: string, _vars?: Record<string, string | number>): string => key,
+    // PORT A dry-run stub: real ctx.host.call routes to this pack's backend
+    // service via plugins:call. Author time has no backend, so resolve a benign
+    // success envelope (Value is undefined) instead of failing the dry-run.
+    host: { call: async (): Promise<{ ok: true; value: undefined }> => ({ ok: true, value: undefined }) },
   }
 
   try {

@@ -1,9 +1,11 @@
 /**
  * Electron host UI for ask_user_question HITL.
  * select/input/confirm → renderer Modal via agent:log kind=ask_user + agent:answer.
- * Runtime: native askUserTool (no external ask-user package / pi-tui).
+ * Runtime: the ask_user_question tool lives in the ask pack (pi-extension.js);
+ * this module is the shared host HITL plumbing (pending registry + run
+ * contexts) every ask surface uses, including the pack's api.askRaise.
  *
- * Multi-session by Map<sessionId, RunCtx> + AsyncLocalStorage (mirrors todoStore pattern).
+ * Multi-session by Map<sessionId, RunCtx> + AsyncLocalStorage.
  */
 import { randomUUID } from 'crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -132,32 +134,112 @@ function emitPrompt(p: PendingAsk): void {
   getMainWindow?.()?.webContents.send('agent:log', event)
 }
 
+/**
+ * Convenience entry point for callers that only need the user's answer (pack
+ * pi extensions, the host-side 'askRaise' service). Rejects with a clear error
+ * when no run context is active; otherwise resolves with the answer, or with
+ * undefined when the user cancels or the run tears the prompt down — so it can
+ * never hang. Lives AFTER emitPrompt so answerAskUser stays free of any
+ * run-context lookup (the trace uses the request-scoped emitter, never
+ * contexts.get): raising a prompt is a separate concern from answering one.
+ */
+export async function raiseAskUser(
+  payload: unknown,
+  sessionId?: string,
+): Promise<{ event: AgentEvent; answer: string | boolean | undefined }> {
+  const sid = sessionId ?? getCurrentAskUserSessionId()
+  const raised = raisePromptIntent(sid, payload)
+  if (!raised.ok) throw new Error(`askRaise failed: ${raised.error}`)
+  return { event: raised.event, answer: await raised.promise }
+}
+
+export type AskUserResult =
+  | { ok: true; event: AgentEvent; promise: Promise<string | boolean | undefined> }
+  | { ok: false; error: string }
+
+/**
+ * Raise a HITL prompt in the session's active run context. Shared entry point for
+ * ask_user_question (which drives it through the fake ExtensionUIContext below)
+ * and for pack pi extensions (api.askRaise / the host-side 'askRaise' service).
+ *
+ * Fail-closed, never throws: a missing run context, wrong prompt kind, or
+ * malformed options resolve to { ok:false, error }. The caller owns the
+ * returned promise; the request is cancelled (resolve undefined) by answerAskUser
+ * or by endAskUserRunContext when the session tears down, so a caller can never
+ * hang once the run ends.
+ */
+export function raisePromptIntent(
+  sessionId: string | undefined,
+  payload: unknown,
+): AskUserResult {
+  if (!sessionId) return { ok: false, error: 'no active ask-user session context' }
+  const ctx = contexts.get(sessionId)
+  if (!ctx) return { ok: false, error: 'no active ask-user run context for this session' }
+
+  const rec =
+    payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+  const rawKind = rec.kind ?? rec.askKind
+  const kind: AskUserPromptKind =
+    rawKind === 'input' || rawKind === 'confirm' || rawKind === 'select'
+      ? rawKind
+      : 'select'
+  const title = typeof rec.title === 'string' ? rec.title : ''
+  let options: string[] | undefined
+  if (Array.isArray(rec.options)) {
+    if (!rec.options.every((o) => typeof o === 'string')) {
+      return { ok: false, error: 'options must be an array of strings' }
+    }
+    options = rec.options as string[]
+  }
+  if (kind === 'select' && (!options || options.length < 2)) {
+    return { ok: false, error: 'select requires at least 2 options' }
+  }
+
+  const requestId = randomUUID()
+  const event: AgentEvent = {
+    sessionId: ctx.sessionId,
+    runId: ctx.runId,
+    kind: 'ask_user',
+    ts: Date.now(),
+    requestId,
+    askKind: kind,
+    title,
+    options,
+    placeholder: typeof rec.placeholder === 'string' ? rec.placeholder : undefined,
+    message: typeof rec.message === 'string' ? rec.message : undefined,
+  }
+
+  const p: PendingAsk = {
+    requestId,
+    sessionId: ctx.sessionId,
+    runId: ctx.runId,
+    kind,
+    title,
+    options,
+    placeholder: event.placeholder,
+    message: event.message,
+    resolve: () => {},
+  }
+  // Bind the resolver after constructing p so the pending record shape stays a
+  // single literal (answer/cancel call p.resolve).
+  const promise = new Promise<string | boolean | undefined>((resolve) => {
+    p.resolve = (v) => resolve(v)
+  })
+  pending.set(requestId, p)
+  emitPrompt(p)
+
+  return { ok: true, event, promise }
+}
+
 function waitPrompt<T extends string | boolean | undefined>(
   sessionId: string,
   kind: AskUserPromptKind,
   title: string,
   extra: { options?: string[]; placeholder?: string; message?: string } = {},
 ): Promise<T> {
-  const ctx = contexts.get(sessionId)
-  if (!ctx) {
-    return Promise.resolve(undefined as T)
-  }
-  const requestId = randomUUID()
-  return new Promise<T>((resolve) => {
-    const p: PendingAsk = {
-      requestId,
-      sessionId: ctx.sessionId,
-      runId: ctx.runId,
-      kind,
-      title,
-      options: extra.options,
-      placeholder: extra.placeholder,
-      message: extra.message,
-      resolve: (v) => resolve(v as T),
-    }
-    pending.set(requestId, p)
-    emitPrompt(p)
-  })
+  const raised = raisePromptIntent(sessionId, { kind, title, ...extra })
+  if (!raised.ok) return Promise.resolve(undefined as T)
+  return raised.promise as Promise<T>
 }
 
 /**

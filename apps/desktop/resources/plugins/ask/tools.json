@@ -1,35 +1,3 @@
 {
-  "tools": [
-    {
-      "name": "question",
-      "kind": "ask",
-      "description": "Ask the user a clarifying question via a modal when their intent is ambiguous, required parameters/paths/files are missing, or a risky/irreversible action needs confirmation. Mirrors the builtin ask_user_question HITL flow. This is a DYNAMIC tool: pass a specific `question` (the prompt, string), `header` (short ≤16-char label, string), and `options` (2–4 choices, each {label ≤60 chars, description}) as tool-call arguments for the current situation. Omit them to use the tool's built-in defaults. Do NOT use it when the answer is directly answerable from context, the request is unambiguous, or the action is trivial/reversible — just do it.",
-      "question": "需要更多信息，请选择",
-      "header": "提问",
-      "options": [
-        { "label": "继续", "description": "按当前理解继续执行" },
-        { "label": "先停下", "description": "暂停并等待用户澄清意图" }
-      ],
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "question": { "type": "string", "description": "The question/prompt to show the user (string)." },
-          "header": { "type": "string", "description": "Short ≤16-char label shown above the question (string)." },
-          "options": {
-            "type": "array",
-            "minItems": 2,
-            "maxItems": 4,
-            "items": {
-              "type": "object",
-              "properties": {
-                "label": { "type": "string", "maxLength": 60 },
-                "description": { "type": "string" }
-              },
-              "required": ["label", "description"]
-            }
-          }
-        }
-      }
-    }
-  ]
+  "tools": []
 }

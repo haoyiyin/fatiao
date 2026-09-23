@@ -33,23 +33,9 @@ export type HostToWorker =
       kbs?: Array<{ id: string; name: string }>
       /** Fingerprint of toolParameters for session reuse freshness (slice-2). */
       toolParametersHash?: string
-      /** Mirror of last known TaskState so worker rehydrates after restart. */
-      initialTodoState?: {
-        tasks: Array<{
-          id: number
-          subject: string
-          status: 'pending' | 'in_progress' | 'completed' | 'deleted'
-          description?: string
-          activeForm?: string
-          blockedBy?: number[]
-          owner?: string
-          metadata?: Record<string, unknown>
-        }>
-        nextId: number
-      }
     }
   | { type: 'abort' }
-  | { type: 'cancel_subagents'; runId?: string }
+  | { type: 'cancel_subagents'; runId?: string; reason?: string }
   | { type: 'tool_result'; callId: string; ok: boolean; value?: unknown; message?: string }
   // Slice 1b: worker branch wired here; inproc runPiGoal already handles steer in main.
   | { type: 'steer'; requestId: string; text: string; attachments?: { name: string; relPath: string; size?: number }[] }
@@ -61,6 +47,9 @@ export type HostToWorker =
   | { type: 'clearQueue'; requestId: string }
   // C2 slice-1: import async-job done notification (host→worker informational; slice-2 may push card)
   | { type: 'import_job_done'; jobId: string; status: 'done' | 'error' | 'cancelled'; artifactId?: string; error?: string }
+  // PORT B: host-side reply to a worker pack-extension hostCall. `slug` is
+  // echoed back so the worker can route the value to the requesting pack.
+  | { type: 'host_call_result'; requestId: string; slug: string; ok: boolean; value?: unknown; error?: string }
 
 export type WorkerToHost =
   | { type: 'event'; event: AgentEvent }
@@ -85,6 +74,10 @@ export type WorkerToHost =
   // Slice 2: optional turn identity (mirrors AgentEvent.turnId/turnSeq); old
   // text-only frames remain parseable. Identity is NOT added to queueUpdate.
   | { type: 'userMessage'; text: string; turnId?: string; turnSeq?: number }
+  // PORT B: a worker-side pack pi extension calls a host service. `slug` names
+  // the pack so the host can bind it as the caller (and enforce its own
+  // allowlist); the reply is host_call_result above. Fail-closed host side.
+  | { type: 'host_call'; requestId: string; slug: string; name: string; args?: unknown }
 
 export function encode(msg: HostToWorker | WorkerToHost): string {
   return JSON.stringify(msg) + '\n'

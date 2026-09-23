@@ -2,7 +2,6 @@
 // Two-section UI migrated from renderer/src/layout/EvolutionSection.tsx.
 return (ctx) => {
   const { slots, t } = ctx
-  const api = (typeof window !== 'undefined' && window.api) || {}
   const message = antd.message
   const KINDS = ['prompt', 'skill', 'subagent']
 
@@ -25,35 +24,27 @@ return (ctx) => {
     const refresh = React.useCallback((withRefinements) => {
       setLoading(true)
       return Promise.all([
-        typeof api.harnessStats === 'function' ? api.harnessStats() : Promise.resolve(null),
-        typeof api.harnessEntries === 'function' ? api.harnessEntries() : Promise.resolve(null),
-        withRefinements && typeof api.harnessRefinements === 'function'
-          ? api.harnessRefinements(50)
-          : Promise.resolve(null),
-      ]).then(([statsRes, entriesRes, refsRes]) => {
+        ctx.host.call('harnessStats', {}),
+        ctx.host.call('harnessEntries', {}),
+        withRefinements ? ctx.host.call('harnessRefinements', { limit: 50 }) : Promise.resolve(null),
+      ]).then(([statsValue, entriesValue, refsValue]) => {
         if (
-          !statsRes || !statsRes.ok || !statsRes.value ||
-          !entriesRes || !entriesRes.ok || !entriesRes.value ||
-          (withRefinements && (!refsRes || !refsRes.ok || !refsRes.value))
+          !statsValue || !entriesValue ||
+          (withRefinements && !refsValue)
         ) {
           setLoadFailed(true)
-          message.error(
-            (statsRes && statsRes.message) ||
-            (entriesRes && entriesRes.message) ||
-            (refsRes && refsRes.message) ||
-            t('plugin.evolution.loadError'),
-          )
+          message.error(t('plugin.evolution.loadError'))
           return
         }
         setLoadFailed(false)
-        setStatsValue(statsRes.value)
-        setEntries(entriesRes.value)
-        if (withRefinements && refsRes && refsRes.value) {
-          setRefinements(refsRes.value.refinements || [])
+        setStatsValue(statsValue)
+        setEntries(entriesValue)
+        if (withRefinements && refsValue) {
+          setRefinements(refsValue.refinements || [])
         }
-      }).catch(() => {
+      }).catch((err) => {
         setLoadFailed(true)
-        message.error(t('plugin.evolution.loadError'))
+        message.error((err && err.message) || t('plugin.evolution.loadError'))
       }).finally(() => setLoading(false))
     }, [])
 
@@ -63,25 +54,19 @@ return (ctx) => {
 
     const handleRollback = React.useCallback((id) => {
       setRollingBack(true)
-      Promise.resolve(api.harnessRollback(id)).then((res) => {
-        if (res && res.ok) {
-          message.success(t('plugin.evolution.rollbackSuccess'))
-          return refresh(true)
-        }
-        message.error((res && res.message) || t('plugin.evolution.rollbackError'))
-      }).catch(() => message.error(t('plugin.evolution.rollbackError')))
+      Promise.resolve(ctx.host.call('harnessRollback', { refinementId: id })).then(() => {
+        message.success(t('plugin.evolution.rollbackSuccess'))
+        return refresh(true)
+      }).catch((err) => message.error((err && err.message) || t('plugin.evolution.rollbackError')))
         .finally(() => setRollingBack(false))
     }, [refresh])
 
     const handleRemove = React.useCallback((kind, id) => {
       setRemoving(true)
-      Promise.resolve(api.harnessRemove({ kind, id })).then((res) => {
-        if (res && res.ok) {
-          message.success(t('plugin.evolution.removeSuccess'))
-          return refresh(false)
-        }
-        message.error((res && res.message) || t('plugin.evolution.removeError'))
-      }).catch(() => message.error(t('plugin.evolution.removeError')))
+      Promise.resolve(ctx.host.call('harnessRemove', { kind, id })).then(() => {
+        message.success(t('plugin.evolution.removeSuccess'))
+        return refresh(false)
+      }).catch((err) => message.error((err && err.message) || t('plugin.evolution.removeError')))
         .finally(() => setRemoving(false))
     }, [refresh])
 

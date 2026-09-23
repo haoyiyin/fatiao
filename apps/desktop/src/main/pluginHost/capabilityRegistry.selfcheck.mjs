@@ -283,7 +283,7 @@ function readSrc(rel) {
 const pluginRuntimeSrc = readSrc('apps/desktop/src/main/pluginRuntime.ts')
 const desktopBranch = pluginRuntimeSrc.slice(
   pluginRuntimeSrc.indexOf("spec.kind === 'desktop'"),
-  pluginRuntimeSrc.indexOf("spec.kind === 'todo'"),
+  pluginRuntimeSrc.indexOf("spec.kind === 'native'"),
 )
 check(
   'static: pluginRuntime desktop branch maps target via toolCapability',

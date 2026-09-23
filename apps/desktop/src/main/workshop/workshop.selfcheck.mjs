@@ -73,7 +73,7 @@ const {
   stagedContentBytes,
 } = await import('./workshopPublish.ts')
 
-const { derivePackageSlug, restoreParkedPluginConfig, dirSignature, hashPackageDir, readSubscriptions } =
+const { derivePackageSlug, restoreParkedPluginState, dirSignature, hashPackageDir, readSubscriptions } =
   await import('./workshopInstall.ts')
 
 let failed = 0
@@ -232,20 +232,28 @@ try {
   rmSync(slugRoot, { recursive: true, force: true })
 }
 
-// ── restoreParkedPluginConfig keeps secrets across reinstall ──
+// ── restoreParkedPluginState keeps user state across reinstall ──
+// config.json = secrets, data/ = the pack's runtime store. A workshop update must
+// preserve BOTH or a reinstall silently destroys the user's memory/history.
 const reinstallRoot = mkdtempSync(joinPath(tmpdir(), 'workshop-reinstall-'))
 try {
   const parked = joinPath(reinstallRoot, 'parked')
   const dest = joinPath(reinstallRoot, 'dest')
-  mkdirSync(parked, { recursive: true })
+  mkdirSync(joinPath(parked, 'data'), { recursive: true })
   mkdirSync(dest, { recursive: true })
   writeFileSync(joinPath(parked, 'config.json'), '{"api-key":"SECRET"}', 'utf-8')
+  writeFileSync(joinPath(parked, 'data', 'MEMORY.md'), 'user prefers terse', 'utf-8')
   writeFileSync(joinPath(dest, 'PLUGIN.md'), '---\nname: x\n---\n', 'utf-8')
-  restoreParkedPluginConfig(parked, dest)
+  restoreParkedPluginState(parked, dest)
   check(
     existsSync(joinPath(dest, 'config.json')) &&
       readFileSync(joinPath(dest, 'config.json'), 'utf-8').includes('SECRET'),
-    'restoreParkedPluginConfig copies parked config.json',
+    'restoreParkedPluginState copies parked config.json',
+  )
+  check(
+    existsSync(joinPath(dest, 'data', 'MEMORY.md')) &&
+      readFileSync(joinPath(dest, 'data', 'MEMORY.md'), 'utf-8').includes('terse'),
+    'restoreParkedPluginState copies the pack data/ store',
   )
 } finally {
   rmSync(reinstallRoot, { recursive: true, force: true })

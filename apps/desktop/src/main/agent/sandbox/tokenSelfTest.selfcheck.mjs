@@ -69,17 +69,6 @@ registerHooks({
         shortCircuit: true,
       }
     }
-    if (url.includes('/agent/subagent/subagentStore.ts')) {
-      return {
-        format: 'module',
-        source:
-          'export function cancelAllSubagents() {}\n' +
-          // sessionIpc.ts imports clearSubagentSession from subagentStore.ts;
-          // provide a matching minimal stub (real signature: (sessionId: string) => void).
-          'export function clearSubagentSession(sessionId) {}',
-        shortCircuit: true,
-      }
-    }
     return nextLoad(url, context)
   },
 })

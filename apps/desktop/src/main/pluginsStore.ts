@@ -27,6 +27,7 @@ import {
 import { PLUGIN_ERR, PLUGIN_ERR_ZH } from './pluginHost/pluginErrors'
 import { isSafeSlug, validParamSchema, validatePluginToolSpec } from './pluginToolSpec'
 import { emitHostLifecycle } from './plugins/hostBridge'
+import { cancelAndDrainAll } from './pluginHost/packHooks'
 
 // ── Types ──
 
@@ -1225,15 +1226,13 @@ export function setPluginConfig(
  * Non-fatal: each step is logged and swallowed so the caller still completes.
  */
 async function drainRunningSubagents(dataRoot: string, reason: string): Promise<void> {
-  try {
-    const { cancelAndDrainSubagentsEverywhere } = await import('./agent/subagent/subagentStore')
-    await cancelAndDrainSubagentsEverywhere(reason)
-  } catch (e) {
-    console.warn(`[plugins] cancelAndDrainSubagentsEverywhere failed (${reason})`, e)
-  }
+  // In-process managers are pack-owned (subagent pack registers the
+  // `cancelAndDrain` service); the host reaches them through the generic
+  // cross-pack seam. Fail-soft when the pack is already gone.
+  await cancelAndDrainAll(reason)
   try {
     const { cancelSubagentsInAllWorkers } = await import('./agent/sandbox/workerHost')
-    await cancelSubagentsInAllWorkers()
+    await cancelSubagentsInAllWorkers(reason)
   } catch (e) {
     console.warn(`[plugins] cancelSubagentsInAllWorkers failed (${reason})`, e)
   }
@@ -1276,18 +1275,40 @@ function wipeSessionPiSubagents(dataRoot: string): void {
 }
 
 /**
+ * Delete a pack directory, retrying transient locks (FIX 10). Windows: sqlite
+ * opens without FILE_SHARE_DELETE, and Defender / Steam Auto-Cloud scan files
+ * right after writes, so a single rmSync can fail with EBUSY/EPERM. Mirrors the
+ * session store's removeSessionFolder: retry, second attempt, then verify.
+ */
+function removePluginDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 })
+  } catch (err) {
+    console.warn(`[plugins] rmSync ${dir} failed, retrying:`, err)
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 240 })
+    } catch (err2) {
+      console.error(`[plugins] pack dir left behind: ${dir}`, err2)
+    }
+  }
+  if (existsSync(dir)) {
+    console.warn(`[plugins] pack dir still exists after removal attempts: ${dir}`)
+  }
+}
+
+/**
  * Dispatch one declarative purge key to its cleanup hook. Dynamic imports
  * keep the ESM selfcheck chain from exploding. Each step is non-fatal.
  */
 async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
   switch (key) {
     case 'memory':
-      try {
-        const { clearMemoryData } = await import('./memoryStore')
-        clearMemoryData(dataRoot)
-      } catch (e) {
-        console.warn('[plugins] clearMemoryData failed on uninstall', e)
-      }
+    case 'evolution':
+      // The stores now live in the pack's own data/ dir and are deleted with the
+      // pack directory itself (rmSync in removePlugin). The old agent/memory and
+      // agent/harness host stores are gone; nothing to clean here. The KEY stays
+      // valid in the schema for manifests that declare it (and for symmetry with
+      // knowledge/jobs), and the pack-dir removal is the actual purge.
       break
     case 'knowledge':
       try {
@@ -1305,25 +1326,11 @@ async function runPurgeHook(dataRoot: string, key: PurgeKey): Promise<void> {
         console.warn('[plugins] clearPluginJobs failed on uninstall', e)
       }
       break
-    case 'evolution':
-      try {
-        const { clearEvolutionMaterialization } = await import('./agent/harness/evolutionStore')
-        // await is REQUIRED: async rm must complete before removePlugin resolves
-        // (selfcheck P1b-2 asserts the dir is gone right after; a floating
-        // promise here made this purge racy — dir could outlive the await).
-        await clearEvolutionMaterialization(dataRoot)
-      } catch (e) {
-        console.warn('[plugins] clearEvolutionMaterialization failed on uninstall', e)
-      }
-      try {
-        const { clearHarnessData } = await import('./agent/harness/harnessStore')
-        await clearHarnessData(dataRoot)
-      } catch (e) {
-        console.warn('[plugins] clearHarnessData failed on uninstall', e)
-      }
-      break
     case 'subagents':
-      await drainRunningSubagents(dataRoot, 'plugin_uninstall')
+      // The drain runs earlier in removePlugin, BEFORE the backend is disposed
+      // and the dir removed (FIX 5) — the cross-pack service seam is already
+      // gone by the time this hook fires. Only the host-side workdir wipe is
+      // left here.
       try {
         wipeSessionPiSubagents(dataRoot)
       } catch (e) {
@@ -1367,7 +1374,7 @@ export function setPluginEnabled(
   // cycle (pluginRuntime imports pluginsStore).
   if (enabled) {
     void import('./pluginRuntime')
-      .then((rt) => rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug))
+      .then((rt) => rt.loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot))
       .then(() => emitHostLifecycle({ type: 'plugin-enabled' }))
       .catch((err) => console.error(`[plugins] enable backend for ${row.slug} failed:`, err))
   } else {
@@ -1392,18 +1399,16 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   const pluginDir = resolveUnder(root, slug)
   if (!existsSync(pluginDir)) return
 
-  // Read the manifest BEFORE rmSync so we can collect this pack's declarative
-  // purge keys (manifest.purge). The cleanup hooks must know what data this
-  // pack owned before the dir is gone.
+  // Read the manifest BEFORE disposing or deleting anything so we can collect
+  // this pack's declarative purge keys (manifest.purge). The cleanup hooks must
+  // know what data this pack owned before the dir is gone.
   const manifest = readPluginManifestFile(pluginDir)
   const purgeKeys = manifest?.purge ?? []
   const isSubagentCapability = manifest?.capabilities?.subagent === true
 
-  rmSync(pluginDir, { recursive: true, force: true })
-
   // Tombstone every removed slug so future bundled seeds (any slug)
   // never resurrect it. Bundled packs are ordinary assets — no privilege.
-  // Written synchronously (before any purge await) so a non-awaited call
+  // Written synchronously (before any await) so a non-awaited call
   // still leaves the tombstone before its promise resolves.
   {
     const tombPath = join(pluginsRoot(dataRoot), 'uninstalled.json')
@@ -1430,11 +1435,19 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
     purgeKeys.push('subagents')
   }
 
-  // S8: dispose the pack's backend (stops its tick via the returned disposer)
-  // BEFORE purging its data. The purge itself stays on the host store
-  // (clearPluginJobs in pluginHost/purgeJobs) per the S8 plan — once the pack is
-  // uninstalled its backend is gone and its service unreachable, so purge must
-  // NOT go through the pack. Dynamic import avoids a static cycle with
+  // FIX 5: drain running subagents BEFORE the backend is disposed and the pack
+  // dir removed. The pack-owned managers are reached through the cross-pack
+  // service seam (invokeServiceByName('cancelAndDrain')), which dies together
+  // with the pack's registrations and its directory; the worker broadcast is
+  // issued here too, while a broadcast can still find the live module.
+  if (purgeKeys.includes('subagents')) {
+    await drainRunningSubagents(dataRoot, 'plugin_uninstall')
+  }
+
+  // FIX 10: give the pack its dispose signal — every disposer it registered —
+  // BEFORE its directory is deleted, so it can flush + close native handles
+  // (sqlite on win32 opens without FILE_SHARE_DELETE). Generic per-pack seam:
+  // no slug special-casing. Dynamic import avoids a static cycle with
   // pluginRuntime.
   await import('./pluginRuntime')
     .then((rt) => rt.disposePackBackend(slug))
@@ -1445,6 +1458,10 @@ export async function removePlugin(dataRoot: string, pluginIdOrSlug: string): Pr
   for (const key of purgeKeys) {
     await runPurgeHook(dataRoot, key)
   }
+
+  // FIX 10: deletion last, with retries — a not-yet-released handle must not
+  // leave a half-alive pack dir behind.
+  removePluginDir(pluginDir)
 }
 
 export function listEnabledPluginMetas(dataRoot: string): PluginRow[] {

@@ -1,0 +1,444 @@
+// Session FTS index: lazy walk dataRoot/sessions/**/pi-sessions/*, parse
+// JSONL/JSON messages, upsert into sessions + messages + message_fts.
+// Faithful port of src/main/agent/memory/sessionIndex.ts (DB lives in the pack
+// data dir now; the session tree still lives under the Fatiao data root).
+
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
+import { join, extname, dirname } from 'node:path'
+import { openMemoryDb } from './memoryDb.js'
+
+function sanitizeFtsQuery(query) {
+  let cleaned = query
+    .replace(/['"]/g, ' ')
+    .replace(/[^a-zA-Z0-9\u00C0-\u024F\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF _-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return '""'
+  const words = cleaned.split(/\s+/).filter(Boolean)
+  if (words.length === 0) return '""'
+  return words.join(' ')
+}
+
+export function parseMessageLine(line) {
+  if (!line || !line.trim()) return null
+  let obj
+  try {
+    obj = JSON.parse(line)
+  } catch {
+    return null
+  }
+
+  let inner = obj
+  if (obj.type === 'message' && typeof obj.role === 'string') {
+    // inner is already good
+  } else if (typeof obj.role === 'string') {
+    // bare { role, content }
+  } else {
+    return null
+  }
+
+  const role = String(inner.role ?? 'unknown').toLowerCase()
+  const content = inner.content
+
+  let text = null
+
+  if (typeof content === 'string') {
+    text = content
+  } else if (Array.isArray(content)) {
+    const parts = []
+    for (const part of content) {
+      if (typeof part === 'string') {
+        parts.push(part)
+      } else if (typeof part === 'object' && part !== null) {
+        if (part.type === 'text' && typeof part.text === 'string') {
+          parts.push(part.text)
+        }
+      }
+    }
+    text = parts.join('\n')
+  }
+
+  if (!text || !text.trim()) return null
+
+  let ts
+  if (typeof inner.ts === 'number') ts = inner.ts
+  else if (typeof inner.timestamp === 'number') ts = inner.timestamp
+  else if (typeof inner.created_at === 'number') ts = inner.created_at
+
+  return { role, text, ts }
+}
+
+function parseJsonFile(filePath) {
+  try {
+    const raw = readFileSync(filePath, 'utf8')
+    let data
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      return []
+    }
+
+    if (Array.isArray(data)) {
+      const msgs = []
+      for (const item of data) {
+        const parsed = parseMessageLine(JSON.stringify(item))
+        if (parsed) msgs.push(parsed)
+      }
+      return msgs
+    }
+
+    const parsed = parseMessageLine(JSON.stringify(data))
+    return parsed ? [parsed] : []
+  } catch {
+    return []
+  }
+}
+
+function parseJsonlFile(filePath) {
+  try {
+    const raw = readFileSync(filePath, 'utf8')
+    const lines = raw.split(/\r?\n/)
+    const msgs = []
+    for (const line of lines) {
+      const parsed = parseMessageLine(line)
+      if (parsed) msgs.push(parsed)
+    }
+    return msgs
+  } catch {
+    return []
+  }
+}
+
+function collectPiSessionFiles(piSessionsDir, sessionId, maxFiles, results) {
+  try {
+    const files = readdirSync(piSessionsDir)
+    for (const file of files) {
+      if (results.length >= maxFiles) return
+      const filePath = join(piSessionsDir, file)
+      let fileSt
+      try {
+        fileSt = statSync(filePath)
+      } catch {
+        continue
+      }
+      if (!fileSt.isFile()) continue
+
+      results.push({ sessionId, filePath, mtime: fileSt.mtimeMs })
+    }
+  } catch {
+    // skip unreadable pi-sessions dir
+  }
+}
+
+function walkSessionDirs(dataRoot, opts) {
+  const sessionsDir = join(dataRoot, 'sessions')
+  if (!existsSync(sessionsDir)) return []
+
+  const maxFiles = opts.maxFiles ?? 50
+  const results = []
+
+  try {
+    const entries = readdirSync(sessionsDir)
+
+    // Pass 1: two-level layout — date dirs (YYYYMMDD) → session folders → pi-sessions/
+    const dateDirPattern = /^\d{8}$/
+    for (const entry of entries) {
+      if (results.length >= maxFiles) break
+      if (!dateDirPattern.test(entry)) continue
+      const dateDir = join(sessionsDir, entry)
+      let dateSt
+      try {
+        dateSt = statSync(dateDir)
+      } catch {
+        continue
+      }
+      if (!dateSt.isDirectory()) continue
+
+      let sessionFolders
+      try {
+        sessionFolders = readdirSync(dateDir)
+      } catch {
+        continue
+      }
+
+      for (const folderName of sessionFolders) {
+        if (results.length >= maxFiles) break
+        const folderPath = join(dateDir, folderName)
+        let folderSt
+        try {
+          folderSt = statSync(folderPath)
+        } catch {
+          continue
+        }
+        if (!folderSt.isDirectory()) continue
+
+        const piSessionsDir = join(folderPath, 'pi-sessions')
+        if (!existsSync(piSessionsDir)) continue
+
+        let piSt
+        try {
+          piSt = statSync(piSessionsDir)
+        } catch {
+          continue
+        }
+        if (!piSt.isDirectory()) continue
+
+        const sessionId = `${entry}/${folderName}`
+        collectPiSessionFiles(piSessionsDir, sessionId, maxFiles, results)
+      }
+    }
+
+    // Pass 2: legacy one-level layout — only entries that didn't match YYYYMMDD
+    for (const entry of entries) {
+      if (results.length >= maxFiles) break
+      if (dateDirPattern.test(entry)) continue
+
+      const entryPath = join(sessionsDir, entry)
+      let st
+      try {
+        st = statSync(entryPath)
+      } catch {
+        continue
+      }
+      if (!st.isDirectory()) continue
+
+      const piSessionsDir = join(entryPath, 'pi-sessions')
+      if (!existsSync(piSessionsDir)) continue
+
+      let piSt
+      try {
+        piSt = statSync(piSessionsDir)
+      } catch {
+        continue
+      }
+      if (!piSt.isDirectory()) continue
+
+      collectPiSessionFiles(piSessionsDir, entry, maxFiles, results)
+    }
+  } catch {
+    // Directory walk failed — no sessions indexed
+  }
+
+  return results
+}
+
+let _lastFingerprint = null
+let _indexing = null
+
+function computeSessionsFingerprint(dataRoot, maxFiles) {
+  const sessionsDir = join(dataRoot, 'sessions')
+  if (!existsSync(sessionsDir)) return null
+
+  let maxMtime = 0
+  let dirCount = 0
+
+  try {
+    let sessionsSt
+    try {
+      sessionsSt = statSync(sessionsDir)
+    } catch {
+      return null
+    }
+    if (sessionsSt.mtimeMs > maxMtime) maxMtime = sessionsSt.mtimeMs
+
+    const entries = readdirSync(sessionsDir)
+    const dateDirPattern = /^\d{8}$/
+
+    for (const entry of entries) {
+      if (dirCount >= maxFiles) break
+
+      const entryPath = join(sessionsDir, entry)
+      let entrySt
+      try {
+        entrySt = statSync(entryPath)
+      } catch {
+        continue
+      }
+      if (!entrySt.isDirectory()) continue
+      if (entrySt.mtimeMs > maxMtime) maxMtime = entrySt.mtimeMs
+
+      if (dateDirPattern.test(entry)) {
+        let sessionFolders
+        try {
+          sessionFolders = readdirSync(entryPath)
+        } catch {
+          continue
+        }
+        for (const folderName of sessionFolders) {
+          if (dirCount >= maxFiles) break
+          const folderPath = join(entryPath, folderName)
+          let folderSt
+          try {
+            folderSt = statSync(folderPath)
+          } catch {
+            continue
+          }
+          if (!folderSt.isDirectory()) continue
+          if (folderSt.mtimeMs > maxMtime) maxMtime = folderSt.mtimeMs
+
+          const piSessionsDir = join(folderPath, 'pi-sessions')
+          let piSt
+          try {
+            piSt = statSync(piSessionsDir)
+          } catch {
+            continue
+          }
+          if (!piSt.isDirectory()) continue
+          if (piSt.mtimeMs > maxMtime) maxMtime = piSt.mtimeMs
+          dirCount++
+        }
+      } else {
+        const piSessionsDir = join(entryPath, 'pi-sessions')
+        let piSt
+        try {
+          piSt = statSync(piSessionsDir)
+        } catch {
+          continue
+        }
+        if (!piSt.isDirectory()) continue
+        if (piSt.mtimeMs > maxMtime) maxMtime = piSt.mtimeMs
+        dirCount++
+      }
+    }
+  } catch {
+    return null
+  }
+
+  return { maxMtime, dirCount }
+}
+
+export function ensureSessionIndex(dataRoot, dir, opts) {
+  const maxFiles = opts?.maxFiles ?? 50
+  const maxMsgs = opts?.maxMsgs ?? 5000
+
+  if (!opts?.force && _lastFingerprint) {
+    const fp = computeSessionsFingerprint(dataRoot, maxFiles)
+    if (fp && fp.maxMtime === _lastFingerprint.maxMtime && fp.dirCount === _lastFingerprint.dirCount) {
+      return // tree unchanged
+    }
+  }
+
+  const db = openMemoryDb(dir)
+  if (!db) return
+
+  let totalMsgs = 0
+
+  const sessionFiles = walkSessionDirs(dataRoot, { maxFiles, maxMsgs })
+
+  let walkMaxMtime = 0
+  let walkDirCount = 0
+  const seenDirs = new Set()
+
+  for (const { sessionId, filePath, mtime } of sessionFiles) {
+    if (totalMsgs >= maxMsgs) break
+    if (mtime > walkMaxMtime) walkMaxMtime = mtime
+
+    const d = dirname(filePath)
+    if (d && !seenDirs.has(d)) {
+      seenDirs.add(d)
+      walkDirCount++
+    }
+
+    const ext = extname(filePath).toLowerCase()
+
+    db.prepare('DELETE FROM messages WHERE session_id = ?').run(sessionId)
+    db.prepare('DELETE FROM message_fts WHERE session_id = ?').run(sessionId)
+
+    db.prepare('INSERT OR REPLACE INTO sessions (id, path, mtime) VALUES (?, ?, ?)').run(
+      sessionId,
+      filePath,
+      Math.floor(mtime),
+    )
+
+    let msgs
+    if (ext === '.jsonl') {
+      msgs = parseJsonlFile(filePath)
+    } else if (ext === '.json') {
+      msgs = parseJsonFile(filePath)
+    } else {
+      continue
+    }
+
+    for (const msg of msgs) {
+      if (totalMsgs >= maxMsgs) break
+
+      const ins = db.prepare('INSERT INTO messages (session_id, role, content, ts) VALUES (?, ?, ?, ?)').run(
+        sessionId,
+        msg.role,
+        msg.text,
+        msg.ts ?? null,
+      )
+
+      const msgId = Number(ins.lastInsertRowid)
+
+      db.prepare('INSERT INTO message_fts (rowid, content, role, session_id) VALUES (?, ?, ?, ?)').run(
+        msgId,
+        msg.text,
+        msg.role,
+        sessionId,
+      )
+
+      totalMsgs++
+    }
+  }
+
+  _lastFingerprint = { maxMtime: walkMaxMtime, dirCount: walkDirCount }
+}
+
+export function searchSessions(dataRoot, dir, opts) {
+  ensureSessionIndex(dataRoot, dir)
+
+  const db = openMemoryDb(dir)
+  if (!db) return { ok: false, error: 'database unavailable' }
+
+  try {
+    const sanitized = sanitizeFtsQuery(opts.query)
+    const limit = opts.limit ?? 10
+    const snippetChars = opts.snippetChars ?? 1200
+
+    const whereClauses = ['message_fts MATCH ?']
+    const bindValues = [sanitized]
+
+    if (opts.role) {
+      whereClauses.push('message_fts.role = ?')
+      bindValues.push(opts.role)
+    }
+
+    const where = whereClauses.join(' AND ')
+
+    const rows = db.prepare(
+      `SELECT content, role, session_id FROM message_fts WHERE ${where} LIMIT ?`,
+    ).all(...bindValues, limit)
+
+    if (rows.length === 0) {
+      return { ok: true, results: [] }
+    }
+
+    const results = []
+    for (const row of rows) {
+      const session = db.prepare('SELECT path FROM sessions WHERE id = ?').get(row.session_id)
+
+      const snippet = row.content.length > snippetChars ? row.content.slice(0, snippetChars) : row.content
+
+      results.push({
+        session_id: row.session_id,
+        session_path: session?.path ?? '',
+        snippet,
+        role: row.role || undefined,
+      })
+    }
+
+    return { ok: true, results }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export function isSessionIndexReady() {
+  return _lastFingerprint !== null
+}
+
+export function resetSessionIndex() {
+  _lastFingerprint = null
+  _indexing = null
+}

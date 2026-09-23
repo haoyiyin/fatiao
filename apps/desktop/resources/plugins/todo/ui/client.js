@@ -3,7 +3,7 @@
 // top-level-await. React + antd arrive as closure symbols (see
 // automation/ui/client.js). No host code changes.
 return (ctx) => {
-  const { slots, t } = ctx
+  const { slots, t, host } = ctx
   const api = (typeof window !== 'undefined' && window.api) || {}
 
   const STATUS_COLOR = {
@@ -31,10 +31,10 @@ return (ctx) => {
 
     const refresh = React.useCallback(() => {
       if (!sessionId) return
-      Promise.resolve(api.pluginTodoList({ sessionId }))
-        .then((res) => {
-          if (res && res.ok && res.value && Array.isArray(res.value.tasks)) {
-            setTasks(res.value.tasks)
+      Promise.resolve(host.call('todoList', { sessionId }))
+        .then((value) => {
+          if (value && Array.isArray(value.tasks)) {
+            setTasks(value.tasks)
           }
         })
         .catch(() => {})
@@ -76,17 +76,13 @@ return (ctx) => {
           : task.status === 'in_progress'
             ? 'completed'
             : 'pending'
-      Promise.resolve(
-        api.pluginTodoUpdate({ ...(sessionId ? { sessionId } : {}), id: task.id, status: next }),
-      )
+      Promise.resolve(host.call('todoUpdate', { sessionId, id: task.id, status: next }))
         .then(() => refresh())
         .catch(() => {})
     }
     const remove = (task, e) => {
       if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
-      Promise.resolve(
-        api.pluginTodoRemove({ ...(sessionId ? { sessionId } : {}), id: task.id }),
-      )
+      Promise.resolve(host.call('todoRemove', { sessionId, id: task.id }))
         .then(() => refresh())
         .catch(() => {})
     }

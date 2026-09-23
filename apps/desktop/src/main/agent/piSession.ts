@@ -10,37 +10,24 @@ import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './p
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
-import { memoryExtension, MEMORY_TOOL_NAMES } from './memory/memoryTools'
-import { harnessExtension, HARNESS_TOOL_NAMES } from './harness/harnessTools'
-import { loadHarnessState, formatPromptNotesForPrompt, formatEvolutionSubagentsForPrompt } from './harness/harnessStore'
-import { formatPluginSubagentPresetsForPrompt } from './subagent/subagentPolicy'
-import { buildMemoryPolicyAppendix } from './memory/memoryPolicy'
-import {
-  onUserMessage,
-  onAssistantTurnEnd,
-  runEndLearn,
-  resetMemoryLearn,
-  createMemoryOpsExecutor,
-  type MemoryLearnDeps,
-} from './memory/memoryLearn'
+import { loadPackPiExtensions, resolvePiFactories } from '../pluginHost/packPiExtensions'
+import { callHostService, requireHostModule } from '../plugins/hostBridge'
 import { appendDiag } from './agentDiag'
 import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
 import type { PermissionConfig } from '@fatiao/shared'
-import { askUserQuestionExtension, ASK_USER_QUESTION_TOOL_NAME } from './askUserTool'
-import { todoExtension, TODO_TOOL_NAME, runWithTodoContext } from './todo/todoTool'
 import {
-  subagentExtension,
   AGENT_TOOL_NAME,
+  ASK_USER_QUESTION_TOOL_NAME,
   GET_SUBAGENT_RESULT_TOOL_NAME,
+  HARNESS_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
   STEER_SUBAGENT_TOOL_NAME,
+  TODO_TOOL_NAME,
   isSubagentToolName,
-  runWithSubagentContext,
-  cancelAllSubagents,
-  cancelAndDrainSubagents,
-} from './subagent/subagentTool'
+} from './piToolNames'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -49,7 +36,6 @@ import { resolveSessionCwd } from '../session/store'
 import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
-import { assistantMessageText } from './followUps'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
 import { abortKeepingQueue } from './queueOps'
@@ -160,9 +146,74 @@ export async function runPiGoal(
 
   // Shell before factories (bash guard needs path)
   const shellRuntime = detectShellRuntime()
+  // PORT C: pack extensions may create child pi sessions (pack owns policy and
+  // tools). Implemented inside runPiGoal (not imported) because it needs the
+  // per-run model runtime + resolved model — `model` is assigned later, but this
+  // closure only runs when a pack actually calls it, after setup completes.
+  const packCreateChildSession = async (opts: unknown): Promise<unknown> => {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as Record<string, unknown>
+    const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
+    const agentId = str(o.agentId, `pack_${runId.slice(0, 8)}`)
+    if (str(o.prompt) === '') throw new Error('createChildSession requires a prompt')
+    const { runChildSession } = await import('./childSession')
+    // Tie the child to the parent run's own signal so it can never outlive the
+    // run. Pass it directly: runChildSession installs a one-shot abort listener
+    // and removes it when the child settles, so no extra wrapper/cleanup is
+    // needed here (an earlier wrapper detached at handle-return, which let a
+    // child survive a later parent abort).
+    return await runChildSession({
+      agentId,
+      prompt: str(o.prompt),
+      name: str(o.name, 'Pack child'),
+      description: str(o.description, 'pack-created session'),
+      sessionCwd,
+      parentRunId: runId,
+      dataRoot,
+      sandbox: false,
+      model,
+      modelRuntime,
+      shellPath: shellRuntime.shellPath ?? undefined,
+      signal,
+      parentSessionId: sessionId,
+      onTextDelta: () => {},
+      onToolActivity: () => {},
+    })
+  }
 
   // ── gate: native memory (tools + policy appendix + learn hooks) ──
   const agentMemoryWanted = capabilityEnabled(dataRoot, 'memory')
+  // PORT B: pack-owned pi extensions. A pack may ship pi-extension.js; when it
+  // does, its factories REPLACE the host builtin for that capability. The api is
+  // built here (in-process host) — the SAME module is loaded in the sandbox
+  // worker via workerPackPi.ts with a worker-shaped api. Fail-closed: the loader
+  // never throws, so a bad pack degrades to the host builtin, and the capability
+  // gate below still decides whether the factory runs at all.
+  const loadedPackPi = await loadPackPiExtensions(dataRoot, {
+    dataRoot,
+    agentDir,
+    cwd: sessionCwd,
+    sessionId,
+    seat: 'inproc',
+    require: (id, slug) => requireHostModule(id, slug),
+    hostCall: (name, args, slug) => callHostService(name, args, slug),
+    // Pack progress events reach the renderer through the SAME emit closure the
+    // agent run uses (sessionId/runId stamping + turn marker applied there).
+    // Identity fields are applied AFTER the pack event so a pack cannot spoof
+    // another session/run by supplying its own sessionId/runId/ts.
+    emitEvent: (event) => {
+      emit({ ...(event as object), sessionId, runId, ts: Date.now() } as AgentEvent)
+    },
+    // In-process HITL: reuse the same raise path the ask_user_question tool uses.
+    // raisePromptIntent emits the ask_user event through the run context's own
+    // emitter (in-process: the run's emit), so the renderer opens its dialog; we
+    // only await the shared pending registry (answerAskUser / context teardown).
+    askRaise: async (payload) => {
+      const { raiseAskUser } = await import('./askUserUi')
+      const { answer } = await raiseAskUser(payload, sessionId)
+      return answer
+    },
+    createChildSession: packCreateChildSession,
+  })
   const factories: any[] = [
     fatiaoToolsExtension,
     (pi: any) => pi.registerTool(fileTools.read),
@@ -171,42 +222,26 @@ export async function runPiGoal(
     (pi: any) =>
       pi.registerTool(createBashWithHardTimeout(sessionCwd, shellRuntime.shellPath ?? undefined)),
   ]
-  let memoryOn = false
-  if (agentMemoryWanted) {
-    factories.push(memoryExtension)
-    memoryOn = true
-  }
+  // Capability gates drive the active-tool list the host composes. Each
+  // capability's tools + prompt contribution are pack-owned (`pi-extension.js`);
+  // a pack that ships no extension contributes nothing (fail-closed).
+  if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
-  if (selfImproveWanted) {
-    factories.push((pi: any) => harnessExtension(pi, createMemoryOpsExecutor(dataRoot)))
-  }
-  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(askUserQuestionExtension)
-  if (capabilityEnabled(dataRoot, 'todo')) factories.push(todoExtension)
-  if (capabilityEnabled(dataRoot, 'subagent')) factories.push(subagentExtension)
-  const harnessNotes = selfImproveWanted
-    ? formatPromptNotesForPrompt(await loadHarnessState(dataRoot))
-    : ''
-  const evolutionSubagents = selfImproveWanted
-    ? await formatEvolutionSubagentsForPrompt(dataRoot)
-    : ''
-  const pluginSubagentPresets = capabilityEnabled(dataRoot, 'subagent')
-    ? formatPluginSubagentPresetsForPrompt(dataRoot)
-    : ''
+  if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
+  // ask_user_question is pack-owned (resources/plugins/ask/pi-extension.js). No host
+  // fallback: a pack that ships no extension simply contributes no ask tool, which
+  // is the fail-closed outcome we want (the model then has nothing to call).
+  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(...resolvePiFactories(loadedPackPi, 'askUser'))
+  // todo is pack-owned (resources/plugins/todo/pi-extension.js); no host fallback.
+  if (capabilityEnabled(dataRoot, 'todo')) factories.push(...resolvePiFactories(loadedPackPi, 'todo'))
+  const subagentCap = capabilityEnabled(dataRoot, 'subagent')
+  if (subagentCap) factories.push(...resolvePiFactories(loadedPackPi, 'subagent'))
 
-  // Slice 2A: single source of truth for the composed system prompt. Declared
-  // AFTER every input (shellRuntime / memoryOn / harnessNotes /
-  // evolutionSubagents / pluginSubagentPresets) is assigned, so it is fully
-  // initialized before first call. Consumed by systemPromptOverride (per
-  // session reload) and once by the prompt preview event.
-  const composeSystemPrompt = (): string => {
-    const base = buildSystemPrompt(shellRuntime, opts.kbs, dataRoot)
-    return (
-      (memoryOn ? base + buildMemoryPolicyAppendix() : base) +
-      harnessNotes +
-      evolutionSubagents +
-      pluginSubagentPresets
-    )
-  }
+  // Slice 2A: single source of truth for the composed system prompt. Consumed by
+  // systemPromptOverride (per session reload) and once by the prompt preview
+  // event. Pack extensions contribute their own prompt text via
+  // `pi.on('before_agent_start')`; the host adds nothing per capability.
+  const composeSystemPrompt = (): string => buildSystemPrompt(shellRuntime, opts.kbs, dataRoot)
 
   // ── diag: start (after paths set → logs real Fatiao dirs) ─────
   appendDiag(dataRoot, {
@@ -225,7 +260,6 @@ export async function runPiGoal(
     bridgedToolCount: bridgedToolNames.length,
     bridgedToolNames,
     agentMemory: agentMemoryWanted,
-    memoryOn,
     agentSelfImprove: selfImproveWanted,
     selfImproveOn: selfImproveWanted,
     hasConfiguredAuth: hasConfiguredAuthVal,
@@ -496,48 +530,14 @@ export async function runPiGoal(
     ...(capabilityEnabled(dataRoot, 'subagent')
       ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
       : []),
-    ...(memoryOn ? [...MEMORY_TOOL_NAMES] : []),
+    ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
 
-  // ── memory learn deps (built once model + runtime are ready) ──
-  const learnAbort = new AbortController()
-  const memoryDeps: MemoryLearnDeps | null = memoryOn
-    ? {
-        sessionId,
-        dataRoot,
-        completeSimple: async (prompt: string) => {
-          try {
-            const msg = await modelRuntime.completeSimple(
-              model,
-              { messages: [{ role: 'user' as const, content: prompt, timestamp: Date.now() }] },
-              { signal: learnAbort.signal, maxTokens: 1024, temperature: 0.2 },
-            )
-            return assistantMessageText(msg)
-          } catch {
-            return ''
-          }
-        },
-        signal: learnAbort.signal,
-      }
-    : null
-  let assistantTextAccum = ''
   // Slice 1b: per-turn assistant delta sequence. 1-based, monotonic within
   // (sessionId, runId, turnId); common across thinking + text events. Reset on
   // each turn_start so the renderer can dedupe legitimate repeated deltas.
   let deltaSeq = 0
-  let learnDone = false
-
-  async function finishLearn(): Promise<void> {
-    if (!memoryDeps || learnDone) return
-    try {
-      await runEndLearn(memoryDeps, goal + '\n' + assistantTextAccum)
-    } catch {
-      // soft-fail
-    } finally {
-      learnDone = true
-    }
-  }
 
   // ── diag: run accumulator ─────────────────────────────────────
   let toolStartCount = 0
@@ -570,10 +570,6 @@ export async function runPiGoal(
         if (am.errorMessage) lastErrorMessage = am.errorMessage
         // Context gauge: every assistant turn carries fresh provider usage.
         emitContextUsage(emit, sessionId, runId, session)
-        // Memory learn: review assistant turn content
-        if (memoryDeps && assistantTextAccum) {
-          onAssistantTurnEnd(memoryDeps, assistantTextAccum)
-        }
       }
     }
 
@@ -600,7 +596,6 @@ export async function runPiGoal(
       const ame = event.assistantMessageEvent
       if (ame.type === 'text_delta') {
         assistantTextChars += ame.delta.length
-        assistantTextAccum += ame.delta
         deltaSeq++
         emit({ sessionId, runId, kind: 'assistant_text', ts: Date.now(), text: ame.delta, deltaSeq })
       }
@@ -661,53 +656,37 @@ export async function runPiGoal(
   const startTs = Date.now()
 
   const onAbort = () => {
-    cancelAllSubagents(sessionId, 'parent_abort')
+    // Child draining is pack-owned: the abort settles this pi session, which
+    // fires the subagent pack's `agent_settled` hook in the same process.
     // Hold the queue across the abort so pi's post-run auto-continue can't send it.
     void abortKeepingQueue(session).catch(() => {})
   }
 
   if (signal.aborted) {
     unsubscribe()
-    await cancelAndDrainSubagents(sessionId, 'parent_abort')
     void abortKeepingQueue(session).catch(() => {})
-    try {
-      await finishLearn()
-    } finally {
-      // Do NOT dispose(): the resident session stays open across runs
-      // (see residentSessions cache / computeSkillFingerprint).
-      learnAbort.abort()
-      const c = getResident(sessionId)
-      if (c) c.lastUsedAt = Date.now()
-    }
+    // Do NOT dispose(): the resident session stays open across runs
+    // (see residentSessions cache / computeSkillFingerprint).
+    const c = getResident(sessionId)
+    if (c) c.lastUsedAt = Date.now()
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
     return { ok: false, message: 'cancelled' }
   }
 
   signal.addEventListener('abort', onAbort, { once: true })
 
-  // Memory learn: reset + record user goal
-  if (memoryOn) {
-    resetMemoryLearn(sessionId)
-    onUserMessage(sessionId, goal)
-  }
-
   // Context gauge: seed the ring for this run (post edit-last-user reset, so a
   // branched/shrunk context reports the post-branch size).
   emitContextUsage(emit, sessionId, runId, session)
 
   try {
-    await runWithAskUserContext(sessionId, () =>
-      runWithTodoContext(sessionId, () =>
-        runWithSubagentContext(sessionId, () => session.prompt(goal)),
-      ),
-    )
+    await runWithAskUserContext(sessionId, () => session.prompt(goal))
     const durationMs = Date.now() - startTs
 
     // User stop: session.abort() resolves prompt with stopReason 'aborted' (no throw).
     // Must emit cancelled — never E_MODEL_ERROR ("模型调用失败").
     if (signal.aborted || lastStopReason === 'aborted') {
-      await finishLearn()
-        emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -727,8 +706,7 @@ export async function runPiGoal(
     // Real model failure stopReason → error.
     if (lastStopReason === 'error') {
       const c = classifyAgentError(lastErrorMessage || '模型调用失败')
-      await finishLearn()
-        emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -748,8 +726,7 @@ export async function runPiGoal(
 
     if (toolStartCount === 0 && assistantTextChars === 0) {
       const c = classifyAgentError('模型无响应，请检查网络与模型配置')
-      await finishLearn()
-        emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+      emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -767,7 +744,6 @@ export async function runPiGoal(
       return { ok: false, message: c.message, fatiaoCode: c.code }
     }
 
-    await finishLearn()
     // Context gauge: final snapshot before the terminal emit.
     emitContextUsage(emit, sessionId, runId, session)
     emit({ sessionId, runId, kind: 'done', ts: Date.now(), ok: true })
@@ -790,8 +766,7 @@ export async function runPiGoal(
     // User stop always wins — even if prompt threw a model-looking error.
     if (signal.aborted) {
       const durationMs = Date.now() - startTs
-      await finishLearn()
-        emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
+      emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
       appendDiag(dataRoot, {
         phase: 'end',
         sessionId,
@@ -810,7 +785,6 @@ export async function runPiGoal(
     const raw = err instanceof Error ? err.message : String(err)
     const c = classifyAgentError(raw)
     const durationMs = Date.now() - startTs
-    await finishLearn()
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
     appendDiag(dataRoot, {
       phase: 'end',
@@ -831,18 +805,12 @@ export async function runPiGoal(
   } finally {
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
-    await cancelAndDrainSubagents(sessionId, 'parent_end')
-    try {
-      await finishLearn()          // no-op if already done
-    } finally {
-      learnAbort.abort()           // AFTER learn
-      if (handle) handle.steer = undefined
-      // Do NOT dispose(): the resident session stays open across runs
-      // (see residentSessions cache / computeSkillFingerprint). The cache entry's
-      // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
-      clearRun(sessionId, runId)
-      const c = getResident(sessionId)
-      if (c) c.lastUsedAt = Date.now()
-    }
+    if (handle) handle.steer = undefined
+    // Do NOT dispose(): the resident session stays open across runs
+    // (see residentSessions cache / computeSkillFingerprint). The cache entry's
+    // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
+    clearRun(sessionId, runId)
+    const c = getResident(sessionId)
+    if (c) c.lastUsedAt = Date.now()
   }
 }

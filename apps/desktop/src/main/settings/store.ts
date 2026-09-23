@@ -1,5 +1,5 @@
 import { join } from 'path'
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync } from 'fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, renameSync, statSync } from 'fs'
 import { z } from 'zod'
 import { PermissionConfigSchema } from '@fatiao/shared'
 import type { PermissionConfig } from '@fatiao/shared'
@@ -53,12 +53,15 @@ const DEFAULT_SETTINGS: MainSettings = Object.freeze({ version: 2, agentSandbox:
 
 let dataRoot: string | null = null
 let cache: MainSettings | null = null
+/** mtime of the settings.json the in-memory cache was built from (-1 = absent). */
+let cacheMtimeMs = -1
 
 // ── Lifecycle ──
 
 export function setSettingsDataRoot(root: string): void {
   dataRoot = root
   cache = null // invalidate on re-init
+  cacheMtimeMs = -1
 }
 
 export function getDataRoot(): string | null {
@@ -124,8 +127,25 @@ function saveToDisk(settings: MainSettings): void {
 // ── Public API ──
 
 export function getMainSettings(): MainSettings {
-  if (!cache) cache = loadFromDisk()
+  // settings.json has more than one writer: this module AND pack backends that
+  // own their own store (the models pack writes customModels[] directly). Re-read
+  // when the file changed on disk, otherwise a later setMainSettings would merge
+  // over a stale snapshot and silently resurrect / clobber the pack's write.
+  const mtime = settingsFileMtimeMs()
+  if (!cache || mtime !== cacheMtimeMs) {
+    cache = loadFromDisk()
+    cacheMtimeMs = mtime
+  }
   return cache
+}
+
+/** mtime of settings.json, or -1 when it does not exist yet. */
+function settingsFileMtimeMs(): number {
+  try {
+    return statSync(filePath()).mtimeMs
+  } catch {
+    return -1
+  }
 }
 
 export function setMainSettings(partial: {
@@ -143,5 +163,6 @@ export function setMainSettings(partial: {
   const merged: MainSettings = { ...current, ...partial }
   saveToDisk(merged)
   cache = merged
+  cacheMtimeMs = settingsFileMtimeMs()
   return merged
 }

@@ -118,7 +118,9 @@ try {
 
   let removeThrew = ''
   try {
-    removeAnyPlugin(dataRoot, 'knowledge')
+    // Await: removal is async since FIX 5/10 (drain → dispose → purge → delete);
+    // a fire-and-forget call would return before the dir is gone.
+    await removeAnyPlugin(dataRoot, 'knowledge')
   } catch (e) {
     removeThrew = e instanceof Error ? e.message : String(e)
   }

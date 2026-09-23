@@ -9,9 +9,15 @@ import { sandboxSupported, seatbeltAvailable, spawnSeatbeltWorker } from './darw
 
 // ── SandboxChild: normalized child process interface ─────────────────────
 
+import { type SandboxStdin } from './sandboxStdin'
+
+export type { SandboxStdin }
+
+// ── SandboxChild: normalized child process interface ─────────────────────
+
 export interface SandboxChild {
   pid: number
-  stdin: { write: (data: string) => boolean }
+  stdin: SandboxStdin
   stdout: NodeJS.ReadableStream
   stderr: NodeJS.ReadableStream | null
   kill: () => void
@@ -85,7 +91,9 @@ function adaptChildProcess(child: ChildProcess): SandboxChild {
   child.on('exit', () => untrackPosixGroup(pid))
   return {
     pid,
-    stdin: { write: (data: string) => child.stdin!.write(data) },
+    // The real stream (not a {write}-only wrapper): the backpressure path in
+    // workerHost needs its 'drain'/'error' events.
+    stdin: child.stdin!,
     stdout: child.stdout!,
     stderr: child.stderr ?? null,
     kill: () => {

@@ -28,25 +28,6 @@ registerHooks({
     }
     return nextResolve(specifier, context)
   },
-  // hermesTools.ts uses `createRequire(__filename)` at module top level, which
-  // is undefined under Node ESM. It is only ever loaded here via the dynamic
-  // removePlugin purge hook (memoryStore -> memoryDb). Stub it so the purge
-  // hooks can evaluate; probeBetterSqlite3 returning not-ok keeps openMemoryDb
-  // from ever reaching the __filename line, while clearMemoryData still wipes
-  // agent/memory on disk (what P1b-2 asserts).
-  load(url, context, nextLoad) {
-    if (/\/agent\/hermesTools\.ts$/.test(url)) {
-      return {
-        format: 'module',
-        shortCircuit: true,
-        source:
-          'export function probeBetterSqlite3() { return { ok: false, message: "selfcheck stub" } }\n' +
-          'export function isHermesNativeAbiError() { return false }\n' +
-          'export const SQLITE_ABI_SOFT_MESSAGE = "selfcheck stub"\n',
-      }
-    }
-    return nextLoad(url, context)
-  },
 })
 
 const {
@@ -76,8 +57,12 @@ const {
   getPluginToolDef,
   getPluginToolSchema,
   invokePluginTool,
+  invokePluginService,
   isPluginInstanceName,
   validatePluginToolSpec,
+  loadPackBackend,
+  reloadPackBackend,
+  disposePackBackend,
 } = await import('./pluginRuntime.ts')
 
 // Do not import piTools.ts here — it pulls the koffi/registry graph.
@@ -1160,11 +1145,12 @@ check(!/from ['\"].*modelAuth/.test(storeSrc), 'pluginsStore has no modelAuth im
 
 // ── clean up P2 plugins so the original P1 remove assert still sees an empty root ──
 for (const slug of [rt.slug, 'http0', 'http1', 'http2', 'flat-text', 'flat-http', 'flat-file', 'cfg', 'bad-opt', 'input-alias', 'sel', 'sel-opt', 'sel-non-select-choices', 'sel-empty', 'sel-dup', 'sel-33', 'no-tpl', 'no-url', 'bad-params', 'prov-only', 'prov-http', 'prov-no-models', 'prov-17', 'prov-configkey-no-key', 'prov-configkey-bad-opt', 'prov-key', 'mck', 'mck-unknown', 'mck-string', 'mck-empty', 'tpl-host', 'tpl-ep', 'tpl-input', 'tpl-mix', 'unused-opt', 'unused-opt2', 'use-url', 'use-nested', 'use-hdr', 'two-sel', 'loose-disk', 'ui-dock', 'only-ui', 'bad-import', 'bad-jsx', 'empty-brick', 'bad-seat', 'keep-broken', 'knowledge-ui', 'models-prov']) {
-  removePlugin(dataRoot, slug)
+  // Await: removal is async since FIX 5/10 (drain → dispose → purge → delete).
+  await removePlugin(dataRoot, slug)
 }
 
 // ── remove ──
-removePlugin(dataRoot, 'plugin:weather')
+await removePlugin(dataRoot, 'plugin:weather')
 check(
   !fs.existsSync(join(dataRoot, 'agent', 'plugins', 'weather')),
   'remove deletes plugin dir',
@@ -1512,7 +1498,7 @@ rmSync(importRoot, { recursive: true, force: true })
   }
 
   // removePlugin writes a tombstone; seedBundledPlugins then must NOT recreate it.
-  removePlugin(factoryRoot, 'knowledge')
+  await removePlugin(factoryRoot, 'knowledge')
   check(!fs.existsSync(fkDir), 'P1b removePlugin deletes the knowledge dir')
   const tombPath = join(factoryRoot, 'agent', 'plugins', 'uninstalled.json')
   check(fs.existsSync(tombPath), 'P1b removePlugin writes uninstalled.json')
@@ -1594,18 +1580,14 @@ rmSync(importRoot, { recursive: true, force: true })
   check(!fs.existsSync(evoDir), 'P1b-2 removePlugin deletes the evolution dir')
   check(!fs.existsSync(kbDir), 'P1b-2 removePlugin deletes the knowledge dir')
   check(!fs.existsSync(autoDir), 'P1b-2 removePlugin deletes the automation dir')
-  // purge: memory / harness+evolution / knowledge+chroma / pluginJobs.
+  // purge: knowledge+chroma / pluginJobs. The memory + evolution purge KEYS are
+  // deliberately a no-op on the host now: their stores live in the pack's own
+  // data/ dir (moved by seedPlugins.migratePackDataDirs), which the pack-dir
+  // rmSync above already deleted. The legacy agent/memory + agent/harness paths
+  // are intentionally left alone.
   check(
-    !fs.existsSync(join(factoryRoot, 'agent', 'memory')),
-    'P1b-2 memory purge wipes agent/memory/',
-  )
-  check(
-    !fs.existsSync(join(factoryRoot, 'agent', 'harness')),
-    'P1b-2 evolution purge wipes agent/harness/',
-  )
-  check(
-    !fs.existsSync(join(factoryRoot, 'agent', 'evolution')),
-    'P1b-2 evolution purge wipes agent/evolution/',
+    fs.existsSync(join(factoryRoot, 'agent', 'memory')),
+    'P1b-2 memory purge key is a no-op (pack dir removal is the purge)',
   )
   check(
     !fs.existsSync(join(factoryRoot, 'knowledge')),
@@ -1713,15 +1695,16 @@ rmSync(importRoot, { recursive: true, force: true })
     return dir
   }
 
-  // 1) fake pack declares purge:['memory','jobs'] → both data targets cleared
+  // 1) fake pack declares purge:['memory','jobs'] → jobs cleared; memory is a
+  //    host no-op (the pack's own data/ dir dies with the pack dir).
   placePack('decl-mem-job', { purge: ['memory', 'jobs'] })
   fs.mkdirSync(join(declRoot, 'agent', 'memory'), { recursive: true })
   fs.writeFileSync(join(declRoot, 'agent', 'memory', 'MEMORY.md'), 'x', 'utf-8')
   fs.writeFileSync(join(declRoot, 'pluginJobs.json'), '{"version":1,"items":[]}', 'utf-8')
   await removePlugin(declRoot, 'decl-mem-job')
   check(
-    !fs.existsSync(join(declRoot, 'agent', 'memory')),
-    'decl purge: purge:["memory"] clears agent/memory/',
+    fs.existsSync(join(declRoot, 'agent', 'memory')),
+    'decl purge: purge:["memory"] is a host no-op (pack dir removal is the purge)',
   )
   check(
     !fs.existsSync(join(declRoot, 'pluginJobs.json')),
@@ -2049,6 +2032,112 @@ try {
 }
 check(badCapFailed, 'author rejects unknown capability key (strict manifest schema)')
 check(badCapMsg.includes('plugin manifest invalid'), 'unknown capability error names plugin manifest invalid')
+
+// ── FIX 5 + FIX 10: uninstall ordering seam ───────────────────────────────
+// A real pack backend registers `cancelAndDrain` (the cross-pack service the
+// host reaches by NAME) and returns a disposer. Both record whether the pack
+// dir still existed when they ran: the drain must beat the dispose, and both
+// must beat the directory deletion (Windows sqlite opens without
+// FILE_SHARE_DELETE — a late dispose loses the seam AND breaks rmSync).
+{
+  const orderRoot = mkdtempSync(join(tmpdir(), 'pluginsUninstallOrder-'))
+  const packDir = join(orderRoot, 'agent', 'plugins', 'fix5')
+  fs.mkdirSync(join(packDir, 'ui'), { recursive: true })
+  fs.writeFileSync(
+    join(packDir, 'plugin.json'),
+    JSON.stringify({
+      id: 'fix5',
+      name: 'fix5',
+      version: '1.0.0',
+      api: 2,
+      bricks: ['ui'],
+      capabilities: { subagent: true },
+    }),
+    'utf-8',
+  )
+  fs.writeFileSync(join(packDir, 'ui', 'client.js'), 'return () => null\n', 'utf-8')
+  fs.writeFileSync(
+    join(packDir, 'backend.js'),
+    [
+      "import { existsSync, writeFileSync } from 'node:fs'",
+      "import { fileURLToPath } from 'node:url'",
+      "const selfDir = fileURLToPath(new URL('.', import.meta.url))",
+      'const mark = (name) => writeFileSync(new URL(\'../../../\' + name, import.meta.url), JSON.stringify({ dirExists: existsSync(selfDir) }))',
+      'export function register(bridge) {',
+      "  bridge.registerService('cancelAndDrain', () => { mark('drain.json') })",
+      "  return () => { mark('dispose.json') }",
+      '}',
+      '',
+    ].join('\n'),
+    'utf-8',
+  )
+  await loadPackBackend(packDir, 'fix5')
+  await removePlugin(orderRoot, 'fix5')
+  const readMark = (name) => {
+    try {
+      return JSON.parse(fs.readFileSync(join(orderRoot, name), 'utf-8'))
+    } catch {
+      return null
+    }
+  }
+  const drain = readMark('drain.json')
+  const dispose = readMark('dispose.json')
+  check(drain?.dirExists === true, 'FIX 5: drain service runs BEFORE the pack dir is removed')
+  check(dispose?.dirExists === true, 'FIX 10: pack disposer runs BEFORE the pack dir is removed')
+  check(!fs.existsSync(packDir), 'FIX 5: pack dir is removed after the drain/dispose seam')
+  let fix5Gone = false
+  try {
+    await invokePluginService('fix5', 'cancelAndDrain', {})
+  } catch {
+    fix5Gone = true
+  }
+  check(fix5Gone, 'FIX 10: backend registrations are gone after uninstall')
+  rmSync(orderRoot, { recursive: true, force: true })
+}
+
+// ── FIX 11: workshop install/sync activation ──────────────────────────────
+// loadEnabledPackBackends only runs at boot, so a freshly imported pack must
+// be loaded (and its lifecycle emitted) by the install/sync path itself.
+{
+  const fix11Root = mkdtempSync(join(tmpdir(), 'pluginsReload-'))
+  authorPlugin(fix11Root, {
+    slug: 'fix11',
+    name: 'FIX11',
+    description: 'reload',
+    tools: [{ name: 'p', description: 'p', kind: 'text', template: 'p' }],
+  })
+  const fix11Dir = join(fix11Root, 'agent', 'plugins', 'fix11')
+  fs.writeFileSync(
+    join(fix11Dir, 'backend.js'),
+    "export function register(bridge) { bridge.registerService('ping', () => 'v1') }\n",
+    'utf-8',
+  )
+  check(
+    (await reloadPackBackend(fix11Root, 'fix11')) === true,
+    'FIX 11: reloadPackBackend loads a freshly installed backend',
+  )
+  check(
+    (await invokePluginService('fix11', 'ping', {})) === 'v1',
+    'FIX 11: fresh backend service is reachable without an app restart',
+  )
+  fs.writeFileSync(
+    join(fix11Dir, 'backend.js'),
+    "export function register(bridge) { bridge.registerService('ping', () => 'v2') }\n",
+    'utf-8',
+  )
+  await reloadPackBackend(fix11Root, 'fix11')
+  check(
+    (await invokePluginService('fix11', 'ping', {})) === 'v2',
+    'FIX 11: reload swaps the stale registration for the new code',
+  )
+  setPluginEnabled(fix11Root, 'fix11', false)
+  check(
+    (await reloadPackBackend(fix11Root, 'fix11')) === false,
+    'FIX 11: a disabled pack is not activated',
+  )
+  await disposePackBackend('fix11')
+  rmSync(fix11Root, { recursive: true, force: true })
+}
 
 rmSync(dataRoot, { recursive: true, force: true })
 

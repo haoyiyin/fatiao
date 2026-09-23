@@ -167,31 +167,90 @@ const tmpRoot = mkdtempSync(join(tmpdir(), 'fatiao-tc-'))
   await p
 }
 
-// 7. hostRunner cancelHostToolCall semantics — verify via source inspection + isolated AbortController map test
+// 7. FEAT-F: run-scoped host tool cancellation. Replaces the previous
+// source-inspection-only block (the old contract was a single callId → controller
+// map with no run scope). Now the SHIPPED module is imported and exercised:
+//   - abortable() settles a hung tool promise as 'tool cancelled' when the
+//     abort signal fires (Stop must not wait for a dead run's tool);
+//   - cancelHostToolCallsForRun aborts exactly the (sessionId, runId) calls;
+//   - the FATIAO_TOOL_CANCEL=0 rollback gates both cancel paths;
+//   - source locks: hostRunner delegates/tracks, workerHost cancels on abort + finalize.
 {
-  const src=readFileSync(sandboxPath('hostRunner.ts'),'utf8')
-  check(src.includes('hostToolControllers') && src.includes('function cancelHostToolCall'), 'hostRunner exposes hostToolControllers + cancelHostToolCall')
-  check(src.includes("process.env['FATIAO_TOOL_CANCEL'] !== '0'") && src.includes('hostToolControllers.delete(callId)'), 'hostRunner cancel guards on flag and cleans up in finally')
-  check(src.includes("err instanceof DOMException && err.name === 'AbortError'") || src.includes('AbortError'), 'hostRunner handles AbortError branch')
-  check(src.includes("cancelHostToolCall(msg.callId)") || src.includes('cancelHostToolCall'), 'workerHost dispatches tool_cancel to cancelHostToolCall')
-  const m=new Map()
-  const c1=new AbortController()
-  m.set('hc-1', c1)
-  function cancelLike(map, id){
-    if (process.env['FATIAO_TOOL_CANCEL']==='0') return false
-    const ac=map.get(id)
-    if(!ac) return false
-    try{ ac.abort() }catch{}
-    return true
-  }
-  check(cancelLike(m,'hc-1')===true && c1.signal.aborted, 'isolated abort: controller aborted')
-  check(cancelLike(m,'hc-1')===true, 'duplicate cancel idempotent (still true)')
-  check(cancelLike(m,'missing')===false, 'unknown callId returns false')
-  process.env['FATIAO_TOOL_CANCEL']='0'
-  const c2=new AbortController()
-  m.set('hc-2', c2)
-  check(cancelLike(m,'hc-2')===false && !c2.signal.aborted, 'flag off respects FATIAO_TOOL_CANCEL=0')
   delete process.env['FATIAO_TOOL_CANCEL']
+  process.env['FATIAO_DATA_ROOT'] = tmpRoot
+  const cancelMod = await import(pathToFileURL(sandboxPath('hostToolCancel.ts')).href)
+
+  // settle-on-abort
+  {
+    const ac = new AbortController()
+    const raced = cancelMod.abortable(new Promise(() => {}), ac.signal)
+    ac.abort()
+    const settled = await raced.then(() => 'resolved', (e) => e.message)
+    check(settled === 'tool cancelled', 'abortable: abort settles a hung tool promise as cancelled')
+  }
+  {
+    const ac = new AbortController()
+    const value = await cancelMod.abortable(Promise.resolve('v'), ac.signal)
+    check(value === 'v', 'abortable: result before abort passes through')
+    const ac2 = new AbortController()
+    ac2.abort()
+    const msg = await cancelMod.abortable(new Promise(() => {}), ac2.signal).catch((e) => e.message)
+    check(msg === 'tool cancelled', 'abortable: already-aborted signal rejects without waiting')
+  }
+
+  // run-scoped cancel
+  {
+    const mk = () => new AbortController()
+    const a = mk(), b = mk(), otherSession = mk(), otherRun = mk()
+    cancelMod.trackHostToolController('run7-a', 's1', 'r1', a)
+    cancelMod.trackHostToolController('run7-b', 's1', 'r1', b)
+    cancelMod.trackHostToolController('run7-other-session', 's2', 'r1', otherSession)
+    cancelMod.trackHostToolController('run7-other-run', 's1', 'r2', otherRun)
+    const n = cancelMod.cancelHostToolCallsForRun('s1', 'r1')
+    check(n === 2 && a.signal.aborted && b.signal.aborted, 'run cancel aborts both in-flight calls of the run')
+    check(!otherSession.signal.aborted && !otherRun.signal.aborted, 'run cancel leaves other session/run calls alone')
+    check(cancelMod.cancelHostToolCallsForRun('s1', 'r1') === 0, 'run cancel is idempotent (second call 0)')
+    cancelMod.untrackHostToolController('run7-a')
+    check(cancelMod.cancelHostToolCall('run7-a') === false, 'untracked call is not cancellable again')
+    check(cancelMod.cancelHostToolCall('run7-b') === true, 'single-call cancel still aborts a tracked call')
+  }
+
+  // rollback flag
+  {
+    process.env['FATIAO_TOOL_CANCEL'] = '0'
+    const c = new AbortController()
+    cancelMod.trackHostToolController('run7-flag', 's1', 'r1', c)
+    check(cancelMod.cancelHostToolCallsForRun('s1', 'r1') === 0 && !c.signal.aborted, 'flag off: run cancel is a no-op')
+    check(cancelMod.cancelHostToolCall('run7-flag') === false && !c.signal.aborted, 'flag off: single cancel is a no-op')
+    delete process.env['FATIAO_TOOL_CANCEL']
+  }
+  delete process.env['FATIAO_DATA_ROOT']
+
+  // source locks
+  const src = readFileSync(sandboxPath('hostRunner.ts'), 'utf8')
+  check(
+    src.includes("from './hostToolCancel'") && src.includes('trackHostToolController(callId, sessionId, runId'),
+    'hostRunner tracks calls through hostToolCancel with session/run identity',
+  )
+  check(
+    src.includes('untrackHostToolController(callId)') && src.includes('abortable(') && src.includes('AbortError'),
+    'hostRunner untracks in finally, races the invocation, keeps the AbortError branch',
+  )
+  check(!src.includes('hostToolControllers'), 'hostRunner no longer owns the controller map')
+  const cancelSrc = readFileSync(sandboxPath('hostToolCancel.ts'), 'utf8')
+  check(
+    cancelSrc.includes('hostToolControllers') && cancelSrc.includes('export function cancelHostToolCallsForRun'),
+    'hostToolCancel owns hostToolControllers + run-scoped cancel',
+  )
+  const wh = readFileSync(sandboxPath('workerHost.ts'), 'utf8')
+  check(
+    (wh.match(/cancelHostToolCallsForRun\(sessionId, runId\)/g) || []).length >= 2,
+    "workerHost cancels the run's host tools on abort AND on finalize",
+  )
+  // Inproc seat: pi's per-run signal is forwarded to the bridged tools too.
+  const piSrc = readFileSync(join(MAIN_DIR, 'agent', 'piTools.ts'), 'utf8')
+  check(piSrc.includes('...(signal ? { signal } : {})'), 'inproc plugin bridge forwards the pi abort signal')
+  check(/invokeTool\(def\.name, params, invokeCtx\)/.test(piSrc), 'inproc builtin bridge forwards the pi abort signal')
 }
 
 // 8. protocol + workerHost shape

@@ -209,21 +209,6 @@ const api = {
   // Custom Models
   modelAuthListCustomModels: (): Promise<unknown> =>
     ipcRenderer.invoke('modelAuth:listCustomModels'),
-  modelAuthUpsertCustomModel: (params: {
-    id?: string
-    name: string
-    baseUrl: string
-    modelId: string
-    headers?: Record<string, string>
-    apiKey?: string
-    contextWindow?: number
-    maxTokens?: number
-  }): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:upsertCustomModel', params),
-  modelAuthRemoveCustomModel: (id: string): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:removeCustomModel', { id }),
-  modelAuthSetCustomModelKey: (id: string, apiKey: string): Promise<unknown> =>
-    ipcRenderer.invoke('modelAuth:setCustomModelKey', { id, apiKey }),
   onModelAuthEvent: (cb: (payload: unknown) => void): (() => void) => {
     const handler = (_e: unknown, payload: unknown) => cb(payload)
     ipcRenderer.on('modelAuth:event', handler)
@@ -291,6 +276,10 @@ const api = {
     ipcRenderer.invoke('plugins:deleteCache', args),
   pluginsNetFetch: (payload: { url: string; init?: unknown }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:netFetch', payload),
+  // Generic renderer → pack service RPC (dispatch by slug + method).
+  pluginsCall: (payload: { slug: string; method: string; args?: unknown }): Promise<
+    { ok: true; value: unknown } | { ok: false; message: string }
+  > => ipcRenderer.invoke('plugins:call', payload),
   pluginsListLocales: (): Promise<unknown> => ipcRenderer.invoke('plugins:listLocales'),
   pluginsGet: (args: { pluginId: string }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:get', args),
@@ -306,14 +295,6 @@ const api = {
     ipcRenderer.invoke('plugins:getChrome'),
   pluginsSetPin: (args: { storageKey: string; seat: string; pinned: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugins:setPin', args),
-  pluginsJobList: (args: { pluginSlug: string }): Promise<unknown> =>
-    ipcRenderer.invoke('plugins:jobList', args),
-  pluginsJobUpsert: (params: unknown): Promise<unknown> =>
-    ipcRenderer.invoke('plugins:jobUpsert', params),
-  pluginsJobRemove: (args: { id: string; pluginSlug: string }): Promise<unknown> =>
-    ipcRenderer.invoke('plugins:jobRemove', args),
-  pluginsJobSetEnabled: (args: { id: string; pluginSlug: string; enabled: boolean }): Promise<unknown> =>
-    ipcRenderer.invoke('plugins:jobSetEnabled', args),
   pluginSubscribe: (args: { sessionId: string; events: string[]; excludeSubagent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke('plugin:subscribe', args),
   pluginUnsubscribe: (args: { sessionId: string; events: string[] }): Promise<unknown> =>
@@ -369,33 +350,6 @@ const api = {
     return () => { ipcRenderer.removeListener('pluginMessage:push', handler) }
   },
 
-  // ── Plugin Todo (capability-gated: todo) ──
-  pluginTodoList: (params?: { includeDeleted?: boolean; status?: 'pending' | 'in_progress' | 'completed' | 'deleted'; sessionId?: string }): Promise<unknown> =>
-    ipcRenderer.invoke('pluginTodo:list', params ?? {}),
-  pluginTodoAdd: (params: {
-    subject: string
-    description?: string
-    activeForm?: string
-    blockedBy?: number[]
-    owner?: string
-    metadata?: Record<string, unknown>
-    sessionId?: string
-  }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:add', params),
-  pluginTodoUpdate: (params: {
-    id: number
-    subject?: string
-    description?: string
-    activeForm?: string
-    status?: 'pending' | 'in_progress' | 'completed' | 'deleted'
-    owner?: string
-    metadata?: Record<string, unknown>
-    addBlockedBy?: number[]
-    removeBlockedBy?: number[]
-    sessionId?: string
-  }): Promise<unknown> => ipcRenderer.invoke('pluginTodo:update', params),
-  pluginTodoRemove: (params: { id: number; sessionId?: string }): Promise<unknown> =>
-    ipcRenderer.invoke('pluginTodo:remove', params),
-
   // ── Plugin Ask (capability-gated: askUser) ──
   pluginAskRaise: (params: {
     title: string
@@ -438,26 +392,6 @@ const api = {
   }): Promise<unknown> => ipcRenderer.invoke('workshop:upload', args),
   workshopOpenExternal: (payload: { url: string }): Promise<unknown> =>
     ipcRenderer.invoke('workshop:openExternal', payload),
-
-  // ── Memory (hermes markdown) ──
-  memoryList: (): Promise<unknown> => ipcRenderer.invoke('memory:list'),
-  memoryRemove: (args: { target: 'user' | 'memory' | 'failure'; content: string }): Promise<unknown> =>
-    ipcRenderer.invoke('memory:remove', args),
-  memoryReplace: (args: {
-    target: 'user' | 'memory' | 'failure'
-    content: string
-    newText: string
-  }): Promise<unknown> => ipcRenderer.invoke('memory:replace', args),
-
-  // ── Harness (evolution tab) ──
-  harnessStats: (): Promise<unknown> => ipcRenderer.invoke('harness:stats'),
-  harnessRefinements: (limit?: number): Promise<unknown> =>
-    ipcRenderer.invoke('harness:refinements', { limit }),
-  harnessRollback: (refinementId: string): Promise<unknown> =>
-    ipcRenderer.invoke('harness:rollback', { refinementId }),
-  harnessEntries: (): Promise<unknown> => ipcRenderer.invoke('harness:entries'),
-  harnessRemove: (args: { kind: 'prompt' | 'skill' | 'subagent'; id: string }): Promise<unknown> =>
-    ipcRenderer.invoke('harness:remove', args),
 
   // ── Artifacts ──
   artifactList: (params: { sessionId: string }): Promise<unknown> =>

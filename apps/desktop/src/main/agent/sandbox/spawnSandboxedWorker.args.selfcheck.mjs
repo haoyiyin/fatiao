@@ -41,6 +41,7 @@ registerHooks({
 })
 
 const { quoteWinArg, buildRestrictedCmdLine } = await import('./winToken.ts')
+const { stdinSupportsDrain } = await import('./sandboxStdin.ts')
 
 let failed = 0
 
@@ -76,6 +77,19 @@ check(withRpc.includes('"-ne"'), 'cmdLine contains quoted -ne')
 check(
   withRpc === `"${exec}" "${script}" "--mode" "rpc" "-ne"`,
   'cmdLine token order exec script --mode rpc -ne',
+)
+
+// stdin contract: the write path must feature-detect, not assume a stream.
+const streamLike = { write: () => true, once: () => {}, removeListener: () => {} }
+check(stdinSupportsDrain(streamLike), 'stdinSupportsDrain: stream-backed handle (POSIX adapter) is supported')
+check(
+  !stdinSupportsDrain({ write: () => true }),
+  'stdinSupportsDrain: write-only handle (restricted adapter) is not — no drain wait',
+)
+check(!stdinSupportsDrain(undefined) && !stdinSupportsDrain(null), 'stdinSupportsDrain: missing handle is not supported')
+check(
+  !stdinSupportsDrain({ write: () => true, once: () => {} }),
+  'stdinSupportsDrain: half-populated handle (once without removeListener) is not supported',
 )
 
 if (failed) {

@@ -106,5 +106,11 @@ check('reconcile fail-open early return',
 check('pinSnapshotDiff called by reconcilePluginUi',
   /reconcilePluginUi\([\s\S]*?pinSnapshotDiff\(lastPinsSnapshot,\s*cachedChromePins\.pins\)/.test(src))
 
+// 2d. FIX 15: the dead pluginTodo compat surface is gone. preload/env.d.ts no
+// longer define api.pluginTodo*, so a `ctx.fatiao.todo.*` call would silently
+// resolve undefined forever. Nothing in this module may advertise it again.
+check('no dead pluginTodo API surface', !/pluginTodo/.test(src))
+check('fatiao namespace has no todo section', !/\btodo:\s*\{/.test(src))
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

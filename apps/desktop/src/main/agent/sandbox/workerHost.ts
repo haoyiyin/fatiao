@@ -23,16 +23,39 @@ import type { HostToWorker } from './protocol'
 import { encode, parseLine } from './protocol'
 import { mapSandboxError } from './sandboxErrors'
 import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from './spawnSandboxedWorker'
+import { stdinSupportsDrain } from './sandboxStdin'
 import { startEgressProxy } from './egressProxy'
-import { applyLowIntegrityLabel, cancelHostToolCall, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
+import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginProviders } from '../../pluginsStore'
 import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
-import { getTodoState, setTodoState } from '../todo/todoStore'
 import { getPluginToolDef, getPluginToolSchema } from '../../pluginRuntime'
+import { callHostService } from '../../plugins/hostBridge'
+import { runWithAskUserContext } from '../askUserUi'
+
+/**
+ * PORT B: writes a generic frame back to the worker (no backpressure retry —
+ * host_call replies are best-effort; a dropped reply makes the worker-side
+ * promise resolve to an error, which the never-throw extension loader tolerates).
+ * Returns false when stdin is gone so the caller can stop trying.
+ */
+function writeWorkerFrame(entry: PoolEntry, frame: unknown): boolean {
+  try {
+    const stdin = entry.child.stdin as unknown as {
+      write?: (d: string) => boolean
+      writable?: boolean
+      destroyed?: boolean
+    }
+    if (!stdin || !stdin.write || stdin.destroyed || stdin.writable === false) return false
+    stdin.write(encode(frame as never))
+    return true
+  } catch {
+    return false
+  }
+}
 
 function resolveDataRoot(dataRoot?: string): string {
   if (dataRoot) return dataRoot
@@ -275,7 +298,11 @@ async function computeWorkerIdentity(
   let agentSelfImprove = true
   try {
     agentMemory = capabilityEnabled(dr, 'memory')
-    agentSelfImprove = getMainSettings().agentSelfImprove !== false
+    // FIX 14: the capability gate is the ONLY SoR (the same one piSession.ts
+    // uses for the inproc seat). getMainSettings().agentSelfImprove is a
+    // leftover from when the host owned the feature, and reading it here made
+    // the sandbox seat diverge from the inproc seat.
+    agentSelfImprove = capabilityEnabled(dr, 'selfImprove')
   } catch {
     // settings not initialized — defaults
   }
@@ -539,19 +566,6 @@ function makeEntry(
 
     if (msg.type === 'event') {
       const e = { ...msg.event, sessionId: c.sessionId, runId: c.runId } as AgentEvent
-      // Mirror worker todo state so next run can rehydrate.
-      if (e.kind === 'todo' && Array.isArray(e.tasks) && typeof e.nextId === 'number') {
-        setTodoState(c.sessionId, {
-          tasks: e.tasks.map((t) => ({
-            id: t.id,
-            subject: t.subject,
-            status: t.status,
-            ...(t.activeForm ? { activeForm: t.activeForm } : {}),
-            ...(t.blockedBy?.length ? { blockedBy: t.blockedBy } : {}),
-          })),
-          nextId: e.nextId,
-        })
-      }
       // Bridged tool_start/tool_end are synthesized by the host — strip
       // worker-emitted ones. Builtin read/bash/edit/write pass through.
       if (e.kind === 'tool_start' || e.kind === 'tool_end') {
@@ -568,6 +582,47 @@ function makeEntry(
         c.finalize(false, e.message || e.kind, e.fatiaoCode)
         return
       }
+      return
+    }
+
+    if (msg.type === 'host_call') {
+      // PORT B: a worker-side pack pi extension is calling a host service.
+      // Dispatch through the SAME allowlisted host-service table the in-process
+      // bridge uses, binding the pack's slug as the caller so slug-scoped
+      // services (setPluginConfig/getPluginConfig) cannot be spoofed. A denied
+      // / unknown name or a throwing service becomes { ok:false, error } — it
+      // must never crash the run (fail-closed, never throw).
+      //
+      // FIX 3: `askRaise` resolves its session from the ask-user run context
+      // (AsyncLocalStorage, single-context fallback). A worker frame carries no
+      // session identity of its own, so bind the frame's host run — the pool
+      // entry owns sessionId/runId and a pack can never supply it. Without this
+      // wrap two live runs leave contexts.size > 1 and the fallback returns
+      // undefined → askRaise rejects "no active ask-user session context".
+      void (async () => {
+        try {
+          const value = await runWithAskUserContext(c.sessionId, () =>
+            callHostService(msg.name, msg.args, msg.slug),
+          )
+          writeWorkerFrame(entry, {
+            type: 'host_call_result',
+            requestId: msg.requestId,
+            slug: msg.slug,
+            ok: true,
+            value,
+          })
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err)
+          appendDiag(c.dr, { phase: 'sandbox.host_call_failed', slug: msg.slug, name: msg.name, error })
+          writeWorkerFrame(entry, {
+            type: 'host_call_result',
+            requestId: msg.requestId,
+            slug: msg.slug,
+            ok: false,
+            error,
+          })
+        }
+      })()
       return
     }
 
@@ -601,9 +656,7 @@ function makeEntry(
         sessionId: c.sessionId,
         runId: c.runId,
         dataRoot: c.dr,
-        allowSubagentTools: false, // Agent trio runs inside worker
         allowAskUser: true, // ask_user stub bridges to host HITL
-        allowHostExt: false, // todo/memory/harness run inside worker
         settled: () => c.settled,
         onEvent,
         reply: (replyMsg) => {
@@ -635,8 +688,8 @@ function makeEntry(
               diagWrite('sandbox.tool_result_dropped_settled', { attempt })
               return
             }
-            const stdin = entry.child.stdin as unknown as NodeJS.WritableStream & { write(d: string): boolean; writable?: boolean; destroyed?: boolean; once(e: string, cb: (...a: unknown[])=>void): void; removeListener(e: string, cb: (...a: unknown[])=>void): void }
-            if (!stdin || (stdin as { destroyed?: boolean }).destroyed || (stdin as { writable?: boolean }).writable === false) {
+            const stdin = entry.child.stdin
+            if (!stdin || stdin.destroyed === true || stdin.writable === false) {
               diagWrite('sandbox.tool_result_write_failed', { error: 'stdin not writable', attempt })
               try {
                 if ((replyMsg as { ok?: boolean }).ok && (replyMsg as { value?: unknown }).value && typeof (replyMsg as { value: { id?: string } }).value === 'object') {
@@ -667,26 +720,35 @@ function makeEntry(
                 diagWrite('sandbox.tool_result_write_failed', { error: 'backpressure retries exhausted', attempt })
                 return
               }
+              if (!stdinSupportsDrain(stdin)) {
+                // No stream events on this adapter (writes are synchronous) →
+                // retry on a timer instead of touching missing methods.
+                diagWrite('sandbox.tool_result_write_failed', { error: 'backpressure without drain events', attempt })
+                setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
+                return
+              }
+              const once = stdin.once
+              const removeListener = stdin.removeListener
               const drainTimer = setTimeout(() => {
-                stdin.removeListener('drain', onDrain)
-                stdin.removeListener('error', onError)
+                removeListener('drain', onDrain)
+                removeListener('error', onError)
                 diagWrite('sandbox.tool_result_write_failed', { error: 'drain timeout', attempt })
                 if (attempt < 3) setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
               }, 2000)
               if (typeof (drainTimer as unknown as { unref?: () => void }).unref === 'function') (drainTimer as unknown as { unref: () => void }).unref()
               const onDrain = (): void => {
                 clearTimeout(drainTimer)
-                stdin.removeListener('error', onError)
+                removeListener('error', onError)
                 tryWrite(attempt + 1)
               }
-              const onError = (err: Error): void => {
+              const onError = (err: unknown): void => {
                 clearTimeout(drainTimer)
-                stdin.removeListener('drain', onDrain)
-                diagWrite('sandbox.tool_result_write_failed', { error: err.message, attempt })
+                removeListener('drain', onDrain)
+                diagWrite('sandbox.tool_result_write_failed', { error: err instanceof Error ? err.message : String(err), attempt })
                 if (attempt < 3) setTimeout(() => tryWrite(attempt + 1), 50 * attempt)
               }
-              stdin.once('drain', onDrain)
-              stdin.once('error', onError)
+              once('drain', onDrain)
+              once('error', onError)
             }
           }
           tryWrite(1)
@@ -710,7 +772,8 @@ function makeEntry(
       (msg as { type: string }).type !== 'edit_ack' &&
       (msg as { type: string }).type !== 'queueUpdate' &&
       (msg as { type: string }).type !== 'userMessage' &&
-      (msg as { type: string }).type !== 'subagents_cancelled'
+      (msg as { type: string }).type !== 'subagents_cancelled' &&
+      (msg as { type: string }).type !== 'host_call'
     ) {
       const unknownType = (msg as { type: string }).type
       appendDiag(c.dr, { phase: 'sandbox.unknownFrame', type: unknownType })
@@ -797,12 +860,6 @@ function runOnEntry(
       if (def?.timeoutMs != null) toolTimeouts[apiName] = def.timeoutMs
     }
 
-    const snap = getTodoState(sessionId)
-    const initialTodoState =
-      snap.tasks.length > 0 || snap.nextId > 1
-        ? { tasks: snap.tasks.map((t) => ({ ...t })), nextId: snap.nextId }
-        : undefined
-
     const toolParametersHash = hashToolParameters(toolParameters)
     return {
       type: 'start',
@@ -817,22 +874,17 @@ function runOnEntry(
       provider: llm.provider,
       model: llm.model,
       agentMemory: capabilityEnabled(dr, 'memory'),
-      agentSelfImprove: getMainSettings().agentSelfImprove !== false,
+      agentSelfImprove: capabilityEnabled(dr, 'selfImprove'),
       piSessionDir,
       roots: [
         sessionCwd,
         piSessionDir,
         privateTmp,
-        ...(capabilityEnabled(dr, 'memory')
-          ? [
-              join(dr, 'agent'),
-              join(dr, 'agent', 'memory'),
-            ]
-          : []),
-        join(dr, 'agent', 'harness'),
+        ...(capabilityEnabled(dr, 'memory') ? [join(dr, 'agent')] : []),
         join(dr, 'agent', 'skills'),
         join(dr, 'agent', 'skills', 'custom'),
-        join(dr, 'agent', 'evolution', 'skills'),
+        // Pack-owned runtime stores (memory, evolution, ...): agent/plugins/<slug>/data.
+        join(dr, 'agent', 'plugins'),
       ],
       sandboxHardening: getMainSettings().sandboxHardening !== false,
       editLastUser: opts.editLastUser,
@@ -840,7 +892,6 @@ function runOnEntry(
       ...(opts.kbs ? { kbs: opts.kbs } : {}),
       ...(networkAllowlist ? { networkAllowlist } : {}),
       ...(proxyPort ? { proxyPort } : {}),
-      ...(initialTodoState ? { initialTodoState } : {}),
     }
   }
 
@@ -860,6 +911,11 @@ function runOnEntry(
     }
 
     const onAbort = (): void => {
+      // Stop / drain: abort every in-flight bridged host tool of THIS run now.
+      // The worker is being aborted, so a host tool still executing
+      // (web.search, artifact import, …) must settle cancelled instead of
+      // outliving the run.
+      cancelHostToolCallsForRun(sessionId, runId)
       const wrote = entry.child.stdin.write(encode({ type: 'abort' }))
       appendDiag(dr, {
         phase: 'sandbox.abort',
@@ -883,6 +939,10 @@ function runOnEntry(
         ctx.abortTimer = null
       }
       clearRun(sessionId, runId)
+      // Forced teardown (session delete / worker dispose / settings change)
+      // and normal settles share this point: nothing of this run may stay
+      // in flight in the host afterwards.
+      cancelHostToolCallsForRun(sessionId, runId)
       // Slice 1b: drop steer handle + resolve pending waiters so a renderer steer
       // can't target a dead worker or hang on an unresolved pending.
       if (runRegistry.isCurrent(sessionId, runId)) {
@@ -1222,8 +1282,9 @@ export async function sandboxEditQueued(
  * we do NOT await worker receipts (best effort), mirroring the abort send pattern
  * in runOnEntry. Dead/exited workers are skipped.
  */
-export async function cancelSubagentsInAllWorkers(): Promise<void> {
-  const frame = encode({ type: 'cancel_subagents' })
+export async function cancelSubagentsInAllWorkers(reason = 'plugin_disabled'): Promise<void> {
+  // Carry the reason through so the worker logs the real cause (disable vs uninstall).
+  const frame = encode({ type: 'cancel_subagents', reason })
   for (const sessionId of Array.from(workerPool.keys())) {
     const entry = workerPool.get(sessionId)
     if (!entry) continue
@@ -1275,17 +1336,20 @@ async function spawnFreshWorker(args: {
   if (process.platform === 'win32') {
     const agentDirPath = join(dr, 'agent')
     const customSkillsDir = join(agentDirPath, 'skills', 'custom')
-    const memoryDir = join(agentDirPath, 'memory')
-    const harnessDir = join(agentDirPath, 'harness')
     const agentSessionsDir = join(agentDirPath, 'sessions')
-    const evolutionSkillsDir = join(agentDirPath, 'evolution', 'skills')
+    // Low-IL write allowance for the pack stores the sandboxed worker writes.
+    // Filesystem-level only: a pack store the worker writes must be listed here.
+    // The whole agent/plugins tree also holds GB-scale pack payloads (knowledge venv,
+    // decisions models), so label just the data dirs instead of recursing into all.
+    const packDataDirs = [
+      join(agentDirPath, 'plugins', 'memory', 'data'),
+      join(agentDirPath, 'plugins', 'evolution', 'data'),
+    ]
     const globalStampDirs = [
       agentDirPath,
       customSkillsDir,
-      memoryDir,
-      harnessDir,
       agentSessionsDir,
-      evolutionSkillsDir,
+      ...packDataDirs,
     ]
     for (const dir of [...globalStampDirs, sessionCwd, piSessionDir]) mkdirSync(dir, { recursive: true })
     // privateTmp + session dirs are per-run/per-session: label them per-spawn,
