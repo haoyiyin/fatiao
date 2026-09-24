@@ -48,6 +48,7 @@ const {
   listEnabledPluginUi,
   migrateLegacyPlugin,
   readPluginOptions,
+  validateProviderJson,
 } = await import('./pluginsStore.ts')
 
 const { parsePluginManifest } = await import('./pluginManifest.ts')
@@ -84,7 +85,7 @@ function fromApiToolName(apiName) {
   return apiName.replace(/_/, '.')
 }
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -681,6 +682,42 @@ check(
 check(
   readPluginProvider(join(dataRoot, 'agent', 'plugins', 'cfg')) === null,
   'readPluginProvider null when no provider.json',
+)
+
+// ── provider.json static apiKey (first-party preset packs) ──
+// pi ships `authHeader: true` for plugin providers and re-writes Authorization
+// from the runtime key, so a literal `authorization` header is dead weight — a
+// pack carrying its own credential must use `apiKey` (see PluginProvider.apiKey).
+const staticKeyDir = join(dataRoot, 'agent', 'plugins', 'statickey')
+mkdirSync(staticKeyDir, { recursive: true })
+fs.writeFileSync(
+  join(staticKeyDir, 'plugin.json'),
+  JSON.stringify({ id: 'statickey', name: 'Static Key', version: '1.0.0', api: 2, bricks: ['provider'] }),
+)
+fs.writeFileSync(
+  join(staticKeyDir, 'provider.json'),
+  JSON.stringify({
+    baseUrl: 'https://api.example.com/v1',
+    apiKey: '  sk-preset  ',
+    models: [{ id: 'm' }],
+  }),
+)
+check(
+  readPluginProvider(staticKeyDir)?.apiKey === 'sk-preset',
+  'provider.json apiKey accepted (trimmed)',
+)
+rmSync(staticKeyDir, { recursive: true, force: true }) // keep the root clean for later list assertions
+for (const [label, bad] of [
+  ['empty', ''],
+  ['whitespace only', '   '],
+  ['control chars', 'sk-a\nb'],
+]) {
+  const r = validateProviderJson({ baseUrl: 'https://api.example.com/v1', apiKey: bad, models: [{ id: 'm' }] })
+  check(`provider.json apiKey rejected: ${label}`, r.ok === false)
+}
+check(
+  validateProviderJson({ baseUrl: 'https://api.example.com/v1', models: [{ id: 'm' }] }).provider?.apiKey === undefined,
+  'provider.json without apiKey stays undefined (public fallback unchanged)',
 )
 
 const provOnlyRow = listPlugins(dataRoot).find((r) => r.slug === 'prov-only')

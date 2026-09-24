@@ -12,9 +12,16 @@ app.whenReady().then(async () => {
     const { setSettingsDataRoot } = await import('./settings/store')
     const { setSessionsDataRoot } = await import('./session/store')
     const { registerSkillTools, registerPluginTools } = await import('./tools')
+    const { registerCoreTools } = await import('./tools/adapters')
     const { registerFamilyToolsForTest } = await import('./tools/familyTools')
-    registerSkillTools()
-    registerPluginTools()
+    const { registerArtifactImportTools } = await import('./tools/artifactImportTools')
+    // CORE_TOOLS is the host half of the tool contract: the worker validates its
+    // active list against this registry, so a missing registration aborts the
+    // start payload ("No tool registered for schema: artifact.import") before a
+    // single token is spent — this probe asserted nothing until it was added.
+    // registerCoreTools also registers the skill + plugin tool families.
+    registerCoreTools(() => null)
+    registerArtifactImportTools()
     await registerFamilyToolsForTest()
     setModelAuthDataRoot(DR)
     setSettingsDataRoot(DR)

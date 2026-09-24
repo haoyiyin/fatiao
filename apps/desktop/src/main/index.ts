@@ -32,7 +32,7 @@ import { registerMessageIpc } from './pluginHost/messageIpc'
 import { registerPluginAskIpc } from './pluginHost/pluginAskIpc'
 import { registerPluginCallIpc } from './pluginHost/pluginCallIpc'
 import { mediaGateAllows } from './pluginHost/mediaGate'
-import { seedBundledPlugins, migrateLegacySlugPrefixes, migratePackDataDirs } from './seedPlugins'
+import { seedBundledPlugins, migratePackDataDirs } from './seedPlugins'
 import { startPluginHost, stopPluginHost } from './pluginHost/registry'
 import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
@@ -426,9 +426,6 @@ function bootstrap(): void {
     const droppedGhostIds = setSessionsDataRoot(dataRoot)
     setModelAuthDataRoot(dataRoot)
     setAutomationsDataRoot(dataRoot)
-    // Slug prefix migration (2026-09-04): fatiao-<x> → <x> BEFORE seeding so
-    // existing installs keep their packs, configs and pins under the new slugs.
-    migrateLegacySlugPrefixes(dataRoot)
     // Pack-owned stores (agent/plugins/<slug>/data) — runs before seed/load so the
     // packs find their data where they expect it. Inert until a pack owns its store.
     migratePackDataDirs(dataRoot)

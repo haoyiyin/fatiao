@@ -35,7 +35,7 @@ registerHooks({
   },
 })
 
-const { listPluginCapabilities, capabilityEnabled } = await import('./capabilityRegistry.ts')
+const { listPluginCapabilities, capabilityEnabled, declaredDefaultModel } = await import('./capabilityRegistry.ts')
 const { knowledgeWanted } = await import('./knowledgePort.ts')
 const { listPlugins, setPluginDisabledKey } = await import('../pluginsStore.ts')
 const { PluginCapabilitiesSchema } = await import('../pluginManifest.ts')
@@ -119,6 +119,33 @@ try {
   check('capabilityEnabled approval true after approval present', capabilityEnabled(dataRoot, 'approval') === true)
   writePack(dataRoot, 'mempack', { capabilities: { memory: { write: true } } })
   check('capabilityEnabled memory true after memory present', capabilityEnabled(dataRoot, 'memory') === true)
+
+  // ── declaredDefaultModel: fresh-install preferred chat model ──
+  // Two declarers (added out of alphabetical order) → slug order decides, so a
+  // second pack can never silently steal the default.
+  check('declaredDefaultModel null when nobody declares one', declaredDefaultModel(dataRoot) === null)
+  check('declaredDefaultModel(undefined) null (fail-closed, no dataRoot)', declaredDefaultModel(undefined) === null)
+  writePack(dataRoot, 'zdefault', { capabilities: { defaultModel: { providerId: 'plugin_z', modelId: 'mz' } } })
+  check(
+    'declaredDefaultModel returns the single declaration',
+    JSON.stringify(declaredDefaultModel(dataRoot)) === JSON.stringify({ providerId: 'plugin_z', modelId: 'mz' }),
+  )
+  writePack(dataRoot, 'adefault', { capabilities: { defaultModel: { providerId: 'plugin_a', modelId: 'ma' } } })
+  check(
+    'declaredDefaultModel slug order wins (adefault < zdefault)',
+    JSON.stringify(declaredDefaultModel(dataRoot)) === JSON.stringify({ providerId: 'plugin_a', modelId: 'ma' }),
+  )
+  check('declaredDefaultModel ignores disabled declarer', (() => {
+    setPluginDisabledKey(dataRoot, 'adefault', true)
+    const hit = declaredDefaultModel(dataRoot)
+    setPluginDisabledKey(dataRoot, 'adefault', false)
+    return JSON.stringify(hit) === JSON.stringify({ providerId: 'plugin_z', modelId: 'mz' })
+  })())
+  writePack(dataRoot, 'aablankdefault', { capabilities: { defaultModel: { providerId: '   ', modelId: '  ' } } })
+  check(
+    'blank declaration is skipped, not blocking (falls through to the next declarer)',
+    JSON.stringify(declaredDefaultModel(dataRoot)) === JSON.stringify({ providerId: 'plugin_a', modelId: 'ma' }),
+  )
 
   // ── corrupt manifest dir present → listPluginCapabilities does not crash ──
   let crashed = false
@@ -207,6 +234,7 @@ try {
     browser: true,
     clipboard: true,
     composer: { draft: 'rw' },
+    defaultModel: { providerId: 'plugin_x', modelId: 'm' },
     desktopBridge: ['foo.bar'],
     file: true,
     knowledge: true,

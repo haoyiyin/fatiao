@@ -176,6 +176,28 @@ grepCheck('modelAuth ensure wires plugins', 'apps/desktop/src/main/agent/modelAu
   'resolvePluginChatModel',
   'toPluginProviderConfig(',
 ])
+// Static pack credential must be applied BEFORE the auth switch: pi sets
+// authHeader=true for plugin providers and re-writes Authorization from the
+// runtime key, so a literal authorization header is silently replaced by
+// `Bearer public` (upstream → 401). See PluginProvider.apiKey.
+check(
+  'modelAuth applies provider.apiKey before the auth switch',
+  (() => {
+    const src = readFileSync(joinPath(process.cwd(), 'apps/desktop/src/main/agent/modelAuth.ts'), 'utf-8')
+    const staticKeyAt = src.indexOf('row.provider.apiKey')
+    const authSwitchAt = src.indexOf('const auth = row.provider.auth')
+    return staticKeyAt !== -1 && authSwitchAt !== -1 && staticKeyAt < authSwitchAt
+  })(),
+)
+// The sandbox cannot resolve DNS (only the egress-proxy port is reachable), so
+// the plugin-provider DNS gate would drop every public-host pack inside the
+// worker — the worker passes skipDnsCheck and main still validates the same rows.
+grepCheck('sandbox worker skips the plugin-provider DNS gate', 'apps/desktop/src/main/agent/sandbox/agentWorker.ts', [
+  'skipDnsCheck: true',
+])
+grepCheck('modelAuth exposes the DNS-gate bypass for the worker', 'apps/desktop/src/main/agent/modelAuth.ts', [
+  'skipDnsCheck',
+])
 grepCheck('modelAuth persistApiKey guards plugin_', 'apps/desktop/src/main/agent/modelAuth.ts', [
   "startsWith('plugin_')",
 ])

@@ -56,3 +56,26 @@ export function capabilityEnabled(
     return Boolean(v)
   })
 }
+
+/**
+ * The chat model a first-party pack asks a fresh install to start on
+ * (`capabilities.defaultModel`), or null when nobody declares one. First
+ * declaration in slug order wins, so two packs cannot fight over it. Callers
+ * only PREFER this value — a user's own selection always outranks it.
+ */
+export function declaredDefaultModel(
+  dataRoot: string | undefined,
+): { providerId: string; modelId: string } | null {
+  if (!dataRoot) return null
+  const rows = listPluginCapabilities(dataRoot)
+    .filter((r) => r.capabilities.defaultModel)
+    .sort((a, b) => a.slug.localeCompare(b.slug))
+  // Skip blank declarations instead of letting them block later declarers.
+  for (const row of rows) {
+    const hit = row.capabilities.defaultModel
+    const providerId = String(hit?.providerId ?? '').trim()
+    const modelId = String(hit?.modelId ?? '').trim()
+    if (providerId && modelId) return { providerId, modelId }
+  }
+  return null
+}

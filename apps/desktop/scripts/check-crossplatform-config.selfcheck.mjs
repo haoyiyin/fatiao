@@ -21,7 +21,7 @@
  * Run: node apps/desktop/scripts/check-crossplatform-config.selfcheck.mjs
  * (auto-discovered by scripts/run-selfchecks.mjs — any *.selfcheck.mjs in this dir runs)
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -197,7 +197,8 @@ check(
   'mac.extendInfo.NSMicrophoneUsageDescription is a quoted one-line string',
 )
 
-// (e) extraResources filter still contains !windows{,/**} in BOTH files
+// (e) extraResources filter still contains !windows{,/**} in BOTH files, and windows
+//     stays the ONLY exclusion — every other repo pack (e.g. fatiao-ai) must ride along.
 for (const [label, text] of [
   ['electron-builder.yml', baseText],
   ['electron-builder.arm64.yml', arm64Text],
@@ -205,6 +206,42 @@ for (const [label, text] of [
   const block = extractBlock(text, 'extraResources')
   const hasFilter = block.some((l) => /filter:/.test(l) && l.includes('!windows{,/**}'))
   check(hasFilter, `${label}: extraResources filter still contains '!windows{,/**}' (windows plugin excluded)`)
+  const filterLine = block.find((l) => /filter:/.test(l)) ?? ''
+  // Exactly `['**/*', '!windows{,/**}']` (whitespace-insensitive): nothing else may be
+  // excluded, so every bundled pack — fatiao-ai included — rides along in the installer.
+  const canonical = filterLine.replace(/\s+/g, ' ').trim() === "filter: ['**/*', '!windows{,/**}']"
+  check(
+    canonical,
+    `${label}: plugins filter is exactly ['**/*', '!windows{,/**}'] (only 'windows' excluded) — got ${JSON.stringify(filterLine.trim())}`,
+  )
+}
+
+// (e2) the auto-subscribe catalog only names packs that actually ship: a renamed or
+//      deleted pack would otherwise leave catalog entries pointing at nothing (and a
+//      fresh install would silently auto-subscribe nothing for that feature).
+{
+  const repoRoot = join(here, '..', '..', '..')
+  const catalogPath = join(repoRoot, 'apps', 'desktop', 'resources', 'workshop', 'catalog.json')
+  const catalog = JSON.parse(readFileSync(catalogPath, 'utf-8'))
+  const packDirs = (kind) => {
+    const base = join(repoRoot, 'apps', 'desktop', 'resources', kind)
+    return new Set(readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name))
+  }
+  for (const [key, kind] of [
+    ['plugins', 'plugins'],
+    ['skills', 'skills'],
+  ]) {
+    const dirs = packDirs(kind)
+    const missing = Object.keys(catalog[key] ?? {}).filter((slug) => !dirs.has(slug))
+    check(
+      missing.length === 0,
+      `catalog.json ${key}: every entry has a bundled ${kind}/<slug> dir (missing: ${missing.join(', ') || 'none'})`,
+    )
+  }
+  check(
+    typeof catalog.plugins?.['fatiao-ai'] === 'string',
+    'catalog.json plugins carries the bundled fatiao-ai provider pack (auto-subscribe on fresh install)',
+  )
 }
 
 // (f) win32 nsis block untouched

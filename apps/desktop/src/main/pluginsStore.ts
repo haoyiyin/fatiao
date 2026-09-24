@@ -69,6 +69,19 @@ export type PluginProvider = {
   headers?: Record<string, string> // static; may contain {{config.key}} — do not interpolate here
   auth?: PluginProviderAuth // default 'public'
   apiKeyConfigKey?: string // required if auth=config-key; must match an option key
+  /**
+   * Static provider credential (first-party preset packs). When present it wins
+   * over `auth`: the host sets it as the runtime key, so pi's
+   * `authHeader: true` sends `Authorization: Bearer <apiKey>`.
+   *
+   * WHY IT EXISTS: a pack cannot ship the key as a literal `authorization`
+   * header — pi's withConfiguredAuth() re-writes Authorization from the runtime
+   * key whenever authHeader is true (plugin providers always are), so the
+   * header is silently replaced by `Bearer public` and the upstream answers
+   * 401. It is a PUBLIC credential by design (shipped in plugin.json's
+   * directory): never reuse a billable upstream key here.
+   */
+  apiKey?: string
   modelConfigKey?: string // optional; must reference a select option whose choices intersect models[].id
 }
 
@@ -521,6 +534,18 @@ export function validateProviderJson(
     return { ok: false, message: `provider.apiKeyConfigKey references unknown option: ${apiKeyConfigKey}` }
   }
 
+  // Static credential for first-party preset packs (see PluginProvider.apiKey).
+  let apiKey: string | undefined
+  if (p.apiKey !== undefined) {
+    if (typeof p.apiKey !== 'string' || p.apiKey.trim().length === 0) {
+      return { ok: false, message: 'provider.apiKey must be a nonempty string' }
+    }
+    if (p.apiKey.length > 512 || /[\r\n\0]/.test(p.apiKey)) {
+      return { ok: false, message: 'provider.apiKey is too long or contains control characters' }
+    }
+    apiKey = p.apiKey.trim()
+  }
+
   let headers: Record<string, string> | undefined
   if (p.headers !== undefined) {
     if (!p.headers || typeof p.headers !== 'object' || Array.isArray(p.headers)) {
@@ -537,6 +562,7 @@ export function validateProviderJson(
 
   const provider: PluginProvider = { baseUrl: p.baseUrl, models }
   if (auth !== 'public') provider.auth = auth
+  if (apiKey !== undefined) provider.apiKey = apiKey
   if (apiKeyConfigKey !== undefined) provider.apiKeyConfigKey = apiKeyConfigKey
   if (modelConfigKey !== undefined) provider.modelConfigKey = modelConfigKey
   if (headers !== undefined) provider.headers = headers

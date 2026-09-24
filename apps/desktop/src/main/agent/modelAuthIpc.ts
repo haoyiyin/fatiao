@@ -21,6 +21,7 @@ import {
 } from './modelAuth'
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { customModelsAllowed } from '../pluginHost/modelPort'
+import { declaredDefaultModel } from '../pluginHost/capabilityRegistry'
 
 /** Persist custom API key: login → auth.json dual-write → recreate runtime → verify. */
 async function storeCustomApiKey(
@@ -359,6 +360,23 @@ export function registerModelAuthIpc(getMainWindow: () => BrowserWindow | null):
         models = runtime.getModels(providerId).map((m) => withMeta(providerId, m))
       } else {
         models = runtime.getAvailableSnapshot().map((m) => withMeta(m.provider, m))
+        // Fresh install: no renderer lastChatModel and no session override yet,
+        // so the composer falls back to the FIRST option. A pack may declare one
+        // preferred model (capabilities.defaultModel) — hoist it so the picker
+        // lands on the official provider instead of whatever the runtime
+        // happened to register first. A user's own choice outranks it (renderer
+        // prefers lastChatModel / session override before this fallback).
+        try {
+          const preferred = declaredDefaultModel(tryModelAuthDataRoot())
+          if (preferred) {
+            const at = models.findIndex(
+              (m) => m.providerId === preferred.providerId && m.id === preferred.modelId,
+            )
+            if (at > 0) models = [models[at], ...models.slice(0, at), ...models.slice(at + 1)]
+          }
+        } catch {
+          /* no dataRoot yet — leave the runtime order alone */
+        }
       }
 
       return success({ models })

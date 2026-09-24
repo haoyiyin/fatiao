@@ -366,7 +366,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // Register custom model providers so custom_* ids + FATIAO_LLM_* env override work in sandbox
   setSettingsDataRoot(dataRoot)
   try {
-    await ensureCustomProvidersRegistered(modelRuntime, dataRoot)
+    // skipDnsCheck: the sandbox cannot resolve DNS (only the egress proxy port is
+    // reachable), so the plugin-provider DNS gate would drop every public-host pack.
+    await ensureCustomProvidersRegistered(modelRuntime, dataRoot, { skipDnsCheck: true })
   } catch {
     // settings not initialized; custom models unavailable in sandbox
   }
