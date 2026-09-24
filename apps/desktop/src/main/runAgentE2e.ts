@@ -60,7 +60,6 @@ const E2E_GOAL = process.env['E2E_GOAL'] ?? `请依次执行以下任务，每�
 6. 用 bash 执行 echo hello-e2e-bash，汇报输出
 7. 用 vision.capture 截图保存到文件 "e2e-shot.png"，然后用 read 工具读取该文件，汇报是否成功
 8. 列出你加载的技能，并告诉我总共加载了多少个
-9. 用 system.beep 响一声
 最后逐项总结每个工具的成功/失败。`
 
 async function runOne(mode: 'inproc' | 'sandbox', goal: string, override: { providerId: string; modelId: string }): Promise<void> {
@@ -185,7 +184,6 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
   check(`${mode}.tools.windowState`, succeeded.includes('window.getState'), failedTools.filter((f) => f.startsWith('window.getState')).join('|') || `called=${toolNames.includes('window.getState')}`)
   check(`${mode}.tools.bash`, succeeded.includes('bash'), failedTools.filter((f) => f.startsWith('bash')).join('|') || `called=${toolNames.includes('bash')}`)
   check(`${mode}.tools.capture+read`, succeeded.includes('vision.capture') && succeeded.includes('read'), failedTools.filter((f) => f.startsWith('vision.capture') || f === 'read').join('|') || `called=${toolNames.includes('vision.capture')}/${toolNames.includes('read')}`)
-  check(`${mode}.tools.beep`, succeeded.includes('system.beep'), failedTools.filter((f) => f.startsWith('system.beep')).join('|') || `called=${toolNames.includes('system.beep')}`)
 
   // skills: model should list loaded skills (loaded via additionalSkillPaths) and report count,
   // or at minimum successfully call skill.list (skills surface visible).
@@ -284,7 +282,7 @@ async function main(): Promise<number> {
   }
   if (process.env['RUN_MODE'] !== 'inproc') {
     console.log('\n─── RUN 2: sandboxed worker (沙箱) ───')
-    const shortGoal = `请依次执行以下 5 个任务，每步必须用指定工具并汇报结果（不许跳过、不许只用文字回答）：1) 用 bash 执行 echo sandbox-ok 2) 用 clipboard.set 写入 "e2e-clip-check-42" 再用 clipboard.get 读回 3) 用 file.search 搜索含 "workflow" 的文件 4) 用 window.getState 获取当前窗口状态 5) 用 system.beep 响一声。最后逐项总结。`
+    const shortGoal = `请依次执行以下 4 个任务，每步必须用指定工具并汇报结果（不许跳过、不许只用文字回答）：1) 用 bash 执行 echo sandbox-ok 2) 用 clipboard.set 写入 "e2e-clip-check-42" 再用 clipboard.get 读回 3) 用 file.search 搜索含 "workflow" 的文件 4) 用 window.getState 获取当前窗口状态。最后逐项总结。`
     // Full goal so every assertion in runOne is applicable (same coverage as inproc).
     await runOne('sandbox', E2E_GOAL, override)
   }

@@ -407,11 +407,8 @@ async function main(): Promise<number> {
   // 5) system.notify
   // ═══════════════════════════════════════════════════════════════
   {
-    const s = familyStart()
-    await runCase('system.notify', { title: 'plugin-stress', body: 'hello from stress' }, o => o.ok === true, 'notify ok')
-    await runCase('system.notify', {}, okFalse, 'missing title → ok:false')
-    await runCase('system.notify', { title: '' }, okFalse, 'empty title → ok:false')
-    familyEnd('system.notify', s, 'Electron Notification; empty/missing title → Zod reject')
+    // system.notify retired with the notify pack (removed 2026-09-24): the whole
+    // systemNotify family is unregistered while no enabled pack declares it.
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -593,13 +590,12 @@ async function main(): Promise<number> {
     await runCase('key.getState', { vk: 0x10 }, okTrue, 'getState Shift')
     await runCase('window.find', {}, o => o.ok === true, 'window.find empty → ok')
     await runCase('window.getMousePointWindow', {}, okTrue, 'getMousePointWindow')
-    await runCase('system.beep', { times: 1 }, okTrue, 'beep times:1')
     await runCase('process.kill', { pid: process.pid }, o => !o.ok && o.fatiaoCode === 'E_ACCESS_DENIED', 'process.kill deny self')
     // vision.capture under dataRoot jail
     const capRel = join('Generate', `stress-cap-${Date.now()}.bmp`)
     await runCase('vision.capture', { x1: 0, y1: 0, x2: 20, y2: 20, file: capRel }, okTrue, 'vision.capture 20×20')
     await runCase('vision.getColor', { x: 4, y: 4 }, o => o.ok === true, 'getColor')
-    familyEnd('windows (mouse/key/vision/window/system)', s, 'smoke only; full notepad bind chain already covered by toolsE2e')
+    familyEnd('windows (mouse/key/vision/window)', s, 'smoke only; full notepad bind chain already covered by toolsE2e')
   }
 
   // ═══════════════════════════════════════════════════════════════
@@ -698,7 +694,6 @@ async function main(): Promise<number> {
       bools.push((await invokeTool('clipboard.set', { text: 'stable-probe' })).ok === true)
       const g = await invokeTool('clipboard.get', {}) as Observation
       bools.push(g.ok === true)
-      bools.push((await invokeTool('system.notify', { title: 'stable' })).ok === true)
       bools.push((await invokeTool('window.find', {})).ok === true)
       return bools
     }

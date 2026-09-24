@@ -50,10 +50,6 @@ const PACKS = [
   },
   { slug: 'file', expected: ['file.search', 'file.grep'] },
   { slug: 'clipboard', expected: ['clipboard.get', 'clipboard.set'] },
-  // Sound moved here from the windows pack (macOS port, Phase 6.3): the windows
-  // pack is filtered out of every shipped build, so owning system.beep /
-  // system.playSound there meant macOS had no sound alerts at all.
-  { slug: 'notify', expected: ['system.notify', 'system.beep', 'system.playSound'] },
   {
     slug: 'browser',
     expected: [
@@ -71,7 +67,6 @@ const FAMILY_NS_RE = {
   windows: /^(?:mouse|key|vision|window)\./,
   file: /^file\./,
   clipboard: /^clipboard\./,
-  notify: /^system\.(?:notify|beep|playSound)$/,
   browser: /^browser\./,
   web: /^web\./,
 }
@@ -155,14 +150,13 @@ check('windows: window.clickClient risk input', riskOf('windows', 'window.clickC
 check('windows: sound tools no longer declared by the windows pack',
   riskOf('windows', 'system.beep') === undefined && riskOf('windows', 'system.playSound') === undefined)
 
-// file / clipboard / notify
+// file / clipboard
 check('file: all risk none', ['file.search', 'file.grep'].every((n) => riskOf('file', n) === 'none'))
 check('clipboard: all risk none', ['clipboard.get', 'clipboard.set'].every((n) => riskOf('clipboard', n) === 'none'))
-check('notify: system.notify risk none', riskOf('notify', 'system.notify') === 'none')
-check('notify: system.beep risk none (moved from the windows pack)',
-  riskOf('notify', 'system.beep') === 'none')
-check('notify: system.playSound risk none (moved from the windows pack)',
-  riskOf('notify', 'system.playSound') === 'none')
+// system.* retired with the notify pack (removed 2026-09-24): nothing may
+// re-declare the family without also re-owning the systemNotify capability.
+check('no pack declares system.* tools (notify pack removed)',
+  Object.values(loaded).every((m) => ![...m.keys()].some((n) => n.startsWith('system.'))))
 
 // browser
 check('browser: open/read/screenshot/getState/listSiteTools risk network',

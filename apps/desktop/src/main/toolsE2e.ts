@@ -157,7 +157,7 @@ async function main(): Promise<number> {
     'window.getMousePointWindow', 'window.getState', 'window.setState', 'window.setPos', 'window.setSize',
     'window.setClientSize', 'window.setTitle', 'window.setTransparent', 'window.clickClient',
     'web.fetch', 'web.search',
-    'system.beep', 'process.kill',
+    'process.kill',
     'clipboard.get', 'clipboard.set',
   ].sort()
 
@@ -213,9 +213,6 @@ async function main(): Promise<number> {
     results.push({ name: 'clipboard.get', pass, expect: 'get matches set', observation: clipObs, ms: 0 })
     console.log(`${pass ? 'PASS' : 'FAIL'} clipboard.get (retry) expect=get matches set | ok value=${JSON.stringify(clipObs.ok ? clipObs.value : null).slice(0, 120)}`)
   }
-
-  // system
-  await runCase('system.beep', { times: 1 }, okTrue, 'beep once')
 
   // mouse park far corner then relative/absolute (minimal disruption)
   await runCase('mouse.moveTo', { x: 2, y: 2 }, okTrue, 'move absolute')

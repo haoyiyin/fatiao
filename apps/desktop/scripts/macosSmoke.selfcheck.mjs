@@ -17,7 +17,7 @@
  * assertions are driven through injected values rather than process.platform.
  */
 import { registerHooks } from 'node:module'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -294,38 +294,27 @@ section('asar native-path rewrite for @ff-labs')
   )
 }
 
-// ── (7) sound ownership: notify owns the tools, windows does not ─────────────
-section('sound tool ownership (macOS got no sound while the windows pack owned them)')
+// ── (7) system.* tools retired with the notify pack (removed 2026-09-24) ─────
+section('system.* tool ownership (no bundled pack declares them any more)')
 {
-  const notify = JSON.parse(read('apps/desktop/resources/plugins/notify/tools.json'))
-  const win = JSON.parse(read('apps/desktop/resources/plugins/windows/tools.json'))
-  const nt = notify.tools.map((t) => t.target)
-  const wt = win.tools.map((t) => t.target)
-  for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
-    check(nt.includes(name), `notify pack declares ${name}`)
+  const packsRoot = 'apps/desktop/resources/plugins'
+  const declared = new Set()
+  for (const entry of readdirSync(join(REPO, packsRoot), { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    try {
+      const t = JSON.parse(read(`${packsRoot}/${entry.name}/tools.json`))
+      for (const tool of t.tools ?? []) declared.add(tool.target ?? tool.name)
+    } catch {
+      /* packs without a tools.json contribute nothing */
+    }
   }
-  check(
-    !wt.includes('system.beep') && !wt.includes('system.playSound'),
-    'windows pack declares neither sound tool any more',
-  )
-  eq(
-    nt.filter((n) => wt.includes(n)).length,
-    0,
-    'no tool name is declared by both packs (would double-register)',
-  )
-  const winBackend = read('apps/desktop/resources/plugins/windows/backend.js')
+  for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
+    check(!declared.has(name), `no bundled pack declares ${name} (notify pack removed)`)
+  }
+  const winBackend = read(`${packsRoot}/windows/backend.js`)
   check(
     !/system\.(beep|playSound)/.test(winBackend) && !/winmm/.test(winBackend),
-    'windows backend.js no longer implements sound (no winmm handle left)',
-  )
-  const notifyBackend = read('apps/desktop/resources/plugins/notify/backend.js')
-  check(
-    /afplay/.test(notifyBackend),
-    'notify backend plays sound on macOS via /usr/bin/afplay (no dependency)',
-  )
-  check(
-    /detached:\s*true/.test(notifyBackend),
-    'macOS playback is detached (never blocks the main thread, never keeps the app alive)',
+    'windows backend.js carries no sound implementation (no winmm handle left)',
   )
 }
 

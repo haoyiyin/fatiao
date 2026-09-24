@@ -47,9 +47,9 @@ The items below are the ones no selfcheck can prove.
 
 ### Assets
 - [ ] Menu-bar icon renders (monochrome template, inverts correctly in light/dark).
-- [ ] `system.playSound(done)` is audible and `system.beep` sounds; with
-      `resources/sounds/done.wav` renamed away, both fall back to the system alert instead
-      of erroring.
+- [ ] (retired 2026-09-24) The `system.playSound`/`system.beep` smoke item was removed
+      with the `notify` pack — no sound tool is registered while no enabled pack declares
+      `capabilities.systemNotify`.
 - [ ] Knowledge base: first use downloads the runtime and ingests; OCR reports the
       documented degraded state when Tesseract is absent (do not ship a silent failure).
 - [ ] Office exports (`docx`/`xlsx`/`pptx`/`pdf`) open in Word/Excel/PowerPoint or

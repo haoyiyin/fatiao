@@ -54,7 +54,6 @@ const TARGETS = [
   { slug: 'clipboard', itemId: '3790847864' },
   { slug: 'evolution', itemId: '3790847926' },
   { slug: 'file', itemId: '3790847977', fromRepo: true },
-  { slug: 'notify', itemId: '3790848260', fromRepo: true },
   { slug: 'memory', itemId: '3790848133' },
   { slug: 'models', itemId: '3790848182', fromRepo: true, descFromRepo: true },
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true },
