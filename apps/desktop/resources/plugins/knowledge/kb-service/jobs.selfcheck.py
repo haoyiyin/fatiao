@@ -45,10 +45,13 @@ def case1_enqueue_worker_done(store: IngestJobStore) -> None:
     def run_fn(job) -> None:
         _check("case1: run_fn sees running status", job.status == "running")
         time.sleep(0.05)
+        # Unlink BEFORE publishing the terminal status: the poll loop below stops
+        # on `done` and then asserts the tmp is gone, so the reverse order is a
+        # deterministic flake (was ~1/30 runs). Mirrors main.py.
+        os.unlink(job.tmp_path)
         job.status = "done"
         job.error = None
         job.code = None
-        os.unlink(job.tmp_path)
 
     store.start_worker(run_fn)
     deadline = time.time() + 2.0
@@ -134,15 +137,15 @@ def case3_cancel_mid_run(store: IngestJobStore) -> None:
         for batch in job.chunk_texts:
             if job.cancelled:
                 stopped_by_cancel.set()
+                os.unlink(job.tmp_path)
                 job.status = "failed"
                 job.error = "已取消"
                 job.code = "cancelled"
-                os.unlink(job.tmp_path)
                 return
             state["ran_batches"] += 1
             time.sleep(0.05)
-        job.status = "done"
         os.unlink(job.tmp_path)
+        job.status = "done"
 
     store.start_worker(run_fn)
     _check("case3: run_fn started", started.wait(2.0))

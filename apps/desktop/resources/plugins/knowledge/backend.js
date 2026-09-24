@@ -1286,14 +1286,39 @@ async function kbEnsureAudioDeps(kbId, fileId, name) {
       const logDir = join(sidecarDataRoot, 'logs')
       mkdirSync(logDir, { recursive: true })
       pipLogFd = openSync(join(logDir, 'kb-pip.log'), 'a')
-      const pip = spawn(kbVenvPythonPath(), ['-m', 'pip', 'install', '-r', join(kbServiceDir(), 'requirements-audio.txt')], {
-        stdio: ['ignore', pipLogFd, pipLogFd],
-        windowsHide: true,
-      })
-      const pipCode = await new Promise((resolve) => {
-        pip.once('exit', (c) => resolve(c ?? 0))
-        pip.once('error', () => resolve(1))
-      })
+      // Bundled-first: the same wheel set the core deps install from. The audio
+      // stack used to be a mandatory PyPI install, so the first audio file needed
+      // the network even on a fresh offline install (macOS fresh-install audit,
+      // 2026-09-24: faster-whisper/ctranslate2/av were missing from the wheels).
+      // Network remains the fallback for a platform whose wheel set is incomplete.
+      const venvPython = kbVenvPythonPath()
+      let wheelDir = join(sidecarDataRoot, 'knowledge', 'runtime', 'wheels')
+      if (!existsSync(wheelDir)) {
+        try {
+          wheelDir = await kbVerifyPinnedWheels(venvPython)
+        } catch {
+          wheelDir = null
+        }
+      }
+      kbLog('audio deps: ' + (wheelDir ? 'bundled wheels ' + wheelDir : 'network only'))
+      const runPip = (extra) =>
+        new Promise((resolve) => {
+          const child = spawn(
+            venvPython,
+            ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '-r', join(kbServiceDir(), 'requirements-audio.txt'), ...extra],
+            { stdio: ['ignore', pipLogFd, pipLogFd], windowsHide: true },
+          )
+          child.once('exit', (c) => resolve(c ?? 0))
+          child.once('error', () => resolve(1))
+        })
+      let pipCode = wheelDir ? await runPip(['--no-index', '--find-links', wheelDir]) : 1
+      if (pipCode !== 0) {
+        pipCode = await runPip([
+          '--extra-index-url',
+          EXTRA_INDEX_URL,
+          ...(wheelDir ? ['--find-links', wheelDir] : []),
+        ])
+      }
       if (pipCode !== 0) return { ok: false, error: '这段音频暂时无法识别' }
       kbSidecarStop()
       const ensure = await kbSidecarEnsureReady()

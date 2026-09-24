@@ -109,21 +109,42 @@ function eq(actual, expected, label) {
       return { on: () => {}, unref: () => {} }
     },
   }
+  // The real bridge.require returns a Promise. Every stub value must be a
+  // thenable that records whether the pack awaited it — a synchronously
+  // destructured "module" (the pre-fix bug) leaves `awaited` false and is
+  // caught below, on every platform.
+  const requireLog = new Map()
+  function tracked(id, value) {
+    const p = Promise.resolve(value)
+    const entry = { awaited: false }
+    requireLog.set(id, entry)
+    return {
+      then: (...a) => {
+        entry.awaited = true
+        return p.then(...a)
+      },
+      catch: (...a) => p.catch(...a),
+      finally: (...a) => p.finally(...a),
+    }
+  }
+  let assetExists = false
   const registered = new Map()
   const bridge = {
     require(id) {
-      if (id === 'node:child_process' || id === 'child_process') return fakeCp
-      if (id === 'node:fs' || id === 'fs') return { existsSync: () => false }
+      if (id === 'node:child_process' || id === 'child_process') return tracked(id, fakeCp)
+      if (id === 'node:fs' || id === 'fs') {
+        return tracked(id, { existsSync: (p) => assetExists && String(p).endsWith('done.wav') })
+      }
       if (id === 'node:path' || id === 'path') {
         // Only the pieces the module uses.
-        return {
+        return tracked(id, {
           join: (...p) => p.join('/'),
           resolve: (p) => p,
           dirname: (p) => p.split('/').slice(0, -1).join('/'),
           sep: '/',
-        }
+        })
       }
-      if (id === 'electron') return { app: { isPackaged: false, getAppPath: () => '/nope' } }
+      if (id === 'electron') return tracked(id, { app: { isPackaged: false, getAppPath: () => '/nope' } })
       if (id === 'koffi') throw new Error('koffi must NOT be required on darwin')
       throw new Error(`unexpected hostRequire(${id})`)
     },
@@ -131,7 +152,7 @@ function eq(actual, expected, label) {
       registered.set(name, fn)
     },
   }
-  register(bridge)
+  await register(bridge)
 
   eq(registered.size, 3, 'register() registers exactly 3 tools')
   for (const name of ['system.notify', 'system.beep', 'system.playSound']) {
@@ -183,6 +204,31 @@ function eq(actual, expected, label) {
     )
   } else {
     console.log('SKIP: darwin-specific spawn assertions (platform is ' + process.platform + ')')
+  }
+
+  // Regression lock (macOS fresh-install audit, 2026-09-24): bridge.require is
+  // async. The pre-fix code destructured the Promise synchronously, found no
+  // existsSync, and silently played nothing while still returning ok:true.
+  for (const id of ['node:fs', 'node:path']) {
+    check(requireLog.get(id)?.awaited === true, `require('${id}') result is awaited`)
+  }
+  check(requireLog.get('electron')?.awaited === true, "require('electron') result is awaited")
+  if (isDarwin) {
+    check(
+      requireLog.get('node:child_process')?.awaited === true,
+      "require('node:child_process') result is awaited (darwin playback)",
+    )
+  }
+
+  // Asset present: the resolved wav is played directly (no alert fallback).
+  assetExists = true
+  spawnCalls.length = 0
+  await play({ name: 'done' })
+  if (isDarwin) {
+    check(
+      spawnCalls.length > 0 && String(spawnCalls[0].args[0]).endsWith('done.wav'),
+      'darwin: found asset plays done.wav (not the alert sound)',
+    )
   }
 }
 

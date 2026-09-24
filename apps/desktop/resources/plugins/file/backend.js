@@ -82,6 +82,30 @@ function memoryHiddenFilter() {
 
 let finderPromise = null
 let initError = null
+// One-shot warmup gate. The native indexer scans `basePath` asynchronously after
+// create(); before the first scan finishes every search returns zero hits with
+// ok:true — indistinguishable from "no such file" (macOS fresh-install audit,
+// 2026-09-24). Mirror of the host fix in src/main/tools/fileSearch.ts.
+const INDEX_READY_BUDGET_MS = 20_000
+let indexReady = null
+
+function ensureIndexReady(finder) {
+  if (!indexReady) {
+    indexReady = (async () => {
+      try {
+        const r = await finder.waitForIndexReady(INDEX_READY_BUDGET_MS)
+        if (!r.ok || r.value !== true) {
+          console.warn(
+            `[file] index warmup incomplete: ${r.ok ? 'timeout in ' + INDEX_READY_BUDGET_MS + 'ms' : String(r.error).slice(0, 200)}`,
+          )
+        }
+      } catch (e) {
+        console.warn(`[file] waitForIndexReady failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    })()
+  }
+  return indexReady
+}
 
 async function getFinder() {
   if (initError) throw new Error(initError)
@@ -102,6 +126,7 @@ async function getFinder() {
       return r.value
     })().catch((e) => {
       finderPromise = null
+      indexReady = null
       throw e
     })
   }
@@ -112,6 +137,7 @@ async function getFinder() {
 
 async function fileSearch(args) {
   const finder = await getFinder()
+  await ensureIndexReady(finder)
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
   if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
   const pathFilter = args.path ? (p) => p.startsWith(args.path) : () => true
@@ -130,6 +156,7 @@ async function fileSearch(args) {
 
 async function fileGrep(args) {
   const finder = await getFinder()
+  await ensureIndexReady(finder)
   const r = await finder.grep(args.query, {
     mode: args.regex ? 'regex' : 'plain',
     smartCase: true,

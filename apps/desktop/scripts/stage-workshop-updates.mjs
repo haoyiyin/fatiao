@@ -53,7 +53,8 @@ const TARGETS = [
   { slug: 'automation', itemId: '3790847767' },
   { slug: 'clipboard', itemId: '3790847864' },
   { slug: 'evolution', itemId: '3790847926' },
-  { slug: 'file', itemId: '3790847977' },
+  { slug: 'file', itemId: '3790847977', fromRepo: true },
+  { slug: 'notify', itemId: '3790848260', fromRepo: true },
   { slug: 'memory', itemId: '3790848133' },
 ]
 

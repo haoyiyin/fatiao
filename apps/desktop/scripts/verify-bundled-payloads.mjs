@@ -39,8 +39,13 @@ const REQUIRED = {
     minFiles: { wheels: 3, runtime: 1 },
   },
   'voice-input': {
-    why: 'offline speech-to-text base model',
-    anyOf: ['models/base'],
+    why: 'offline speech-to-text: whisper weights + the bundled transformers.js / onnxruntime-web runtime',
+    allOf: [
+      'models/base',
+      'vendor/transformers/transformers.min.js',
+      'vendor/transformers/ort-wasm-simd-threaded.jsep.mjs',
+      'vendor/transformers/ort-wasm-simd-threaded.jsep.wasm',
+    ],
   },
   'computer-use': {
     why: 'the desktop driver binary (otherwise it is fetched from the internet on first use)',
@@ -48,7 +53,20 @@ const REQUIRED = {
   },
   knowledge: {
     why: 'local embeddings + the interpreter, the wheel set per platform and tesseract to build the sidecar offline',
-    allOf: ['models', 'models/embeddinggemma-300m-onnx/model_quantized.onnx', 'models/embeddinggemma-300m-onnx/tokenizer.json'],
+    allOf: [
+      'models',
+      'models/embeddinggemma-300m-onnx/model_quantized.onnx',
+      'models/embeddinggemma-300m-onnx/tokenizer.json',
+      // Audio ingest (faster-whisper) used to pip-install from PyPI on first use
+      // (macOS fresh-install audit, 2026-09-24). Pin one file per package per
+      // platform so a re-staged wheel set cannot silently drop the audio stack.
+      'wheels/darwin-arm64/faster_whisper-1.2.1-py3-none-any.whl',
+      'wheels/darwin-arm64/ctranslate2-4.8.2-cp312-cp312-macosx_11_0_arm64.whl',
+      'wheels/darwin-arm64/av-14.1.0-cp312-cp312-macosx_11_0_arm64.whl',
+      'wheels/win32-x64/faster_whisper-1.2.1-py3-none-any.whl',
+      'wheels/win32-x64/ctranslate2-4.8.2-cp312-cp312-win_amd64.whl',
+      'wheels/win32-x64/av-18.1.0-cp311-abi3-win_amd64.whl',
+    ],
     minFiles: {
       runtime: 3,              // one CPython tarball per shipped platform
       'wheels/darwin-arm64': 10,

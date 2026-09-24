@@ -190,6 +190,32 @@ check('pythonenv.mjs copies are byte-identical', () => {
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)
 })
 
+// voice-input offline runtime (macOS fresh-install audit, 2026-09-24): the pack
+// used to import @huggingface/transformers from jsdelivr, so the first
+// transcription needed the network even though the whisper weights ship locally.
+// The vendored bundle must stay hash-pinned, and client.js must try it BEFORE
+// the CDN fallback (probe: scripts/voiceInputOffline.probe.mjs).
+check('voice-input vendors a pinned offline transformers runtime', () => {
+  const vendor = join(PACKS_DIR, 'voice-input', 'vendor', 'transformers')
+  const pins = {
+    'transformers.min.js': 'aa5002b70e789798da263f5f99c62bd3e8fcd0c119258a493c40c180648365fa',
+    'ort-wasm-simd-threaded.jsep.mjs': '08fb86ec433c78bfb032c5d84a68b8e8e5a8d81268fa39e24314179a5767a5b9',
+    'ort-wasm-simd-threaded.jsep.wasm': 'c46655e8a94afc45338d4cb2b840475f88e5012d524509916e505079c00bfa39',
+  }
+  for (const [file, sha] of Object.entries(pins)) {
+    const p = join(vendor, file)
+    assert(existsSync(p), `missing vendor/transformers/${file}`)
+    const got = createHash('sha256').update(readFileSync(p)).digest('hex')
+    assert(got === sha, `vendor/transformers/${file} drifted (${got.slice(0, 12)}… ≠ ${sha.slice(0, 12)}…)`)
+  }
+  const client = readFileSync(join(PACKS_DIR, 'voice-input', 'ui', 'client.js'), 'utf-8')
+  const local = client.indexOf('vendor/transformers/transformers.min.js')
+  const cdn = client.indexOf('cdn.jsdelivr.net')
+  assert(local !== -1, 'client.js must read vendor/transformers/transformers.min.js')
+  assert(cdn === -1 || local < cdn, 'client.js must try the bundled runtime before the CDN')
+  assert(/wasmPaths\s*=/.test(client), 'client.js must point onnxruntime-web at the bundled wasm pair')
+})
+
 check('worker.py syntax (best effort)', () => {
   let python = null
   for (const candidate of ['python3', 'python']) {

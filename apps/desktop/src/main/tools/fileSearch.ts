@@ -16,6 +16,30 @@ import type { FileFinder } from '@ff-labs/fff-node'
 
 let finderPromise: Promise<FileFinder> | null = null
 let initError: string | null = null
+// One-shot warmup gate. The native indexer scans `basePath` asynchronously after
+// create(); before the first scan finishes every search returns zero hits with
+// ok:true — indistinguishable from "no such file" (macOS fresh-install audit,
+// 2026-09-24: first `file.search` after app start always empty, retry fine).
+const INDEX_READY_BUDGET_MS = 20_000
+let indexReady: Promise<void> | null = null
+
+function ensureIndexReady(finder: FileFinder): Promise<void> {
+  if (!indexReady) {
+    indexReady = (async () => {
+      try {
+        const r = await finder.waitForIndexReady(INDEX_READY_BUDGET_MS)
+        if (!r.ok || r.value !== true) {
+          console.warn(
+            `[fileSearch] index warmup incomplete: ${r.ok ? 'timeout in ' + INDEX_READY_BUDGET_MS + 'ms' : String(r.error).slice(0, 200)}`,
+          )
+        }
+      } catch (e) {
+        console.warn(`[fileSearch] waitForIndexReady failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    })()
+  }
+  return indexReady
+}
 
 function dataRoot(): string {
   return process.env['FATIAO_DATA_ROOT'] ?? ''
@@ -44,6 +68,7 @@ async function getFinder(): Promise<FileFinder> {
       return r.value
     })().catch((e: unknown) => {
       finderPromise = null
+      indexReady = null
       throw e
     })
   }
@@ -66,6 +91,7 @@ const grepSchema = z.object({
 
 async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observation> {
   const finder = await getFinder()
+  await ensureIndexReady(finder)
   const r = await finder.fileSearch(args.query, { pageSize: args.limit ?? 20 })
   if (!r.ok) return { ok: false, message: `搜索失败: ${String(r.error).slice(0, 200)}` }
   const pathFilter = args.path ? (p: string) => p.startsWith(args.path!) : () => true
@@ -82,6 +108,7 @@ async function fileSearch(args: z.infer<typeof searchSchema>): Promise<Observati
 
 async function fileGrep(args: z.infer<typeof grepSchema>): Promise<Observation> {
   const finder = await getFinder()
+  await ensureIndexReady(finder)
   const r = await finder.grep(args.query, {
     mode: args.regex ? 'regex' : 'plain',
     smartCase: true,

@@ -326,6 +326,14 @@ def _run_ingest_job(job) -> None:
             )
             job.done_chunks = i + len(batch)
         job.chunks = len(texts)
+        # Publish `done` only after the staged upload is gone: the status is what
+        # the UI polls, so "done while tmp_path still exists" is an observable
+        # race (and the jobs selfcheck asserted the opposite order → flaked).
+        # The `finally` unlink below stays as the catch-all for every other path.
+        try:
+            os.unlink(job.tmp_path)
+        except OSError:
+            pass
         if not jobs.mark_done(job):
             _cleanup_cancelled_collection(collection, job)
     except Exception as exc:  # noqa: BLE001 - report, do not crash the worker

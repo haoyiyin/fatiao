@@ -385,7 +385,16 @@ export function listBundledSlugs(): string[] {
   return listBundledSlugsAt(seedRoot)
 }
 
-function copyTreeFiltered(srcRoot: string, destRoot: string): void {
+/**
+ * Recursive copy of a seed pack into a fresh dataRoot. Exported for the
+ * selfcheck — it is the only writer that turns shipped bytes into a user's
+ * plugin tree.
+ *
+ * Skips (never copy these into a user's dataRoot): pack-root `config.json`
+ * (user config), symlinks, and Python bytecode caches (they carry absolute
+ * paths and are rebuilt on demand).
+ */
+export function copyTreeFiltered(srcRoot: string, destRoot: string): void {
   const stack: string[] = ['']
   while (stack.length > 0) {
     const rel = stack.pop()!
@@ -407,6 +416,11 @@ function copyTreeFiltered(srcRoot: string, destRoot: string): void {
       // downloading the model instead of using the bundled one).
       if (childRel === 'config.json') continue
       if (ent.isSymbolicLink()) continue
+      // Python bytecode is a build artifact of whatever machine produced the
+      // pack: absolute paths inside, and stale .pyc next to a newer .py is a
+      // known import hazard. Regenerated on first run wherever it is needed.
+      if (ent.isDirectory() && ent.name === '__pycache__') continue
+      if (ent.isFile() && ent.name.endsWith('.pyc')) continue
       if (ent.isDirectory()) {
         mkdirSync(destPath, { recursive: true })
         stack.push(childRel)

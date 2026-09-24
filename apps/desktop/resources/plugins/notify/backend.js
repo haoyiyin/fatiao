@@ -93,14 +93,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
  * so only a plain `[a-z0-9_-]+.wav` basename is accepted and the resolved path
  * must stay inside the sounds directory. Candidate list mirrors the windows
  * pack (packaged resourcesPath first, then dev app paths, then cwd).
+ *
+ * Locate a bundled wav. Trust boundary: `name` is tool input joined into a path,
+ * so only a plain `[a-z0-9_-]+.wav` basename is accepted and the resolved path
+ * must stay inside the sounds directory. Candidate list mirrors the windows
+ * pack (packaged resourcesPath first, then dev app paths, then cwd).
+ *
+ * Async: bridge.require returns a Promise — destructuring it synchronously made
+ * this function look at a Promise (existsSync undefined) and silently `return
+ * null`, so every sound fell back / failed while the handler still said ok:true.
  */
-function findSoundFile(name) {
-  if (typeof name !== 'string' || !/^[a-z0-9_-]+\.wav$/.test(name)) return null
+async function findSoundFile(name) {
   let fs = null
   let path = null
   try {
-    fs = hostRequire('node:fs')
-    path = hostRequire('node:path')
+    fs = await hostRequire('node:fs')
+    path = await hostRequire('node:path')
   } catch {
     return null
   }
@@ -110,7 +118,7 @@ function findSoundFile(name) {
   try {
     let app = null
     try {
-      app = hostRequire('electron')?.app
+      app = (await electronMod())?.app
     } catch {
       /* no electron */
     }
@@ -142,10 +150,10 @@ function findSoundFile(name) {
 }
 
 /** macOS: fire-and-forget playback. Never throws, never blocks. */
-function darwinPlay(file) {
+async function darwinPlay(file) {
   if (!isDarwin) return false
   try {
-    const cp = hostRequire('node:child_process')
+    const cp = await hostRequire('node:child_process')
     const child = cp.spawn('/usr/bin/afplay', [file], { detached: true, stdio: 'ignore' })
     // Detach so a long clip can never keep the app alive; a missing /usr/bin/afplay
     // surfaces as an async 'error' event, which we swallow.
@@ -157,13 +165,13 @@ function darwinPlay(file) {
   }
 }
 
-/** Windows: MessageBeep (no file needed) / PlaySoundW. Lazily loads koffi ports. */
+/** Windows: MessageBeep (no file needed) / PlaySoundW. Preloaded once in register(). */
 let cachedWin = null
-function winLibs() {
+async function loadWinLibs() {
   if (!isWin) return null
   if (cachedWin) return cachedWin
   try {
-    const koffiMod = hostRequire('koffi')
+    const koffiMod = await hostRequire('koffi')
     const koffi = koffiMod.default ?? koffiMod
     const user32 = koffi.load('user32.dll')
     const winmm = koffi.load('winmm.dll')
@@ -175,6 +183,11 @@ function winLibs() {
     cachedWin = null
   }
   return cachedWin
+}
+
+/** Sync getter for the preloaded win ports (register() awaits loadWinLibs). */
+function winLibs() {
+  return isWin ? cachedWin : null
 }
 
 const SND_ASYNC = 0x0001
@@ -192,7 +205,7 @@ function winPlaySound(file) {
 }
 
 /** One plain alert tone: MessageBeep on Windows, system sound on macOS. */
-function alertOnce() {
+async function alertOnce() {
   if (isWin) {
     const lib = winLibs()
     if (lib) {
@@ -209,10 +222,10 @@ function alertOnce() {
 }
 
 /** Play the wav if we can, else the plain alert. Never throws. */
-function soundOnce(basename) {
-  const file = basename ? findSoundFile(basename) : null
+async function soundOnce(basename) {
+  const file = basename ? await findSoundFile(basename) : null
   if (file) {
-    if (isWin ? winPlaySound(file) : darwinPlay(file)) return true
+    if (isWin ? winPlaySound(file) : await darwinPlay(file)) return true
   }
   return alertOnce()
 }
@@ -221,7 +234,7 @@ const systemBeepFn = async (args) => {
   const raw = args?.times
   const n = Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 10) : 1
   for (let i = 0; i < n; i++) {
-    alertOnce()
+    await alertOnce()
     if (i < n - 1) await sleep(150)
   }
   return { ok: true }
@@ -230,7 +243,7 @@ const systemBeepFn = async (args) => {
 const systemPlaySoundFn = async (args) => {
   const basename = soundBasenameFor(args?.name)
   for (let i = 0; i < 3; i++) {
-    soundOnce(basename)
+    await soundOnce(basename)
     if (i < 2) await sleep(150)
   }
   return { ok: true }
@@ -238,8 +251,11 @@ const systemPlaySoundFn = async (args) => {
 
 // ── Registration ──
 
-export function register(bridge) {
+export async function register(bridge) {
   hostRequire = bridge.require
+  // Preload the Windows ports so the sync handlers (called per sound) never
+  // have to await a require mid-playback.
+  if (isWin) await loadWinLibs()
   bridge.registerTool('system.notify', systemNotifyFn)
   bridge.registerTool('system.beep', systemBeepFn)
   bridge.registerTool('system.playSound', systemPlaySoundFn)

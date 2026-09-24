@@ -15,6 +15,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { spawnSync } from 'node:child_process'
 import https from 'node:https'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -159,6 +160,37 @@ try {
   }
   if (!health) throw new Error('models_ready never became true')
   console.log('health: 200 models_ready=true')
+
+  // Audio deps (faster-whisper / ctranslate2 / av) must install from the bundled
+  // wheel set too: the first audio ingest used to run a PyPI `pip install`, so
+  // an offline machine could not transcribe anything (macOS fresh-install audit,
+  // 2026-09-24). Mirrors kbEnsureAudioDeps' bundled-first command.
+  const venvPython = join(
+    root,
+    'knowledge',
+    'runtime',
+    'venv',
+    process.platform === 'win32' ? 'Scripts' : 'bin',
+    process.platform === 'win32' ? 'python.exe' : 'python',
+  )
+  const runtimeWheels = join(root, 'knowledge', 'runtime', 'wheels')
+  if (!existsSync(venvPython)) throw new Error('venv python missing after bootstrap')
+  if (!existsSync(runtimeWheels)) throw new Error('bundled wheel dir missing after bootstrap')
+  const audio = spawnSync(
+    venvPython,
+    ['-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--no-index', '--find-links', runtimeWheels, '-r', join(pack, 'kb-service', 'requirements-audio.txt')],
+    { encoding: 'utf8' },
+  )
+  if (audio.status !== 0) {
+    throw new Error(
+      'offline audio deps install failed: ' + String(audio.stdout || '').slice(-300) + String(audio.stderr || '').slice(-300),
+    )
+  }
+  const audioImport = spawnSync(venvPython, ['-c', 'import faster_whisper'], { encoding: 'utf8' })
+  if (audioImport.status !== 0) {
+    throw new Error('faster_whisper import failed offline: ' + String(audioImport.stderr || '').slice(-300))
+  }
+  console.log('audio deps: faster-whisper imports offline from bundled wheels')
 
   const created = await callIpc('knowledge:create', { name: 'probe' })
   if (!created?.ok) throw new Error('create failed: ' + JSON.stringify(created))

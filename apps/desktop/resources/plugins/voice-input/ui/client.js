@@ -466,6 +466,39 @@ return (ctx) => {
     }
   }
 
+  // Bundled transformers.js runtime (offline first). The pack ships
+  // vendor/transformers/{transformers.min.js,ort-wasm-simd-threaded.jsep.{mjs,wasm}};
+  // reading through ctx.assets keeps the host's pack asset jail and needs no
+  // network. Blob URLs are deliberate: the JS bundle is self-contained but
+  // onnxruntime-web resolves its wasm relative to the loader URL (a blob: URL has
+  // no directory), so both are handed to ORT through the documented
+  // `env.backends.onnx.wasm.wasmPaths = { mjs, wasm }` object form.
+  // The CDN import stays as a fallback for on-disk packs that predate vendor/.
+  async function loadTransformersRuntime() {
+    const blobUrl = (bytes, type) => URL.createObjectURL(new Blob([toU8(bytes)], { type }))
+    if (assets && typeof assets.read === 'function') {
+      try {
+        const [js, mjs, wasm] = await Promise.all([
+          assets.read('vendor/transformers/transformers.min.js'),
+          assets.read('vendor/transformers/ort-wasm-simd-threaded.jsep.mjs'),
+          assets.read('vendor/transformers/ort-wasm-simd-threaded.jsep.wasm'),
+        ])
+        if (js && js.ok === true && mjs && mjs.ok === true && wasm && wasm.ok === true && js.value && mjs.value && wasm.value) {
+          const mod = await import(blobUrl(js.value, 'text/javascript'))
+          mod.env.backends.onnx.wasm.wasmPaths = {
+            mjs: blobUrl(mjs.value, 'text/javascript'),
+            wasm: blobUrl(wasm.value, 'application/wasm'),
+          }
+          return mod
+        }
+        console.warn('[voice-input] bundled transformers runtime incomplete; falling back to CDN')
+      } catch (e) {
+        console.warn('[voice-input] bundled transformers runtime failed; falling back to CDN', e && e.message)
+      }
+    }
+    return await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1')
+  }
+
   // Memoized engine load — the pipeline singleton is built once, lazily, inside
   // an async handler. reset on failure so a retry can rebuild.
   let asrPromise = null
@@ -481,7 +514,7 @@ return (ctx) => {
       asrPromise = (async () => {
         let mod
         try {
-          mod = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1')
+          mod = await loadTransformersRuntime()
         } catch (e) {
           asrPromise = null
           if (!quiet) antd.message.error(t('plugin.voice-input.error.modelDownload'))
@@ -499,7 +532,7 @@ return (ctx) => {
         env.allowRemoteModels = false
         env.useBrowserCache = false
         env.customCache = customCache
-        // ponytail: CN 网络差时把 remoteHost 换成 https://hf-mirror.com（一行切换）；如需离线 ORT，再把 ort .wasm 经 writeCache 落地并用 env.backends.onnx.wasm.wasmPaths 指回。
+        // ponytail: CN 网络差时把 remoteHost 换成 https://hf-mirror.com（一行切换）。
         // ponytail: 若 customCache 与未来 transformers.js 版本不兼容，翻回 env.useBrowserCache=true + useCustomCache=false（Electron profile 的 CacheStorage 可持久化）。
         try {
           return await pipeline('automatic-speech-recognition', MODELS[modelKey].repo, {

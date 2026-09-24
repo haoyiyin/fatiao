@@ -77,7 +77,22 @@ export const activePackBackends = new Map<string, PackBackend>()
 // node:fs, koffi-abuse paths, etc.) is unreachable through this port. Widening the
 // list without review breaks the sandbox model — packs must not gain arbitrary
 // module access.
-type AllowedRequireId = 'koffi' | 'linkedom' | 'turndown' | '@mozilla/readability' | 'electron' | '@ff-labs/fff-node' | 'better-sqlite3'
+type AllowedRequireId =
+  | 'koffi'
+  | 'linkedom'
+  | 'turndown'
+  | '@mozilla/readability'
+  | 'electron'
+  | '@ff-labs/fff-node'
+  | 'better-sqlite3'
+  // node builtins: the notify pack resolves its sound asset and spawns the
+  // platform player (afplay) through this port. Bare builtins are already
+  // reachable in-process (several pack backends use static `import 'node:*'`),
+  // so listing them here keeps the port injectable/testable instead of being
+  // the only way to reach them. Still a reviewed list — no arbitrary access.
+  | 'node:fs'
+  | 'node:path'
+  | 'node:child_process'
 const REQUIRE_ALLOWLIST: readonly AllowedRequireId[] = [
   'koffi',
   'linkedom',
@@ -93,6 +108,9 @@ const REQUIRE_ALLOWLIST: readonly AllowedRequireId[] = [
   // asarUnpack `**/node_modules/better-sqlite3/**`), and its loader is
   // bundle-relative, so the module resolves wherever the require is rooted.
   'better-sqlite3',
+  'node:fs',
+  'node:path',
+  'node:child_process',
 ]
 
 /**

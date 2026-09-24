@@ -43,7 +43,7 @@ registerHooks({
 })
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const { migratePackDataForSlug, migratePackDataDirs } = await import(
+const { migratePackDataForSlug, migratePackDataDirs, copyTreeFiltered } = await import(
   pathToFileURL(join(HERE, 'seedPlugins.ts')).href
 )
 
@@ -234,6 +234,32 @@ async function main() {
       check('A(f) unknown slug has no legacy mapping (no-op, no data dir)', !existsSync(join(other, 'data')))
     } finally {
       rmSync(dr, { recursive: true, force: true })
+    }
+  }
+
+  // ── (g) seed copy never ships python bytecode into a fresh dataRoot ────
+  {
+    const dr = makeRoot()
+    const src = mkdtempSync(join(tmpdir(), 'fatiao-seedsrc-'))
+    try {
+      write(join(src, 'plugin.json'), '{"id":"ddgs"}')
+      write(join(src, 'worker.py'), 'print(1)\n')
+      write(join(src, 'worker.pyc'), 'bytecode\n')
+      write(join(src, 'kb-service', 'jobs.pyc'), 'bytecode\n')
+      write(join(src, 'kb-service', '__pycache__', 'jobs.cpython-312.pyc'), 'bytecode\n')
+      write(join(src, 'kb-service', '__pycache__', 'notes.txt'), 'keep me\n')
+      const dest = join(dr, 'agent', 'plugins', 'ddgs')
+      copyTreeFiltered(src, dest)
+      check('A(g) seed copy keeps source files', read(join(dest, 'worker.py')) === 'print(1)\n')
+      check('A(g) seed copy drops *.pyc', !existsSync(join(dest, 'worker.pyc')))
+      check('A(g) seed copy drops nested *.pyc', !existsSync(join(dest, 'kb-service', 'jobs.pyc')))
+      check(
+        'A(g) seed copy drops __pycache__ trees (incl. non-pyc leaves)',
+        !existsSync(join(dest, 'kb-service', '__pycache__')),
+      )
+    } finally {
+      rmSync(dr, { recursive: true, force: true })
+      rmSync(src, { recursive: true, force: true })
     }
   }
 

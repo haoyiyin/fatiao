@@ -37,6 +37,22 @@ walk(sharedSrcRoot, files);
 // CI. Covers the migrated packs (ask/automation/todo/models/memory/subagent/
 // evolution) plus every other pack selfcheck.
 walk(join(repoRoot, 'apps/desktop/resources/plugins'), files);
+// Python selfchecks (knowledge/kb-service) are invisible to the .mjs walk too.
+// jobs.selfcheck.py was flaky for months and nothing ran it (macOS fresh-install
+// audit, 2026-09-24) — collect *.selfcheck.py as well.
+function walkPy(dir, out) {
+  let entries;
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name === 'node_modules' || e.name === '.venv' || e.name === '__pycache__') continue;
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walkPy(p, out);
+    else if (e.isFile() && (e.name.endsWith('.selfcheck.py') || e.name === 'selfcheck.py')) out.push(p);
+  }
+}
+const pyFiles = [];
+walkPy(join(repoRoot, 'apps/desktop/resources/plugins'), pyFiles);
+pyFiles.sort();
 if (existsSync(scriptsDir)) {
   for (const e of readdirSync(scriptsDir, { withFileTypes: true })) {
     if (e.isFile() && e.name.endsWith('.selfcheck.mjs')) files.push(join(scriptsDir, e.name));
@@ -112,6 +128,50 @@ for (const f of files) {
   }
 }
 
+// ── Python selfchecks ──
+// Run with the system interpreter (the KB venv is created on first use and is
+// not guaranteed to exist here). A ModuleNotFoundError means the script needs
+// the KB runtime deps (httpx/chromadb/…) that live in the pack venv — that is a
+// documented SKIP, not a product regression.
+let pyPassed = 0;
+const pySkipped = [];
+for (const f of pyFiles) {
+  const rel = f.replace(repoRoot + '/', '').replaceAll('\\', '/') || f;
+  const r = spawnSync('python3', [f], { timeout: TIMEOUT_MS, encoding: 'utf8', cwd: dirname(f) });
+  if (r.error && r.error.code === 'ENOENT') {
+    pySkipped.push(`${rel} (no python3 on PATH)`);
+    continue;
+  }
+  const out = (r.stdout || '') + (r.stderr || '');
+  const timedOut = r.error && r.error.code === 'ETIMEDOUT';
+  const code = timedOut ? 124 : (r.status ?? 1);
+  if (code === 0) {
+    pyPassed++;
+    console.log(`PASS ${rel} (python3)`);
+  } else if (/ModuleNotFoundError/.test(out)) {
+    // Guard against SKIP becoming a hiding place: only a MISSING THIRD-PARTY
+    // dependency is the documented SKIP (the KB venv is built on first use).
+    // Failing to import the script's OWN sibling module is a real breakage.
+    const missing = /ModuleNotFoundError: No module named '([^']+)'/.exec(out)
+    const ownModules = new Set(['jobs', 'chunker', 'embed', 'main', 'parsers', 'audio', 'ocr', 'ensure_models', 'ensure_tesseract', 'kb'])
+    const firstSegment = missing ? missing[1].split('.')[0] : ''
+    if (missing && !ownModules.has(firstSegment)) {
+      pySkipped.push(rel + ' (needs the KB venv)')
+      console.log('SKIP ' + rel + ': needs the KB venv (ModuleNotFoundError: ' + missing[1] + ')')
+    } else {
+      failed++
+      const line = (out.split('\n').find((l) => /Error/.test(l)) || '(no output)').trim()
+      console.log('FAIL ' + rel + ': ' + line)
+      failures.push({ rel, line })
+    }
+  } else {
+    failed++;
+    const line = (out.split('\n').find((l) => l.trim()) || (timedOut ? 'TIMEOUT after 180s' : '(no output)')).trim();
+    console.log(`FAIL ${rel}: ${line}`);
+    failures.push({ rel, line });
+  }
+}
+
 // Drop the fixture dirs this run created (the ones that already existed stay —
 // they may predate the run and pruning them by name would be guesswork).
 let cleaned = 0;
@@ -127,6 +187,10 @@ for (const name of fixtureDirs()) {
 if (cleaned) console.log(`cleaned ${cleaned} fixture dir(s) created by this run`);
 
 console.log(`\n${passed} passed, ${failed} failed`);
+if (pyFiles.length) {
+  console.log(`${pyPassed}/${pyFiles.length} python selfcheck(s) passed`);
+  for (const s of pySkipped) console.log(`  SKIP ${s}`);
+}
 if (failures.length) {
   for (const { rel, line } of failures) console.log(`  ${rel}: ${line}`);
   process.exit(1);
