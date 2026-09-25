@@ -12,6 +12,8 @@ electronVersion: 44.0.0
 directories:
   output: dist-electron
   buildResources: build
+# Ships the x64 VC++ runtime next to the steamworks binding (see the hook).
+afterPack: scripts/after-pack.cjs
 files:
   - out/**/*
   - package.json

@@ -9,6 +9,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -90,6 +91,26 @@ if (existsSync(steamDll)) {
   if (steamHelperDist && existsSync(steamHelperDist)) {
     copyFileSync(steamDll, join(steamHelperDist, 'steam_api64.dll'))
     writeFileSync(join(steamHelperDist, 'steam_appid.txt'), '1416190\n')
+  }
+  // x64 VC++ runtime next to steamworks' native binding. Windows resolves an
+  // imported DLL relative to the .node (LOAD_WITH_ALTERED_SEARCH_PATH), so the
+  // binding's own dist dir is what needs the copy — not the electron dir.
+  // Fresh ARM64 Windows ships no x64 vcruntime140.dll at all, and the binding
+  // then fails with ERR_DLOPEN_FAILED. Same copy ships in packages via the
+  // electron-builder afterPack hook (scripts/after-pack.cjs).
+  if (process.platform === 'win32') {
+    try {
+      const req = createRequire(import.meta.url)
+      const bindingDir = join(dirname(req.resolve('steamworks.js/package.json')), 'dist', 'win64')
+      if (existsSync(bindingDir)) {
+        for (const name of ['vcruntime140.dll', 'vcruntime140_1.dll']) {
+          const from = join(desktopRoot, 'resources/steam', name)
+          if (existsSync(from)) copyFileSync(from, join(bindingDir, name))
+        }
+      }
+    } catch {
+      // steamworks.js not installed → nothing to patch
+    }
   }
 }
 

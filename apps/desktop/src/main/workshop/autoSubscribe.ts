@@ -10,11 +10,15 @@
  * (hash-gated, preserves config.json) — the bundled seed copies remain the
  * offline fallback.
  *
- * Strictly once (user decision): the attempt marker
- * (agent/workshop-auto-subscribed.json) is written BEFORE the first Steam
- * call, so a crash mid-run never re-triggers, and failures are never retried
- * on later launches (Steam offline / not logged in / legal agreement pending
- * → the workshop panel stays the manual path). Never throws.
+ * Strictly once (user decision): the FINAL marker
+ * (agent/workshop-auto-subscribed.json, steamAvailable:true) is written right
+ * BEFORE the first Steam mutation, so a crash mid-run never re-triggers. A
+ * first launch that cannot reach the Steam client writes a DEFERRED marker
+ * (steamAvailable:false) instead and is retried on the next launch — direct
+ * launches no longer hand off to Steam, and burning the one-shot because the
+ * client happened to be closed would leave a fresh install with nothing
+ * subscribed. Legal-agreement and per-item failures stay final (the workshop
+ * panel is the manual path). Never throws.
  *
  * Tombstone guarantee (user decision): slugs the user already uninstalled
  * are never re-subscribed (covers tombstones predating the marker, e.g. a
@@ -252,18 +256,18 @@ export async function autoSubscribeWorkshopCatalog(
   const cwd = di?.cwd ?? process.cwd()
 
   const done = readMarker(dataRoot)
-  if (done) return done
+  if (done && done.steamAvailable) return done
+  // A deferred marker (attempted while Steam was unreachable) is retried. An
+  // install with NO marker still requires the fresh-install snapshot — an
+  // upgrade must never auto-subscribe.
   const fresh = di?.freshInstall ?? isFreshInstall(dataRoot, existsAt)
-  if (!fresh) {
+  if (!done && !fresh) {
     // Existing install: never auto-subscribe (user decision — upgrades keep
     // their current state; the workshop panel is the manual path).
     return { ...EMPTY_SUMMARY }
   }
 
   const summary: AutoSubscribeSummary = { ...EMPTY_SUMMARY, attempted: true }
-  // Write the attempt marker BEFORE any Steam call: a crash mid-run must
-  // never re-run the attempt (strictly-once beats best-effort-completeness).
-  writeMarker(dataRoot, summary)
 
   const catalog = resolveBundledCatalog(readTextAt, existsAt, resourcesPath, selfDir, cwd)
   if (!catalog) {
@@ -304,13 +308,17 @@ export async function autoSubscribeWorkshopCatalog(
   }
   summary.steamAvailable = steam !== null
   if (steam === null) {
-    // Steam not running / not logged in at first launch. One-shot per user
-    // decision: record and stop; the workshop panel is the manual path.
+    // The client is unreachable: nothing was sent to Steam, so record a
+    // DEFERRED marker (steamAvailable:false) and retry on a later launch.
     summary.failed = plan.length
     for (const item of plan) noteError(summary, item, 'Steam not running')
     writeMarker(dataRoot, summary)
     return summary
   }
+
+  // The FINAL marker goes down BEFORE the first Steam mutation: a crash
+  // mid-run must never re-run the attempt (strictly-once beats completeness).
+  writeMarker(dataRoot, summary)
 
   for (const item of plan) {
     let id: bigint

@@ -14,8 +14,8 @@
  *  - resolveBundledCatalog: packaged resourcesPath candidate; walk-up candidate
  *  - end-to-end autoSubscribeWorkshopCatalog (DI):
  *      fresh + Steam OK       → subscribes plan, writes marker
- *      fresh + Steam null     → one-shot failure summary, no retry on second call
- *      crash-safety           → marker exists before first subscribe call
+ *      fresh + Steam null     → deferred summary, retried on the next launch
+ *      crash-safety           → final marker exists before first subscribe call
  *      agreement error        → early stop, remaining counted failed
  *      not fresh              → attempted:false, no marker, no Steam calls
  *      already-subscribed bit → alreadySubscribed counted, subscribe NOT called
@@ -207,7 +207,9 @@ try {
   s = await autoSubscribeWorkshopCatalog(dataRoot2, { ...arguments0(tmp, catalogFile), getClient: async () => null })
   check('e2e steam-offline: attempted with failures', s.attempted === true && s.steamAvailable === false && s.failed === 3)
   s = await autoSubscribeWorkshopCatalog(dataRoot2, { ...arguments0(tmp, catalogFile), getClient: async () => steamOk })
-  check('e2e steam-offline: never retried', s.attempted === true && s.failed === 3)
+  check('e2e steam-offline: retried once Steam appears', s.attempted === true && s.steamAvailable === true && s.subscribed === 3)
+  s = await autoSubscribeWorkshopCatalog(dataRoot2, { ...arguments0(tmp, catalogFile), getClient: async () => steamOk })
+  check('e2e steam-offline: final marker stops later runs', s.steamAvailable === true && s.failed === 0)
 
   // Not fresh → no attempt, no marker
   const dataRoot3 = joinPath(tmp, 'data3')
