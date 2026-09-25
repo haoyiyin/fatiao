@@ -8,7 +8,7 @@
  * stdout). Idempotent: skip when marker electron.exe + .electron-version match.
  */
 import { spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -53,6 +53,20 @@ if (existsSync(stageDir)) rmSync(stageDir, { recursive: true, force: true })
 mkdirSync(stageDir, { recursive: true })
 cpSync(srcDir, stageDir, { recursive: true })
 writeFileSync(stageVer, `${version}\n`)
+
+// Electron's dist does NOT ship Steam's redistributable, and the x64 cache is
+// populated by a bare extract: the helper's steamworks.js imports
+// steam_api64.dll from next to electron.exe (LoadLibraryEx altered search
+// path), and steam_appid.txt covers anything running before init() sets
+// SteamAppId. dev.mjs happens to write both; packaging must not depend on a
+// prior dev run.
+const steamDll = join(desktopRoot, 'resources', 'steam', 'steam_api64.dll')
+if (!existsSync(steamDll)) {
+  console.error('stage-helper-x64: missing source dll:', steamDll)
+  process.exit(1)
+}
+copyFileSync(steamDll, join(stageDir, 'steam_api64.dll'))
+writeFileSync(join(stageDir, 'steam_appid.txt'), '1416190\n')
 
 for (const f of ['electron.exe', 'steam_api64.dll', 'steam_appid.txt']) {
   if (!existsSync(join(stageDir, f))) {

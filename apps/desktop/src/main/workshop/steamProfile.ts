@@ -19,7 +19,13 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { getSteamClient, isHelperMode, STEAM_APP_ID } from './steamClient'
+import {
+  getSteamClient,
+  isHelperMode,
+  logSteamDiagnostic,
+  retrySteamInitIfFailed,
+  STEAM_APP_ID,
+} from './steamClient'
 
 // Resolution follows the main bundle tree (koffi + steamworks.js stay
 // external — native .node/.dylib loaded from the app dir).
@@ -217,6 +223,7 @@ function getFlatApi(): FlatApi | null {
     const libPath = resolveSteamSdkLibPath()
     if (!libPath) {
       console.warn('[steam] SDK redistributable not found — avatar/nickname unavailable')
+      logSteamDiagnostic(`sdk lib missing (packageDir=${resolveSteamPackageDir()})`)
       return flatApi
     }
     const koffi = _require('koffi') as { load: (path: string) => { func: (sig: string) => any } }
@@ -238,6 +245,7 @@ function getFlatApi(): FlatApi | null {
     }
   } catch (err) {
     console.warn('[steam] flat API unavailable:', err instanceof Error ? err.message : String(err))
+    logSteamDiagnostic(`flat API load failed: ${err instanceof Error ? err.message : String(err)}`)
   }
   return flatApi
 }
@@ -261,6 +269,7 @@ export function readSteamAvatarFlat(
     return { name, avatarDataUrl: `data:image/bmp;base64,${rgbaToBmp(buf, w[0], h[0]).toString('base64')}` }
   } catch (err) {
     console.warn('[steam] avatar read failed:', err instanceof Error ? err.message : String(err))
+    logSteamDiagnostic(`avatar read failed: ${err instanceof Error ? err.message : String(err)}`)
     return { name: '', avatarDataUrl: null }
   }
 }
@@ -364,21 +373,25 @@ export async function readSteamAuthTicket(client: SteamProfileClient): Promise<S
  */
 export async function getSteamProfileAsync(): Promise<SteamProfile> {
   if (cachedProfile) return cachedProfile
+  // The probe can run before the Steam client is ready; retry the init instead
+  // of pinning a failed attempt for the lifetime of the process.
+  retrySteamInitIfFailed()
+  let profile: SteamProfile
   try {
     if (isHelperMode()) {
       const { steamHelperHost } = await import('./steamHelper/helperHost')
       await steamHelperHost.call('init').catch(() => null)
-      cachedProfile = (await steamHelperHost.call<SteamProfile>('getProfile')) ?? NO_STEAM
+      profile = (await steamHelperHost.call<SteamProfile>('getProfile')) ?? NO_STEAM
     } else {
       const client = hasSteamLaunchContext() ? getSteamClient() : null
-      cachedProfile = client
-        ? buildSteamProfile(client as unknown as SteamProfileClient)
-        : NO_STEAM
+      profile = client ? buildSteamProfile(client as unknown as SteamProfileClient) : NO_STEAM
     }
   } catch {
-    cachedProfile = NO_STEAM
+    profile = NO_STEAM
   }
-  return cachedProfile
+  // A missing client is transient (Steam not started yet) — never pin it.
+  if (profile.reason !== 'no-steam') cachedProfile = profile
+  return profile
 }
 
 /**

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { BrowserWindow, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../agentIpc'
 import {
@@ -9,6 +9,8 @@ import {
   E_STEAM_HELPER_MISSING,
   E_STEAM_HELPER_CRASHED,
   E_STEAM_HELPER_TIMEOUT,
+  logSteamDiagnostic,
+  retrySteamInitIfFailed,
   type AsyncWorkshopClient,
 } from './steamClient'
 import { listWorkshopItems, invalidateWorkshopQueryCache, type WorkshopItem } from './workshopQuery'
@@ -71,35 +73,20 @@ const UploadSchema = z.object({
   extraTags: z.array(z.string().min(1).max(255)).max(8).optional(),
 })
 
-/**
- * A double-clicked exe/.app is not attached to the running Steam client, so
- * steamworks.init fails even when Steam is open and the account owns Fatiao.
- * The workshop panel then says Steam is not running. Hand the process back to
- * Steam (steam://rungameid) once; Steam relaunches us with SteamAppId set and
- * the client attaches. Only when that handoff itself fails is Steam really
- * absent.
- */
-async function relaunchUnderSteam(): Promise<boolean> {
-  if (!app.isPackaged) return false
-  if (process.env.SteamAppId || process.env.SteamGameId) return false
-  const { relaunchSteamNative } = await import('./steamLaunchGate')
-  const { STEAM_APP_ID } = await import('./steamClient')
-  return relaunchSteamNative(process.platform, Number(STEAM_APP_ID))
-}
-
 export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
     async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
       try {
-        // Non-helper (x64 host / macOS / Linux). A direct launch is not attached
-        // to the running Steam client, so init fails even when Steam is open.
+        // Non-helper (x64 host / macOS / Linux). Retry a failed init first: the
+        // attempt at startup can lose a race against the Steam client starting,
+        // and the negative cache would otherwise keep the workshop dead until
+        // the app restarts. The app never quits or relaunches itself here.
         if (!isHelperMode()) {
-          if (!isSteamAvailable() && (await relaunchUnderSteam())) {
-            app.quit()
-            return failure('正在通过 Steam 重新启动')
-          }
-          return success({ available: isSteamAvailable(), helperMode: false })
+          retrySteamInitIfFailed()
+          const available = isSteamAvailable()
+          if (!available) logSteamDiagnostic('workshop status: steam unavailable (non-helper)')
+          return success({ available, helperMode: false })
         }
         // Helper mode (ARM64 Windows): resolve the async client. A null return
         // means Steam not running (helper alive); a thrown host error (missing /
@@ -127,12 +114,10 @@ export function registerWorkshopIpc(dataRoot: string): void {
             'E_STEAM_ARCH_UNSUPPORTED',
           )
         }
-        if (await relaunchUnderSteam()) {
-          app.quit()
-          return failure('正在通过 Steam 重新启动')
-        }
+        logSteamDiagnostic('workshop status: helper init failed')
         return failure('Steam 未运行或辅助进程初始化失败')
       } catch (err) {
+        logSteamDiagnostic(`workshop status threw: ${err instanceof Error ? err.message : String(err)}`)
         return failure(err instanceof Error ? err.message : String(err))
       }
     },
@@ -145,6 +130,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
       params: unknown,
     ): Promise<Result<{ available: boolean; items: WorkshopItem[] }>> => {
       try {
+        retrySteamInitIfFailed()
         const parsed = ListSchema.safeParse(params)
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
@@ -165,6 +151,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
     'workshop:install',
     async (_e, params: unknown): Promise<Result<InstallResult>> => {
       try {
+        retrySteamInitIfFailed()
         const parsed = InstallSchema.safeParse(params)
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
@@ -191,6 +178,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
     'workshop:unsubscribe',
     async (_e, params: unknown): Promise<Result<UnsubscribeResult>> => {
       try {
+        retrySteamInitIfFailed()
         const parsed = UnsubscribeSchema.safeParse(params)
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))
@@ -217,6 +205,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
     'workshop:sync',
     async (): Promise<Result<{ synced: number }>> => {
       try {
+        retrySteamInitIfFailed()
         const result = await syncWorkshopSubscriptions(dataRoot)
         return success(result)
       } catch (err) {
@@ -229,6 +218,7 @@ export function registerWorkshopIpc(dataRoot: string): void {
     'workshop:upload',
     async (_e, params: unknown): Promise<Result<PublishResult>> => {
       try {
+        retrySteamInitIfFailed()
         const parsed = UploadSchema.safeParse(params)
         if (!parsed.success) {
           return failure(formatZodError(parsed.error))

@@ -21,8 +21,12 @@ import {
   type SteamHelperResponseErr
 } from './protocol'
 import { resolveSteamHelperPaths, type SteamHelperPaths } from './resolveHelperPaths'
+import { logSteamDiagnostic } from '../steamClient'
 
-const READY_TIMEOUT_MS = 10_000
+// The helper is an x64 Electron running under ARM64 emulation: its cold start
+// is seconds, not milliseconds. 10s timed out on a slow machine and the single
+// auto-respawn then left Steam dead for the whole session.
+const READY_TIMEOUT_MS = 30_000
 const DEFAULT_CALL_TIMEOUT_MS = 30_000
 
 export const E_STEAM_HELPER_TIMEOUT = 'E_STEAM_HELPER_TIMEOUT'
@@ -83,6 +87,7 @@ class SteamHelperHost {
         E_STEAM_HELPER_MISSING,
         `steam helper unavailable: mode=${paths.mode} electronExe=${paths.electronExe ?? 'null'} helperScript=${paths.helperScript ?? 'null'} dllOk=${paths.dllOk} appidOk=${paths.appidOk}`
       )
+      logSteamDiagnostic(`helper unavailable: ${this.missingError.message}`)
       return Promise.reject(this.missingError)
     }
 
@@ -167,7 +172,19 @@ class SteamHelperHost {
     }
   }
 
+  /**
+   * Let a later user action spawn again after the one-shot auto-respawn was
+   * spent (e.g. the first cold start timed out while the emulated x64 Electron
+   * was still booting). Called by retrySteamInitIfFailed on each user action.
+   */
+  allowRespawn(): void {
+    this.crashed = false
+    this.autoRespawnUsed = false
+    this.missingError = null
+  }
+
   private handleCrash(reason: string): void {
+    logSteamDiagnostic(`helper ${reason}`)
     const err = makeErr(E_STEAM_HELPER_CRASHED, reason)
     // Reject an in-flight spawn (child died before ready).
     if (this.spawning && !this.ready) this.spawnReject?.(err)

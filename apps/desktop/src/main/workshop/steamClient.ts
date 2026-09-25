@@ -12,7 +12,9 @@
  * / …) route through the helper. Win32-x64 / macOS / Linux keep the exact
  * in-process behavior as before.
  */
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { resolveSteamHelperPaths } from './steamHelper/resolveHelperPaths'
 
 // createRequire from this module so resolution follows the main bundle tree
@@ -136,6 +138,30 @@ function logOnce(msg: string): void {
   console.warn(`[steam] ${msg}`)
 }
 
+/**
+ * Diagnostics for machines with no console (a packaged Windows app prints
+ * nowhere). Best effort: appends to <userData>/logs/steam.log so a support
+ * report carries the real SDK error instead of "the workshop does not work".
+ */
+let steamLogPath: string | null | undefined
+export function logSteamDiagnostic(line: string): void {
+  try {
+    if (steamLogPath === undefined) {
+      steamLogPath = null
+      const { app } = _require('electron') as typeof import('electron')
+      const dir = app?.getPath?.('userData')
+      if (dir) {
+        mkdirSync(join(dir, 'logs'), { recursive: true })
+        steamLogPath = join(dir, 'logs', 'steam.log')
+      }
+    }
+    if (!steamLogPath) return
+    appendFileSync(steamLogPath, `${new Date().toISOString()} ${line}\n`)
+  } catch {
+    /* diagnostics must never break Steam handling */
+  }
+}
+
 export function publishedFileIdToString(id: bigint | number | string): string {
   return String(id)
 }
@@ -190,10 +216,12 @@ export function getSteamClient(appId: number = STEAM_APP_ID): SteamClient | null
       cached = null
       lastInitError = 'steamworks.init returned no client (Steam not running?)'
       logOnce(lastInitError)
+      logSteamDiagnostic(`init appId=${appId} → no client`)
       return cached
     }
     cached = client
     lastInitError = null
+    logSteamDiagnostic(`init ok appId=${appId}`)
   } catch (err) {
     cached = null
     lastInitError = err instanceof Error ? err.message : String(err)
@@ -202,6 +230,7 @@ export function getSteamClient(appId: number = STEAM_APP_ID): SteamClient | null
     } else {
       logOnce(`steam init failed: ${lastInitError}`)
     }
+    logSteamDiagnostic(`init appId=${appId} threw: ${lastInitError}`)
   }
   return cached
 }
@@ -211,12 +240,22 @@ export function getSteamInitError(): string | null {
 }
 
 /**
- * Launch-gate retry hook: clear the negative init cache so a later attempt can
- * succeed once Steam is running / signed in (SteamAPI_Init can be called again
- * after a failure). A successful client is never discarded.
+ * Clear the negative init cache so a later attempt can succeed once Steam is
+ * running / signed in (SteamAPI_Init can be called again after a failure).
+ * Called by the workshop IPC and the profile read on each user action: the
+ * first attempt at app startup can lose a race against the Steam client
+ * starting, and the cache would otherwise keep Steam dead for the session.
+ * A successful client is never discarded.
  */
 export function retrySteamInitIfFailed(): void {
   if (cached === null) attempted = false
+  // ARM64 Windows routes through the x64 helper; let a user action respawn it
+  // after a spawn/ready failure too (the host otherwise spends one respawn).
+  if (isHelperMode()) {
+    void import('./steamHelper/helperHost')
+      .then((m) => m.steamHelperHost.allowRespawn())
+      .catch(() => {})
+  }
 }
 
 export function isSteamArchUnsupported(): boolean {
@@ -326,7 +365,10 @@ export async function getWorkshopClientAsync(): Promise<AsyncWorkshopClient | nu
   }
   const { steamHelperHost } = await import('./steamHelper/helperHost')
   const res = await steamHelperHost.call<{ ok?: boolean }>('init')
-  if (!res || res.ok === false) return null
+  if (!res || res.ok === false) {
+    logSteamDiagnostic('helper init returned not-ok')
+    return null
+  }
   return makeHelperWorkshopClient()
 }
 
@@ -337,7 +379,8 @@ export async function isSteamAvailableAsync(): Promise<boolean> {
     const { steamHelperHost } = await import('./steamHelper/helperHost')
     const { available } = await steamHelperHost.call<{ available: boolean }>('status')
     return available
-  } catch {
+  } catch (err) {
+    logSteamDiagnostic(`helper status failed: ${err instanceof Error ? err.message : String(err)}`)
     return false
   }
 }
