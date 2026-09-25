@@ -178,31 +178,30 @@ function makeDeps(overrides = {}) {
   eq(mod.steamGateAppIdOrder(1416190), [1416190, 1416500], 'official launch id first')
   eq(mod.steamGateAppIdOrder(999), [1416190, 1416500], 'unrelated env id ignored')
 }
-// (c) Steam launched us + owned → continue
+// (c) Steam launched us + owned → continue, never probe
 {
   const { deps, events } = makeDeps()
   const r = await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' } })
-  eq(r, 'continue', 'steam-launched + owned continues')
+  eq(r, 'continue', 'steam-launched continues without a probe')
+  eq(events.probes, 0, 'steam-launched never probes')
   eq(events.starts, 0, 'steam-launched never starts Steam')
   eq(events.relaunches, [], 'steam-launched never re-relaunches')
-  check(events.logs.some((l) => l.includes('outcome=continue')), 'steam-launched logs continue')
+  eq(events.dialogs.length, 0, 'steam-launched shows no dialog')
 }
-// (d) Steam launched us + probe unavailable → not-logged-in + dialog + log
+// (d) Steam launched us + probe would fail → still continue, no not-logged-in dialog
 {
   const { deps, events } = makeDeps({ probes: [{ available: false, initError: 'boom' }] })
   const r = await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' } })
-  eq(r, 'failed', 'steam-launched + unavailable fails')
-  eq(events.dialogs.length, 1, 'failure shows exactly one dialog')
-  check(events.logs.some((l) => l.includes('reason=not-logged-in')), 'reason is not-logged-in')
-  check(events.logs.some((l) => l.includes('initError="boom"')), 'init error is logged')
+  eq(r, 'continue', 'steam-launched + unavailable probe still boots')
+  eq(events.probes, 0, 'unavailable probe is never called')
+  eq(events.dialogs.length, 0, 'no not-logged-in dialog')
 }
-// (e) Steam launched us + not owned → not-owned
+// (e) Steam launched us + account owns nothing → still continue, no not-owned dialog
 {
   const { deps, events } = makeDeps({ probes: [{ available: true, steamId64: '7', ownedAppIds: [] }] })
   const r = await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' } })
-  eq(r, 'failed', 'steam-launched + unowned fails')
-  check(events.logs.some((l) => l.includes('reason=not-owned')), 'reason is not-owned')
-  check(events.dialogs[0].body.includes('未拥有'), 'dialog explains missing licence')
+  eq(r, 'continue', 'steam-launched + unowned still boots')
+  eq(events.dialogs.length, 0, 'no not-owned dialog')
 }
 // (f) direct launch, even when Steam is installed and a licence exists → continue, never start/handoff
 {
@@ -219,7 +218,7 @@ function makeDeps(overrides = {}) {
   eq(events.starts, 0, 'direct launch never starts Steam')
   eq(events.relaunches, [], 'direct launch never hands off')
   eq(events.dialogs.length, 0, 'direct launch shows no dialog')
-  check(events.logs.some((l) => l.includes('direct launch, steam client not required')), 'direct launch logged')
+  check(events.logs.some((l) => l.includes('steam client check removed')), 'direct launch logged')
 }
 // (g) direct launch, demo-only account still just boots (no relaunch)
 {
@@ -254,12 +253,13 @@ function makeDeps(overrides = {}) {
   eq(events.relaunches, [], 'handoff fn never called')
   eq(events.dialogs.length, 0, 'no dialog on a direct launch')
 }
-// (i3) a failed probe does not log owned ids as if the account had none
+// (i3) a Steam launch that cannot probe logs a skip, never a failure with owned=[]
 {
   const { deps, events } = makeDeps({ probes: [{ available: false, initError: 'no steam' }] })
   await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' } })
-  const line = events.logs.find((l) => l.includes('outcome=failed')) || ''
-  check(!line.includes('owned=['), 'failed probe omits owned=[]')
+  const line = events.logs.join('\n')
+  check(line.includes('outcome=skip'), 'steam launch logs a skip')
+  check(!line.includes('owned=['), 'ungated launch never logs owned ids')
 }
 // (j) direct launch, signed in but no licence → still continue (licence only matters under Steam)
 {
@@ -268,13 +268,13 @@ function makeDeps(overrides = {}) {
   eq(r, 'continue', 'direct launch + unowned continues')
   eq(events.probes, 0, 'unowned direct launch never probes')
 }
-// (k) probe throws on a Steam launch → treated as unavailable, never crashes the gate
+// (k) probe throws on a Steam launch → never called, so it cannot crash the gate
 {
   const { deps, events } = makeDeps()
   deps.probe = async () => { throw new Error('kaboom') }
   const r = await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' }, timeoutMs: 2 })
-  eq(r, 'failed', 'throwing probe fails closed')
-  check(events.logs.some((l) => l.includes('kaboom')), 'thrown message is logged')
+  eq(r, 'continue', 'throwing probe cannot block a steam launch')
+  eq(events.probes, 0, 'steam launch does not call the throwing probe')
 }
 // (k2) probe throws on a direct launch → still continue, throw never reached
 {

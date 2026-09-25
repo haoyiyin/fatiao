@@ -232,13 +232,12 @@ installAsarNativePathRewrite()
 
 // Single-instance lock: quit second instance, enter no-op mode.
 //
-// Steam launch gate first (packaged builds only). A direct exe/.app launch,
-// including a copied install with no Steam client, continues — the binary is
-// not gated. Only a Steam-launched process (SteamAppId set) is checked for
-// sign-in + a Fatiao licence; failure logs to <dataRoot>/logs/steam-launch.log,
-// shows a native dialog and quits. Runs BEFORE the lock so a rejected Steam
-// launch never holds it. Dev builds and the test-only bypass (owned by
-// steamLaunchGate) are no-ops.
+// Steam launch gate first (packaged builds only). No launch path is checked:
+// a direct exe/.app, a copied install, and a Steam-library launch (SteamAppId
+// set) all continue. The old probe quit Steam launches with a not-logged-in
+// dialog even when the account owned Fatiao. The call stays so a future gate
+// has one wiring point; today it never probes and never quits. Dev builds and
+// the test-only bypass (owned by steamLaunchGate) are no-ops.
 let gotLock = false
 
 void (async () => {

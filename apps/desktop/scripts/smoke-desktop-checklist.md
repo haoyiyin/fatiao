@@ -14,11 +14,10 @@ The items below are the ones no selfcheck can prove.
 
 ### Launch & distribution
 - [ ] Packaged `.app` launches from a **Steam** install AND from a direct double-click /
-      a copied bundle with no Steam client at all. Direct launch must NOT start Steam,
-      hand off via `steam://rungameid`, or exit. Only a Steam-launched process
-      (`SteamAppId` set) is gated: no sign-in / no licence writes `logs/steam-launch.log`,
-      shows the reason dialog and exits. `FATIAO_SKIP_STEAM_RELAUNCH=1` still bypasses
-      that Steam-launched check.
+      a copied bundle with no Steam client at all. Neither path starts Steam, hands off
+      via `steam://rungameid`, probes the client, or exits. A Steam-library launch
+      (`SteamAppId` set) must NOT show the not-signed-in dialog, even when the account
+      owns Fatiao. `FATIAO_SKIP_STEAM_RELAUNCH=1` still skips the (now empty) gate.
 - [ ] Measure `xattr -p com.apple.quarantine <app>` on a Steam-installed copy. The whole
       mac channel assumes Steam content is NOT quarantined; if it is, an unsigned bundle
       cannot launch and this must be raised before shipping. (Steam also documents a

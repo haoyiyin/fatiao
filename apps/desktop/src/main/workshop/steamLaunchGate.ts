@@ -2,17 +2,14 @@
  * Steam launch gate — startup policy for packaged builds (product decision
  * 2026-09-24).
  *
- * Rules (2026-09-25): the binary is not the product; the user's own AI
- * API key is. A copy launched outside Steam (exe / .app, or a copied install)
- * must boot. Only a Steam-launched process (SteamAppId / SteamGameId set) is
- * checked: signed in, and the account holds a Fatiao licence.
- *  - Direct launch (no Steam app-id env) → continue. Do not start Steam, do
- *    not probe, do not hand off to steam://rungameid, do not exit.
- *  - Steam launched us, but the client is unreachable, not signed in, or the
- *    account has no Fatiao licence → append a line to
- *    <dataRoot>/logs/steam-launch.log, show a native dialog, then exit.
- *  - Dev builds (!app.isPackaged) and FATIAO_SKIP_STEAM_RELAUNCH=1 skip the
- *    whole gate (the existing test-only escape hatch).
+ * Rules (2026-09-25, revised): the binary is not the product; the user's
+ * own AI API key is. There is NO client-side Steam check on any launch path.
+ * A Steam-library launch sets SteamAppId, and probing that client used to
+ * fail closed as "not signed in" even for an account that owns Fatiao — that
+ * dialog is gone.
+ *  - Every launch (exe / .app, a copied install, or steam://rungameid) returns
+ *    'continue'. No probe, no Steam start, no handoff, no dialog, no exit.
+ *  - Dev builds and FATIAO_SKIP_STEAM_RELAUNCH=1 still log a skip and continue.
  *
  * Everything decision-shaped is pure + exported (app-id parsing, install
  * candidates, licence/preferred-appid logic, failure classification, message
@@ -316,38 +313,12 @@ export async function runSteamLaunchGate(deps: SteamGateDeps): Promise<SteamGate
     return 'continue'
   }
 
-  const pollMs = deps.pollMs ?? STEAM_GATE_POLL_MS
   const envAppId = parseSteamAppIdEnv(deps.env)
   const installed = steamInstallCandidates(deps.platform, deps.env, deps.home).some((p) => deps.exists(p))
 
-  // ── Steam launched us: probe only, no starting Steam ──
-  if (envAppId !== null) {
-    let probe = await probeSafe(deps)
-    const attempts = Math.max(1, deps.attemptsForSteamLaunched ?? 3)
-    const deadline = deps.now() + (deps.launchedTimeoutMs ?? STEAM_GATE_LAUNCHED_MS)
-    for (let i = 1; i < attempts && !probe.available && deps.now() < deadline; i++) {
-      await deps.sleep(pollMs)
-      probe = await probeSafe(deps)
-    }
-    if (!probe.available) return gateFail(deps, 'not-logged-in', { envAppId, installed, probe })
-    if (!ownsFatiao(probe.ownedAppIds)) return gateFail(deps, 'not-owned', { envAppId, installed, probe })
-    deps.logLine(
-      formatGateLogLine({
-        ts: new Date(deps.now()).toISOString(),
-        outcome: 'continue',
-        envAppId,
-        platform: deps.platform,
-        installed,
-        steamId64: probe.steamId64 ?? null,
-        ownedAppIds: probe.ownedAppIds ?? [],
-      }),
-    )
-    return 'continue'
-  }
-
-  // ── Direct launch (exe / .app, or a copied install): boot as-is ──
-  // No Steam client required. Overlay / cloud / playtime only exist when Steam
-  // itself launched this process (the branch above).
+  // No launch path is gated. Steam-library launches carry SteamAppId and used
+  // to be probed here; a failed probe quit the app with the not-logged-in
+  // dialog even when the account owned Fatiao. Boot either way.
   deps.logLine(
     formatGateLogLine({
       ts: new Date(deps.now()).toISOString(),
@@ -355,7 +326,7 @@ export async function runSteamLaunchGate(deps: SteamGateDeps): Promise<SteamGate
       envAppId,
       platform: deps.platform,
       installed,
-      detail: 'direct launch, steam client not required',
+      detail: 'steam client check removed',
     }),
   )
   return 'continue'
