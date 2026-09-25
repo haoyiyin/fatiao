@@ -68,6 +68,13 @@ type PackBackend = {
  */
 export const activePackBackends = new Map<string, PackBackend>()
 
+/** True once the boot chain emitted app-ready; used to replay it to late loads. */
+let hostReadyEmitted = false
+
+export function hasHostReadyEmitted(): boolean {
+  return hostReadyEmitted
+}
+
 // ── Host require port (S2b) ──
 
 //
@@ -499,6 +506,12 @@ export async function disposePackBackend(slug: string): Promise<void> {
 // 15s tick. Each handler is awaited; a throwing handler is logged and skipped
 // so one misbehaving pack can't block the others.
 export async function emitHostLifecycle(event: PluginLifecycleEvent): Promise<void> {
+  // A pack backend loaded AFTER app-ready (boot raced a workshop import, or a
+  // later reload/enable) never sees the event and stays half-initialised — e.g.
+  // the knowledge pack only calls kbInit()/starts its sidecar on app-ready, so
+  // a reload left it reporting 'dataRoot not initialized'. Callers replay the
+  // event through `hasHostReadyEmitted()`. (2026-09-25)
+  if (event.type === 'app-ready') hostReadyEmitted = true
   for (const entry of activePackBackends.values()) {
     for (const fn of entry.lifecycle) {
       try {

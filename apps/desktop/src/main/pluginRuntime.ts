@@ -15,6 +15,7 @@ export type { PluginToolSpec } from './pluginToolSpec'
 import { readPluginManifestFile, DESKTOP_BRIDGE_SLUG } from './pluginManifest'
 import {
   activePackBackends,
+  hasHostReadyEmitted,
   createHostBridge,
   disposePackBackend,
   emitHostLifecycle,
@@ -195,6 +196,20 @@ export async function loadPackBackend(
       await setRoot({ root: dataRoot })
     } catch (err) {
       console.error(`[pluginRuntime] setDataRoot for '${slug}' failed:`, err)
+    }
+  }
+
+  // A backend loaded after app-ready missed the event (boot raced a workshop
+  // import, or a later reload/enable): packs start host-dependent work there —
+  // knowledge calls kbInit() + starts its sidecar, automation starts its 15s
+  // tick. Replay it so a reload does not leave them half-initialised.
+  if (hasHostReadyEmitted()) {
+    for (const fn of activePackBackends.get(slug)?.lifecycle ?? []) {
+      try {
+        await fn({ type: 'app-ready' })
+      } catch (err) {
+        console.error(`[pluginRuntime] app-ready replay for '${slug}' failed:`, err)
+      }
     }
   }
 }
