@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ErrorInfo,
   type FocusEvent,
   type ReactNode
@@ -11,6 +12,7 @@ import { App, Button } from 'antd'
 import { CopyOutlined, EditOutlined, PaperClipOutlined } from '@ant-design/icons'
 import ArtifactChatCard from './ArtifactChatCard'
 import type { Message, Session, KBTextSegment, RefSegment } from '../types/session'
+import { annotationItems, knowledgeAnnotationIds, type AnnotationMentionItem } from './messageAnnotations'
 import { useSettings } from '../state/SettingsContext'
 import { useSession } from '../state/SessionContext'
 import { t } from '../i18n/i18n'
@@ -25,10 +27,13 @@ function UserRefSegments({
   segments,
   names,
   className,
+  hiddenRefIds,
 }: {
   segments: RefSegment[]
   names: Map<string, string>
   className: string
+  /** Ref ids already shown in the tail @-mention row (skip here to avoid double-show). */
+  hiddenRefIds?: Set<string>
 }): JSX.Element {
   return (
     <div className={className}>
@@ -37,6 +42,8 @@ function UserRefSegments({
         const s = seg as { t: string; id?: string; v?: string }
         if (s.t === 'ref' || s.t === 'kb') {
           const id = s.id ?? ''
+          // Already marked in the tail row — keep the body as readable text only.
+          if (hiddenRefIds?.has(id)) return null
           return (
             <span key={i} className="ft-composer-ref-chip">
               {names.get(id) ?? id}
@@ -49,6 +56,81 @@ function UserRefSegments({
           </span>
         )
       })}
+    </div>
+  )
+}
+
+/** Neutral tag glyph for the tail annotation chips (theme-aware via currentColor). */
+function AnnotationGlyph(): JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width={11}
+      height={11}
+      aria-hidden="true"
+      focusable="false"
+      style={{ flexShrink: 0 }}
+    >
+      <path
+        d="M2.2 2.2h5.1l6.5 6.5-5.1 5.1-6.5-6.5V2.2z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <circle cx="5.4" cy="5.4" r="1.15" fill="currentColor" />
+    </svg>
+  )
+}
+
+// Theme-aware pill styling (inline: the renderer stylesheet is shared with the
+// composer and this row is deliberately self-contained).
+const annotationRowStyle: CSSProperties = {
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: 4,
+  marginTop: 6,
+  alignItems: 'center',
+}
+const annotationChipStyle: CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 3,
+  padding: '1px 8px 1px 7px',
+  borderRadius: 999,
+  background: 'var(--ft-accent-muted, rgba(128, 128, 128, 0.14))',
+  color: 'var(--ft-text-secondary, rgba(128, 128, 128, 0.9))',
+  fontSize: 11.5,
+  lineHeight: '18px',
+  whiteSpace: 'nowrap',
+  userSelect: 'none',
+}
+
+/**
+ * Tail annotation row: one chip per plugin-attached annotation item
+ * (`prefix` + `label`). Generic on purpose — the host does not know what a
+ * plugin's annotation means; KB @-mentions are just the first producer.
+ */
+function AnnotationMentionRow({ items }: { items: AnnotationMentionItem[] }): ReactNode {
+  if (items.length === 0) return null
+  return (
+    <div className="ft-bubble-annotations" style={annotationRowStyle}>
+      {items.map((item) => (
+        <span
+          key={item.key}
+          className="ft-bubble-annotation"
+          style={annotationChipStyle}
+          title={`${item.plugin}: ${item.label}`}
+        >
+          <AnnotationGlyph />
+          {item.prefix ? (
+            <span aria-hidden="true" style={{ opacity: 0.65 }}>
+              {item.prefix}
+            </span>
+          ) : null}
+          <span>{item.label}</span>
+        </span>
+      ))}
     </div>
   )
 }
@@ -340,11 +422,21 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
 
     const kbNames = new Map((message.knowledgeBases ?? []).map((kb) => [kb.id, kb.name]))
     const kbSegments = message.kbSegments
+    // Tail annotation row is the single obvious marker for everything a plugin
+    // attached to this message (the host composer's @-KB selection is the first
+    // producer; legacy rows fall back to their knowledgeBases field).
+    const annotationMentions = annotationItems(message)
+    const knowledgeRefIds = knowledgeAnnotationIds(annotationMentions)
     const bodyBlock =
       hasContent ? (
         isUser ? (
           kbSegments && kbSegments.length > 0 ? (
-            <UserRefSegments segments={kbSegments} names={kbNames} className={roleClass(message.role)} />
+            <UserRefSegments
+              segments={kbSegments}
+              names={kbNames}
+              className={roleClass(message.role)}
+              hiddenRefIds={knowledgeRefIds}
+            />
           ) : (
             <div className={roleClass(message.role)}>
               <MdSafe text={body} />
@@ -419,6 +511,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 </div>
               )}
               {bodyBlock}
+              <AnnotationMentionRow items={annotationMentions} />
               {metaBlock}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                 <HostSlotOutlet name="conversation.chat.assistant-actions" owner={{ isLast: isLastAssistant, sessionId }} />
@@ -520,15 +613,6 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
         ) : (
           <>
             {bodyBlock}
-            {!kbSegments?.length && message.knowledgeBases?.length ? (
-              <div className="ft-bubble-ref-chips" aria-label={t(locale, 'composer.kbLabel')}>
-                {message.knowledgeBases.map((kb) => (
-                  <span key={kb.id} className="ft-composer-ref-chip">
-                    {kb.name}
-                  </span>
-                ))}
-              </div>
-            ) : null}
             {(() => {
               const atts = message.attachments ?? []
               const linked = atts.filter((a) => !!a.artifactId)
@@ -570,6 +654,7 @@ export default function MessageBubble({ message, onEditSave, canEdit, isLastAssi
                 </>
               )
             })()}
+            <AnnotationMentionRow items={annotationMentions} />
             <div
               ref={actionsRef}
               className="ft-bubble-actions"

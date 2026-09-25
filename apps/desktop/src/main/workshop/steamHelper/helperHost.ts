@@ -211,11 +211,6 @@ class SteamHelperHost {
     })
   }
 
-  /** Convenience used pre-single-instance-lock later. */
-  restartCheck(): Promise<{ restart: boolean }> {
-    return this.call<{ restart: boolean }>('restartCheck')
-  }
-
   /** Close stdin, kill child, reject all pending. Wired to app 'before-quit'. */
   dispose(): void {
     this.disposed = true

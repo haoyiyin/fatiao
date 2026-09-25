@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { mergeMessageAnnotation, pickAnnotationTarget, sanitizeAnnotationList, type MessageAnnotation } from '@fatiao/shared'
+import { kbAnnotationFrom } from '../chat/messageAnnotations'
 import { useSession } from '../state/SessionContext'
 import { useSettings } from '../state/SettingsContext'
 import { t } from '../i18n/i18n'
@@ -101,6 +103,13 @@ type StreamEntry = {
   deltaSeqs?: Set<number>
 }
 type StreamMap = Map<string, StreamEntry>
+
+/** Send-time UI metadata merged onto a user row delivered by a later event. */
+type PendingSendMeta = {
+  knowledgeBases?: { id: string; name: string }[]
+  kbSegments?: KBTextSegment[]
+  annotations?: MessageAnnotation[]
+}
 
 const finalizedByStream = new WeakMap<StreamMap, Map<string, { messageId: string }>>()
 function finalizedOf(m: StreamMap): Map<string, { messageId: string }> {
@@ -1135,6 +1144,15 @@ export function useAgentBridge() {
    * replay) or on a failed / rejected promote. Never a source of truth for
    * display (the message list is). */
   const pendingPromoteRef = useRef<PendingPromoteRecords>(new Map())
+  /** Send-time UI metadata for a row whose bubble is delivered later by the
+   * `user_message` event (queued send / steer): that event carries text only, so
+   * the renderer stashes the payload at send time and merges it when the row is
+   * appended. Keyed by `${sessionId}\u0000${trimmedText}` with a FIFO array per
+   * key: two overlapping sends with identical text consume their own payload in
+   * order instead of overwriting each other. Capped at 50 keys. Idle sends hit
+   * the backfill path instead (their optimistic bubble already carries it) — the
+   * entry is dropped there. */
+  const pendingSendMetaRef = useRef<Map<string, PendingSendMeta[]>>(new Map())
   /** Slice 2B: prompt rows already emitted, keyed by promptEventKey
    * (sessionId + runId + turnId). SHARED by the live onAgentLog path and the
    * reattach ring replay — the same event can arrive from both, and it must
@@ -1303,6 +1321,14 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         const reservedPromote = pendingPromoteReserved(pendingPromoteRef.current, sid, cur?.messages)
         const decision = resolveUserMessageAction(event, last, cur?.messages, reservedPromote)
         if (decision.action === 'ignore') return
+        // Consume the send-time UI payload stashed in runOne (see
+        // pendingSendMetaRef). FIFO per (session,text): duplicate-text sends keep
+        // their own payload. Backfill = the optimistic row already carries it;
+        // append = queued/steer row that needs the merge.
+        const kbKey = `${sid}\u0000${String(event.text).trim()}`
+        const metaQueue = pendingSendMetaRef.current.get(kbKey)
+        const pendingMeta = metaQueue && metaQueue.length > 0 ? metaQueue.shift() : undefined
+        if (metaQueue && metaQueue.length === 0) pendingSendMetaRef.current.delete(kbKey)
         if (decision.action === 'backfill') {
           if (decision.consumedBeforeRender) {
             markPendingPromoteEvent(pendingPromoteRef.current, sid, decision.messageId)
@@ -1348,7 +1374,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
         dispatch({
           type: 'message/append',
           sessionId: sid,
-          message: decision.message,
+          message: pendingMeta ? { ...decision.message, ...pendingMeta } : decision.message,
         })
         // Remote runs (QQ plugin / automations) never trigger the composer's
         // rename — name the session from the first user message here.
@@ -1620,6 +1646,77 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       unsubRef.current = null
     }
   }, [dispatch])
+
+  // Generic plugin annotations (pack → host.call('annotateMessage') → main
+  // broadcasts `message:annotation`). The renderer resolves the target row,
+  // merges the annotation and lets the SessionContext ui-events mirror persist
+  // it (`annotations` is a durable message field), so the tail row survives
+  // restarts. Unknown sessions / unresolvable targets are dropped with a warn
+  // plus an ack (`message:annotation:ack`) so the calling pack sees
+  // `applied:false` instead of a fake success; a missed cosmetic annotation
+  // must never disturb the stream.
+  useEffect(() => {
+    const subscribe = window.api.onMessageAnnotation
+    if (typeof subscribe !== 'function') return
+    const ack = (ackId: unknown, applied: boolean, reason?: string): void => {
+      if (typeof ackId !== 'string' || !ackId) return
+      try {
+        void window.api.messageAnnotationAck({
+          id: ackId,
+          applied,
+          ...(reason ? { reason } : {}),
+        })
+      } catch {
+        /* ack is best-effort */
+      }
+    }
+    const off = subscribe((payload: unknown) => {
+      const p = payload as {
+        ackId?: unknown
+        sessionId?: unknown
+        messageId?: unknown
+        runId?: unknown
+        target?: unknown
+        annotation?: unknown
+      }
+      const sid = typeof p?.sessionId === 'string' ? p.sessionId : ''
+      const incoming = p?.annotation as MessageAnnotation | undefined
+      if (!sid || !incoming) {
+        ack(p?.ackId, false, 'invalid-payload')
+        return
+      }
+      const session = storeRef.current.sessions.find((s) => s.id === sid)
+      if (!session) {
+        console.warn('[annotations] dropped: unknown session', sid)
+        ack(p.ackId, false, 'unknown-session')
+        return
+      }
+      const explicit = typeof p.messageId === 'string' && p.messageId ? p.messageId : null
+      if (explicit !== null && !session.messages.some((m) => m.id === explicit)) {
+        // An explicit target that is not loaded must NOT silently retarget a
+        // different row (that would attach the annotation to the wrong turn).
+        console.warn('[annotations] dropped: explicit messageId not loaded', sid, explicit)
+        ack(p.ackId, false, 'message-not-loaded')
+        return
+      }
+      const targetId =
+        explicit ??
+        pickAnnotationTarget(session.messages, {
+          target: p.target === 'user' || p.target === 'assistant' ? p.target : 'auto',
+          runId: typeof p.runId === 'string' ? p.runId : undefined,
+        })
+      if (!targetId) {
+        console.warn('[annotations] dropped: no target message', sid, typeof p.runId === 'string' ? p.runId : '')
+        ack(p.ackId, false, 'no-target')
+        return
+      }
+      const target = session.messages.find((m) => m.id === targetId)
+      const merged = mergeMessageAnnotation(target?.annotations, incoming)
+      dispatch({ type: 'message/update', sessionId: sid, messageId: targetId, annotations: merged, silent: true })
+      ack(p.ackId, true)
+    })
+    return off
+  }, [])
 
   // Reattach: when active session changes, pull ring buffer + sync running flag
   useEffect(() => {
@@ -2135,6 +2232,25 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     // (instant bubble for a queued message) is the bug we are fixing here.
     const sess0 = storeRef.current.sessions.find((s) => s.id === sid)
     const busy = (sess0?.running ?? false) || kickoffRef.current.has(sid)
+    // Host composer KB selection → a canonical knowledge annotation (the first
+    // producer of the generic message-annotation channel).
+    const sendKbAnnotation = kbAnnotationFrom(knowledgeBases)
+    // Stash the send-time payload before the busy split: a queued send's bubble
+    // comes from the user_message event (text only) and needs this merge.
+    if (knowledgeBases?.length || kbSegments?.length || sendKbAnnotation) {
+      const metaKey = `${sid}\u0000${text}`
+      const queue = pendingSendMetaRef.current.get(metaKey) ?? []
+      queue.push({
+        ...(knowledgeBases?.length ? { knowledgeBases } : {}),
+        ...(kbSegments?.length ? { kbSegments } : {}),
+        ...(sendKbAnnotation ? { annotations: [sendKbAnnotation] } : {}),
+      })
+      pendingSendMetaRef.current.set(metaKey, queue)
+      if (pendingSendMetaRef.current.size > 50) {
+        const oldest = pendingSendMetaRef.current.keys().next().value
+        if (oldest !== undefined) pendingSendMetaRef.current.delete(oldest)
+      }
+    }
     if (!busy) {
       dispatch({
         type: 'message/append',
@@ -2147,6 +2263,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
           ...(attachments?.length ? { attachments } : {}),
           ...(knowledgeBases?.length ? { knowledgeBases } : {}),
           ...(kbSegments?.length ? { kbSegments } : {}),
+          ...(sendKbAnnotation ? { annotations: [sendKbAnnotation] } : {}),
         },
       })
     }
@@ -2514,6 +2631,17 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
     // Only now that ensureDir resolved (or the session already owns a dir) may we
     // mutate + truncate — a failed ensureDir must not leave the renderer truncated
     // with no run.
+    // Recompute the knowledge annotation for the edited @-selection; other
+    // plugins' annotations on this row are preserved (the field is the WHOLE
+    // list, so dropping them here would delete durable plugin metadata).
+    const editRow = storeRef.current.sessions
+      .find((s) => s.id === sessionId)
+      ?.messages.find((m) => m.id === messageId)
+    const keptAnnotations = sanitizeAnnotationList(editRow?.annotations).filter(
+      (a) => !(a.plugin === 'knowledge' && a.kind === 'kb'),
+    )
+    const editKbAnnotation = kbAnnotationFrom(editKbNames)
+    const editAnnotations = [...keptAnnotations, ...(editKbAnnotation ? [editKbAnnotation] : [])]
     dispatch({
       type: 'message/update',
       sessionId,
@@ -2521,6 +2649,7 @@ type SubagentSnapshotWithRun = SubagentSnapshot & { runId?: string }
       content: newContent,
       ...(editKbSegments?.length ? { kbSegments: editKbSegments } : { kbSegments: null }),
       ...(editKbNames?.length ? { knowledgeBases: editKbNames } : { knowledgeBases: null }),
+      annotations: editAnnotations.length > 0 ? editAnnotations : null,
     })
     dispatch({ type: 'message/truncateAfter', sessionId, id: messageId })
 

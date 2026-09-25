@@ -133,6 +133,13 @@ const api = {
     ipcRenderer.on('agent:log', handler)
     return () => { ipcRenderer.removeListener('agent:log', handler) }
   },
+  onMessageAnnotation: (cb: (payload: unknown) => void): (() => void) => {
+    const handler = (_e: unknown, payload: unknown): void => cb(payload)
+    ipcRenderer.on('message:annotation', handler)
+    return () => { ipcRenderer.removeListener('message:annotation', handler) }
+  },
+  messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }): Promise<unknown> =>
+    ipcRenderer.invoke('message:annotation:ack', payload),
 
   // ── Knowledge Base ──
   kbList: (): Promise<unknown> => ipcRenderer.invoke('knowledge:list'),

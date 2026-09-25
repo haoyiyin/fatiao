@@ -107,6 +107,8 @@ automationPing: () => Promise<unknown>
       all?: boolean
     }) => Promise<unknown>
     onAgentLog: (cb: (payload: unknown) => void) => (() => void)
+    onMessageAnnotation: (cb: (payload: unknown) => void) => (() => void)
+    messageAnnotationAck: (payload: { id: string; applied: boolean; reason?: string }) => Promise<unknown>
     // Knowledge Base
     kbList: () => Promise<unknown>
     kbCreate: (name: string) => Promise<unknown>

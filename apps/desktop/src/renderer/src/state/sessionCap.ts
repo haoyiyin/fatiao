@@ -25,7 +25,8 @@ export interface SessionCapOptions {
 /**
  * Trim the session list to at most `maxSessions` user sessions.
  *
- * - Automation-history sessions (`auto_sess_*`) never compete for the cap.
+ * - Automation-history sessions (`auto_sess_*`) and automation plugin runs
+ *   (`plugin_sess_*`) never compete for the cap.
  * - The active session is pinned BEFORE sorting/slicing, so it survives even
  *   when its `updatedAt` ranks below the cap (an old session the user has open
  *   right now). It is moved to the front of the kept list — a harmless display
@@ -33,12 +34,32 @@ export interface SessionCapOptions {
  * - When `normals.length <= maxSessions` nothing is trimmed and the original
  *   store is returned by identity.
  */
+/** Background (automation/plugin) history never competes for the user cap. */
+export const MAX_BACKGROUND_SESSIONS = 50
+
+/**
+ * Host-generated background session ids (legacy scheduler `auto_sess_*`,
+ * automation pack runs `plugin_sess_*`). They never compete for the 50-user
+ * display cap, but they are bounded by MAX_BACKGROUND_SESSIONS so the sidebar
+ * and localStorage cannot grow without limit over months of runs. New
+ * background-id conventions belong in this predicate.
+ */
+export function isBackgroundSessionId(id: string): boolean {
+  return typeof id === 'string' && (id.startsWith('auto_sess_') || id.startsWith('plugin_sess_'))
+}
+
 export function capSessions(store: SessionsStore, opts: SessionCapOptions = {}): SessionsStore {
   const maxSessions = opts.maxSessions ?? MAX_SESSIONS
 
-  const autos = store.sessions.filter((s) => s.id.startsWith('auto_sess_'))
-  const normals = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
-  if (normals.length <= maxSessions) return store
+  // Bound the background list too: exempt from the USER cap, but capped so the
+  // display list and localStorage stay finite (disk keeps every run; only the
+  // list is trimmed). Newest wins.
+  const background = store.sessions
+    .filter((s) => isBackgroundSessionId(s.id))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+  const autos = background.slice(0, MAX_BACKGROUND_SESSIONS)
+  const normals = store.sessions.filter((s) => !isBackgroundSessionId(s.id))
+  if (normals.length <= maxSessions && autos.length === background.length) return store
 
   const sorted = [...normals].sort((a, b) => b.updatedAt - a.updatedAt)
 

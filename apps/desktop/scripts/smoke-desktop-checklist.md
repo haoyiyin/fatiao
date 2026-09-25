@@ -13,8 +13,11 @@ Automated coverage first: `node apps/desktop/scripts/macosSmoke.selfcheck.mjs` p
 The items below are the ones no selfcheck can prove.
 
 ### Launch & distribution
-- [ ] Packaged `.app` launches from a **Steam** install (a packaged build quits immediately
-      without Steam by design — that is `maybeRelaunchViaSteam`, not a crash).
+- [ ] Packaged `.app` launches from a **Steam** install. A direct (non-Steam) launch now runs
+      the `steamLaunchGate`: it starts Steam, waits for sign-in, and hands off via
+      `steam://rungameid`; without Steam / sign-in / a licence it writes
+      `logs/steam-launch.log`, shows the reason dialog and exits (not a crash).
+      `FATIAO_SKIP_STEAM_RELAUNCH=1` bypasses the gate for Steam-less smoke runs.
 - [ ] Measure `xattr -p com.apple.quarantine <app>` on a Steam-installed copy. The whole
       mac channel assumes Steam content is NOT quarantined; if it is, an unsigned bundle
       cannot launch and this must be raised before shipping. (Steam also documents a

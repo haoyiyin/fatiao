@@ -10,6 +10,12 @@ export interface AdoptIndexEntry {
   firstMessageAt?: number
 }
 
+/**
+ * Legacy scheduler sessions (`auto_sess_*`) are never adopted into the task
+ * list (old automation history lived in a panel). Automation plugin runs
+ * (`plugin_sess_*`) ARE adopted on purpose — the left task list is where they
+ * are surfaced after a restart — so this predicate stays auto-only.
+ */
 export function isAutoSessionId(id: string): boolean {
   return typeof id === 'string' && id.startsWith('auto_sess_')
 }

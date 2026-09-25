@@ -142,7 +142,12 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   })
 
   // ── fold patches per id: later overwrites earlier field ─────────────────
+  // Live renderer messages use uuid ids; the reloaded transcript uses pi's own
+  // (usually hist-*) ids, so an id-only join drops every durable patch. Each
+  // patch may therefore carry a `__loc` locator {role, prefix, createdAt}
+  // written by the renderer; when the id misses, the locator finds the row.
   const patchesById = new Map<string, Record<string, unknown>>()
+  const locatorsById = new Map<string, { role: string; prefix: string; createdAt?: number }>()
   const firstTsById = new Map<string, number>()
   let lastTitle: string | undefined
   for (const ev of validEvents) {
@@ -160,9 +165,57 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
     const next: Record<string, unknown> = { ...prev }
     for (const [kk, vv] of Object.entries(ev.d)) {
       if (ENVELOPE_KEYS.has(kk)) continue
+      if (kk === '__loc') {
+        if (isRecord(vv) && typeof vv.role === 'string') {
+          locatorsById.set(ev.id, {
+            role: vv.role,
+            prefix: typeof vv.prefix === 'string' ? vv.prefix : '',
+            ...(typeof vv.createdAt === 'number' ? { createdAt: vv.createdAt } : {}),
+          })
+        }
+        continue
+      }
       next[kk] = vv
     }
     patchesById.set(ev.id, next)
+  }
+
+  // Resolve locator-only patches to a UNIQUE transcript row (id matched →
+  // skip; multiple candidates → nearest createdAt within 10 min, else skip).
+  const LOCATOR_TS_TOLERANCE_MS = 10 * 60 * 1000
+  const locatorAssignment = new Map<string, Record<string, unknown>>()
+  const locatorMatchedIds = new Set<string>()
+  for (const [id, patch] of patchesById) {
+    if (seenTranscriptIds.has(id)) continue
+    const loc = locatorsById.get(id)
+    if (!loc) continue
+    const candidates = dedupedTranscript.filter((m) => {
+      if (m.role !== loc.role) return false
+      if (!loc.prefix) return true
+      return typeof m.content === 'string' && m.content.startsWith(loc.prefix)
+    })
+    let chosen: string | undefined
+    if (candidates.length === 1) {
+      chosen = candidates[0].id as string
+    } else if (candidates.length > 1 && loc.createdAt !== undefined) {
+      const scored = candidates
+        .map((m) => ({
+          id: m.id as string,
+          d: Math.abs((typeof m.createdAt === 'number' ? m.createdAt : 0) - loc.createdAt!),
+        }))
+        .sort((a, b) => a.d - b.d)
+      if (
+        scored.length > 0 &&
+        scored[0].d <= LOCATOR_TS_TOLERANCE_MS &&
+        (scored.length === 1 || scored[0].d < scored[1].d)
+      ) {
+        chosen = scored[0].id
+      }
+    }
+    if (chosen && !locatorAssignment.has(chosen)) {
+      locatorAssignment.set(chosen, patch)
+      locatorMatchedIds.add(id)
+    }
   }
 
   // ── apply patches to transcript clones (preserve transcript order) ──────
@@ -170,7 +223,7 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   for (const raw of dedupedTranscript) {
     const id = raw.id as string
     const base = cloneMessage(raw)
-    const patch = patchesById.get(id)
+    const patch = patchesById.get(id) ?? locatorAssignment.get(id)
     if (patch) {
       for (const [kk, vv] of Object.entries(patch)) {
         // undefined patch value deletes? No — treat undefined as explicit clear (set to undefined)
@@ -203,6 +256,9 @@ export function projectSessionView(input: ProjectInput): ProjectResult {
   }
   for (const [id, patch] of patchesById) {
     if (seenTranscriptIds.has(id)) continue
+    // Already applied to a transcript row through its locator — synthesizing
+    // again would duplicate the bubble.
+    if (locatorMatchedIds.has(id)) continue
     const role = typeof patch.role === 'string' ? patch.role : ''
     if (!ALLOWED_SYNTH_ROLES.has(role)) continue
     const content = typeof patch.content === 'string' ? patch.content : ''

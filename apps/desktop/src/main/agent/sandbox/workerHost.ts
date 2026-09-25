@@ -1139,7 +1139,14 @@ export async function runSandboxedWorker(
       reuse: true,
     })
   }
-  if (pooled) disposeEntry(sessionId)
+  if (pooled) {
+    // Identity changed (e.g. the @KB mount set): this worker's session is about
+    // to be discarded and its native queue would go with it. Salvage it first so
+    // the freshly spawned worker re-queues it (applySalvagedQueue on start) —
+    // same guarantee the reaper's own pendingMessageCount guard provides.
+    await salvageQueue(pooled)
+    disposeEntry(sessionId)
+  }
 
   // 3. Fresh spawn via the shared path (also used by the warmup pool).
   const entry = await spawnFreshWorker({

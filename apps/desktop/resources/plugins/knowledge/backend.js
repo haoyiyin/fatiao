@@ -190,8 +190,15 @@ function kbList() {
   if (dirty) kbSave(idx)
   return idx.kbs
 }
+/** KB names render verbatim into the model-facing prompt ({{kbs}} JSON), so
+ * collapse whitespace/newlines and cap the length — a name must not be able to
+ * smuggle prompt instructions text (local-user self-inflicted today, but the
+ * prompt is an UNTRUSTED boundary by policy). */
+export function kbSanitizeName(raw) {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 120)
+}
 function kbCreate(name) {
-  const trimmed = name.trim()
+  const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
   const idx = kbLoad()
   if (idx.kbs.some((kb) => kb.name === trimmed)) {
@@ -208,7 +215,7 @@ function kbCreate(name) {
   return kb
 }
 function kbRename(id, name) {
-  const trimmed = name.trim()
+  const trimmed = kbSanitizeName(name)
   if (!trimmed) throw new Error('知识库名称不能为空')
   const idx = kbLoad()
   const kb = idx.kbs.find((k) => k.id === id)

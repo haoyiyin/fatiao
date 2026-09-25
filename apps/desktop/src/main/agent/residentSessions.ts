@@ -15,17 +15,24 @@ import { stripDisplayAttachmentSuffix } from './attachmentContext'
 // reuse it without rebuild. This cache is the single source of truth that
 // Phase 2's queue reads from.
 //
-// Resident session cache keyed by sessionId. Rebuild is triggered ONLY by a
-// change in the enabled-skill set (skillFingerprint). A model/thinkingLevel
-// change does NOT rebuild: it is hot-swapped on the resident session via
-// setModel/setThinkingLevel diff-apply.
+// Resident session cache keyed by sessionId. Rebuild is triggered when the
+// SYSTEM-PROMPT INPUTS change — currently the enabled-skill set and the
+// @-attached KB list; any future per-run prompt input must join
+// computePromptInputsFingerprint. Why: pi's DefaultResourceLoader computes
+// this.systemPrompt ONCE in load() and getSystemPrompt() returns that cached
+// string, so a reused resident session would otherwise keep serving the FIRST
+// run's inputs to the model (skills or KB mounts) while the preview row showed
+// the current run's. Model/thinkingLevel changes do NOT rebuild: they are
+// hot-swapped on the resident session via setModel/setThinkingLevel diff-apply.
 interface ResidentPiSession {
   session: AgentSession
   manager: SessionManager
   lastUsedAt: number
-  // Enabled-skill set join — the sole rebuild trigger. Model/thinkingLevel
-  // live on the session and are diff-applied, never part of this key.
-  skillFingerprint: string
+  /**
+   * Fingerprint of every per-run system-prompt input (skills + KB mounts).
+   * Extend computePromptInputsFingerprint when a new input appears.
+   */
+  promptInputsFingerprint: string
   /** Resident forwarder unsubscribe (Phase 2 / Slice 2.1). Detached on dispose. */
   unsubForwarder?: () => void
 }
@@ -39,11 +46,18 @@ const RESIDENT_SESSION_IDLE_MS = 30 * 60_000
 const RESIDENT_SESSION_MAX = 8
 const RESIDENT_REAPER_INTERVAL_MS = 5 * 60_000
 
-// Skill set is the ONLY rebuild trigger. Model/thinkingLevel changes are
-// hot-swapped on the resident session via setModel/setThinkingLevel diff-apply
-// (see cache-hit branch), so they no longer belong in the fingerprint.
-export function computeSkillFingerprint(enabledSkillPaths: string[]): string {
-  return enabledSkillPaths.join('|')
+// Per-run system-prompt inputs → one rebuild fingerprint. Order-preserving
+// joins are intentional: the prompt renders each list in this order, so a
+// reorder is a real prompt change. undefined and [] fold to the same empty
+// value. Model/thinkingLevel changes are hot-swapped on the resident session
+// via setModel/setThinkingLevel diff-apply and deliberately do NOT belong here.
+export function computePromptInputsFingerprint(inputs: {
+  skillPaths: readonly string[]
+  kbs?: ReadonlyArray<{ id: string; name: string }>
+}): string {
+  const skills = inputs.skillPaths.join('|')
+  const kbs = (inputs.kbs ?? []).map((kb) => `${kb.id}:${kb.name}`).join('|')
+  return `${skills}\u0000${kbs}`
 }
 
 // ── Phase 2 / Slice 2.1: resident forwarder ──

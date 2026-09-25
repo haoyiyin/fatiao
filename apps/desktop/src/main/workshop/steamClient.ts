@@ -122,12 +122,12 @@ export interface AsyncWorkshopClient {
 
 type SteamworksJs = {
   init: (appId: number) => SteamClient | undefined
-  restartAppIfNecessary: (appId: number) => boolean
 }
 
 let cached: SteamClient | null = null
 let lastInitError: string | null = null
 let attempted = false
+let lastAttemptAppId: number | null = null
 let logged = false
 
 function logOnce(msg: string): void {
@@ -159,27 +159,33 @@ export function isHelperMode(): boolean {
 }
 
 /**
- * Lazy init, cached, never throws. Relaunch handoff happens BEFORE the
- * instance lock via maybeRelaunchViaSteam; here packaged and dev both just
- * init (dev steam_appid.txt is written by scripts/dev.mjs).
+ * Lazy init, cached, never throws. The packaged launch gate probes through
+ * this (workshop/steamLaunchGate.ts) before the single-instance lock; here
+ * packaged and dev both just init (dev steam_appid.txt is written by
+ * scripts/dev.mjs).
  *
  * In helper mode steamworks.js cannot load inside this process, so we never
  * attempt it — return null and let the async APIs route to the helper. The
  * in-process require is therefore NEVER executed on ARM64 Windows (it would
  * throw a native dlopen error).
  */
-export function getSteamClient(): SteamClient | null {
+export function getSteamClient(appId: number = STEAM_APP_ID): SteamClient | null {
   if (isHelperMode()) {
     logOnce(
       'Steam helper mode (ARM64 Windows): in-process steamworks.js cannot load; use the async Steam APIs (getWorkshopClientAsync etc.).',
     )
     return null
   }
-  if (attempted) return cached
+  if (cached) return cached
+  // Same app id after a failure → keep the negative cache (callers force a
+  // fresh attempt through retrySteamInitIfFailed()). A DIFFERENT app id is a
+  // deliberate fallback (demo SKU after the official one failed) and retries.
+  if (attempted && appId === lastAttemptAppId) return cached
   attempted = true
+  lastAttemptAppId = appId
   try {
     const steamworks = _require('steamworks.js') as SteamworksJs
-    const client = steamworks.init(STEAM_APP_ID)
+    const client = steamworks.init(appId)
     if (!client) {
       cached = null
       lastInitError = 'steamworks.init returned no client (Steam not running?)'
@@ -204,6 +210,15 @@ export function getSteamInitError(): string | null {
   return lastInitError
 }
 
+/**
+ * Launch-gate retry hook: clear the negative init cache so a later attempt can
+ * succeed once Steam is running / signed in (SteamAPI_Init can be called again
+ * after a failure). A successful client is never discarded.
+ */
+export function retrySteamInitIfFailed(): void {
+  if (cached === null) attempted = false
+}
+
 export function isSteamArchUnsupported(): boolean {
   return lastInitError !== null && /Unsupported OS/i.test(lastInitError) && /arm64/i.test(lastInitError)
 }
@@ -213,7 +228,7 @@ export function isSteamAvailable(): boolean {
 }
 
 /**
- * Pure decision for the test-only Steam-relaunch escape hatch.
+ * Pure decision for the test-only Steam gate escape hatch.
  *
  * Skipping is deliberately narrow: the env var must be the exact string `1`
  * (not `0`, `true`, `yes`, empty, padded, or unset) AND the app must be
@@ -227,34 +242,6 @@ export function shouldSkipSteamRelaunch(
 ): boolean {
   if (!isPackaged) return false
   return env?.FATIAO_SKIP_STEAM_RELAUNCH === '1'
-}
-
-/**
- * Packaged only. Call BEFORE requestSingleInstanceLock.
- * true → Steam is relaunching us; caller must app.quit() and not take the lock.
- * Dev / load fail → false (never throw). In helper mode returns false: the
- * relaunch check moves to maybeRelaunchViaSteamAsync (wired in Step 4).
- *
- * Test-only bypass: FATIAO_SKIP_STEAM_RELAUNCH=1 (packaged only) makes this
- * return false without touching Steam, so packaged smoke tests work on a
- * machine without Steam. See shouldSkipSteamRelaunch for the exact rule.
- */
-export function maybeRelaunchViaSteam(): boolean {
-  if (isHelperMode()) return false
-  try {
-    const { app } = _require('electron') as { app: { isPackaged: boolean } }
-    if (!app.isPackaged) return false
-    if (shouldSkipSteamRelaunch(process.env, app.isPackaged)) {
-      console.warn(
-        '[steam] FATIAO_SKIP_STEAM_RELAUNCH=1 — skipping Steam relaunch check (test only)',
-      )
-      return false
-    }
-    const steamworks = _require('steamworks.js') as SteamworksJs
-    return Boolean(steamworks.restartAppIfNecessary(STEAM_APP_ID))
-  } catch {
-    return false
-  }
 }
 
 // ── Helper-mode RPC error codes ──
@@ -371,16 +358,4 @@ export async function getSteamInitErrorAsync(): Promise<string | null> {
 export async function isSteamArchUnsupportedAsync(): Promise<boolean> {
   const e = await getSteamInitErrorAsync()
   return e !== null && /Unsupported OS/i.test(e) && /arm64/i.test(e)
-}
-
-/** Helper-mode-aware relaunch check. Non-helper wraps the sync logic. */
-export async function maybeRelaunchViaSteamAsync(): Promise<boolean> {
-  if (!isHelperMode()) return maybeRelaunchViaSteam()
-  try {
-    const { steamHelperHost } = await import('./steamHelper/helperHost')
-    const { restart } = await steamHelperHost.restartCheck()
-    return Boolean(restart)
-  } catch {
-    return false
-  }
 }

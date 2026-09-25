@@ -1,4 +1,4 @@
-import type { PermissionConfig } from '@fatiao/shared'
+import type { PermissionConfig, MessageAnnotation } from '@fatiao/shared'
 
 /** Legacy string mode, kept for the rollback window; superseded by PermissionConfig. */
 export type LegacyPermissionMode = 'default' | 'full'
@@ -74,6 +74,10 @@ export interface Message {
   attachments?: Attachment[]
   knowledgeBases?: { id: string; name: string }[]
   kbSegments?: KBTextSegment[]
+  /** Generic plugin-attached annotations (durable, renderable chips). Produced
+   * through host.call('annotateMessage') or by the host composer; rendered by
+   * the generic chat tail row. */
+  annotations?: MessageAnnotation[]
   /** Turn identity (Slice 3): producer turn marker; same runId splits into separate rows per turnId. */
   turnId?: string
   /** Ask trace identity (Slice 3): stable request id for ask_user_question HITL rows (idempotent dedupe). */
@@ -189,7 +193,7 @@ export interface SessionsStore {
 }
 
 export type SessionAction =
-  | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null }
+  | { type: 'session/create'; sessionId?: string; modelOverride?: ModelOverride | null; /** false ⇒ keep the current active session (e.g. a background broadcast stub); default true. */ activate?: boolean }
   | { type: 'session/select'; sessionId: string }
   | {
       type: 'session/open'
@@ -199,6 +203,8 @@ export type SessionAction =
       artifacts?: Artifact[]
       /** Adopt: authoritative first-message time from the index (beats Date.now()). */
       createdAt?: number
+      /** false ⇒ do not steal the active session (boot adopt of background runs). */
+      activate?: boolean
     }
   | { type: 'session/delete'; sessionId: string }
   | {
@@ -213,7 +219,7 @@ export type SessionAction =
       traceTruncated?: boolean
       promptType?: string
     }
-  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; /** Slice 4 trace metadata: omitted ⇒ untouched, so every pre-Slice-4 caller
+  | { type: 'message/update'; sessionId: string; messageId: string; content?: string; thinking?: string; thinkingCollapsed?: boolean; durationMs?: number; runId?: string; turnId?: string; followUps?: string[] | null; knowledgeBases?: { id: string; name: string }[] | null; kbSegments?: KBTextSegment[] | null; annotations?: MessageAnnotation[] | null; toolOk?: boolean; toolRunning?: boolean; toolValue?: unknown; toolRequestId?: string; deltaSeq?: number; /** Slice 4 trace metadata: omitted ⇒ untouched, so every pre-Slice-4 caller
    * (streaming, tool finalize, follow-ups, …) stays valid. */
       traceCategory?: TraceCategory | null; traceLabel?: string | null; traceText?: string | null; traceTruncated?: boolean | null; promptType?: string | null; /** Slice 3: clear the ephemeral optimistic-promote marker on a row the real
    * `user_message` event just upgraded. Omitted ⇒ untouched, so every pre-Slice-3

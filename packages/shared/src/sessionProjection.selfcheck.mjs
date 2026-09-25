@@ -240,4 +240,59 @@ function ok(v, msg) { assert.ok(v, msg) }
   console.log('PASS no duplicate after retry')
 }
 
+// 15. __loc locator: a live-uuid patch joins pi's hist-* transcript row
+{
+  const transcript = [
+    { id: 'hist-0-100', role: 'user', content: 'hi there', createdAt: 100 },
+    { id: 'hist-1-101', role: 'assistant', content: 'hello', createdAt: 101 },
+  ]
+  const uiEvents = [
+    {
+      v: 1, seq: 1, ts: 200, k: 'msg', id: 'uuid-a',
+      d: {
+        attachments: [{ id: 'a1', name: 'f.txt', relPath: 'uploads/f.txt', size: 1 }],
+        __loc: { role: 'user', prefix: 'hi there', createdAt: 100 },
+      },
+    },
+    {
+      v: 1, seq: 2, ts: 201, k: 'msg', id: 'uuid-b',
+      d: { thinkingCollapsed: true, __loc: { role: 'assistant', prefix: 'hello', createdAt: 101 } },
+    },
+  ]
+  const r = projectSessionView({ transcript, uiEvents })
+  eq(r.messages.map((m) => m.id), ['hist-0-100', 'hist-1-101'], 'no synthetic duplicates')
+  eq(r.messages[0].attachments?.length, 1, 'user patch applied through the locator')
+  eq(r.messages[1].thinkingCollapsed, true, 'assistant patch applied through the locator')
+  eq(r.diagnostics.synthesized, 0, 'locator match suppresses synthesis')
+  eq('__loc' in r.messages[0], false, '__loc is stripped from the projected message')
+  console.log('PASS __loc joins live rows to transcript ids')
+}
+
+// 16. __loc ambiguity: identical rows disambiguated by createdAt; no locator → synthesis
+{
+  const transcript = [
+    { id: 'u1', role: 'user', content: 'same', createdAt: 1000 },
+    { id: 'u2', role: 'user', content: 'same', createdAt: 2000 },
+  ]
+  const r = projectSessionView({
+    transcript,
+    uiEvents: [
+      { v: 1, seq: 1, ts: 3000, k: 'msg', id: 'uuid-x', d: { thinkingCollapsed: true, __loc: { role: 'user', prefix: 'same', createdAt: 2000 } } },
+    ],
+  })
+  eq(r.messages[1].thinkingCollapsed, true, 'nearest createdAt wins among identical rows')
+  eq(r.messages[0].thinkingCollapsed, undefined, 'the other row is untouched')
+  eq(r.diagnostics.synthesized, 0, 'no synthesis when the locator matched')
+
+  // Ambiguous without createdAt → not applied, and no fabricated duplicate (the
+  // patch carries no content, so synthesis has nothing to recover).
+  const amb = projectSessionView({
+    transcript,
+    uiEvents: [{ v: 1, seq: 1, ts: 3000, k: 'msg', id: 'uuid-y', d: { thinkingCollapsed: true, __loc: { role: 'user', prefix: 'same' } } }],
+  })
+  eq(amb.messages.length, 2, 'ambiguous locator adds no row')
+  eq(amb.messages[0].thinkingCollapsed, undefined, 'ambiguous locator does not guess')
+  console.log('PASS __loc ambiguity rules')
+}
+
 console.log('sessionProjection.selfcheck: all passed')

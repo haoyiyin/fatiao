@@ -474,6 +474,18 @@ export function register(bridge) {
   bridge.registerService('listJobs', () =>
     listPluginJobs().filter((j) => j.pluginSlug === bridge.slug),
   )
+  // Manual trigger: fire the job immediately (bypassing enabled + due engine),
+  // fire-and-forget — an agent run can take minutes and the UI polls
+  // lastStatus. lastRunAt is patched by the fire, resetting the interval timer.
+  bridge.registerService('runJobNow', (args) => {
+    const job = requireOwnedJob(args && args.id)
+    const p =
+      job.kind === 'agent'
+        ? fireAgentJob(job.id, { force: true })
+        : firePluginJob(job.id, { force: true })
+    p.catch(() => {})
+    return { started: true, id: job.id }
+  })
   bridge.registerService('upsertJob', (args) => upsertJobOp(args))
   bridge.registerService('removeJob', (args) => {
     requireOwnedJob(args && args.id)
@@ -717,6 +729,24 @@ function buildAgentGoal(job) {
 }
 
 /**
+ * Index title stamped at fire time (sessionTitleFrom caps at 60 chars on the
+ * host). Passing it to ensureSessionDir makes the run visible + labeled in the
+ * left task list immediately, independent of whether pi later writes a
+ * transcript. Agent: job.name, else the goal's first line. Plugin: toolName.
+ */
+export function sessionTitleForJob(job) {
+  if (!job || typeof job !== 'object') return undefined
+  if (job.kind === 'agent') {
+    const name = typeof job.name === 'string' ? job.name.trim() : ''
+    if (name) return name
+    const goal = typeof job.goal === 'string' ? job.goal : ''
+    return goal.split('\n')[0].trim() || undefined
+  }
+  const tool = typeof job.toolName === 'string' ? job.toolName.trim() : ''
+  return tool || undefined
+}
+
+/**
  * Fire one plugin job: validate the tool still exists in the pack (via the
  * getPluginToolDef host service), invoke it under a synthetic session. Plugin
  * tools are direct host invocations (full trust), so this is the
@@ -724,12 +754,14 @@ function buildAgentGoal(job) {
  * Claim (patchPluginJob lastRunAt=-now) happens BEFORE the await so a 15s tick
  * cannot re-fire the same job. 'once' jobs are disabled on claim.
  */
-export async function firePluginJob(jobId) {
+export async function firePluginJob(jobId, opts) {
   if (inFlightPlugin.has(jobId)) return
   inFlightPlugin.add(jobId)
   try {
     const job = getPluginJob(jobId)
-    if (!job || !job.enabled) return
+    // `force` = manual "run now": bypasses the enabled flag (the due engine and
+    // the enabled gate are the scheduled path's business, not a manual trigger's).
+    if (!job || (!job.enabled && !(opts && opts.force))) return
     if (job.kind !== 'plugin') return
 
     const fullName = `plugin.${job.pluginSlug}.${job.toolName}`
@@ -748,8 +780,11 @@ export async function firePluginJob(jobId) {
     const maxIdLen = Math.max(4, 128 - prefix.length - 1 - ts.length)
     const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
     const sessionId = `${prefix}${shortJobId}_${ts}`
-    await hostCall('ensureSessionDir', { sessionId })
-    recordPluginRun(jobId, { at, status: 'running', tool: fullName, sessionId })
+    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job) })
+    // A tombstoned id is recreated under a FRESH id; run under that one so the
+    // recorded run row and the produced session directory stay in sync.
+    const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
+    recordPluginRun(jobId, { at, status: 'running', tool: fullName, sessionId: runSessionId })
     patchPluginJob(jobId, { lastRunAt: at })
     if (job.schedule.kind === 'once') {
       patchPluginJob(jobId, { enabled: false })
@@ -758,14 +793,14 @@ export async function firePluginJob(jobId) {
     const result = await hostCall('invokePluginTool', {
       name: fullName,
       args: job.args ?? {},
-      ctx: { id: sessionId, runId: '' },
+      ctx: { id: runSessionId, runId: '' },
     })
     const status = result && result.ok ? 'ok' : 'fail'
     recordPluginRun(jobId, {
       at,
       status,
       tool: fullName,
-      sessionId,
+      sessionId: runSessionId,
       message: result && result.ok ? undefined : result && result.message,
     })
   } catch {
@@ -786,12 +821,13 @@ export async function firePluginJob(jobId) {
  * fireAutomation's claim-before-await + finalize, writing runs via
  * recordPluginRun so the plugin UI shows the produced sidebar session.
  */
-export async function fireAgentJob(jobId) {
+export async function fireAgentJob(jobId, opts) {
   if (inFlightPlugin.has(jobId)) return
   inFlightPlugin.add(jobId)
   try {
     const job = getPluginJob(jobId)
-    if (!job || !job.enabled) return
+    // `force` = manual "run now" (see firePluginJob).
+    if (!job || (!job.enabled && !(opts && opts.force))) return
     if (job.kind !== 'agent') return
 
     const goalStr = buildAgentGoal(job)
@@ -808,21 +844,24 @@ export async function fireAgentJob(jobId) {
     const maxIdLen = Math.max(8, 128 - prefix.length - 1 - ts.length)
     const shortJobId = job.id.length > maxIdLen ? job.id.slice(0, maxIdLen) : job.id
     const sessionId = `${prefix}${shortJobId}_${ts}`
-    await hostCall('ensureSessionDir', { sessionId })
-    recordPluginRun(jobId, { at, status: 'running', sessionId })
+    const ensured = await hostCall('ensureSessionDir', { sessionId, firstMessage: sessionTitleForJob(job) })
+    // Tombstoned id → ensureSessionDir returns a fresh one; the run must use it
+    // (see firePluginJob).
+    const runSessionId = ensured && typeof ensured.sessionId === 'string' ? ensured.sessionId : sessionId
+    recordPluginRun(jobId, { at, status: 'running', sessionId: runSessionId })
     patchPluginJob(jobId, { lastRunAt: at })
     if (job.schedule.kind === 'once') {
       patchPluginJob(jobId, { enabled: false })
     }
 
-    const runOpts = { sessionId, goal: goalStr, permissionMode: 'full' }
+    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode: 'full' }
     if (job.modelOverride) runOpts.modelOverride = job.modelOverride
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'
     recordPluginRun(jobId, {
       at,
       status,
-      sessionId,
+      sessionId: runSessionId,
       message: result && result.ok ? undefined : result && result.message,
     })
   } catch {

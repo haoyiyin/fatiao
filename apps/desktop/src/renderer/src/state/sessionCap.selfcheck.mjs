@@ -106,6 +106,27 @@ check('active auto session keeps activeSessionId while normals are capped', () =
   assert.equal(out.sessions.filter((s) => !s.id.startsWith('auto_sess_')).length, MAX_SESSIONS)
 })
 
+// ── 3b. plugin_sess_* (automation plugin/agent runs) never compete for the cap ──
+check('plugin_sess_* do not count toward the 50-user cap', () => {
+  const normals = Array.from({ length: 60 }, (_, i) => mk(`s${i}`, 60 - i))
+  const plugins = Array.from({ length: 10 }, (_, i) => mk(`plugin_sess_job${i}_abc`, i))
+  const store = { version: 1, activeSessionId: null, sessions: [...normals, ...plugins] }
+  const out = capSessions(store)
+  assert.equal(out.sessions.length, MAX_SESSIONS + 10, '50 normals + all 10 plugin runs kept')
+  for (const p of plugins) {
+    assert.ok(out.sessions.some((s) => s.id === p.id), `plugin ${p.id} must be kept`)
+  }
+})
+
+check('plugin_sess_* alone never triggers trimming (identity)', () => {
+  const normals = Array.from({ length: 60 }, (_, i) => mk(`s${i}`, 60 - i))
+  const plugins = Array.from({ length: 3 }, (_, i) => mk(`plugin_sess_x${i}`, i))
+  const store = { version: 1, activeSessionId: null, sessions: [...normals, ...plugins] }
+  const out = capSessions(store)
+  assert.equal(out.sessions.filter((s) => s.id.startsWith('plugin_sess_')).length, 3)
+  assert.equal(out.sessions.filter((s) => !s.id.startsWith('auto_sess_') && !s.id.startsWith('plugin_sess_')).length, MAX_SESSIONS)
+})
+
 // ── 4. ≤50 normals → original store returned by identity ──
 check('≤50 normals returns the SAME store reference (identity)', () => {
   const sessions = Array.from({ length: 10 }, (_, i) => mk(`s${i}`, 10 - i))

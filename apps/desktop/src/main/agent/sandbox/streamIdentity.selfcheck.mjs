@@ -160,6 +160,16 @@ async function run() {
         !/cards\.flush/.test(finBlock)
       check(finalizeOk, 'workerHost.ts: finalize guards settled, sets settled synchronously, calls origFinalize, no cards.flush')
       check(/workerPool\.get\(sessionId\)\s*===\s*entry/.test(src), 'workerHost.ts: idleTimer gated by workerPool.get(sessionId) === entry (no stale-entry kill)')
+      // Identity-mismatch disposal (e.g. @KB mounts changed) must salvage the
+      // native queue first, or Stop-preserved follow-ups vanish with the worker.
+      check(
+        /if \(pooled\) \{[\s\S]{0,600}await salvageQueue\(pooled\)[\s\S]{0,120}disposeEntry\(sessionId\)/.test(src),
+        'workerHost.ts: identity-mismatch dispose salvages the queue first',
+      )
+      check(
+        /void applySalvagedQueue\(entry\)/.test(src),
+        'workerHost.ts: salvaged queue is re-queued on the fresh worker',
+      )
     }
   }
 

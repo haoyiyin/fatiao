@@ -120,6 +120,36 @@ check(
   'undefined dataRoot → empty appendix',
 )
 
+// ── Real bundled knowledge pack: {{kbs}} renders EXACTLY the run's list ──
+// (The synthetic template above could pass while the shipped knowledge pack
+// leaked ids; this drives the real seeded pack, so the assertion is
+// load-bearing — removing {{kbs}} from it must fail the check below.)
+{
+  const { buildSystemPrompt } = await import('./systemPrompt.ts')
+  const { seedBundledPlugins } = await import('../seedPlugins.ts')
+  const kbRoot = mkdtempSync(join(tmpdir(), 'appendix-kb-'))
+  try {
+    seedBundledPlugins(kbRoot)
+    const LIST_A = [{ id: 'kb-a', name: 'Alpha' }]
+    const LIST_B = [{ id: 'kb-b', name: 'Beta' }]
+    const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
+    const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
+    const promptNone = buildSystemPrompt(undefined, [], kbRoot)
+    check(promptA.includes(JSON.stringify(LIST_A)), 'real knowledge pack renders list A')
+    check(promptB.includes(JSON.stringify(LIST_B)), 'real knowledge pack renders list B')
+    check(
+      !promptA.includes('kb-b') && !promptB.includes('kb-a'),
+      'two lists → disjoint KB sections (only @-attached KBs appear)',
+    )
+    check(
+      promptNone.includes('mounted:\n[]') && !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
+      'no attachment → empty mounted list (no KB ids leak)',
+    )
+  } finally {
+    rmSync(kbRoot, { recursive: true, force: true })
+  }
+}
+
 rmSync(root, { recursive: true, force: true })
 rmSync(fallbackRoot, { recursive: true, force: true })
 

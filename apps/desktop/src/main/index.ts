@@ -4,7 +4,6 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { appendFileSync, mkdirSync, existsSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { maybeRelaunchViaSteam } from './workshop/steamClient'
 import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
@@ -23,7 +22,7 @@ import { registerSettingsIpc, registerThemeIpc } from './settingsIpc'
 import { askForMicrophoneAccess } from './permissions'
 import { registerArtifactIpc } from './artifact/ipc'
 import { setSessionsDataRoot } from './session/store'
-import { registerSessionIpc, broadcastReconciledDeletions } from './sessionIpc'
+import { registerSessionIpc, broadcastReconciledDeletions, broadcastSessionChanged } from './sessionIpc'
 import { startResidentSessionReaper } from './agent/residentSessions'
 import { registerSkillsIpc } from './skillsIpc'
 import { registerPluginsIpc } from './pluginsIpc'
@@ -38,7 +37,7 @@ import { registerWorkshopIpc } from './workshop/workshopIpc'
 import { registerSteamProfileIpc } from './steamProfileIpc'
 import { isFreshInstall } from './workshop/autoSubscribe'
 import { setAutomationsDataRoot } from './pluginHost/purgeJobs'
-import { loadEnabledPackBackends } from './pluginRuntime'
+import { loadEnabledPackBackends, setHostRuntimeHooks } from './pluginRuntime'
 import { registerKnowledgeIpc } from './pluginHost/knowledgeShell'
 import { knowledgeWanted } from './pluginHost/knowledgePort'
 import { registerBrowserIpc } from './browser/ipc'
@@ -167,45 +166,37 @@ if (process.platform === 'darwin') {
 installAsarNativePathRewrite()
 
 // Single-instance lock: quit second instance, enter no-op mode.
-// Packaged Steam launches may request a relaunch first — honor it BEFORE
-// taking the lock, or the relaunched second process loses the lock and the
-// first process keeps running Steam-less forever.
+//
+// Steam launch gate first (packaged builds only): a direct exe/.app launch
+// starts Steam, verifies sign-in + a Fatiao licence, then hands off to
+// steam://rungameid and quits; every failure path logs to
+// <dataRoot>/logs/steam-launch.log, shows a native dialog and quits. Runs
+// BEFORE the lock because the handed-off (Steam-launched) process must be able
+// to take the lock after this one exits. Dev builds and the test-only bypass
+// (owned by steamLaunchGate) are no-ops.
 let gotLock = false
 
-if (process.platform === 'win32' && process.arch === 'arm64') {
-  // Helper-mode (ARM64 Windows) relaunch check is async — it spawns the x64
-  // helper over RPC. Defer the single-instance lock until the check resolves,
-  // then bootstrap only if we hold the lock. Fail-open on any error.
-  void (async () => {
-    try {
-      const { maybeRelaunchViaSteamAsync } = await import('./workshop/steamClient')
-      if (await maybeRelaunchViaSteamAsync()) {
-        app.quit()
-        return
-      }
-    } catch {
-      // fail-open: continue normal launch
-    }
-    gotLock = app.requestSingleInstanceLock()
-    if (!gotLock) {
+void (async () => {
+  try {
+    const { runSteamLaunchGateForAppStartup } = await import('./workshop/steamLaunchGate')
+    const gate = await runSteamLaunchGateForAppStartup({
+      dataRoot: resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath()),
+    })
+    if (gate !== 'continue') {
       app.quit()
       return
     }
-    bootstrap()
-  })()
-} else {
-  if (maybeRelaunchViaSteam()) {
-    app.quit()
-    // Remainder of this module must be guarded so no whenReady handler runs
-  } else {
-    gotLock = app.requestSingleInstanceLock()
-    if (!gotLock) {
-      app.quit()
-      // Remainder of this module must be guarded so no whenReady handler runs
-    }
-    bootstrap()
+  } catch (err) {
+    // fail-open: a gate crash must not brick a packaged install
+    console.error('[steam] launch gate failed open:', err)
   }
-}
+  gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+    return
+  }
+  bootstrap()
+})()
 
 let mainWindow: BrowserWindow | null = null
 let isQuitting = false
@@ -486,6 +477,12 @@ function bootstrap(): void {
     registerModelAuthIpc(() => mainWindow)
     registerArtifactIpc(() => mainWindow)
     registerSessionIpc(() => mainWindow)
+    // Pack-created sessions (automation plugin jobs) broadcast through the same
+    // session:changed channel as agent runs, with relativeDir/title so the
+    // renderer can show + label them live.
+    setHostRuntimeHooks({
+      broadcastSessionChanged: (sessionId, extra) => broadcastSessionChanged(sessionId, false, extra),
+    })
     // Phase 1.3: idle/cap LRU reaper for the resident session cache.
     startResidentSessionReaper()
     registerSkillsIpc(dataRoot)

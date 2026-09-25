@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { register, MIN_PLUGIN_INTERVAL_MS } from './backend.js'
+import { register, MIN_PLUGIN_INTERVAL_MS, fireAgentJob, firePluginJob, sessionTitleForJob } from './backend.js'
 
 let failures = 0
 const check = (name, cond) => {
@@ -20,6 +20,10 @@ const dataRoot = mkdtempSync(join(tmpdir(), 'auto-selfcheck-'))
 const services = new Map()
 const hostCalls = []
 const tools = new Set(['plugin.automation.ping'])
+/** Override for the ensureSessionDir host-service result (tombstone recreate). */
+let ensureSessionResult = undefined
+/** Override for the agentRun host-service result (vary outcomes so history dedupe keeps both). */
+let agentRunResult = undefined
 const bridge = {
   slug: 'automation',
   require: async () => { throw new Error('not needed') },
@@ -28,7 +32,7 @@ const bridge = {
   registerService: (name, fn) => services.set(name, fn),
   registerRetrieval: () => {},
   onLifecycle: () => {},
-  host: { call: async (name, args) => { hostCalls.push({ name, args }); return name === 'getPluginToolDef' ? (tools.has(args.name) ? { name: args.name } : undefined) : undefined } },
+  host: { call: async (name, args) => { hostCalls.push({ name, args }); if (name === 'ensureSessionDir') return ensureSessionResult; if (name === 'agentRun') return agentRunResult; return name === 'getPluginToolDef' ? (tools.has(args.name) ? { name: args.name } : undefined) : undefined } },
 }
 
 const dispose = register(bridge)
@@ -67,6 +71,64 @@ try {
   const pj = await call('upsertJob', { kind: 'plugin', toolName: 'ping', schedule: { kind: 'interval', intervalMs: 120000 } })
   check('plugin job accepted when the tool exists', !!pj && pj.kind === 'plugin' && pj.toolName === 'ping')
   check('invalid schedule rejected', !!(await reject('upsertJob', { kind: 'agent', goal: 'x', schedule: { kind: 'nonsense' } })))
+
+  // ── fire-time session identity: title + id shape (Lane A) ──
+  // sessionTitleForJob is the pure helper feeding ensureSessionDir's
+  // firstMessage, so the run is indexed with a real title at fire time.
+  check('sessionTitleForJob: agent prefers name', sessionTitleForJob({ kind: 'agent', name: 'Daily digest', goal: 'a\nb' }) === 'Daily digest')
+  check('sessionTitleForJob: agent falls back to goal first line', sessionTitleForJob({ kind: 'agent', goal: 'summarize inbox\nmore' }) === 'summarize inbox')
+  check('sessionTitleForJob: plugin uses toolName', sessionTitleForJob({ kind: 'plugin', toolName: 'ping' }) === 'ping')
+  check('sessionTitleForJob: empty goal → undefined', sessionTitleForJob({ kind: 'agent', goal: '   ' }) === undefined)
+
+  const agentJob = await call('upsertJob', { kind: 'agent', name: 'Morning brief', goal: 'summarize\nplease', schedule: { kind: 'interval', intervalMs: 120000 } })
+  await call('setJobEnabled', { id: agentJob.id, enabled: true })
+  hostCalls.length = 0
+  await fireAgentJob(agentJob.id)
+  const agentEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
+  check('agent fire calls ensureSessionDir', !!agentEnsure)
+  check('agent fire stamps the job title as firstMessage', !!agentEnsure && agentEnsure.args.firstMessage === 'Morning brief')
+  check('agent fire session id uses plugin_sess_ prefix', !!agentEnsure && /^plugin_sess_/.test(agentEnsure.args.sessionId))
+  check('agent fire session id carries the job id', !!agentEnsure && agentEnsure.args.sessionId.includes(agentJob.id))
+
+  const pluginJob = await call('upsertJob', { kind: 'plugin', toolName: 'ping', schedule: { kind: 'interval', intervalMs: 120000 }, enabled: true })
+  hostCalls.length = 0
+  await firePluginJob(pluginJob.id)
+  const pluginEnsure = hostCalls.find((c) => c.name === 'ensureSessionDir')
+  check('plugin fire calls ensureSessionDir', !!pluginEnsure)
+  check('plugin fire stamps the toolName as firstMessage', !!pluginEnsure && pluginEnsure.args.firstMessage === 'ping')
+  check('plugin fire session id uses plugin_sess_ prefix', !!pluginEnsure && /^plugin_sess_/.test(pluginEnsure.args.sessionId))
+
+  // Tombstoned id: the host service returns a FRESH id (recreated:true) and the
+  // run must adopt it, otherwise the recorded run row points at a session that
+  // does not exist (review finding). Outcome differs from the previous fire so
+  // the trailing history-dedupe keeps both rows.
+  ensureSessionResult = { sessionId: 'fresh_recreated_1', relativeDir: '20260925/120000', recreated: true }
+  agentRunResult = { ok: true }
+  hostCalls.length = 0
+  await fireAgentJob(agentJob.id)
+  const recreatedRun = hostCalls.find((c) => c.name === 'agentRun')
+  check('recreated session id is used for the agent run', !!recreatedRun && recreatedRun.args.sessionId === 'fresh_recreated_1')
+  const rowAfter = await call('getPluginJob', { id: agentJob.id })
+  const lastRun = rowAfter.runs[rowAfter.runs.length - 1]
+  check('run history records the recreated session id', !!lastRun && lastRun.sessionId === 'fresh_recreated_1')
+  ensureSessionResult = undefined
+  agentRunResult = undefined
+
+  // Manual trigger: force-run a DISABLED job now (bypasses enabled + schedule).
+  {
+    const offJob = await call('upsertJob', {
+      kind: 'agent',
+      goal: 'forced run',
+      schedule: { kind: 'once', at: new Date(Date.now() + 3600000).toISOString() },
+    })
+    check('run-now target starts disabled', offJob.enabled === false)
+    hostCalls.length = 0
+    const started = await call('runJobNow', { id: offJob.id })
+    check('runJobNow acks started', !!started && started.started === true)
+    await new Promise((r) => setTimeout(r, 20))
+    check('runJobNow reached agentRun despite disabled', hostCalls.some((c) => c.name === 'agentRun'))
+    check('runJobNow unknown id rejected', !!(await reject('runJobNow', { id: 'nope' })))
+  }
 } finally {
   dispose()
   rmSync(dataRoot, { recursive: true, force: true })

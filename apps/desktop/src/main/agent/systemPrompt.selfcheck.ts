@@ -221,6 +221,32 @@ try {
   } finally {
     fs.rmSync(noDeclDataRoot, { recursive: true, force: true })
   }
+
+  // 3i. LANE C: buildSystemPrompt renders EXACTLY the given @-attached kb list.
+  // The knowledge pack template serializes {{kbs}} into the model-facing prompt,
+  // so two different lists must produce disjoint KB sections and none must render
+  // an empty list (no KB section at all). This is the scoping invariant the
+  // resident-session prompt-inputs fingerprint rebuild (piSession.ts) preserves.
+  {
+    const kbRoot = fs.mkdtempSync(path.join(tmpdir(), 'fatiao-sysprompt-kbs-'))
+    try {
+      seedBundledPlugins(kbRoot)
+      const LIST_A = [{ id: 'kb-a', name: 'Alpha' }]
+      const LIST_B = [{ id: 'kb-b', name: 'Beta' }]
+      const promptA = buildSystemPrompt(undefined, LIST_A, kbRoot)
+      const promptB = buildSystemPrompt(undefined, LIST_B, kbRoot)
+      const promptNone = buildSystemPrompt(undefined, [], kbRoot)
+      assert(promptA.includes(JSON.stringify(LIST_A)), 'kbs: list A rendered verbatim')
+      assert(promptB.includes(JSON.stringify(LIST_B)), 'kbs: list B rendered verbatim')
+      assert(!promptA.includes('kb-b') && !promptB.includes('kb-a'), 'kbs: two lists → disjoint KB sections')
+      assert(
+        promptNone.includes('[]') && !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
+        'kbs: no attachment → empty kb list (no KB ids leak)',
+      )
+    } finally {
+      fs.rmSync(kbRoot, { recursive: true, force: true })
+    }
+  }
 } finally {
   fs.rmSync(tmpDataRoot, { recursive: true, force: true })
 }

@@ -220,10 +220,15 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 //                       custom_models_changed after pack CRUD / built-in key
 //                       save. The pack stays the store owner; the host only
 //                       refreshes caches and notifies.
+//   annotateMessage   — attach a durable, renderable annotation (chips) to a
+//                       chat message: the host stamps the caller slug, forwards
+//                       the payload to the renderer, which merges it onto the
+//                       target message and persists it as a ui-event. Generic
+//                       for every pack; cosmetic UI data only (no host state).
 // No further names are added: PORT B ships the port, not consumer packs, so the
 // list stays minimal until a real extension demonstrates a concrete need.
 type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──

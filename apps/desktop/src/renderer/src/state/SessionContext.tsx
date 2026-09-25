@@ -1,6 +1,7 @@
 import { createContext, useContext, useReducer, useEffect, useRef, type Dispatch, type ReactNode } from 'react'
 import type { SessionAction, SessionsStore, Session, Message, Artifact, ModelOverride, ContextUsage as SessionContextUsage } from '../types/session'
 import { loadSessions, saveSessions, loadSettings, migratePermissionMode } from './storage'
+import { isBackgroundSessionId } from './sessionCap'
 import { projectSessionView } from '@fatiao/shared'
 import { attachArtifactsHeuristic } from './sessionHistory'
 import { t } from '../i18n/i18n'
@@ -9,6 +10,22 @@ const uuid = (): string => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID()
   return `${Date.now()}-${Math.random()}`
 }
+
+/**
+ * Durable per-message UI metadata mirrored into ui-events on append. These are
+ * fields of the host Message model that pi's transcript does not carry; the
+ * projection (packages/shared/src/sessionProjection.ts) applies them back by
+ * message id on reload. Add a field here when a new message field must survive
+ * a restart. Empty arrays are skipped; booleans persist both states.
+ */
+const DURABLE_MESSAGE_FIELDS = [
+  'attachments',
+  'artifactIds',
+  'thinkingCollapsed',
+  'knowledgeBases',
+  'kbSegments',
+  'annotations',
+] as const
 
 // --- workspaceTabOrder helpers (display + activation order only) ---
 
@@ -122,17 +139,24 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
   switch (action.type) {
     case 'session/create': {
       const s = makeSession(action.sessionId, action.modelOverride)
-      return { ...state, activeSessionId: s.id, sessions: [s, ...state.sessions] }
+      // A background create (session:changed broadcast / artifact self-heal)
+      // must not steal focus: keep the current active session untouched
+      // (including null while the user sits on the new-task hero).
+      const activeSessionId = action.activate === false ? state.activeSessionId : s.id
+      return { ...state, activeSessionId, sessions: [s, ...state.sessions] }
     }
     case 'session/select':
       return { ...state, activeSessionId: action.sessionId }
     case 'session/open': {
       const now = Date.now()
       const idx = state.sessions.findIndex((s) => s.id === action.sessionId)
+      // `activate: false` (boot adopt of background/plugin runs) must not steal
+      // the active session: the app is meant to land on the new-task hero.
+      const activate = action.activate !== false
       if (idx >= 0) {
         return {
           ...state,
-          activeSessionId: action.sessionId,
+          activeSessionId: activate ? action.sessionId : state.activeSessionId,
           sessions: state.sessions.map((s) => {
             if (s.id !== action.sessionId) return s
             let out: Session = {
@@ -163,7 +187,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       }
       return {
         ...state,
-        activeSessionId: created.id,
+        activeSessionId: activate ? created.id : state.activeSessionId,
         sessions: [created, ...state.sessions],
       }
     }
@@ -171,9 +195,10 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       const filtered = state.sessions.filter((s) => s.id !== action.sessionId)
       let nextActive = state.activeSessionId
       if (state.activeSessionId === action.sessionId) {
-        // Prefer normal tasks; never auto-activate automation history sessions
+        // Prefer normal tasks; never auto-activate automation/plugin background
+        // sessions on delete (they are history, not the user's working set).
         nextActive =
-          filtered.find((s) => !s.id.startsWith('auto_sess_'))?.id ?? null
+          filtered.find((s) => !isBackgroundSessionId(s.id))?.id ?? null
       }
       return { ...state, activeSessionId: nextActive, sessions: filtered }
     }
@@ -270,6 +295,7 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
       if (action.followUps !== undefined) patch.followUps = action.followUps ?? undefined
       if (action.knowledgeBases !== undefined) patch.knowledgeBases = action.knowledgeBases ?? undefined
       if (action.kbSegments !== undefined) patch.kbSegments = action.kbSegments ?? undefined
+      if (action.annotations !== undefined) patch.annotations = action.annotations ?? undefined
       if (action.toolOk !== undefined) patch.toolOk = action.toolOk
       if (action.toolRunning !== undefined) patch.toolRunning = action.toolRunning
       if (action.toolValue !== undefined) patch.toolValue = action.toolValue
@@ -853,6 +879,27 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
     }
   }, [])
 
+  /**
+   * Locator written into ui-events patches (`__loc`) so the projection can join
+   * a live uuid-keyed row back to pi's transcript id (which is `hist-*` on
+   * reload). `prefix` is the first 64 content chars; `createdAt` disambiguates
+   * identical rows. See `__loc` handling in sessionProjection.ts.
+   */
+  const locatorForMessage = (
+    m: { role?: unknown; content?: unknown; createdAt?: unknown } | undefined,
+  ): Record<string, unknown> | undefined => {
+    if (!m || typeof m.role !== 'string' || !m.role) return undefined
+    return {
+      role: m.role,
+      prefix: typeof m.content === 'string' ? m.content.slice(0, 64) : '',
+      ...(typeof m.createdAt === 'number' ? { createdAt: m.createdAt } : {}),
+    }
+  }
+  const locatorForId = (sessionId: string, messageId: string): Record<string, unknown> | undefined => {
+    const m = store.sessions.find((s) => s.id === sessionId)?.messages.find((x) => x.id === messageId)
+    return locatorForMessage(m)
+  }
+
   const dispatch: Dispatch<SessionAction> = (action) => {
     if (action.type === 'session/delete') {
       const sess = store.sessions.find((s) => s.id === action.sessionId)
@@ -860,27 +907,58 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         void window.api.browser.close({ tabId: tab.id })
       }
     }
-    // F4 ui-events: mirror user-visible patches (attachments/artifactIds/thinkingCollapsed) to disk
+    // F4 ui-events: mirror the DURABLE per-message UI metadata to disk.
     // keep dispatch pure — side effect after rawDispatch would double-fire on re-render, so do before
     if (action.type === 'message/append') {
       const m = action.message as Message
-      if (m.attachments?.length) queueUiEvent(action.sessionId, 'msg', m.id, { attachments: m.attachments })
-      if (m.artifactIds?.length) queueUiEvent(action.sessionId, 'msg', m.id, { artifactIds: m.artifactIds })
-      if (typeof m.thinkingCollapsed === 'boolean') queueUiEvent(action.sessionId, 'msg', m.id, { thinkingCollapsed: m.thinkingCollapsed })
+      for (const key of DURABLE_MESSAGE_FIELDS) {
+        const value = (m as unknown as Record<string, unknown>)[key]
+        if (value === undefined || value === null) continue
+        if (Array.isArray(value) && value.length === 0) continue
+        const loc = locatorForMessage(m)
+        queueUiEvent(action.sessionId, 'msg', m.id, { [key]: value, ...(loc ? { __loc: loc } : {}) })
+      }
       // Persist the user's own text: when a send dies before pi logs it (model
       // preflight failure) the transcript stays empty, so this is the only disk
       // copy — the projection synthesizes the message from it on restart.
       if (m.role === 'user' && typeof m.content === 'string' && m.content.trim()) {
-        queueUiEvent(action.sessionId, 'msg', m.id, { role: 'user', content: m.content, createdAt: m.createdAt })
+        const loc = locatorForMessage(m)
+        queueUiEvent(action.sessionId, 'msg', m.id, {
+          role: 'user',
+          content: m.content,
+          createdAt: m.createdAt,
+          ...(loc ? { __loc: loc } : {}),
+        })
       }
     } else if (action.type === 'message/update') {
+      // `undefined` = the action did not touch the field (reducer: untouched);
+      // explicit null / empty array = a clear, persisted as null so the
+      // projection does not resurrect the previous value after a restart (e.g.
+      // an edit that removed every @KB reference from a message).
       const patch: Record<string, unknown> = {}
-      // message/update has no artifactIds shape (see types/session.ts); only thinkingCollapsed is ui-event relevant here
-      if ((action as unknown as { thinkingCollapsed?: boolean }).thinkingCollapsed !== undefined) patch.thinkingCollapsed = (action as unknown as { thinkingCollapsed: boolean }).thinkingCollapsed
-      if (Object.keys(patch).length) queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+      for (const key of DURABLE_MESSAGE_FIELDS) {
+        const value = (action as unknown as Record<string, unknown>)[key]
+        if (value === undefined) continue
+        if (value === null || (Array.isArray(value) && value.length === 0)) {
+          patch[key] = null
+          continue
+        }
+        patch[key] = value
+      }
+      if (Object.keys(patch).length) {
+        const loc = locatorForId(action.sessionId, action.messageId)
+        if (loc) patch.__loc = loc
+        queueUiEvent(action.sessionId, 'msg', action.messageId, patch)
+      }
     } else if (action.type === 'artifact/append' && action.artifact) {
       const mid = (action as unknown as { messageId?: string }).messageId
-      if (mid) queueUiEvent(action.artifact.sessionId, 'msg', mid, { artifactIds: [action.artifact.id] })
+      if (mid) {
+        const loc = locatorForId(action.artifact.sessionId, mid)
+        queueUiEvent(action.artifact.sessionId, 'msg', mid, {
+          artifactIds: [action.artifact.id],
+          ...(loc ? { __loc: loc } : {}),
+        })
+      }
     }
     rawDispatch(action)
   }
@@ -919,7 +997,7 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
       // dispatch ordering here guarantees session exists before artifact/append).
       if (!session) {
         console.warn('[artifact:changed] missing session container, creating stub', p.sessionId)
-        rawDispatch({ type: 'session/create', sessionId: p.sessionId })
+        rawDispatch({ type: 'session/create', sessionId: p.sessionId, activate: false })
       }
       const fresh = storeRef.current.sessions.find((s) => s.id === p.sessionId)
       const exists = fresh?.artifacts.some((a) => a.id === p.artifactId)
@@ -956,7 +1034,12 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
 
   useEffect(() => {
     const unsub = window.api.onSessionsChanged((payload: unknown) => {
-      const p = payload as { sessionId?: string; deleted?: boolean }
+      const p = payload as {
+        sessionId?: string
+        deleted?: boolean
+        relativeDir?: string
+        title?: string
+      }
       if (!p.sessionId) return
       if (p.deleted) {
         // Main-side deletion (user delete, automation purge, or a future
@@ -968,8 +1051,30 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
         rawDispatch({ type: 'session/delete', sessionId: p.sessionId })
         return
       }
-      if (storeRef.current.sessions.some((s) => s.id === p.sessionId)) return
-      rawDispatch({ type: 'session/create', sessionId: p.sessionId })
+      if (!storeRef.current.sessions.some((s) => s.id === p.sessionId)) {
+        // Broadcast carry-over for a background automation/plugin run: create
+        // the container without switching the user's active session.
+        rawDispatch({ type: 'session/create', sessionId: p.sessionId, activate: false })
+      }
+      // Pack fires (automation plugin jobs) carry their on-disk identity + title:
+      // without setDir the row is not history and stays invisible live.
+      if (typeof p.relativeDir === 'string' && p.relativeDir) {
+        const parts = p.relativeDir.split('/')
+        const folderName = parts[parts.length - 1] ?? ''
+        const createdDate = parts[0] ?? ''
+        if (folderName) {
+          rawDispatch({
+            type: 'session/setDir',
+            sessionId: p.sessionId,
+            sessionDir: p.relativeDir,
+            createdDate,
+            folderName,
+          })
+        }
+      }
+      if (typeof p.title === 'string' && p.title.trim()) {
+        rawDispatch({ type: 'session/rename', sessionId: p.sessionId, title: p.title.trim().slice(0, 60) })
+      }
     })
     return unsub
   }, [])
@@ -1054,6 +1159,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
           title: opened.title,
           messages: [],
           artifacts: [],
+          // Boot adopt must not steal focus (the app lands on the new-task hero).
+          activate: false,
           ...(opened.createdAt !== undefined ? { createdAt: opened.createdAt } : {}),
         } as unknown as import('../types/session').SessionAction)
         if (typeof e.relativeDir === 'string' && e.relativeDir) {
@@ -1245,6 +1352,8 @@ export function SessionProvider({ children }: { children: ReactNode }): JSX.Elem
             if (m.artifactIds?.length) patch.artifactIds = m.artifactIds
             if (typeof m.thinkingCollapsed === 'boolean') patch.thinkingCollapsed = m.thinkingCollapsed
             if (!Object.keys(patch).length) continue
+            const loc = locatorForMessage(m)
+            if (loc) patch.__loc = loc
             queueUiEvent(s.id, 'msg', m.id, patch)
           }
         }

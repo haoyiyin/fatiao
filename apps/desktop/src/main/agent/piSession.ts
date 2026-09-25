@@ -38,10 +38,10 @@ import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { runRegistry } from './runRegistry'
 import { buildAttachmentContext } from './attachmentContext'
-import { abortKeepingQueue } from './queueOps'
+import { abortKeepingQueue, type QueueSnapshot } from './queueOps'
 import {
   attachResidentForwarder,
-  computeSkillFingerprint,
+  computePromptInputsFingerprint,
   getResident,
   setResident,
   disposeResidentSession,
@@ -358,9 +358,17 @@ export async function runPiGoal(
   })
 
   // Resident session cache: reuse the open AgentSession for this sessionId
-  // instead of disposing + recreating every run (Phase 1 / Slice 1.1). Skill
-  // set is the only rebuild trigger; model/thinkingLevel are hot-swapped.
-  const skillFingerprint = computeSkillFingerprint(enabledSkillPaths)
+  // instead of disposing + recreating every run (Phase 1 / Slice 1.1). Rebuild
+  // is triggered when a PER-RUN SYSTEM-PROMPT INPUT changes (enabled skills,
+  // @-attached KB list); model/thinkingLevel are hot-swapped.
+  // pi's DefaultResourceLoader caches this.systemPrompt at load() time, so a
+  // resident session created under different prompt inputs must be rebuilt with
+  // a fresh loader — otherwise the model-facing prompt keeps the FIRST run's
+  // skills/KBs while the preview row shows the current one.
+  const promptInputsFingerprint = computePromptInputsFingerprint({
+    skillPaths: enabledSkillPaths,
+    kbs: opts.kbs,
+  })
   const cached = getResident(sessionId)
   let session: AgentSession
   let sessionManager: SessionManager
@@ -396,7 +404,7 @@ export async function runPiGoal(
     })
   }
 
-  if (cached && cached.skillFingerprint === skillFingerprint) {
+  if (cached && cached.promptInputsFingerprint === promptInputsFingerprint) {
     // Defense-in-depth: runRegistry.beginRun already gates concurrent runs on
     // the same sessionId, so a streaming resident session should never be
     // re-entered. If it somehow is (registry race), refuse rather than prompt
@@ -431,10 +439,21 @@ export async function runPiGoal(
     // it only if not already attached (don't double-subscribe).
     if (!cached.unsubForwarder) attachResidentForwarder(sessionId, session)
   } else {
-    // Cold start, or the enabled-skill set changed → rebuild the resident
-    // session. Model/thinkingLevel changes no longer rebuild: they are
-    // hot-swapped via setModel/setThinkingLevel in the cache-hit branch above.
+    // Cold start, or the system-prompt inputs changed → rebuild the resident
+    // session with the new resource loader (whose systemPromptOverride closes
+    // over this run's skills + opts.kbs). Model/thinkingLevel changes do not
+    // rebuild: they are hot-swapped in the cache-hit branch above.
+    // Stop keeps the native queue (abortKeepingQueue, KEEP 2026-09-14) but
+    // session.dispose() would silently drop it — pull it back first and
+    // re-enqueue on the fresh session below (the sandbox seat salvages the same
+    // way before an identity-mismatch dispose).
+    let salvagedQueue: QueueSnapshot | null = null
     if (cached) {
+      try {
+        salvagedQueue = cached.session.clearQueue()
+      } catch {
+        salvagedQueue = null
+      }
       disposeResidentSession(sessionId)
     }
     sessionManager = await openPiSessionManager(sessionCwd)
@@ -454,11 +473,23 @@ export async function runPiGoal(
       settingsManager,
     })
     session = created.session
+    // Re-queue what the old session held (steering first, then followUp).
+    // Enqueued before prompt() so pi drains them after this run, matching the
+    // pre-rebuild "next run end drains them" semantics; failures are dropped
+    // only if the freshly created session refuses a queue op (best-effort).
+    if (salvagedQueue) {
+      for (const s of salvagedQueue.steering) {
+        try { await session.steer(s) } catch { /* best-effort */ }
+      }
+      for (const f of salvagedQueue.followUp) {
+        try { await session.followUp(f) } catch { /* best-effort */ }
+      }
+    }
     setResident(sessionId, {
       session,
       manager: sessionManager,
       lastUsedAt: Date.now(),
-      skillFingerprint,
+      promptInputsFingerprint,
     })
     // Cold start still loads the existing transcript from disk: a context that no
     // longer fits the requested model's window must be compacted while a model
@@ -666,7 +697,7 @@ export async function runPiGoal(
     unsubscribe()
     void abortKeepingQueue(session).catch(() => {})
     // Do NOT dispose(): the resident session stays open across runs
-    // (see residentSessions cache / computeSkillFingerprint).
+    // (see residentSessions cache / computePromptInputsFingerprint).
     const c = getResident(sessionId)
     if (c) c.lastUsedAt = Date.now()
     emit({ sessionId, runId, kind: 'cancelled', ts: Date.now() })
@@ -807,7 +838,7 @@ export async function runPiGoal(
     unsubscribe()
     if (handle) handle.steer = undefined
     // Do NOT dispose(): the resident session stays open across runs
-    // (see residentSessions cache / computeSkillFingerprint). The cache entry's
+    // (see residentSessions cache / computePromptInputsFingerprint). The cache entry's
     // lastUsedAt is bumped so a future reaper (Phase 1.3) keeps it warm.
     clearRun(sessionId, runId)
     const c = getResident(sessionId)

@@ -101,7 +101,11 @@ return (ctx) => {
   const schedSummary = (s) => {
     if (!s || !s.kind) return '—'
     if (s.kind === 'once') return t('plugin.automation.row.scheduleOnce') + (s.at ? ' ' + fmtDateTime(s.at) : '')
-    if (s.kind === 'interval') return t('plugin.automation.row.scheduleInterval') + ' ' + Math.max(1, Math.round((s.intervalMs || 60000) / 60000)) + 'm'
+    if (s.kind === 'interval') {
+      const mins = Math.max(1, Math.round((s.intervalMs || 60000) / 60000))
+      const tpl = t('plugin.automation.row.everyMinutes')
+      return tpl && tpl !== 'plugin.automation.row.everyMinutes' ? tpl.replace('{n}', String(mins)) : 'every ' + mins + 'm'
+    }
     if (s.kind === 'daily') return t('plugin.automation.row.scheduleDaily') + ' ' + (s.dailyAt || '')
     if (s.kind === 'weekly') return t('plugin.automation.row.scheduleWeekly') + ' ' + (s.days || []).join(',') + ' ' + (s.at || '')
     return s.kind
@@ -277,6 +281,22 @@ return (ctx) => {
         })
         .catch(() => message.error(t('plugin.automation.errors.save')))
     }
+    const handleRunNow = (job) => {
+      ctx.host.call('runJobNow', { id: job.id })
+        .then(() => {
+          message.success(t('plugin.automation.msg.runStarted'))
+          window.setTimeout(() => load(), 1200)
+        })
+        .catch(() => message.error(t('plugin.automation.errors.run')))
+    }
+
+    // Live status while a manual/timed run is in flight: poll while any row is
+    // 'running' (4s), stop as soon as every row settles.
+    React.useEffect(() => {
+      if (!jobs.some((j) => j.lastStatus === 'running')) return undefined
+      const id = window.setTimeout(() => load(), 4000)
+      return () => window.clearTimeout(id)
+    }, [jobs, load])
 
     const statusTag = (status) => {
       if (status === 'ok') return React.createElement(antd.Tag, { color: 'success' }, t('plugin.automation.row.statusOk'))
@@ -286,7 +306,11 @@ return (ctx) => {
       return null
     }
     const lastRunRender = (job) => {
-      const full = job.lastRunAt ? fmtDateTime(job.lastRunAt) : t('plugin.automation.row.never')
+      // An interval job is seeded with lastRunAt at enable time so the first fire
+      // waits one full interval; that seed is NOT a run. Only show a time once a
+      // run was actually recorded, otherwise the row reads as "ran at HH:MM".
+      const hasRun = Array.isArray(job.runs) && job.runs.length > 0
+      const full = hasRun && job.lastRunAt ? fmtDateTime(job.lastRunAt) : t('plugin.automation.row.never')
       return React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
         statusTag(job.lastStatus),
         React.createElement(antd.Typography.Text, { ellipsis: { tooltip: full }, style: { maxWidth: '100%' } }, full),
@@ -298,8 +322,10 @@ return (ctx) => {
       { title: t('plugin.automation.row.schedule'), key: 'schedule', render: (_, job) => schedSummary(job.schedule) },
       { title: t('plugin.automation.row.lastRun'), key: 'lastRun', render: (_, job) => lastRunRender(job) },
       { title: t('plugin.automation.row.enabled'), key: 'enabled', width: 80, render: (_, job) => React.createElement(antd.Switch, { checked: job.enabled !== false, onChange: (c) => handleEnabled(job, c) }) },
-      { title: '', key: 'actions', width: 80, render: (_, job) => React.createElement(antd.Popconfirm, { title: t('plugin.automation.btn.delete'), okText: t('plugin.automation.btn.delete'), okButtonProps: { danger: true }, onConfirm: () => handleDelete(job) },
-        React.createElement(antd.Button, { type: 'text', danger: true }, t('plugin.automation.btn.delete'))) },
+      { title: '', key: 'actions', width: 170, render: (_, job) => React.createElement(antd.Space, { size: 4, wrap: false },
+        React.createElement(antd.Button, { type: 'link', size: 'small', disabled: job.lastStatus === 'running', onClick: () => handleRunNow(job) }, t('plugin.automation.btn.runNow')),
+        React.createElement(antd.Popconfirm, { title: t('plugin.automation.btn.delete'), okText: t('plugin.automation.btn.delete'), okButtonProps: { danger: true }, onConfirm: () => handleDelete(job) },
+          React.createElement(antd.Button, { type: 'text', size: 'small', danger: true }, t('plugin.automation.btn.delete')))) },
     ]
 
     const children = []
@@ -310,9 +336,10 @@ return (ctx) => {
     } else if (error) {
       children.push(React.createElement(antd.Alert, { key: 'err', type: 'error', showIcon: true, message: error }))
     } else if (jobs.length === 0) {
+      // Single entry point: the toolbar "New task" button above. The empty state
+      // only illustrates — a second button here read as a duplicate.
       children.push(React.createElement('div', { key: 'empty', style: { textAlign: 'center', padding: '24px 0' } },
-        React.createElement(antd.Empty, { description: t('plugin.automation.empty') }),
-        React.createElement(antd.Button, { type: 'primary', onClick: openAdd, style: { marginTop: 12 } }, t('plugin.automation.btn.add'))))
+        React.createElement(antd.Empty, { description: t('plugin.automation.empty') })))
     } else {
       children.push(React.createElement(antd.Table, { key: 'table', rowKey: 'id', dataSource: jobs, columns, pagination: false, style: { marginTop: 4 } }))
     }
@@ -320,33 +347,19 @@ return (ctx) => {
     return React.createElement(React.Fragment, null, children)
   }
 
-  // plugin.config occupant (config-page seat). UNGATED — always available while
-  // the plugin is enabled, regardless of chrome pin state (mirrors the
-  // knowledge pack). id MUST equal the slug so the PluginConfigPage filters it.
-  const AutomationConfig = () => {
+  // shell.main.automation occupant: the page IS the task list — right-aligned
+  // "New task" button on top, table below; no title/subtitle (user decision).
+  // The plugin.config seat intentionally registers NOTHING: automation UI lives
+  // only on this page, not duplicated into plugin settings.
+  const AutomationMain = () => {
     return React.createElement(
       'div',
       { className: 'ft-automation-config', style: { padding: 24 } },
-      React.createElement(antd.Typography.Title, { level: 5, key: 'title' },
-        t('plugin.automation.config.title') || 'Automation tasks'),
       React.createElement(ConfigPage, { key: 'page' }),
     )
   }
 
   const disposers = []
-  // UNGATED config-page seat — id === slug selects it on the PluginConfigPage.
-  disposers.push(
-    slots.register(
-      {
-        name: 'plugin.config',
-        id: 'automation',
-        order: 10,
-        registrant: 'automation',
-        priority: 50,
-      },
-      AutomationConfig,
-    ),
-  )
   // UNGATED main-area seat — id === slug selects it for shell.main.automation.
   disposers.push(
     slots.register(
@@ -357,7 +370,7 @@ return (ctx) => {
         registrant: 'automation',
         priority: 50,
       },
-      AutomationConfig,
+      AutomationMain,
     ),
   )
   // GATED nav occupant — only renders when the chrome pin is enabled

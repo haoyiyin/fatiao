@@ -535,6 +535,15 @@ export async function createPiExtensions(api) {
         /modelStoreChanged[\s\S]{0,600}notifyProvidersChanged/.test(PLUGIN_RUNTIME_SRC),
     )
     check(
+      'S14 host HOST_SERVICE_ALLOWLIST admits annotateMessage',
+      /HOST_SERVICE_ALLOWLIST[^\n]*'annotateMessage'/.test(HOST_BRIDGE_SRC),
+    )
+    check(
+      'S14 annotateMessage is provided by the host with caller-slug binding',
+      /provideHostService\('annotateMessage'/.test(PLUGIN_RUNTIME_SRC) &&
+        /annotateMessage[\s\S]{0,300}callerSlug/.test(PLUGIN_RUNTIME_SRC),
+    )
+    check(
       'S14 inproc seat supplies emitEvent/askRaise/createChildSession',
       /emitEvent:/.test(PI_SESSION_SRC) && /askRaise:/.test(PI_SESSION_SRC) && /createChildSession:/.test(PI_SESSION_SRC),
     )

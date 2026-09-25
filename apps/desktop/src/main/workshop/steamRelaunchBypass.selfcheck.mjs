@@ -6,8 +6,8 @@
  * Exercises the pure `shouldSkipSteamRelaunch(env, isPackaged)` decision that
  * guards the test-only FATIAO_SKIP_STEAM_RELAUNCH=1 escape hatch. The function
  * is pure on purpose so it can be tested here with NO electron and NO Steam:
- * this file never requires('electron')/('steamworks.js') and never calls
- * maybeRelaunchViaSteam (which would lazy-require both).
+ * this file never requires('electron')/('steamworks.js') and never runs a gate
+ * probe (which would lazy-require both).
  *
  * The selfcheck imports the REAL steamClient.ts via Node typeless ESM with the
  * same resolve hook as workshop.selfcheck.mjs (steamClient also imports

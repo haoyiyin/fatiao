@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent, useEffect, useState } from 'react'
 import { Button, App, Typography, Spin } from 'antd'
+import { isBackgroundSessionId, MAX_BACKGROUND_SESSIONS } from '../state/sessionCap'
 import {
   PlusOutlined,
   MessageOutlined,
@@ -81,10 +82,16 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
   ) : null
   // Automation history sessions live under automation→history, not task list.
   // Never-sent drafts (no disk identity, no messages) are not history either:
-  // attaching a file must not add a "新建任务" row.
-  const sessions = store.sessions
+  // attaching a file must not add a "新建任务" row. Automation plugin runs
+  // (plugin_sess_*) DO show, but only the newest MAX_BACKGROUND_SESSIONS so the
+  // list stays bounded; disk keeps every run.
+  const ordered = store.sessions
     .filter((s) => !s.id.startsWith('auto_sess_') && isHistoryRow(s))
     .sort((a, b) => b.updatedAt - a.updatedAt)
+  const backgroundRows = ordered.filter((s) => isBackgroundSessionId(s.id)).slice(0, MAX_BACKGROUND_SESSIONS)
+  const sessions = [...ordered.filter((s) => !isBackgroundSessionId(s.id)), ...backgroundRows].sort(
+    (a, b) => b.updatedAt - a.updatedAt,
+  )
 
   const handleNewTask = () => {
     // Nav click leaves activeElement on the sidebar control. Blur + explicit
@@ -116,7 +123,7 @@ export default function LeftSidebar({ collapsed, mainView, onMainViewChange, onT
       message.error(t(locale, 'nav.err.running'))
       return
     }
-    const userSessions = store.sessions.filter((s) => !s.id.startsWith('auto_sess_'))
+    const userSessions = store.sessions.filter((s) => !isBackgroundSessionId(s.id))
     const goesToHero =
       userSessions.length <= 1 ||
       (store.activeSessionId === sessionId && userSessions.length === 1)

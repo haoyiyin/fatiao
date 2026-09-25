@@ -604,11 +604,24 @@ async function invokePluginToolInner(
 
 // ── Host services injection point (S7b) ──
 //
-// Provide the 4 host services the automation pack backend calls via
-// bridge.host.call: agentRun, invokePluginTool, getPluginToolDef,
-// ensureSessionDir. Dynamic imports (runAgentGoal, ensureSessionDir,
-// getAutomationsDataRoot) avoid load-order cycles — pluginRuntime is imported by
-// scheduler.ts today. Idempotent via provideHostService skip-with-log.
+// Host services a pack backend may call via bridge.host.call (the canonical
+// allowlist lives in plugins/hostBridge.ts): agentRun, invokePluginTool,
+// getPluginToolDef, ensureSessionDir, annotateMessage, plus the config/LLM
+// services. Dynamic imports (runAgentGoal, ensureSessionDir,
+// getAutomationsDataRoot) avoid load-order cycles. Idempotent via
+// provideHostService skip-with-log.
+let hostRuntimeHooks: {
+  broadcastSessionChanged?: (
+    sessionId: string,
+    extra?: { relativeDir?: string; title?: string },
+  ) => void
+} = {}
+
+/** Wire renderer-facing notifications from the app bootstrap (index.ts). */
+export function setHostRuntimeHooks(hooks: typeof hostRuntimeHooks): void {
+  hostRuntimeHooks = { ...hostRuntimeHooks, ...hooks }
+}
+
 export async function provideHostServices(): Promise<void> {
   const { runAgentGoal } = await import('./agent/runAgentGoal')
   const { ensureSessionDir } = await import('./session/store')
@@ -623,8 +636,31 @@ export async function provideHostServices(): Promise<void> {
     return getPluginToolDef(getAutomationsDataRoot(), a.name)
   })
   provideHostService('ensureSessionDir', (args) => {
-    const a = args as { sessionId: string }
-    return ensureSessionDir(a.sessionId)
+    // firstMessage → index title. Automation fires pass the job title/goal so
+    // the run is visible + titled in the left task list immediately, even if a
+    // failure means pi never writes a transcript.
+    const a = args as { sessionId: string; firstMessage?: string }
+    const result = ensureSessionDir(a.sessionId, a.firstMessage)
+    // Pack-created sessions (automation plugin jobs, future packs) must reach
+    // the renderer LIVE: agentIpc broadcasts its own runs, but a plugin job runs
+    // no agent loop, so without this the run is only visible after next boot's
+    // index adopt. relativeDir lets the renderer mark the row as history.
+    try {
+      hostRuntimeHooks.broadcastSessionChanged?.(result.sessionId, {
+        relativeDir: result.relativeDir,
+        title: a.firstMessage,
+      })
+    } catch {
+      /* notification only */
+    }
+    return result
+  })
+  provideHostService('annotateMessage', async (args, callerSlug) => {
+    // Generic message-annotation service: any pack may attach durable,
+    // renderable chips to a chat message (host stamps callerSlug; the renderer
+    // merges + persists). Cosmetic data only — never throws at the pack boundary.
+    const { annotateMessage } = await import('./agent/messageAnnotations')
+    return annotateMessage(args, callerSlug)
   })
   provideHostService('setPluginConfig', async (args, callerSlug) => {
     if (!callerSlug) throw new Error('[hostBridge] setPluginConfig requires caller context')

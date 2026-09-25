@@ -1077,21 +1077,89 @@ async function ensureMcp() {
     const listRes = await mcpRequest('tools/list', {}, 10000)
     const tools = listRes?.tools || listRes?.result?.tools || []
     mcpToolsCache = Array.isArray(tools) ? tools : []
+    // Best-effort: prime the IMPLICIT session for this transport lease.
+    // Session ids/public labels are transport-scoped: a fresh MCP child against
+    // the still-running daemon cannot reuse a label created by a previous lease
+    // (start_session -> session_unavailable), and ordinary actions never revive
+    // an ended name. The implicit session is created/reused per transport by
+    // ordinary actions, so priming it here is safe across respawns. A driver
+    // without start_session is non-fatal (older builds).
+    try {
+      if (mcpToolsCache.some((t) => t && t.name === 'start_session')) {
+        const res = await mcpRequest('tools/call', { name: 'start_session', arguments: {} }, 15000)
+        if (res && res.isError) {
+          const { texts } = extractContent(res)
+          console.warn('[computer-use] implicit start_session failed: ' + (texts.join('\n') || 'unknown error'))
+        }
+      }
+    } catch (e) {
+      console.warn('[computer-use] start_session after handshake failed: ' + (e && e.message ? e.message : e))
+    }
     mcpReady = true
     return mcpProc
   })()
   try { const p = await mcpStarting; return p } catch (e) { mcpStarting = null; mcpReady = false; throw e }
 }
 
-function mcpToolsHas(name) {
-  if (!mcpToolsCache) return true
-  return mcpToolsCache.some(t => t.name === name)
+// ── 6a. Session resilience (pure helpers; unit-tested by sessionResilience.selfcheck.mjs) ─
+// cua-driver sessions carry a daemon-enforced idle TTL and are transport-scoped
+// (a session created by one `mcp` child cannot be revived from another), so a
+// long task can end up addressing a dead session. Recovery deliberately uses
+// ONLY the implicit session: no fixed public label is ever injected (recreating
+// a label on a new transport returns session_unavailable and wedges every
+// session-bearing tool). A session-lost error triggers exactly ONE revive
+// (implicit start_session) + retry.
+
+// Session-lost detection. Covers the driver's explicit-ended text, the
+// structured refusal code and the capture-policy refusal. Deliberately broad on
+// the known phrases: a false positive only costs one extra start_session, since
+// the retry must still succeed on its own.
+const SESSION_LOST_RE = /session_ended|session\s+'[^']*'\s+has\s+ended|has\s+ended;\s*tool call|\bcall start_session\b|session is not available to this transport|capture policy/i
+
+export function sessionLostText(text) {
+  if (typeof text !== 'string' || !text) return false
+  return SESSION_LOST_RE.test(text)
 }
 
-async function mcpCallTool(name, args, timeoutMs) {
-  await ensureMcp()
-  const res = await mcpRequest('tools/call', { name, arguments: args || {} }, timeoutMs)
+export function isSessionLostResult(res) {
+  if (!res || !res.isError) return false
+  const { texts } = extractContent(res)
+  return sessionLostText(texts.join('\n'))
+}
+
+// Issue `call(name, args)`; when the result reports a lost session, run `revive`
+// and retry EXACTLY ONCE. `opts.noRevive` opts out (used by the revive call
+// itself so a failed revive can never loop).
+export async function callWithSessionRetry(call, revive, name, args, opts) {
+  const o = opts || {}
+  let res = await call(name, args)
+  if (!o.noRevive && isSessionLostResult(res)) {
+    try { await revive(res) } catch {}
+    res = await call(name, args)
+  }
   return res
+}
+
+// Extract the driver's own error text from an isError list_windows result so a
+// session/ended/capture-policy failure surfaces verbatim instead of degrading to
+// the plugin's own "no windows found" (returns null when the result is not an
+// error).
+export function listWindowsError(res) {
+  if (!res || !res.isError) return null
+  const { texts } = extractContent(res)
+  return texts.join('\n') || 'list_windows failed'
+}
+
+// Revive the transport's implicit session. Never recurses (noRevive).
+async function reviveSession() {
+  try { await mcpCallTool('start_session', {}, 15000, { noRevive: true }) } catch {}
+}
+
+async function mcpCallTool(name, args, timeoutMs, opts) {
+  const o = opts || {}
+  await ensureMcp()
+  const call = (n, a) => mcpRequest('tools/call', { name: n, arguments: a || {} }, timeoutMs)
+  return callWithSessionRetry(call, reviveSession, name, args || {}, o)
 }
 
 // ── 7. Helpers — content extraction + rendering ───────────────────────────
@@ -1159,13 +1227,20 @@ function _getCachedElement(n) {
  */
 async function _assertSnapshotFresh(cache) {
   if (!cache) return { ok: false, message: 'no cached snapshot' }
-  let wins
+  let lw
   try {
-    wins = parseWindows(await mcpCallTool('list_windows', {}, 10000))
+    lw = await mcpCallTool('list_windows', {}, 10000)
   } catch (e) {
     // Cannot verify (driver hiccup): refuse rather than act blind.
     return { ok: false, message: 'cannot verify the window is unchanged (' + (e && e.message ? e.message : e) + ') — re-observe with ax_overview/ax_tree' }
   }
+  const lwErr = listWindowsError(lw)
+  if (lwErr) {
+    // The driver refused (dead session / capture policy): surface its text so
+    // the agent can recover instead of blaming the cached window.
+    return { ok: false, message: lwErr }
+  }
+  const wins = parseWindows(lw)
   const still = wins.find((w) => String(w.pid) === String(cache.pid) && String(w.window_id ?? w.id) === String(cache.window_id))
   if (!still) {
     _snapCache = null
@@ -1326,8 +1401,9 @@ function parseAndNormalizeElements(sc) {
 
 function buildTextFromElements(elements) { return buildTreeText(elements, null) }
 
-// Resolve target window: returns {pid, window_id}
+// Resolve target window: returns {pid, window_id, error}
 async function resolveTarget(args) {
+  let lwError = null
   // 1) explicit window_id
   const widArg = args.window_id ?? args.windowId ?? args.window_id_arg
   if (widArg != null && String(widArg).trim() !== '') {
@@ -1338,12 +1414,13 @@ async function resolveTarget(args) {
       // lookup pid via list_windows
       try {
         const lw = await mcpCallTool('list_windows', {}, 10000)
+        lwError = listWindowsError(lw)
         const wins = parseWindows(lw)
         const hit = wins.find(w => (w.window_id ?? w.id) === n)
         if (hit && hit.pid) return { pid: hit.pid, window_id: n }
       } catch {}
       // wid without pid not usable for most tools; return wid only
-      return { pid: null, window_id: n }
+      return { pid: null, window_id: n, error: lwError }
     }
   }
   // 2) node-id -> cache
@@ -1359,6 +1436,7 @@ async function resolveTarget(args) {
   if (title != null && String(title).trim() !== '') {
     try {
       const lw = await mcpCallTool('list_windows', {}, 10000)
+      lwError = listWindowsError(lw)
       const wins = parseWindows(lw)
       const filtered = wins.filter(w => {
         const t = (w.title ?? w.name ?? '').toString()
@@ -1375,12 +1453,13 @@ async function resolveTarget(args) {
   // 4) first visible window
   try {
     const lw = await mcpCallTool('list_windows', {}, 10000)
+    lwError = listWindowsError(lw)
     const wins = parseWindows(lw)
     const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
     const pick = (visible.length ? visible : wins)[0]
     if (pick) return { pid: pick.pid, window_id: pick.window_id ?? pick.id ?? pick.handle }
   } catch {}
-  return { pid: null, window_id: null }
+  return { pid: null, window_id: null, error: lwError }
 }
 
 // Helpers for parsing result message
@@ -1396,7 +1475,7 @@ function pickResultMessage(res) {
 const KNOWN_ACTIONS = new Set([
   'screenshot', 'tree', 'som', 'click', 'double_click', 'right_click', 'move',
   'type', 'keys', 'scroll', 'drag', 'wait', 'find_window', 'list_windows', 'ax_tree', 'ax_click', 'ax_type',
-  'ax_overview', 'ax_subtree',
+  'ax_overview', 'ax_subtree', 'start_session',
 ])
 
 const ACCESSIBILITY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
@@ -1504,6 +1583,23 @@ async function dispatcherInner(args) {
   }
 
   try {
+    // ── start_session → revive the transport's implicit session (recovery verb) ──
+    if (action === 'start_session') {
+      try {
+        // No public label: labels are transport-scoped and cannot be revived
+        // from a fresh transport lease. Omitted `session` targets the implicit
+        // session every ordinary action uses.
+        const res = await mcpCallTool('start_session', {}, 15000, { noRevive: true })
+        if (res?.isError) {
+          const { texts } = extractContent(res)
+          return { ok: false, message: texts.join('\n') || 'start_session failed' }
+        }
+        return { ok: true, value: { revived: true } }
+      } catch (e) {
+        return { ok: false, message: e && e.message ? e.message : String(e) }
+      }
+    }
+
     // ── screenshot → get_desktop_state ──
     if (action === 'screenshot') {
       const res = await mcpCallTool('get_desktop_state', {}, 60000)
@@ -1530,6 +1626,8 @@ async function dispatcherInner(args) {
       if (titleArg != null && String(titleArg).trim() !== '') {
         try {
           const lw = await mcpCallTool('list_windows', {}, 10000)
+          const lwErr = listWindowsError(lw)
+          if (lwErr) return { ok: false, message: lwErr }
           let wins = parseWindows(lw)
           const partial = args.partial !== false
           wins = wins.filter(w => {
@@ -1543,6 +1641,8 @@ async function dispatcherInner(args) {
       } else {
         try {
           const lw = await mcpCallTool('list_windows', {}, 10000)
+          const lwErr = listWindowsError(lw)
+          if (lwErr) return { ok: false, message: lwErr }
           let wins = parseWindows(lw)
           wins = wins.filter(w => !String(w.title||'').includes('Cua.AgentCursorOverlay'))
           const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
@@ -1644,6 +1744,8 @@ async function dispatcherInner(args) {
       const titleArg = args.title
       if (titleArg != null && String(titleArg).trim() !== '') {
         const lw = await mcpCallTool('list_windows', {}, 10000)
+        const lwErr = listWindowsError(lw)
+        if (lwErr) return { ok: false, message: lwErr }
         let wins = parseWindows(lw)
         const partial = args.partial !== false
         wins = wins.filter(w => {
@@ -1655,6 +1757,8 @@ async function dispatcherInner(args) {
         pid = wins[0].pid; window_id = wins[0].window_id ?? wins[0].id
       } else {
         const lw = await mcpCallTool('list_windows', {}, 10000)
+        const lwErr = listWindowsError(lw)
+        if (lwErr) return { ok: false, message: lwErr }
         let wins = parseWindows(lw)
         wins = wins.filter(w => !String(w.title||'').includes('Cua.AgentCursorOverlay'))
         const visible = wins.filter(w => w.is_on_screen !== false && !w.minimized)
@@ -1699,6 +1803,7 @@ async function dispatcherInner(args) {
         // coord path: resolve pid/window_id via resolveTarget
         const t = await resolveTarget(args)
         pid = t.pid; window_id = t.window_id; snapshot_id = t.snapshot_id || null
+        if (t.error) return { ok: false, message: t.error }
         if (!pid || !window_id) {
           // try snapCache
           if (_snapCache) { pid = _snapCache.pid; window_id = _snapCache.window_id; snapshot_id = _snapCache.snapshot_id }
@@ -1805,6 +1910,7 @@ async function dispatcherInner(args) {
       const text = args.text
       if (typeof text !== 'string') return { ok: false, message: 'text is required' }
       const t = await resolveTarget(args)
+      if (t.error) return { ok: false, message: t.error }
       const cuaArgs = { text }
       if (t.pid) cuaArgs.pid = t.pid
       if (t.window_id) cuaArgs.window_id = t.window_id
@@ -1833,6 +1939,7 @@ async function dispatcherInner(args) {
       const keysStr = args.keys ?? args.text
       if (typeof keysStr !== 'string' || !keysStr) return { ok: false, message: 'keys is required' }
       const t = await resolveTarget(args)
+      if (t.error) return { ok: false, message: t.error }
       if (keysStr.includes('+')) {
         const parts = keysStr.split('+').map(s => s.trim()).filter(Boolean)
         const norm = parts.map(s => {
@@ -1882,6 +1989,7 @@ async function dispatcherInner(args) {
       }
       const amount = amountArg != null ? Math.abs(amountArg) : (Math.abs(dx) + Math.abs(dy) || 3)
       const t = await resolveTarget(args)
+      if (t.error) return { ok: false, message: t.error }
       const cuaArgs = { direction, amount: Math.max(1, Math.min(50, amount|0)), by: 'line' }
       if (t.pid) cuaArgs.pid = t.pid
       if (t.window_id) cuaArgs.window_id = t.window_id
@@ -1901,6 +2009,7 @@ async function dispatcherInner(args) {
       const dx = typeof args.dx === 'number' ? args.dx : 0
       const dy = typeof args.dy === 'number' ? args.dy : 0
       const t = await resolveTarget(args)
+      if (t.error) return { ok: false, message: t.error }
       const cuaArgs = { from_x: x, from_y: y, to_x: x + dx, to_y: y + dy }
       if (t.pid) cuaArgs.pid = t.pid
       if (t.window_id) cuaArgs.window_id = t.window_id

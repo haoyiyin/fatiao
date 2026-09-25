@@ -968,6 +968,23 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     return r
   })
 
+  // Renderer ack for the generic message-annotation service: the host waits for
+  // this before answering a pack's `annotateMessage` call, so a dropped
+  // annotation (unknown session / no target row) is reported as `applied:false`
+  // instead of a fake success. Low-risk cosmetic data; still sender-gated.
+  ipcMain.handle('message:annotation:ack', async (e, payload: unknown) => {
+    if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {
+      return { ok: false, message: '拒绝：IPC 发送方不是主窗口', fatiaoCode: FatiaoErrorCode.IPC_SENDER }
+    }
+    const p = (payload && typeof payload === 'object' ? payload : {}) as {
+      id?: unknown
+      applied?: unknown
+      reason?: unknown
+    }
+    const { resolveMessageAnnotationAck } = await import('./agent/messageAnnotations')
+    return { ok: resolveMessageAnnotationAck(p.id, p) }
+  })
+
   // ── Warmup pool (P0): pre-spawn an idle worker so the next Send reuses it ──
   ipcMain.handle('agent:warmup', async (e, params: unknown) => {
     if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindow()?.webContents)) {

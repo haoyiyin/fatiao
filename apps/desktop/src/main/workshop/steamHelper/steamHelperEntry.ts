@@ -31,7 +31,6 @@ const _require = createRequire(import.meta.url)
 
 type SteamworksJs = {
   init: (appId: number) => SteamClient | undefined
-  restartAppIfNecessary: (appId: number) => boolean
 }
 
 // Loose structural view of the steamworks.js client the handlers call.
@@ -101,15 +100,23 @@ type Handler = (req: SteamHelperRequest) => HandlerResult
 
 // Static allowlist — method not present → E_STEAM_HELPER_BAD_METHOD.
 const handlers: Record<string, Handler> = {
-  init(): HandlerResult {
+  init(req): HandlerResult {
     if (client) return { alreadyInitialized: true }
     const steamworks = getSteamworks()
     if (!steamworks) {
       initError = initError ?? 'steamworks.js failed to load'
       return { ok: false }
     }
+    // SteamAPI_Init requires ownership of the app id, so the launch gate may
+    // probe with the demo SKU when the official one is not owned. Default keeps
+    // the historical official id for every other caller.
+    const p = (req.params ?? {}) as { appId?: unknown }
+    const appId =
+      typeof p.appId === 'number' && Number.isInteger(p.appId) && p.appId > 0
+        ? p.appId
+        : STEAM_APP_ID
     try {
-      const c = steamworks.init(STEAM_APP_ID)
+      const c = steamworks.init(appId)
       if (!c) {
         initError = 'steamworks.init returned no client (Steam not running?)'
         client = null
@@ -126,16 +133,6 @@ const handlers: Record<string, Handler> = {
 
   status(): HandlerResult {
     return { available: client !== null, initError: initError ?? null }
-  },
-
-  restartCheck(): HandlerResult {
-    const steamworks = getSteamworks()
-    if (!steamworks) return { restart: false }
-    try {
-      return { restart: steamworks.restartAppIfNecessary(STEAM_APP_ID) }
-    } catch {
-      return { restart: false }
-    }
   },
 
   getInitError(): HandlerResult {
@@ -201,6 +198,13 @@ const handlers: Record<string, Handler> = {
 
   getSteamId(): HandlerResult {
     return client!.localplayer.getSteamId()
+  },
+
+  // Launch gate: licence probe for the Fatiao app family (same call the
+  // in-process gate uses, so ARM64 Windows reports identical facts).
+  isSubscribedApp(req): HandlerResult {
+    const p = req.params as { appId: number }
+    return Boolean(client!.apps.isSubscribedApp?.(p.appId))
   },
 
   // Entitlement + avatar: the SDK calls must run where steamworks.js is
