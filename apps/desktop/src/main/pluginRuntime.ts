@@ -182,6 +182,21 @@ export async function loadPackBackend(
       `[pluginRuntime] backend register() failed for pack '${slug}': ${err instanceof Error ? err.message : String(err)}`,
     )
   }
+
+  // Pack backends keep their data root in module state and expose it through a
+  // `setDataRoot` service (windows / automation / knowledge). Every load — boot
+  // and, critically, the workshop-install/sync reload — imports a FRESH module,
+  // so the root the pack received earlier is gone. Re-apply it (idempotent);
+  // without this a post-boot reload left KB/automation with an uninitialised
+  // store ("dataRoot not initialized" / "Load failed", 2026-09-25 ARM VM).
+  const setRoot = activePackBackends.get(slug)?.services.get('setDataRoot')
+  if (dataRoot && typeof setRoot === 'function') {
+    try {
+      await setRoot({ root: dataRoot })
+    } catch (err) {
+      console.error(`[pluginRuntime] setDataRoot for '${slug}' failed:`, err)
+    }
+  }
 }
 
 /** Accepts named `register`, a default function, or a default object with `.register`. */
@@ -206,13 +221,22 @@ export async function loadEnabledPackBackends(dataRoot: string): Promise<void> {
     // skips their load) so a boot after an install/sync still converges.
     migratePackDataForSlug(dataRoot, row.slug)
     if (activePackBackends.has(row.slug)) continue
-    await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
-    // fail-closed: every kind:'native' spec must have a backend handler
-    const specs = readPluginToolSpecs(dataRoot, row.slug).filter((s) => s.kind === 'native')
-    for (const spec of specs) {
-      if (!activePackBackends.get(row.slug)?.tools.has(spec.name)) {
-        throw new Error(`[pluginRuntime] native tool '${spec.name}' declared in ${row.slug}/tools.json but not registered by backend.js`)
+    // Per-pack isolation: a broken pack stays fail-closed (its tools/services
+    // are simply absent), but one bad pack must not abort the loop — that used
+    // to starve every later pack AND the app-ready lifecycle (automation's
+    // tick, knowledge's setDataRoot), which surfaced as unrelated plugins
+    // reporting "dataRoot not initialized"/"Load failed" (2026-09-25 ARM VM).
+    try {
+      await loadPackBackend(join(pluginsRoot(dataRoot), row.slug), row.slug, dataRoot)
+      // fail-closed: every kind:'native' spec must have a backend handler
+      const specs = readPluginToolSpecs(dataRoot, row.slug).filter((s) => s.kind === 'native')
+      for (const spec of specs) {
+        if (!activePackBackends.get(row.slug)?.tools.has(spec.name)) {
+          throw new Error(`[pluginRuntime] native tool '${spec.name}' declared in ${row.slug}/tools.json but not registered by backend.js`)
+        }
       }
+    } catch (err) {
+      console.error(`[pluginRuntime] pack '${row.slug}' failed to activate:`, err)
     }
   }
 }
