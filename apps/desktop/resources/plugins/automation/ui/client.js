@@ -116,16 +116,20 @@ return (ctx) => {
     { value: 3, label: 'Wed' }, { value: 4, label: 'Thu' }, { value: 5, label: 'Fri' }, { value: 6, label: 'Sat' },
   ]
 
-  // Job create/edit modal. Plain antd Form (no JSX). Conditional schedule
-  // fields render only for the active scheduleType; unmounted fields drop
-  // their validators, so validateFields() validates just the active branch.
-  const ModalForm = ({ open, initial, skills, onCancel, onSaved }) => {
+  // Job create/edit FORM PAGE. Deliberately NOT a dialog: the config used to
+  // open in an antd Modal, and on Windows the whole app window visibly flashed
+  // (repaint/refocus around the portal + mask) the moment it opened. It now
+  // lives inline in the automation main area; Cancel/back and a successful
+  // save both return to the task list.
+  // Plain antd Form (no JSX). Conditional schedule fields render only for the
+  // active scheduleType; unmounted fields drop their validators, so
+  // validateFields() validates just the active branch.
+  const JobForm = ({ initial, skills, onCancel, onSaved }) => {
     const [form] = antd.Form.useForm()
     const schedType = antd.Form.useWatch('scheduleType', form)
     const [saving, setSaving] = React.useState(false)
 
     React.useEffect(() => {
-      if (!open) return
       const s = initial && initial.schedule ? initial.schedule : { kind: 'interval', intervalMs: 60 * 60000 }
       form.setFieldsValue({
         name: initial && initial.name ? initial.name : '',
@@ -138,7 +142,7 @@ return (ctx) => {
         schedWeeklyAt: s.kind === 'weekly' ? (s.at || '09:00') : '09:00',
         enabled: initial ? initial.enabled !== false : true,
       })
-    }, [open, initial, form])
+    }, [initial, form])
 
     const handleOk = () => {
       form.validateFields().then((vals) => {
@@ -158,7 +162,11 @@ return (ctx) => {
         setSaving(true)
         // Pack-owned service (the host IPC shell is gone): resolves the saved job
         // or throws — the old { ok, message } envelope no longer applies.
-        ctx.host.call('upsertJob', payload)
+        // Promise-wrapped so even a SYNCHRONOUS throw (e.g. ctx.host missing on an
+        // old host) lands in .catch and clears the saving flag instead of leaving
+        // the button spinning forever.
+        Promise.resolve()
+          .then(() => ctx.host.call('upsertJob', payload))
           .then(() => { setSaving(false); onSaved() })
           .catch(() => { setSaving(false); message.error(t('plugin.automation.errors.save')) })
       }).catch(() => {})
@@ -182,17 +190,11 @@ return (ctx) => {
         React.createElement(antd.Input, { type: 'time' })))
     }
 
-    return React.createElement(antd.Modal, {
-      open,
-      title: t('plugin.automation.config.title'),
-      onOk: handleOk,
-      onCancel,
-      confirmLoading: saving,
-      okText: t('plugin.automation.btn.save'),
-      cancelText: t('plugin.automation.btn.cancel'),
-      destroyOnClose: true,
-      maskClosable: false,
-    },
+    const title =
+      (initial ? t('plugin.automation.form.titleEdit') : t('plugin.automation.form.titleCreate')) ||
+      t('plugin.automation.config.title')
+    return React.createElement('div', { className: 'ft-automation-form', style: { maxWidth: 720 } },
+      React.createElement(antd.Typography.Title, { level: 5, style: { marginTop: 0, marginBottom: 16 } }, title),
       React.createElement(antd.Form, { form, layout: 'vertical' },
         item({ name: 'name', label: t('plugin.automation.row.name') },
           React.createElement(antd.Input, { placeholder: t('plugin.automation.row.name'), maxLength: 200 })),
@@ -209,6 +211,10 @@ return (ctx) => {
         item({ name: 'enabled', label: t('plugin.automation.row.enabled'), valuePropName: 'checked' },
           React.createElement(antd.Switch, {})),
       ),
+      React.createElement('div', { style: { display: 'flex', gap: 8, marginTop: 8 } },
+        React.createElement(antd.Button, { type: 'primary', loading: saving, onClick: handleOk }, t('plugin.automation.btn.save')),
+        React.createElement(antd.Button, { onClick: onCancel }, t('plugin.automation.btn.cancel')),
+      ),
     )
   }
 
@@ -219,7 +225,9 @@ return (ctx) => {
     const [loading, setLoading] = React.useState(true)
     const [error, setError] = React.useState(null)
     const [skills, setSkills] = React.useState([])
-    const [modalOpen, setModalOpen] = React.useState(false)
+    // 'list' | 'form' — the task list and the create/edit page swap in place
+    // (no dialog, no route).
+    const [formOpen, setFormOpen] = React.useState(false)
     const [editing, setEditing] = React.useState(null)
 
     const persistOrder = React.useCallback((list) => {
@@ -261,9 +269,11 @@ return (ctx) => {
         .catch(() => setSkills([]))
     }, [load])
 
-    const openAdd = () => { setEditing(null); setModalOpen(true) }
-    const openEdit = (job) => { setEditing(job); setModalOpen(true) }
-    const onSaved = () => { setModalOpen(false); setEditing(null); load() }
+    const openAdd = () => { setEditing(null); setFormOpen(true) }
+    const openEdit = (job) => { setEditing(job); setFormOpen(true) }
+    const closeForm = () => { setFormOpen(false); setEditing(null) }
+    // Saved job → back to the list (the user asked for the auto-return).
+    const onSaved = () => { closeForm(); load() }
 
     const handleEnabled = (job, checked) => {
       ctx.host.call('setJobEnabled', { id: job.id, enabled: checked })
@@ -328,6 +338,18 @@ return (ctx) => {
           React.createElement(antd.Button, { type: 'text', size: 'small', danger: true }, t('plugin.automation.btn.delete')))) },
     ]
 
+    if (formOpen) {
+      // key: swapping create↔edit remounts the page so the form seeds from the
+      // row being edited (initial is read once, on mount).
+      return React.createElement(JobForm, {
+        key: editing ? 'edit:' + editing.id : 'new',
+        initial: editing,
+        skills,
+        onCancel: closeForm,
+        onSaved,
+      })
+    }
+
     const children = []
     children.push(React.createElement('div', { key: 'toolbar', style: { display: 'flex', justifyContent: 'flex-end', marginBottom: 8 } },
       React.createElement(antd.Button, { type: 'primary', onClick: openAdd }, t('plugin.automation.btn.add'))))
@@ -343,14 +365,14 @@ return (ctx) => {
     } else {
       children.push(React.createElement(antd.Table, { key: 'table', rowKey: 'id', dataSource: jobs, columns, pagination: false, style: { marginTop: 4 } }))
     }
-    children.push(React.createElement(ModalForm, { key: 'modal', open: modalOpen, initial: editing, skills, onCancel: () => setModalOpen(false), onSaved }))
     return React.createElement(React.Fragment, null, children)
   }
 
   // shell.main.automation occupant: the page IS the task list — right-aligned
   // "New task" button on top, table below; no title/subtitle (user decision).
-  // The plugin.config seat intentionally registers NOTHING: automation UI lives
-  // only on this page, not duplicated into plugin settings.
+  // "New task" swaps the page body to the inline JobForm (never a dialog) and a
+  // save swaps it back. The plugin.config seat intentionally registers NOTHING:
+  // automation UI lives only on this page, not duplicated into plugin settings.
   const AutomationMain = () => {
     return React.createElement(
       'div',

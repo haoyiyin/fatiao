@@ -652,6 +652,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     attachments?: Array<{ name: string; relPath: string; size?: number }>,
   ): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string; queued?: boolean }> {
     skipDrain.delete(sessionId)
+    // NOTE: the @KB scope for a follow-up is granted in the follow-up branches
+    // below, and only AFTER the queue accepted the message. Granting it here
+    // (before validation) let a rejected send — unknown/not-yet-ingested KB —
+    // leave a stale scope on the session, which would widen the jail for later
+    // no-@ runs in the same session. Fresh runs get their scope from
+    // executeGoal (validated, cleared in its finally).
     const enqueueAwait = (): Promise<{ ok: boolean; message?: string; value?: unknown; fatiaoCode?: string }> =>
       new Promise((resolve) => {
         const enqResult = runRegistry.enqueue(sessionId, {
@@ -704,7 +710,16 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     const resident = getResident(sessionId)
     if (resident?.session.isStreaming) {
       const r = await followUpResident(sessionId, text)
-      if (r.ok) return r
+      if (r.ok) {
+        // A follow-up may carry @KB mounts (composer picker = user's own
+        // selection). Grant them now — after the queue accepted the message — so
+        // the live run's `plugin.knowledge.ask` can search them (the system
+        // prompt was composed at run start, hence "no ids = mounted set").
+        if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+          setKnowledgeScope(sessionId, knowledgeBaseIds)
+        }
+        return r
+      }
       if (r.fatiaoCode === 'E_SESSION_IDLE') {
         // Session settled between the isStreaming check and here → fall through
         // to executeGoal (idle → fresh run; mirror queue still backs sandboxed).
@@ -739,7 +754,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
           sb = again
         }
       }
-      if (sb.ok) return { ok: true, queued: true }
+      if (sb.ok) {
+        if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
+          setKnowledgeScope(sessionId, knowledgeBaseIds)
+        }
+        return { ok: true, queued: true }
+      }
       if (sb.reason === 'full') {
         return { ok: false, message: `会话排队已满（最多 ${MAX_SESSION_QUEUE} 条）` }
       }

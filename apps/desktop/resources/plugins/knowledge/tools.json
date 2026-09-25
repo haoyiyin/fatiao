@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "ask",
-      "description": "Retrieve-only semantic search over knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk iff score < 1.2; otherwise say no relevant notes. Cite the source filename. Never invent KB content. kbIds must be exact ids listed in the prompt KB section. Session must have those KBs attached.",
+      "description": "Retrieve-only semantic search over the knowledge bases attached to the current session. Returns {items:[{source,tag,chunk,score}]}. score is Chroma cosine distance (lower-better). Cite a chunk only when score < 1.2; otherwise say there are no relevant notes. Always cite the source filename. Never invent KB content. kbIds is optional: omit it to search every knowledge base attached to this session; when given, use the exact ids listed in the prompt KB section. The session must have knowledge bases attached (@ in the composer), otherwise the call fails.",
       "kind": "retrieval",
       "parameters": {
         "type": "object",

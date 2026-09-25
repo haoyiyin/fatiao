@@ -2,8 +2,16 @@ import { app, BrowserWindow, Menu, shell, ipcMain, session, nativeTheme, powerSa
 import { z } from 'zod'
 import { join } from 'path'
 import { homedir } from 'os'
-import { appendFileSync, mkdirSync, existsSync } from 'fs'
+import { appendFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import {
+  gpuDevicesAreAllSoftware,
+  readWinPresentationMarker,
+  winGpuOverride,
+  winPresentationMarkerPath,
+  winPresentationSwitches,
+  writeWinPresentationMarker,
+} from './winPresentation'
 import { installAsarNativePathRewrite } from './tools/asarNativePath'
 import { registerAutomationIpc } from './automationIpc'
 import { invokePluginService, emitHostLifecycle } from './plugins/hostBridge'
@@ -120,10 +128,67 @@ process.on('unhandledRejection', (reason) => {
   appendCrash('unhandledRejection', reason)
 })
 
+// Child process deaths (GPU/utility/renderer). A GPU-process death is the other
+// known cause of "the window shows a stale/old frame for a moment" on Windows
+// (the compositor restarts and presents whatever the DWM surface still holds),
+// so record it: without this line such a report is undebuggable from a user's
+// machine.
+app.on('child-process-gone', (_event, details) => {
+  appendCrash(
+    `child-process-gone:${details.type}`,
+    `${details.reason} (exitCode=${details.exitCode} serviceName=${details.serviceName ?? '-'} name=${details.name ?? '-'})`,
+  )
+})
+
+// Self-healing presentation fallback (win32) — the decision table lives in
+// ./winPresentation.ts (electron-free, unit-tested). Summary of the measured
+// evidence and the flag A/B is in that file's header + AGENTS.md.
+//   FATIAO_WIN_GPU=<any> → an explicit choice wins over the marker
+//   delete <dataRoot>/agent/win-presentation.json → revert the fallback
+function winMarkerPath(): string {
+  return winPresentationMarkerPath(
+    resolveDataRoot(process.env, process.platform, homedir(), electronAppDataPath()),
+  )
+}
+
+
+
 // WebMCP (Chromium M149–M156). Token hypothesized `WebMCP`; verify via
 // about://flags #enable-webmcp-testing then about://version flag-switches-begin/end.
 // If Chromium spelling differs, replace this string with the recorded token.
 app.commandLine.appendSwitch('enable-features', 'WebMCP')
+
+// Windows presentation workarounds. Two independent Chromium-on-Windows paths
+// are known to present STALE window surfaces (an old page, a previously used
+// dialog, or the window underneath bleeding through) — exactly what a user hit
+// on a GPU-less cloud VM when a new DOM popup opened or when the window was
+// re-focused:
+//   1. the OS occlusion tracker (CalculateNativeWinOcclusion, M120+) stops frame
+//      submission and DWM keeps compositing the stale surface. The flash is
+//      triggered by focus changes, so this path is implicated directly.
+//   2. the GPU/present path itself (ANGLE D3D11 + DirectComposition on a
+//      software renderer). Measured: --disable-direct-composition and
+//      --disable-gpu-compositing still glitched, --disable-gpu was stable.
+// The table is pure (./winPresentation.ts); both are switchable at runtime so a
+// bad machine can be worked around without a rebuild (Chromium also parses these
+// from argv):
+//   FATIAO_WIN_OCCLUSION=keep    → leave the occlusion tracker alone
+//   FATIAO_WIN_GPU=dc            → --disable-direct-composition
+//   FATIAO_WIN_GPU=compositing   → --disable-gpu-compositing (software compositing)
+//   FATIAO_WIN_GPU=off           → --disable-gpu (+ compositing): software rendering
+//   FATIAO_WIN_GPU=keep          → no extra switches (also disables the
+//                                  self-healing marker below)
+if (process.platform === 'win32') {
+  const marker = readWinPresentationMarker(winMarkerPath())
+  for (const parts of winPresentationSwitches({
+    platform: process.platform,
+    env: process.env,
+    marker,
+  })) {
+    if (parts.length === 2) app.commandLine.appendSwitch(parts[0], parts[1])
+    else app.commandLine.appendSwitch(parts[0])
+  }
+}
 
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
 // CLI wrapper prepends flags before entry; appendSwitch covers packaged/non-wrapper.
@@ -377,6 +442,56 @@ function bootstrap(): void {
 
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.fatiao.desktop')
+
+    // Presentation diagnostics (Windows only): record the active GPU adapter +
+    // compositing feature status once per launch. The "window flashes an old
+    // frame" family is driver/compositor dependent, so this is the only way to
+    // tell a broken-driver machine from a Chromium bug after the fact. Fire and
+    // forget — never delay the window on GPU probing.
+    if (process.platform === 'win32') {
+      void (async () => {
+        try {
+          const info = (await app.getGPUInfo('basic')) as {
+            gpuDevice?: Array<{ deviceString?: string; driverVendor?: string; driverVersion?: string; active?: boolean }>
+            auxAttributes?: Record<string, unknown>
+          }
+          const devices = (info.gpuDevice ?? []).map((d) => ({
+            name: d.deviceString,
+            vendor: d.driverVendor,
+            driver: d.driverVersion,
+            active: d.active,
+          }))
+          const featureStatus = app.getGPUFeatureStatus()
+          appendCrash(
+            'gpu-info',
+            JSON.stringify({
+              devices,
+              softwareRendering: info.auxAttributes?.['software_rendering'] ?? null,
+              featureStatus,
+            }),
+          )
+          // No real GPU (software renderer device) = the machine class where
+          // window frames go stale. Persist the software-rendering fallback for
+          // the NEXT launch; machines with a real GPU never write this.
+          // The HARDWARE signal is used on purpose (not the transient
+          // gpu_compositing status, which also goes software after a one-off GPU
+          // process crash on healthy machines).
+          if (
+            gpuDevicesAreAllSoftware(info.gpuDevice) &&
+            winGpuOverride(process.env) === '' &&
+            readWinPresentationMarker(winMarkerPath())?.gpu !== 'off'
+          ) {
+            writeWinPresentationMarker(winMarkerPath(), { gpu: 'off' })
+            appendCrash(
+              'gpu-info',
+              'software GPU device detected → software rendering (--disable-gpu) applies from the next launch',
+            )
+          }
+        } catch (err) {
+          appendCrash('gpu-info', `failed: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      })()
+    }
 
     // Dev only: this runs the stock Electron binary, so the Dock would show
     // Electron's icon. Packaged builds take theirs from build/icon.icns via

@@ -33,7 +33,7 @@ import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir } from './agentPaths'
 import { resolveSessionCwd } from '../session/store'
-import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir } from './piSessionStore'
+import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir, rederiveAgentContext } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
 import { runRegistry } from './runRegistry'
@@ -504,6 +504,9 @@ export async function runPiGoal(
   // stale turn + its assistant reply are excluded from replay context).
   // Runs on both cached and rebuilt paths: the resident SessionManager state is
   // the file leaf pointer, so resetLeaf/branch here is identical to the original.
+  // The leaf move alone is NOT enough on the resident path: the model context
+  // lives in agent.state.messages, so re-derive it or the edited-away turn keeps
+  // leaking into every later prompt (rederiveAgentContext).
   if (opts.editLastUser) {
     const lastUser = findLastUserEntryParentId(sessionManager)
     if (lastUser.kind === 'root') {
@@ -511,6 +514,7 @@ export async function runPiGoal(
     } else if (lastUser.kind === 'branch') {
       sessionManager.branch(lastUser.parentId)
     }
+    if (lastUser.kind !== 'none') rederiveAgentContext(session, sessionManager)
   }
 
   // Register steer handle on the current run so the host can inject text into the

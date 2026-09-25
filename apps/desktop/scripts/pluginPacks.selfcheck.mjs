@@ -216,6 +216,18 @@ check('voice-input vendors a pinned offline transformers runtime', () => {
   assert(/wasmPaths\s*=/.test(client), 'client.js must point onnxruntime-web at the bundled wasm pair')
 })
 
+// automation: the create/edit config is an inline PAGE in the automation main
+// area, never a dialog. The modal it replaced made the whole app window flash
+// on Windows when it opened (user report, x64 fresh machine); this locks the
+// page shape so it cannot silently come back.
+check('automation config is an inline page (no Modal)', () => {
+  const client = readFileSync(join(PACKS_DIR, 'automation', 'ui', 'client.js'), 'utf-8')
+  assert(!/antd\.Modal\b/.test(client), 'automation ui/client.js must not open a Modal')
+  assert(/antd\.Form\.useForm/.test(client), 'automation must still render the job form')
+  assert(/setFormOpen\(true\)/.test(client), 'New task must swap to the inline form view')
+  assert(/onSaved[\s\S]{0,120}closeForm\(\)|const onSaved = \(\) => \{ closeForm\(\)/.test(client), 'a saved job must return to the list')
+})
+
 check('worker.py syntax (best effort)', () => {
   let python = null
   for (const candidate of ['python3', 'python']) {

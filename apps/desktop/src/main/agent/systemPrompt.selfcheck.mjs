@@ -142,8 +142,11 @@ check(
       'two lists → disjoint KB sections (only @-attached KBs appear)',
     )
     check(
-      promptNone.includes('mounted:\n[]') && !promptNone.includes('kb-a') && !promptNone.includes('kb-b'),
-      'no attachment → empty mounted list (no KB ids leak)',
+      promptNone.includes('attached to this session:\n[]') &&
+        promptNone.includes('no knowledge base is attached') &&
+        !promptNone.includes('kb-a') &&
+        !promptNone.includes('kb-b'),
+      'no attachment → empty mounted list + empty-list instruction (no KB ids leak)',
     )
   } finally {
     rmSync(kbRoot, { recursive: true, force: true })

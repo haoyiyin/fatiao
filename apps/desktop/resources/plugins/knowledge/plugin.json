@@ -19,7 +19,7 @@
     "knowledge": true,
     "retrieval": true,
     "promptAppendix": {
-      "template": "\n## Knowledge bases\nThe following knowledge bases are mounted:\n{{kbs}}\nAnswers may be in these KBs. For document or data queries, call plugin.knowledge.ask first; kbIds must be the exact ids listed above. When quoting a retrieved chunk, cite the source filename; only cite when score < 1.2, otherwise say there are no relevant notes. Do not invent knowledge-base content."
+      "template": "\n## Knowledge bases\nKnowledge bases attached to this session:\n{{kbs}}\nIf that list is empty, no knowledge base is attached to this conversation — say so plainly, do not call plugin.knowledge.ask, and tell the user to pick one with @ in the composer. Otherwise, for document or data queries call plugin.knowledge.ask first; kbIds is optional (omit it to search every attached knowledge base, or pass the exact ids listed above). Quote a retrieved chunk only when score < 1.2, cite the source filename, and never invent knowledge-base content."
     }
   },
   "purge": [

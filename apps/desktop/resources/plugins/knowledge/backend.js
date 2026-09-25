@@ -1194,17 +1194,51 @@ function clearKnowledgeScope(sessionId) {
 
 function parseSearchArgs(args) {
   if (!args || typeof args !== 'object') return null
-  const kbIds = args.kbIds
   const query = args.query
   const limit = args.limit
-  if (!Array.isArray(kbIds) || kbIds.length < 1 || kbIds.length > 8) return null
-  for (const k of kbIds) if (typeof k !== 'string' || k.length < 1) return null
   if (typeof query !== 'string' || query.length < 1) return null
+  // kbIds is OPTIONAL. The jail is the SESSION scope (kbScope), not the caller's
+  // list, so a model that omits ids (or echoes a KB *name* instead of an id)
+  // must still get an answer over the mounted set — resolving happens against
+  // the session scope in searchKnowledge. A present-but-malformed list is still
+  // rejected (the tool schema declares an array of strings).
+  let kbIds
+  if (args.kbIds !== undefined && args.kbIds !== null) {
+    if (!Array.isArray(args.kbIds) || args.kbIds.length > 8) return null
+    for (const k of args.kbIds) if (typeof k !== 'string' || k.length < 1) return null
+    kbIds = args.kbIds
+  }
   if (limit !== undefined) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 20) return null
   }
   return { kbIds, query, limit }
 }
+
+/**
+ * Resolve the caller's kbIds against the session's mounted set.
+ * Mounted = allowed, so an unknown/name-shaped id never fails the call:
+ * keep the ids that DO match, otherwise search every mounted KB.
+ */
+function resolveScopedKbIds(attached, requested) {
+  const asked = Array.isArray(requested) ? requested : []
+  const hit = asked.filter((id) => attached.includes(id))
+  if (hit.length === asked.length && hit.length > 0) return hit
+  if (asked.length > 0) {
+    try {
+      console.warn(
+        '[knowledge] plugin.knowledge.ask adjusted kbIds',
+        JSON.stringify({ asked, mounted: attached, using: hit.length > 0 ? hit : attached }),
+      )
+    } catch { /* logging only */ }
+  }
+  return hit.length > 0 ? hit : attached
+}
+
+/**
+ * Test seam for askScope.selfcheck.mjs — the argument parsing + session-scope
+ * resolution are pure and must be provable without booting the python sidecar.
+ */
+export const __askScope = { parseSearchArgs, resolveScopedKbIds }
 
 async function searchKnowledge(sessionId, args) {
   if (!knowledgeWanted(_dataRoot || process.env['FATIAO_DATA_ROOT'])) {
@@ -1212,13 +1246,19 @@ async function searchKnowledge(sessionId, args) {
   }
   const attached = sessionId ? kbScope.get(sessionId) ?? [] : []
   if (attached.length === 0) {
-    return { ok: false, message: '当前会话未挂载知识库', fatiaoCode: E.KB_NOT_FOUND }
-  }
-  for (const id of args.kbIds) {
-    if (!attached.includes(id)) {
-      return { ok: false, message: '该知识库未挂载到当前会话', fatiaoCode: E.KB_NOT_FOUND }
+    try {
+      console.warn(
+        '[knowledge] plugin.knowledge.ask denied: session has no mounted KB',
+        JSON.stringify({ sessionId, asked: args.kbIds ?? null }),
+      )
+    } catch { /* logging only */ }
+    return {
+      ok: false,
+      message: '当前会话未挂载知识库（请用户用 @ 选择知识库后重新发送）',
+      fatiaoCode: E.KB_NOT_FOUND,
     }
   }
+  const kbIds = resolveScopedKbIds(attached, args.kbIds)
   const ensure = await kbSidecarEnsureReady()
   if (!ensure.ok) {
     return { ok: false, message: ensure.message ?? '知识库服务不可用', fatiaoCode: ensure.fatiaoCode }
@@ -1226,7 +1266,7 @@ async function searchKnowledge(sessionId, args) {
   const res = await kbSidecarFetch('/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kb_ids: args.kbIds, query: args.query, limit: args.limit ?? 5 }),
+    body: JSON.stringify({ kb_ids: kbIds, query: args.query, limit: args.limit ?? 5 }),
   })
   const body = (res.data ?? {}) || {}
   if (!res.ok || body.ok === false) {
@@ -1248,7 +1288,7 @@ async function searchKnowledge(sessionId, args) {
 async function runPluginRetrieval(sessionId, args) {
   const parsed = parseSearchArgs(args)
   if (!parsed) {
-    return { ok: false, message: 'retrieval 参数无效（需要 query 与 kbIds）' }
+    return { ok: false, message: 'retrieval 参数无效（需要 query）' }
   }
   return searchKnowledge(sessionId, parsed)
 }

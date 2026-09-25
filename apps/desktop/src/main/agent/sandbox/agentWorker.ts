@@ -20,7 +20,7 @@ import { promoteQueue, removeAt, editInQueue, QUEUE_MAX, abortKeepingQueue } fro
 // Slice 1b: mirror main-side attachment text (pure node — safe to bundle in the worker).
 import { buildAttachmentContext, stripDisplayAttachmentSuffix } from '../attachmentContext'
 import { PendingToolBridge, createWorkerToolsExtension } from './workerPiTools'
-import { openPiSessionManager, findLastUserEntryParentId } from '../piSessionStore'
+import { openPiSessionManager, findLastUserEntryParentId, rederiveAgentContext } from '../piSessionStore'
 import { createHash } from 'crypto'
 import { mkdirSync, appendFileSync, existsSync } from 'fs'
 import { join } from 'path'
@@ -537,6 +537,10 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   await resourceLoader.reload()
 
   const sessionManager = await openPiSessionManager(sessionCwd, start.piSessionDir)
+  // edit-last-user: the leaf move alone does not drop the abandoned turn from a
+  // RESIDENT worker session — the model context is agent.state.messages, so
+  // re-derive it (rederiveAgentContext). See piSessionStore for the full note.
+  let editLeafMoved = false
   if (start.editLastUser) {
     const lastUser = findLastUserEntryParentId(sessionManager)
     if (lastUser.kind === 'root') {
@@ -544,6 +548,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     } else if (lastUser.kind === 'branch') {
       sessionManager.branch(lastUser.parentId)
     }
+    editLeafMoved = lastUser.kind !== 'none'
   }
 
   // Slice-2: toolParameters fingerprint — detect stale bridged-tool schemas
@@ -659,6 +664,11 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
     // hold it (the one recorded in the transcript) is selected.
     await compactBeforeSwitch(model)
   }
+  // edit-and-rerun: the leaf move above is not enough on the REUSE path — the
+  // live session's model context is agent.state.messages, so re-derive it on
+  // whichever session serves this run (pi's navigateTree does the same).
+  if (editLeafMoved) rederiveAgentContext(session, sessionManager)
+
   // Track the hash that built the current session's extensionFactories/defineTool
   // bindings so the next run can detect schema drift. Stored even when reuse is
   // disabled so the kill-switch (FATIAO_SESSION_TOOLS_REFRESH=0) can be toggled
