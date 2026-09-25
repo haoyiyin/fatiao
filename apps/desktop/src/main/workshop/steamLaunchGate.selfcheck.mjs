@@ -204,7 +204,7 @@ function makeDeps(overrides = {}) {
   check(events.logs.some((l) => l.includes('reason=not-owned')), 'reason is not-owned')
   check(events.dialogs[0].body.includes('未拥有'), 'dialog explains missing licence')
 }
-// (f) direct launch, Steam starts and the account owns the official app → relaunching with 1416190
+// (f) direct launch, even when Steam is installed and a licence exists → continue, never start/handoff
 {
   const { deps, events } = makeDeps({
     startSteamReturn: true,
@@ -214,46 +214,45 @@ function makeDeps(overrides = {}) {
     ],
   })
   const r = await mod.runSteamLaunchGate({ ...deps })
-  eq(r, 'relaunching', 'direct launch hands off to Steam')
-  eq(events.starts, 1, 'direct launch starts Steam once')
-  eq(events.relaunches, [1416190], 'hands off with the official app id')
-  check(events.logs.some((l) => l.includes('outcome=relaunching')), 'handoff logged')
+  eq(r, 'continue', 'direct launch continues without Steam')
+  eq(events.probes, 0, 'direct launch never probes')
+  eq(events.starts, 0, 'direct launch never starts Steam')
+  eq(events.relaunches, [], 'direct launch never hands off')
+  eq(events.dialogs.length, 0, 'direct launch shows no dialog')
+  check(events.logs.some((l) => l.includes('direct launch, steam client not required')), 'direct launch logged')
 }
-// (g) direct launch, demo-only account → relaunch with 1416500
+// (g) direct launch, demo-only account still just boots (no relaunch)
 {
   const { deps, events } = makeDeps({
-    probes: [
-      { available: false },
-      { available: true, steamId64: '9', ownedAppIds: [1416500] },
-    ],
+    probes: [{ available: true, steamId64: '9', ownedAppIds: [1416500] }],
   })
   const r = await mod.runSteamLaunchGate({ ...deps })
-  eq(r, 'relaunching', 'demo-only account relaunches')
-  eq(events.relaunches, [1416500], 'demo app id used when official is not owned')
+  eq(r, 'continue', 'demo-only direct launch continues')
+  eq(events.relaunches, [], 'demo direct launch does not relaunch')
 }
-// (h) direct launch, probe never succeeds, install candidates exist → steam-unreachable
+// (h) direct launch, Steam unreachable / not running → still continue
 {
   const { deps, events } = makeDeps({ probes: [{ available: false, initError: 'timeout' }] })
   const r = await mod.runSteamLaunchGate({ ...deps, env: { ProgramFiles: 'C:\\PF' }, timeoutMs: 3 })
-  eq(r, 'failed', 'timeout fails')
-  check(events.logs.some((l) => l.includes('reason=steam-unreachable')), 'reason is steam-unreachable')
-  check(events.dialogs.length === 1, 'timeout shows a dialog')
+  eq(r, 'continue', 'unreachable steam does not block a direct launch')
+  eq(events.probes, 0, 'unreachable path never probes')
+  eq(events.dialogs.length, 0, 'unreachable path shows no dialog')
 }
-// (i) direct launch, no install candidate → quick timeout + no-steam-install
+// (i) direct launch, no Steam install at all → continue (copied binary)
 {
   const { deps, events } = makeDeps({ exists: () => false, probes: [{ available: false }] })
   const r = await mod.runSteamLaunchGate({ ...deps, quickTimeoutMs: 2 })
-  eq(r, 'failed', 'missing install fails')
-  check(events.logs.some((l) => l.includes('reason=no-steam-install')), 'reason is no-steam-install')
-  check(events.dialogs[0].body.includes('未检测到 Steam'), 'dialog explains missing Steam')
+  eq(r, 'continue', 'missing steam install still boots')
+  eq(events.starts, 0, 'missing install never starts Steam')
+  eq(events.dialogs.length, 0, 'missing install shows no dialog')
 }
-// (i2) handoff failure (relaunchViaSteam=false) → failed/error + dialog
+// (i2) relaunchViaSteam=false is irrelevant: direct launch never calls it
 {
   const { deps, events } = makeDeps({ relaunchReturn: false })
   const r = await mod.runSteamLaunchGate({ ...deps })
-  eq(r, 'failed', 'failed handoff fails')
-  check(events.logs.some((l) => l.includes('reason=error')), 'reason is error')
-  check(events.dialogs.length === 1, 'failed handoff shows a dialog')
+  eq(r, 'continue', 'failed handoff fn does not fail a direct launch')
+  eq(events.relaunches, [], 'handoff fn never called')
+  eq(events.dialogs.length, 0, 'no dialog on a direct launch')
 }
 // (i3) a failed probe does not log owned ids as if the account had none
 {
@@ -262,20 +261,28 @@ function makeDeps(overrides = {}) {
   const line = events.logs.find((l) => l.includes('outcome=failed')) || ''
   check(!line.includes('owned=['), 'failed probe omits owned=[]')
 }
-// (j) direct launch, probe succeeds but no licence → not-owned
+// (j) direct launch, signed in but no licence → still continue (licence only matters under Steam)
 {
   const { deps, events } = makeDeps({ probes: [{ available: true, steamId64: '3', ownedAppIds: [] }] })
   const r = await mod.runSteamLaunchGate({ ...deps })
-  eq(r, 'failed', 'direct launch + unowned fails')
-  check(events.logs.some((l) => l.includes('reason=not-owned')), 'direct launch reports not-owned')
+  eq(r, 'continue', 'direct launch + unowned continues')
+  eq(events.probes, 0, 'unowned direct launch never probes')
 }
-// (k) probe throws → treated as unavailable, never crashes the gate
+// (k) probe throws on a Steam launch → treated as unavailable, never crashes the gate
+{
+  const { deps, events } = makeDeps()
+  deps.probe = async () => { throw new Error('kaboom') }
+  const r = await mod.runSteamLaunchGate({ ...deps, env: { SteamAppId: '1416190' }, timeoutMs: 2 })
+  eq(r, 'failed', 'throwing probe fails closed')
+  check(events.logs.some((l) => l.includes('kaboom')), 'thrown message is logged')
+}
+// (k2) probe throws on a direct launch → still continue, throw never reached
 {
   const { deps, events } = makeDeps()
   deps.probe = async () => { throw new Error('kaboom') }
   const r = await mod.runSteamLaunchGate({ ...deps, timeoutMs: 2 })
-  eq(r, 'failed', 'throwing probe fails closed')
-  check(events.logs.some((l) => l.includes('kaboom')), 'thrown message is logged')
+  eq(r, 'continue', 'throwing probe cannot block a direct launch')
+  eq(events.probes, 0, 'direct launch does not call the throwing probe')
 }
 
 // ── 6. index.ts wiring guard ──────────────────────────────────────────────

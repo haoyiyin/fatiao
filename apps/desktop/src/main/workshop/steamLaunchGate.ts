@@ -2,14 +2,15 @@
  * Steam launch gate — startup policy for packaged builds (product decision
  * 2026-09-24).
  *
- * Rules:
- *  - Packaged build launched directly (exe / .app) with Steam installed →
- *    start Steam, wait for sign-in, verify the account can run Fatiao, then
- *    hand off to `steam://rungameid/<appid>` so the real app runs inside a
- *    Steam launch context (overlay / cloud / playtime).
- *  - Steam not installed, unreachable, not signed in, or without a Fatiao
- *    licence → append a line to <dataRoot>/logs/steam-launch.log and show a
- *    native dialog explaining why, then exit.
+ * Rules (2026-09-25): the binary is not the product; the user's own AI
+ * API key is. A copy launched outside Steam (exe / .app, or a copied install)
+ * must boot. Only a Steam-launched process (SteamAppId / SteamGameId set) is
+ * checked: signed in, and the account holds a Fatiao licence.
+ *  - Direct launch (no Steam app-id env) → continue. Do not start Steam, do
+ *    not probe, do not hand off to steam://rungameid, do not exit.
+ *  - Steam launched us, but the client is unreachable, not signed in, or the
+ *    account has no Fatiao licence → append a line to
+ *    <dataRoot>/logs/steam-launch.log, show a native dialog, then exit.
  *  - Dev builds (!app.isPackaged) and FATIAO_SKIP_STEAM_RELAUNCH=1 skip the
  *    whole gate (the existing test-only escape hatch).
  *
@@ -344,43 +345,20 @@ export async function runSteamLaunchGate(deps: SteamGateDeps): Promise<SteamGate
     return 'continue'
   }
 
-  // ── Direct launch: start Steam if needed, then verify ──
-  let probe = await probeSafe(deps)
-  if (!probe.available) {
-    deps.startSteam()
-    const budget = installed ? (deps.timeoutMs ?? STEAM_GATE_TIMEOUT_MS) : (deps.quickTimeoutMs ?? STEAM_GATE_QUICK_TIMEOUT_MS)
-    const deadline = deps.now() + budget
-    while (!probe.available && deps.now() < deadline) {
-      await deps.sleep(pollMs)
-      probe = await probeSafe(deps)
-    }
-  }
-  if (!probe.available) {
-    return gateFail(deps, installed ? 'steam-unreachable' : 'no-steam-install', {
-      envAppId,
-      installed,
-      probe,
-    })
-  }
-  if (!ownsFatiao(probe.ownedAppIds)) return gateFail(deps, 'not-owned', { envAppId, installed, probe })
-
-  const launchAppId = preferredLaunchAppId(probe.ownedAppIds)
-  if (!deps.relaunchViaSteam(launchAppId)) {
-    return gateFail(deps, 'error', { envAppId, installed, probe, detail: 'steam:// handoff failed' })
-  }
+  // ── Direct launch (exe / .app, or a copied install): boot as-is ──
+  // No Steam client required. Overlay / cloud / playtime only exist when Steam
+  // itself launched this process (the branch above).
   deps.logLine(
     formatGateLogLine({
       ts: new Date(deps.now()).toISOString(),
-      outcome: 'relaunching',
+      outcome: 'skip',
       envAppId,
       platform: deps.platform,
       installed,
-      steamId64: probe.steamId64 ?? null,
-      ownedAppIds: probe.ownedAppIds ?? [],
-      detail: `steam://rungameid/${launchAppId}`,
+      detail: 'direct launch, steam client not required',
     }),
   )
-  return 'relaunching'
+  return 'continue'
 }
 
 // ── Electron / OS wiring ───────────────────────────────────────────────────
