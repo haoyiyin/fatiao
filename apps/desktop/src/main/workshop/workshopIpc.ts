@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { z } from 'zod'
 import { isTrustedSender } from '../agentIpc'
 import {
@@ -71,13 +71,34 @@ const UploadSchema = z.object({
   extraTags: z.array(z.string().min(1).max(255)).max(8).optional(),
 })
 
+/**
+ * A double-clicked exe/.app is not attached to the running Steam client, so
+ * steamworks.init fails even when Steam is open and the account owns Fatiao.
+ * The workshop panel then says Steam is not running. Hand the process back to
+ * Steam (steam://rungameid) once; Steam relaunches us with SteamAppId set and
+ * the client attaches. Only when that handoff itself fails is Steam really
+ * absent.
+ */
+async function relaunchUnderSteam(): Promise<boolean> {
+  if (!app.isPackaged) return false
+  if (process.env.SteamAppId || process.env.SteamGameId) return false
+  const { relaunchSteamNative } = await import('./steamLaunchGate')
+  const { STEAM_APP_ID } = await import('./steamClient')
+  return relaunchSteamNative(process.platform, Number(STEAM_APP_ID))
+}
+
 export function registerWorkshopIpc(dataRoot: string): void {
   ipcMain.handle(
     'workshop:status',
     async (): Promise<Result<{ available: boolean; helperMode: boolean }>> => {
       try {
-        // Non-helper (x64 host / macOS / Linux): keep the existing sync check.
+        // Non-helper (x64 host / macOS / Linux). A direct launch is not attached
+        // to the running Steam client, so init fails even when Steam is open.
         if (!isHelperMode()) {
+          if (!isSteamAvailable() && (await relaunchUnderSteam())) {
+            app.quit()
+            return failure('正在通过 Steam 重新启动')
+          }
           return success({ available: isSteamAvailable(), helperMode: false })
         }
         // Helper mode (ARM64 Windows): resolve the async client. A null return
@@ -105,6 +126,10 @@ export function registerWorkshopIpc(dataRoot: string): void {
             'Steam workshop requires x64 Electron on ARM64 Windows (Unsupported OS: win32 arm64)',
             'E_STEAM_ARCH_UNSUPPORTED',
           )
+        }
+        if (await relaunchUnderSteam()) {
+          app.quit()
+          return failure('正在通过 Steam 重新启动')
         }
         return failure('Steam 未运行或辅助进程初始化失败')
       } catch (err) {
