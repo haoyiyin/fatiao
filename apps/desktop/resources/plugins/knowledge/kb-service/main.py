@@ -16,7 +16,7 @@ from uuid import uuid4
 import jobs
 import parsers
 from chunker import split_text
-from embed import get_embedding_function
+from embed import get_embedding_function, get_model
 from ensure_models import ensure_embedding_models
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
@@ -86,7 +86,8 @@ async def token_middleware(request: Request, call_next):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "models_ready": MODELS_READY, "models_error": PROVISION_ERROR}
+    return {"ok": True, "models_ready": MODELS_READY, "models_error": PROVISION_ERROR,
+            "embed": get_model().stats()}
 
 
 @app.post("/ingest")
@@ -184,16 +185,27 @@ def search(body: SearchRequest):
     from chromadb.errors import NotFoundError
 
     found = []
+    query_embedding = None
+    try:
+        query_embedding = get_embedding_function().embed_query([body.query])[0]
+    except Exception:  # noqa: BLE001 - retain legacy query_texts fallback
+        pass
     for kb_id in body.kb_ids:
         try:
             collection = _get_collection(kb_id)
             if collection.count() == 0:
                 continue
-            res = collection.query(
-                query_texts=[body.query],
-                n_results=limit,
-                include=["documents", "metadatas", "distances"],
-            )
+            query_args = {
+                "n_results": limit,
+                "include": ["documents", "metadatas", "distances"],
+            }
+            if query_embedding is None:
+                res = collection.query(query_texts=[body.query], **query_args)
+            else:
+                try:
+                    res = collection.query(query_embeddings=[query_embedding], **query_args)
+                except Exception:  # noqa: BLE001 - preserve fallback on incompatible collections
+                    res = collection.query(query_texts=[body.query], **query_args)
         except NotFoundError:
             return JSONResponse(
                 {"ok": False, "code": "E_KB_NOT_FOUND", "error": "知识库不存在"},

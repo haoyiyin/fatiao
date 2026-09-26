@@ -33,7 +33,7 @@ import { fileURLToPath } from 'node:url'
 // Pack root — backend.js always lives at <pack>/backend.js; kb-service sidecar ships inside the pack (S7 decouple).
 const here = dirname(fileURLToPath(import.meta.url))
 
-// Pure config parser. Never throws: bad input falls back to local defaults.
+// Pure config parser. Never throws: invalid values fall back to defaults; concurrency null means automatic.
 export function parseEmbedConfig(raw) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
   const mode = r.embeddingMode === 'cloud' ? 'cloud' : 'local'
@@ -46,7 +46,10 @@ export function parseEmbedConfig(raw) {
     typeof r.cloudModel === 'string' && r.cloudModel.trim()
       ? r.cloudModel.trim()
       : 'text-embedding-3-small'
-  return { mode, baseUrl, apiKey, model }
+  const concurrency = Number.isFinite(r.embedConcurrency) && Number.isInteger(r.embedConcurrency) && r.embedConcurrency >= 1 && r.embedConcurrency <= 16
+    ? r.embedConcurrency
+    : null
+  return { mode, baseUrl, apiKey, model, concurrency }
 }
 
 // ── Host require port (captured at register time) ──
@@ -331,7 +334,7 @@ function kbApplyEmbedConfig() {
 // that ships inside it is present. Device-side debugging used to be guesswork.
 try {
   console.log(
-    '[knowledge] bundled payload revision 1.1.3 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
+    '[knowledge] bundled payload revision 1.2.0 | runtime=' + existsSync(new URL('./runtime', import.meta.url)) +
       ' wheels=' + existsSync(new URL('./wheels', import.meta.url)) +
       ' models=' + existsSync(new URL('./models', import.meta.url)) +
       ' onnx=' + existsSync(new URL('./models/embeddinggemma-300m-onnx/model_quantized.onnx', import.meta.url)),
@@ -1023,6 +1026,7 @@ async function kbSidecarStart() {
           ...(modelDir ? { FATIAO_KB_MODEL_DIR: modelDir } : {}),
           ...(kbBundledOnnxDir() ? { FATIAO_KB_ONNX_DIR: kbBundledOnnxDir() } : {}),
           ...(existsSync(kbBundledTesseractDir()) ? { FATIAO_KB_TESSERACT_DIR: kbBundledTesseractDir() } : {}),
+          ...(embedCfg.concurrency !== null ? { FATIAO_KB_EMBED_CONCURRENCY: String(embedCfg.concurrency) } : {}),
           ...(embedCfg.mode === 'cloud'
             ? {
                 FATIAO_KB_EMBED_MODE: 'cloud',

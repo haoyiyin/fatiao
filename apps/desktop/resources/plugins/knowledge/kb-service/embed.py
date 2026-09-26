@@ -34,6 +34,173 @@ _singleton = None
 _ef_singleton = None
 _init_lock = threading.RLock()
 _embed_runtime = None
+_onnx_batcher = None
+_onnx_batcher_lock = threading.Lock()
+_batch_limit_cache = None
+_stats_lock = threading.Lock()
+_encode_calls = 0
+_batches = 0
+_max_batch_seen = 0
+
+
+def _batch_limit():
+    """How many texts may be merged into ONE ONNX Run (>=1).
+
+    ``FATIAO_KB_EMBED_CONCURRENCY`` (1..16, the plugin's 「并行检索数」) is the
+    ceiling, 1 disables merging and the default is 16. A 16-text batch costs
+    105ms on the 8-core dev Mac while 16 separate Runs cost 818ms.
+    """
+    global _batch_limit_cache
+    if _batch_limit_cache is None:
+        raw = os.environ.get("FATIAO_KB_EMBED_CONCURRENCY", "")
+        try:
+            parsed = int(raw)
+        except (TypeError, ValueError):
+            parsed = 0
+        _batch_limit_cache = parsed if 1 <= parsed <= 16 else 16
+    return _batch_limit_cache
+
+
+def _record_batch(rows):
+    global _batches, _max_batch_seen
+    with _stats_lock:
+        _batches += 1
+        _max_batch_seen = max(_max_batch_seen, rows)
+
+
+def _record_encode_call():
+    global _encode_calls
+    with _stats_lock:
+        _encode_calls += 1
+
+
+class _BatchRequest:
+    __slots__ = ("texts", "priority", "seq", "done", "result", "error")
+
+    def __init__(self, texts, priority, seq):
+        self.texts = texts
+        self.priority = priority
+        self.seq = seq
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+
+class _OnnxBatcher:
+    """Serve concurrent encode calls with ONE Run per round instead of many.
+
+    onnxruntime's intra-op pool belongs to the session and is shared by every
+    Run(), so overlapping Runs fight over the same threads and concurrency
+    actively HURTS throughput. Measured on the 8-core dev Mac (embeddinggemma
+    ONNX, default session options), 16 short texts: 16 sequential single-text
+    Runs 818ms; four parallel Runs of four 222ms; ONE Run over all 16 105ms.
+    Worse, 16 concurrent single-text HTTP searches went 0.72s (serialized) ->
+    2.1s -> 12.2s at 4- and 8-way overlap. Merging waits into one batch keeps
+    the pool busy once and is nearly free for a single request (batch 1 60.8ms,
+    batch 4 60.2ms).
+
+    Round rules: take everything pending, batch queries (``priority=0``) first,
+    never mix the two classes in one Run (a query batch padded to a 1k-char
+    chunk length would waste compute), FIFO inside a class, overflow waits for
+    the next round. Results are sliced back to each caller in order.
+    """
+
+    def __init__(self, encode_fn, max_batch, drain_s=0.002):
+        self._encode = encode_fn
+        self._max = max(1, int(max_batch))
+        self._drain_s = float(drain_s)
+        self._seq = 0
+        self._pending = []
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._worker = None
+        # Hard invariant: never two Runs at once. Overlapping Runs share one
+        # intra-op pool and thrash it (measured locally: 16 concurrent
+        # single-text Runs took 19.1s vs 0.72s serialized when merging was off),
+        # so the merge-disabled path and the worker serialize on this lock too.
+        self._run_lock = threading.Lock()
+
+    def submit(self, texts, priority=1):
+        texts = list(texts)
+        # Merging disabled, or this call already fills a batch: run it here, still
+        # never overlapping another Run.
+        if self._max <= 1 or len(texts) >= self._max:
+            with self._run_lock:
+                return self._encode(texts)
+        with self._lock:
+            self._seq += 1
+            req = _BatchRequest(texts, priority, self._seq)
+            self._pending.append(req)
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._loop, name="kb-onnx-batch", daemon=True)
+                self._worker.start()
+            self._cv.notify()
+        req.done.wait()
+        if req.error is not None:
+            raise req.error
+        return req.result
+
+    def _loop(self):
+        try:
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        self._worker = None
+                        return
+                    # Tiny window so a burst of near-simultaneous arrivals joins
+                    # this round instead of forming one Run each (costs 2ms on a
+                    # single request, saves a whole Run on a burst).
+                    if self._max > 1:
+                        self._cv.wait(self._drain_s)
+                    pending, self._pending = self._pending, []
+                pending.sort(key=lambda r: (r.priority, r.seq))
+                cls = pending[0].priority
+                chosen, rest, rows = [], [], 0
+                for req in pending:
+                    if req.priority != cls:
+                        rest.append(req)
+                        continue
+                    if chosen and rows + len(req.texts) > self._max:
+                        rest.append(req)
+                        continue
+                    chosen.append(req)
+                    rows += len(req.texts)
+                if rest:
+                    with self._lock:
+                        self._pending = rest + self._pending
+                texts = [t for req in chosen for t in req.texts]
+                try:
+                    with self._run_lock:
+                        out = self._encode(texts)
+                except BaseException as exc:  # noqa: BLE001 - hand the error to every waiter
+                    for req in chosen:
+                        req.error = exc
+                        req.done.set()
+                    continue
+                _record_batch(rows)
+                offset = 0
+                for req in chosen:
+                    n = len(req.texts)
+                    req.result = out[offset:offset + n]
+                    offset += n
+                    req.done.set()
+        finally:
+            # Defensive: never leave a waiter hanging on a dead worker.
+            with self._lock:
+                leftover, self._pending = self._pending, []
+                self._worker = None
+            for req in leftover:
+                req.error = req.error or RuntimeError("kb-onnx-batch worker stopped")
+                req.done.set()
+
+
+def _get_onnx_batcher(encode_fn):
+    global _onnx_batcher
+    if _onnx_batcher is None:
+        with _onnx_batcher_lock:
+            if _onnx_batcher is None:
+                _onnx_batcher = _OnnxBatcher(encode_fn, _batch_limit())
+    return _onnx_batcher
 
 def _resolve_runtime():
     """'onnx' | 'gguf'. FATIAO_KB_EMBED_RUNTIME overrides; default is onnx."""
@@ -170,6 +337,7 @@ class EmbeddingModel:
             return self._dim
 
     def _encode_onnx(self, texts):
+        _record_encode_call()
         enc = self._tok.encode_batch(list(texts))
         ids = np.asarray([e.ids for e in enc], dtype=np.int64)
         mask = np.asarray([e.attention_mask for e in enc], dtype=np.int64)
@@ -187,11 +355,29 @@ class EmbeddingModel:
         norms = np.clip(np.linalg.norm(vecs, axis=1, keepdims=True), 1e-9, None)
         return vecs / norms
 
-    def encode(self, texts):
+    def stats(self):
+        """Observability for /health: which runtime, the merge ceiling and what it did."""
+        with _stats_lock:
+            encodes = _encode_calls
+            batches = _batches
+            max_batch = _max_batch_seen
+        runtime = "onnx" if self._onnx is not None else "gguf" if self._llm is not None else _resolve_runtime()
+        return {
+            "runtime": runtime,
+            "batchLimit": _batch_limit() if runtime == "onnx" else 1,
+            "batches": batches,
+            "maxBatch": max_batch,
+            "encodes": encodes,
+        }
+
+    def encode(self, texts, priority=1):
         """Encode a list of texts -> np.ndarray (N, dim), unit-normalized.
 
         Bare text in, unit vector out. ``Llama.embed(normalize=True)`` is
         used directly; no Gemma task prefixes and no manual L2 pass.
+        ``priority=0`` marks a query (served before document batches when the
+        ONNX path merges concurrent calls), ``priority=1`` is the default for
+        bulk (chroma ``add``) work.
         """
         if not texts:
             with self._lock:
@@ -201,11 +387,15 @@ class EmbeddingModel:
 
         with self._lock:
             self._load()
-            if self._onnx is not None:
-                emb = self._encode_onnx(texts)
-                if self._dim is None:
-                    self._dim = int(emb.shape[1])
-                return emb
+            is_onnx = self._onnx is not None
+
+        if is_onnx:
+            emb = _get_onnx_batcher(self._encode_onnx).submit(texts, priority)
+            if self._dim is None:
+                with self._lock:
+                    if self._dim is None:
+                        self._dim = int(emb.shape[1])
+            return emb
 
         # One string per embed() call. Batching N texts in one call can trip
         # llama.cpp encoder asserts (n_ubatch / n_tokens) and abort the whole
@@ -244,8 +434,9 @@ class _LlamaCppEmbeddingFunction:
         return self._model.encode(input).tolist()
 
     def embed_query(self, input):
-        # Chroma 1.5 query path calls this; Protocol default is not on duck types.
-        return self.__call__(input)
+        # Chroma 1.5 query path calls this; priority 0 serves queries before
+        # document batches when concurrent calls are merged into one Run.
+        return self._model.encode(input, priority=0).tolist()
 
     def name(self):
         return "embeddinggemma-gguf"

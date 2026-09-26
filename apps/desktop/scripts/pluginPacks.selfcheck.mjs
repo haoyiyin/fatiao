@@ -90,7 +90,7 @@ const stubAntd = new Proxy(
     Modal: { confirm: () => {} },
     Empty: 'div', List: Object.assign(() => null, { Item: () => null }),
     Alert: 'div', Space: 'div', Tag: 'span', Tooltip: 'div', Card: 'div', Form: Object.assign(() => null, { Item: () => null, useForm: () => [{}] }),
-    Button: 'button', Input: 'input', Switch: 'input', Table: 'table', Tabs: 'div', Collapse: 'div',
+    Button: 'button', Input: 'input', InputNumber: 'input', Switch: 'input', Table: 'table', Tabs: 'div', Collapse: 'div',
   },
   { get: (target, prop) => (prop in target ? target[prop] : 'div') },
 )
@@ -220,6 +220,48 @@ check('voice-input vendors a pinned offline transformers runtime', () => {
 // area, never a dialog. The modal it replaced made the whole app window flash
 // on Windows when it opened (user report, x64 fresh machine); this locks the
 // page shape so it cannot silently come back.
+check('knowledge embedConcurrency config reaches sidecar', () => {
+  const dir = join(PACKS_DIR, 'knowledge')
+  const options = readJson(join(dir, 'options.json')).options
+  const knob = options.find((option) => option.key === 'embedConcurrency')
+  assert(knob?.type === 'number' && knob.required === false, 'embedConcurrency must be optional number setting')
+  const client = readFileSync(join(dir, 'ui', 'client.js'), 'utf-8')
+  assert(/antd\.InputNumber/.test(client), 'settings UI must render InputNumber')
+  const changeStart = client.indexOf('onChange: (v) => {', client.indexOf("key: 'embed-concurrency'"))
+  const changeEnd = client.indexOf('\n            },', changeStart)
+  const changeHandler = client.slice(changeStart, changeEnd)
+  assert(changeStart >= 0 && /Number\.isInteger\(v\)/.test(changeHandler) && /saveEmbedCfg\(next\)/.test(changeHandler), 'UI must validate and save event value directly')
+  const registered = []
+  let saved = null
+  const oldWindow = globalThis.window
+  globalThis.window = { api: { pluginsSetConfig: ({ config }) => { saved = config } } }
+  try {
+    const mount = new Function('React', 'antd', client)(stubReact, stubAntd)
+    mount({ slots: { register: (meta, comp) => (registered.push({ meta, comp }), () => {}) }, t: (key) => key, chrome: { get: () => true }, config: {} })
+    const config = registered.find((entry) => entry.meta.id === 'knowledge' && entry.meta.name === 'plugin.config')?.comp()
+    const walk = (node) => Array.isArray(node) ? node.flatMap(walk) : [node, ...(node?.children || []).flatMap(walk)]
+    const input = walk(config).find((node) => node?.props?.min === 1 && node?.props?.max === 16)
+    assert(input, 'settings UI must render bounded InputNumber')
+    input.props.onChange(7)
+    assert('saved event value', saved.embedConcurrency, 7)
+    assert('saved config preserves four existing options', ['embeddingMode', 'cloudBaseUrl', 'cloudApiKey', 'cloudModel'].every((key) => Object.hasOwn(saved, key)), true)
+    input.props.onChange(null)
+    assert('auto omits concurrency', Object.hasOwn(saved, 'embedConcurrency'), false)
+    input.props.onChange('8')
+    assert('string event rejected', saved.embedConcurrency, undefined)
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window
+    else globalThis.window = oldWindow
+  }
+  const backend = readFileSync(join(dir, 'backend.js'), 'utf-8')
+  assert(/FATIAO_KB_EMBED_CONCURRENCY: String\(embedCfg\.concurrency\)/.test(backend), 'backend must pass saved setting to sidecar env')
+  const locales = readJson(join(dir, 'locales.json'))
+  for (const lang of ['zh', 'en']) {
+    assert(typeof locales[lang]?.['kb.embedding.concurrency.label'] === 'string', `${lang} label missing`)
+    assert(typeof locales[lang]?.['kb.embedding.concurrency.hint'] === 'string', `${lang} hint missing`)
+  }
+})
+
 check('automation config is an inline page (no Modal)', () => {
   const client = readFileSync(join(PACKS_DIR, 'automation', 'ui', 'client.js'), 'utf-8')
   assert(!/antd\.Modal\b/.test(client), 'automation ui/client.js must not open a Modal')

@@ -153,6 +153,7 @@ return (ctx) => {
       baseUrl: (ctx.config && ctx.config.cloudBaseUrl) || 'https://api.openai.com',
       apiKey: (ctx.config && ctx.config.cloudApiKey) || '',
       model: (ctx.config && ctx.config.cloudModel) || 'text-embedding-3-small',
+      concurrency: Number.isInteger(ctx.config && ctx.config.embedConcurrency) ? ctx.config.embedConcurrency : null,
     }))
     const saveEmbedCfg = React.useCallback((next) => {
       const cfg = {
@@ -160,6 +161,7 @@ return (ctx) => {
         cloudBaseUrl: (next.baseUrl || 'https://api.openai.com').trim().replace(/\/+$/, '') || 'https://api.openai.com',
         cloudApiKey: next.apiKey || '',
         cloudModel: next.model || 'text-embedding-3-small',
+        ...(next.concurrency == null ? {} : { embedConcurrency: next.concurrency }),
       }
       try {
         if (typeof window !== 'undefined' && window.api && typeof window.api.pluginsSetConfig === 'function') {
@@ -194,6 +196,27 @@ return (ctx) => {
         ),
       ),
     )
+    if (embedCfg.mode === 'local') {
+      children.push(
+        React.createElement('div', { key: 'embed-concurrency', style: { marginTop: 8 } },
+          React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginBottom: 4 } }, t('plugin.knowledge.kb.embedding.concurrency.label')),
+          React.createElement(antd.InputNumber, {
+            min: 1,
+            max: 16,
+            placeholder: t('plugin.knowledge.kb.embedding.concurrency.auto'),
+            allowClear: true,
+            value: embedCfg.concurrency,
+            onChange: (v) => {
+              if (v != null && (!Number.isInteger(v) || v < 1 || v > 16)) return
+              const next = { ...embedCfg, concurrency: v }
+              setEmbedCfg(next)
+              saveEmbedCfg(next)
+            },
+          }),
+          React.createElement(Text ? Text : 'span', { type: 'secondary', style: { fontSize: 12, display: 'block', marginTop: 4 } }, t('plugin.knowledge.kb.embedding.concurrency.hint')),
+        ),
+      )
+    }
     if (embedCfg.mode === 'cloud') {
       children.push(
         React.createElement('div', { key: 'embed-baseUrl', style: { marginTop: 8 } },

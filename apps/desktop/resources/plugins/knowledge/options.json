@@ -32,6 +32,13 @@
       "type": "string",
       "required": false,
       "default": "text-embedding-3-small"
+    },
+    {
+      "key": "embedConcurrency",
+      "label": "并行检索数",
+      "labelEn": "Parallel embeddings",
+      "type": "number",
+      "required": false
     }
   ]
 }
