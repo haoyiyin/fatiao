@@ -19,8 +19,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const {
+  describePresentationMode,
   gpuDevicesAreAllSoftware,
+  gpuInfoIsSoftwareRendering,
   readWinPresentationMarker,
+  shouldEscalateToSoftwareGpu,
   winGpuOverride,
   winPresentationMarkerPath,
   winPresentationSwitches,
@@ -92,6 +95,31 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
+// ── crash-driven escalation policy (pure) ──
+// One GPU-process crash on a healthy machine is transient; only repeated
+// crashes with software rendering after them may persist the marker.
+const esc = (o) => shouldEscalateToSoftwareGpu({ gpuCrashes: 0, postCrashSoftwareRendering: false, overrideActive: false, markerGpu: undefined, ...o })
+check('no crash → never escalate', esc({}) === false)
+check('1 crash alone → never escalate', esc({ gpuCrashes: 1, postCrashSoftwareRendering: true }) === false)
+check('≥2 crashes + software after → escalate', esc({ gpuCrashes: 2, postCrashSoftwareRendering: true }) === true && esc({ gpuCrashes: 5, postCrashSoftwareRendering: true }) === true)
+check('≥2 crashes but hardware after → never escalate', esc({ gpuCrashes: 3, postCrashSoftwareRendering: false }) === false)
+check('override set → never escalate (override wins)', esc({ gpuCrashes: 9, postCrashSoftwareRendering: true, overrideActive: true }) === false)
+check('marker already off → never escalate (nothing to write)', esc({ gpuCrashes: 9, postCrashSoftwareRendering: true, markerGpu: 'off' }) === false)
+
+// ── post-crash software derivation (mirrors index.ts) ──
+// The transient post-crash status/flag must NOT make a real-GPU machine look
+// software-rendering, or crash escalation would permanently downgrade it.
+check('post-crash signal: real GPU stays hardware despite transient software flags', gpuInfoIsSoftwareRendering({ gpuDevice: [{ deviceString: 'NVIDIA GeForce RTX 4060' }, { deviceString: 'Intel(R) UHD Graphics 630' }], auxAttributes: { software_rendering: true } }) === false)
+check('post-crash signal: software-only device list is software', gpuInfoIsSoftwareRendering({ gpuDevice: [{ deviceString: 'Microsoft Basic Render Driver' }], auxAttributes: { software_rendering: false } }) === true)
+check('post-crash signal: missing/empty probe fails closed (no downgrade)', gpuInfoIsSoftwareRendering(null) === false && gpuInfoIsSoftwareRendering({}) === false)
+check('post-crash escalation: real GPU + 2 crashes + transient flag → no marker', esc({ gpuCrashes: 2, postCrashSoftwareRendering: gpuInfoIsSoftwareRendering({ gpuDevice: [{ deviceString: 'NVIDIA GeForce RTX 4060' }], auxAttributes: { software_rendering: true } }) }) === false)
+
+// ── presentation-mode formatter (log line) ──
+check('mode line names the marker as the source', describePresentationMode({ marker: { gpu: 'off' }, override: '', switches: [['disable-gpu'], ['disable-gpu-compositing']] }) === 'software-rendering fallback ACTIVE (marker)')
+check('mode line names an explicit override', describePresentationMode({ marker: null, override: 'off', switches: [['disable-gpu'], ['disable-gpu-compositing']] }) === 'software-rendering fallback ACTIVE (FATIAO_WIN_GPU=off)')
+check('mode line reports plain gpu on', describePresentationMode({ marker: null, override: '', switches: [['disable-features', 'CalculateNativeWinOcclusion']] }) === 'gpu on')
+check('mode line reports software compositing', describePresentationMode({ marker: null, override: 'compositing', switches: [['disable-gpu-compositing']] }) === 'gpu on (software compositing)')
+
 // ── index.ts wiring guards (the table is applied, not re-implemented) ──
 const src = readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
 check('index applies the pure table (no local copy of the rules)', (() => {
@@ -106,6 +134,9 @@ check('index reads the marker before app-ready', /readWinPresentationMarker\(win
 check('marker write is gated on the hardware signal + override + current state', /gpuDevicesAreAllSoftware\(info\.gpuDevice\)/.test(src) && /winGpuOverride\(process\.env\) === ''/.test(src) && /readWinPresentationMarker\(winMarkerPath\(\)\)\?\.gpu !== 'off'/.test(src))
 check('marker path uses the resolved dataRoot (isolated runs included)', /resolveDataRoot\(process\.env, process\.platform, homedir\(\), electronAppDataPath\(\)\)/.test(src))
 check('GPU process deaths are logged (diagnosis for stale-frame reports)', /app\.on\('child-process-gone'/.test(src))
+check('crash handling calls the pure escalation policy', /shouldEscalateToSoftwareGpu\(/.test(src))
+check('crash handling derives the software signal from the hardware probe, not the transient status', /postCrashSoftwareRendering = gpuInfoIsSoftwareRendering\(info\)/.test(src) && !/gpu_compositing === 'disabled_software'/.test(src.slice(src.indexOf("child-process-gone"), src.indexOf('// Self-healing presentation fallback'))))
+check('launch records the effective presentation mode', /describePresentationMode\(/.test(src))
 check('active GPU + compositing status recorded at startup', /getGPUInfo\('basic'\)/.test(src) && /getGPUFeatureStatus\(\)/.test(src) && /appendCrash\(\s*'gpu-info'/.test(src))
 check('darwin flags untouched', /process\.platform === 'darwin'[\s\S]{0,400}Fontations/.test(src))
 

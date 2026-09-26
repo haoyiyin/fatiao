@@ -49,6 +49,21 @@ async function waitFor(win: BrowserWindow, predicateJs: string, timeoutMs = 1000
   }
 }
 
+/**
+ * Locate harness.html. In the dev tree it sits next to the main bundle
+ * (out/main → out/renderer). A packaged app keeps the renderer inside app.asar,
+ * so __dirname points there — app.getAppPath() is the reliable root, and Electron
+ * can loadFile from inside asar. Returns null when neither exists so the caller
+ * can fail with an actionable message instead of a bare ERR_FILE_NOT_FOUND.
+ */
+function resolveHarnessPath(): string | null {
+  const candidates = [
+    join(__dirname, '../renderer/harness.html'),
+    join(app.getAppPath(), 'out', 'renderer', 'harness.html'),
+  ]
+  return candidates.find((p) => existsSync(p)) ?? null
+}
+
 function findPdf(): string | null {
   const candidates = [
     resolve(process.cwd(), 'resources/skills/research-paper-writing/templates/icml2026/example_paper.pdf'),
@@ -224,22 +239,30 @@ async function main(): Promise<number> {
     },
   })
   try {
-    const harnessPath = join(__dirname, '../renderer/harness.html')
-    await win.loadFile(harnessPath)
-    const ready = await waitFor(win, `window.__harnessReady === true`, 15000)
-    record('harness.boot', ready, 'renderer harness mounted')
-    if (!ready) {
-      // Dump console errors to help diagnose a renderer boot failure.
-      const body = await js<string>(win, `document.body && document.body.innerText`)
-      record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
-    }
+    const harnessPath = resolveHarnessPath()
+    if (!harnessPath) {
+      record(
+        'harness.boot',
+        false,
+        'harness.html not found (looked at out/renderer/harness.html relative to the main bundle and app.getAppPath()) — run "pnpm --filter fatiao-desktop build" first; this harness needs a built renderer',
+      )
+    } else {
+      await win.loadFile(harnessPath)
+      const ready = await waitFor(win, `window.__harnessReady === true`, 15000)
+      record('harness.boot', ready, 'renderer harness mounted')
+      if (!ready) {
+        // Dump console errors to help diagnose a renderer boot failure.
+        const body = await js<string>(win, `document.body && document.body.innerText`)
+        record('harness.bootBody', false, body ? body.slice(0, 300) : 'no body text')
+      }
 
-    // Old-editor scenarios (doc/sheet/deck) retired with their editors; the
-    // surviving scenarios cover the md/csv/html editors plus the PDF viewer.
-    await markdownScenario(win)
-    await csvScenario(win)
-    await webdeckScenario(win)
-    await pdfScenario(win)
+      // Old-editor scenarios (doc/sheet/deck) retired with their editors; the
+      // surviving scenarios cover the md/csv/html editors plus the PDF viewer.
+      await markdownScenario(win)
+      await csvScenario(win)
+      await webdeckScenario(win)
+      await pdfScenario(win)
+    }
   } catch (e) {
     record('harness.crash', false, e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e))
   } finally {

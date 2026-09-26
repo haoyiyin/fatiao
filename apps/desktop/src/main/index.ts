@@ -5,8 +5,11 @@ import { homedir } from 'os'
 import { appendFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import {
+  describePresentationMode,
   gpuDevicesAreAllSoftware,
+  gpuInfoIsSoftwareRendering,
   readWinPresentationMarker,
+  shouldEscalateToSoftwareGpu,
   winGpuOverride,
   winPresentationMarkerPath,
   winPresentationSwitches,
@@ -133,11 +136,58 @@ process.on('unhandledRejection', (reason) => {
 // (the compositor restarts and presents whatever the DWM surface still holds),
 // so record it: without this line such a report is undebuggable from a user's
 // machine.
+// GPU-process crash counter for the current launch, fed by the
+// child-process-gone handler below and consumed by the crash-driven escalation.
+let winGpuCrashCount = 0
+
 app.on('child-process-gone', (_event, details) => {
   appendCrash(
     `child-process-gone:${details.type}`,
     `${details.reason} (exitCode=${details.exitCode} serviceName=${details.serviceName ?? '-'} name=${details.name ?? '-'})`,
   )
+  // Crash-driven escalation (win32): a GPU-process crash is a symptom, not
+  // necessarily a verdict — one crash on a healthy machine is transient and must
+  // NOT write the marker. Count crashes per launch and re-probe the GPU state
+  // after each; two or more crashes with software rendering afterwards escalate.
+  if (process.platform !== 'win32') return
+  if (details.type !== 'GPU' || details.reason !== 'crashed') return
+  winGpuCrashCount += 1
+  const crashes = winGpuCrashCount
+  void (async () => {
+    try {
+      const info = (await app.getGPUInfo('basic')) as {
+        gpuDevice?: Array<{ deviceString?: string }>
+      }
+      // Hardware-only signal: the transient gpu_compositing/software_rendering
+      // status flips software after ANY crash and must not drive a permanent
+      // downgrade of a machine that has a real GPU.
+      const postCrashSoftwareRendering = gpuInfoIsSoftwareRendering(info)
+      const marker = readWinPresentationMarker(winMarkerPath())
+      const override = winGpuOverride(process.env)
+      const escalate = shouldEscalateToSoftwareGpu({
+        gpuCrashes: crashes,
+        postCrashSoftwareRendering,
+        overrideActive: override !== '',
+        markerGpu: marker?.gpu,
+      })
+      appendCrash(
+        'gpu-info',
+        `post-GPU-crash probe (crash #${crashes}): escalate=${escalate} software=${postCrashSoftwareRendering} marker=${marker?.gpu ?? 'none'} override=${override === '' ? 'none' : override}`,
+      )
+      if (escalate) {
+        writeWinPresentationMarker(winMarkerPath(), { gpu: 'off' })
+        appendCrash(
+          'gpu-info',
+          `GPU process crashed ${crashes}x with software rendering after → software rendering (--disable-gpu) applies from the next launch`,
+        )
+      }
+    } catch (err) {
+      appendCrash(
+        'gpu-info',
+        `post-GPU-crash probe failed: ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+  })()
 })
 
 // Self-healing presentation fallback (win32) — the decision table lives in
@@ -178,16 +228,27 @@ app.commandLine.appendSwitch('enable-features', 'WebMCP')
 //   FATIAO_WIN_GPU=off           → --disable-gpu (+ compositing): software rendering
 //   FATIAO_WIN_GPU=keep          → no extra switches (also disables the
 //                                  self-healing marker below)
+// Effective presentation mode for THIS launch, computed where the switches are
+// applied and logged once app-ready (logs/errors.log). Without it a support
+// engineer cannot tell whether the fallback was active when a GPU process still
+// crashed afterwards.
+let winPresentationMode: string | null = null
 if (process.platform === 'win32') {
   const marker = readWinPresentationMarker(winMarkerPath())
-  for (const parts of winPresentationSwitches({
+  const switches = winPresentationSwitches({
     platform: process.platform,
     env: process.env,
     marker,
-  })) {
+  })
+  for (const parts of switches) {
     if (parts.length === 2) app.commandLine.appendSwitch(parts[0], parts[1])
     else app.commandLine.appendSwitch(parts[0])
   }
+  winPresentationMode = describePresentationMode({
+    marker,
+    override: winGpuOverride(process.env),
+    switches,
+  })
 }
 
 // macOS 26 + Electron 33: renderer SIGSEGV in fontations_ffi → white screen.
@@ -441,6 +502,12 @@ function bootstrap(): void {
 
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.fatiao.desktop')
+
+    // Which presentation mode this launch actually runs in — the first thing to
+    // check when a GPU-process crash is reported after a fallback was applied.
+    if (process.platform === 'win32' && winPresentationMode !== null) {
+      appendCrash('gpu-info', `presentation mode: ${winPresentationMode}`)
+    }
 
     // Presentation diagnostics (Windows only): record the active GPU adapter +
     // compositing feature status once per launch. The "window flashes an old

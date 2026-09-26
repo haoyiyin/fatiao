@@ -14,9 +14,13 @@
 // calls ctx.host.call('todoList') → the main-process backend (another cache);
 // a cache that never re-read would show a todo the other seat already cleared
 // (and vice versa). readState() therefore re-hydrates whenever the snapshot on
-// disk is NEWER than the last one this store has seen (`ts` from the snapshot,
-// mtime as the same-millisecond tiebreaker). Each store records the snapshot
-// it wrote/read so its own writes don't trigger a pointless re-read.
+// disk differs from the last one this store has seen: a forward `ts`, else a
+// forward mtime at equal `ts`, else any change in the raw JSON payload.
+// Comparing the payload is what closes the cross-seat race on NTFS, where mtime
+// is quantised (~1-15ms) so two seats writing within one tick observe equal `ts`
+// AND equal `mtimeMs`; it also survives a clock that steps backwards. Each store
+// records the snapshot it wrote/read so its own writes don't trigger a pointless
+// re-read.
 //
 // No host imports: node:fs / node:path only, exactly like every other pack.
 
@@ -82,30 +86,40 @@ function freshState() {
 function readSnapshot(dir) {
   try {
     const path = join(dir, TODO_STATE_FILE)
-    const raw = JSON.parse(readFileSync(path, 'utf8'))
+    const text = readFileSync(path, 'utf8')
+    const raw = JSON.parse(text)
     if (!raw || !Array.isArray(raw.tasks)) return null
     let mtimeMs = 0
     try {
       mtimeMs = statSync(path).mtimeMs
     } catch {
-      /* mtime is only the same-ts tiebreaker */
+      /* mtime is a best-effort tiebreaker; the raw text is the fallback */
     }
     return {
       tasks: raw.tasks,
       nextId: Number.isInteger(raw.nextId) && raw.nextId > 0 ? raw.nextId : 1,
       ts: Number.isFinite(raw.ts) ? raw.ts : 0,
       mtimeMs,
+      raw: text,
     }
   } catch {
     return null
   }
 }
 
-/** True when `snap` is strictly newer than what this store last observed. */
+/**
+ * True when `snap` is strictly newer than what this store last observed. A
+ * forward `ts`, or an equal `ts` with a forward mtime, wins up front; otherwise
+ * the raw payload decides. A BACKWARDS `ts` (clock skew) therefore falls
+ * through to the payload instead of being swallowed by the timestamp shortcut,
+ * so any content change still converges; an identical snapshot (e.g. this
+ * store's own write) stays false.
+ */
 function isNewer(snap, seen) {
   if (!seen) return true
-  if (snap.ts !== seen.ts) return snap.ts > seen.ts
-  return snap.mtimeMs > seen.mtimeMs
+  if (snap.ts > seen.ts) return true
+  if (snap.ts === seen.ts && snap.mtimeMs > seen.mtimeMs) return true
+  return snap.raw !== seen.raw
 }
 
 /**
@@ -117,7 +131,7 @@ export function createTodoStore() {
   const states = new Map() // sessionId -> TaskState (memory)
   const sessionDirs = new Map() // sessionId -> absolute session dir
   const apis = new Map() // sessionId -> latest bound pack api
-  const seenSnapshots = new Map() // sessionId -> { ts, mtimeMs } last observed on disk
+  const seenSnapshots = new Map() // sessionId -> { ts, mtimeMs, raw } last observed on disk
   let lastApi = null
 
   /**
@@ -174,7 +188,7 @@ export function createTodoStore() {
         state.tasks = snap.tasks.map((t) => ({ ...t }))
         state.nextId = snap.nextId
         states.set(sessionId, state)
-        seenSnapshots.set(sessionId, { ts: snap.ts, mtimeMs: snap.mtimeMs })
+        seenSnapshots.set(sessionId, { ts: snap.ts, mtimeMs: snap.mtimeMs, raw: snap.raw })
         return state
       }
     }
@@ -207,21 +221,19 @@ export function createTodoStore() {
       if (!dir) return
       const path = join(dir, TODO_STATE_FILE)
       const ts = Date.now()
-      writeFileSync(
-        path,
-        JSON.stringify({
-          tasks: snapshotTasks(state),
-          nextId: state.nextId,
-          ts,
-        }),
-      )
+      const text = JSON.stringify({
+        tasks: snapshotTasks(state),
+        nextId: state.nextId,
+        ts,
+      })
+      writeFileSync(path, text)
       let mtimeMs = 0
       try {
         mtimeMs = statSync(path).mtimeMs
       } catch {
         /* tiebreaker only */
       }
-      seenSnapshots.set(sessionId, { ts, mtimeMs })
+      seenSnapshots.set(sessionId, { ts, mtimeMs, raw: text })
     } catch {
       /* best-effort persistence */
     }

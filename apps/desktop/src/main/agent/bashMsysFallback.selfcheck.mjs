@@ -37,6 +37,7 @@ globalThis.__dirname = fileURLToPath(new URL('.', import.meta.url))
 const {
   detectMsysSandboxCrash,
   buildMsysFallbackText,
+  buildMsysFallbackCrashText,
   createBashWithHardTimeout,
   cmdExecArgv,
   resolveCmdExePath,
@@ -72,6 +73,21 @@ check(buildMsysFallbackText().includes('cmd.exe'), 'fallback text has cmd.exe')
 check(buildMsysFallbackText().includes('cmd 语法'), 'fallback text has cmd 语法')
 check(!buildMsysFallbackText().includes('0xC0000022'), 'fallback text no hardcoded 0xC0000022')
 check(buildMsysFallbackText().includes('自动改用 cmd.exe'), 'fallback text has 自动改用 cmd.exe')
+
+// ── 1b. bare child-init crash: known exit code + empty/whitespace output ──
+check(detectMsysSandboxCrash('', 3221225794) === true, 'detect: bare 0xC0000142 + empty output')
+check(detectMsysSandboxCrash('   \n\t ', 3221225477) === true, 'detect: bare 0xC0000005 + whitespace output')
+check(detectMsysSandboxCrash('', 3221225506) === true, 'detect: bare 0xC0000022 + empty output')
+check(detectMsysSandboxCrash('compile error TS1234', 1) === false, 'not hit: exit 1 WITH output (normal failing command)')
+check(detectMsysSandboxCrash('hello world', 0) === false, 'not hit: exit 0 with output')
+check(detectMsysSandboxCrash('   ', 0) === false, 'not hit: exit 0 whitespace output')
+check(detectMsysSandboxCrash('non-empty but unsigned crash code text', 3221225794) === false, 'not hit: crash code + non-empty non-signature output')
+
+// ── 1c. fallback-crash guidance text ──
+check(buildMsysFallbackCrashText().includes('Git Bash'), 'fallback-crash text names Git Bash')
+check(buildMsysFallbackCrashText().includes('设置 → 沙箱'), 'fallback-crash text names the sandbox setting')
+check(buildMsysFallbackCrashText().includes('管理员'), 'fallback-crash text warns about running as administrator')
+check(buildMsysFallbackCrashText().includes('cmd.exe 备用通道也返回崩溃特征'), 'fallback-crash text keeps the crash hint')
 
 // ── helpers for exec tests ──
 function makeMockPi(baseExec, cmdExec) {
@@ -334,9 +350,35 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
     const joined = out.join('')
     check(r.exitCode === 3221225477, 'memo double-crash behavioral: exit 3221225477 passthrough')
     check(joined.includes('cmd.exe 备用通道也返回崩溃特征'), 'memo double-crash behavioral: hint emitted')
+    check(joined.includes(buildMsysFallbackCrashText()), 'memo double-crash behavioral: actionable guidance emitted')
+    check(joined.includes('设置 → 沙箱'), 'memo double-crash behavioral: guidance names the sandbox setting')
     check(joined.includes('NtCreateDirectoryObject'), 'memo double-crash behavioral: cmd output replayed')
     check(!joined.includes(buildMsysFallbackText()), 'memo double-crash behavioral: no normal fallback annotation')
     check(__isGitBashCrashedForTest() === false, 'memo double-crash behavioral: gitBashCrashed cleared (P2-D)')
+    __resetGitBashCrashedForTest()
+  }
+  // P2-D (non-memo): base bare crash → cmd fallback also crashes → guidance +
+  // raw output replayed + memo stays false
+  {
+    __resetGitBashCrashedForTest()
+    const crashBasePi = {
+      createBashTool: (_cwd, { operations }) => ({ operations }),
+      createLocalBashOperations: () => ({
+        async exec() { return { exitCode: 3221225794 } }, // bare 0xC0000142, empty output
+      }),
+    }
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, crashBasePi)
+    const out = []
+    const r = await tool.operations.exec('echo NtCreateDirectoryObject msys-2.0 & exit 3221225477', 'C:\\Windows\\Temp', {
+      onData: (d) => out.push(d.toString()),
+      timeout: 5,
+    })
+    const joined = out.join('')
+    check(r.exitCode === 3221225794, 'non-memo double-crash: original base result returned')
+    check(joined.includes(buildMsysFallbackCrashText()), 'non-memo double-crash: actionable guidance emitted')
+    check(joined.includes('NtCreateDirectoryObject'), 'non-memo double-crash: fallback output replayed')
+    check(!joined.includes(buildMsysFallbackText()), 'non-memo double-crash: no normal fallback annotation')
+    check(__isGitBashCrashedForTest() === false, 'non-memo double-crash: memo not set')
     __resetGitBashCrashedForTest()
   }
   // P2-A: memo timeout rethrows (not swallowed to exit 1) + replays buffered output before throw

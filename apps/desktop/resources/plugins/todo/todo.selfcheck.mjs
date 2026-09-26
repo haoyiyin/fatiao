@@ -10,7 +10,7 @@
 //
 // Run: node apps/desktop/resources/plugins/todo/todo.selfcheck.mjs
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -272,6 +272,73 @@ const text = (res) => res.content[0].text
   // cache between its own persist and the next read (identity, not just value).
   const ownRead = await storeA.readState('sess-cross', apiCross)
   check('cross-seat: own write does not invalidate the own cache entry', ownRead === (await storeA.readState('sess-cross', apiCross)))
+
+  // A store's own write keeps its cache entry by IDENTITY: persistState records
+  // the exact raw text it wrote, so the immediate next read is served from
+  // memory instead of being re-parsed and rebuilt.
+  {
+    const ownStore = createTodoStore()
+    const ownApi = makeApi('sess-own-write')
+    const own = await ownStore.readState('sess-own-write', ownApi)
+    own.tasks = [{ id: 1, subject: 'own wrote', status: 'pending' }]
+    own.nextId = 2
+    ownStore.setState('sess-own-write', own)
+    await ownStore.persistState('sess-own-write', own, ownApi)
+    check('cross-seat: own write keeps the cached snapshot identity', (await ownStore.readState('sess-own-write', ownApi)) === own)
+  }
+
+  // NTFS mtime is quantised (~1-15ms), so two seats writing the same file inside
+  // one tick produce equal `ts` AND equal `mtimeMs`; an mtime-only tiebreak then
+  // serves the stale cache. utimesSync pins mtime to a fixed value, making this
+  // deterministic on ANY filesystem (ns-precision APFS included) and red before
+  // the content-aware isNewer().
+  {
+    const twinStore = createTodoStore()
+    const twinApi = makeApi('sess-twin')
+    const twinPath = join(sessionDir('sess-twin'), TODO_STATE_FILE)
+    const fixed = new Date(1_700_000_000_000)
+
+    const c1 = { tasks: [{ id: 1, subject: 'C1 task', status: 'pending' }], nextId: 2, ts: 1000 }
+    writeFileSync(twinPath, JSON.stringify(c1))
+    utimesSync(twinPath, fixed, fixed) // pin ts=1000 + mtime, shared with C2 below
+    const observed = await twinStore.readState('sess-twin', twinApi)
+    check('cross-seat: twin read observes C1', observed.tasks.some((t) => t.subject === 'C1 task'))
+    const mObserved = statSync(twinPath).mtimeMs
+
+    const c2 = { tasks: [{ id: 7, subject: 'C2 task', status: 'pending' }], nextId: 8, ts: 1000 }
+    writeFileSync(twinPath, JSON.stringify(c2))
+    utimesSync(twinPath, fixed, fixed)
+    check('cross-seat: twin rewrite has the SAME mtimeMs as the observed snapshot', statSync(twinPath).mtimeMs === mObserved)
+
+    const converged = await twinStore.readState('sess-twin', twinApi)
+    check(
+      'cross-seat: same ts + same mtime still converges on changed content',
+      converged.tasks.some((t) => t.subject === 'C2 task') && !converged.tasks.some((t) => t.subject === 'C1 task'),
+    )
+  }
+
+  // Clock rollback: another seat's clock lags, so its rewrite carries a SMALLER
+  // `ts` (and an arbitrary mtime) while the payload differs. The raw comparison
+  // must still win — a `ts`-first short-circuit would return false and keep the
+  // stale cache. Deterministic: no reliance on mtime granularity.
+  {
+    const skewStore = createTodoStore()
+    const skewApi = makeApi('sess-skew')
+    const skewPath = join(sessionDir('sess-skew'), TODO_STATE_FILE)
+
+    writeFileSync(skewPath, JSON.stringify({ tasks: [{ id: 1, subject: 'skew C1', status: 'pending' }], nextId: 2, ts: 2000 }))
+    utimesSync(skewPath, new Date(1_700_000_000_000), new Date(1_700_000_000_000))
+    const skewFirst = await skewStore.readState('sess-skew', skewApi)
+    check('cross-seat: skew read observes ts=2000 snapshot', skewFirst.tasks.some((t) => t.subject === 'skew C1'))
+
+    writeFileSync(skewPath, JSON.stringify({ tasks: [{ id: 7, subject: 'skew C2', status: 'pending' }], nextId: 8, ts: 1000 }))
+    utimesSync(skewPath, new Date(1_800_000_000_000), new Date(1_800_000_000_000))
+    const skewConverged = await skewStore.readState('sess-skew', skewApi)
+    check(
+      'cross-seat: backwards ts (clock skew) still converges on changed content',
+      skewConverged.tasks.some((t) => t.subject === 'skew C2') && !skewConverged.tasks.some((t) => t.subject === 'skew C1'),
+    )
+  }
 }
 
 // ── TASK D: advisory lock serialises the two seats' read-modify-write ──

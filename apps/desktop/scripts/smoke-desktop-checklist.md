@@ -2,6 +2,43 @@
 
 Manual verification items for the fatiao-desktop app. Run after significant changes.
 
+## App-level E2E matrix
+
+One runner for every app-level E2E harness. It builds main+renderer+agentWorker once, then
+runs each harness as its own Electron process with `cwd=apps/desktop` (the bundled plugin
+pack root is resolved from cwd — running from the repo root gives the spurious
+"cannot locate bundled plugin packs"). An entry that needs a platform/credential/display it
+does not have is SKIPPED with a printed reason; an entry that prints exit 2 is reported as
+skip (exit 2 = SKIPPED, never a pass). Process exit code = 0 when nothing failed, 1 otherwise.
+
+```bash
+node apps/desktop/scripts/run-e2e-all.mjs            # all entries
+FATIAO_E2E_ONLY=browserFetchE2e,reproEconnE2e node apps/desktop/scripts/run-e2e-all.mjs
+FATIAO_E2E_TIMEOUT_MS=1200000 node apps/desktop/scripts/run-e2e-all.mjs
+```
+
+Reports land in `tmp_stubs/e2e-reports/<timestamp>/<entry>.log` (gitignored).
+
+| Entry | Needs | Expected result off Windows |
+|---|---|---|
+| `toolsE2e` | win32 (koffi tool family) | SKIP: win32-only |
+| `agentFaceE2e` | win32 (tool face + restricted-token worker spawn) | SKIP: win32-only |
+| `pluginStressE2e` | win32 (koffi plugin tool families) | SKIP: win32-only |
+| `stopQueueE2e` | win32 (restricted-token worker) + model credentials | SKIP: win32-only |
+| `runAgentE2e` | win32 (sandboxed-worker run path) + model credentials | SKIP: win32-only |
+| `sandboxQuickE2e` | win32 (restricted-token worker) + model credentials | SKIP: win32-only |
+| `bashEscapeE2e` | win32 (restricted-token worker write probes) | SKIP: win32-only |
+| `guiToolsE2e` | interactive display + staged `decisions` pack runtime/model | runs; self-SKIPs (exit 2) when the pack runtime is not installed |
+| `rendererClicksE2e` | interactive display + built renderer (`out/renderer/harness.html`) | runs on a display; measured 13/14 on 2026-09-26 macOS — `webdeck.thumbsEqPages` currently FAILs (the harness looks for `[role="option"]`, the editor renders `[role="listitem"]`) |
+| `browserFetchE2e` | network access | PASS (example.com / web.fetch / SSRF deny) |
+| `reproEconnE2e` | nothing | PASS (ECONNRESET capture + errors.log) |
+
+Env knobs honoured: `FATIAO_E2E_ONLY`, `FATIAO_E2E_TIMEOUT_MS`, `FATIAO_E2E_ALLOW_POSIX=1`
+(force the win32-only entries on posix; they are then expected to fail loudly),
+`E2E_PROVIDER`/`E2E_MODEL` (model credentials).
+
+The expected-result column was measured on macOS 2026-09-26; no win32 entry was run here.
+
 ## Workflow / Artifact
 
 - [ ] 非 workflow 工件下载：doc 页导出 .docx / sheet 导出 .xlsx / slides 导出 .pptx 且 Word/Excel/PowerPoint 真机可打开；FATIAO_OFFICE_EXPORT_BINARY=0 时导出 .md/.csv/.txt；工作流 tab 无下载按钮

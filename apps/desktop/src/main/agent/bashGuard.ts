@@ -141,11 +141,28 @@ const CRASH_EXIT_142 = 3221225794 // 0xC0000142 DLL_INIT_FAILED
 
 export function detectMsysSandboxCrash(output: string, exitCode: number | null | undefined): boolean {
   if (exitCode !== CRASH_EXIT_05 && exitCode !== CRASH_EXIT_22 && exitCode !== CRASH_EXIT_142) return false
-  return MSYS_CRASH_SIGNS.some((s) => output.includes(s))
+  // Signature path: bash.exe spewed the MSYS fatal text before dying.
+  if (MSYS_CRASH_SIGNS.some((s) => output.includes(s))) return true
+  // Bare child-init crash: the token blocks the shell before it can print
+  // anything, so a known crash exit code with empty/whitespace output still
+  // counts. A normal command failure (exit 1 with output) never reaches here.
+  return output.trim() === ''
 }
 
 export function buildMsysFallbackText(): string {
   return '⚠ Git bash 在当前沙箱不可用（进程崩溃/访问受限），已自动改用 cmd.exe；后续命令请用 cmd 语法 (dir/type/echo)，勿用 POSIX (ls/cat/grep)。'
+}
+
+/**
+ * cmd.exe fallback ALSO failed to initialise — the sandbox token blocks every
+ * shell. Actionable guidance, not a fake "fallback worked" annotation.
+ */
+export function buildMsysFallbackCrashText(): string {
+  return (
+    '⚠ cmd.exe 备用通道也返回崩溃特征：沙箱令牌下 Git Bash 与 cmd.exe 都无法启动（子进程初始化失败）。' +
+    '可选方案：安装 Git Bash；或将本次任务改为非沙箱运行（设置 → 沙箱）。' +
+    '注意以管理员身份运行本应用会让该问题更严重，请勿提权。'
+  )
 }
 
 function fallbackEnabled(): boolean {
@@ -227,7 +244,7 @@ export function createBashWithHardTimeout(
           const fbOutput = fbChunks.join('')
           if (detectMsysSandboxCrash(fbOutput, r.exitCode)) {
             gitBashCrashed = false
-            opts.onData(Buffer.from(`\n⚠ cmd.exe 备用通道也返回崩溃特征，请改用其他方案或向用户报告。\n`, 'utf-8'))
+            opts.onData(Buffer.from(`\n${buildMsysFallbackCrashText()}\n`, 'utf-8'))
             for (const b of fbBuffers) opts.onData(b)
             return r
           }
@@ -274,6 +291,10 @@ export function createBashWithHardTimeout(
           }
           const fbOutput = fbChunks.join('')
           if (detectMsysSandboxCrash(fbOutput, fbResult.exitCode)) {
+            // Both shells crashed: keep both raw outputs, never set the memo,
+            // and give the model an actionable next step.
+            opts.onData(Buffer.from(`\n${buildMsysFallbackCrashText()}\n`, 'utf-8'))
+            for (const b of fbBuffers) opts.onData(b)
             return r
           }
           gitBashCrashed = true

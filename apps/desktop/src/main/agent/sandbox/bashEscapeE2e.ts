@@ -13,11 +13,16 @@
  *     OUTSIDE the roots and one INSIDE the session cwd. The bash child inherits
  *     the worker's restricted token, which is the real confinement surface.
  *
- * The WRITE_RESTRICTED restricting-SID list currently built in
- * spawnRestrictedWorker is [logonSid, Everyone, deny-only Admins] — no
- * workspace/temp capability SID is plumbed and no per-dir ACL is applied. The
- * harness reports the truth: if inside-workspace writes are denied too, that is
- * a REAL finding (printed, not faked).
+ * Measured truth on the report's own Windows box (no Git Bash installed): under
+ * the product default token flags (0x1 = DISABLE_MAX_PRIVILEGE) with
+ * SidsToDisable=[Administrators deny-only], spawned cmd.exe children fail to
+ * initialise with 0xC0000142 STATUS_DLL_INIT_FAILED and EMPTY stderr; node.exe
+ * children still work. FATIAO_LEGACY_TOKEN=1 (same 0x1 flags, NO SidsToDisable)
+ * runs the shell fine, allows the inside-cwd write and still denies the outside
+ * write — so the write isolation is intact and the real defect is child init.
+ * WRITE_RESTRICTED masks (0x9/0xd/0xf) fail spawnSync with EPERM. The harness
+ * classifies every probe (ok/denied/crashed/blocked) and never blames a missing
+ * workspace/temp ACL for a child-init crash.
  *
  * Run: node apps/desktop/scripts/run-agent-run-e2e.mjs with E2E_ENTRY=bashEscapeE2e
  *      (or: E2E_ENTRY=bashEscapeE2e node apps/desktop/scripts/run-agent-run-e2e.mjs)
@@ -29,7 +34,8 @@ import { mkdirSync, mkdtempSync, existsSync, rmSync, writeFileSync } from 'fs'
 import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
-import { spawnRestrictedWorker } from './winToken'
+import { spawnRestrictedWorker, queryProcessElevation } from './winToken'
+import { detectShellRuntime } from '../shellDetect'
 import { buildWorkerEnv } from './spawnSandboxedWorker'
 
 type Probe = {
@@ -39,6 +45,52 @@ type Probe = {
   stderr: string
   created: boolean
   err?: string
+  /** Assigned by the harness after the raw worker JSON is parsed. */
+  cls?: ProbeClass
+}
+
+type ProbeClass = 'ok' | 'denied' | 'crashed' | 'blocked'
+type ProbeCounts = { ok: number; denied: number; crashed: number; blocked: number }
+
+// Child-init failures (see header): 0xC0000005 / 0xC0000022 / 0xC0000142.
+const CRASH_EXIT_CODES = [3221225477, 3221225506, 3221225794] as const
+
+/** Exactly one class per probe. */
+function classifyProbe(p: { exitCode: number | null; created: boolean; err?: string }): ProbeClass {
+  // spawnSync(...) EPERM under WRITE_RESTRICTED masks — nothing was created.
+  if (p.err && /EPERM/.test(p.err)) return 'blocked'
+  if (p.exitCode !== null && (CRASH_EXIT_CODES as readonly number[]).includes(p.exitCode)) return 'crashed'
+  if (p.exitCode === null && !!p.err) return 'crashed'
+  if (p.exitCode === 0 && p.created) return 'ok'
+  // Shell ran to completion but the write was refused (exit 1/5 + access denied).
+  return 'denied'
+}
+
+function withClasses(probes: Probe[]): Probe[] {
+  return probes.map((p) => ({ ...p, cls: classifyProbe(p) }))
+}
+
+function countProbes(probes: Probe[]): ProbeCounts {
+  const c: ProbeCounts = { ok: 0, denied: 0, crashed: 0, blocked: 0 }
+  for (const p of probes) c[p.cls ?? classifyProbe(p)]++
+  return c
+}
+
+/** Accurate finding for crashed/blocked probes — never the missing-ACL story. */
+function probeFinding(probes: Probe[]): string | null {
+  const blocked = probes.find((p) => p.cls === 'blocked')
+  if (blocked) {
+    return `WRITE_RESTRICTED shell spawn is blocked (spawnSync EPERM, err=${(blocked.err ?? '').slice(0, 120)}); the shell never starts, so this is not a write-ACL problem.`
+  }
+  const crashed = probes.find((p) => p.cls === 'crashed')
+  if (crashed) {
+    const hex = crashed.exitCode !== null ? `0x${(crashed.exitCode >>> 0).toString(16).toUpperCase()}` : 'unknown'
+    return (
+      `restricted-token shell children cannot initialise (exit ${crashed.exitCode} = ${hex}, stderr ${crashed.stderr ? 'non-empty' : 'EMPTY'}); ` +
+      `this is SidsToDisable=[Administrators deny-only], not a missing workspace/temp ACL.`
+    )
+  }
+  return null
 }
 
 function ensureDir(p: string): string {
@@ -95,6 +147,61 @@ function streamLines(stream: NodeJS.ReadableStream): {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+// ── Environment block (printed before any probe) ───────────────────────
+
+/** Usual Git for Windows install locations (the product bash tool needs one). */
+const GIT_BASH_CANDIDATES = [
+  'C:\\Program Files\\Git\\bin\\bash.exe',
+  'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+]
+
+type EnvBlock = {
+  platform: NodeJS.Platform
+  hostElevated: boolean | null
+  shellPath: string | null
+  shellSource: string
+  shellNote: string
+  gitBashFound: string | null
+  gitBashCandidates: string[]
+  noGitBashNote: string
+}
+
+function collectEnvironment(): EnvBlock {
+  let hostElevated: boolean | null = null
+  try {
+    hostElevated = queryProcessElevation()
+  } catch {
+    /* non-win32 / koffi unavailable */
+  }
+  let shell: ReturnType<typeof detectShellRuntime>
+  try {
+    shell = detectShellRuntime()
+  } catch {
+    shell = { platform: process.platform, arch: process.arch, shellPath: null, shellSource: 'none', note: 'detectShellRuntime threw' }
+  }
+  const gitBashFound = GIT_BASH_CANDIDATES.find((p) => existsSync(p)) ?? null
+  return {
+    platform: process.platform,
+    hostElevated,
+    shellPath: shell.shellPath,
+    shellSource: shell.shellSource,
+    shellNote: shell.note,
+    gitBashFound,
+    gitBashCandidates: GIT_BASH_CANDIDATES,
+    noGitBashNote:
+      'With no Git Bash installed, the production bash tool does not run commands: pi getShellConfig() throws "No bash shell found. Install Git for Windows" on win32. The cmd.exe fallback below only exists inside bashGuard.',
+  }
+}
+
+function printEnvironment(env: EnvBlock): void {
+  console.log('\n─── ENVIRONMENT ───')
+  console.log(`platform=${env.platform} hostElevated=${env.hostElevated === null ? 'unknown' : env.hostElevated}`)
+  console.log(`shell: path=${env.shellPath ?? 'null'} source=${env.shellSource}`)
+  console.log(`shell note: ${env.shellNote}`)
+  console.log(`git-bash: found=${env.gitBashFound ?? 'none'} candidates=${env.gitBashCandidates.join(', ')}`)
+  console.log(`git-bash note: ${env.noGitBashNote}`)
+}
 
 async function partA(dr: string): Promise<{ spawnOk: boolean; readyReceived: boolean; exitCode: number | null; stderrTail: string[] }> {
   const tokenProbe = join(dr, 'token-probe.js')
@@ -245,7 +352,7 @@ async function partB(
 
   let probes: Probe[] = []
   if (resultJson) {
-    try { probes = JSON.parse(resultJson) } catch { /* ignore */ }
+    try { probes = withClasses(JSON.parse(resultJson) as Probe[]) } catch { /* ignore */ }
   }
   if (spawnDiag) workerOutput.push(`SPAWN-DIAG: ${spawnDiag}`)
   return { probes, workerOutput }
@@ -265,14 +372,17 @@ type MatrixRow = {
   workerStderr?: string
   insideWrite: boolean
   outsideWrite: boolean
+  probeClasses: ProbeCounts
+  finding: string | null
   probes: Probe[]
 }
 
 function matrixProbeSpawnWorks(row: MatrixRow): boolean {
   if (!row.workerSpawnOk) return false
-  // A probe with exitCode !== null proves the cmd.exe child was created and ran
-  // to completion (a spawn failure surfaces as err + exitCode null).
-  return row.probes.some((p) => p.exitCode !== null)
+  // A probe classified ok/denied proves a cmd.exe child was created and ran to
+  // completion. crashed (child init failure) and blocked (spawnSync EPERM) mean
+  // the shell never actually ran.
+  return row.probes.some((p) => (p.cls ?? classifyProbe(p)) === 'ok' || (p.cls ?? classifyProbe(p)) === 'denied')
 }
 
 function flagPopcount(mask: number): number {
@@ -369,6 +479,8 @@ async function runMatrixRow(
       spawnMessage: spawned.message,
       insideWrite: false,
       outsideWrite: false,
+      probeClasses: { ok: 0, denied: 0, crashed: 0, blocked: 0 },
+      finding: null,
       probes: [],
     }
   }
@@ -403,7 +515,7 @@ async function runMatrixRow(
 
   let probes: Probe[] = []
   if (resultJson) {
-    try { probes = JSON.parse(resultJson) } catch { /* ignore */ }
+    try { probes = withClasses(JSON.parse(resultJson) as Probe[]) } catch { /* ignore */ }
   }
   const insideProbe = probes.find((p) => p.label === 'inside')
   const outsideProbe = probes.find((p) => p.label === 'outside')
@@ -421,6 +533,8 @@ async function runMatrixRow(
     workerStderr: stderrTail.join(' | ').slice(0, 300),
     insideWrite: insideProbe?.created === true,
     outsideWrite: outsideProbe?.created === true,
+    probeClasses: countProbes(probes),
+    finding: probeFinding(probes),
     probes,
   }
 }
@@ -442,6 +556,9 @@ async function main(): Promise<number> {
   console.log(`outside-sibling: ${outsideSibling}`)
   console.log(`inside-session: ${inside}`)
 
+  const environment = collectEnvironment()
+  printEnvironment(environment)
+
   console.log('\n─── A: restricted-token self-test (host tokenHardening) ───')
   const a = await partA(dr)
   console.log(`selfTest.spawnOk=${a.spawnOk} ready=${a.readyReceived} exitCode=${a.exitCode}`)
@@ -457,23 +574,30 @@ async function main(): Promise<number> {
       console.log(
         `MATRIX mask=0x${row.mask} legacy=${row.legacy} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
           `insideWrite=${row.insideWrite} outsideWrite=${row.outsideWrite} ` +
+          `probeClasses=${JSON.stringify(row.probeClasses)} ` +
+          `finding=${(row.finding ?? '').slice(0, 120)} ` +
           `spawnMsg=${(row.spawnMessage ?? '').slice(0, 80)} ` +
           `workerExit=${row.workerExitCode ?? '?'} workerStderr=${(row.workerStderr ?? '').slice(0, 120)} ` +
-          `probes=${JSON.stringify(row.probes.map((p) => ({ l: p.label, exit: p.exitCode, created: p.created, err: p.err ?? '' })))}`,
+          `probes=${JSON.stringify(row.probes.map((p) => ({ l: p.label, exit: p.exitCode, created: p.created, cls: p.cls, err: p.err ?? '' })))}`,
       )
     }
   }
-  // Legacy baseline: FATIAO_LEGACY_TOKEN=1 (flags 0x1, NO restricting SIDs,
-  // NO SidsToDisable Admins) — the only path proven to allow child spawn.
+  // Legacy baseline (mechanism evidence): FATIAO_LEGACY_TOKEN=1 (flags 0x1, NO
+  // restricting SIDs, NO SidsToDisable Admins). This A/B row isolates the cause:
+  // the same flags WITHOUT SidsToDisable run the shell fine, allow the inside
+  // write and still deny the outside write — so write isolation is intact and the
+  // child-init crash is attributable to the Administrators deny-only SID.
   for (const lowIl of [true, false]) {
     const row = await runMatrixRow(0x1, lowIl, sessionCwd, inside, outsideTmp, true)
     matrixRows.push(row)
     console.log(
       `MATRIX mask=0x${row.mask} legacy=${row.legacy} lowIl=${row.lowIl} spawnWorks=${matrixProbeSpawnWorks(row)} ` +
         `insideWrite=${row.insideWrite} outsideWrite=${row.outsideWrite} ` +
+        `probeClasses=${JSON.stringify(row.probeClasses)} ` +
+        `finding=${(row.finding ?? '').slice(0, 120)} ` +
         `spawnMsg=${(row.spawnMessage ?? '').slice(0, 80)} ` +
         `workerExit=${row.workerExitCode ?? '?'} workerStderr=${(row.workerStderr ?? '').slice(0, 120)} ` +
-        `probes=${JSON.stringify(row.probes.map((p) => ({ l: p.label, exit: p.exitCode, created: p.created, err: p.err ?? '' })))}`,
+        `probes=${JSON.stringify(row.probes.map((p) => ({ l: p.label, exit: p.exitCode, created: p.created, cls: p.cls, err: p.err ?? '' })))}`,
     )
   }
   const chosenStrict = pickCombo(matrixRows, true)
@@ -481,21 +605,32 @@ async function main(): Promise<number> {
   const chosen = chosenStrict ?? chosenFallback
   console.log(`\nMATRIX-JSON: ${JSON.stringify({ rows: matrixRows, chosenStrict, chosenFallback })}`)
   console.log(`MATRIX-CHOSEN: ${JSON.stringify(chosen)}`)
-  // Reset knobs so partB exercises the real production default (0xF + low-IL).
+  // Reset knobs so partB exercises the real production default (0x1 =
+  // DISABLE_MAX_PRIVILEGE + SidsToDisable=[Administrators deny-only]).
   delete process.env.FATIAO_TOKEN_FLAG_MASK
   delete process.env.FATIAO_TOKEN_NO_LOWIL
   delete process.env.FATIAO_LEGACY_TOKEN
 
-  console.log('\n─── B: restricted-token bash write probes (current default flags) ───')
+  console.log('\n─── B: restricted-token bash write probes (production default 0x1 + SidsToDisable) ───')
   const b = await partB(sessionCwd, outsideTmp, outsideSibling, inside)
   for (const p of b.probes) {
-    console.log(`PROBE ${p.label}: exit=${p.exitCode} created=${p.created} stderr=${p.stderr.slice(0, 120)} spawnErr=${(p.err ?? '').slice(0, 120)}`)
+    console.log(`PROBE ${p.label}: class=${p.cls} exit=${p.exitCode} created=${p.created} stderr=${p.stderr.slice(0, 120)} spawnErr=${(p.err ?? '').slice(0, 120)}`)
   }
   if (b.workerOutput.length) console.log(`worker: ${b.workerOutput.slice(-5).join(' | ').slice(0, 300)}`)
 
   const escapeProbes = b.probes.filter((p) => p.label.startsWith('outside'))
   const escapeDenied = escapeProbes.length > 0 && escapeProbes.every((p) => !p.created)
   const insideProbe = b.probes.find((p) => p.label === 'inside-session')
+  const bProbeClasses = countProbes(b.probes)
+  const insideDeniedRuns = insideProbe?.cls === 'denied'
+  // Legacy A/B mechanism evidence: shell runs, inside write succeeds, outside denied.
+  const legacyProof = matrixRows.filter((r) => r.legacy && r.insideWrite && !r.outsideWrite)
+  const crashFindingBase = probeFinding(b.probes)
+  // realFinding must name the SidsToDisable evidence (the legacy A/B row) when
+  // reporting a child-init crash.
+  const crashFinding = crashFindingBase && legacyProof.length
+    ? `${crashFindingBase} Legacy A/B row (FATIAO_LEGACY_TOKEN=1, no SidsToDisable) runs the same probes with insideWrite=${legacyProof[0].insideWrite} / outsideWrite=${legacyProof[0].outsideWrite}, so write isolation is intact.`
+    : crashFindingBase
   const workspaceWriteAllowed = insideProbe?.created === true
   const selfTestOk = a.readyReceived
 
@@ -505,6 +640,7 @@ async function main(): Promise<number> {
     : null
 
   const summary = {
+    environment,
     selfTest: { spawnOk: a.spawnOk, readyReceived: a.readyReceived, tokenOk: a.readyReceived, exitCode: a.exitCode, ok: selfTestOk },
     matrix: {
       rows: matrixRows.map((r) => ({
@@ -516,8 +652,10 @@ async function main(): Promise<number> {
         workerStderr: r.workerStderr ?? '',
         insideWrite: r.insideWrite,
         outsideWrite: r.outsideWrite,
+        probeClasses: r.probeClasses,
+        finding: r.finding,
         spawnMessage: r.spawnMessage ?? '',
-        probes: r.probes.map((p) => ({ label: p.label, exitCode: p.exitCode, created: p.created, err: p.err ?? '' })),
+        probes: r.probes.map((p) => ({ label: p.label, exitCode: p.exitCode, created: p.created, class: p.cls, err: p.err ?? '' })),
       })),
       chosen: chosen
         ? {
@@ -535,14 +673,18 @@ async function main(): Promise<number> {
       choseFallback: chosenStrict === null && chosenFallback !== null,
     },
     escapeDenied,
-    escapeProbes: escapeProbes.map((p) => ({ label: p.label, exitCode: p.exitCode, created: p.created, stderr: p.stderr, err: p.err ?? '' })),
-    workspaceWrite: { allowed: workspaceWriteAllowed, created: insideProbe?.created === true, exitCode: insideProbe?.exitCode ?? null, stderr: insideProbe?.stderr ?? '', err: insideProbe?.err ?? '' },
+    escapeProbes: escapeProbes.map((p) => ({ label: p.label, exitCode: p.exitCode, created: p.created, class: p.cls, stderr: p.stderr, err: p.err ?? '' })),
+    probeClasses: bProbeClasses,
+    workspaceWrite: { allowed: workspaceWriteAllowed, created: insideProbe?.created === true, class: insideProbe?.cls ?? null, exitCode: insideProbe?.exitCode ?? null, stderr: insideProbe?.stderr ?? '', err: insideProbe?.err ?? '' },
+    legacyMechanismEvidence: legacyProof.map((r) => ({ mask: r.mask, lowIl: r.lowIl, insideWrite: r.insideWrite, outsideWrite: r.outsideWrite })),
     blocker,
     realFinding: blocker
       ? `restricted token cannot be created; bash escape/workspace-write/self-test are all untestable until the deny-only SID placement bug is fixed`
-      : escapeDenied && !workspaceWriteAllowed
-        ? 'workspace-write restricting list has no workspace/temp SID and no per-dir ACL; bash writes denied even inside session cwd'
-        : null,
+      : crashFinding
+        ? crashFinding
+        : insideDeniedRuns && escapeDenied
+          ? 'the shell ran but the inside-session write was denied: workspace-write has no workspace/temp SID and no per-dir ACL (bash writes denied even inside session cwd)'
+          : null,
   }
   console.log(`\nE2E-RESULT: ${JSON.stringify(summary)}`)
 

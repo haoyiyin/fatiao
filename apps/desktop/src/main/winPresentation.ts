@@ -81,6 +81,71 @@ export function winPresentationSwitches(opts: {
   return out
 }
 
+/**
+ * The post-GPU-crash software signal for crash-driven escalation, derived from
+ * the `getGPUInfo('basic')` probe. Pure (no electron, no fs) so the escalation
+ * input is pinned by the selfcheck.
+ *
+ * ONLY the durable hardware enumeration counts (`gpuDevicesAreAllSoftware`),
+ * the same HARDWARE signal the startup self-heal path trusts. The transient
+ * `featureStatus.gpu_compositing === 'disabled_software'` status and the runtime
+ * `auxAttributes.software_rendering` flag both flip to software for a session
+ * after ANY GPU-process crash on a machine WITH a real GPU, so acting on them
+ * would let crash escalation permanently downgrade a healthy machine.
+ */
+export function gpuInfoIsSoftwareRendering(
+  info: { gpuDevice?: Array<{ deviceString?: string } | undefined> } | null | undefined,
+): boolean {
+  return gpuDevicesAreAllSoftware(info?.gpuDevice)
+}
+
+/**
+ * Crash-driven escalation: should a run of GPU-process crashes persist the
+ * software-rendering marker for the NEXT launch? Pure (no electron, no fs).
+ *
+ * The report's machine kept its GPU process crashing (exitCode=-1) even after
+ * the marker had already degraded it. A single crash on a healthy machine is
+ * transient, so it must NOT write the marker — two or more crashes in one launch
+ * whose post-crash probe reports a software-only device list are required.
+ * Guards, in order: an explicit FATIAO_WIN_GPU=* always wins; an existing 'off'
+ * marker has nothing left to escalate.
+ */
+export function shouldEscalateToSoftwareGpu(opts: {
+  gpuCrashes: number
+  postCrashSoftwareRendering: boolean
+  overrideActive: boolean
+  markerGpu?: string | undefined
+}): boolean {
+  if (opts.overrideActive) return false
+  if (opts.markerGpu === 'off') return false
+  return opts.gpuCrashes >= 2 && opts.postCrashSoftwareRendering
+}
+
+/**
+ * One human-readable line describing the presentation mode in effect for THIS
+ * launch, for logs/errors.log. Derived from the same switches the caller
+ * applied, so the log cannot drift from what Chromium was told.
+ */
+export function describePresentationMode(opts: {
+  marker: { gpu?: string } | null
+  override: string
+  switches: ChromeSwitch[]
+}): string {
+  const names = opts.switches.map((parts) => parts.join('='))
+  if (names.includes('disable-gpu')) {
+    const source =
+      opts.override !== ''
+        ? `FATIAO_WIN_GPU=${opts.override}`
+        : opts.marker?.gpu === 'off'
+          ? 'marker'
+          : 'switches'
+    return `software-rendering fallback ACTIVE (${source})`
+  }
+  if (names.includes('disable-gpu-compositing')) return 'gpu on (software compositing)'
+  if (opts.override !== '') return `gpu override FATIAO_WIN_GPU=${opts.override}`
+  return 'gpu on'
+}
+
 /** Marker path inside a dataRoot. */
 export function winPresentationMarkerPath(dataRoot: string): string {
   return join(dataRoot, 'agent', 'win-presentation.json')
