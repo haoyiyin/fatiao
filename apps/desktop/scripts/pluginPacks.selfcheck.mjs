@@ -187,6 +187,17 @@ for (const slug of slugs) {
   if (existsSync(worker)) workers.push(worker)
 }
 
+// todo dock is READ-ONLY (2026-09-28 user decision): the list belongs to the
+// agent, so the UI must not offer user-side status cycling, deletion or a
+// per-row "running" spinner. Guard the contract by source, because the dry-run
+// above only proves the component renders.
+check('todo dock exposes no user-side list controls', () => {
+  const src = readFileSync(join(ROOT, 'resources/plugins/todo/ui/client.js'), 'utf8')
+  for (const banned of ["host.call('todoUpdate'", "host.call('todoRemove'", 'antd.Spin', 'cycleHint', 'deleteHint']) {
+    assert(!src.includes(banned), `todo ui/client.js must not contain ${banned}`)
+  }
+})
+
 check('pythonenv.mjs copies are byte-identical', () => {
   const unique = new Set(pythonenvHashes.values())
   assert(unique.size <= 1, `drifted copies: ${[...pythonenvHashes.entries()].map(([s, h]) => `${s}=${h.slice(0, 8)}`).join(', ')}`)

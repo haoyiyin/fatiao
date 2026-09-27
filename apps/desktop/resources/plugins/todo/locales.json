@@ -5,9 +5,7 @@
     "statusPending": "待办",
     "statusInProgress": "进行中",
     "statusCompleted": "已完成",
-    "statusDeleted": "已删除",
-    "cycleHint": "点击切换状态（待办→进行中→已完成）",
-    "deleteHint": "删除任务"
+    "statusDeleted": "已删除"
   },
   "en": {
     "title": "Todo",
@@ -15,8 +13,6 @@
     "statusPending": "Pending",
     "statusInProgress": "In progress",
     "statusCompleted": "Completed",
-    "statusDeleted": "Deleted",
-    "cycleHint": "Click to cycle status (pending → in_progress → completed)",
-    "deleteHint": "Delete task"
+    "statusDeleted": "Deleted"
   }
 }

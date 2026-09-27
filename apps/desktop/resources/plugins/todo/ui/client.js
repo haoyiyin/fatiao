@@ -69,23 +69,10 @@ return (ctx) => {
     const total = tasks.length
     const done = tasks.filter((x) => x.status === 'completed').length
 
-    const cycle = (task) => {
-      const next =
-        task.status === 'pending'
-          ? 'in_progress'
-          : task.status === 'in_progress'
-            ? 'completed'
-            : 'pending'
-      Promise.resolve(host.call('todoUpdate', { sessionId, id: task.id, status: next }))
-        .then(() => refresh())
-        .catch(() => {})
-    }
-    const remove = (task, e) => {
-      if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
-      Promise.resolve(host.call('todoRemove', { sessionId, id: task.id }))
-        .then(() => refresh())
-        .catch(() => {})
-    }
+    // The dock is READ-ONLY: the list belongs to the agent (it creates, advances
+    // and clears items through its tools). Users cannot tick items off or delete
+    // them here, so there is no cycle()/remove() and no per-row running spinner
+    // (2026-09-28 user decision).
 
     const rows = tasks.map((task) => {
       const blocked =
@@ -94,15 +81,6 @@ return (ctx) => {
               'span',
               { style: { color: 'var(--ft-text-muted, #888)', fontSize: 12 } },
               ' ' + task.blockedBy.map((id) => '#' + id).join(','),
-            )
-          : null
-      const active =
-        task.status === 'in_progress' && task.activeForm
-          ? React.createElement(
-              'span',
-              { style: { color: 'var(--ft-text-muted, #888)', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 } },
-              React.createElement(antd.Spin, { size: 'small' }),
-              ' ' + task.activeForm,
             )
           : null
       return React.createElement(
@@ -128,36 +106,17 @@ return (ctx) => {
           'span',
           {
             className: 'ft-todo-dock-subject',
-            onClick: () => cycle(task),
-            title: t('plugin.todo.cycleHint'),
             style: {
               flex: 1,
               minWidth: 0,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              cursor: 'pointer',
               color: 'var(--ft-text)',
             },
           },
           task.subject || '',
-          active,
           blocked,
-        ),
-        React.createElement(
-          'span',
-          {
-            onClick: (e) => remove(task, e),
-            title: t('plugin.todo.deleteHint'),
-            style: {
-              cursor: 'pointer',
-              color: 'var(--ft-text-muted)',
-              fontWeight: 700,
-              lineHeight: 1,
-              padding: '0 4px',
-            },
-          },
-          '×',
         ),
       )
     })
