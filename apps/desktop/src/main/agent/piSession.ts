@@ -6,6 +6,7 @@ import { createRunModelRuntime, resolveLegacyRunOverride, syncCustomModelsToMode
 import { buildSystemPrompt } from './systemPrompt'
 import { detectShellRuntime } from './shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from './traceEvents'
+import { toolResultText } from './toolResultText'
 import { fatiaoToolsExtension, fromApiToolName, listBridgedToolNames } from './piTools'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
@@ -682,7 +683,9 @@ export async function runPiGoal(
         call: { name, ...toolCallIdField(event), ...traceCategoryField(event.toolName, name) },
         ok: !event.isError,
         result: event.result,
-        message: event.isError ? String(event.result) : undefined,
+        // N2: pi error results are `{content:[{type:'text',text}]}` — String() would
+        // ship "[object Object]" to the renderer's failed tool row.
+        message: event.isError ? toolResultText(event.result) : undefined,
       })
       return
     }

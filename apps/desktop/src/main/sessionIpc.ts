@@ -173,6 +173,9 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
         row.toolOk = !isError
         row.toolValue = value
         row.toolRunning = false
+        // N2: failed rows keep the reason in `content` so the collapsed row can
+        // show it (live path does the same in message/toolFinalize).
+        if (isError && typeof value === 'string' && value) row.content = value
         // preserve original toolName/args; ensure toolCallId present
         if (!row.toolName) row.toolName = toolName
         if (!row.toolCallId) row.toolCallId = toolCallId
@@ -184,7 +187,7 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
       const row: TranscriptMessage = {
         id,
         role: 'tool-call',
-        content: '',
+        content: isError && typeof value === 'string' ? value : '',
         createdAt: ts,
         toolName,
         toolCallId: toolCallId || undefined,

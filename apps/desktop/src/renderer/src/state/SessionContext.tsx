@@ -403,7 +403,14 @@ function reducer(state: SessionsStore, action: SessionAction): SessionsStore {
               if (action.turnId !== undefined && action.turnId !== m.turnId) return m
             }
             matched = true
-            return { ...m, toolRunning: false, toolOk: action.toolOk, toolValue: action.toolValue }
+            return {
+              ...m,
+              toolRunning: false,
+              toolOk: action.toolOk,
+              toolValue: action.toolValue,
+              // N2: failed rows carry the reason so the collapsed line shows it.
+              ...(action.content ? { content: action.content } : {})
+            }
           })
           if (!matched) return s
           return { ...s, updatedAt: action.silent ? s.updatedAt : now, messages }

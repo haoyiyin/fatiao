@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+/**
+ * shellLadder selfcheck — run:
+ *   node --import tsx apps/desktop/src/main/agent/shellLadder.selfcheck.mjs
+ *
+ * N1 (issue #1): on Windows without Git Bash, pi's `createLocalBashOperations`
+ * resolves the shell at exec time and throws `No bash shell found`, so every
+ * terminal command failed with a bare ✗ row. The fix is a ladder — Git Bash →
+ * PowerShell 7 → Windows PowerShell 5.1 → cmd.exe — picked per machine and
+ * walked on evidence that a shell cannot start.
+ *
+ * Most assertions are pure (no spawn); the behavioral ones use /bin/echo as a
+ * stand-in shell so the whole ladder is provable on any host.
+ */
+import { buildShellCandidates, shellToolDescriptionNote } from './shellLadder.ts'
+import { createBashWithHardTimeout } from './bashGuard.ts'
+
+let failed = 0
+function check(cond, label) {
+  if (cond) console.log('PASS:', label)
+  else {
+    failed++
+    console.error('FAIL:', label)
+  }
+}
+
+const CMD = 'C:\\Windows\\System32\\cmd.exe'
+const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+
+// ── 1. ladder order ──
+{
+  const withBash = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: 'C:\\Program Files\\Git\\bin\\bash.exe',
+    pwshPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    windowsPowerShellPath: PS,
+    cmdPath: CMD,
+  })
+  check(
+    withBash.map((c) => c.kind).join('>') === 'git-bash>pwsh>powershell>cmd',
+    'win32 + Git Bash: ladder is git-bash>pwsh>powershell>cmd',
+  )
+
+  const noBash = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: null,
+    pwshPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    windowsPowerShellPath: PS,
+    cmdPath: CMD,
+  })
+  check(noBash[0].kind === 'pwsh', 'no bash: first rung is PowerShell 7 when installed')
+  check(!noBash.some((c) => c.kind === 'git-bash'), 'no bash: git-bash is never a candidate')
+
+  const noBashNoPwsh = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: null,
+    pwshPath: null,
+    windowsPowerShellPath: PS,
+    cmdPath: CMD,
+  })
+  check(noBashNoPwsh[0].kind === 'powershell', 'no bash, no pwsh: first rung is Windows PowerShell 5.1')
+
+  const cmdOnly = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: null,
+    pwshPath: null,
+    windowsPowerShellPath: null,
+    cmdPath: CMD,
+  })
+  check(cmdOnly.length === 1 && cmdOnly[0].kind === 'cmd', 'no bash, no PowerShell: cmd.exe is the floor')
+
+  const nothing = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: null,
+    pwshPath: null,
+    windowsPowerShellPath: null,
+    cmdPath: null,
+  })
+  check(nothing.length === 1 && nothing[0].path === 'cmd.exe', 'empty probe: never returns an empty ladder')
+
+  const explicitCmd = buildShellCandidates({
+    platform: 'win32',
+    preferredShell: CMD,
+    pwshPath: null,
+    windowsPowerShellPath: null,
+    cmdPath: CMD,
+  })
+  check(explicitCmd.length === 1 && explicitCmd[0].kind === 'cmd', 'explicit cmd.exe override: no duplicate rung')
+
+  const unix = buildShellCandidates({ platform: 'darwin', preferredShell: '/bin/bash' })
+  check(unix.length === 1 && unix[0].kind === 'posix', 'darwin: single posix rung, ladder untouched')
+  const unixSh = buildShellCandidates({ platform: 'linux', preferredShell: 'sh' })
+  check(unixSh[0].path === 'sh', 'linux bare sh kept as-is (bashGuard drops it for pi)')
+}
+
+// ── 2. hints ──
+{
+  check(shellToolDescriptionNote('git-bash') === undefined, 'hint: Git Bash keeps pi description')
+  check(shellToolDescriptionNote('posix') === undefined, 'hint: posix keeps pi description')
+  const cmdNote = shellToolDescriptionNote('cmd')
+  check(!!cmdNote && cmdNote.includes('cmd.exe'), 'hint: cmd note names cmd.exe')
+  check(!!cmdNote && cmdNote.includes('cmd 语法'), 'hint: cmd note teaches cmd syntax')
+  check(!!cmdNote && cmdNote.includes('勿用 POSIX'), 'hint: cmd note forbids POSIX tools')
+  const ps7 = shellToolDescriptionNote('pwsh')
+  check(!!ps7 && ps7.includes('PowerShell 7'), 'hint: pwsh note names PowerShell 7')
+  check(!!ps7 && !ps7.includes('5.1'), 'hint: pwsh note is not the 5.1 text')
+  const ps51 = shellToolDescriptionNote('powershell')
+  check(!!ps51 && ps51.includes('5.1'), 'hint: 5.1 note names the version')
+  check(!!ps51 && ps51.includes('&& 不支持'), 'hint: 5.1 note warns && is unsupported')
+}
+
+// ── 3. behavioral: the walker never routes through pi's throwing resolver ──
+/** A pi mock whose local ops THROW exactly like pi does with no bash installed. */
+function throwingPi(state) {
+  return {
+    createBashTool: (_cwd, { operations }) => ({ operations, cwd: _cwd, description: 'orig' }),
+    createLocalBashOperations: () => {
+      state.baseCalls++
+      return {
+        async exec() {
+          throw new Error('No bash shell found. Options:\n  1. Install Git for Windows')
+        },
+      }
+    },
+  }
+}
+
+async function runWithLadder(ladderOpts) {
+  const state = { baseCalls: 0 }
+  const tool = createBashWithHardTimeout('/tmp', undefined, throwingPi(state), ladderOpts)
+  const out = []
+  let error = null
+  let exitCode = null
+  try {
+    const r = await tool.operations.exec('echo ok', '/tmp', {
+      onData: (d) => out.push(d.toString()),
+      timeout: 10,
+    })
+    exitCode = r.exitCode
+  } catch (e) {
+    error = e
+  }
+  return { state, tool, joined: out.join(''), error, exitCode }
+}
+
+// /bin/echo stands in for any shell: asserts argv + hint ordering without a
+// Windows box (the ladder never spawns bash for these rungs).
+{
+  const cmdRun = await runWithLadder({
+    platform: 'win32',
+    pwshPath: null,
+    windowsPowerShellPath: null,
+    cmdPath: '/bin/echo',
+  })
+  check(cmdRun.error === null, 'floor: cmd rung runs instead of throwing')
+  check(cmdRun.state.baseCalls === 0, 'floor: pi bash ops never constructed (N1 regression guard)')
+  check(cmdRun.joined.includes('/d /s /c echo ok'), 'floor: cmd argv is /d /s /c')
+  check(cmdRun.joined.includes('本机没有 bash'), 'floor: model is told there is no bash')
+  check(cmdRun.joined.includes('cmd 语法'), 'floor: model is told to use cmd syntax')
+  check(
+    cmdRun.joined.indexOf('本机没有 bash') < cmdRun.joined.indexOf('/d /s /c echo ok'),
+    'floor: hint precedes command output (buffered)',
+  )
+  check(
+    typeof cmdRun.tool.description === 'string' && cmdRun.tool.description.includes('cmd.exe'),
+    'floor: tool description carries the shell note',
+  )
+
+  const ps7Run = await runWithLadder({
+    platform: 'win32',
+    pwshPath: '/bin/echo',
+    windowsPowerShellPath: null,
+    cmdPath: null,
+  })
+  check(ps7Run.joined.includes('-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command echo ok'), 'pwsh rung argv')
+  check(ps7Run.joined.includes('PowerShell 7'), 'pwsh rung hint names PowerShell 7')
+
+  const ps51Run = await runWithLadder({
+    platform: 'win32',
+    pwshPath: null,
+    windowsPowerShellPath: '/bin/echo',
+    cmdPath: null,
+  })
+  check(ps51Run.joined.includes('Windows PowerShell 5.1'), '5.1 rung reachable when pwsh is absent')
+
+  // Nothing on the box can start: fail-closed with the reason, never a hang.
+  const deadRun = await runWithLadder({
+    platform: 'win32',
+    pwshPath: null,
+    windowsPowerShellPath: null,
+    cmdPath: null,
+  })
+  check(
+    deadRun.error instanceof Error && /cmd\.exe|ENOENT|spawn/i.test(deadRun.error.message),
+    'all shells dead: the spawn error surfaces (no silent success, no hang)',
+  )
+}
+
+// Non-Windows keeps pi's ops (bash/sh resolution stays pi's job).
+{
+  const state = { baseCalls: 0 }
+  const tool = createBashWithHardTimeout('/tmp', undefined, throwingPi(state))
+  const out = []
+  let error = null
+  try {
+    await tool.operations.exec('echo ok', '/tmp', { onData: (d) => out.push(d.toString()), timeout: 5 })
+  } catch (e) {
+    error = e
+  }
+  check(state.baseCalls === 1, 'posix host: pi bash ops still used')
+  check(error instanceof Error, 'posix host: pi error still propagates (no fake fallback)')
+  check(!out.join('').includes('本机没有 bash'), 'posix host: no Windows floor hint')
+}
+
+// ── 4. fail gate counts a shell that cannot start ──
+{
+  const state = { baseCalls: 0 }
+  const tool = createBashWithHardTimeout('/tmp', undefined, throwingPi(state))
+  for (let i = 0; i < 8; i++) {
+    try {
+      await tool.operations.exec('echo same-command', '/tmp', { onData: () => {}, timeout: 5 })
+    } catch {
+      /* expected */
+    }
+  }
+  const out = []
+  const r = await tool.operations.exec('echo same-command', '/tmp', {
+    onData: (d) => out.push(d.toString()),
+    timeout: 5,
+  })
+  check(r.exitCode === 1, 'fail gate: repeated shell-start failures stop the command')
+  check(out.join('').includes('连续失败'), 'fail gate: breaker message reaches the model')
+  check(state.baseCalls === 8, 'fail gate: breaker fires before the 9th shell attempt')
+}
+
+console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${failed} failed)`)
+if (failed) process.exit(1)

@@ -28,7 +28,7 @@ function noteFor(platform: NodeJS.Platform, shellPath: string | null, source: Sh
     if (shellPath) {
       return 'bash tool host=Git Bash/MSYS-style; native Win cmds: powershell.exe/cmd.exe -NoProfile -Command ... inside bash。若 Git bash 在沙箱启动崩溃 (0xC0000022)，工具会自动降级 cmd.exe 并在输出中标注，届时请按标注使用 cmd 语法。'
     }
-    return 'bash path unresolved at start; still probe bash once; on hard fail report install Git Bash — do not invent no-shell。若 Git bash 在沙箱启动崩溃 (0xC0000022)，工具会自动降级 cmd.exe 并在输出中标注，届时请按标注使用 cmd 语法。'
+    return 'this machine has no bash (no Git Bash / MSYS in PATH): the bash tool runs through the native shell ladder (PowerShell 7 → Windows PowerShell 5.1 → cmd.exe, picked automatically) and prefixes the first result of a session with ⚠ naming the chosen shell — follow that hint and use that shell\'s own syntax (POSIX ls/cat/grep do not exist there)。若 Git bash 在沙箱启动崩溃 (0xC0000022)，工具会自动降级到阶梯下一个 shell 并在输出中标注。'
   }
   if (shellPath) {
     return `POSIX shell via ${source}; prefer POSIX; retry from stderr`

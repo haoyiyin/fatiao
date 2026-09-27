@@ -8,6 +8,7 @@ import { ensureCustomProvidersRegistered } from '../modelAuth'
 import { buildSystemPrompt } from '../systemPrompt'
 import { detectShellRuntime } from '../shellDetect'
 import { traceCategoryField, safeSystemPromptPreview } from '../traceEvents'
+import { toolResultText } from '../toolResultText'
 import type { AgentEvent } from '../types'
 import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import { classifyAgentError } from '../agentErrors'
@@ -814,7 +815,9 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
           },
           ok: !e.isError,
           result: e.result,
-          message: e.isError ? String(e.result) : undefined,
+          // N2: pi error results are `{content:[{type:'text',text}]}` — String() would
+          // ship "[object Object]" to the renderer's failed tool row.
+          message: e.isError ? toolResultText(e.result) : undefined,
         })
       }
     }

@@ -1,0 +1,165 @@
+/**
+ * Windows shell ladder: Git Bash → PowerShell 7 → Windows PowerShell → cmd.exe.
+ *
+ * Why this exists: pi's `createLocalBashOperations` resolves the shell at EXEC
+ * time and throws `No bash shell found` on a Windows box without Git Bash, so
+ * the bash tool was 100% dead for those users. We hand pi our own operations,
+ * so the choice of shell is ours — and so is the fallback chain.
+ *
+ * Pure (node:fs / node:child_process probing only): no electron, so
+ * shellLadder.selfcheck can assert order / argv / hints without a shell.
+ */
+import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+
+export type ShellKind = 'git-bash' | 'posix' | 'pwsh' | 'powershell' | 'cmd'
+
+export type ShellCandidate = {
+  kind: ShellKind
+  path: string
+}
+
+export type ShellLadderOptions = {
+  platform?: NodeJS.Platform
+  preferredShell?: string | null
+  /** undefined = probe the system; null = force-absent (selfcheck injection). */
+  pwshPath?: string | null
+  windowsPowerShellPath?: string | null
+  cmdPath?: string | null
+}
+
+export function shellLabel(kind: ShellKind): string {
+  switch (kind) {
+    case 'git-bash':
+      return 'Git Bash'
+    case 'pwsh':
+      return 'PowerShell 7'
+    case 'powershell':
+      return 'Windows PowerShell 5.1'
+    case 'cmd':
+      return 'cmd.exe'
+    default:
+      return 'bash'
+  }
+}
+
+/**
+ * One-time hint prepended to the first command result so the model stops
+ * reaching for POSIX syntax the chosen shell cannot run. Empty for bash.
+ */
+export function shellNote(kind: ShellKind): string {
+  switch (kind) {
+    case 'pwsh':
+      return '⚠ 当前终端 shell = PowerShell 7（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；管道与 && 可用。'
+    case 'powershell':
+      return '⚠ 当前终端 shell = Windows PowerShell 5.1（不是 bash）：ls/cat/rm/cp 是对应 cmdlet 的内置别名可用，但 POSIX 参数（ls -l）无效；&& 不支持，请用 ; 或分两条命令。'
+    case 'cmd':
+      return '⚠ 当前终端 shell = cmd.exe（不是 bash）：命令请用 cmd 语法 (dir/type/echo/copy/findstr)，勿用 POSIX (ls/cat/grep)。'
+    default:
+      return ''
+  }
+}
+
+/** argv for `<shell> <argv...> <command>` — cmd needs /d /s /c (pi's `-c` is interactive for cmd). */
+export function shellArgv(kind: ShellKind, command: string): string[] {
+  if (kind === 'cmd') return ['/d', '/s', '/c', command]
+  if (kind === 'pwsh' || kind === 'powershell') {
+    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]
+  }
+  return ['-c', command]
+}
+
+/**
+ * pi's getShellConfig(customShellPath) requires an absolute existing path —
+ * a bare `sh` makes it throw `Custom shell path not found: sh`. Bare names are
+ * dropped so pi resolves its own unix fallback instead.
+ */
+export function isResolvableShellPath(p: string | null | undefined): boolean {
+  return !!p && /[\\/]/.test(p)
+}
+
+/** First `where`/`which` hit that actually exists on disk. */
+export function whereFirst(exe: string): string | null {
+  const finder = process.platform === 'win32' ? 'where' : 'which'
+  try {
+    const r = spawnSync(finder, [exe], { encoding: 'utf-8', timeout: 5000, windowsHide: true })
+    if (r.status !== 0 || !r.stdout) return null
+    const first = r.stdout.trim().split(/\r?\n/)[0]
+    if (!first) return null
+    // unix: `which` may point at a shell function / alias — trust only real files
+    return process.platform === 'win32' ? (existsSync(first) ? first : null) : first
+  } catch {
+    return null
+  }
+}
+
+export function findPwshPath(): string | null {
+  const onPath = whereFirst('pwsh.exe')
+  if (onPath) return onPath
+  const pf = process.env.ProgramFiles
+  const hard = pf ? `${pf}\\PowerShell\\7\\pwsh.exe` : null
+  return hard && existsSync(hard) ? hard : null
+}
+
+export function findWindowsPowerShellPath(): string | null {
+  const root = process.env.SystemRoot || 'C:\\Windows'
+  const p = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+  return existsSync(p) ? p : null
+}
+
+/** cmd.exe without the FATIAO_FS_ROOTS sandbox gate (ComSpec → System32 fallback). */
+export function resolveCmdExePath(platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== 'win32') return null
+  const comspec = process.env.ComSpec || process.env.COMSPEC
+  if (comspec && existsSync(comspec)) return comspec
+  const fallback = 'C:\\Windows\\System32\\cmd.exe'
+  return existsSync(fallback) ? fallback : null
+}
+
+/**
+ * Ladder for this machine. Order = best → last resort; bashGuard walks it,
+ * advancing on evidence that the current shell cannot start. Non-Windows keeps
+ * a single POSIX candidate (pi resolves bash/sh itself when the path is bare).
+ */
+export function buildShellCandidates(opts: ShellLadderOptions = {}): ShellCandidate[] {
+  const platform = opts.platform ?? process.platform
+  const preferred = (opts.preferredShell ?? null)?.trim() || null
+
+  if (platform !== 'win32') {
+    return [{ kind: 'posix', path: preferred ?? 'sh' }]
+  }
+
+  const out: ShellCandidate[] = []
+  const push = (kind: ShellKind, path: string | null): void => {
+    if (!path) return
+    if (out.some((c) => c.path.toLowerCase() === path.toLowerCase())) return
+    out.push({ kind, path })
+  }
+
+  // A caller-supplied shell is trusted as-is (shellDetect already verified it;
+  // a stale path simply fails at exec and the ladder advances past it).
+  if (preferred) {
+    push(/(?:^|[\\/])cmd\.exe$/i.test(preferred) ? 'cmd' : 'git-bash', preferred)
+  }
+  push('pwsh', opts.pwshPath !== undefined ? opts.pwshPath : findPwshPath())
+  push('powershell', opts.windowsPowerShellPath !== undefined ? opts.windowsPowerShellPath : findWindowsPowerShellPath())
+  push('cmd', opts.cmdPath !== undefined ? opts.cmdPath : resolveCmdExePath(platform))
+  // Safety net: a Windows box always has ONE of these. Never hand back an empty
+  // ladder — an empty list would crash the walker instead of failing a command.
+  if (out.length === 0) out.push({ kind: 'cmd', path: 'cmd.exe' })
+  return out
+}
+
+/** First shell the machine has no bash for: the model must be told what it got. */
+export function buildShellFloorText(kind: ShellKind): string {
+  return `⚠ 本机没有 bash（未安装 Git Bash），终端命令由 ${shellLabel(kind)} 执行。${shellNote(kind)}`
+}
+
+export function buildShellSwitchText(from: ShellKind, to: ShellKind): string {
+  return `⚠ ${shellLabel(from)} 启动失败（进程崩溃/系统限制），已自动切换到 ${shellLabel(to)}。${shellNote(to)}`
+}
+
+/** Model-facing bash tool description for a non-bash shell (undefined = leave pi's text). */
+export function shellToolDescriptionNote(kind: ShellKind): string | undefined {
+  return kind === 'git-bash' || kind === 'posix' ? undefined : shellNote(kind)
+}

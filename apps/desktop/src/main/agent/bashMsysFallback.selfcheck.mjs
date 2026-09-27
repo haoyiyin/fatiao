@@ -90,6 +90,9 @@ check(buildMsysFallbackCrashText().includes('管理员'), 'fallback-crash text w
 check(buildMsysFallbackCrashText().includes('cmd.exe 备用通道也返回崩溃特征'), 'fallback-crash text keeps the crash hint')
 
 // ── helpers for exec tests ──
+// Deterministic ladder for behavioral asserts: no pwsh / Windows PowerShell →
+// the ladder's fallback target is always cmd.exe, regardless of the host box.
+const CMD_LADDER = { pwshPath: null, windowsPowerShellPath: null }
 function makeMockPi(baseExec, cmdExec) {
   let baseCalls = 0
   let cmdCalls = 0
@@ -184,7 +187,7 @@ async function testExecFallback() {
     // We can't easily mock createCmdOperations, so test via real cmd path exists check
     const cmdPath = resolveCmdExePath()
     if (cmdPath) {
-      const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, mockPi)
+      const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, mockPi, CMD_LADDER)
       collected.length = 0
       const r = await tool.operations.exec('echo hi', 'C:\\Windows\\Temp', {
         onData: (d) => collected.push(d.toString()),
@@ -301,7 +304,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
       },
     }),
   }
-  const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, mockPi)
+  const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, mockPi, CMD_LADDER)
   await tool.operations.exec('echo hi', 'C:\\Windows\\Temp', { onData: () => {}, timeout: 5 })
   check(__isGitBashCrashedForTest() === true, 'memo: set after first fallback')
   baseCalls = 0
@@ -314,19 +317,17 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   console.log('SKIP: memo second-call test (non-win32 or no cmd)')
 }
 
-// Memo double-crash: pure-logic contract (platform-independent)
+// Source guard: the ladder buffers output whenever a hint must be printed first,
+// so the annotation can never land after the command's own output.
 {
-  const memoCrashOut = crashOut
-  const wouldBeDoubleCrash = detectMsysSandboxCrash(memoCrashOut, 3221225477)
-  check(wouldBeDoubleCrash === true, 'memo double-crash: crash signature detected for suppression')
-  // Old buggy pattern must be gone: direct streaming wrapper, not buffered
   const { readFileSync: _rf } = await import('node:fs')
   const guardSrc = _rf(new URL('./bashGuard.ts', import.meta.url), 'utf-8')
-  const memoIdx = guardSrc.indexOf('gitBashCrashed && fallbackEnabled')
-  const memoEnd = guardSrc.indexOf('const base = getBaseOps()', memoIdx)
-  const memoSlice = guardSrc.slice(memoIdx, memoEnd !== -1 ? memoEnd : memoIdx + 1500)
-  // ponytail fix: old check was `!includes('wrapOnData')||includes('fbBuffers')` tautology via fbWrapOnData
-  check(!memoSlice.includes('opts.onData(data)'), 'memo path: no direct opts.onData(data) streaming (buffer-then-annotate)')
+  const attemptIdx = guardSrc.indexOf('const attempt = async')
+  const flushIdx = guardSrc.indexOf('const flush = (a: Attempt)')
+  const slice = attemptIdx !== -1 && flushIdx > attemptIdx ? guardSrc.slice(attemptIdx, flushIdx) : ''
+  check(slice.length > 0, 'ladder attempt helper present (source guard)')
+  check(slice.includes('held.push(data)'), 'ladder: buffered output held until the hint is printed')
+  check(slice.includes('else opts.onData(data)'), 'ladder: still streams live when nothing is pending')
 }
 
 // ── P2-C/D behavioral asserts (win32 real cmd, memo path) ──
@@ -341,7 +342,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   {
     __resetGitBashCrashedForTest()
     __setGitBashCrashedForTest(true)
-    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi, CMD_LADDER)
     const out = []
     const r = await tool.operations.exec('echo NtCreateDirectoryObject msys-2.0 & exit 3221225477', 'C:\\Windows\\Temp', {
       onData: (d) => out.push(d.toString()),
@@ -367,7 +368,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
         async exec() { return { exitCode: 3221225794 } }, // bare 0xC0000142, empty output
       }),
     }
-    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, crashBasePi)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, crashBasePi, CMD_LADDER)
     const out = []
     const r = await tool.operations.exec('echo NtCreateDirectoryObject msys-2.0 & exit 3221225477', 'C:\\Windows\\Temp', {
       onData: (d) => out.push(d.toString()),
@@ -385,7 +386,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   {
     __resetGitBashCrashedForTest()
     __setGitBashCrashedForTest(true)
-    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi, CMD_LADDER)
     const out = []
     let threw = null
     try {
@@ -404,7 +405,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   {
     __resetGitBashCrashedForTest()
     __setGitBashCrashedForTest(true)
-    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi, CMD_LADDER)
     const ac = new AbortController()
     ac.abort()
     let threw = null
@@ -422,7 +423,7 @@ if (process.platform === 'win32' && resolveCmdExePath()) {
   {
     __resetGitBashCrashedForTest()
     __setGitBashCrashedForTest(true)
-    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi)
+    const tool = createBashWithHardTimeout('C:\\Windows\\Temp', undefined, dummyPi, CMD_LADDER)
     let threw = null
     try {
       await tool.operations.exec('echo hi', 'C:\\no_such_dir_fatiao_p2a_probe_29384', {

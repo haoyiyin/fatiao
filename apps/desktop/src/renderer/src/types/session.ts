@@ -231,6 +231,9 @@ export type SessionAction =
       toolName: string
       toolOk: boolean
       toolValue?: unknown
+      /** N2: error text for a failed row (pi wraps it as {content:[{text}]} — the
+       * host flattens it). Without it the collapsed row can only say "failed". */
+      content?: string
       runId?: string
       turnId?: string
       /** Slice 1B: exact tool-call identity. When non-empty the reducer matches

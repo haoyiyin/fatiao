@@ -1,24 +1,34 @@
 import { spawn } from 'node:child_process'
-import { accessSync, constants, existsSync } from 'node:fs'
+import { accessSync, constants } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { BashOperations } from '@earendil-works/pi-coding-agent'
 import { createBashFailGate, BASH_MAX_FAILURES } from './bashFailGate'
+import {
+  buildShellCandidates,
+  buildShellFloorText,
+  buildShellSwitchText,
+  isResolvableShellPath,
+  resolveCmdExePath,
+  shellArgv,
+  shellToolDescriptionNote,
+  type ShellCandidate,
+  type ShellKind,
+} from './shellLadder'
 
-/** Resolve cmd.exe path without FATIAO_FS_ROOTS gate (ComSpec → fallback). */
-export function resolveCmdExePath(): string | undefined {
-  if (process.platform !== 'win32') return undefined
-  const comspec = process.env.ComSpec || process.env.COMSPEC
-  if (comspec && existsSync(comspec)) return comspec
-  const fallback = 'C:\\Windows\\System32\\cmd.exe'
-  return existsSync(fallback) ? fallback : undefined
-}
+// Kept exported at the historical path (selfchecks import it from here).
+export { resolveCmdExePath }
 
 /** argv after cmd.exe — pi getShellConfig always uses `-c`, which cmd treats as interactive. */
 export function cmdExecArgv(command: string): string[] {
-  return ['/d', '/s', '/c', command]
+  return shellArgv('cmd', command)
 }
 
-function createCmdOperations(cmdPath: string): BashOperations {
+/**
+ * Spawn a non-bash shell (cmd / PowerShell) with the argv its CLI expects.
+ * Used both as the picked shell when the machine has no bash and as the
+ * fallback target when a shell cannot start.
+ */
+function createSpawnOperations(cand: ShellCandidate): BashOperations {
   return {
     async exec(command, cwd, { onData, signal, timeout, env }) {
       if (signal?.aborted) throw new Error('aborted')
@@ -27,7 +37,7 @@ function createCmdOperations(cmdPath: string): BashOperations {
       } catch {
         throw new Error(`Working directory does not exist: ${cwd}\nCannot execute bash commands.`)
       }
-      const child = spawn(cmdPath, cmdExecArgv(command), {
+      const child = spawn(cand.path, shellArgv(cand.kind, command), {
         cwd,
         env: env ?? process.env,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -169,7 +179,9 @@ function fallbackEnabled(): boolean {
   return process.env.FATIAO_BASH_CMD_FALLBACK !== '0'
 }
 
-// Module-level memo: once Git bash crashes, subsequent calls go straight to cmd.
+// Module-level memo: the ladder's FIRST rung is known-broken in this process
+// (historically Git Bash under the sandbox token) → later calls start one step
+// down instead of paying the crash again. Cleared when the whole ladder fails.
 let gitBashCrashed = false
 export function __resetGitBashCrashedForTest(): void {
   gitBashCrashed = false
@@ -186,22 +198,46 @@ export type PiBashFns = {
   createLocalBashOperations: (opts?: { shellPath?: string }) => BashOperations
 }
 
+export type ShellLadderOption = {
+  platform?: NodeJS.Platform
+  pwshPath?: string | null
+  windowsPowerShellPath?: string | null
+  cmdPath?: string | null
+}
+
+/**
+ * The bash tool, backed by the best shell this machine actually has.
+ *
+ * Shell selection is the N1 fix: pi resolves the shell at exec time and throws
+ * `No bash shell found` on Windows without Git Bash, so the tool was dead there.
+ * We own the operations, so we walk our own ladder (git-bash → pwsh →
+ * powershell → cmd) and advance on evidence that a shell cannot start.
+ */
 export function createBashWithHardTimeout(
   cwd: string,
   shellPath?: string,
   piFns?: PiBashFns,
+  ladderOpts?: ShellLadderOption,
 ) {
   const { createBashTool, createLocalBashOperations } = piFns ?? getPiBashTools()
   const gate = createBashFailGate()
+  const isWin = (ladderOpts?.platform ?? process.platform) === 'win32'
+  const candidates = buildShellCandidates({ ...ladderOpts, preferredShell: shellPath ?? null })
+  const preferred = candidates[0]
+  // One-time per session: tell the model which shell it got when there is no bash.
+  let floorNoted = false
 
-  // Helper to build base ops (for fallback path, memo path, or normal path)
-  const getBaseOps = (): BashOperations =>
-    createLocalBashOperations(shellPath ? { shellPath } : undefined)
+  const opsFor = (c: ShellCandidate): BashOperations =>
+    c.kind === 'git-bash' || c.kind === 'posix'
+      ? createLocalBashOperations(isResolvableShellPath(c.path) ? { shellPath: c.path } : undefined)
+      : createSpawnOperations(c)
 
-  const getCmdOps = (): BashOperations | null => {
-    const cmdPath = resolveCmdExePath()
-    return cmdPath ? createCmdOperations(cmdPath) : null
-  }
+  /** Memo = the Git Bash candidate is known-broken process-wide → start one step down. */
+  const memoApplies = (): boolean =>
+    gitBashCrashed && fallbackEnabled() && preferred.kind === 'git-bash'
+
+  const switchText = (from: ShellKind, to: ShellKind): string =>
+    from === 'git-bash' && to === 'cmd' ? buildMsysFallbackText() : buildShellSwitchText(from, to)
 
   const operations: BashOperations = {
     async exec(command, c, opts) {
@@ -220,98 +256,98 @@ export function createBashWithHardTimeout(
         return { exitCode: 1 }
       }
 
-      // Memo: if we already know bash is broken, go straight to cmd
-      // ponytail: unified with non-memo path — buffer first, annotate only after confirming cmd didn't double-crash
-      if (gitBashCrashed && fallbackEnabled()) {
-        const cmdOps = getCmdOps()
-        if (cmdOps) {
-          const fbChunks: string[] = []
-          const fbBuffers: Buffer[] = []
-          const fbWrapOnData = (data: Buffer) => {
-            fbChunks.push(data.toString('utf-8'))
-            fbBuffers.push(data)
-          }
-          let r: { exitCode: number | null }
-          try {
-            r = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: fbWrapOnData })
-          } catch (e) {
-            if (e instanceof Error && /^(timeout:|aborted$|Working directory)/.test(e.message)) {
-              for (const b of fbBuffers) opts.onData(b)
-              throw e
-            }
-            return { exitCode: 1 }
-          }
-          const fbOutput = fbChunks.join('')
-          if (detectMsysSandboxCrash(fbOutput, r.exitCode)) {
-            gitBashCrashed = false
-            opts.onData(Buffer.from(`\n${buildMsysFallbackCrashText()}\n`, 'utf-8'))
-            for (const b of fbBuffers) opts.onData(b)
-            return r
-          }
-          opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))
-          for (const b of fbBuffers) opts.onData(b)
-          gate.record(command, r.exitCode)
-          if (detectSandboxDenial(fbOutput)) {
-            opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
-          }
-          return r
+      // One shell attempt. `held` buffers output whenever a hint must be printed
+      // first, so the annotation can never end up after the command's own output.
+      type Attempt = { exitCode: number | null; output: string; threw: unknown; held: Buffer[] }
+      const attempt = async (cand: ShellCandidate, buffered: boolean): Promise<Attempt> => {
+        const chunks: string[] = []
+        const held: Buffer[] = []
+        const onChunk = (data: Buffer): void => {
+          chunks.push(data.toString('utf-8'))
+          if (buffered) held.push(data)
+          else opts.onData(data)
+        }
+        try {
+          const r = await opsFor(cand).exec(command, c, { ...opts, timeout: t, onData: onChunk })
+          return { exitCode: r.exitCode, output: chunks.join(''), threw: null, held }
+        } catch (e) {
+          return { exitCode: null, output: chunks.join(''), threw: e, held }
         }
       }
-
-      const base = getBaseOps()
-      const chunks: string[] = []
-      const wrapOnData = (data: Buffer) => {
-        chunks.push(data.toString('utf-8'))
-        opts.onData(data)
+      const flush = (a: Attempt): void => {
+        for (const b of a.held) opts.onData(b)
       }
-      const r = await base.exec(command, c, { ...opts, timeout: t, onData: wrapOnData })
-      gate.record(command, r.exitCode)
-
-      const output = chunks.join('')
-      if (detectSandboxDenial(output)) {
-        opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
+      const say = (text: string | null): void => {
+        if (text) opts.onData(Buffer.from(`${text}\n`, 'utf-8'))
       }
 
-      // Check for MSYS sandbox crash — fallback to cmd
-      if (fallbackEnabled() && detectMsysSandboxCrash(output, r.exitCode)) {
-        const cmdOps = getCmdOps()
-        if (cmdOps) {
-          // Buffer fallback output; only stream + annotate if not double-crash
-          const fbChunks: string[] = []
-          const fbBuffers: Buffer[] = []
-          const fbWrapOnData = (data: Buffer) => {
-            fbChunks.push(data.toString('utf-8'))
-            fbBuffers.push(data)
+      let i = memoApplies() ? 1 : 0
+      let prevKind: ShellKind | null = null
+      let first: Attempt | null = null
+
+      for (;;) {
+        const cand = candidates[i]
+        const floorHint =
+          !prevKind && i === 0 && isWin && !floorNoted && !!shellToolDescriptionNote(cand.kind)
+        const hint = prevKind
+          ? switchText(prevKind, cand.kind)
+          : i > 0
+            ? switchText(preferred.kind, cand.kind)
+            : floorHint
+              ? buildShellFloorText(cand.kind)
+              : null
+        if (floorHint) floorNoted = true
+
+        const res = await attempt(cand, hint !== null)
+        if (first === null) first = res
+
+        if (res.threw) {
+          const msg = res.threw instanceof Error ? res.threw.message : String(res.threw)
+          // timeout/abort/missing-cwd are the command's fault, not the shell's.
+          const shellDidNotStart = !/^(timeout:|aborted$|Working directory)/.test(msg)
+          // A user abort is not a command failure — never feed it to the breaker.
+          if (!/^aborted$/.test(msg)) gate.record(command, 1)
+          if (shellDidNotStart && fallbackEnabled() && i + 1 < candidates.length) {
+            if (i === 0) gitBashCrashed = true
+            prevKind = cand.kind
+            i++
+            continue
           }
-          let fbResult: { exitCode: number | null }
-          try {
-            fbResult = await cmdOps.exec(command, c, { ...opts, timeout: t, onData: fbWrapOnData })
-          } catch {
-            return r as { exitCode: number | null }
-          }
-          const fbOutput = fbChunks.join('')
-          if (detectMsysSandboxCrash(fbOutput, fbResult.exitCode)) {
-            // Both shells crashed: keep both raw outputs, never set the memo,
-            // and give the model an actionable next step.
-            opts.onData(Buffer.from(`\n${buildMsysFallbackCrashText()}\n`, 'utf-8'))
-            for (const b of fbBuffers) opts.onData(b)
-            return r
-          }
-          gitBashCrashed = true
-          // Annotate before replaying buffered fallback output so toolResult is前置
-          opts.onData(Buffer.from(`${buildMsysFallbackText()}\n`, 'utf-8'))
-          for (const b of fbBuffers) opts.onData(b)
-          if (detectSandboxDenial(fbOutput)) {
-            opts.onData(Buffer.from(`\n${buildSandboxDenialText()}\n`, 'utf-8'))
-          }
-          gate.record(command, fbResult.exitCode)
-          return fbResult
+          say(hint)
+          flush(res)
+          throw res.threw
         }
-      }
 
-      return r
+        const crashed = detectMsysSandboxCrash(res.output, res.exitCode)
+        if (crashed && fallbackEnabled() && i + 1 < candidates.length) {
+          if (i === 0) gitBashCrashed = true
+          prevKind = cand.kind
+          i++
+          continue
+        }
+        if (crashed && i > 0) {
+          gitBashCrashed = false
+          if (isWin) {
+            // Every shell we tried failed to start (memo start counts as tried).
+            say(buildMsysFallbackCrashText())
+            flush(res)
+            return { exitCode: (first ?? res).exitCode }
+          }
+        }
+
+        say(hint)
+        flush(res)
+        gate.record(command, res.exitCode)
+        if (detectSandboxDenial(res.output)) say(buildSandboxDenialText())
+        return { exitCode: res.exitCode }
+      }
     },
   }
 
-  return createBashTool(cwd, { operations })
+  const tool = createBashTool(cwd, { operations }) as { description?: string }
+  const descNote = shellToolDescriptionNote(preferred.kind)
+  if (isWin && descNote && typeof tool?.description === 'string') {
+    tool.description = `${tool.description}\n\n${descNote}`
+  }
+  return tool
 }

@@ -130,6 +130,9 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
     }
   })()
   const resultText = (() => {
+    // N2: the host already flattened pi's error envelope into plain text —
+    // never JSON-dump `{content:[{type:'text',text}]}` at the user.
+    if (message.toolOk === false && message.content) return message.content
     if (message.toolValue == null) return message.toolOk === false ? message.content || '' : ''
     if (typeof message.toolValue === 'string') return message.toolValue
     try {
@@ -181,7 +184,7 @@ export function ToolCallRow({ message }: { message: Message }): JSX.Element {
           )
         ) : ok === false && message.content ? (
           <span className="ft-tool-row-summary" title={message.content}>
-            {message.content.slice(0, 60)}
+            {(message.content.split('\n')[0] ?? message.content).slice(0, 60)}
           </span>
         ) : cat === 'terminal' && commandText ? (
           <span className="ft-tool-row-summary" title={commandText}>

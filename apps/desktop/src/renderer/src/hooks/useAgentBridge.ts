@@ -836,6 +836,9 @@ function applyAgentEvent(
       silent,
       toolOk: event.ok ?? false,
       toolValue: event.result,
+      // N2: host-flattened error text — the collapsed row shows its first line
+      // instead of a bare "failed" (producers ship `message` only on isError).
+      ...(typeof event.message === 'string' && event.message ? { content: event.message } : {}),
       runId: event.runId,
       ...(endCallId ? { toolCallId: endCallId } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {})
