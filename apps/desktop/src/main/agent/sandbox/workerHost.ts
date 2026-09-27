@@ -26,7 +26,7 @@ import { spawnSandboxedWorker, resolveWorkerScriptPath, type SandboxChild } from
 import { stdinSupportsDrain } from './sandboxStdin'
 import { startEgressProxy } from './egressProxy'
 import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, ensureLowIlLabels, handleHostToolCall } from './hostRunner'
-import { resolveSessionCwd } from '../../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
 import { listEnabledPluginProviders, listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
@@ -897,6 +897,10 @@ function runOnEntry(
     }
 
     const toolParametersHash = hashToolParameters(toolParameters)
+    // The worker may write outside the cwd: its pi transcripts live in the
+    // dataRoot session folder, and pack stores (todo/subagent snapshots) write
+    // there too. Both the project cwd and the session folder are sandbox roots.
+    const sessionStoreDir = resolveSessionAbsolutePath(sessionId) ?? sessionCwd
     return {
       type: 'start',
       goal,
@@ -915,6 +919,7 @@ function runOnEntry(
       piSessionDir,
       roots: [
         sessionCwd,
+        sessionStoreDir,
         piSessionDir,
         privateTmp,
         ...(capabilityEnabled(dr, 'memory') ? [join(dr, 'agent')] : []),
@@ -1112,7 +1117,8 @@ export async function runSandboxedWorker(
   }
 
   const sessionCwd = resolveSessionCwd(sessionId, dr)
-  const piSessionDir = resolvePiSessionDir(sessionCwd)
+  // Transcripts go to the dataRoot session folder, never the picked project.
+  const piSessionDir = resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
   mkdirSync(sessionCwd, { recursive: true })
   mkdirSync(piSessionDir, { recursive: true })
 
@@ -1527,7 +1533,7 @@ export async function warmupPool(opts: WarmupPoolOpts): Promise<PoolEntry> {
     }
     const warmRunId = randomUUID()
     const sessionCwd = resolveSessionCwd(sessionId, dr)
-    const piSessionDir = resolvePiSessionDir(sessionCwd)
+    const piSessionDir = resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd)
     mkdirSync(sessionCwd, { recursive: true })
     mkdirSync(piSessionDir, { recursive: true })
 

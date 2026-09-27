@@ -29,7 +29,7 @@ import { mkdirSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import { agentDir as resolveAgentDir } from './agentPaths'
-import { resolveSessionCwd } from '../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath } from '../session/store'
 import { openPiSessionManager, findLastUserEntryParentId, resolvePiSessionDir, rederiveAgentContext } from './piSessionStore'
 import { setBridgeDataRoot } from './bridgePolicy'
 import { clearRun } from './toolCircuitBreaker'
@@ -294,7 +294,7 @@ export async function runPiGoal(
     sessionCwd,
     agentDir,
     dataRoot,
-    piSessionDir: resolvePiSessionDir(sessionCwd),
+    piSessionDir: resolvePiSessionDir(resolveSessionAbsolutePath(sessionId) ?? sessionCwd),
     provider: llm.provider,
     model: llm.model,
     bridgedToolCount: bridgedToolNames.length,

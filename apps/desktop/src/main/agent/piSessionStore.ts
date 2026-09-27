@@ -1,5 +1,5 @@
 import { mkdirSync, readdirSync, renameSync } from 'fs'
-import { join, relative, resolve, basename } from 'path'
+import { join, basename } from 'path'
 import type { SessionManager } from '@earendil-works/pi-coding-agent'
 
 export function resolvePiSessionDir(sessionCwd: string): string {
@@ -73,25 +73,17 @@ export function findLastUserEntryParentId(manager: SessionManager): LastUserEntr
 
 /**
  * Open a disk-backed session manager for the given session CWD.
- * If piSessionDir is provided, use it directly (still mkdir).
- * Guard: if both sessionCwd and piSessionDir are provided, assert
- * piSessionDir is under sessionCwd (path.relative must not contain '..').
+ *
+ * `piSessionDir` is the storage folder for the transcripts and is expected to
+ * live in the session's dataRoot folder — NOT under `sessionCwd` when the
+ * session is project-bound (the agent's cwd is the user's project, and the
+ * project must stay clean; the two paths are intentionally unrelated).
+ * Without an explicit dir, fall back to `<cwd>/pi-sessions` (legacy layout).
  */
 export async function openPiSessionManager(sessionCwd: string, piSessionDir?: string): Promise<SessionManager> {
   // Phase 1 peel: pi is ESM-only — dynamic import; require() would throw ERR_REQUIRE_ESM.
   const { SessionManager } = await import('@earendil-works/pi-coding-agent')
   const dir = piSessionDir ?? resolvePiSessionDir(sessionCwd)
-
-  // ponytail: skip containment check when sessionCwd is empty/root; 
-  // on Windows normalized drives may misalign — only warn.
-  if (piSessionDir && sessionCwd) {
-    const rel = relative(resolve(sessionCwd), resolve(piSessionDir))
-    if (rel.startsWith('..')) {
-      // not under sessionCwd — log and fall back to default
-      console.warn(`[fatiao] piSessionDir ${piSessionDir} not under sessionCwd ${sessionCwd}, falling back`)
-      return await openPiSessionManager(sessionCwd)
-    }
-  }
 
   mkdirSync(dir, { recursive: true })
   try {

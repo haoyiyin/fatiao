@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { randomUUID, createHash } from 'crypto'
 import { join, resolve, relative, isAbsolute, basename, sep } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, unlinkSync } from 'fs'
 import {
@@ -61,18 +61,23 @@ function resolveSessionDirAbs(relativeDir: string): string {
 }
 
 /**
- * Absolute session directory for an index entry.
- * - project-bound entry (`projectPath` set) → the user's folder, NO sessions-root
- *   jail and NO `relativeDir` interpretation. `relativeDir` holds the same
- *   absolute path as a sentinel; it is never resolved on its own.
- * - normal entry → the jailed `relativeDir` under dataRoot/sessions.
+ * Session storage dir for an index entry: the dataRoot/sessions folder that owns
+ * its transcripts, ui-events and uploads. `entry.projectPath` is only the agent's
+ * cwd — never this directory (mainstream layout: agent state lives in the user
+ * data dir, the user's project stays clean).
  */
-function resolveEntryDirAbs(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string {
-  if (entry.projectPath) {
-    if (!isAbsolute(entry.projectPath)) throw new Error('Invalid projectPath')
-    return resolve(entry.projectPath)
-  }
+function resolveEntryDirAbs(entry: Pick<SessionIndexEntry, 'relativeDir'>): string {
   return resolveSessionDirAbs(entry.relativeDir)
+}
+
+/** Readable, collision-free group folder for a project's sessions. */
+function projectGroupName(projectAbs: string): string {
+  const base = (basename(projectAbs) || 'project')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .slice(0, 40) || 'project'
+  const hash = createHash('sha1').update(projectAbs).digest('hex').slice(0, 8)
+  return `${base}-${hash}`
 }
 
 // ── Types ──
@@ -509,17 +514,11 @@ export function pruneOrphanSessionDirs(now: number = Date.now()): string[] {
   if (!existsSync(root)) return []
   const items = loadIndex().items
   const indexed = new Set(items.map((it) => it.relativeDir.replace(/\\/g, '/')))
-  // Project folders are the user's — never scan or remove them, even if one was
-  // chosen inside dataRoot/sessions.
-  const projectDirs = items
-    .filter((it) => Boolean(it.projectPath))
-    .map((it) => resolve(it.projectPath as string))
   const pruned: string[] = []
   for (const name of readdirSync(root)) {
     if (name === 'index.json' || name === STAGING_DIRNAME || name === 'steam_autocloud.vdf') continue
     if (indexed.has(name)) continue
     const abs = join(root, name)
-    if (projectDirs.some((p) => p === abs || p.startsWith(abs + sep))) continue
     try {
       if (!statSync(abs).isDirectory()) continue
       if (now - statSync(abs).mtimeMs <= PRUNE_MIN_AGE_MS) continue
@@ -542,11 +541,6 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
   const pruned: string[] = []
   const keep: SessionIndexEntry[] = []
   for (const it of idx.items) {
-    // Project-bound sessions are never candidates: their folder is the user's.
-    if (it.projectPath) {
-      keep.push(it)
-      continue
-    }
     let drop = false
     try {
       const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
@@ -721,12 +715,10 @@ export function ensureSessionDir(
       !sessionHasTranscript(existing)
     ) {
       const projectAbs = normalizeProjectPath(projectPath)
-      const promoted: SessionIndexEntry = {
-        ...existing,
-        relativeDir: projectAbs,
-        projectPath: projectAbs,
-        folderName: basename(projectAbs) || projectAbs,
-      }
+      // Binding = the field only. The session folder already exists under
+      // dataRoot/sessions (a background reader created it); the project folder
+      // is the agent's cwd, never the storage dir.
+      const promoted: SessionIndexEntry = { ...existing, projectPath: projectAbs }
       try {
         const idx = loadIndex()
         const at = idx.items.findIndex((it) => it.sessionId === safe)
@@ -738,13 +730,14 @@ export function ensureSessionDir(
         // best-effort; the original entry stays so the run still starts
       }
       backfillIndexTitle(safe, firstMessage)
-      try { moveStagedUploads(safe, projectAbs) } catch { /* staging is best-effort */ }
+      const promotedAbs = resolveEntryDirAbs(promoted)
+      try { moveStagedUploads(safe, promotedAbs) } catch { /* staging is best-effort */ }
       return {
         sessionId: safe,
-        relativeDir: projectAbs,
+        relativeDir: existing.relativeDir,
         createdDate: existing.createdDate,
-        folderName: promoted.folderName,
-        absolutePath: projectAbs,
+        folderName: existing.folderName,
+        absolutePath: promotedAbs,
         recreated: false,
       }
     }
@@ -772,38 +765,42 @@ export function ensureSessionDir(
     return { ...result, recreated: true }
   }
 
-  // Project-bound session: the user's folder IS the session dir. No
-  // `sessions/<date>/<name>` allocation, nothing created under dataRoot/sessions.
+  const now = new Date()
+  const createdDate = dateStampLocal(now)
+  const folderName = sessionFolderName(now)
+
+  // Project-bound session: the project folder is the agent's cwd; the session
+  // folder still lives under dataRoot/sessions, grouped per project so a
+  // project's sessions sit together (`<project>-<hash8>/<timestamp>`).
   if (projectPath !== undefined) {
     const projectAbs = normalizeProjectPath(projectPath)
+    const group = projectGroupName(projectAbs)
+    const groupAbs = join(sessionsDir(), group)
+    mkdirSync(groupAbs, { recursive: true })
+    const allocated = allocateFolder(groupAbs, folderName)
+    const sessionDirAbs = join(groupAbs, allocated)
+    mkdirSync(sessionDirAbs, { recursive: true })
     const entry: SessionIndexEntry = {
       sessionId: safe,
-      // Sentinel: the absolute project path. Every reader goes through
-      // resolveEntryDirAbs, which returns projectPath for this entry — never
-      // resolve relativeDir on its own for a project-bound session.
-      relativeDir: projectAbs,
+      relativeDir: `${group}/${allocated}`,
       projectPath: projectAbs,
-      createdDate: dateStampLocal(new Date()),
-      folderName: basename(projectAbs) || projectAbs,
+      createdDate,
+      folderName: allocated,
       createdAt: Date.now(),
       ...titleFields(firstMessage),
     }
     appendIndexEntry(entry)
-    // Attach-before-send: staged uploads land in the project root's uploads/.
-    try { moveStagedUploads(safe, projectAbs) } catch { /* staging is best-effort */ }
+    // Attach-before-send: staged uploads land in the session folder's uploads/.
+    try { moveStagedUploads(safe, sessionDirAbs) } catch { /* staging is best-effort */ }
     return {
       sessionId: safe,
-      relativeDir: projectAbs,
-      createdDate: entry.createdDate,
-      folderName: entry.folderName,
-      absolutePath: projectAbs,
+      relativeDir: entry.relativeDir,
+      createdDate,
+      folderName: allocated,
+      absolutePath: sessionDirAbs,
       recreated: false,
     }
   }
-
-  const now = new Date()
-  const createdDate = dateStampLocal(now)
-  const folderName = sessionFolderName(now)
 
   const allocated = allocateFolder(sessionsDir(), folderName)
   const sessionDirAbs = join(sessionsDir(), allocated)
@@ -949,13 +946,8 @@ export function deleteSessionDir(
   const safe = assertSafeSessionId(sessionId)
   const existing = getSessionEntry(safe)
 
-  // Project-bound: drop the entry + tombstone only. NEVER removeSessionFolder /
-  // scheduleSessionDirCleanup — that folder is the user's project.
-  if (existing?.projectPath) {
-    markDeleted(safe)
-    deleteSessionStaging(safe)
-    return { removed: true, relativeDir: existing.relativeDir }
-  }
+  // Nothing to remove for the project folder (it is the user's); the session
+  // folder under dataRoot/sessions is removed by the normal path below.
 
   // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied one.
   let target: string | undefined = existing?.relativeDir

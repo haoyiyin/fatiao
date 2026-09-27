@@ -16,7 +16,7 @@ import {
   type ArtifactDocumentType,
   type ArtifactMetaType,
 } from './schema'
-import { resolveSessionCwd, getSessionEntry } from '../session/store'
+import { resolveSessionCwd, resolveSessionAbsolutePath, getSessionEntry } from '../session/store'
 
 // ── Slides → document migration (存量数据自动迁移) ──
 
@@ -144,14 +144,41 @@ export function resolveArtifactPathForSession(userPath: string, sessionId: strin
   }
   // No entry (legacy / tooling): resolve the historical dataRoot-relative way.
   if (!entry) return resolveArtifactPath(userPath)
+
+  // A session owns two legal roots: its storage folder under dataRoot (uploads
+  // and host-written files) and, for project sessions, the picked project folder
+  // (files the agent wrote there). dataRoot stays allowed as the outer bound so
+  // legacy dataRoot-relative paths keep working.
+  const roots: string[] = []
+  const storageDir = resolveSessionAbsolutePath(sessionId)
+  if (storageDir) roots.push(storageDir)
   const sessionCwd = resolveSessionCwd(sessionId, dataRoot)
-  const abs = entry.projectPath
-    ? (isAbsolute(userPath) ? normalize(userPath) : resolve(sessionCwd, userPath))
-    : resolveArtifactPath(userPath)
-  if (abs !== sessionCwd && !abs.startsWith(sessionCwd + sep)) {
-    throw new Error('Path escapes session directory')
+  if (sessionCwd && !roots.includes(sessionCwd)) roots.push(sessionCwd)
+  const inRoots = (abs: string): boolean => roots.some((r) => abs === r || abs.startsWith(r + sep))
+  const inDataRoot = (abs: string): boolean => {
+    const root = normalize(dataRoot)
+    return abs === root || abs.startsWith(root + sep)
   }
-  return abs
+
+  // Candidates in priority order: host-written uploads store dataRoot-relative
+  // paths (`sessions/<...>/uploads/x.png`); agent deliverables are cwd-relative
+  // (`self-intro.md`). Take the first that exists inside an allowed root; if none
+  // exists yet keep the first legal candidate so the caller reports "File not
+  // found" (not a jail error).
+  const candidates: string[] = []
+  if (isAbsolute(userPath)) {
+    candidates.push(normalize(userPath))
+  } else {
+    candidates.push(normalize(join(dataRoot, userPath)))
+    for (const r of roots) candidates.push(normalize(join(r, userPath)))
+  }
+  for (const abs of candidates) {
+    if (!inRoots(abs) && !inDataRoot(abs)) continue
+    if (existsSync(abs)) return abs
+  }
+  const fallback = candidates.find((abs) => inRoots(abs) || inDataRoot(abs))
+  if (fallback) return fallback
+  throw new Error('Path escapes session directory')
 }
 
 /**
