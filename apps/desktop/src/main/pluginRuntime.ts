@@ -873,6 +873,29 @@ export async function provideHostServices(): Promise<void> {
     }
     return invokeServiceByName('refineOnce', { ...a, completeSimple })
   })
+  // Tool-approval seam: the sandbox worker's `tool_call` hook asks the host for
+  // a verdict (the worker has no session/runtime of its own for this, and one
+  // implementation keeps the cache, the per-run budget and the audit log
+  // single-sourced). Returns { allow, reason, source }; never throws for a bad
+  // verdict — an invalid payload rejects and the worker hook fails closed.
+  provideHostService('toolApproval', async (args) => {
+    const a = (args && typeof args === 'object' ? args : {}) as {
+      sessionId?: unknown
+      runId?: unknown
+      toolName?: unknown
+      args?: unknown
+    }
+    if (typeof a.toolName !== 'string' || !a.toolName) {
+      throw new Error('toolApproval requires toolName')
+    }
+    const { decideToolCall } = await import('./agent/toolApproval')
+    return decideToolCall({
+      sessionId: typeof a.sessionId === 'string' ? a.sessionId : undefined,
+      runId: typeof a.runId === 'string' ? a.runId : undefined,
+      toolName: a.toolName,
+      args: a.args,
+    })
+  })
   // Pack LLM completion seam: packs have no way to run one themselves — backends
   // never import host modules, the worker seat cannot serialize functions over
   // host_call, and the PINNED pi (apps/desktop node_modules) ModelRegistry has

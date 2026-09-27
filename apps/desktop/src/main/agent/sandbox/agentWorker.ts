@@ -12,6 +12,7 @@ import { toolResultText } from '../toolResultText'
 import type { AgentEvent } from '../types'
 import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from '../contextUsage'
 import { classifyAgentError } from '../agentErrors'
+import { createToolApprovalExtension } from '../toolApproval'
 import type { HostToWorker, WorkerToHost } from './protocol'
 import { encode, parseLine } from './protocol'
 import { createBashWithHardTimeout } from '../bashGuard'
@@ -468,6 +469,33 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   ]
   const childActiveTools = ['read', 'bash', 'edit', 'write', ...bridgedToolNames]
 
+  // Auto-approval gate (2026-09-27): every worker-side tool call — builtins,
+  // bridged host tools and agent-seat tools — asks the HOST for a verdict (the
+  // host owns the verdict cache, the per-run budget and the audit log). The
+  // host's own deadline (8 s) is shorter than this call budget on purpose, so a
+  // slow model lands as the host's fail-closed deny instead of a bridge timeout.
+  const WORKER_APPROVAL_HOST_TIMEOUT_MS = 12_000
+  const workerToolApprovalFactory = createToolApprovalExtension(async ({ toolName, args }) => {
+    const sid = activeSessionId ?? residentSessionId
+    const rid = activeRunId
+    const res = (await makeWorkerHostCall('host')('toolApproval', {
+      sessionId: sid,
+      ...(rid ? { runId: rid } : {}),
+      toolName,
+      args,
+    }, WORKER_APPROVAL_HOST_TIMEOUT_MS)) as { allow?: unknown; reason?: unknown } | null
+    if (!res || typeof res.allow !== 'boolean') {
+      throw new Error('host returned no approval verdict')
+    }
+    return {
+      allow: res.allow,
+      reason: typeof res.reason === 'string' ? res.reason : '',
+      source: 'model' as const,
+    }
+  })
+  // Children of this worker are gated too (all tools).
+  childFactories.push(workerToolApprovalFactory)
+
   // Sandbox token is constant full-access (Step 2); file tools pass through raw.
   const fileTools = wrapFileToolDefinitions({ sandboxMode: 'danger-full-access', cwd: sessionCwd })
 
@@ -549,6 +577,7 @@ async function runGoal(start: HostToWorker & { type: 'start' }): Promise<AgentEv
   // ask_user_question is parent-only — NOT in childFactories / childActiveTools
   const factories: Array<(pi: any) => void> = [
     ...childFactories,
+    workerToolApprovalFactory,
     workerAgentToolsFactory,
     workerAgentHooksFactory,
     (pi: any) => pi.registerTool(fileTools.read),

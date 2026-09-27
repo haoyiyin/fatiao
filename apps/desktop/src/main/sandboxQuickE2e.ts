@@ -8,6 +8,8 @@ const DR = process.env['FATIAO_DATA_ROOT'] || join(process.env['APPDATA'] || '',
 
 app.whenReady().then(async () => {
   try {
+    // Probe run, not a gate test: skip the auto-approval round-trip.
+    process.env['FATIAO_TOOL_APPROVAL'] = '0'
     const { setModelAuthDataRoot } = await import('./agent/modelAuth')
     const { setSettingsDataRoot } = await import('./settings/store')
     const { setSessionsDataRoot } = await import('./session/store')

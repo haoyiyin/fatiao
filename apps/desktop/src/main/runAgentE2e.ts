@@ -225,6 +225,9 @@ async function main(): Promise<number> {
     console.warn('electron-proc check unavailable:', e instanceof Error ? e.message : String(e))
   }
   process.env['FATIAO_DATA_ROOT'] = dr
+  // This harness asserts tool sequencing, not the auto-approval gate (which needs
+  // a live model round-trip per non-read-only call).
+  process.env['FATIAO_TOOL_APPROVAL'] = '0'
   setModelAuthDataRoot(dr)
   setSettingsDataRoot(dr)
   setArtifactDataRoot(dr)

@@ -20,6 +20,8 @@ import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntrie
 import type { AgentEvent } from './types'
 import { classifyAgentError } from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
+import { createToolApprovalExtension, decideToolCall } from './toolApproval'
+import { getCurrentAgentSessionId, getCurrentAgentRunId } from './runContext'
 import {
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
@@ -215,6 +217,19 @@ export async function runPiGoal(
   })
   const factories: any[] = [
     fatiaoToolsExtension,
+    // Auto-approval gate (2026-09-27): every tool call gets a verdict — read-only
+    // tools by code, everything else by one cached LLM call. Fail-closed on
+    // timeout/error. Identity comes from the run's AsyncLocalStorage.
+    createToolApprovalExtension(async ({ toolName, args }) => {
+      const sid = getCurrentAgentSessionId()
+      const rid = getCurrentAgentRunId()
+      return decideToolCall({
+        ...(sid ? { sessionId: sid } : {}),
+        ...(rid ? { runId: rid } : {}),
+        toolName,
+        args,
+      })
+    }),
     (pi: any) => pi.registerTool(fileTools.read),
     (pi: any) => pi.registerTool(fileTools.write),
     (pi: any) => pi.registerTool(fileTools.edit),

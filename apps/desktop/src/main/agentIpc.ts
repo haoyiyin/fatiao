@@ -24,6 +24,7 @@ import { sessionStateReplayable } from './session/sessionStateReplay'
 import { broadcastSessionChanged } from './sessionIpc'
 import { withAgentSessionId, withAgentRunId } from './agent/runContext'
 import { clearRun } from './agent/toolCircuitBreaker'
+import { rememberRunContext, forgetRun } from './agent/toolApproval'
 import { pluginEvents } from './agent/pluginEvents'
 import { isAllowedPluginEvent } from './agent/bridgePolicy'
 import { answerAskUser, beginAskUserRunContext, endAskUserRunContext, setAskUserWindowGetter } from './agent/askUserUi'
@@ -299,6 +300,12 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     if (!handle) {
       return { ok: false, message: '内部错误：会话仍在运行', fatiaoCode: 'E_SESSION_RUNNING' }
     }
+    // Auto-approval context: the objective + the run's own model override, so the
+    // gate's prompt carries what the agent is actually trying to do.
+    rememberRunContext(sessionId, handle.runId, {
+      goal: displayGoal,
+      ...(effectiveOverride ? { model: effectiveOverride } : {}),
+    })
 
     if (knowledgeBaseIds && knowledgeBaseIds.length > 0) {
       setKnowledgeScope(sessionId, knowledgeBaseIds)
@@ -560,6 +567,7 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     } finally {
       clearRun(sessionId, handle.runId);
       clearKnowledgeScope(sessionId);
+      forgetRun(handle.runId);
     }
   }
 

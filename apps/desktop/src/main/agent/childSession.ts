@@ -10,7 +10,8 @@ import { join } from 'path'
 import { agentDir as resolveAgentDir, authPath, modelsPath } from './agentPaths'
 import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
-import { withAgentSessionId } from './runContext'
+import { withAgentSessionId, getCurrentAgentRunId } from './runContext'
+import { createToolApprovalExtension, decideToolCall } from './toolApproval'
 import { ensureCustomProvidersRegistered } from './modelAuth'
 import { resolveLlmConfig } from './llmConfig'
 import { resolveModel } from './resolveModel'
@@ -142,6 +143,17 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
       factories ??
       [
         fatiaoToolsExtension,
+        // Children are gated too (all tools): the parent's session/run identity
+        // carries the verdict cache + per-run budget.
+        createToolApprovalExtension(async ({ toolName, args }) => {
+          const rid = getCurrentAgentRunId()
+          return decideToolCall({
+            sessionId: opts.parentSessionId,
+            ...(rid ? { runId: rid } : {}),
+            toolName,
+            args,
+          })
+        }),
         (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath)),
       ]
     activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames().filter((n) => !parentOnly.has(n))]

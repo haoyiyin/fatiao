@@ -278,7 +278,7 @@ export async function requireHostModule(id: string, slug = 'host'): Promise<any>
 // No further names are added: PORT B ships the port, not consumer packs, so the
 // list stays minimal until a real extension demonstrates a concrete need.
 type HostServiceFn = (args: unknown, callerSlug?: string) => unknown | Promise<unknown>
-const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage'] as const
+const HOST_SERVICE_ALLOWLIST = ['agentRun', 'invokePluginTool', 'getPluginToolDef', 'ensureSessionDir', 'setPluginConfig', 'getPluginConfig', 'askRaise', 'memoryOps', 'refineOnce', 'completeOnce', 'modelStoreChanged', 'annotateMessage', 'toolApproval'] as const
 const hostServices = new Map<string, HostServiceFn>()
 
 // ── LLM host-service guard (runaway spend, TASK C) ──

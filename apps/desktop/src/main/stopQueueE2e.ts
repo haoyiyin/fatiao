@@ -111,6 +111,9 @@ async function main(): Promise<number> {
   }
 
   setModelAuthDataRoot(dr)
+  // Deterministic harness: the auto-approval gate (LLM verdict per tool call) is
+  // exercised by its own selfcheck, not here.
+  process.env['FATIAO_TOOL_APPROVAL'] = '0'
   setSettingsDataRoot(dr)
   setArtifactDataRoot(dr)
   setSessionsDataRoot(dr)
