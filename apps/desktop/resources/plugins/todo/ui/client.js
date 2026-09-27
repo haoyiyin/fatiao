@@ -69,10 +69,16 @@ return (ctx) => {
     const total = tasks.length
     const done = tasks.filter((x) => x.status === 'completed').length
 
-    // The dock is READ-ONLY: the list belongs to the agent (it creates, advances
-    // and clears items through its tools). Users cannot tick items off or delete
-    // them here, so there is no cycle()/remove() and no per-row running spinner
-    // (2026-09-28 user decision).
+    // The dock is agent-owned: the agent creates, advances and clears items
+    // through its tools, and the UI never lets a user tick a task off (no
+    // cycle(), no per-row running spinner). The only user-side list action is
+    // the per-row × delete — a view control, not task state (2026-09-28).
+    const remove = (task, e) => {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation()
+      Promise.resolve(host.call('todoRemove', { sessionId, id: task.id }))
+        .then(() => refresh())
+        .catch(() => {})
+    }
 
     const rows = tasks.map((task) => {
       const blocked =
@@ -117,6 +123,22 @@ return (ctx) => {
           },
           task.subject || '',
           blocked,
+        ),
+        React.createElement(
+          'span',
+          {
+            onClick: (e) => remove(task, e),
+            title: t('plugin.todo.deleteHint'),
+            'aria-label': t('plugin.todo.deleteHint'),
+            style: {
+              cursor: 'pointer',
+              color: 'var(--ft-text-muted)',
+              fontWeight: 700,
+              lineHeight: 1,
+              padding: '0 4px',
+            },
+          },
+          '×',
         ),
       )
     })

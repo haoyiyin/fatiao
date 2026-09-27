@@ -5,7 +5,8 @@
     "statusPending": "待办",
     "statusInProgress": "进行中",
     "statusCompleted": "已完成",
-    "statusDeleted": "已删除"
+    "statusDeleted": "已删除",
+    "deleteHint": "删除任务"
   },
   "en": {
     "title": "Todo",
@@ -13,6 +14,7 @@
     "statusPending": "Pending",
     "statusInProgress": "In progress",
     "statusCompleted": "Completed",
-    "statusDeleted": "Deleted"
+    "statusDeleted": "Deleted",
+    "deleteHint": "Delete task"
   }
 }
