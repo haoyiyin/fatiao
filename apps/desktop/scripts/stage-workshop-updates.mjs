@@ -49,7 +49,10 @@ const TARGETS = [
   { slug: 'knowledge', itemId: '3790848051', fromRepo: true, descFromRepo: true },
   { slug: 'decisions', itemId: '3805534647', fromRepo: true, descFromRepo: true },
   { slug: 'voice-input', itemId: '3790849087', fromRepo: true },
-  { slug: 'ask', itemId: '3790847722' },
+  { slug: 'ask', itemId: '3790847722', fromRepo: true },
+  { slug: 'subagent', itemId: '3790848413', fromRepo: true },
+  { slug: 'fatiao-slides', itemId: '3802117901', kind: 'skill', fromRepo: true },
+  { slug: 'typed-decisions', itemId: '3805535905', kind: 'skill', fromRepo: true },
   { slug: 'automation', itemId: '3790847767' },
   { slug: 'clipboard', itemId: '3790847864' },
   { slug: 'evolution', itemId: '3790847926' },
@@ -62,6 +65,9 @@ const TARGETS = [
 ]
 
 const repoDir = (slug) => join(REPO, 'apps', 'desktop', 'resources', 'plugins', slug)
+/** Skills live in resources/skills; plugins in resources/plugins. */
+const repoRoot = (target) =>
+  join(REPO, 'apps', 'desktop', 'resources', target?.kind === 'skill' ? 'skills' : 'plugins', target.slug)
 
 function listFiles(root) {
   const out = []
@@ -131,7 +137,7 @@ for (const t of targets) {
   const publishedRoot = nested.length === 1 ? join(itemRoot, nested[0].name) : itemRoot
   const contentFolder = join(STAGE, t.itemId)
   const staging = join(contentFolder, t.slug)
-  const repo = repoDir(t.slug)
+  const repo = repoRoot(t)
   const m = meta.get(t.itemId) ?? {}
   if (!existsSync(repo) || (!t.fromRepo && !existsSync(publishedRoot))) {
     rows.push({ slug: t.slug, itemId: t.itemId, status: `SKIP (${!existsSync(repo) ? 'no repo dir' : 'no downloaded content'})` })
@@ -158,19 +164,20 @@ for (const t of targets) {
 
 if (APPLY) {
   for (const r of rows.filter((x) => x.status === 'staged')) {
-    const plugin = JSON.parse(readFileSync(join(repoDir(r.slug), 'plugin.json'), 'utf-8'))
     const m = meta.get(r.itemId) ?? {}
     const t = TARGETS.find((x) => x.slug === r.slug)
-    const title = vdfValue(m.title || `${plugin.nameEn ?? plugin.name} / ${plugin.name}`)
+    // Skills have no plugin.json; plugins do (used only as a fallback when the
+    // item has no online title/description yet).
+    const plugin =
+      t?.kind === 'skill' ? null : JSON.parse(readFileSync(join(repoRoot(t), 'plugin.json'), 'utf-8'))
+    const repoTitle = plugin ? `${plugin.nameEn ?? plugin.name} / ${plugin.name}` : r.slug
+    const repoDesc = plugin ? `${plugin.descriptionEn ?? ''}\n\n${plugin.description ?? ''}` : ''
+    const title = vdfValue(m.title || repoTitle)
     // A preview image is only re-sent when the target names one (repo-relative);
     // leaving the field out keeps whatever the item already shows.
     const previewChat = t?.preview ? join(REPO, t.preview) : null
     if (previewChat && !existsSync(previewChat)) console.warn(`  ! missing preview for ${r.slug}: ${previewChat}`)
-    const description = vdfValue(
-      t?.descFromRepo
-        ? `${plugin.descriptionEn ?? ''}\n\n${plugin.description ?? ''}`
-        : (m.description || `${plugin.descriptionEn ?? ''}\n\n${plugin.description ?? ''}`),
-    )
+    const description = vdfValue(t?.descFromRepo ? repoDesc : (m.description || repoDesc))
     const vdf = [
       '"workshopitem"',
       '{',
