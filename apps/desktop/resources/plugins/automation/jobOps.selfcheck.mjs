@@ -89,6 +89,8 @@ try {
   check('agent fire stamps the job title as firstMessage', !!agentEnsure && agentEnsure.args.firstMessage === 'Morning brief')
   check('agent fire session id uses plugin_sess_ prefix', !!agentEnsure && /^plugin_sess_/.test(agentEnsure.args.sessionId))
   check('agent fire session id carries the job id', !!agentEnsure && agentEnsure.args.sessionId.includes(agentJob.id))
+  const agentRunCall = hostCalls.find((c) => c.name === 'agentRun')
+  check('agent fire requests 跳过 (skip) run permission', !!agentRunCall && agentRunCall.args.permissionMode?.approvals === 'skip')
 
   const pluginJob = await call('upsertJob', { kind: 'plugin', toolName: 'ping', schedule: { kind: 'interval', intervalMs: 120000 }, enabled: true })
   hostCalls.length = 0

@@ -816,8 +816,9 @@ export async function firePluginJob(jobId, opts) {
 }
 
 /**
- * Fire one agent job: run the job's goal in a NEW session each fire under the
- * host's default automatic approval policy. Mirrors fireAutomation's
+ * Fire one agent job: run the job's goal in a NEW session each fire with
+ * permissionMode 跳过 (skip — the unattended path bypasses the auto-approval
+ * reviewer; there is no user to review a denial). Mirrors fireAutomation's
  * claim-before-await + finalize, writing runs via
  * recordPluginRun so the plugin UI shows the produced sidebar session.
  */
@@ -854,7 +855,10 @@ export async function fireAgentJob(jobId, opts) {
       patchPluginJob(jobId, { enabled: false })
     }
 
-    const runOpts = { sessionId: runSessionId, goal: goalStr }
+    // Unattended: nobody is watching a job, so the run uses 跳过 (skip) — the
+    // auto-approval reviewer is bypassed entirely. Interactive sessions keep the
+    // composer's own run permission.
+    const runOpts = { sessionId: runSessionId, goal: goalStr, permissionMode: { approvals: 'skip' } }
     if (job.modelOverride) runOpts.modelOverride = job.modelOverride
     const result = await hostCall('agentRun', runOpts)
     const status = result && result.ok ? 'ok' : 'fail'

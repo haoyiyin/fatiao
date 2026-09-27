@@ -5,9 +5,16 @@
  * per-run budget, timeout/abort/throw ⇒ deny, answer parsing.
  * Run: node --import tsx apps/desktop/src/main/agent/toolApproval.selfcheck.mjs
  */
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// diag() (called by every deny + by 跳过) resolves FATIAO_DATA_ROOT lazily, so
+// point the audit trail at a temp dir: the selfcheck must not touch the real
+// data root.
+const diagRoot = mkdtempSync(join(tmpdir(), 'fatiao-approval-selfcheck-'))
+process.env['FATIAO_DATA_ROOT'] = diagRoot
+
 import {
   ANTI_CIRCUMVENTION,
   BREAKER_CONSECUTIVE_DENIALS,
@@ -289,6 +296,19 @@ createToolApprovalExtension(async () => ({ allow: false, reason: 'no', source: '
 check('FATIAO_TOOL_APPROVAL=0 disables the gate', registered === false)
 delete process.env['FATIAO_TOOL_APPROVAL']
 
+// 跳过 audit line: rememberRunContext writes one approval.mode row per skip run.
+const diagFile = join(diagRoot, 'logs', 'agent-diag.jsonl')
+let skipLogged = false
+for (let i = 0; i < 40 && !skipLogged; i++) {
+  await new Promise((r) => setTimeout(r, 25))
+  if (!existsSync(diagFile)) continue
+  skipLogged = readFileSync(diagFile, 'utf8')
+    .split('\n')
+    .some((l) => l.includes('"phase":"approval.mode"') && l.includes('"runId":"r-skip"'))
+}
+check('跳过 writes one audit row per run', skipLogged)
+
 setApprovalCompleter(null)
+rmSync(diagRoot, { recursive: true, force: true })
 console.log(`\n${failed ? 'FAILED' : 'PASSED'} (${passed} passed, ${failed} failed)`)
 if (failed > 0) process.exit(1)

@@ -83,6 +83,16 @@ async function run_() {
   check(!RunSchema.safeParse({ sessionId: 's', permissionMode: { approvals: 'unknown' } }).success, 'RunSchema rejects unknown permission approval')
   check(!RunSchema.safeParse({ sessionId: 's', permissionMode: { approval: 'skip' } }).success, 'RunSchema rejects unknown permission key shape')
 
+  // Host-side forwarding guard: unattended callers (automation 跳过) pick their
+  // mode through runAgentGoal, so the wiring must not drop the field. A source
+  // grep is deliberate — registerAgentIpc never runs in this stubbed harness.
+  const { readFileSync: readSrc } = await import('node:fs')
+  const agentIpcSrc = readSrc(new URL('./agentIpc.ts', import.meta.url), 'utf8')
+  const goalEntrySrc = readSrc(new URL('./agent/runAgentGoal.ts', import.meta.url), 'utf8')
+  check(agentIpcSrc.includes('permissionMode ?? { approvals: \'auto\' }'), 'goal runner forwards the caller permission mode')
+  check(agentIpcSrc.includes('async ({ sessionId, goal, modelOverride, permissionMode })'), 'goal runner destructures permissionMode')
+  check(goalEntrySrc.includes('permissionMode?: PermissionConfig'), 'RunAgentGoalOpts carries permissionMode')
+
   // ── resolveRunPath: sandbox on → worker; sandbox off → inproc (elevated ignored) ──
   check(resolveRunPath(false, true) === 'inproc', 'sandbox off + elevated → inproc')
   check(resolveRunPath(true, false) === 'sandboxed-worker', 'sandbox enabled → sandboxed-worker')

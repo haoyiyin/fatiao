@@ -772,12 +772,15 @@ export function registerAgentIpc(getMainWindow: () => BrowserWindow | null): voi
     }
   }
 
-  setAgentGoalRunner(async ({ sessionId, goal, modelOverride }) => {
+  setAgentGoalRunner(async ({ sessionId, goal, modelOverride, permissionMode }) => {
     return submitGoal(
       sessionId,
       goal,
       undefined,
       modelOverride,
+      // Scheduler / plugin callers pick their own mode (automation sends 跳过);
+      // anything else keeps the default reviewer gate.
+      permissionMode ?? { approvals: 'auto' },
     )
   })
 

@@ -161,6 +161,18 @@ export function rememberRunContext(
 ): void {
   runCtx.set(runId, { ...runCtx.get(runId), ...ctx })
   stateFor(runId)
+  // 跳过 bypasses every verdict, so the run itself is the only audit trail:
+  // one line per run (not per tool call) lets support tell an unattended or
+  // user-chosen skip run apart from a reviewed one.
+  if (ctx.approvals === 'skip') {
+    diag({
+      phase: 'approval.mode',
+      sessionId,
+      runId,
+      approvals: 'skip',
+      note: 'tool approvals bypassed for this run',
+    })
+  }
   // Bounded: a run that never called forgetRun (crash path) must not grow forever.
   if (runCtx.size > 200) {
     const oldest = runCtx.keys().next().value

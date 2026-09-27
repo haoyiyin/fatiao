@@ -3,10 +3,14 @@
  * Wired by registerAgentIpc — same queue + execute path as agent:run IPC.
  */
 
+import type { PermissionConfig } from '@fatiao/shared'
+
 export type RunAgentGoalOpts = {
   sessionId: string
   goal: string
   modelOverride?: { providerId: string; modelId: string }
+  /** Run permission for this run; omitted = { approvals: 'auto' }. */
+  permissionMode?: PermissionConfig
 }
 
 export type RunAgentGoalResult = {
