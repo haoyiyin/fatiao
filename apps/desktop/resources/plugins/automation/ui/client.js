@@ -340,11 +340,12 @@ return (ctx) => {
       { title: t('plugin.automation.row.schedule'), key: 'schedule', render: (_, job) => schedSummary(job.schedule) },
       { title: t('plugin.automation.row.lastRun'), key: 'lastRun', render: (_, job) => lastRunRender(job) },
       { title: t('plugin.automation.row.enabled'), key: 'enabled', width: 80, render: (_, job) => React.createElement(antd.Switch, { checked: job.enabled !== false, onChange: (c) => handleEnabled(job, c) }) },
-      { title: '', key: 'actions', width: 170, render: (_, job) => React.createElement(antd.Space, { size: 4, wrap: false },
+      { title: '', key: 'actions', width: 90, render: (_, job) => React.createElement(antd.Space, { size: 4, wrap: false },
         React.createElement(antd.Tooltip, { title: t('plugin.automation.btn.runNow') },
           React.createElement(antd.Button, { type: 'text', size: 'small', disabled: job.lastStatus === 'running', onClick: () => handleRunNow(job), 'aria-label': t('plugin.automation.btn.runNow'), icon: React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'currentColor', 'aria-hidden': true }, React.createElement('path', { d: 'M4 2.8v10.4L13 8z' })) })),
         React.createElement(antd.Popconfirm, { title: t('plugin.automation.btn.delete'), okText: t('plugin.automation.btn.delete'), okButtonProps: { danger: true }, onConfirm: () => handleDelete(job) },
-          React.createElement(antd.Button, { type: 'text', size: 'small', danger: true }, t('plugin.automation.btn.delete')))) },
+          React.createElement(antd.Tooltip, { title: t('plugin.automation.btn.delete') },
+            React.createElement(antd.Button, { type: 'text', size: 'small', danger: true, 'aria-label': t('plugin.automation.btn.delete'), icon: React.createElement('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'currentColor', 'aria-hidden': true }, React.createElement('path', { d: 'M6.5 2h3l.5 1h2.5a.75.75 0 0 1 0 1.5h-.7l-.8 8.1a1.6 1.6 0 0 1-1.6 1.4H6.6A1.6 1.6 0 0 1 5 12.6L4.2 4.5H3.5a.75.75 0 0 1 0-1.5H6zM5.7 4.5l.8 8.1a.1.1 0 0 0 .1.1h2.8a.1.1 0 0 0 .1-.1l.8-8.1z' })) })))) },
     ]
 
     if (formOpen) {
@@ -385,7 +386,9 @@ return (ctx) => {
   const AutomationMain = () => {
     return React.createElement(
       'div',
-      { className: 'ft-automation-config', style: { padding: 24 } },
+      // The main area hands us a fixed height; the page owns its own scroll so a
+      // long job form stays reachable in a short window (2026-09-28).
+      { className: 'ft-automation-config', style: { padding: 24, height: '100%', boxSizing: 'border-box', overflowY: 'auto', overflowX: 'hidden' } },
       React.createElement(ConfigPage, { key: 'page' }),
     )
   }
