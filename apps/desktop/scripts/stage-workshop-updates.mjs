@@ -58,6 +58,7 @@ const TARGETS = [
   { slug: 'todo', itemId: '3790848502', fromRepo: true },
   { slug: 'models', itemId: '3790848182', fromRepo: true, descFromRepo: true },
   { slug: 'fatiao-ai', itemId: '3807101354', fromRepo: true, descFromRepo: true },
+  { slug: 'desktop-pet', itemId: '3808948886', fromRepo: true, preview: 'apps/desktop/scripts/workshop-previews/desktop-pet/preview.png' },
 ]
 
 const repoDir = (slug) => join(REPO, 'apps', 'desktop', 'resources', 'plugins', slug)
@@ -161,6 +162,10 @@ if (APPLY) {
     const m = meta.get(r.itemId) ?? {}
     const t = TARGETS.find((x) => x.slug === r.slug)
     const title = vdfValue(m.title || `${plugin.nameEn ?? plugin.name} / ${plugin.name}`)
+    // A preview image is only re-sent when the target names one (repo-relative);
+    // leaving the field out keeps whatever the item already shows.
+    const previewChat = t?.preview ? join(REPO, t.preview) : null
+    if (previewChat && !existsSync(previewChat)) console.warn(`  ! missing preview for ${r.slug}: ${previewChat}`)
     const description = vdfValue(
       t?.descFromRepo
         ? `${plugin.descriptionEn ?? ''}\n\n${plugin.description ?? ''}`
@@ -172,6 +177,7 @@ if (APPLY) {
       '\t"appid"\t\t"1416190"',
       `\t"publishedfileid"\t"${r.itemId}"`,
       `\t"contentfolder"\t"${r.contentFolder}"`,
+      ...(previewChat && existsSync(previewChat) ? [`\t"previewfile"\t"${previewChat}"`] : []),
       `\t"visibility"\t"${m.visibility ?? 0}"`,
       `\t"title"\t\t"${title}"`,
       `\t"description"\t"${description}"`,
