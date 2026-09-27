@@ -67,6 +67,11 @@ function resolveSessionDirAbs(relativeDir: string): string {
  * data dir, the user's project stays clean).
  */
 function resolveEntryDirAbs(entry: Pick<SessionIndexEntry, 'relativeDir'>): string {
+  // Legacy project-bound shape (the first project-folder build stored the whole
+  // session inside the project): relativeDir held the absolute project path.
+  // Keep reading those entries so pre-change sessions keep working — new ones
+  // always store a sessions-relative path.
+  if (isAbsolute(entry.relativeDir)) return resolve(entry.relativeDir)
   return resolveSessionDirAbs(entry.relativeDir)
 }
 
@@ -545,8 +550,10 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
     try {
       const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
       if (!it.title && !tooYoung) {
-        const abs = resolveSessionDirAbs(it.relativeDir)
-        if (existsSync(abs)) {
+        const abs = resolveEntryDirAbs(it)
+        // Legacy entries (absolute relativeDir) point into the user's own folder —
+        // prune must never reach outside dataRoot/sessions.
+        if (existsSync(abs) && abs.startsWith(sessionsDir() + sep)) {
           const entries = readdirSync(abs)
           const onlyKnown = entries.every((e) => EMPTY_SESSION_ALLOWED.has(e))
           const uiEvents = join(abs, 'ui-events.jsonl')

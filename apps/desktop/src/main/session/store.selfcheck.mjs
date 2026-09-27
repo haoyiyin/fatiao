@@ -207,6 +207,28 @@ try {
   ensureSessionDir(usedProjectId, 'hello', raceyProjectPath)
   check('session with a transcript never rebinds the project', !entryOf(usedProjectId)?.projectPath)
 
+  // ── 5e-2. legacy project entries (absolute relativeDir) keep working ──
+  // The first project-folder build stored everything inside the project and put
+  // the absolute path into relativeDir. Those entries must still resolve, and
+  // prune must never reach into the user's folder.
+  const legacyProjectPath = join(dataRoot, 'projects', 'legacy')
+  mkdirSync(join(legacyProjectPath, 'pi-sessions'), { recursive: true })
+  writeFileSync(join(legacyProjectPath, 'pi-sessions', 'x.jsonl'), '{}\n', 'utf8')
+  const legacyId = 'sess-project-legacy'
+  const legacyIndex = readIndex()
+  legacyIndex.items.push({
+    sessionId: legacyId,
+    relativeDir: legacyProjectPath,
+    projectPath: legacyProjectPath,
+    createdDate: '20260927',
+    folderName: 'legacy',
+    createdAt: Date.now() - 30 * 60 * 1000,
+  })
+  writeFileSync(join(sessionsDir, 'index.json'), JSON.stringify(legacyIndex, null, 2))
+  check('legacy project entry still resolves its cwd', resolveSessionCwd(legacyId, dataRoot) === legacyProjectPath)
+  pruneEmptySessions()
+  check('prune never reaches into a legacy project folder', existsSync(join(legacyProjectPath, 'pi-sessions', 'x.jsonl')) && Boolean(entryOf(legacyId)))
+
   // ── 6. delete by relativeDir fallback (index no longer knows the id) ──
   const orphanDir = '20260101/120000'
   mkdirSync(join(sessionsDir, '20260101', '120000', 'pi-sessions'), { recursive: true })
