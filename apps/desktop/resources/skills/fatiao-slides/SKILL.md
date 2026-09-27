@@ -80,7 +80,7 @@ python "$SKILL/scripts/assemble_deck.py" --audience tech-share --style-slots pre
 
 The mapping is yours to read, not the user's to see. Edit each cover's copy to the deck's **real first slide**
 — its actual title, subtitle and author/date from the brief, not the starter placeholder — then
-`artifact.import` all three and `ask_user_question` (header "Style") in the same order as the filenames
+`artifact.import` all three and `plugin_ask_question` (header "Style") in the same order as the filenames
 (cover-1 = first option), describing them **by how they look** — never by theme id.
 
 **The previews are slides, not mock-ups — never render process text on them.** No `Style A/B/C`, no theme

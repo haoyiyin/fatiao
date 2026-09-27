@@ -1,14 +1,14 @@
 import { join } from 'path'
 import { cpus, homedir, tmpdir } from 'os'
 import { createHash } from 'crypto'
-import { mkdirSync } from 'fs'
+import { mkdirSync, readFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import * as readline from 'readline'
 import { app } from 'electron'
 import { resolveLlmConfig } from '../llmConfig'
 import { ensureCustomProvidersRegistered, getModelAuthRuntime } from '../modelAuth'
 import { getTool } from '../../tools/registry'
-import { fromApiToolName, listBridgedToolNames } from '../piTools'
+import { fromApiToolName, listBridgedToolNames, toApiToolName } from '../piTools'
 import { isPluginInstanceTool } from '../bridgePolicy'
 import { clearRun } from '../toolCircuitBreaker'
 import { parametersForRegistry } from '../toolTypebox'
@@ -29,10 +29,10 @@ import { applyLowIntegrityLabel, cancelHostToolCall, cancelHostToolCallsForRun, 
 import { resolveSessionCwd } from '../../session/store'
 import { getMainSettings } from '../../settings/store'
 import { capabilityEnabled } from '../../pluginHost/capabilityRegistry'
-import { listEnabledPluginProviders } from '../../pluginsStore'
+import { listEnabledPluginProviders, listEnabledPluginMetas, pluginsRoot } from '../../pluginsStore'
 import { assertPluginProviderUrl, interpolateProviderBaseUrl } from '../../pluginProviders'
 import { resolvePiSessionDir } from '../piSessionStore'
-import { getPluginToolDef, getPluginToolSchema } from '../../pluginRuntime'
+import { getPluginToolDef, getPluginToolSchema, readPluginToolSpecs } from '../../pluginRuntime'
 import { callHostService } from '../../plugins/hostBridge'
 import { runWithAskUserContext } from '../askUserUi'
 
@@ -311,6 +311,12 @@ async function computeWorkerIdentity(
     enabledSkillPaths: enabledSkillPaths.join('\n'),
     agentMemory,
     agentSelfImprove,
+    agentTools: collectAgentSeatTools(dr).map((tool) => {
+      const backendPath = join(pluginsRoot(dr), tool.slug, 'backend.js')
+      let backendHash = ''
+      try { backendHash = createHash('sha256').update(readFileSync(backendPath)).digest('hex') } catch {}
+      return { ...tool, backendHash }
+    }),
   })
 }
 
@@ -802,6 +808,35 @@ function makeEntry(
 }
 
 
+/**
+ * Agent-seat tools (plan §4): every enabled pack's native spec with seat:'agent'.
+ * The api name stays in `toolNames` (allowed set + active tools + worker
+ * builtin-row suppression depend on it) but the executor is the worker's own
+ * pack backend, so the worker needs the rich schema/description instead of a
+ * host-bridge parameter table. `registryName` is `plugin.<slug>.<tool>`.
+ */
+function collectAgentSeatTools(dataRoot: string): NonNullable<Extract<HostToWorker, { type: 'start' }>['agentTools']> {
+  const out: NonNullable<Extract<HostToWorker, { type: 'start' }>['agentTools']> = []
+  for (const row of listEnabledPluginMetas(dataRoot)) {
+    for (const spec of readPluginToolSpecs(dataRoot, row.slug)) {
+      if (spec.kind !== 'native' || spec.seat !== 'agent') continue
+      const registryName = `plugin.${row.slug}.${spec.name}`
+      out.push({
+        apiName: toApiToolName(registryName),
+        registryName,
+        slug: row.slug,
+        tool: spec.name,
+        parameters: spec.parameters,
+        description: spec.description,
+        ...(spec.promptSnippet !== undefined ? { promptSnippet: spec.promptSnippet } : {}),
+        ...(spec.promptGuidelines !== undefined ? { promptGuidelines: spec.promptGuidelines } : {}),
+        ...(spec.silent !== undefined ? { silent: spec.silent } : {}),
+      })
+    }
+  }
+  return out
+}
+
 function runOnEntry(
   entry: PoolEntry,
   args: {
@@ -833,6 +868,7 @@ function runOnEntry(
 
   const buildStart = (): HostToWorker => {
     const toolNames = listBridgedToolNames()
+    const agentTools = collectAgentSeatTools(dr)
     const toolParameters: Record<string, unknown> = {}
     const toolDescriptions: Record<string, string> = {}
     const toolTimeouts: Record<string, number> = {}
@@ -868,6 +904,7 @@ function runOnEntry(
       runId,
       sessionCwd,
       toolNames,
+      ...(agentTools.length ? { agentTools } : {}),
       toolParameters,
       toolParametersHash,
       toolDescriptions,

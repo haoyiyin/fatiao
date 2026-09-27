@@ -102,7 +102,7 @@ condition holds*.
   sub-decisions ("is this field already correct?", "which of these three candidate
   entries matches the goal?").
 - **Deterministic code**: anything with rules, arithmetic, dates or counting.
-- **`ask_user_question`**: when the loop cannot progress or the action is
+- **`plugin_ask_question`**: when the loop cannot progress or the action is
   irreversible.
 
 An honest hybrid beats a demo that lies: compute everything you can, verbalize

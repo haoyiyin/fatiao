@@ -58,7 +58,14 @@ function getDefineTool(): DefineTool {
   return defineToolImpl;
 }
 
-function bridgePluginTool(def: { name: string; description: string; parameters: Record<string, unknown> }) {
+function bridgePluginTool(def: {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  seat?: 'host' | 'agent';
+  promptSnippet?: string;
+  promptGuidelines?: string[];
+}) {
   const apiName = toApiToolName(def.name);
   const dataRoot = process.env.FATIAO_DATA_ROOT ?? undefined;
   return getDefineTool()({
@@ -66,6 +73,8 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
     label: def.name,
     description: def.description,
     parameters: def.parameters,
+    ...(def.promptSnippet !== undefined ? { promptSnippet: def.promptSnippet } : {}),
+    ...(def.promptGuidelines !== undefined ? { promptGuidelines: def.promptGuidelines } : {}),
     async execute(_toolCallId, params, signal) {
       // P0.2 circuit breaker: check before invoking (args-scoped: a corrected retry is allowed).
       const sid = getCurrentAgentSessionId();
@@ -108,10 +117,18 @@ function bridgePluginTool(def: { name: string; description: string; parameters: 
       if (!observation.ok) {
         throw new Error(failMsg ?? "tool failed");
       }
+      // Agent-seat tools already have their result normalized by
+      // invokePluginTool (string verbatim / 'ok' / JSON) — render it as-is so a
+      // pack-authored string is not JSON-encoded a second time. Host-seat tools
+      // keep today's JSON.stringify wrapper.
       const text =
-        observation.value !== undefined
-          ? JSON.stringify(observation.value)
-          : "ok";
+        def.seat === 'agent'
+          ? typeof observation.value === 'string'
+            ? observation.value
+            : JSON.stringify(observation.value ?? 'ok')
+          : observation.value !== undefined
+            ? JSON.stringify(observation.value)
+            : "ok";
       // details surfaces as tool_end.result for renderer (actions/artifacts need .id)
       return {
         content: [{ type: "text" as const, text }],

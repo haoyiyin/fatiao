@@ -5,9 +5,9 @@
 //   SubagentManager.ts (per-session queue/cap/emit/persist/runOne)
 //   subagentPolicy.ts (max-concurrent clamp + presets parse/format)
 //
-// Plain ESM, node core only: this module is imported by pi-extension.js, which
-// runs in BOTH seats (Electron main and the sandboxed agent worker). Children
-// are spawned by the caller through an injected spawnChild fn; this file never
+// Plain ESM, node core only: this module is imported by backend.js, which runs
+// in BOTH seats (Electron main and the sandboxed agent worker). Children are
+// spawned by the caller through an injected spawnChild fn; this file never
 // constructs a pi session.
 
 import { randomUUID } from 'node:crypto'
@@ -15,10 +15,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // ── Tool names + constants (ported from types.ts) ──
+// Registry ids of the agent-seat tools (the model-facing api names are
+// plugin_subagent_agent / _result / _steer; the registry ids below are what
+// host-side name checks use).
 
-export const AGENT_TOOL_NAME = 'Agent'
-export const GET_SUBAGENT_RESULT_TOOL_NAME = 'get_subagent_result'
-export const STEER_SUBAGENT_TOOL_NAME = 'steer_subagent'
+export const AGENT_TOOL_NAME = 'plugin.subagent.agent'
+export const GET_SUBAGENT_RESULT_TOOL_NAME = 'plugin.subagent.result'
+export const STEER_SUBAGENT_TOOL_NAME = 'plugin.subagent.steer'
 
 export const SUBAGENT_TOOL_NAMES = [
   AGENT_TOOL_NAME,
@@ -291,7 +294,6 @@ export class SubagentManager {
         JSON.stringify({
           agents: this.snapshot(),
           ts,
-          runId: this.opts.parentRunId ?? null,
         }),
       )
     } catch {

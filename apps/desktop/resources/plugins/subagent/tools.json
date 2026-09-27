@@ -1,0 +1,99 @@
+{
+  "tools": [
+    {
+      "name": "agent",
+      "kind": "native",
+      "seat": "agent",
+      "silent": true,
+      "description": "Spawn a subagent for a focused subtask. Prefer parallel background spawns for independent work. name = personified nickname from the subtask (e.g. research→小研/Scout); description = short 3–5 word label; prompt = full brief. Returns agent_id immediately when run_in_background (default true). If the system prompt lists 用户预设小助理 (preset subagents), prefer dispatching a matching preset over creating a new subagent; create ad-hoc only when no preset fits the subtask.",
+      "promptSnippet": "Spawn parallel subagents for independent subtasks",
+      "promptGuidelines": [
+        "Split independent work into multiple Agent calls with run_in_background true",
+        "name: personified nickname matching user language and the subtask role",
+        "description is a short UI label (3–5 words)",
+        "Join results with plugin_subagent_result (wait true when needed)",
+        "Do not nest Agent inside a subagent (depth 1)",
+        "Prefer a matching 用户预设小助理 preset when the prompt lists one; else create ad-hoc"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Personified UI nickname from the subtask nature, matching user language (e.g. research→小研/Scout). Required."
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full task brief for the subagent. Required."
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Short UI label, 3–5 words. Required."
+          },
+          "run_in_background": {
+            "type": "boolean",
+            "description": "Default true. false = block until subagent finishes."
+          }
+        },
+        "required": [
+          "name",
+          "prompt",
+          "description"
+        ]
+      }
+    },
+    {
+      "name": "result",
+      "kind": "native",
+      "seat": "agent",
+      "silent": true,
+      "description": "Get status/output of a subagent. Set wait=true to block until queued or running agents finish.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Subagent id from Agent tool"
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "If true, wait until queued/running finishes before returning."
+          }
+        },
+        "required": [
+          "agent_id"
+        ]
+      }
+    },
+    {
+      "name": "steer",
+      "kind": "native",
+      "seat": "agent",
+      "silent": true,
+      "description": "Inject a mid-run message into a still-running subagent to redirect work.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Subagent id"
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Steering message injected mid-run"
+          }
+        },
+        "required": [
+          "agent_id",
+          "message"
+        ]
+      }
+    }
+  ]
+}

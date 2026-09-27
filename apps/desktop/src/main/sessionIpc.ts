@@ -149,9 +149,13 @@ export function mapAgentMessages(messages: unknown[]): TranscriptMessage[] {
             toolCallId: tcId,
             toolRunning: true,
           }
-          // ask_user_question: surface question for UI
-          if (toolName === 'ask.user.question' || toolName === 'ask_user_question') {
-            const q = (toolArgs as Record<string, unknown> | null)?.question
+          // plugin.ask.question (legacy ask_user_question): surface question for UI
+          if (toolName === 'plugin.ask.question' || toolName === 'ask.user.question' || toolName === 'ask_user_question') {
+            const args = toolArgs as Record<string, unknown> | null
+            const direct = args?.question
+            const questions = args?.questions
+            const first = Array.isArray(questions) ? questions[0] as Record<string, unknown> | undefined : undefined
+            const q = typeof direct === 'string' ? direct : first?.question
             if (typeof q === 'string') (row as TranscriptMessage).toolQuestion = q
           }
           toolIndexByCallId.set(tcId, out.length)

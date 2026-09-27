@@ -156,7 +156,7 @@ version of the same question scored **0.996**.
 Decide the action and the verification in your own code or plan; use the
 probability to choose between actions you already consider acceptable. When a
 judgment gates something irreversible (sending, deleting, paying), route it to
-`ask_user_question` instead of acting on a threshold alone.
+`plugin_ask_question` instead of acting on a threshold alone.
 
 - **Threshold deliberately** — a gate is a product decision, not a default. Report
   the two buckets separately (`answers` vs `review`) rather than pretending the

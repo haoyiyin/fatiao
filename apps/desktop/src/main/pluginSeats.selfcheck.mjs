@@ -52,7 +52,7 @@ const tray = matchUnopenedHint('系统托盘')
 check('托盘 nearest empty', !!tray && tray.nearest.length === 0)
 
 const listed = pluginSeatsForList()
-check('list has fallback text', listed.fallback.includes('ask_user_question'))
+check('list has fallback text', listed.fallback.includes('plugin_ask_question'))
 check('list unopened has no 右栏', !listed.unopened.some((u) => u.say.includes('右栏')))
 check('list unopened still has 托盘', listed.unopened.some((u) => u.say.includes('托盘')))
 

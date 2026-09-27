@@ -170,7 +170,7 @@ export const LIST_PLUGIN_SEATS: ReadonlySet<string> = new Set(
 )
 
 export const PLUGIN_SEAT_FALLBACK =
-  'unopened location → ask_user_question once with 2–3 nearest open `where` labels + 「先不做界面」; never silent remap; never position:fixed; never invent a seat name'
+  'unopened location → plugin_ask_question once with 2–3 nearest open `where` labels + 「先不做界面」; never silent remap; never position:fixed; never invent a seat name'
 
 function norm(s: string): string {
   return s.trim().toLowerCase().replace(/\s+/g, '')

@@ -23,6 +23,7 @@ import {
   provideHostService,
   type HostBridge,
   type PluginLifecycleEvent,
+  type PluginToolCtx,
 } from './plugins/hostBridge'
 // Re-exported so callers (S8/S11 enable/disable wiring) reach the registry and
 // invocation helpers from one module.
@@ -38,6 +39,7 @@ import { assertSafeUrl, assertResolvedIp } from './tools/urlGuard'
 import { migratePackDataForSlug } from './seedPlugins'
 import { resolveSessionCwd } from './session/store'
 import { withInputMutex } from './agent/inputMutex'
+import { getAgentToolRunContext } from './agent/agentToolRunContext'
 import { capabilityEnabled } from './pluginHost/capabilityRegistry'
 // Desktop bridge executes an EXISTING host registry tool (never koffi direct):
 // the spec references a registry tool name; the host runs THAT tool's execute.
@@ -52,6 +54,13 @@ export type PluginToolDef = {
   name: string
   description: string
   parameters: Record<string, unknown>
+  /** Native only: which seat executes the tool (default 'host'). */
+  seat?: 'host' | 'agent'
+  /** Native agent-seat only: forwarded to pi defineTool. */
+  promptSnippet?: string
+  promptGuidelines?: string[]
+  /** Native agent-seat only: suppress tool_start/tool_end UI rows. */
+  silent?: boolean
 }
 
 export type PluginToolResult =
@@ -300,7 +309,7 @@ export async function deactivatePackBackend(slug: string): Promise<void> {
 
 // ── Load ──
 
-function readPluginToolSpecs(dataRoot: string, slug: string): PluginToolSpec[] {
+export function readPluginToolSpecs(dataRoot: string, slug: string): PluginToolSpec[] {
   const path = join(pluginsRoot(dataRoot), slug, 'tools.json')
   if (!existsSync(path)) return []
   try {
@@ -336,6 +345,10 @@ export function listEnabledPluginToolDefs(dataRoot: string): PluginToolDef[] {
         name: `plugin.${row.slug}.${spec.name}`,
         description: spec.description,
         parameters: spec.parameters,
+        ...(spec.seat !== undefined ? { seat: spec.seat } : {}),
+        ...(spec.promptSnippet !== undefined ? { promptSnippet: spec.promptSnippet } : {}),
+        ...(spec.promptGuidelines !== undefined ? { promptGuidelines: spec.promptGuidelines } : {}),
+        ...(spec.silent !== undefined ? { silent: spec.silent } : {}),
       })
     }
   }
@@ -355,11 +368,55 @@ export function getPluginToolDef(dataRoot: string, name: string): PluginToolDef 
     name: `plugin.${parsed.slug}.${spec.name}`,
     description: spec.description,
     parameters: spec.parameters,
+    ...(spec.seat !== undefined ? { seat: spec.seat } : {}),
+    ...(spec.promptSnippet !== undefined ? { promptSnippet: spec.promptSnippet } : {}),
+    ...(spec.promptGuidelines !== undefined ? { promptGuidelines: spec.promptGuidelines } : {}),
+    ...(spec.silent !== undefined ? { silent: spec.silent } : {}),
   }
 }
 
 export function getPluginToolSchema(dataRoot: string, name: string): Record<string, unknown> | null {
   return getPluginToolDef(dataRoot, name)?.parameters ?? null
+}
+
+// ── Agent-seat name helpers (plan §5) ──
+
+/** `plugin.<slug>.<tool>` → API-safe `plugin_<slug>_<tool>` (dots in a tool name stay underscores). */
+function toAgentSeatApiName(slug: string, tool: string): string {
+  return `plugin.${slug}.${tool}`.replace(/\./g, '_')
+}
+
+/**
+ * API names of every ENABLED pack's native seat:'agent' tool. The host composes
+ * the run's active-tool list + the worker's `toolNames` from this; the pack
+ * owns the executor.
+ */
+export function listAgentSeatToolApiNames(dataRoot: string): string[] {
+  const out: string[] = []
+  for (const row of listEnabledPluginMetas(dataRoot)) {
+    for (const spec of readPluginToolSpecs(dataRoot, row.slug)) {
+      if (spec.kind !== 'native' || spec.seat !== 'agent') continue
+      out.push(toAgentSeatApiName(row.slug, spec.name))
+    }
+  }
+  return out
+}
+
+/**
+ * Subset of {@link listAgentSeatToolApiNames} whose tools suppress the
+ * tool_start/tool_end UI rows. Per plan §1 the default for seat:'agent' is
+ * silent, so only an explicit `silent: false` opts a tool back into the rows.
+ */
+export function listAgentSeatSilentApiNames(dataRoot: string): string[] {
+  const out: string[] = []
+  for (const row of listEnabledPluginMetas(dataRoot)) {
+    for (const spec of readPluginToolSpecs(dataRoot, row.slug)) {
+      if (spec.kind !== 'native' || spec.seat !== 'agent') continue
+      if (spec.silent === false) continue
+      out.push(toAgentSeatApiName(row.slug, spec.name))
+    }
+  }
+  return out
 }
 
 // ── Interpolation (no eval) ──
@@ -514,6 +571,18 @@ async function httpInvoke(
 
 // ── Invoke ──
 
+/**
+ * Wrap an agent-seat tool's return value for pi: a string is passed through
+ * verbatim (the pack authored the model-facing text), undefined becomes 'ok',
+ * anything else is JSON-serialized. The bridge (piTools.bridgePluginTool) then
+ * renders it as the tool result.
+ */
+function wrapAgentToolResult(value: unknown): unknown {
+  if (typeof value === 'string') return value
+  if (value === undefined) return 'ok'
+  return JSON.stringify(value)
+}
+
 export async function invokePluginTool(
   dataRoot: string,
   name: string,
@@ -630,6 +699,28 @@ async function invokePluginToolInner(
     if (!be) return { ok: false, message: `native backend not active: ${parsed.slug}` }
     const h = be.tools.get(spec.name)
     if (!h) return { ok: false, message: `native tool not registered: ${parsed.slug}/${spec.name}` }
+    // Agent-seat tools execute in the seat that hosts pi with a run ctx; the
+    // host bridge (main seat) supplies it through agentToolRunContext. Sandbox
+    // runs have no main-side ctx on purpose, so ask/subagent fail closed here.
+    if (spec.seat === 'agent') {
+      const runCtx = getAgentToolRunContext(session?.id)
+      if (!runCtx || (session?.runId !== undefined && session.runId !== runCtx.runId)) {
+        return { ok: false, message: 'agent tool requires an active matching run context' }
+      }
+      const toolCtx: PluginToolCtx = {
+        sessionId: runCtx.sessionId,
+        runId: runCtx.runId,
+        seat: 'main',
+        ...(runCtx.signal ? { signal: runCtx.signal } : {}),
+        cwd: runCtx.cwd,
+      }
+      try {
+        const value = await h.fn(argObj, toolCtx)
+        return { ok: true, value: wrapAgentToolResult(value) }
+      } catch (e) {
+        return { ok: false, message: e instanceof Error ? e.message : String(e) }
+      }
+    }
     try {
       const value = await h.fn(argObj)
       return { ok: true, value }

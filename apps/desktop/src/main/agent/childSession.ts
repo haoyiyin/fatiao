@@ -132,13 +132,19 @@ export async function runChildSession(opts: ChildSessionOpts): Promise<ChildSess
   let activeTools = opts.activeToolNames
   if (!factories || !activeTools) {
     const { fatiaoToolsExtension, listBridgedToolNames } = await import('./piTools')
+    // Depth=1: agent-seat tools (todo/ask/subagent, seat:'agent') are
+    // parent-only. They live in the plugin instance tool list, so they must be
+    // filtered out of the default child surface (sandbox children already get
+    // a filtered list via childActiveTools).
+    const { listAgentSeatToolApiNames } = await import('../pluginRuntime')
+    const parentOnly = new Set(listAgentSeatToolApiNames(opts.dataRoot ?? resolveDataRoot()))
     factories =
       factories ??
       [
         fatiaoToolsExtension,
         (pi: any) => pi.registerTool(createBashWithHardTimeout(workCwd, opts.shellPath)),
       ]
-    activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames()]
+    activeTools = activeTools ?? ['read', 'bash', 'edit', 'write', ...listBridgedToolNames().filter((n) => !parentOnly.has(n))]
   }
 
   factories = [...fileToolFactories, ...factories]

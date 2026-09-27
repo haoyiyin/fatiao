@@ -1,15 +1,28 @@
-// todo/backend.js — pack backend services for the todo dock UI.
+// todo/backend.js — pack backend for the todo dock UI + the native `todo` tool.
 //
-// Plain ESM. Ports the four host IPC ops (src/main/pluginHost/todoIpc.ts —
-// pluginTodo:list/add/update/remove) onto the pack's own session store; the
-// renderer reaches them through PORT A (`ctx.host.call` → plugins:call →
-// registerService). Failure = throw (the IPC layer turns it into {ok:false}),
-// so the UI's catch/refresh behaviour is unchanged.
+// Plain ESM. Two halves on one bridge:
 //
-// Session: the dock always passes the occupant sessionId. The host's
-// "active session" fallback does not exist in a pack backend (no agent ALS
-// here), so a missing sessionId fails closed with the host's own wording.
+//   1) UI half (PORT A): ports the four host IPC ops
+//      (src/main/pluginHost/todoIpc.ts — pluginTodo:list/add/update/remove) onto
+//      the pack's own session store; the renderer reaches them through
+//      `ctx.host.call` → plugins:call → registerService. Failure = throw (the
+//      IPC layer turns it into {ok:false}), so the UI's catch/refresh behaviour
+//      is unchanged.
+//   2) Model half (agent-seat tool): `registerTool('todo', (args, toolCtx) => ...)`
+//      declared in tools.json (name=todo, kind=native, seat=agent). The tool
+//      executes in pi's seat (main for inproc runs, the sandbox worker for
+//      sandbox runs) with a live run ctx; `toolCtx.sessionId` is the session the
+//      op applies to. `executeTodo` is the port of the old pi-extension executor
+//      (state-reducer/response-envelope unchanged) — the description/schema/
+//      prompt fields now live in tools.json, not here.
+//
+// Session: the UI half always passes the occupant sessionId. A missing sessionId
+// in the UI half fails closed with the host's own wording; the tool half
+// reproduces the host's exact "no active run context" envelope when there is no
+// run.
 
+import { applyTaskMutation } from './state-reducer.js'
+import { buildToolResult } from './response-envelope.js'
 import {
   readState,
   setState,
@@ -17,7 +30,6 @@ import {
   emitSnapshot,
   withStateLock,
 } from './todo-store.js'
-import { applyTaskMutation } from './state-reducer.js'
 
 const SESSION_ID_RE = /^[^/\\\x00-\x1f]{1,200}$/
 const STATUSES = ['pending', 'in_progress', 'completed', 'deleted']
@@ -61,6 +73,17 @@ function checkMetadata(value) {
   }
 }
 
+/** The hapi surface todo-store takes: { hostCall, log, emit }. `log` is the
+ * worker bridge's log port; the main bridge has none, so fall back to
+ * console.warn inside the store (todo-store checks typeof before calling). */
+function storePorts(ctx) {
+  return {
+    hostCall: (name, args) => ctx.host.call(name, args),
+    log: typeof ctx.log === 'function' ? (message) => ctx.log(message) : undefined,
+    emit: (event) => ctx.emitAgentEvent(event),
+  }
+}
+
 // ── ops (same shapes as todoIpc's exported ops) ──
 
 export async function todoListOp(hapi, params) {
@@ -99,7 +122,7 @@ export async function todoAddOp(hapi, params) {
     await persistState(sessionId, r.state, hapi)
     return r
   })
-  emitSnapshot(sessionId)
+  emitSnapshot(sessionId, hapi)
   const task = result.state.tasks.find((t) => t.id === result.op.taskId)
   if (!task) throw new Error('internal: created task not found')
   return { task }
@@ -128,7 +151,7 @@ export async function todoUpdateOp(hapi, params) {
     await persistState(sessionId, r.state, hapi)
     return r
   })
-  emitSnapshot(sessionId)
+  emitSnapshot(sessionId, hapi)
   const task = result.state.tasks.find((t) => t.id === result.op.id)
   if (!task) throw new Error('internal: updated task not found')
   return { task }
@@ -146,15 +169,45 @@ export async function todoRemoveOp(hapi, params) {
     setState(sessionId, result.state)
     await persistState(sessionId, result.state, hapi)
   })
-  emitSnapshot(sessionId)
+  emitSnapshot(sessionId, hapi)
   return { id: p.id }
 }
 
-/** Registers every service the todo UI half calls via ctx.host.call. */
+// ── model-facing tool executor (moved from pi-extension.js) ──
+
+/**
+ * Runs one todo operation against the session store. `toolCtx.sessionId` is the
+ * live run's session; null means "no live run context" and reproduces the host's
+ * exact failure envelope.
+ */
+export async function executeTodo(params, ctx, toolCtx) {
+  const action = params ? params.action : undefined
+  const sessionId = toolCtx ? toolCtx.sessionId : null
+  if (!sessionId) {
+    return 'Error: no active run context for todo'
+  }
+  const hapi = storePorts(ctx)
+  // The whole read-modify-write runs under the session lock: the worker seat
+  // and the main-process backend are separate processes over one file.
+  const result = await withStateLock(sessionId, hapi, async () => {
+    const prev = await readState(sessionId, hapi)
+    const r = applyTaskMutation(prev, action, params)
+    setState(sessionId, r.state)
+    await persistState(sessionId, r.state, hapi)
+    return r
+  })
+  emitSnapshot(sessionId, hapi)
+  // Agent-seat bridges wrap plain values; returning the old pi-shaped result
+  // here would JSON-encode its {content,details} as visible tool text.
+  return buildToolResult(action, params, result.state, result.op).content[0].text
+}
+
+/** Registers every service/tool the pack exposes on the bridge. */
 export function register(bridge) {
-  const hapi = { hostCall: (name, args) => bridge.host.call(name, args) }
-  bridge.registerService('todoList', (args) => todoListOp(hapi, args))
-  bridge.registerService('todoAdd', (args) => todoAddOp(hapi, args))
-  bridge.registerService('todoUpdate', (args) => todoUpdateOp(hapi, args))
-  bridge.registerService('todoRemove', (args) => todoRemoveOp(hapi, args))
+  bridge.registerService('todoList', (args) => todoListOp(storePorts(bridge), args))
+  bridge.registerService('todoAdd', (args) => todoAddOp(storePorts(bridge), args))
+  bridge.registerService('todoUpdate', (args) => todoUpdateOp(storePorts(bridge), args))
+  bridge.registerService('todoRemove', (args) => todoRemoveOp(storePorts(bridge), args))
+
+  bridge.registerTool('todo', (args, toolCtx) => executeTodo(args, bridge, toolCtx))
 }

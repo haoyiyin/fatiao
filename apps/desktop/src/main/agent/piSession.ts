@@ -12,7 +12,9 @@ import { createBashWithHardTimeout } from './bashGuard'
 import { wrapFileToolDefinitions } from './sandboxToolGuards'
 import { capabilityEnabled } from '../pluginHost/capabilityRegistry'
 import { loadPackPiExtensions, resolvePiFactories } from '../pluginHost/packPiExtensions'
-import { callHostService, requireHostModule } from '../plugins/hostBridge'
+import { callHostService, listPackAgentHooks, requireHostModule } from '../plugins/hostBridge'
+import { listAgentSeatSilentApiNames } from '../pluginRuntime'
+import { beginAgentToolRunContext, endAgentToolRunContext, getAgentToolRunContext } from './agentToolRunContext'
 import { appendDiag } from './agentDiag'
 import { emitContextUsage, compactBeforeWindowDrop, lastAssistantModelFromEntries } from './contextUsage'
 import type { AgentEvent } from './types'
@@ -20,14 +22,8 @@ import { classifyAgentError } from './agentErrors'
 import { runWithAskUserContext } from './askUserUi'
 import type { PermissionConfig } from '@fatiao/shared'
 import {
-  AGENT_TOOL_NAME,
-  ASK_USER_QUESTION_TOOL_NAME,
-  GET_SUBAGENT_RESULT_TOOL_NAME,
   HARNESS_TOOL_NAMES,
   MEMORY_TOOL_NAMES,
-  STEER_SUBAGENT_TOOL_NAME,
-  TODO_TOOL_NAME,
-  isSubagentToolName,
 } from './piToolNames'
 import { mkdirSync } from 'fs'
 import { join } from 'path'
@@ -183,6 +179,10 @@ export async function runPiGoal(
 
   // ── gate: native memory (tools + policy appendix + learn hooks) ──
   const agentMemoryWanted = capabilityEnabled(dataRoot, 'memory')
+  // Agent-seat run context: agent-seat pack tools execute in THIS seat, so the
+  // host publishes the run's identity + emitter + child factory for them. A
+  // sandbox run has no main-side context on purpose (its tools run in the
+  // worker); ask/subagent then fail closed rather than act on the wrong seat.
   // PORT B: pack-owned pi extensions. A pack may ship pi-extension.js; when it
   // does, its factories REPLACE the host builtin for that capability. The api is
   // built here (in-process host) — the SAME module is loaded in the sandbox
@@ -229,14 +229,53 @@ export async function runPiGoal(
   if (agentMemoryWanted) factories.push(...resolvePiFactories(loadedPackPi, 'memory'))
   const selfImproveWanted = capabilityEnabled(dataRoot, 'selfImprove')
   if (selfImproveWanted) factories.push(...resolvePiFactories(loadedPackPi, 'selfImprove'))
-  // ask_user_question is pack-owned (resources/plugins/ask/pi-extension.js). No host
-  // fallback: a pack that ships no extension simply contributes no ask tool, which
-  // is the fail-closed outcome we want (the model then has nothing to call).
-  if (capabilityEnabled(dataRoot, 'askUser')) factories.push(...resolvePiFactories(loadedPackPi, 'askUser'))
-  // todo is pack-owned (resources/plugins/todo/pi-extension.js); no host fallback.
-  if (capabilityEnabled(dataRoot, 'todo')) factories.push(...resolvePiFactories(loadedPackPi, 'todo'))
-  const subagentCap = capabilityEnabled(dataRoot, 'subagent')
-  if (subagentCap) factories.push(...resolvePiFactories(loadedPackPi, 'subagent'))
+  // Agent-seat packs (todo / ask / subagent) no longer register through PORT B.
+  // Their tools are declared in tools.json (seat:'agent') + registered by
+  // backend.js; the host wires their agent hooks (before_agent_start
+  // systemPrompt chain, agent_settled fan-out) here.
+  //
+  // Resident sessions reuse the FIRST run's extension factories, so the runId is
+  // resolved at hook time (via the per-run agentToolRunContext keyed by the
+  // stable sessionId) instead of captured in the closure. sessionId is stable
+  // for a resident session, so capturing it is fine.
+  const currentRunId = (): string | undefined => getAgentToolRunContext(sessionId)?.runId
+  const packAgentHooks = listPackAgentHooks()
+  const packAgentHooksFactory = (pi: any): void => {
+    const before = packAgentHooks.filter((h) => h.beforeAgentStart.length > 0)
+    const settled = packAgentHooks.filter((h) => h.settled.length > 0)
+    if (before.length === 0 && settled.length === 0) return
+    if (before.length > 0) {
+      pi.on('before_agent_start', async (event: { systemPrompt?: string }) => {
+        const base = typeof event?.systemPrompt === 'string' ? event.systemPrompt : ''
+        let systemPrompt = base
+        for (const { slug, beforeAgentStart } of before) {
+          for (const fn of beforeAgentStart) {
+            try {
+              const res = await fn({ sessionId, runId: currentRunId(), systemPrompt })
+              if (res && typeof res.systemPrompt === 'string') systemPrompt = res.systemPrompt
+            } catch (err) {
+              console.error(`[piSession] pack '${slug}' before_agent_start failed:`, err)
+            }
+          }
+        }
+        return systemPrompt === base ? undefined : { systemPrompt }
+      })
+    }
+    if (settled.length > 0) {
+      pi.on('agent_settled', async () => {
+        for (const { slug, settled: hooks } of settled) {
+          for (const fn of hooks) {
+            try {
+              await fn({ sessionId, runId: currentRunId() })
+            } catch (err) {
+              console.error(`[piSession] pack '${slug}' agent_settled failed:`, err)
+            }
+          }
+        }
+      })
+    }
+  }
+  factories.push(packAgentHooksFactory)
 
   // Slice 2A: single source of truth for the composed system prompt. Consumed by
   // systemPromptOverride (per session reload) and once by the prompt preview
@@ -277,6 +316,7 @@ export async function runPiGoal(
     const raw = `No credentials for ${llm.provider}. Configure in Settings → Model or set ${llm.apiKeyEnv}.`
     const c = classifyAgentError(raw)
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+    endAgentToolRunContext(sessionId, runId)
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
@@ -287,6 +327,7 @@ export async function runPiGoal(
     const raw = e instanceof Error ? e.message : String(e)
     const c = classifyAgentError(raw)
     emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+    endAgentToolRunContext(sessionId, runId)
     return { ok: false, message: c.message, fatiaoCode: c.code }
   }
 
@@ -412,6 +453,7 @@ export async function runPiGoal(
     // a busy session a second time.
     if (cached.session.isStreaming) {
       emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' })
+      endAgentToolRunContext(sessionId, runId)
       return { ok: false, message: '会话忙碌', fatiaoCode: 'SESSION_BUSY' }
     }
     // Diff-apply model change on the resident session (no rebuild). The cached
@@ -427,6 +469,7 @@ export async function runPiGoal(
         const raw = e instanceof Error ? e.message : String(e)
         const c = classifyAgentError(raw || '模型切换失败')
         emit({ sessionId, runId, kind: 'error', ts: Date.now(), message: c.message, fatiaoCode: c.code })
+        endAgentToolRunContext(sessionId, runId)
         return { ok: false, message: c.message, fatiaoCode: c.code }
       }
     }
@@ -554,18 +597,16 @@ export async function runPiGoal(
     })
   }
 
-  // Agent-first: pi coding tools + ask_user_question + subagents + harness
+  // Agent-first: pi coding tools + bridged (incl. agent-seat) tools + memory/harness.
+  // Agent-seat tools (todo / ask / subagent) are already part of
+  // listBridgedToolNames() (they are native plugin instance tools).
+  const silentAgentToolNames = new Set(listAgentSeatSilentApiNames(dataRoot))
   session.setActiveToolsByName([
     'read',
     'bash',
     'edit',
     'write',
     ...listBridgedToolNames(),
-    ...(capabilityEnabled(dataRoot, 'askUser') ? [ASK_USER_QUESTION_TOOL_NAME] : []),
-    ...(capabilityEnabled(dataRoot, 'todo') ? [TODO_TOOL_NAME] : []),
-    ...(capabilityEnabled(dataRoot, 'subagent')
-      ? [AGENT_TOOL_NAME, GET_SUBAGENT_RESULT_TOOL_NAME, STEER_SUBAGENT_TOOL_NAME]
-      : []),
     ...(agentMemoryWanted ? [...MEMORY_TOOL_NAMES] : []),
     ...(selfImproveWanted ? [...HARNESS_TOOL_NAMES] : []),
   ])
@@ -644,12 +685,7 @@ export async function runPiGoal(
     if (event.type === 'tool_execution_start') {
       toolStartCount++
       const name = fromApiToolName(event.toolName)
-      if (
-        name === TODO_TOOL_NAME ||
-        name === ASK_USER_QUESTION_TOOL_NAME ||
-        isSubagentToolName(event.toolName) ||
-        isSubagentToolName(name)
-      ) return
+      if (silentAgentToolNames.has(event.toolName) || silentAgentToolNames.has(name)) return
       emit({
         sessionId,
         runId,
@@ -669,12 +705,7 @@ export async function runPiGoal(
     }
     if (event.type === 'tool_execution_end') {
       const name = fromApiToolName(event.toolName)
-      if (
-        name === TODO_TOOL_NAME ||
-        name === ASK_USER_QUESTION_TOOL_NAME ||
-        isSubagentToolName(event.toolName) ||
-        isSubagentToolName(name)
-      ) return
+      if (silentAgentToolNames.has(event.toolName) || silentAgentToolNames.has(name)) return
       emit({
         sessionId,
         runId,
@@ -701,6 +732,7 @@ export async function runPiGoal(
   }
 
   if (signal.aborted) {
+    endAgentToolRunContext(sessionId, runId)
     unsubscribe()
     void abortKeepingQueue(session).catch(() => {})
     // Do NOT dispose(): the resident session stays open across runs
@@ -713,11 +745,21 @@ export async function runPiGoal(
 
   signal.addEventListener('abort', onAbort, { once: true })
 
-  // Context gauge: seed the ring for this run (post edit-last-user reset, so a
-  // branched/shrunk context reports the post-branch size).
-  emitContextUsage(emit, sessionId, runId, session)
-
+  // Publish agent-seat context only after setup completes. Keep publication
+  // and all remaining run work inside the cleanup scope.
   try {
+    beginAgentToolRunContext({
+      sessionId,
+      runId,
+      emit,
+      createChildSession: packCreateChildSession,
+      cwd: sessionCwd,
+      signal,
+    })
+
+    // Context gauge: seed the ring for this run (post edit-last-user reset, so a
+    // branched/shrunk context reports the post-branch size).
+    emitContextUsage(emit, sessionId, runId, session)
     await runWithAskUserContext(sessionId, () => session.prompt(goal))
     const durationMs = Date.now() - startTs
 
@@ -843,6 +885,7 @@ export async function runPiGoal(
   } finally {
     signal.removeEventListener('abort', onAbort)
     unsubscribe()
+    endAgentToolRunContext(sessionId, runId)
     if (handle) handle.steer = undefined
     // Do NOT dispose(): the resident session stays open across runs
     // (see residentSessions cache / computePromptInputsFingerprint). The cache entry's

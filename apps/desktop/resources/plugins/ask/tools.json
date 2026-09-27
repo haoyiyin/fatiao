@@ -1,3 +1,45 @@
 {
-  "tools": []
+  "tools": [
+    {
+      "name": "question",
+      "kind": "native",
+      "seat": "agent",
+      "silent": true,
+      "description": "Use `plugin_ask_question` to ask the user 1–4 structured questions (2–4 options each) when intent is unclear (missing path/params, ambiguous goal). Prefer this over guessing. Each question: question + header (≤16 chars) + options with label+description; put the recommended option first and mark it '(Recommended)'; never invent reserved labels like 'Other'/'Type something.'; set multiSelect only when multiple answers are valid; one call may hold several questions. User can pick an option, type a custom answer, or cancel (Esc).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "questions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "properties": {
+                "question": { "type": "string", "minLength": 1 },
+                "header": { "type": "string", "minLength": 1, "maxLength": 16 },
+                "options": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 4,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "label": { "type": "string", "minLength": 1, "maxLength": 60 },
+                      "description": { "type": "string", "minLength": 1 },
+                      "preview": { "type": "string" }
+                    },
+                    "required": ["label", "description"]
+                  }
+                },
+                "multiSelect": { "type": "boolean" }
+              },
+              "required": ["question", "header", "options"]
+            }
+          }
+        },
+        "required": ["questions"]
+      }
+    }
+  ]
 }

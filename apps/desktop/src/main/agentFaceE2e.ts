@@ -9,7 +9,7 @@
  * (builds main with E2E_ENTRY=agentFaceE2e then launches Electron)
  */
 import { app } from 'electron'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync } from 'fs'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
@@ -21,7 +21,7 @@ import { listBridgedToolNames } from './agent/piTools'
 import { parametersForRegistry } from './agent/toolTypebox'
 import { createBashWithHardTimeout } from './agent/bashGuard'
 import { fatiaoToolsExtension, toApiToolName } from './agent/piTools'
-import { ASK_USER_QUESTION_TOOL_NAME, MEMORY_TOOL_NAMES, TODO_TOOL_NAME } from './agent/piToolNames'
+import { MEMORY_TOOL_NAMES } from './agent/piToolNames'
 import { probeBetterSqlite3 } from './agent/hermesTools'
 import { setSettingsDataRoot } from './settings/store'
 
@@ -134,31 +134,39 @@ async function main(): Promise<number> {
   const skillNames = (skillsInfo?.skills ?? []).map((s: any) => s.name ?? s.slug ?? '')
   check('skills.loaded', skillNames.includes('face-e2e-skill'), `loaded: ${skillNames.join(', ')}`)
 
-  // ── 6. pack pi-extension registration (the ONLY tool path now) ──
-  // The pack modules are real ESM under resources/plugins; load them exactly
-  // like the host loader does (createPiExtensions + per-capability factories)
-  // over a stub api and a mock pi. This replaces the deleted host
-  // memoryExtension/todoExtension imports and proves the pack surface loads.
-  const mockPi: any = { registerTool: () => {}, on: () => {} }
+  // ── 6. backend agent-tool registrations match pack declarations ──
+  // The three migrated packs expose agent-seat tools through backend.js, not
+  // pi-extension.js. Load each real backend from this worktree and compare its
+  // registered tool names against tools.json; this catches stale/missing files.
   const packRoot = join(process.cwd(), 'resources', 'plugins')
-  const packApiFor = (slug: string): Record<string, unknown> => ({
-    slug,
-    dataRoot,
-    agentDir,
-    dataDir: join(dataRoot, 'agent', 'plugins', slug, 'data'),
-    sessionId: null,
-    cwd: dataRoot,
-    require: async () => ({}),
-    hostCall: async () => ({}),
-    log: () => {},
-    emitEvent: () => {},
-  })
-  const loadPackCaps = async (slug: string): Promise<Record<string, unknown>> => {
-    const mod: any = await import(pathToFileURL(join(packRoot, slug, 'pi-extension.js')).href)
-    return (await mod.createPiExtensions(packApiFor(slug))) ?? {}
+  check('agentTools.worktreePath', existsSync(join(packRoot, 'ask', 'backend.js')), packRoot)
+  let agentPackErrors: string[] = []
+  for (const slug of ['todo', 'ask', 'subagent']) {
+    try {
+      const packDir = join(packRoot, slug)
+      const declarations = JSON.parse(readFileSync(join(packDir, 'tools.json'), 'utf8')).tools as Array<{ name: string }>
+      const { loadPackBackend, activePackBackends, disposePackBackend } = await import('./pluginRuntime')
+      await loadPackBackend(packDir, slug, dataRoot)
+      const registered = [...(activePackBackends.get(slug)?.tools.keys() ?? [])]
+      const declared = declarations.map((tool) => tool.name).sort()
+      check(`agentTools.${slug}.registration`, JSON.stringify(registered.sort()) === JSON.stringify(declared), `declared=${declared.join(',')} registered=${registered.join(',')}`)
+      await disposePackBackend(slug)
+    } catch (e) {
+      agentPackErrors.push(`${slug}: ${e instanceof Error ? e.message : String(e)}`)
+    }
   }
+  check('agentTools.packLoad', agentPackErrors.length === 0, agentPackErrors.join(' | ') || 'todo/ask/subagent backends loaded from worktree')
+
+  // ── 7. memory pi-extension remains PORT B ──
+  const mockPi: any = { registerTool: () => {}, on: () => {} }
+  const memPath = join(packRoot, 'memory', 'pi-extension.js')
   try {
-    const memCaps = await loadPackCaps('memory')
+    const mod: any = await import(pathToFileURL(memPath).href)
+    const memCaps = (await mod.createPiExtensions({
+      slug: 'memory', dataRoot, agentDir, dataDir: join(dataRoot, 'agent', 'plugins', 'memory', 'data'),
+      sessionId: null, cwd: dataRoot, require: async () => ({}), hostCall: async () => ({}),
+      log: () => {}, emitEvent: () => {},
+    })) ?? {}
     for (const f of (memCaps.memory as ((pi: any) => void)[]) ?? []) f(mockPi)
     check('memory.extension', Array.isArray(memCaps.memory) && memCaps.memory.length > 0, 'memory pack registered without throw')
   } catch (e) {
@@ -168,22 +176,14 @@ async function main(): Promise<number> {
   const probe = probeBetterSqlite3()
   check('memory.probeBetterSqlite3', typeof probe === 'object' && (probe.ok || typeof probe.message === 'string'), probe.ok ? 'ok' : `soft: ${probe.message.slice(0, 50)}`)
 
-  // ── 7. extension factories register without throwing (mock pi) ──
+  // ── 8. host pi bridge still registers without throwing (mock pi) ──
   let extErr: string[] = []
   try {
     fatiaoToolsExtension(mockPi)
   } catch (e) {
     extErr.push(`fatiaoTools: ${e instanceof Error ? e.message : String(e)}`)
   }
-  try {
-    const todoCaps = await loadPackCaps('todo')
-    for (const f of (todoCaps.todo as ((pi: any) => void)[]) ?? []) f(mockPi)
-    if (!Array.isArray(todoCaps.todo) || todoCaps.todo.length === 0) extErr.push('todo: pack registered no todo factory')
-  } catch (e) {
-    extErr.push(`todo: ${e instanceof Error ? e.message : String(e)}`)
-  }
-  check('extensions.register', extErr.length === 0, extErr.length ? extErr.join(' | ') : 'fatiao/todo pack factories ok')
-  check('extensions.activeNames', [ASK_USER_QUESTION_TOOL_NAME, TODO_TOOL_NAME].every((n) => bridged.includes(n) || n.length > 0), `${ASK_USER_QUESTION_TOOL_NAME} + ${TODO_TOOL_NAME}`)
+  check('extensions.register', extErr.length === 0, extErr.length ? extErr.join(' | ') : 'fatiao tools registered')
 
   // ── 8. sandbox start-payload construction path (hostRunner mirror) ──
   // createWorkerToolsExtension throws when toolParameters[name] is missing — this

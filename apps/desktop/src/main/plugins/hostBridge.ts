@@ -8,6 +8,9 @@
 
 import type { WebFrameMain } from 'electron'
 import type { PluginManifest } from '../pluginManifest'
+import type { AgentEvent } from '../agent/types'
+import { getAgentToolRunContext } from '../agent/agentToolRunContext'
+import { getCurrentAgentSessionId } from '../agent/runContext'
 import { createRequire } from 'node:module'
 import { join, isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -18,7 +21,20 @@ export type PluginLifecycleEvent = {
   type: 'app-ready' | 'before-quit' | 'plugin-enabled' | 'plugin-disabled'
 }
 
-export type PluginToolHandler = (args: any) => Promise<any>
+/**
+ * Tool ctx an agent-seat (seat:'agent') tool receives as its second argument.
+ * The pack owns the executor; the host supplies run identity + seat only. Fields
+ * are null when there is no active run so the pack can fail closed itself.
+ */
+export type PluginToolCtx = {
+  sessionId: string | null
+  runId: string | null
+  seat: 'main' | 'worker'
+  signal?: AbortSignal
+  cwd?: string
+}
+
+export type PluginToolHandler = (args: any, ctx?: PluginToolCtx) => Promise<any>
 export type PluginIpcHandler = (
   payload: any,
   ctx: { senderFrame: WebFrameMain | null },
@@ -26,6 +42,22 @@ export type PluginIpcHandler = (
 export type PluginServiceHandler = (args: any) => Promise<any> | any
 export type PluginRetrievalHandler = (sessionId: string, args: any) => Promise<any>
 export type PluginLifecycleHandler = (event: PluginLifecycleEvent) => void | Promise<void>
+
+/**
+ * Pack-facing agent hooks (agent-seat mechanism). A pack registers them from
+ * its backend.js; the host calls them around each in-proc run. Both receive the
+ * run identity and are slug-bound (the pack only ever sees its own hooks).
+ */
+export type PackAgentHookNames = {
+  beforeAgentStart: PackBeforeAgentStartHook[]
+  settled: PackAgentSettledHook[]
+}
+export type AgentBeforeStartEvent = { sessionId: string; runId?: string; systemPrompt: string }
+export type AgentSettledEvent = { sessionId: string; runId?: string }
+export type PackBeforeAgentStartHook = (
+  e: AgentBeforeStartEvent,
+) => { systemPrompt?: string } | undefined | Promise<{ systemPrompt?: string } | undefined>
+export type PackAgentSettledHook = (e: AgentSettledEvent) => void | Promise<void>
 
 export type HostBridge = {
   slug: string
@@ -46,6 +78,15 @@ export type HostBridge = {
   // are reachable; unknown names throw. Host provides them at boot via
   // provideHostService (pluginRuntime.provideHostServices).
   host: { call(name: string, args: unknown): Promise<any> }
+  // ── Agent-seat ports (plan §3) ──
+  // A native seat:'agent' tool executes in pi's seat. These ports bind the
+  // running host loop to the pack: all resolve the CURRENT run, so a call with
+  // no active run is a no-op (emit) or a clear throw (ask/child).
+  emitAgentEvent(event: AgentEvent): void
+  askRaise(payload: unknown): Promise<unknown>
+  createChildSession(opts: unknown): Promise<unknown>
+  onBeforeAgentStart(fn: PackBeforeAgentStartHook): void
+  onAgentSettled(fn: PackAgentSettledHook): void
 }
 
 // ── Registry ──
@@ -57,6 +98,8 @@ type PackBackend = {
   services: Map<string, PluginServiceHandler>
   retrieval: PluginRetrievalHandler | null
   lifecycle: PluginLifecycleHandler[]
+  beforeAgentStart: PackBeforeAgentStartHook[]
+  settled: PackAgentSettledHook[]
   disposers: Array<() => void | Promise<void>>
   backendUrl?: string
 }
@@ -401,6 +444,8 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
       services: new Map(),
       retrieval: null,
       lifecycle: [],
+      beforeAgentStart: [],
+      settled: [],
       disposers: [],
     }
     activePackBackends.set(slug, entry)
@@ -475,6 +520,56 @@ export function createHostBridge(slug: string, _manifest: PluginManifest | null)
         if (i >= 0) e.lifecycle.splice(i, 1)
       })
     },
+
+    emitAgentEvent(event) {
+      // Resolve the CURRENT run (ALS sessionId → agentToolRunContext). No run →
+      // drop the event: the pack cannot know the run, and inventing identity
+      // would put a row in a session that did not produce it.
+      const ctx = getAgentToolRunContext()
+      if (!ctx) return
+      ctx.emit(event)
+    },
+
+    async askRaise(payload) {
+      // HITL through the SAME askUserUi pending registry every ask surface uses
+      // (no second path). A missing run context rejects with the same family of
+      // message raiseAskUser already produces — never a hang.
+      const ctx = getAgentToolRunContext()
+      const sessionId = ctx?.sessionId ?? getCurrentAgentSessionId() ?? undefined
+      const { raiseAskUser } = await import('../agent/askUserUi')
+      const { answer } = await raiseAskUser(payload, sessionId)
+      return answer
+    },
+
+    createChildSession(opts) {
+      const ctx = getAgentToolRunContext()
+      if (!ctx?.createChildSession) {
+        throw new Error(`[hostBridge ${slug}] createChildSession: no active agent run context`)
+      }
+      return ctx.createChildSession(opts)
+    },
+
+    onBeforeAgentStart(fn) {
+      if (typeof fn !== 'function') {
+        throw new Error(`[hostBridge ${slug}] onBeforeAgentStart requires a function`)
+      }
+      e.beforeAgentStart.push(fn)
+      addDisposer(() => {
+        const i = e.beforeAgentStart.indexOf(fn)
+        if (i >= 0) e.beforeAgentStart.splice(i, 1)
+      })
+    },
+
+    onAgentSettled(fn) {
+      if (typeof fn !== 'function') {
+        throw new Error(`[hostBridge ${slug}] onAgentSettled requires a function`)
+      }
+      e.settled.push(fn)
+      addDisposer(() => {
+        const i = e.settled.indexOf(fn)
+        if (i >= 0) e.settled.splice(i, 1)
+      })
+    },
   }
 }
 
@@ -496,6 +591,24 @@ export async function disposePackBackend(slug: string): Promise<void> {
     }
   }
   activePackBackends.delete(slug)
+}
+
+// ── Agent hooks accessor (host wiring, plan §3) ──
+//
+// Snapshot of every active pack's registered agent hooks, in load order. The
+// host composes them into the run's `before_agent_start` (systemPrompt chain)
+// and `agent_settled` (fan-out) behaviour. Returns fresh arrays so a caller
+// mutating its copy cannot corrupt the registry.
+export function listPackAgentHooks(): Array<{
+  slug: string
+  beforeAgentStart: PackBeforeAgentStartHook[]
+  settled: PackAgentSettledHook[]
+}> {
+  return [...activePackBackends.values()].map((e) => ({
+    slug: e.slug,
+    beforeAgentStart: [...e.beforeAgentStart],
+    settled: [...e.settled],
+  }))
 }
 
 // ── Lifecycle emit ──

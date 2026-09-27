@@ -136,8 +136,8 @@ async function runOnce(mode: 'inproc' | 'sandbox', goal: string, override: { pro
       setCurrentAgentRunId(runId)
       beginApprovalRunContext(sessionId, runId, onEvent, { approval: 'never' })
       beginAskUserRunContext(sessionId, runId, onEvent)
-      // todo/subagent run contexts are pack-owned: the packs' pi-extensions
-      // register their own per-run state inside runPiGoal / the sandbox worker.
+      // todo/subagent run contexts are pack-owned: backend.js agent-seat tools
+      // receive run context in main or worker seat.
       const runOpts = {
         sessionId,
         runId,
