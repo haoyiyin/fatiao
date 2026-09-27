@@ -1,7 +1,7 @@
 import type { ArtifactDocumentType } from './schema'
 import type { SheetCell, SheetModel } from './officeModel'
 import { deckPrintCss, injectHeadStyle } from './exportFormats'
-import { resolveArtifactPath } from './store'
+import { resolveArtifactPath, resolveArtifactPathForSession } from './store'
 import { existsSync, readFileSync } from 'fs'
 import { extname } from 'path'
 
@@ -198,7 +198,7 @@ export async function exportArtifactFile(
   const safeName = sanitizeFilename(doc.title)
 
   if (doc.content.format === 'file') {
-    const abs = resolveArtifactPath(doc.content.path)
+    const abs = resolveArtifactPathForSession(doc.content.path, doc.sessionId)
     if (!existsSync(abs)) throw new Error('File not found')
     const buffer = readFileSync(abs)
     const e = extname(abs).replace(/^\./, '') || 'bin'
@@ -208,7 +208,7 @@ export async function exportArtifactFile(
   if (doc.content.format === 'image') {
     const c = doc.content as { format: 'image'; path?: string; dataUrl?: string }
     if (typeof c.path === 'string' && c.path) {
-      const abs = resolveArtifactPath(c.path)
+      const abs = resolveArtifactPathForSession(c.path, doc.sessionId)
       if (!existsSync(abs)) throw new Error('File not found')
       const buffer = readFileSync(abs)
       return { filename: `${safeName}.${format.ext}`, ext: format.ext, buffer }

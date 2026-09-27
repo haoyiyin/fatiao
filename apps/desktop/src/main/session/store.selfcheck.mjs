@@ -27,6 +27,7 @@ registerHooks({
 const {
   setSessionsDataRoot,
   ensureSessionDir,
+  resolveSessionCwd,
   deleteSessionDir,
   listIndexEntries,
   pruneEmptySessions,
@@ -144,6 +145,64 @@ try {
   const listAfter = listIndexEntries().find((it) => it.sessionId === withTx)
   check('list backfills the title from the transcript', listAfter?.title === '这是第一条', JSON.stringify(listAfter))
   check('index persisted the backfilled title', entryOf(withTx)?.title === '这是第一条')
+
+  // ── 5e. project-bound sessions use the selected folder without owning it ──
+  const projectPath = join(dataRoot, 'projects', 'alpha')
+  const otherPath = join(dataRoot, 'projects', 'beta')
+  const projectId = 'sess-project-1'
+  const sessionsBeforeProject = readdirSync(sessionsDir).filter((name) => name !== 'index.json' && name !== '.staging').sort()
+  const projectSession = ensureSessionDir(projectId, 'hello', projectPath)
+  check('project ensure creates no session folder', JSON.stringify(readdirSync(sessionsDir).filter((name) => name !== 'index.json' && name !== '.staging').sort()) === JSON.stringify(sessionsBeforeProject))
+  check('project ensure binds absolute projectPath', entryOf(projectId)?.projectPath === projectPath && projectSession.absolutePath === projectPath)
+  check('project cwd resolves to selected folder', resolveSessionCwd(projectId, dataRoot) === projectPath)
+  ensureSessionDir(projectId, 'hello', otherPath)
+  check('project binding is first-write-wins', entryOf(projectId)?.projectPath === projectPath && resolveSessionCwd(projectId, dataRoot) === projectPath)
+  backdate(projectId, 30 * 60 * 1000)
+  pruneEmptySessions()
+  check('empty-session prune keeps project folder', existsSync(projectPath) && Boolean(entryOf(projectId)))
+  writeFileSync(join(projectPath, 'sentinel.txt'), 'keep', 'utf8')
+  const projectPruneOrphans = pruneOrphanSessionDirs()
+  check('orphan prune keeps project folder', existsSync(projectPath) && existsSync(join(projectPath, 'sentinel.txt')) && !projectPruneOrphans.includes(projectPath))
+  const deletedProject = deleteSessionDir(projectId)
+  check('project delete leaves folder and sentinel intact', deletedProject.removed === true && existsSync(projectPath) && readFileSync(join(projectPath, 'sentinel.txt'), 'utf8') === 'keep')
+  check('project delete drops index entry', !entryOf(projectId))
+
+  const relativeProjectId = 'sess-project-relative'
+  let relativeProjectRejected = false
+  try { ensureSessionDir(relativeProjectId, 'hello', 'relative/project') } catch { relativeProjectRejected = true }
+  check('relative projectPath is rejected without index entry', relativeProjectRejected && !entryOf(relativeProjectId))
+  const escapingProjectId = 'sess-project-escape'
+  let escapingProjectRejected = false
+  try { ensureSessionDir(escapingProjectId, 'hello', `${dataRoot}/../outside-project`) } catch { escapingProjectRejected = true }
+  check('escaping .. projectPath is rejected without index entry', escapingProjectRejected && !entryOf(escapingProjectId))
+
+  const ordinaryProjectId = 'sess-project-normal-control'
+  const ordinaryProject = ensureSessionDir(ordinaryProjectId, 'hello')
+  check('normal session remains under sessions without projectPath', !entryOf(ordinaryProjectId)?.projectPath && ordinaryProject.absolutePath.startsWith(sessionsDir))
+  check('normal session cwd remains its session folder', resolveSessionCwd(ordinaryProjectId, dataRoot) === ordinaryProject.absolutePath)
+
+  // ── 5e-1. project binding survives a background read creating the entry first ──
+  // The todo pack reads its state for a brand-new session via
+  // hostCall('ensureSessionDir') (no projectPath) while the send is still in
+  // flight; the later call carrying the user's pick must promote that never-used
+  // entry instead of dropping the project (the "产出到 sessions/ 而不是项目目录" bug).
+  const raceyProjectPath = join(dataRoot, 'projects', 'gamma')
+  const raceyId = 'sess-project-race'
+  ensureSessionDir(raceyId)
+  const raceyEntryAfterRead = entryOf(raceyId)
+  check('background read materializes a plain entry', Boolean(raceyEntryAfterRead) && !raceyEntryAfterRead.projectPath)
+  const raceyBound = ensureSessionDir(raceyId, 'hello', raceyProjectPath)
+  check('project promotes an entry created by a background read', entryOf(raceyId)?.projectPath === raceyProjectPath && raceyBound.absolutePath === raceyProjectPath)
+  check('promoted entry cwd is the project folder', resolveSessionCwd(raceyId, dataRoot) === raceyProjectPath)
+  ensureSessionDir(raceyId, 'again', otherPath)
+  check('sent session never rebinds the project', entryOf(raceyId)?.projectPath === raceyProjectPath)
+
+  const usedProjectId = 'sess-project-used'
+  const usedEntry = ensureSessionDir(usedProjectId)
+  mkdirSync(join(usedEntry.absolutePath, 'pi-sessions'), { recursive: true })
+  writeFileSync(join(usedEntry.absolutePath, 'pi-sessions', 'x.jsonl'), '{}\n', 'utf8')
+  ensureSessionDir(usedProjectId, 'hello', raceyProjectPath)
+  check('session with a transcript never rebinds the project', !entryOf(usedProjectId)?.projectPath)
 
   // ── 6. delete by relativeDir fallback (index no longer knows the id) ──
   const orphanDir = '20260101/120000'

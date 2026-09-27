@@ -219,6 +219,9 @@ function formatZodError(err: z.ZodError): string {
 const EnsureDirSchema = z.object({
   sessionId: z.string().min(1),
   firstMessage: z.string().optional(),
+  // Project-bound session: an absolute folder the session is bound to. First
+  // write wins in the store (a later call cannot re-bind or promote an entry).
+  projectPath: z.string().min(1).max(1024).optional(),
 })
 
 const SessionIdSchema = z.object({
@@ -308,8 +311,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId, firstMessage } = parsed.data
-      const result = ensureSessionDir(sessionId, firstMessage)
+      const { sessionId, firstMessage, projectPath } = parsed.data
+      const result = ensureSessionDir(sessionId, firstMessage, projectPath)
       broadcastSessionChanged(result.sessionId)
       return success(result)
     } catch (err) {
@@ -322,8 +325,8 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
       const parsed = EnsureDirSchema.safeParse(params)
       if (!parsed.success) return failure(formatZodError(parsed.error))
 
-      const { sessionId, firstMessage } = parsed.data
-      const result = ensureSessionDir(sessionId, firstMessage)
+      const { sessionId, firstMessage, projectPath } = parsed.data
+      const result = ensureSessionDir(sessionId, firstMessage, projectPath)
       return success(result)
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
@@ -374,6 +377,23 @@ export function registerSessionIpc(getMainWindow: () => BrowserWindow | null): v
         }
       }
       return success(result)
+    } catch (err) {
+      return failure(err instanceof Error ? err.message : String(err))
+    }
+  })
+
+  ipcMain.handle('session:pickDirectory', async (e, params: unknown): Promise<Result<string | null>> => {
+    try {
+      if (!isTrustedSender(e.senderFrame ?? e.sender, getMainWindowFn?.()?.webContents)) {
+        return failure('拒绝：IPC 发送方不是主窗口', 'E_UNTRUSTED_SENDER')
+      }
+      const parsed = z.undefined().safeParse(params)
+      if (!parsed.success) return failure(formatZodError(parsed.error))
+      const win = getMainWindowFn?.() ?? BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      if (!win) return failure('主窗口不可用')
+      const options = { properties: ['openDirectory' as const] }
+      const result = await dialog.showOpenDialog(win, options)
+      return success(result.canceled || !result.filePaths[0] ? null : result.filePaths[0])
     } catch (err) {
       return failure(err instanceof Error ? err.message : String(err))
     }

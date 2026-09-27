@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { join, resolve, relative, isAbsolute, basename } from 'path'
+import { join, resolve, relative, isAbsolute, basename, sep } from 'path'
 import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, unlinkSync } from 'fs'
 import {
   dateStampLocal,
@@ -16,6 +16,29 @@ function assertPathInside(absPath: string, root: string): string {
   const rel = relative(rootAbs, abs)
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
     throw new Error('Path escapes session root')
+  }
+  return abs
+}
+
+/**
+ * Validate a caller-supplied project folder. Must be an absolute path, must not
+ * contain `..` traversal segments, and the resolved path must be (or become) a
+ * real directory — a regular file at that path is rejected. Returns the
+ * normalized absolute path; creates the folder when missing.
+ */
+function normalizeProjectPath(input: string): string {
+  if (typeof input !== 'string' || input.trim().length === 0) {
+    throw new Error('Invalid projectPath')
+  }
+  if (!isAbsolute(input)) throw new Error('projectPath must be absolute')
+  const parts = input.replace(/\\/g, '/').split('/').filter((p) => p.length > 0)
+  if (parts.some((p) => p === '..')) throw new Error('projectPath must not contain ..')
+  const abs = resolve(input)
+  if (existsSync(abs)) {
+    if (!statSync(abs).isDirectory()) throw new Error('projectPath is not a directory')
+  } else {
+    // Missing → create it. A file in the way makes mkdirSync throw (ENOTDIR/EEXIST).
+    mkdirSync(abs, { recursive: true })
   }
   return abs
 }
@@ -37,12 +60,36 @@ function resolveSessionDirAbs(relativeDir: string): string {
   return assertPathInside(resolve(root, ...parts), root)
 }
 
+/**
+ * Absolute session directory for an index entry.
+ * - project-bound entry (`projectPath` set) → the user's folder, NO sessions-root
+ *   jail and NO `relativeDir` interpretation. `relativeDir` holds the same
+ *   absolute path as a sentinel; it is never resolved on its own.
+ * - normal entry → the jailed `relativeDir` under dataRoot/sessions.
+ */
+function resolveEntryDirAbs(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string {
+  if (entry.projectPath) {
+    if (!isAbsolute(entry.projectPath)) throw new Error('Invalid projectPath')
+    return resolve(entry.projectPath)
+  }
+  return resolveSessionDirAbs(entry.relativeDir)
+}
+
 // ── Types ──
 
 export interface SessionIndexEntry {
   sessionId: string
-  /** Relative to dataRoot/sessions/, e.g. "20260805/143052" (legacy may still be Chinese short name) */
+  /**
+   * Relative to dataRoot/sessions/, e.g. "20260805/143052" (legacy may still be
+   * Chinese short name). Project-bound sessions store their absolute folder here
+   * as a sentinel — never resolve it directly; go through `projectPath`.
+   */
   relativeDir: string
+  /**
+   * Absolute, normalized project folder this session is bound to. Omitted
+   * entirely for normal sessions. Fixed at the first materializing call.
+   */
+  projectPath?: string
   createdDate: string
   folderName: string
   createdAt: number
@@ -199,13 +246,13 @@ function backfillIndexTitle(sessionId: string, firstMessage?: string): void {
   }
 }
 
-function transcriptDir(relativeDir: string): string {
-  return join(resolveSessionDirAbs(relativeDir), 'pi-sessions')
+function transcriptDir(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string {
+  return join(resolveEntryDirAbs(entry), 'pi-sessions')
 }
 
-function transcriptFiles(relativeDir: string): string[] {
+function transcriptFiles(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): string[] {
   try {
-    const dir = transcriptDir(relativeDir)
+    const dir = transcriptDir(entry)
     if (!existsSync(dir)) return []
     return readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()
   } catch {
@@ -214,15 +261,15 @@ function transcriptFiles(relativeDir: string): string[] {
 }
 
 /** True when the session folder holds at least one pi transcript (= it ran). */
-function sessionHasTranscript(relativeDir: string): boolean {
-  return transcriptFiles(relativeDir).length > 0
+function sessionHasTranscript(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): boolean {
+  return transcriptFiles(entry).length > 0
 }
 
 /** First user message in the pi transcript → { title, ts }, or null. */
-function firstUserMessageTitle(relativeDir: string): { title: string; ts?: number } | null {
+function firstUserMessageTitle(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): { title: string; ts?: number } | null {
   try {
-    const ps = transcriptDir(relativeDir)
-    for (const f of transcriptFiles(relativeDir)) {
+    const ps = transcriptDir(entry)
+    for (const f of transcriptFiles(entry)) {
       const lines = readFileSync(join(ps, f), 'utf-8').split('\n')
       for (const line of lines) {
         if (!line.trim()) continue
@@ -415,7 +462,7 @@ export function dropStagedUpload(sessionId: string, relPath: string): { removed:
       const indexed = getSessionEntry(id)
       if (indexed) {
         // Folder exists but the move never ran → heal now.
-        try { moveStagedUploads(id, resolveSessionDirAbs(indexed.relativeDir)) } catch { /* ignore */ }
+        try { moveStagedUploads(id, resolveEntryDirAbs(indexed)) } catch { /* ignore */ }
         continue
       }
       if (now - statSync(dir).mtimeMs > PRUNE_MIN_AGE_MS) {
@@ -460,12 +507,19 @@ function isEmptySessionShell(dir: string): boolean {
 export function pruneOrphanSessionDirs(now: number = Date.now()): string[] {
   const root = sessionsDir()
   if (!existsSync(root)) return []
-  const indexed = new Set(loadIndex().items.map((it) => it.relativeDir.replace(/\\/g, '/')))
+  const items = loadIndex().items
+  const indexed = new Set(items.map((it) => it.relativeDir.replace(/\\/g, '/')))
+  // Project folders are the user's — never scan or remove them, even if one was
+  // chosen inside dataRoot/sessions.
+  const projectDirs = items
+    .filter((it) => Boolean(it.projectPath))
+    .map((it) => resolve(it.projectPath as string))
   const pruned: string[] = []
   for (const name of readdirSync(root)) {
     if (name === 'index.json' || name === STAGING_DIRNAME || name === 'steam_autocloud.vdf') continue
     if (indexed.has(name)) continue
     const abs = join(root, name)
+    if (projectDirs.some((p) => p === abs || p.startsWith(abs + sep))) continue
     try {
       if (!statSync(abs).isDirectory()) continue
       if (now - statSync(abs).mtimeMs <= PRUNE_MIN_AGE_MS) continue
@@ -488,6 +542,11 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
   const pruned: string[] = []
   const keep: SessionIndexEntry[] = []
   for (const it of idx.items) {
+    // Project-bound sessions are never candidates: their folder is the user's.
+    if (it.projectPath) {
+      keep.push(it)
+      continue
+    }
     let drop = false
     try {
       const tooYoung = typeof it.createdAt !== 'number' || now - it.createdAt <= PRUNE_MIN_AGE_MS
@@ -498,7 +557,7 @@ export function pruneEmptySessions(now: number = Date.now()): { pruned: string[]
           const onlyKnown = entries.every((e) => EMPTY_SESSION_ALLOWED.has(e))
           const uiEvents = join(abs, 'ui-events.jsonl')
           const uiEmpty = !existsSync(uiEvents) || readFileSync(uiEvents, 'utf-8').trim().length === 0
-          if (onlyKnown && !sessionHasTranscript(it.relativeDir) && uiEmpty) {
+          if (onlyKnown && !sessionHasTranscript(it) && uiEmpty) {
             rmSync(abs, { recursive: true, force: true })
             // A legacy two-level layout leaves an empty date parent behind —
             // drop it too when it just became empty (never touch a non-empty one).
@@ -532,7 +591,7 @@ export function resolveSessionAbsolutePath(sessionId: string): string | null {
   try {
     const entry = getSessionEntry(sessionId)
     if (!entry) return null
-    return resolveSessionDirAbs(entry.relativeDir)
+    return resolveEntryDirAbs(entry)
   } catch {
     return null
   }
@@ -544,10 +603,15 @@ export function getSessionEntry(sessionId: string): SessionIndexEntry | null {
   return idx.items.find((it) => it.sessionId === safe) ?? null
 }
 
-/** True when a relativeDir resolves to an existing folder (ghost-safe). */
-function sessionFolderExists(relativeDir: string): boolean {
+/**
+ * True when an entry still has a folder on disk (ghost-safe). Project-bound
+ * entries always count as existing — a missing project folder must NOT drop the
+ * entry (the bound path is still returned; delete is the only exit).
+ */
+function sessionFolderExists(entry: Pick<SessionIndexEntry, 'relativeDir' | 'projectPath'>): boolean {
+  if (entry.projectPath) return true
   try {
-    return existsSync(resolveSessionDirAbs(relativeDir))
+    return existsSync(resolveSessionDirAbs(entry.relativeDir))
   } catch {
     return false // poisoned/invalid relativeDir → treated as missing
   }
@@ -563,7 +627,7 @@ export function listExistingSessionIds(): Set<string> {
   const idx = loadIndex()
   const existing = new Set<string>()
   for (const item of idx.items) {
-    if (sessionFolderExists(item.relativeDir)) existing.add(item.sessionId)
+    if (sessionFolderExists(item)) existing.add(item.sessionId)
   }
   return existing
 }
@@ -575,7 +639,7 @@ export function listIndexEntries(): SessionIndexEntry[] {
     if (it.title) return it
     // Lazy title backfill for sessions written before titles were indexed:
     // derive from the transcript's first user message and cache it in the index.
-    const derived = firstUserMessageTitle(it.relativeDir)
+    const derived = firstUserMessageTitle(it)
     if (!derived) return it
     changed = true
     return {
@@ -592,7 +656,7 @@ export function listIndexEntries(): SessionIndexEntry[] {
     }
   }
   // Hide never-sent sessions (no title AND no transcript) — they are not history.
-  return items.filter((it) => Boolean(it.title) || sessionHasTranscript(it.relativeDir))
+  return items.filter((it) => Boolean(it.title) || sessionHasTranscript(it))
 }
 
 export function listDeletedIds(): Set<string> {
@@ -608,12 +672,18 @@ export function isSessionDeleted(sessionId: string): boolean {
 
 /**
  * Idempotent: create or retrieve a per-session folder on disk.
- * - sessionId already in index → return existing (mkdir in case dir was lost)
+ * - sessionId already in index → return existing (mkdir in case dir was lost).
+ *   The project binding is fixed at first materialization: a projectPath
+ *   argument on a later call is ignored (both when the entry already has one
+ *   and when it is a normal sessions/ entry).
  * - sessionId tombstoned → NEVER resurrect it; allocate a fresh sessionId and
  *   return it with `recreated: true` so callers can run visibly without
  *   falling back to the legacy workspace.
+ * - projectPath given → the (validated, absolute) project folder IS the session
+ *   dir: no `sessions/<date>/<name>` folder is allocated and nothing is created
+ *   under dataRoot/sessions for it.
  * - Otherwise → sessionFolderName (YYYYMMDDHHmmss) → allocateFolder at
- *   sessionsDir() → mkdir → append index → return
+ *   sessionsDir() → mkdir → append index → return.
  * firstMessage → session title (history label) + firstMessageAt, stamped once
  * on the first send; an empty firstMessage (attach-only flow) stamps nothing.
  */
@@ -630,6 +700,7 @@ export interface EnsureSessionResult {
 export function ensureSessionDir(
   sessionId: string,
   firstMessage?: string,
+  projectPath?: string,
 ): EnsureSessionResult {
   const safe = assertSafeSessionId(sessionId)
 
@@ -637,7 +708,48 @@ export function ensureSessionDir(
   // backfills the title (first ensureDir from an attach-only flow has none).
   const existing = getSessionEntry(safe)
   if (existing) {
-    const absPath = resolveSessionDirAbs(existing.relativeDir)
+    // Project binding is fixed at the first MESSAGE, not at first materialization:
+    // background readers (the todo pack's state read, warmup, ingest) may create
+    // the index entry BEFORE the send's ensureDir carries the user's project —
+    // promote that never-used entry instead of silently dropping the pick. Once
+    // the session has a first message / transcript the binding is final.
+    if (
+      projectPath !== undefined &&
+      !existing.projectPath &&
+      !existing.firstMessageAt &&
+      !existing.title &&
+      !sessionHasTranscript(existing)
+    ) {
+      const projectAbs = normalizeProjectPath(projectPath)
+      const promoted: SessionIndexEntry = {
+        ...existing,
+        relativeDir: projectAbs,
+        projectPath: projectAbs,
+        folderName: basename(projectAbs) || projectAbs,
+      }
+      try {
+        const idx = loadIndex()
+        const at = idx.items.findIndex((it) => it.sessionId === safe)
+        if (at >= 0) {
+          idx.items[at] = promoted
+          saveIndex(idx)
+        }
+      } catch {
+        // best-effort; the original entry stays so the run still starts
+      }
+      backfillIndexTitle(safe, firstMessage)
+      try { moveStagedUploads(safe, projectAbs) } catch { /* staging is best-effort */ }
+      return {
+        sessionId: safe,
+        relativeDir: projectAbs,
+        createdDate: existing.createdDate,
+        folderName: promoted.folderName,
+        absolutePath: projectAbs,
+        recreated: false,
+      }
+    }
+    // Already bound (or already used) → later projectPath args are ignored.
+    const absPath = resolveEntryDirAbs(existing)
     if (!existsSync(absPath)) mkdirSync(absPath, { recursive: true })
     backfillIndexTitle(safe, firstMessage)
     // Attach-before-send: staged uploads land in the folder by the same relative paths.
@@ -656,8 +768,37 @@ export function ensureSessionDir(
   // still gets a real, visible session (no legacy-workspace fallback).
   if (isSessionDeleted(safe)) {
     const fresh = randomUUID()
-    const result = ensureSessionDir(fresh, firstMessage)
+    const result = ensureSessionDir(fresh, firstMessage, projectPath)
     return { ...result, recreated: true }
+  }
+
+  // Project-bound session: the user's folder IS the session dir. No
+  // `sessions/<date>/<name>` allocation, nothing created under dataRoot/sessions.
+  if (projectPath !== undefined) {
+    const projectAbs = normalizeProjectPath(projectPath)
+    const entry: SessionIndexEntry = {
+      sessionId: safe,
+      // Sentinel: the absolute project path. Every reader goes through
+      // resolveEntryDirAbs, which returns projectPath for this entry — never
+      // resolve relativeDir on its own for a project-bound session.
+      relativeDir: projectAbs,
+      projectPath: projectAbs,
+      createdDate: dateStampLocal(new Date()),
+      folderName: basename(projectAbs) || projectAbs,
+      createdAt: Date.now(),
+      ...titleFields(firstMessage),
+    }
+    appendIndexEntry(entry)
+    // Attach-before-send: staged uploads land in the project root's uploads/.
+    try { moveStagedUploads(safe, projectAbs) } catch { /* staging is best-effort */ }
+    return {
+      sessionId: safe,
+      relativeDir: projectAbs,
+      createdDate: entry.createdDate,
+      folderName: entry.folderName,
+      absolutePath: projectAbs,
+      recreated: false,
+    }
   }
 
   const now = new Date()
@@ -696,13 +837,20 @@ export function ensureSessionDir(
 
 /**
  * Resolve the cwd for a pi agent session.
- * - sessionId with index entry → per-session folder under dataRoot/sessions/
+ * - project-bound entry → the project folder itself (mkdir if missing; never
+ *   falls back to dataRoot/workspace even if the folder was removed)
+ * - other index entry → per-session folder under dataRoot/sessions/
  * - no entry (legacy) → shared dataRoot/workspace
  * Always ensures the directory exists.
  */
 export function resolveSessionCwd(sessionId: string, dataRoot: string): string {
   const entry = getSessionEntry(sessionId)
   if (entry) {
+    if (entry.projectPath) {
+      const abs = resolve(entry.projectPath)
+      if (!existsSync(abs)) mkdirSync(abs, { recursive: true })
+      return abs
+    }
     try {
       const abs = resolveSessionDirAbs(entry.relativeDir)
       if (!existsSync(abs)) mkdirSync(abs, { recursive: true })
@@ -785,8 +933,10 @@ export function scheduleSessionDirCleanup(sessionId: string, relativeDir: string
 }
 
 /**
- * Delete a session folder (recursive) and remove its index entry, plus its
+ * Delete a session (recursive) and remove its index entry, plus its
  * attach-before-send staging dir (if any) so nothing is left behind.
+ * Project-bound sessions only drop the index entry + tombstone: the user's
+ * project folder (and everything in it) is never touched.
  * `relativeDir` is an optional fallback for sessions the renderer shows but the
  * index no longer knows (legacy rows deleted before index-delete existed) — the
  * folder still gets removed, otherwise the delete would leave files behind.
@@ -798,6 +948,14 @@ export function deleteSessionDir(
 ): DeleteSessionResult {
   const safe = assertSafeSessionId(sessionId)
   const existing = getSessionEntry(safe)
+
+  // Project-bound: drop the entry + tombstone only. NEVER removeSessionFolder /
+  // scheduleSessionDirCleanup — that folder is the user's project.
+  if (existing?.projectPath) {
+    markDeleted(safe)
+    deleteSessionStaging(safe)
+    return { removed: true, relativeDir: existing.relativeDir }
+  }
 
   // Prefer the indexed dir; otherwise accept a jail-validated caller-supplied one.
   let target: string | undefined = existing?.relativeDir
@@ -865,7 +1023,7 @@ export function reconcileIndex(): ReconcileResult {
   const kept: SessionIndexEntry[] = []
   const droppedIds: string[] = []
   for (const item of idx.items) {
-    if (sessionFolderExists(item.relativeDir)) kept.push(item)
+    if (sessionFolderExists(item)) kept.push(item)
     else droppedIds.push(item.sessionId)
   }
 

@@ -228,8 +228,9 @@ const api = {
   },
 
   // ── Session ──
-  sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }): Promise<unknown> =>
+  sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:ensureDir', payload),
+  sessionPickDirectory: (): Promise<unknown> => ipcRenderer.invoke('session:pickDirectory'),
   sessionCreate: (payload: { sessionId: string; firstMessage?: string }): Promise<unknown> =>
     ipcRenderer.invoke('session:create', payload),
   onSessionsChanged: (cb: (payload: unknown) => void): (() => void) => {

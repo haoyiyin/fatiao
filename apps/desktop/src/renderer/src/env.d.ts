@@ -145,7 +145,8 @@ automationPing: () => Promise<unknown>
     onModelAuthEvent: (cb: (payload: unknown) => void) => (() => void)
     onModelAuthPrompt: (cb: (payload: unknown) => void) => (() => void)
     // Session
-    sessionEnsureDir: (payload: { sessionId: string; firstMessage: string }) => Promise<unknown>
+    sessionEnsureDir: (payload: { sessionId: string; firstMessage: string; projectPath?: string }) => Promise<unknown>
+    sessionPickDirectory: () => Promise<unknown>
     sessionCreate: (payload: { sessionId: string; firstMessage?: string }) => Promise<unknown>
     onSessionsChanged: (cb: (payload: unknown) => void) => (() => void)
     sessionDeleteDir: (payload: { sessionId: string; relativeDir?: string }) => Promise<unknown>

@@ -369,6 +369,10 @@
     "global.errorReload": "Перезагрузить",
     "browser.history": "История",
     "browser.history.empty": "История пуста",
-    "browser.history.clear": "Очистить"
+    "browser.history.clear": "Очистить",
+    "chat.project": "Project folder",
+    "chat.projectNone": "None",
+    "chat.projectPick": "Choose folder…",
+    "chat.projectLocked": "Project folder cannot be changed now"
   }
 }

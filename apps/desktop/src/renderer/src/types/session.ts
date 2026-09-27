@@ -148,6 +148,8 @@ export interface Session {
   pinned?: boolean
   running?: boolean
   sessionDir?: string | null
+  projectPath?: string | null
+  firstMessageAt?: number
   createdDate?: string | null
   folderName?: string | null
   modelOverride?: ModelOverride | null
@@ -203,6 +205,8 @@ export type SessionAction =
       artifacts?: Artifact[]
       /** Adopt: authoritative first-message time from the index (beats Date.now()). */
       createdAt?: number
+      projectPath?: string | null
+      firstMessageAt?: number
       /** false ⇒ do not steal the active session (boot adopt of background runs). */
       activate?: boolean
     }
@@ -258,6 +262,7 @@ export type SessionAction =
   | { type: 'session/setModelOverride'; sessionId: string; modelOverride: ModelOverride | null }
   | { type: 'session/setContextUsage'; sessionId: string; contextUsage: ContextUsage | null }
   | { type: 'session/setPermissionMode'; sessionId: string; permissionMode: SessionPermissionMode }
+  | { type: 'session/setProjectPath'; sessionId: string; projectPath: string | null }
   | { type: 'session/setMounts'; sessionId: string; mounts: Record<string, unknown> }
   | { type: 'session/setDraftAttachments'; sessionId: string; draftAttachments: Attachment[]; draftText?: string }
   | { type: 'ui/selectArtifact'; sessionId: string; artifactId: string }

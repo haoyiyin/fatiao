@@ -15,7 +15,7 @@ import {
 import { composerRegister, composerApplySetDraft, composerApplyPushAttachment } from './composerBridge'
 import { dropRemovedStaged } from './dropStagedUpload'
 import { shuffleSuggestionKeys } from './suggestionChips'
-import { PermissionControls, ATTACHMENT_MAX } from './ChatComposer'
+import { PermissionControls, ProjectSelect, ATTACHMENT_MAX } from './ChatComposer'
 import RefChipInput, { type RefChipInputHandle } from './KbChipInput'
 import { HostSlotOutlet, useSlotHasOccupant } from '../slots/SlotHost'
 import { warmupOnce } from './composerWarmup'
@@ -30,6 +30,7 @@ interface NewTaskPageProps {
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
       mounts?: Record<string, unknown>
+      projectPath?: string | null
     },
   ) => void | boolean | Promise<void | boolean>
 }
@@ -40,6 +41,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
   const textRef = useRef('')
   const [hasText, setHasText] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [projectPath, setProjectPath] = useState<string | null>(null)
   const [permissionMode, setPermissionMode] = useState<SessionPermissionMode>(
     lastPermissionMode ?? { approval: 'ask' },
   )
@@ -276,6 +278,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
       // composer never renders an empty hand-off state.
       dispatch({ type: 'session/create', sessionId: sid, modelOverride: null })
       dispatch({ type: 'session/setPermissionMode', sessionId: sid, permissionMode })
+      dispatch({ type: 'session/setProjectPath', sessionId: sid, projectPath })
       dispatch({ type: 'session/setDraftAttachments', sessionId: sid, draftAttachments: files, draftText: textRef.current })
       dispatch({
         type: 'session/setMounts',
@@ -330,6 +333,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           : [],
         kbSegments: kbSegments0,
         mounts: { kb: sentIds },
+        projectPath,
       })
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
@@ -343,7 +347,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, permissionMode, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   const handleChipSend = useCallback(async (chipText: string) => {
     if (submittingRef.current) return
@@ -385,6 +389,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
           : [],
         kbSegments: kbSegments1,
         mounts: { kb: sentIds },
+        projectPath,
       })
       clearingForSendRef.current = true
       chipInputRef.current?.clear()
@@ -398,7 +403,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
         setSubmitting(false)
       })
     }
-  }, [modelVal, onSubmit, options, permissionMode, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
+  }, [modelVal, onSubmit, options, permissionMode, projectPath, pendingAttachments, kbIds, kbOptions, kbFactoryOn, locale, msg])
 
   // Send disabled: empty text + no attachments, submitting, or no model options.
   const sendDisabled = (!hasText && pendingAttachments.length === 0) || submitting || options.length === 0
@@ -417,10 +422,10 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               />
             </div>
             <div className="ft-composer-left-rail-bottom">
-              <div className="ft-composer-left-rail-actions">
-                <Button type="text" className="ft-composer-send" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
+              <div className="ft-composer-left-rail-controls">
+                <PermissionControls value={permissionMode} locale={locale} onChange={(cfg) => { setPermissionMode(cfg); setLastPermissionMode(cfg) }} />
+                <ProjectSelect value={projectPath} locale={locale} onChange={setProjectPath} />
               </div>
-              <PermissionControls value={permissionMode} locale={locale} onChange={(cfg) => { setPermissionMode(cfg); setLastPermissionMode(cfg) }} />
             </div>
         </div>
         <div className="ft-composer-main">
@@ -436,6 +441,7 @@ export default function NewTaskPage({ onSubmit }: NewTaskPageProps): JSX.Element
               onAttachmentsChange={handleAttachmentsChange}
               onSubmitKey={send}
             />
+            <Button type="text" className="ft-composer-send ft-composer-upload-corner" icon={<PaperClipOutlined />} onClick={handleAttach} title={t(locale, 'composer.upload')} aria-label={t(locale, 'composer.upload')} />
           </div>
         <div className="ft-composer-model-row">
         <div className="ft-composer-bottom-right">

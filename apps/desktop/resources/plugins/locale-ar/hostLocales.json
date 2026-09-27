@@ -369,6 +369,10 @@
     "global.errorReload": "إعادة التحميل",
     "browser.history": "السجل",
     "browser.history.empty": "لا يوجد سجل",
-    "browser.history.clear": "مسح"
+    "browser.history.clear": "مسح",
+    "chat.project": "Project folder",
+    "chat.projectNone": "None",
+    "chat.projectPick": "Choose folder…",
+    "chat.projectLocked": "Project folder cannot be changed now"
   }
 }

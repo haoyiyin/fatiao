@@ -1,11 +1,12 @@
 import { useState, useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
-import { Button, Select, App } from 'antd'
+import { Button, Select, App, Tooltip } from 'antd'
 import {
   SendOutlined,
   BorderOutlined,
   PaperClipOutlined,
 } from '@ant-design/icons'
 import { useSession } from '../state/SessionContext'
+import { isProjectSelectionLocked, projectSelectValue } from '../state/sessionAdopt'
 import { useSettings } from '../state/SettingsContext'
 import { t, type AppLocale } from '../i18n/i18n'
 import {
@@ -88,6 +89,56 @@ export function PermissionControls({
   )
 }
 
+const PICK_PROJECT = '__pick_project_folder__'
+
+export function ProjectSelect({
+  value,
+  locale,
+  disabled = false,
+  onChange,
+}: {
+  value?: string | null
+  locale: AppLocale
+  disabled?: boolean
+  onChange: (path: string | null) => void
+}): JSX.Element {
+  const { message } = App.useApp()
+  const path = projectSelectValue(value)
+  const basename = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+  const options = [
+    { value: '', label: t(locale, 'chat.projectNone') },
+    ...(path ? [{ value: path, label: basename }] : []),
+    { value: PICK_PROJECT, label: t(locale, 'chat.projectPick') },
+  ]
+
+  const handleChange = async (next: string) => {
+    if (next !== PICK_PROJECT) {
+      onChange(next || null)
+      return
+    }
+    const result = await window.api.sessionPickDirectory() as { ok?: boolean; value?: string | null; message?: string }
+    if (result?.ok && typeof result.value === 'string' && result.value) onChange(result.value)
+    else if (result?.ok === false) message.error(result.message ?? t(locale, 'chat.failed'))
+  }
+
+  const select = (
+    <Select
+      className="ft-composer-project"
+      size="small"
+      variant="borderless"
+      popupMatchSelectWidth={false}
+      value={path}
+      disabled={disabled}
+      onChange={(next: string) => void handleChange(next)}
+      options={options}
+      title={t(locale, 'chat.project')}
+      aria-label={t(locale, 'chat.project')}
+      optionRender={(option) => option.data.value === PICK_PROJECT ? <span className="ft-composer-project-pick">{option.label}</span> : option.label}
+    />
+  )
+  return disabled ? <Tooltip title={t(locale, 'chat.projectLocked')}><span style={{ display: 'inline-flex' }}>{select}</span></Tooltip> : select
+}
+
 interface ChatComposerProps {
   /** Returns false when queue full — composer keeps text. */
   onSend: (
@@ -97,6 +148,7 @@ interface ChatComposerProps {
       knowledgeBases?: { id: string; name: string }[]
       kbSegments?: KBTextSegment[]
       mounts?: Record<string, unknown>
+      projectPath?: string | null
     },
     attachments?: Attachment[],
   ) => void | boolean | Promise<void | boolean>
@@ -549,7 +601,7 @@ export default function ChatComposer({
     void Promise.resolve(
       onSend(
         trimmed,
-        { modelOverride: mo, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds } },
+        { modelOverride: mo, knowledgeBases: sentKbs, kbSegments: segs, mounts: { kb: sentIds }, projectPath: activeSession?.projectPath ?? null },
         atts,
       ),
     ).then((ok) => {
@@ -599,25 +651,26 @@ export default function ChatComposer({
               />
             </div>
             <div className="ft-composer-left-rail-bottom">
-              <div className="ft-composer-left-rail-actions">
-                <Button
-                  type="text"
-                  className="ft-composer-send"
-                  icon={<PaperClipOutlined />}
-                  onClick={handleUpload}
-                  title={t(locale, 'composer.upload')}
-                  aria-label={t(locale, 'composer.upload')}
+              <div className="ft-composer-left-rail-controls">
+                <PermissionControls
+                  value={activeSession?.permissionMode}
+                  locale={locale}
+                  onChange={(cfg) => {
+                    if (!store.activeSessionId) return
+                    dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
+                    setLastPermissionMode(cfg)
+                  }}
+                />
+                <ProjectSelect
+                  value={activeSession?.projectPath}
+                  locale={locale}
+                  disabled={isProjectSelectionLocked(activeSession)}
+                  onChange={(projectPath) => {
+                    if (!store.activeSessionId) return
+                    dispatch({ type: 'session/setProjectPath', sessionId: store.activeSessionId, projectPath })
+                  }}
                 />
               </div>
-              <PermissionControls
-                value={activeSession?.permissionMode}
-                locale={locale}
-                onChange={(cfg) => {
-                  if (!store.activeSessionId) return
-                  dispatch({ type: 'session/setPermissionMode', sessionId: store.activeSessionId, permissionMode: cfg })
-                  setLastPermissionMode(cfg)
-                }}
-              />
             </div>
         </div>
         <div className="ft-composer-main">
@@ -632,6 +685,14 @@ export default function ChatComposer({
             onKbIdsChange={handleKbIdsChange}
             onAttachmentsChange={handleAttachmentsChange}
             onSubmitKey={send}
+          />
+          <Button
+            type="text"
+            className="ft-composer-send ft-composer-upload-corner"
+            icon={<PaperClipOutlined />}
+            onClick={handleUpload}
+            title={t(locale, 'composer.upload')}
+            aria-label={t(locale, 'composer.upload')}
           />
         </div>
         <div className="ft-composer-model-row">
